@@ -3,21 +3,35 @@
 use crate::body::RequestBody;
 use crate::charset;
 use crate::client::{describe, with_scheme};
+use crate::cookies::RequestCookies;
 use crate::env::{Environments, Resolver};
 use crate::parse::{BodyPart, RawRequest};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use ide_core::{CancellationToken, IdeError, IdeResult};
+use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncWriteExt, BufWriter};
 
-/// Bodies above this are cut (the full size is still reported).
+/// Bodies above this are cut in the viewer. The rest is still read so history can keep it and
+/// `>>` / `>>!` can write it, until [`MAX_RAW_HISTORY_BODY`] when there is no redirect.
 pub const MAX_BODY: usize = 16 * 1024 * 1024;
+
+/// Maximum size of an ad-hoc raw response body kept alongside history (`<id>.bin`) when no
+/// explicit `>>` / `>>!` redirect was written. Explicit redirects write straight to disk without
+/// this cap. Without a redirect, reading stops once the body passes this size: nothing further
+/// is kept.
+pub const MAX_RAW_HISTORY_BODY: usize = 256 * 1024 * 1024;
+/// Coalescing window for rapid body chunks so fast streams do not flood IPC while sparse SSE
+/// chunks still flush immediately.
+const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(25);
+/// Flush immediately once buffered streamed text reaches this size.
+const STREAM_FLUSH_BYTES: usize = 16 * 1024;
 
 /// Redirects followed per request; beyond this the redirect response itself is
 /// returned (IntelliJ's HTTP Client follows the same number).
@@ -44,6 +58,131 @@ pub struct PreparedRequest {
     pub body: Option<RequestBody>,
 }
 
+/// Without `# @timeout`, wait this long for the next bytes from the server.
+const DEFAULT_READ_IDLE: Duration = Duration::from_secs(60);
+
+#[cfg(test)]
+static READ_IDLE_OVERRIDE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What the `# @…` tags above a request change in how it is sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RequestTags {
+    /// `# @no-redirect`: a redirect is the response.
+    pub no_redirect: bool,
+    /// `# @timeout`: the longest wait for the response to start, and then for more of its body.
+    pub timeout: Option<Duration>,
+    /// `# @connection-timeout`, instead of the client's 30 seconds.
+    pub connection_timeout: Option<Duration>,
+}
+
+fn default_read_idle() -> Duration {
+    #[cfg(test)]
+    {
+        let ms = READ_IDLE_OVERRIDE_MS.load(std::sync::atomic::Ordering::SeqCst);
+        if ms > 0 {
+            return Duration::from_millis(ms);
+        }
+    }
+    DEFAULT_READ_IDLE
+}
+
+/// The slowest upload (bytes per second) the default wait for response headers leaves time for.
+const SLOWEST_UPLOAD: u64 = 16 * 1024;
+
+/// Wait until response headers arrive. It also covers sending the `uploaded` bytes of the body,
+/// which without `# @timeout` add the time they take over a slow connection.
+fn header_read_idle(tags: &RequestTags, uploaded: usize) -> Duration {
+    tags.timeout.unwrap_or_else(|| default_read_idle() + Duration::from_secs(uploaded as u64 / SLOWEST_UPLOAD))
+}
+
+fn no_data_message(timeout: Duration, tags: &RequestTags) -> String {
+    if tags.timeout.is_some() {
+        format!("no data from the server for {timeout:?} (@timeout)")
+    } else {
+        format!("no data from the server for {timeout:?}")
+    }
+}
+
+fn content_media_type(content_type: &str) -> &str {
+    content_type.split(';').next().unwrap_or(content_type).trim()
+}
+
+/// Event streams, WebSocket upgrades and gRPC can stay quiet; the default idle
+/// timeout does not apply to their bodies. `# @timeout` still does.
+fn quiet_stream(status: reqwest::StatusCode, headers: &reqwest::header::HeaderMap, content_type: Option<&str>) -> bool {
+    if status.as_u16() == 101 {
+        return true;
+    }
+    if headers.get_all(reqwest::header::UPGRADE).iter().any(|value| {
+        value.to_str().ok().is_some_and(|v| v.split(',').any(|part| part.trim().eq_ignore_ascii_case("websocket")))
+    }) {
+        return true;
+    }
+    let Some(content_type) = content_type else { return false };
+    let media = content_media_type(content_type);
+    media.eq_ignore_ascii_case("text/event-stream") || media.to_ascii_lowercase().starts_with("application/grpc")
+}
+
+/// Idle wait between body chunks. `None` when a quiet stream has no `# @timeout`.
+fn body_read_idle(
+    tags: &RequestTags,
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    content_type: Option<&str>,
+) -> Option<Duration> {
+    if tags.timeout.is_none() && quiet_stream(status, headers, content_type) {
+        None
+    } else {
+        Some(tags.timeout.unwrap_or_else(default_read_idle))
+    }
+}
+
+impl RequestTags {
+    pub(crate) fn of(raw: &RawRequest) -> IdeResult<Self> {
+        let duration = |tag: &str, value: &Option<String>| match value {
+            None => Ok(None),
+            Some(value) => tag_duration(value).map(Some).ok_or_else(|| {
+                IdeError::invalid(format!("`{tag} {value}`: expected a number of seconds, or a number with ms, s or m"))
+            }),
+        };
+        Ok(Self {
+            no_redirect: raw.no_redirect,
+            timeout: duration("@timeout", &raw.timeout)?,
+            connection_timeout: duration("@connection-timeout", &raw.connection_timeout)?,
+        })
+    }
+}
+
+/// `600` (seconds), `100 ms`, `30s`, `2 m`, with a `# note` or `// note` after it. `0` is no limit.
+fn tag_duration(value: &str) -> Option<Duration> {
+    let value = value.split('#').next()?.split("//").next()?.trim_end();
+    let (number, unit) = value.split_at(value.find(|c: char| !c.is_ascii_digit()).unwrap_or(value.len()));
+    let number: u64 = number.parse().ok()?;
+    let duration = match unit.trim_start() {
+        "ms" => Duration::from_millis(number),
+        "" | "s" => Duration::from_secs(number),
+        "m" => Duration::from_secs(number.saturating_mul(60)),
+        _ => return None,
+    };
+    Some(if duration.is_zero() { Duration::MAX } else { duration })
+}
+
+/// Resolved `>>` / `>>!` response redirect target and overwrite policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedRedirect {
+    pub path: PathBuf,
+    pub overwrite: bool,
+}
+
+/// Optional persistence destinations for raw response bytes during execution.
+#[derive(Default)]
+pub(crate) struct ResponseSink<'a> {
+    /// Explicit `>>` / `>>!` redirect target (written directly to disk without `MAX_BODY` cap).
+    pub redirect: Option<&'a PreparedRedirect>,
+    /// History directory and entry id for spooling binary / truncated bodies (`<id>.bin`).
+    pub history_raw: Option<(&'a Path, &'a str)>,
+}
+
 /// One followed redirect: the response and the `Location` it pointed to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -67,13 +206,72 @@ pub struct HttpResponse {
     /// Body as text, in the encoding the response declares (UTF-8 when it declares none); `None`
     /// for binary bodies.
     pub body: Option<String>,
-    /// Size in bytes as received (after decompression).
+    /// Size in bytes as received (after decompression). When [`Self::size_at_least`] is set, this
+    /// is only how many bytes were read before stopping at [`MAX_RAW_HISTORY_BODY`].
     pub size: f64,
+    /// True when reading stopped at the history size cap and the response had no usable
+    /// `Content-Length`, so the full size is unknown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub size_at_least: bool,
     pub truncated: bool,
+    /// File written by a `>>` / `>>!` response redirect directive, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_to: Option<IpcPath>,
+    /// True when full raw response bytes are stored alongside this history entry (`<id>.bin`) so
+    /// the viewer can save binary or truncated responses without re-sending the request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub raw_body_saved: bool,
+    /// True when the user stopped the request after headers arrived; `body` holds what had been
+    /// received before stopping.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
     /// Request start → response headers.
     pub ttfb_ms: f64,
     /// Request start → body fully read.
     pub total_ms: f64,
+    /// How a gRPC call ended; `None` for HTTP requests.
+    #[serde(default)]
+    pub grpc: Option<crate::grpc::GrpcStatus>,
+}
+
+/// Live progress of a single HTTP request, emitted as response headers and body chunks arrive.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum HttpStreamEvent {
+    /// Response headers arrived (after any followed redirects).
+    #[serde(rename_all = "camelCase")]
+    Head {
+        request: Box<PreparedRequest>,
+        status: u16,
+        status_text: String,
+        version: String,
+        headers: Vec<(String, String)>,
+        content_type: Option<String>,
+        redirects: Vec<RedirectHop>,
+        ttfb_ms: f64,
+        /// True when the response `Content-Type` identifies a binary payload.
+        binary: bool,
+    },
+    /// One or more body bytes arrived.
+    #[serde(rename_all = "camelCase")]
+    Chunk {
+        /// Incrementally decoded text received since the last chunk event; `None` when the
+        /// response is binary or once `MAX_BODY` has been reached.
+        text: Option<String>,
+        /// Total decompressed bytes received so far.
+        size: f64,
+        /// True once received bytes exceed `MAX_BODY`.
+        truncated: bool,
+        /// Milliseconds elapsed since the request started.
+        elapsed_ms: f64,
+    },
+}
+
+/// Outcome of a streamed HTTP execution after headers have arrived.
+pub struct StreamedResponse {
+    pub response: HttpResponse,
+    /// Mid-body transport or timeout error after headers arrived, if the stream terminated early.
+    pub error: Option<String>,
 }
 
 /// Variable layers for one request run, including the dynamic-variable cache shared
@@ -88,6 +286,7 @@ pub(crate) struct Substitution<'a> {
     pub request_vars: &'a HashMap<String, String>,
     pub dynamic: &'a Rc<RefCell<HashMap<String, String>>>,
     pub overrides: &'a [(String, String)],
+    pub auth: Option<&'a crate::AuthTokens>,
 }
 
 /// Substitutes variables and reads `< file` includes (relative to the request
@@ -102,7 +301,7 @@ pub fn prepare(
 ) -> IdeResult<PreparedRequest> {
     let request_vars = HashMap::new();
     let dynamic = Rc::new(RefCell::new(HashMap::new()));
-    prepare_with(
+    Ok(prepare_with(
         raw,
         &Substitution {
             budget: Default::default(),
@@ -114,34 +313,59 @@ pub fn prepare(
             request_vars: &request_vars,
             dynamic: &dynamic,
             overrides: &[],
+            auth: None,
         },
-    )
+    )?
+    .0)
 }
 
-pub(crate) fn prepare_with(raw: &RawRequest, sub: &Substitution<'_>) -> IdeResult<PreparedRequest> {
+pub(crate) fn prepare_with(
+    raw: &RawRequest,
+    sub: &Substitution<'_>,
+) -> IdeResult<(PreparedRequest, Option<(String, bool)>)> {
     let resolver = resolver_for(sub, raw);
     let mut missing = BTreeSet::new();
     let url = resolver.substitute(&raw.block.url, &mut missing);
     let mut headers = substituted_headers(raw, &resolver, &mut missing);
     resolver.budget.check()?;
     let body = fill_body(&raw.body, &headers, &resolver, sub.base_dir, &mut missing, false)?;
+    let redirect = raw.response_redirect.as_ref().map(|r| (resolver.substitute(&r.path, &mut missing), r.overwrite));
     resolver.budget.check()?;
     if !missing.is_empty() {
         let names: Vec<_> = missing.into_iter().collect();
-        let hint = if sub.env.is_none() { " (no environment selected)" } else { "" };
+        let hint = if names.iter().any(|name| crate::auth::reference(name).is_some()) {
+            // `auth::plan` finds every reference but those a script makes.
+            " ($auth.token works in the request and in environment files, not in variables a script sets)"
+        } else if sub.env.is_none() {
+            " (no environment selected)"
+        } else {
+            ""
+        };
         return Err(IdeError::invalid(format!("unresolved variable(s): {}{hint}", names.join(", "))));
     }
     let url = finalize_url(&url, &headers)?;
-    if !raw.body.is_empty() {
+    // A gRPC body is the message as JSON, not what goes on the wire.
+    if !raw.body.is_empty() && raw.block.method != crate::grpc::METHOD {
         infer_json_content_type(raw, &mut headers, &body);
     }
-    Ok(PreparedRequest {
-        name: raw.block.name.clone(),
-        method: raw.block.method.clone(),
-        url,
-        headers,
-        body: (!raw.body.is_empty()).then_some(body),
-    })
+    Ok((
+        PreparedRequest {
+            name: raw.block.name.clone(),
+            method: raw.block.method.clone(),
+            url,
+            headers,
+            body: (!raw.body.is_empty()).then_some(body),
+        },
+        redirect,
+    ))
+}
+
+/// The parts of a request whose variables [`prepare_with`] substitutes.
+pub(crate) fn templates(raw: &RawRequest) -> impl Iterator<Item = &str> {
+    let headers = raw.headers.iter().map(|(_, value)| value);
+    let body = raw.body.iter().map(|(BodyPart::Text(text) | BodyPart::File(text))| text);
+    let redirect = raw.response_redirect.iter().map(|redirect| &redirect.path);
+    std::iter::once(&raw.block.url).chain(headers).chain(body).chain(redirect).map(String::as_str)
 }
 
 /// Infers `Content-Type: application/json` for a headerless inline JSON object or array body
@@ -170,6 +394,7 @@ fn resolver_for<'a>(sub: &'a Substitution<'_>, raw: &RawRequest) -> Resolver<'a>
         env_first: sub.env.is_some(),
         dynamic: (!raw.pre_scripts.is_empty()).then(|| Rc::clone(sub.dynamic)),
         overrides: sub.overrides,
+        auth: sub.auth,
         budget: Rc::clone(&sub.budget),
     }
 }
@@ -395,27 +620,212 @@ fn form_parts(parts: &[BodyPart], budget: &crate::budget::Budget) -> IdeResult<V
     Ok(runs)
 }
 
+/// Header-only content-type classification: `Some(true)` for text, `Some(false)` for known
+/// binary, `None` when the first body bytes decide.
+fn classify_content_type(content_type: Option<&str>) -> Option<bool> {
+    let ct = content_type?.to_ascii_lowercase();
+    if ct.starts_with("text/")
+        || ["json", "xml", "html", "javascript", "x-www-form-urlencoded", "yaml", "csv", "graphql"]
+            .iter()
+            .any(|k| ct.contains(k))
+    {
+        return Some(true);
+    }
+    if ct.starts_with("image/")
+        || ct.starts_with("audio/")
+        || ct.starts_with("video/")
+        || ct.starts_with("font/")
+        || ct.contains("octet-stream")
+        || [
+            "application/pdf",
+            "application/zip",
+            "application/gzip",
+            "application/x-gzip",
+            "application/x-tar",
+            "application/x-7z-compressed",
+            "application/x-rar-compressed",
+            "application/wasm",
+            "application/msword",
+            "application/vnd.",
+        ]
+        .iter()
+        .any(|k| ct.starts_with(k))
+    {
+        return Some(false);
+    }
+    None
+}
+
 fn looks_textual(content_type: Option<&str>, bytes: &[u8]) -> bool {
-    if let Some(ct) = content_type {
-        let ct = ct.to_ascii_lowercase();
-        if ct.starts_with("text/")
-            || ["json", "xml", "html", "javascript", "x-www-form-urlencoded", "yaml", "csv", "graphql"]
-                .iter()
-                .any(|k| ct.contains(k))
-        {
-            return true;
-        }
-        if ct.starts_with("image/")
-            || ct.starts_with("audio/")
-            || ct.starts_with("video/")
-            || ct.contains("octet-stream")
-        {
-            return false;
-        }
+    if let Some(textual) = classify_content_type(content_type) {
+        return textual;
     }
     // Valid text in the declared encoding (UTF-8 when none) up to a possibly cut last character.
     let encoding = content_type.and_then(charset::from_content_type).unwrap_or(encoding_rs::UTF_8);
     charset::starts_as_text(encoding, &bytes[..bytes.len().min(4096)])
+}
+
+fn has_attachment_disposition(headers: &[(String, String)]) -> bool {
+    headers.iter().any(|(k, v)| {
+        k.eq_ignore_ascii_case("content-disposition")
+            && v.split(';').next().is_some_and(|head| head.trim().eq_ignore_ascii_case("attachment"))
+    })
+}
+
+/// Deletes an incomplete output or temp file when a download errors out or is cancelled.
+struct TempCleanup {
+    path: Option<PathBuf>,
+}
+
+impl TempCleanup {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TempCleanup {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Candidate path for `>>` without overwrite: `n == 0` is `path` itself; `n >= 1` inserts `-n`
+/// before the extension (`out.pdf` → `out-1.pdf`).
+fn numbered_path(path: &Path, n: u32) -> PathBuf {
+    if n == 0 {
+        return path.to_path_buf();
+    }
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("response");
+    let file_name = match path.extension().and_then(|e| e.to_str()) {
+        Some(ext) => format!("{stem}-{n}.{ext}"),
+        None => format!("{stem}-{n}"),
+    };
+    path.with_file_name(file_name)
+}
+
+/// Streams a `>>` / `>>!` response body directly to disk, avoiding partial/corrupt files on error.
+struct RedirectWriter {
+    writer: BufWriter<tokio::fs::File>,
+    temp_path: Option<PathBuf>,
+    final_path: PathBuf,
+    cleanup: TempCleanup,
+}
+
+impl RedirectWriter {
+    async fn open(redirect: &PreparedRedirect) -> IdeResult<Self> {
+        let target = redirect.path.clone();
+        let overwrite = redirect.overwrite;
+        tokio::task::spawn_blocking(move || {
+            if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)?;
+            }
+            if overwrite {
+                let name = format!(".openidea-http-{}.tmp", uuid::Uuid::new_v4().simple());
+                let temp = target.with_file_name(name);
+                let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+                let cleanup = TempCleanup::new(temp.clone());
+                Ok(Self {
+                    writer: BufWriter::new(tokio::fs::File::from_std(file)),
+                    temp_path: Some(temp),
+                    final_path: target,
+                    cleanup,
+                })
+            } else {
+                for n in 0..10_000u32 {
+                    let candidate = numbered_path(&target, n);
+                    match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+                        Ok(file) => {
+                            let cleanup = TempCleanup::new(candidate.clone());
+                            return Ok(Self {
+                                writer: BufWriter::new(tokio::fs::File::from_std(file)),
+                                temp_path: None,
+                                final_path: candidate,
+                                cleanup,
+                            });
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(e) => return Err(IdeError::from(e)),
+                    }
+                }
+                Err(IdeError::new(
+                    ide_core::error::ErrorKind::Io,
+                    format!("too many existing files matching `{}`", target.display()),
+                ))
+            }
+        })
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))?
+    }
+
+    async fn write_chunk(&mut self, chunk: &[u8]) -> IdeResult<()> {
+        self.writer.write_all(chunk).await.map_err(IdeError::from)
+    }
+
+    async fn finish(mut self) -> IdeResult<PathBuf> {
+        self.writer.flush().await.map_err(IdeError::from)?;
+        drop(self.writer);
+        if let Some(temp) = self.temp_path.take() {
+            tokio::fs::rename(&temp, &self.final_path).await.map_err(IdeError::from)?;
+        }
+        self.cleanup.disarm();
+        Ok(self.final_path)
+    }
+}
+
+/// Writes a response body received in full to its `>>` / `>>!` target.
+pub(crate) async fn save_body(redirect: &PreparedRedirect, body: &str) -> IdeResult<IpcPath> {
+    let mut writer = RedirectWriter::open(redirect).await?;
+    writer.write_chunk(body.as_bytes()).await?;
+    writer.finish().await.map(IpcPath::from)
+}
+
+/// Streams binary or truncated raw response bytes to a private `<history_dir>/<id>.bin` sidecar
+/// so the user can download/save the exact file after the request completes.
+struct RawHistoryWriter {
+    writer: BufWriter<tokio::fs::File>,
+    temp_path: PathBuf,
+    final_path: PathBuf,
+    cleanup: TempCleanup,
+}
+
+impl RawHistoryWriter {
+    async fn open(dir: PathBuf, id: String) -> IdeResult<Self> {
+        tokio::task::spawn_blocking(move || {
+            crate::history::create_private_dir(&dir)?;
+            let final_path = dir.join(format!("{id}.bin"));
+            let temp_path = dir.join(format!("{id}.bin.tmp"));
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let file = opts.open(&temp_path)?;
+            let cleanup = TempCleanup::new(temp_path.clone());
+            Ok(Self { writer: BufWriter::new(tokio::fs::File::from_std(file)), temp_path, final_path, cleanup })
+        })
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))?
+    }
+
+    async fn write_chunk(&mut self, chunk: &[u8]) -> IdeResult<()> {
+        self.writer.write_all(chunk).await.map_err(IdeError::from)
+    }
+
+    async fn finish(mut self) -> IdeResult<()> {
+        self.writer.flush().await.map_err(IdeError::from)?;
+        drop(self.writer);
+        tokio::fs::rename(&self.temp_path, &self.final_path).await.map_err(IdeError::from)?;
+        self.cleanup.disarm();
+        Ok(())
+    }
 }
 
 /// Whether `url` has the same origin (scheme, host, and port) as `original`.
@@ -423,6 +833,36 @@ fn same_origin(original: &reqwest::Url, url: &reqwest::Url) -> bool {
     url.scheme() == original.scheme()
         && url.host_str() == original.host_str()
         && url.port_or_known_default() == original.port_or_known_default()
+}
+
+/// `headers` as sent to `url`: the sensitive ones dropped unless `keep_sensitive`, and the jar's
+/// cookies for `url` added to the `Cookie` header.
+fn headers_to(
+    headers: &[(String, String)],
+    cookies: &RequestCookies,
+    url: &reqwest::Url,
+    keep_sensitive: bool,
+) -> Vec<(String, String)> {
+    let mut headers: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(k, _)| keep_sensitive || !SENSITIVE_HEADERS.iter().any(|s| k.eq_ignore_ascii_case(s)))
+        .cloned()
+        .collect();
+    let written: Vec<&str> =
+        headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("cookie")).map(|(_, v)| v.as_str()).collect();
+    if let Some(cookie) = cookies.header(url, (!written.is_empty()).then(|| written.join("; ")).as_deref()) {
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case("cookie"));
+        headers.push(("Cookie".to_owned(), cookie));
+    }
+    headers
+}
+
+/// `req`'s headers as its first hop sends them, for the history.
+pub(crate) fn sent_headers(req: &PreparedRequest, cookies: &RequestCookies) -> Vec<(String, String)> {
+    match req.url.parse() {
+        Ok(url) => headers_to(&req.headers, cookies, &url, true),
+        Err(_) => req.headers.clone(),
+    }
 }
 
 /// The request for one hop: `req`'s headers and body against `url`, the
@@ -433,15 +873,13 @@ fn request_to(
     method: &reqwest::Method,
     req: &PreparedRequest,
     body: Option<&RequestBody>,
+    cookies: &RequestCookies,
     original: &reqwest::Url,
     url: &reqwest::Url,
 ) -> IdeResult<reqwest::Request> {
-    let keep_sensitive = same_origin(original, url);
     let mut builder = client.request(method.clone(), url.clone());
-    for (k, v) in &req.headers {
-        if keep_sensitive || !SENSITIVE_HEADERS.iter().any(|s| k.eq_ignore_ascii_case(s)) {
-            builder = builder.header(k, v);
-        }
+    for (k, v) in headers_to(&req.headers, cookies, url, same_origin(original, url)) {
+        builder = builder.header(k, v);
     }
     if let Some(body) = body {
         builder = builder.body(body.to_bytes());
@@ -458,20 +896,49 @@ pub(crate) fn check_sendable(req: &PreparedRequest) -> IdeResult<()> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err(IdeError::invalid(format!("invalid request: unsupported URL scheme {}", url.scheme())));
     }
-    request_to(&client, &method, req, None, &url, &url).map(drop)
+    request_to(&client, &method, req, None, &RequestCookies::default(), &url, &url).map(drop)
 }
 
-/// Sends `request`; cancelled when `cancel` fires.
-async fn send(
-    client: &reqwest::Client,
-    request: reqwest::Request,
+/// What `step` of the exchange returns; fails when it takes longer than `timeout`, cancelled when
+/// `cancel` fires.
+async fn receive<T>(
+    step: impl Future<Output = reqwest::Result<T>>,
+    timeout: Duration,
+    tags: &RequestTags,
     cancel: &CancellationToken,
-) -> IdeResult<reqwest::Response> {
-    let send = client.execute(request);
+) -> IdeResult<T> {
+    let failed = |message| IdeError::new(ide_core::error::ErrorKind::Io, message);
     tokio::select! {
-        r = send => r.map_err(|e| IdeError::new(ide_core::error::ErrorKind::Io, describe(&e))),
+        r = step => r.map_err(|e| failed(describe(&e))),
+        () = sleep_timeout(timeout) => Err(failed(no_data_message(timeout, tags))),
         () = cancel.cancelled() => Err(IdeError::cancelled()),
     }
+}
+
+async fn sleep_timeout(timeout: Duration) {
+    if timeout == Duration::MAX {
+        std::future::pending::<()>().await;
+    } else {
+        tokio::time::sleep(timeout).await;
+    }
+}
+
+/// Computes the next chunk read deadline, ignoring `Duration::MAX` (no timeout).
+fn next_deadline(timeout: Option<Duration>) -> Option<tokio::time::Instant> {
+    timeout.filter(|&d| d != Duration::MAX).and_then(|d| tokio::time::Instant::now().checked_add(d))
+}
+
+async fn sleep_until_opt(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+enum StreamBodyKind {
+    Text(charset::StreamDecoder),
+    Binary,
+    Pending,
 }
 
 /// Sends `req`, following redirects the way IntelliJ's HTTP Client does:
@@ -480,9 +947,43 @@ async fn send(
 /// so a `POST` redirected to `https` on the same host is re-sent as a `POST`.
 /// Sensitive headers (Authorization, cookies, proxy credentials) are not
 /// re-sent across hosts. The followed hops are reported in the response.
-/// Cancelled when `cancel` fires.
-pub async fn execute(req: &PreparedRequest, cancel: &CancellationToken) -> IdeResult<HttpResponse> {
-    let client = crate::client::shared_without_redirects()?;
+/// Every hop sends the `cookies` that match it and adds the ones it receives.
+/// The server's certificate goes unchecked without `verify_certificate`.
+/// `tags` turn the redirects off and limit the waiting. Cancelled when `cancel` fires.
+pub async fn execute(
+    req: &PreparedRequest,
+    cookies: &mut RequestCookies,
+    verify_certificate: bool,
+    tags: &RequestTags,
+    cancel: &CancellationToken,
+) -> IdeResult<HttpResponse> {
+    let outcome =
+        execute_with_sink(req, cookies, verify_certificate, tags, cancel, ResponseSink::default(), None).await?;
+    Ok(outcome.response)
+}
+
+/// Like [`execute`], also writing the body where `sink` says. With `stream` (the request as sent
+/// and the receiver) it emits [`HttpStreamEvent::Head`] once response headers arrive and
+/// [`HttpStreamEvent::Chunk`] as body bytes arrive, and cancelling or a mid-body error after the
+/// headers preserves the partial response received so far instead of discarding it. Without a
+/// `>>` / `>>!` redirect, the body is not read past [`MAX_RAW_HISTORY_BODY`].
+pub(crate) async fn execute_with_sink(
+    req: &PreparedRequest,
+    cookies: &mut RequestCookies,
+    verify_certificate: bool,
+    tags: &RequestTags,
+    cancel: &CancellationToken,
+    sink: ResponseSink<'_>,
+    stream: Option<(&PreparedRequest, &(dyn Fn(HttpStreamEvent) + Send + Sync))>,
+) -> IdeResult<StreamedResponse> {
+    let on_event = stream.map(|(_, emit)| emit);
+    let client = if let Some(timeout) = tags.connection_timeout {
+        crate::client::with_connect_timeout(timeout, verify_certificate)?
+    } else if verify_certificate {
+        crate::client::shared_without_redirects()?
+    } else {
+        crate::client::shared_unverified()?
+    };
     let method = reqwest::Method::from_bytes(req.method.as_bytes())
         .map_err(|_| IdeError::invalid(format!("invalid method {}", req.method)))?;
     let original = req.url.parse::<reqwest::Url>().map_err(|e| IdeError::invalid(format!("invalid request: {e}")))?;
@@ -493,10 +994,12 @@ pub async fn execute(req: &PreparedRequest, cancel: &CancellationToken) -> IdeRe
     let started = Instant::now();
     let mut response;
     loop {
-        let request = request_to(&client, &method, req, body, &original, &url)?;
-        response = send(&client, request, cancel).await?;
+        let request = request_to(&client, &method, req, body, cookies, &original, &url)?;
+        let uploaded = request.body().and_then(|body| body.as_bytes()).map_or(0, <[u8]>::len);
+        response = receive(client.execute(request), header_read_idle(tags, uploaded), tags, cancel).await?;
+        cookies.receive(&url, response.headers());
         let status = response.status();
-        if redirects.len() >= MAX_REDIRECTS || !REDIRECT_STATUSES.contains(&status.as_u16()) {
+        if tags.no_redirect || redirects.len() >= MAX_REDIRECTS || !REDIRECT_STATUSES.contains(&status.as_u16()) {
             break;
         }
         let next = response
@@ -523,6 +1026,7 @@ pub async fn execute(req: &PreparedRequest, cancel: &CancellationToken) -> IdeRe
     }
     let ttfb = started.elapsed();
     let status = response.status();
+    let status_text = status.canonical_reason().unwrap_or("").to_owned();
     let version = format!("{:?}", response.version());
     let headers: Vec<(String, String)> = response
         .headers()
@@ -531,34 +1035,299 @@ pub async fn execute(req: &PreparedRequest, cancel: &CancellationToken) -> IdeRe
         .collect();
     let content_type =
         response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    // `None` when the length is unknown or the body is decoded (gzip and the like), so the
+    // header's compressed length is not used as the decompressed size.
+    let declared_size = response.content_length();
+    let ct_class = classify_content_type(content_type.as_deref());
+    let known_binary = ct_class == Some(false);
+    let attachment = has_attachment_disposition(&headers);
+
+    let mut redirect_writer = match sink.redirect {
+        Some(target) => Some(RedirectWriter::open(target).await?),
+        None => None,
+    };
+    let mut raw_writer = if redirect_writer.is_none()
+        && (known_binary || attachment)
+        && let Some((dir, id)) = sink.history_raw
+    {
+        match RawHistoryWriter::open(dir.to_path_buf(), id.to_owned()).await {
+            Ok(w) => Some(w),
+            Err(e) => {
+                tracing::warn!("http raw history: {}", e.message);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mut raw_disabled = false;
+
+    let streaming = on_event.is_some();
+    if let Some((sent_request, emit)) = stream {
+        emit(HttpStreamEvent::Head {
+            request: Box::new(sent_request.clone()),
+            status: status.as_u16(),
+            status_text: status_text.clone(),
+            version: version.clone(),
+            headers: headers.clone(),
+            content_type: content_type.clone(),
+            redirects: redirects.clone(),
+            ttfb_ms: ttfb.as_secs_f64() * 1000.0,
+            binary: ct_class == Some(false),
+        });
+    }
+
+    let mut body_kind = match ct_class {
+        Some(true) => StreamBodyKind::Text(charset::StreamDecoder::new(content_type.as_deref())),
+        Some(false) => StreamBodyKind::Binary,
+        None => StreamBodyKind::Pending,
+    };
     let mut bytes = Vec::new();
     let mut size = 0usize;
+    let mut pending_text = String::new();
+    let mut pending_dirty = false;
+    let mut last_emit: Option<Instant> = None;
+    let mut stopped = false;
+    let mut capped = false;
+    let mut stream_error: Option<String> = None;
+    let body_idle = body_read_idle(tags, status, response.headers(), content_type.as_deref());
+    let mut chunk_deadline = next_deadline(body_idle);
+
+    // Known binary bodies are never kept for the viewer, so nothing of them is cut.
+    let kept = |size: usize, len: usize| if known_binary { size } else { len };
+
+    let emit_chunk = |emit: &(dyn Fn(HttpStreamEvent) + Send + Sync),
+                      pending_text: &mut String,
+                      pending_dirty: &mut bool,
+                      last_emit: &mut Option<Instant>,
+                      size: usize,
+                      kept: usize| {
+        let text = (!pending_text.is_empty()).then(|| std::mem::take(pending_text));
+        *pending_dirty = false;
+        *last_emit = Some(Instant::now());
+        emit(HttpStreamEvent::Chunk {
+            text,
+            size: size as f64,
+            truncated: size > kept,
+            elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+        });
+    };
+
     loop {
-        let chunk = tokio::select! {
-            c = response.chunk() => c.map_err(|e| IdeError::new(ide_core::error::ErrorKind::Io, describe(&e)))?,
-            () = cancel.cancelled() => return Err(IdeError::cancelled()),
+        let flush_at = if streaming && pending_dirty {
+            Some(tokio::time::Instant::from_std(last_emit.unwrap_or(started) + STREAM_FLUSH_INTERVAL))
+        } else {
+            None
         };
-        let Some(chunk) = chunk else { break };
+        let chunk_res = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                // Headers have arrived: keep what was received, streaming or not.
+                stopped = true;
+                break;
+            }
+            r = response.chunk() => r,
+            () = sleep_until_opt(flush_at), if flush_at.is_some() => {
+                if let Some(emit) = on_event {
+                    emit_chunk(emit, &mut pending_text, &mut pending_dirty, &mut last_emit, size, kept(size, bytes.len()));
+                }
+                continue;
+            }
+            () = sleep_until_opt(chunk_deadline), if chunk_deadline.is_some() => {
+                let message = no_data_message(body_idle.unwrap(), tags);
+                if !streaming {
+                    return Err(IdeError::new(ide_core::error::ErrorKind::Io, message));
+                }
+                stream_error = Some(message);
+                break;
+            }
+        };
+        let chunk = match chunk_res {
+            Err(e) => {
+                let message = describe(&e);
+                if !streaming {
+                    return Err(IdeError::new(ide_core::error::ErrorKind::Io, message));
+                }
+                stream_error = Some(message);
+                break;
+            }
+            Ok(None) => break,
+            Ok(Some(chunk)) => chunk,
+        };
+        chunk_deadline = next_deadline(body_idle);
+        if chunk.is_empty() {
+            continue;
+        }
         size += chunk.len();
-        if bytes.len() < MAX_BODY {
+        if let Some(writer) = redirect_writer.as_mut() {
+            writer.write_chunk(&chunk).await?;
+        } else if !raw_disabled && sink.history_raw.is_some() {
+            if size > MAX_RAW_HISTORY_BODY {
+                raw_writer = None;
+                raw_disabled = true;
+            } else {
+                if let Some(writer) = raw_writer.as_mut() {
+                    if let Err(e) = writer.write_chunk(&chunk).await {
+                        tracing::warn!("http raw history: {}", e.message);
+                        raw_writer = None;
+                        raw_disabled = true;
+                    }
+                } else {
+                    let crossed_cap = size > MAX_BODY;
+                    let sniffed_binary = ct_class.is_none() && bytes.is_empty() && !chunk.is_empty() && {
+                        let encoding =
+                            content_type.as_deref().and_then(charset::from_content_type).unwrap_or(encoding_rs::UTF_8);
+                        !charset::starts_as_text(encoding, &chunk[..chunk.len().min(4096)])
+                    };
+                    if (crossed_cap || sniffed_binary)
+                        && let Some((dir, id)) = sink.history_raw
+                    {
+                        match RawHistoryWriter::open(dir.to_path_buf(), id.to_owned()).await {
+                            Ok(mut writer) => {
+                                let write_res = async {
+                                    if !bytes.is_empty() {
+                                        writer.write_chunk(&bytes).await?;
+                                    }
+                                    writer.write_chunk(&chunk).await
+                                }
+                                .await;
+                                match write_res {
+                                    Ok(()) => raw_writer = Some(writer),
+                                    Err(e) => {
+                                        tracing::warn!("http raw history: {}", e.message);
+                                        raw_disabled = true;
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!("http raw history: {}", e.message);
+                                raw_disabled = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let take = if !known_binary && bytes.len() < MAX_BODY {
             let take = chunk.len().min(MAX_BODY - bytes.len());
             bytes.extend_from_slice(&chunk[..take]);
+            take
+        } else {
+            0
+        };
+        if let Some(emit) = on_event {
+            if take > 0 {
+                let slice = &chunk[..take];
+                if matches!(body_kind, StreamBodyKind::Pending) {
+                    let encoding =
+                        content_type.as_deref().and_then(charset::from_content_type).unwrap_or(encoding_rs::UTF_8);
+                    body_kind = if charset::starts_as_text(encoding, &slice[..slice.len().min(4096)]) {
+                        StreamBodyKind::Text(charset::StreamDecoder::new(content_type.as_deref()))
+                    } else {
+                        StreamBodyKind::Binary
+                    };
+                }
+                if let StreamBodyKind::Text(decoder) = &mut body_kind {
+                    pending_text.push_str(&decoder.push(slice));
+                }
+            }
+            pending_dirty = true;
+            let due = last_emit.is_none_or(|at| at.elapsed() >= STREAM_FLUSH_INTERVAL)
+                || pending_text.len() >= STREAM_FLUSH_BYTES;
+            if due {
+                emit_chunk(emit, &mut pending_text, &mut pending_dirty, &mut last_emit, size, kept(size, bytes.len()));
+            }
+        }
+        // Past the history cap nothing is kept unless `>>` / `>>!` is writing the file.
+        if redirect_writer.is_none() && size > MAX_RAW_HISTORY_BODY {
+            capped = true;
+            break;
         }
     }
+
+    if let Some(emit) = on_event {
+        if let StreamBodyKind::Text(decoder) = &mut body_kind {
+            let tail = decoder.finish();
+            if !tail.is_empty() {
+                pending_text.push_str(&tail);
+                pending_dirty = true;
+            }
+        }
+        if pending_dirty {
+            emit_chunk(emit, &mut pending_text, &mut pending_dirty, &mut last_emit, size, kept(size, bytes.len()));
+        }
+    }
+
+    // Only a response received in full is kept on disk; the writers delete their files when dropped.
+    let complete = !stopped && stream_error.is_none();
+    if !complete {
+        redirect_writer = None;
+        raw_writer = None;
+        raw_disabled = true;
+    }
+    let saved_to = match redirect_writer {
+        Some(writer) => Some(IpcPath::from(writer.finish().await?)),
+        None => None,
+    };
+    let is_textual = !known_binary && looks_textual(content_type.as_deref(), &bytes);
+    // Catch an unknown-Content-Type binary body whose non-text bytes appeared after the first chunk.
+    if saved_to.is_none()
+        && raw_writer.is_none()
+        && !raw_disabled
+        && !is_textual
+        && size <= MAX_RAW_HISTORY_BODY
+        && let Some((dir, id)) = sink.history_raw
+    {
+        match RawHistoryWriter::open(dir.to_path_buf(), id.to_owned()).await {
+            Ok(mut writer) => {
+                if writer.write_chunk(&bytes).await.is_ok() {
+                    raw_writer = Some(writer);
+                }
+            }
+            Err(e) => tracing::warn!("http raw history: {}", e.message),
+        }
+    }
+    let raw_body_saved = match raw_writer {
+        Some(writer) => match writer.finish().await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("http raw history: {}", e.message);
+                false
+            }
+        },
+        None => false,
+    };
+
     let total = started.elapsed();
-    let body = looks_textual(content_type.as_deref(), &bytes).then(|| charset::decode(content_type.as_deref(), &bytes));
-    Ok(HttpResponse {
-        status: status.as_u16(),
-        status_text: status.canonical_reason().unwrap_or("").to_owned(),
-        version,
-        headers,
-        content_type,
-        redirects,
-        body,
-        size: size as f64,
-        truncated: size > bytes.len(),
-        ttfb_ms: ttfb.as_secs_f64() * 1000.0,
-        total_ms: total.as_secs_f64() * 1000.0,
+    let body = is_textual.then(|| charset::decode(content_type.as_deref(), &bytes));
+    let (reported_size, size_at_least) = if capped {
+        match declared_size {
+            Some(len) => (len as f64, false),
+            None => (size as f64, true),
+        }
+    } else {
+        (size as f64, false)
+    };
+    Ok(StreamedResponse {
+        response: HttpResponse {
+            status: status.as_u16(),
+            status_text,
+            version,
+            headers,
+            content_type,
+            redirects,
+            body,
+            size: reported_size,
+            size_at_least,
+            truncated: is_textual && size > bytes.len(),
+            saved_to,
+            raw_body_saved,
+            stopped,
+            ttfb_ms: ttfb.as_secs_f64() * 1000.0,
+            total_ms: total.as_secs_f64() * 1000.0,
+            grpc: None,
+        },
+        error: stream_error,
     })
 }
 
@@ -829,7 +1598,9 @@ mod tests {
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: Some("{}".into()),
         };
-        let r = execute(&req, &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), true, &RequestTags::default(), &CancellationToken::new())
+            .await
+            .unwrap();
         assert_eq!(r.status, 201);
         assert_eq!(r.status_text, "Created");
         assert_eq!(r.body.as_deref(), Some("{\"ok\":true}"));
@@ -860,7 +1631,8 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             c.cancel();
         });
-        let err = execute(&req, &cancel).await.unwrap_err();
+        let err =
+            execute(&req, &mut RequestCookies::default(), true, &RequestTags::default(), &cancel).await.unwrap_err();
         assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
     }
 
@@ -877,7 +1649,10 @@ mod tests {
                 headers: vec![("Content-Type".into(), "application/json".into())],
                 body: Some("{\"a\":1}".into()),
             };
-            let r = execute(&req, &CancellationToken::new()).await.unwrap();
+            let r =
+                execute(&req, &mut RequestCookies::default(), true, &RequestTags::default(), &CancellationToken::new())
+                    .await
+                    .unwrap();
             let seen = server.await.unwrap();
             let (head, body) = &seen[1];
             assert_eq!(head.lines().next().unwrap(), "POST /landing HTTP/1.1", "{status_line}");
@@ -908,7 +1683,9 @@ mod tests {
             headers: vec![],
             body: Some("{\"a\":1}".into()),
         };
-        let r = execute(&req, &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), true, &RequestTags::default(), &CancellationToken::new())
+            .await
+            .unwrap();
         let seen = server.await.unwrap();
         assert_eq!(seen[1].0.lines().next().unwrap(), "GET /after HTTP/1.1");
         assert_eq!(seen[1].1, "");
@@ -931,7 +1708,9 @@ mod tests {
             headers: vec![("Authorization".into(), "Bearer secret".into())],
             body: None,
         };
-        execute(&req, &CancellationToken::new()).await.unwrap();
+        execute(&req, &mut RequestCookies::default(), true, &RequestTags::default(), &CancellationToken::new())
+            .await
+            .unwrap();
         let seen = server.await.unwrap();
         assert!(seen[1].0.to_ascii_lowercase().contains("authorization: bearer secret"), "{}", seen[1].0);
     }
@@ -952,7 +1731,9 @@ mod tests {
             headers: vec![("Authorization".into(), "Bearer secret".into())],
             body: Some("{\"a\":1}".into()),
         };
-        let r = execute(&req, &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), true, &RequestTags::default(), &CancellationToken::new())
+            .await
+            .unwrap();
         let seen_a = server_a.await.unwrap();
         let seen_b = server_b.await.unwrap();
         assert!(seen_a[0].0.to_ascii_lowercase().contains("authorization: bearer secret"), "{}", seen_a[0].0);
@@ -976,7 +1757,9 @@ mod tests {
             headers: vec![("Authorization".into(), "Bearer secret".into())],
             body: None,
         };
-        let r = execute(&req, &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), true, &RequestTags::default(), &CancellationToken::new())
+            .await
+            .unwrap();
         let seen_a = server_a.await.unwrap();
         let seen_b = server_b.await.unwrap();
         assert!(seen_a[0].0.to_ascii_lowercase().contains("authorization: bearer secret"), "{}", seen_a[0].0);
@@ -1004,7 +1787,9 @@ mod tests {
             headers: vec![],
             body: None,
         };
-        let r = execute(&req, &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), true, &RequestTags::default(), &CancellationToken::new())
+            .await
+            .unwrap();
         let seen = server.await.unwrap();
         assert_eq!(r.status, 301);
         assert_eq!(r.status_text, "Moved Permanently");
@@ -1027,7 +1812,9 @@ mod tests {
             headers: vec![],
             body: None,
         };
-        let r = execute(&req, &CancellationToken::new()).await.unwrap();
+        let r = execute(&req, &mut RequestCookies::default(), true, &RequestTags::default(), &CancellationToken::new())
+            .await
+            .unwrap();
         let seen = server.await.unwrap();
         assert_eq!(r.status, 200);
         assert_eq!(r.body.as_deref(), Some("end"));
@@ -1054,5 +1841,249 @@ mod tests {
         );
         assert!(head.to_ascii_lowercase().contains("\r\naccept: */*"), "{head}");
         assert_eq!(exchange.response.unwrap().status, 200);
+    }
+
+    struct IdleOverride {
+        _lock: parking_lot::MutexGuard<'static, ()>,
+    }
+
+    impl IdleOverride {
+        fn hold() -> Self {
+            static LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+            Self { _lock: LOCK.lock() }
+        }
+
+        fn millis(ms: u64) -> Self {
+            let held = Self::hold();
+            READ_IDLE_OVERRIDE_MS.store(ms, std::sync::atomic::Ordering::SeqCst);
+            held
+        }
+    }
+
+    impl Drop for IdleOverride {
+        fn drop(&mut self) {
+            READ_IDLE_OVERRIDE_MS.store(0, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    fn headers_of(pairs: &[(&str, &str)]) -> reqwest::header::HeaderMap {
+        let mut headers = reqwest::header::HeaderMap::new();
+        for (name, value) in pairs {
+            headers.append(
+                reqwest::header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                reqwest::header::HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn default_idle_is_sixty_seconds_and_quiet_streams_are_recognised() {
+        let _idle = IdleOverride::hold();
+        assert_eq!(DEFAULT_READ_IDLE, Duration::from_secs(60));
+        assert_eq!(header_read_idle(&RequestTags::default(), 1000), Duration::from_secs(60));
+        assert_eq!(header_read_idle(&RequestTags::default(), 16 * 1024 * 1024), Duration::from_secs(60 + 1024));
+        let limited = RequestTags { timeout: Some(Duration::from_secs(5)), ..RequestTags::default() };
+        assert_eq!(header_read_idle(&limited, 16 * 1024 * 1024), Duration::from_secs(5));
+        let sse = headers_of(&[("content-type", "text/event-stream; charset=utf-8")]);
+        assert!(quiet_stream(reqwest::StatusCode::OK, &sse, Some("text/event-stream; charset=utf-8")));
+        assert_eq!(
+            body_read_idle(
+                &RequestTags::default(),
+                reqwest::StatusCode::OK,
+                &sse,
+                Some("text/event-stream; charset=utf-8")
+            ),
+            None
+        );
+        let tagged = RequestTags { timeout: Some(Duration::from_millis(200)), ..RequestTags::default() };
+        assert_eq!(
+            body_read_idle(&tagged, reqwest::StatusCode::OK, &sse, Some("text/event-stream")),
+            Some(Duration::from_millis(200))
+        );
+        let grpc = headers_of(&[("content-type", "application/grpc")]);
+        assert!(quiet_stream(reqwest::StatusCode::OK, &grpc, Some("application/grpc+proto")));
+        let ws = headers_of(&[("upgrade", "websocket")]);
+        assert!(quiet_stream(reqwest::StatusCode::SWITCHING_PROTOCOLS, &ws, None));
+        let json = headers_of(&[("content-type", "application/json")]);
+        assert!(!quiet_stream(reqwest::StatusCode::OK, &json, Some("application/json")));
+        assert_eq!(
+            body_read_idle(&RequestTags::default(), reqwest::StatusCode::OK, &json, Some("application/json")),
+            Some(Duration::from_secs(60))
+        );
+    }
+
+    /// Serves `head` (and optional first body bytes), then stays silent.
+    async fn serve_then_stall(head: &'static str, first: &'static [u8]) -> std::net::SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket.write_all(head.as_bytes()).await;
+                if !first.is_empty() {
+                    let _ = socket.write_all(first).await;
+                }
+                std::future::pending::<()>().await;
+            }
+        });
+        addr
+    }
+
+    async fn serve_parts(parts: Vec<(Duration, Vec<u8>)>) -> std::net::SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                for (delay, part) in &parts {
+                    tokio::time::sleep(*delay).await;
+                    if socket.write_all(part).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        addr
+    }
+
+    fn get(addr: std::net::SocketAddr) -> PreparedRequest {
+        PreparedRequest {
+            name: None,
+            method: "GET".into(),
+            url: format!("http://{addr}/"),
+            headers: vec![],
+            body: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn default_idle_timeout_fails_a_silent_response() {
+        let _idle = IdleOverride::millis(200);
+        let addr = serve_then_stall("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n", b"ab").await;
+        let started = Instant::now();
+        let err = execute(
+            &get(addr),
+            &mut RequestCookies::default(),
+            true,
+            &RequestTags::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert_eq!(err.message, "no data from the server for 200ms");
+    }
+
+    #[tokio::test]
+    async fn default_idle_timeout_fails_when_headers_never_arrive() {
+        let _idle = IdleOverride::millis(200);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _conn = listener.accept().await;
+            std::future::pending::<()>().await;
+        });
+        let err = execute(
+            &get(addr),
+            &mut RequestCookies::default(),
+            true,
+            &RequestTags::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.message, "no data from the server for 200ms");
+    }
+
+    #[tokio::test]
+    async fn default_idle_timeout_resets_when_data_keeps_arriving() {
+        let _idle = IdleOverride::millis(250);
+        let pause = Duration::from_millis(80);
+        let addr = serve_parts(vec![
+            (pause, b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n".to_vec()),
+            (pause, b"ab".to_vec()),
+            (pause, b"cd".to_vec()),
+            (pause, b"ef".to_vec()),
+        ])
+        .await;
+        let response = execute(
+            &get(addr),
+            &mut RequestCookies::default(),
+            true,
+            &RequestTags::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.body.as_deref(), Some("abcdef"));
+    }
+
+    #[tokio::test]
+    async fn event_stream_ignores_the_default_idle_timeout() {
+        let _idle = IdleOverride::millis(150);
+        let addr = serve_parts(vec![
+            (
+                Duration::ZERO,
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec(),
+            ),
+            (Duration::from_millis(400), b"d\r\ndata: later\n\n\r\n0\r\n\r\n".to_vec()),
+        ])
+        .await;
+        let response = execute(
+            &get(addr),
+            &mut RequestCookies::default(),
+            true,
+            &RequestTags::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.body.as_deref(), Some("data: later\n\n"));
+    }
+
+    #[tokio::test]
+    async fn timeout_tag_still_limits_an_event_stream() {
+        let addr = serve_then_stall(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+            b"",
+        )
+        .await;
+        let tags = RequestTags { timeout: Some(Duration::from_millis(200)), ..RequestTags::default() };
+        let err = execute(&get(addr), &mut RequestCookies::default(), true, &tags, &CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert_eq!(err.message, "no data from the server for 200ms (@timeout)");
+    }
+
+    #[tokio::test]
+    async fn websocket_upgrade_ignores_the_default_idle_timeout() {
+        let _idle = IdleOverride::millis(150);
+        let addr = serve_parts(vec![
+            (
+                Duration::ZERO,
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n".to_vec(),
+            ),
+            (Duration::from_millis(400), b"later".to_vec()),
+        ])
+        .await;
+        let result = execute(
+            &get(addr),
+            &mut RequestCookies::default(),
+            true,
+            &RequestTags::default(),
+            &CancellationToken::new(),
+        )
+        .await;
+        // reqwest may refuse a 101; the idle wait must still not be what ends it.
+        if let Err(err) = result {
+            assert!(!err.message.contains("no data from the server"), "{}", err.message);
+        }
     }
 }

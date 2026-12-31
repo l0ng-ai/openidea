@@ -18,6 +18,24 @@ impl Default for RemoteDevelopmentSettings {
     }
 }
 
+/// Build, Execution, Deployment › Docker. Read when OpenIDEA or its server on this host starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DockerCliSettings {
+    pub engine: ContainerEngine,
+    /// Empty: the one found. Not used by `Auto`.
+    pub executable: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ContainerEngine {
+    #[default]
+    Auto,
+    Docker,
+    Podman,
+}
+
 /// How an SSH connection authenticates.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +46,31 @@ pub enum SshAuth {
     /// `~/.ssh/config` (HostName, User, Port, IdentityFile, ProxyJump) and the SSH agent.
     #[default]
     OpenSsh,
+}
+
+/// The kind of proxy an SSH connection goes through.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SshProxyKind {
+    /// A direct connection.
+    #[default]
+    None,
+    /// The `CONNECT` method of an HTTP proxy.
+    Http,
+    /// SOCKS5; the proxy resolves host names.
+    Socks,
+}
+
+/// The proxy of an SSH configuration. Its password is a saved password, never part of the settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SshProxy {
+    pub kind: SshProxyKind,
+    pub host: String,
+    /// `None`: 80 for HTTP, 1080 for SOCKS5.
+    pub port: Option<u16>,
+    /// Empty: no authentication.
+    pub login: String,
 }
 
 /// Tools › SSH Configurations.
@@ -54,6 +97,8 @@ pub struct SshConfiguration {
     pub save_secret: bool,
     /// Folder a new SSH session's shell starts in; empty: the home directory. `~/` is the home directory.
     pub start_directory: String,
+    /// The proxy the connection is made through.
+    pub proxy: SshProxy,
 }
 
 impl SshConfiguration {
@@ -88,16 +133,39 @@ pub enum AutoUpload {
     Always,
 }
 
+/// Which settings file owns a deployment default chosen in a project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DeploymentScope {
+    Global,
+    Project,
+}
+
+/// Editing boundary of an effective list. Never loaded from or written to settings.toml.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentProject {
+    pub server_count: u32,
+    pub groups: Vec<DeploymentGroup>,
+    pub default_server: Option<String>,
+}
+
 /// Build, Execution, Deployment › Deployment (and its Options page).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DeploymentSettings {
     pub servers: Vec<DeploymentServer>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub project: Option<DeploymentProject>,
     /// Server groups: Upload to… on a group uploads to each of its servers.
     pub groups: Vec<DeploymentGroup>,
     /// Server used by Upload / Download / Sync and automatic upload; empty = none.
     pub default_server: String,
+    /// Absent in older files: use only targets the old whole-list merge could reach.
+    pub default_scope: Option<DeploymentScope>,
     pub auto_upload: AutoUpload,
+    /// Stop uploads when the deployed content changed since the last transfer.
+    pub warn_on_overwrite: bool,
     /// Delete remote files when their local file is deleted (automatic upload).
     pub delete_remote: bool,
     /// Keep local modification times on uploaded files.
@@ -110,9 +178,12 @@ impl Default for DeploymentSettings {
     fn default() -> Self {
         Self {
             servers: Vec::new(),
+            project: None,
+            default_scope: None,
             groups: Vec::new(),
             default_server: String::new(),
             auto_upload: AutoUpload::Never,
+            warn_on_overwrite: false,
             delete_remote: false,
             preserve_timestamps: true,
             exclude: [".git", ".svn", ".hg", ".idea", ".openidea", ".DS_Store", "*.pyc", "__pycache__"]

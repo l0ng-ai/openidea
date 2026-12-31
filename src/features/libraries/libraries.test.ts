@@ -173,6 +173,19 @@ describe("External Libraries", () => {
     expect(root.children?.[0]?.children?.every((c) => c.icon === "folder-library")).toBe(true);
   });
 
+  it("shows a JDK's full version and home in grey after its name", () => {
+    const root = librariesRoot([
+      { name: "temurin-17", kind: "jdk", roots: [], detail: "17.0.9+9", note: "C:\\Java\\jdk-17.0.9+9" },
+      { name: "Maven: com.example:demo:1.0", kind: "maven", roots: [] },
+    ])!;
+    expect(root.children?.[0]).toMatchObject({
+      label: "< temurin-17 >",
+      detail: "17.0.9+9",
+      note: "C:\\Java\\jdk-17.0.9+9",
+    });
+    expect(root.children?.[1]?.detail).toBeUndefined();
+  });
+
   it("does not duplicate a JDK archive already listed as module roots", () => {
     const uri =
       "jdt://contents/src.zip/java.base/java/lang/String.class?=demo/%5C/jdk%5C/lib%5C/src.zip%3Cjava.base%28String.class";

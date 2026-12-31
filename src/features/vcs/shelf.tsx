@@ -7,20 +7,12 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { choosePaths } from "@/platform/choosePath";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
-import { create } from "zustand";
-import type {
-  ApplyOutcome,
-  ChangedFile,
-  Changelist,
-  ChangelistState,
-  FileStatus,
-  ShelvedChangeList,
-  ShelfDiffFile,
-} from "@/bindings";
+import type { ApplyOutcome, ChangedFile, Changelist, ChangelistState, FileStatus, ShelvedChangeList } from "@/bindings";
 import { setContext } from "@/platform/context";
 import { shortcutLabel } from "@/platform/keymap";
 import { diffInput, openDiff, openVcsDiff, withChain, workingDiffData, type DiffData } from "./diffInput";
 import { useDiffSource } from "./diffSource";
+import { deleteShortcut, isDeleteStroke } from "./deleteKey";
 import { showCreatePatchForShelf } from "./patches";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
@@ -72,10 +64,13 @@ import {
 import { errorMessage, logConsole, runOp, saveAll } from "./ops";
 import { conflictedFiles, currentRepo, refreshNow, useVcs } from "./store";
 import { repositoryPath } from "./repositoryPaths";
+import toolbarStyles from "@/ui/Toolbar.module.css";
 import styles from "./common.module.css";
 import viewStyles from "./CommitView.module.css";
 import shelfStyles from "./Shelf.module.css";
 import { tx } from "@/platform/i18n";
+import { useShelf, ShelfTarget, shelfTarget } from "./shelfState";
+import { loadShelves } from "./shelfLoading";
 
 const DiffEditor = lazyComponent(() => import("./DiffEditor").then((m) => m.DiffEditor));
 
@@ -96,32 +91,6 @@ function saveShelfViewOption(option: ShelfViewOption, value: boolean) {
   } catch {
     // The view remains usable if browser storage is unavailable.
   }
-}
-
-interface ShelfState {
-  shelves: ShelvedChangeList[];
-  loaded: boolean;
-  diffs: Record<string, ShelfDiffFile[]>;
-  /** Expanded shelf and group nodes; kept here so the tree keeps its state while the tab is not shown. */
-  expanded: { root: string | null; grouping: string; keys: ReadonlySet<string> } | null;
-}
-
-export const useShelf = create<ShelfState>(() => ({ shelves: [], loaded: false, diffs: {}, expanded: null }));
-
-export async function loadShelves(): Promise<ShelvedChangeList[]> {
-  const root = useVcs.getState().root;
-  const shelves = await call(commands.vcsShelves());
-  if (useVcs.getState().root !== root) return shelves;
-  useShelf.setState({ shelves, loaded: true, diffs: {} });
-  for (const entry of shelves) {
-    void call(commands.vcsShelfDiff(entry.id))
-      .then((files) => {
-        if (useShelf.getState().shelves !== shelves) return;
-        useShelf.setState((state) => ({ diffs: { ...state.diffs, [entry.id]: files } }));
-      })
-      .catch(() => undefined);
-  }
-  return shelves;
 }
 
 export function showShelf() {
@@ -211,10 +180,10 @@ function filesBelow<F>(node: FileTreeNode<F>, out: F[] = []): F[] {
  * A checkable tree of changed files under the repository's node, grouped by directory (Shelve,
  * Unshelve, Create Patch), as IDEA's changes tree: a directory's box checks or clears every file
  * below it and shows a dash when only some are included. With `diffOf`, double-click, Enter and
- * Show Diff open a file's diff (the tree's files as the chain) and Space toggles the selected rows,
+ * Show Diff open a file's diff (the tree's files as the chain). Space toggles the selected rows,
  * as in IDEA's changes browsers.
  */
-function ChangeChecklist<F>({
+export function ChangeChecklist<F>({
   files,
   keyOf,
   relPath,
@@ -299,7 +268,7 @@ function ChangeChecklist<F>({
       ref={content}
       className={clsx(styles.fileTree, className)}
       onKeyDownCapture={(e) => {
-        if (!showDiff || e.key !== " " || e.metaKey || e.ctrlKey || e.altKey) return;
+        if (e.key !== " " || e.metaKey || e.ctrlKey || e.altKey) return;
         const nodes = selectedNodes();
         if (!nodes.length) return;
         e.preventDefault();
@@ -650,24 +619,6 @@ function shelfDirKeys(nodes: readonly ShelfNode[], out: string[] = []): string[]
   return out;
 }
 
-export interface ShelfTarget {
-  id: string;
-  path?: string;
-}
-
-export function shelfTarget(arg?: unknown): { entry: ShelvedChangeList; path?: string } | null {
-  const key = typeof arg === "string" ? arg : useCommit.getState().selectedShelf;
-  const target =
-    arg && typeof arg === "object" && "id" in arg
-      ? (arg as ShelfTarget)
-      : key
-        ? { id: key.split("\u0000")[0]!, path: key.split("\u0000")[1] }
-        : null;
-  const entry = useShelf.getState().shelves.find((s) => s.id === target?.id);
-  if (!entry || (target?.path && !entry.files.some((f) => f.path === target.path))) return null;
-  return { entry, path: target?.path };
-}
-
 /** Legacy shelves were created in the primary repository, regardless of the selected one. */
 function shelfPathBase(entry?: ShelvedChangeList): string | null {
   const state = useVcs.getState();
@@ -773,7 +724,14 @@ function shelfMenu(node: ShelfNode, canCompare: boolean) {
       disabled: !!node.file || !!node.directory,
       run: action("vcs.shelf.rename"),
     },
-    { label: "Delete…", icon: "trash", danger: true, disabled: !available, run: action("vcs.shelf.delete") },
+    {
+      label: "Delete…",
+      icon: "trash",
+      danger: true,
+      shortcut: deleteShortcut(),
+      disabled: !available,
+      run: action("vcs.shelf.delete"),
+    },
   ];
 }
 
@@ -986,8 +944,10 @@ export function ShelfPanel() {
       ref={panelRef}
       data-shelf-panel
       onKeyDown={(e) => {
-        if (e.defaultPrevented || e.altKey || e.ctrlKey || !current) return;
-        if (e.key !== "Delete" && !(e.key === "Backspace" && e.metaKey)) return;
+        // The keys it always took stay for keymaps whose project.delete lacks them (VS Code, Eclipse on macOS).
+        const own =
+          !e.altKey && !e.ctrlKey && !e.repeat && (e.key === "Delete" || (e.key === "Backspace" && e.metaKey));
+        if (e.defaultPrevented || !current || !(own || isDeleteStroke(e.nativeEvent))) return;
         // Only the tree's selection; the diff preview and toolbar keep their own keys.
         if (!(e.target instanceof Element) || !e.target.closest('[role="tree"]')) return;
         e.preventDefault();
@@ -998,7 +958,11 @@ export function ShelfPanel() {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("shelfFocus", false);
       }}
     >
-      <div className={viewStyles.toolbar} role="toolbar" aria-label={tx("Shelf")}>
+      <div
+        className={clsx(viewStyles.toolbar, toolbarStyles.toolWindowToolbar)}
+        role="toolbar"
+        aria-label={tx("Shelf")}
+      >
         <IconButton icon="refresh" action="vcs.shelf.refresh" size="small" />
         <span className={viewStyles.sep} />
         <IconButton

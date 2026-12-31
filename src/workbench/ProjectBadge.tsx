@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
 import type { RemoteTarget } from "@/platform/ipc";
 import { parseRemoteLocation } from "@/platform/remote";
@@ -7,6 +7,12 @@ import { projectInitials } from "./projectColor";
 import { useProjectIcon } from "./projectIcon";
 import { subscribeTabColors, tabColorOverride, tabColorVars, tabColorsVersion } from "./tabColors";
 import styles from "./ProjectBadge.module.css";
+
+/** The remote target an avatar's corner badge shows at `location`: none for WSL, which runs on this computer. */
+export function badgedRemote(location: string) {
+  const remote = parseRemoteLocation(location);
+  return remote?.target.kind === "wsl" ? null : remote;
+}
 
 /** Corner badge overlaid on the bottom-right of a remote project's avatar (emerald peer-mesh for P2P, blue server for SSH/other). */
 export function RemoteProjectCorner({ kind, className }: { kind?: RemoteTarget["kind"]; className?: string }) {
@@ -79,7 +85,7 @@ export function ProjectBadge({
   className?: string;
 }) {
   useSyncExternalStore(subscribeTabColors, tabColorsVersion);
-  const remote = parseRemoteLocation(path);
+  const remote = viaTransport ? parseRemoteLocation(path) : badgedRemote(path);
   const bridged = !!(remote && viaTransport);
   return (
     <span
@@ -101,11 +107,13 @@ export function ProjectBadge({
   );
 }
 
-/**
- * An avatar's content: the project's own icon (Change Project Icon…, `.idea/icon.svg`) when it has
- * one, else its initials. The avatar drops its colour behind an icon (`:has(> img)`).
- */
+/** Remove an undecodable image so the avatar's `:has(> img)` rule restores the initials' background. */
 export function ProjectAvatar({ name, root }: { name: string; root: string | null | undefined }) {
   const icon = useProjectIcon(root);
-  return icon ? <img className={styles.icon} src={icon} alt="" draggable={false} /> : <>{projectInitials(name)}</>;
+  const [failed, setFailed] = useState<string | null>(null);
+  return icon && icon !== failed ? (
+    <img className={styles.icon} src={icon} alt="" draggable={false} onError={() => setFailed(icon)} />
+  ) : (
+    <>{projectInitials(name)}</>
+  );
 }

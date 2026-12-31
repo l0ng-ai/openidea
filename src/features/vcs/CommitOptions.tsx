@@ -27,6 +27,7 @@ type CommitCheck =
   | "optimizeImports"
   | "cleanup"
   | "fixOnCommit"
+  | "goFix"
   | "analyzeCode"
   | "checkTodo"
   | "postponeSlowChecks";
@@ -197,6 +198,7 @@ export function CommitOptionsBody({
         {check("optimizeImports", "Optimize imports")}
         {check("cleanup", "Cleanup")}
         {check("fixOnCommit", "Fix Ruff safe lint issues")}
+        {check("goFix", "Run go fix")}
         {git && (
           <Checkbox checked={runHooks} onChange={(v) => useCommit.setState({ runHooks: v })} label="Run Git hooks" />
         )}

@@ -107,22 +107,16 @@ pub struct IdeError {
 
 数据量大或增量产生的结果走 `Channel<T>` 参数，而不是事件总线。以 Find in Files 为例：
 
-```rust src-tauri/src/commands/search.rs
-/// Find in Files. Results stream through `on_event`; ends with `Done`.
-/// Cancel with `cancel_request(request)`.
-#[tauri::command]
-#[specta::specta]
+```rust crates/ide-host/src/ops/search.rs
+#[command(trust = always)]
 pub async fn search_start(
-    window: Window,
-    state: State<'_, AppState>,
+    host: &Host,
+    window: &str,
     request: RequestId,
-    query: SearchQuery,
+    mut query: SearchQuery,
     on_event: Channel<SearchEvent>,
 ) -> IdeResult<()> {
-    let emit = std::sync::Arc::new(move |e| {
-        let _ = on_event.send(e);
-    });
-    ide_host::ops::search::start(&state.host, window.label(), request, query, emit).await
+    // ...
 }
 ```
 
@@ -153,16 +147,22 @@ void commands.cancelRequest(request);
 ```
 
 ```rust crates/ide-host/src/ops/search.rs
+let project = host.project(window)?;
 let cancel = host.begin_request(request);
 let events = on_event.clone();
 let syntax = host.syntax();
 let summary = host
     .blocking(move || {
-        search_project(&project, &syntax, &query, &cancel, &|file| events(SearchEvent::File { file }))
+        if !query.include_excluded {
+            query.exclude.extend(project.search_excludes_for(&project.root, &query.scope));
+        }
+        search_project(&project, &syntax, &query, &cancel, &|file| {
+            let _ = events.send(SearchEvent::File { file });
+        })
     })
     .await;
 host.end_request(request);
-on_event(SearchEvent::Done { summary: summary? });
+let _ = on_event.send(SearchEvent::Done { summary: summary? });
 ```
 
 需要注意的细节：

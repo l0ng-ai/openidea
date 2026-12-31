@@ -57,15 +57,18 @@ fn a_recording_dumped_before_the_jvm_is_killed_opens_like_one_written_on_exit() 
     };
     // The JVM answers once it has started, but the source launcher compiles `Spin` first, which
     // can take a while on a loaded machine: dump again until the recording has samples of it.
-    let sent = PathBuf::from(file.to_string_lossy().replace('\\', "/"));
-    let spec =
-        ProfileSpec::Jfr { file: file.clone().into(), root: dir.path().to_path_buf().into(), mode: ProfileMode::Cpu };
+    let sent = PathBuf::from(dir.path().to_string_lossy().replace('\\', "/"));
+    let spec = ProfileSpec::Jfr {
+        dir: dir.path().to_path_buf().into(),
+        root: dir.path().to_path_buf().into(),
+        mode: ProfileMode::Cpu,
+    };
     let deadline = Instant::now() + Duration::from_secs(60);
     let profile = loop {
         std::thread::sleep(Duration::from_millis(500));
         // As the frontend sends it back: `C:/a/b`.
         let dumped = dump_jfr_before_stop(std::slice::from_ref(&process), &sent);
-        let profile = dumped.as_ref().ok().and_then(|()| collect(&spec).ok());
+        let profile = dumped.as_ref().ok().and_then(|_| collect(&spec).ok());
         if profile.as_ref().is_some_and(|p| p.frames.iter().any(|f| f.name == "Spin.spin")) || Instant::now() > deadline
         {
             break profile.ok_or(dumped);

@@ -9,14 +9,21 @@ it("resolves a sibling directory and keeps an absolute one", () => {
 
 it("lists an external Maven project and not a module nested inside it", () => {
   const roots = mavenExternalRoots(
-    [
-      { dir: "", aggregated: false },
-      { dir: "core", aggregated: true },
-      { dir: "/code/B", aggregated: false },
-      { dir: "/code/B/mod", aggregated: true },
-      { dir: "/code/B/mod", aggregated: false },
-    ],
+    [{ dir: "" }, { dir: "core" }, { dir: "/code/B" }, { dir: "/code/B/mod" }],
     "/code/A",
   );
   expect(roots).toEqual([{ id: "mavenExternal:/code/B", label: "B", path: "/code/B", detail: "/code/B" }]);
+});
+
+it("lists the sibling modules an aggregator POM names, each once", () => {
+  const projects = [
+    { dir: "" },
+    { dir: "../core" },
+    { dir: "../service-a" },
+    { dir: "../core" },
+    { dir: "../core/api" },
+  ];
+  const paths = (shown?: string[]) => mavenExternalRoots(projects, "/ws/boot", shown).map((root) => root.path);
+  expect(paths()).toEqual(["/ws/core", "/ws/service-a"]);
+  expect(paths(["/ws/boot", "/ws/core"]), "a folder with its own node").toEqual(["/ws/service-a"]);
 });

@@ -4,9 +4,10 @@ use ide_core::{IdeError, IdeResult};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Default, Serialize, Deserialize, Type)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TrustDecisions {
     pub projects: Vec<PathBuf>,
@@ -26,7 +27,13 @@ pub struct TrustStore {
     inherited: Mutex<Vec<PathBuf>>,
     remote_file: PathBuf,
     remote: Mutex<IdeResult<RemoteDecisions>>,
+    attached_file: PathBuf,
+    /// The projects the user attached to each one, or put in each workspace. The workspace file
+    /// can come with a cloned repository, so it doesn't tell.
+    attached: Mutex<Attached>,
 }
+
+type Attached = BTreeMap<PathBuf, BTreeSet<PathBuf>>;
 
 /// This machine's decisions about remote projects, by location (see [`TrustStore::remote_decision`]).
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -57,12 +64,6 @@ fn remote_parent(root: &str) -> Option<&str> {
     Some(if parent.is_empty() { "/" } else { parent })
 }
 
-fn remote_under(root: &str, folder: &str) -> bool {
-    let root = root.trim_end_matches('/');
-    let folder = folder.trim_end_matches('/');
-    root == folder || root.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
-}
-
 /// Set by the desktop when it starts the server in a dev container of a folder the user trusts
 /// there: the project folder in the container, trusted without asking again. Never persisted.
 pub const TRUSTED_ROOT_ENV: &str = "OPENIDEA_TRUSTED_ROOT";
@@ -89,23 +90,69 @@ impl TrustStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(RemoteDecisions::default()),
             Err(e) => Err(e.into()),
         };
-        Self { file, state: Mutex::new(state), inherited: Mutex::default(), remote_file, remote: Mutex::new(remote) }
+        let attached_file = data.join("attached-projects.json");
+        Self {
+            file,
+            state: Mutex::new(state),
+            inherited: Mutex::default(),
+            remote_file,
+            remote: Mutex::new(remote),
+            attached: Mutex::new(read_attached(&attached_file)),
+            attached_file,
+        }
+    }
+
+    /// Whether the window of `root` loads (indexes, watches, scans) project `member` of its
+    /// workspace file: any in a trusted folder, else those inside it and the ones the user attached.
+    pub fn loads(&self, root: &Path, member: &Path) -> bool {
+        member.starts_with(root)
+            || self.attached.lock().get(root).is_some_and(|members| members.contains(member))
+            || self.trusted(root).unwrap_or(false)
+    }
+
+    /// Records that the user added `added` to the workspace of `root`, which now has `projects`.
+    pub fn attach(&self, root: &Path, projects: &[PathBuf], added: &[PathBuf]) -> IdeResult<()> {
+        let mut state = self.attached.lock();
+        // Another OpenIDEA process may have added some since.
+        let mut next = read_attached(&self.attached_file);
+        let members = next.entry(root.to_path_buf()).or_default();
+        members.extend(added.iter().cloned());
+        members.retain(|m| m != root && projects.contains(m));
+        if members.is_empty() {
+            next.remove(root);
+        }
+        if next != *state || !added.is_empty() {
+            persist(&self.attached_file, &next)?;
+        }
+        *state = next;
+        Ok(())
     }
 
     /// The decision made on this machine for the remote project `root` of `target` (the
     /// target's JSON; `None`: none yet). Commands a remote window runs here follow it, not the
-    /// server's own trust. A project under a trusted folder of the same target is trusted.
+    /// server's own trust. A project under a trusted folder of the same target is trusted, unless a
+    /// restricted project is nearer to it.
     pub fn remote_decision(&self, target: &str, root: &str) -> IdeResult<Option<bool>> {
         let remote = self.remote.lock().clone()?;
         let location = remote_key(target, root);
         Ok(if remote.restricted.contains(&location) {
             Some(false)
-        } else if remote.trusted.contains(&location)
-            || remote.locations.iter().any(|l| l.target == target && remote_under(root, &l.folder))
-        {
+        } else if remote.trusted.contains(&location) {
             Some(true)
         } else {
-            None
+            let location = |folder: &str| {
+                let folder = folder.trim_end_matches('/');
+                remote.locations.iter().any(|l| l.target == target && l.folder.trim_end_matches('/') == folder)
+            };
+            let mut folder = Some(root);
+            loop {
+                match folder {
+                    Some(at) if remote.restricted.contains(&remote_key(target, at)) => break None,
+                    Some(at) if location(at) => break Some(true),
+                    Some("/") | None => break None,
+                    Some(at) => folder = remote_parent(at),
+                }
+            }
         })
     }
 
@@ -151,24 +198,39 @@ impl TrustStore {
     /// OpenIDEA process (e.g. desktop revoking trust while `--scheduler` or `--daemon` runs)
     /// take effect immediately before scheduled execution.
     pub fn reload(&self) -> IdeResult<()> {
+        // Held over the read: a decision made meanwhile must not be replaced by the file
+        // as it was before it.
+        let mut state = self.state.lock();
         let loaded = match std::fs::read(&self.file) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| IdeError::invalid(e.to_string())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(TrustDecisions::default()),
             Err(e) => Err(e.into()),
         };
-        let mut state = self.state.lock();
         let res = loaded.as_ref().map(|_| ()).map_err(Clone::clone);
         *state = loaded;
         res
     }
 
+    /// Whether the project at `path` is trusted: by its own decision, else by the nearest folder
+    /// around it that is a trusted location or a restricted project.
     pub fn trusted(&self, path: &Path) -> IdeResult<bool> {
         let root = project_folder(path)?;
         let decisions = self.decisions()?;
-        Ok(!decisions.restricted.contains(&root)
-            && (decisions.projects.contains(&root)
-                || decisions.locations.iter().any(|p| root.starts_with(p))
-                || self.inherited.lock().contains(&root)))
+        if decisions.restricted.contains(&root) {
+            return Ok(false);
+        }
+        if decisions.projects.contains(&root) || self.inherited.lock().contains(&root) {
+            return Ok(true);
+        }
+        for folder in root.ancestors() {
+            if decisions.restricted.iter().any(|p| p == folder) {
+                return Ok(false);
+            }
+            if decisions.locations.iter().any(|p| p == folder) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Nearest trusted root enclosing `path` (`projects`, `inherited`, then `locations`),
@@ -193,15 +255,18 @@ impl TrustStore {
         Ok(None)
     }
 
+    /// Whether the window of `root` may run things, which decides for all of its projects. A project
+    /// attached to another one has to be trusted itself. Trusting a workspace folder covers the
+    /// projects in it, except one the user put in Restricted Mode.
     pub fn window_trusted(&self, root: &Path) -> IdeResult<bool> {
         if !self.trusted(root)? {
             return Ok(false);
         }
-        if let Some(workspace) = ide_workspace::workspace::Workspace::load(root)?
-            && !workspace.is_container(root)
-        {
+        if let Some(workspace) = ide_workspace::workspace::Workspace::load(root)? {
+            let container = workspace.is_container(root);
             for member in workspace.projects.iter().filter(|p| *p != root && p.exists()) {
-                if !self.trusted(member)? {
+                let status = self.status(member)?;
+                if !status.trusted && (!container || status.decided) {
                     return Ok(false);
                 }
             }
@@ -367,6 +432,23 @@ fn project_folder(path: &Path) -> IdeResult<PathBuf> {
     })
 }
 
+/// A file that can't be read records nothing: those projects load once their workspace is trusted.
+fn read_attached(file: &Path) -> Attached {
+    let bytes = match std::fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!("{}: {e}", file.display());
+            }
+            return Attached::new();
+        }
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        tracing::warn!("{}: {e}", file.display());
+        Attached::new()
+    })
+}
+
 fn persist<T: Serialize>(file: &Path, state: &T) -> IdeResult<()> {
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
@@ -374,6 +456,21 @@ fn persist<T: Serialize>(file: &Path, state: &T) -> IdeResult<()> {
     let bytes = serde_json::to_vec_pretty(state).map_err(|e| IdeError::internal(e.to_string()))?;
     ide_vfs::write_atomic(file, &bytes)?;
     Ok(())
+}
+
+/// A store in `dir` that trusts `root`.
+#[cfg(test)]
+pub(crate) fn trusting(dir: &Path, root: &Path) -> TrustStore {
+    let store = TrustStore::load(&dir.join("trust-config"), &dir.join("trust-data"));
+    store.decide(root, true, false).unwrap();
+    store
+}
+
+fn refresh_scope(project: &std::sync::Arc<crate::Project>) {
+    project.refresh_index_scope();
+    let p = project.clone();
+    tokio::task::spawn_blocking(move || p.refresh_repositories());
+    project.sink.emit(ide_core::IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
 }
 
 type McpServers = std::collections::BTreeMap<String, ide_core::settings::AgentMcpServer>;
@@ -485,8 +582,8 @@ impl crate::Host {
             let trusted = self.trust.window_trusted(&project.root).unwrap_or(false);
             let roots = project.content_roots();
             let previous = project.trusted.swap(trusted, std::sync::atomic::Ordering::AcqRel);
-            // Notify workspace windows when an attached-only member's trust changes, even if the
-            // container window's own `window_trusted` boolean did not flip.
+            // Notify workspace windows when a member's trust changes, even if the window's own
+            // `window_trusted` boolean did not flip.
             let mut member_trust_changed = false;
             if let Ok(Some(workspace)) = Self::in_place(|| ide_workspace::workspace::Workspace::load(&project.root)) {
                 let mut known = project.member_trust.write();
@@ -504,7 +601,11 @@ impl crate::Host {
                     }
                 }
             }
+            let scope_changed = project.scope_changed();
             if previous == trusted {
+                if scope_changed {
+                    refresh_scope(&project);
+                }
                 // Reconfigure running LSP servers when an attached member or external content
                 // root's trust may have flipped so servers switch between project and bundled SDKs.
                 if member_trust_changed || roots.iter().any(|r| r != &project.root) {
@@ -512,12 +613,10 @@ impl crate::Host {
                 }
                 continue;
             }
-            // Maven reactor modules outside the project are content roots of a trusted project only.
-            if project.content_roots() != roots {
-                project.refresh_index_scope();
-                let p = project.clone();
-                tokio::task::spawn_blocking(move || p.refresh_repositories());
-                project.sink.emit(ide_core::IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
+            // Maven reactor modules and the workspace file's projects outside the project are content
+            // roots of a trusted project only.
+            if scope_changed {
+                refresh_scope(&project);
             } else if !project.vcs_providers.is_empty() {
                 // Non-Git working copies are found in a trusted project only: they show up (or go) now.
                 let p = project.clone();
@@ -586,6 +685,7 @@ impl crate::Host {
                     .collect();
                 for window in windows {
                     self.mcp_requests.withdraw(&window);
+                    self.claude_ide.stop(&window);
                     let requests = self.project_requests.write().remove(&window).unwrap_or_default();
                     for request in requests {
                         self.cancel_request(request);
@@ -690,5 +790,32 @@ mod tests {
         assert_eq!(load().remote_decision(target, "/srv/work/app").unwrap(), Some(true));
         store.decide_remote(target, "/app", true, true).unwrap();
         assert_eq!(store.remote_decision(target, "/anything").unwrap(), Some(true));
+    }
+
+    #[test]
+    fn a_folder_inside_a_restricted_project_is_not_covered_by_a_location_around_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let store = super::TrustStore::load(&base.join("config"), &base.join("data"));
+        let (work, app) = (base.join("work"), base.join("work/app"));
+        let api = app.join("services/api");
+        std::fs::create_dir_all(&api).unwrap();
+        store.decide(&work.join("app"), true, true).unwrap();
+        assert!(store.trusted(&api).unwrap());
+        store.decide(&app, false, false).unwrap();
+        let status = store.status(&api).unwrap();
+        assert!(!status.trusted && !status.decided, "asks for a decision of its own");
+        store.decide(&api, true, false).unwrap();
+        assert!(store.trusted(&api).unwrap());
+        assert!(!store.trusted(&app).unwrap());
+
+        let target = r#"{"kind":"ssh","config":"box"}"#;
+        store.decide_remote(target, "/srv/work/app", true, true).unwrap();
+        assert_eq!(store.remote_decision(target, "/srv/work/app/api").unwrap(), Some(true));
+        store.decide_remote(target, "/srv/work/app", false, false).unwrap();
+        assert_eq!(store.remote_decision(target, "/srv/work/app/api").unwrap(), None);
+        assert_eq!(store.remote_decision(target, "/srv/work/lib/").unwrap(), Some(true));
+        store.decide_remote(target, "/srv/work/app/api", true, false).unwrap();
+        assert_eq!(store.remote_decision(target, "/srv/work/app/api").unwrap(), Some(true));
     }
 }

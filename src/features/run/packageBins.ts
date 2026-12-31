@@ -16,20 +16,30 @@ interface Runner {
   prefix: string;
   command: string;
   args: string[];
+  /** Options without a value that may precede the executable. */
+  flags?: string[];
 }
 
+const NPX_FLAGS = "-y --yes --no --no-install --offline --prefer-offline -q --quiet -s --silent --".split(" ");
+
 const RUNNERS: Record<string, Runner> = {
-  npx: { prefix: "npx", command: "npx", args: [] },
+  npx: { prefix: "npx", command: "npx", args: [], flags: NPX_FLAGS },
   pnpm: { prefix: "pnpm exec", command: "pnpm", args: ["exec"] },
-  bunx: { prefix: "bunx", command: "bunx", args: [] },
+  bunx: { prefix: "bunx", command: "bunx", args: [], flags: ["--bun", "-b", "--no-install", "--silent", "--verbose"] },
   yarn: { prefix: "yarn", command: "yarn", args: [] },
 };
 
-/** `npx prisma migrate dev` → the runner, the executable typed so far and the rest. */
+/** `npx -y prisma migrate dev` → the runner with its options, the executable typed so far and the rest. */
 export function parseExecLine(line: string): { runner: Runner; name: string; rest: string } | null {
-  const m = /^(npx|pnpm\s+exec|bunx|yarn)(?:\s+(\S+))?(?:\s+([\s\S]*))?$/.exec(line.trim());
+  const m = /^(npx|pnpm\s+exec|bunx|yarn)(?:\s+([\s\S]*))?$/.exec(line.trim());
   if (!m) return null;
-  return { runner: RUNNERS[m[1]!.split(/\s/)[0]!]!, name: m[2] ?? "", rest: (m[3] ?? "").trim() };
+  let runner = RUNNERS[m[1]!.split(/\s/)[0]!]!;
+  for (let tail = m[2] ?? ""; ;) {
+    const name = /^\S*/.exec(tail)![0];
+    tail = tail.slice(name.length).trimStart();
+    if (!runner.flags?.includes(name)) return { runner, name, rest: tail };
+    runner = { ...runner, prefix: `${runner.prefix} ${name}`, args: [...runner.args, name] };
+  }
 }
 
 export interface PackageBins {
@@ -201,7 +211,8 @@ export function execConfig(runner: Runner, name: string, args: readonly string[]
     env: {},
     detected: false,
     isTest: false,
-    debugAdapter: "js-debug",
+    // js-debug can't attach to Bun's own inspector.
+    debugAdapter: runner.args.some((a) => a === "--bun" || a === "-b") ? null : "js-debug",
   };
 }
 

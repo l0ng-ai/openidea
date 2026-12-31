@@ -303,3 +303,178 @@ it("replaces a parent row's tooltip with an inner control's tooltip so only one 
   cleanup();
   vi.useRealTimers();
 });
+
+it("keeps warm switching for ordinary tooltips such as editor tabs", () => {
+  vi.useFakeTimers();
+  render(
+    <>
+      <TooltipHost />
+      <button type="button" {...tooltipAttrs("D:/repo/a.ts", undefined, true)}>
+        a.ts
+      </button>
+      <button type="button" {...tooltipAttrs("D:/repo/b.ts", undefined, true)}>
+        b.ts
+      </button>
+    </>,
+  );
+  const a = screen.getByRole("button", { name: "a.ts" });
+  const b = screen.getByRole("button", { name: "b.ts" });
+  fireEvent.pointerOver(a);
+  act(() => vi.advanceTimersByTime(TOOLTIP_DELAY));
+  expect(screen.getByRole("tooltip").textContent).toBe("D:/repo/a.ts");
+
+  fireEvent.pointerOut(a, { relatedTarget: b });
+  fireEvent.pointerOver(b);
+  act(() => vi.advanceTimersByTime(0));
+  expect(screen.getByRole("tooltip").textContent).toBe("D:/repo/b.ts");
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe("tooltip fully delayed targets", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  function renderButtons() {
+    render(
+      <>
+        <TooltipHost />
+        <button type="button" data-tooltip-delay="full" {...tooltipAttrs("Stage")}>
+          Stage
+        </button>
+        <button type="button" data-tooltip-delay="full" {...tooltipAttrs("Unstage")}>
+          Unstage
+        </button>
+      </>,
+    );
+    return [screen.getByRole("button", { name: "Stage" }), screen.getByRole("button", { name: "Unstage" })] as const;
+  }
+
+  it("waits the full delay when moving between buttons whose tooltip is showing", () => {
+    const [stage, unstage] = renderButtons();
+    fireEvent.pointerOver(stage);
+    act(() => vi.advanceTimersByTime(TOOLTIP_DELAY));
+    expect(screen.getByRole("tooltip").textContent).toBe("Stage");
+
+    fireEvent.pointerOut(stage, { relatedTarget: unstage });
+    fireEvent.pointerOver(unstage);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => vi.advanceTimersByTime(TOOLTIP_DELAY - 1));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.getByRole("tooltip").textContent).toBe("Unstage");
+  });
+
+  it("discards the remaining delay of the previous button when switching before it shows", () => {
+    const [stage, unstage] = renderButtons();
+    fireEvent.pointerOver(stage);
+    act(() => vi.advanceTimersByTime(TOOLTIP_DELAY - 100));
+
+    fireEvent.pointerOut(stage, { relatedTarget: unstage });
+    fireEvent.pointerOver(unstage);
+    act(() => vi.advanceTimersByTime(200));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => vi.advanceTimersByTime(TOOLTIP_DELAY - 201));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.getByRole("tooltip").textContent).toBe("Unstage");
+  });
+
+  it("waits the full delay when hovering the same button again after its tooltip hid", () => {
+    const [stage] = renderButtons();
+    fireEvent.pointerOver(stage);
+    act(() => vi.advanceTimersByTime(TOOLTIP_DELAY));
+    expect(screen.getByRole("tooltip").textContent).toBe("Stage");
+
+    fireEvent.pointerOut(stage);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.pointerOver(stage);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => vi.advanceTimersByTime(TOOLTIP_DELAY - 1));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.getByRole("tooltip").textContent).toBe("Stage");
+  });
+
+  it("cancels the pending delay when the pointer leaves before it fires", () => {
+    const [stage] = renderButtons();
+    fireEvent.pointerOver(stage);
+    act(() => vi.advanceTimersByTime(TOOLTIP_DELAY - 100));
+    fireEvent.pointerOut(stage);
+    act(() => vi.advanceTimersByTime(TOOLTIP_DELAY));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("dismisses a visible ordinary tooltip and waits the full delay for a nested full-delay target", () => {
+    render(
+      <>
+        <TooltipHost />
+        <div data-testid="row" {...tooltipAttrs("Row")}>
+          <span>row text</span>
+          <button type="button" data-tooltip-delay="full" {...tooltipAttrs("Stage")}>
+            Stage
+          </button>
+        </div>
+      </>,
+    );
+    const row = screen.getByTestId("row");
+    const stage = screen.getByRole("button", { name: "Stage" });
+    fireEvent.pointerOver(row);
+    act(() => vi.advanceTimersByTime(TOOLTIP_DELAY));
+    expect(screen.getByRole("tooltip").textContent).toBe("Row");
+
+    // The button is inside the row, so moving onto it fires no pointerout on the row.
+    fireEvent.pointerOver(stage);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => vi.advanceTimersByTime(TOOLTIP_DELAY - 1));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.getByRole("tooltip").textContent).toBe("Stage");
+  });
+
+  it("waits the full delay for an ordinary target after a full-delay target", () => {
+    render(
+      <>
+        <TooltipHost />
+        <button type="button" data-tooltip-delay="full" {...tooltipAttrs("Stage")}>
+          Stage
+        </button>
+        <button type="button" {...tooltipAttrs("Other")}>
+          Other
+        </button>
+      </>,
+    );
+    const stage = screen.getByRole("button", { name: "Stage" });
+    const other = screen.getByRole("button", { name: "Other" });
+    fireEvent.pointerOver(stage);
+    act(() => vi.advanceTimersByTime(TOOLTIP_DELAY));
+    expect(screen.getByRole("tooltip").textContent).toBe("Stage");
+
+    fireEvent.pointerOut(stage, { relatedTarget: other });
+    fireEvent.pointerOver(other);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => vi.advanceTimersByTime(TOOLTIP_DELAY - 1));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.getByRole("tooltip").textContent).toBe("Other");
+  });
+
+  it("cancels the pending delay when the tooltip host unmounts", () => {
+    const { unmount } = render(
+      <>
+        <TooltipHost />
+        <button type="button" {...tooltipAttrs("Stage")}>
+          Stage
+        </button>
+      </>,
+    );
+    fireEvent.pointerOver(screen.getByRole("button", { name: "Stage" }));
+    act(() => vi.advanceTimersByTime(TOOLTIP_DELAY - 100));
+    unmount();
+    act(() => vi.advanceTimersByTime(TOOLTIP_DELAY));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+});

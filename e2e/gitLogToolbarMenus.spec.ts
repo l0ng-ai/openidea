@@ -3,7 +3,7 @@
  * keeping it open (Branch) or replaying its opening (the menus). Git is stubbed at the IPC layer.
  */
 import type { Locator, Page } from "@playwright/test";
-import { expect, stubDesktop, test } from "./fixtures";
+import { expect, ipcCalls, openFromTree, stubDesktop, test, testWindows } from "./fixtures";
 
 test.beforeEach(async ({ workbench: page }) => {
   await stubDesktop(page);
@@ -533,6 +533,45 @@ test("Git Log file selection stays in place and opens a diff on activation", asy
   await expect(firstDiff).toHaveAttribute("aria-selected", "true");
 });
 
+testWindows("Ctrl+D in the Git Log file menu opens the selected historical diff", async ({ workbench: page }) => {
+  await openFromTree(page, "build.gradle.kts");
+  const revision = "1".padStart(40, "0");
+  const parent = "2".padStart(40, "0");
+  const path = "/dev/acme-api/src/orders.ts";
+  await page.evaluate(
+    ({ revision, path }) => {
+      const h = window.__ipc.handlers;
+      h.vcs_commit_files = () => [{ path: "src/orders.ts", kind: "modified", oldPath: null }];
+      h.vcs_file_at = (args) =>
+        args.path === path && args.rev === revision ? "const step = 2;\n" : "const step = 1;\n";
+      h.vcs_compare_scope = () => ({ repositories: ["/dev/acme-api"], skippedPaths: [], singleFile: true });
+    },
+    { revision, path },
+  );
+  await page
+    .getByRole("listbox", { name: "Commits" })
+    .getByRole("option", { name: /\bCommit 1\b/ })
+    .click();
+  const files = page.getByRole("tree", { name: "Changed files" });
+  await files.getByRole("treeitem", { name: "orders.ts" }).click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await expect(menu.getByRole("menuitem", { name: /^Show Diff Ctrl\+D$/ })).toBeVisible();
+
+  await page.keyboard.press("Control+d");
+
+  await expect(menu).toBeHidden();
+  await expect(page.getByRole("tab", { name: /^orders\.ts/, selected: true })).toBeVisible();
+  await expect
+    .poll(() => ipcCalls(page, "vcs_file_at"))
+    .toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ path, rev: revision }),
+        expect.objectContaining({ path, rev: parent }),
+      ]),
+    );
+  expect(await ipcCalls(page, "vcs_compare_scope")).toEqual([]);
+});
+
 test("a Git Log file's diff opens in the diff window under the modal commit interface", async ({ workbench: page }) => {
   await page.evaluate(async () => {
     const h = window.__ipc.handlers;
@@ -932,7 +971,8 @@ test("Branch and User › Select… open a popup under the filter that applies o
       const anchor = (await button.boundingBox())!;
       // Below the filter, or above it when the Log sits too low, like the Date menu.
       const gap = Math.min(Math.abs(box.y - anchor.y - anchor.height), Math.abs(anchor.y - box.y - box.height));
-      expect(gap).toBeLessThanOrEqual(6);
+      // The popup lands on a fractional offset: allow for subpixel rounding.
+      expect(gap).toBeLessThanOrEqual(6.5);
       expect(Math.abs(box.x - anchor.x)).toBeLessThanOrEqual(1);
       await popup.getByRole("checkbox").first().check();
       if (dismiss === "Escape") await page.keyboard.press("Escape");

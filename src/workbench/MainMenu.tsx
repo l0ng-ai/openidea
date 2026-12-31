@@ -474,6 +474,7 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
         >
           <MenuList
             key={openMenu?.id ?? "overflow"}
+            speedSearch={false}
             items={menuItems(openMenu?.children ?? menus.slice(count))}
             onDone={closeForAction}
             aria-label={openMenu ? label(openMenu.id, openMenu.label) : more}

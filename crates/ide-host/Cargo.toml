@@ -56,6 +56,7 @@ getrandom = "0.3"
 globset.workspace = true
 ide-db.workspace = true
 ide-ssh.workspace = true
+ide-pair.workspace = true
 ide-remote.workspace = true
 ide-web.workspace = true
 ide-jsonrpc.workspace = true
@@ -82,6 +83,7 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 tokio = { workspace = true, features = ["io-std", "net", "signal"] }
 tracing.workspace = true
+rustls.workspace = true
 url = "2"
 tracing-subscriber.workspace = true
 parking_lot.workspace = true
@@ -103,12 +105,10 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", 
 criterion = { version = "0.5", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
-ide-pair.workspace = true
 rustix = { version = "1.1", features = ["event", "fs", "process", "system"] }
-rustls.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Threading"] }
 
 [[bench]]
 name = "plugins"

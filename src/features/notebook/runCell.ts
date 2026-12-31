@@ -1,20 +1,25 @@
 /** Run Cell and its variants, with the keys of Jupyter. */
 import { closeCompletion } from "@codemirror/autocomplete";
+import type { NotebookCell } from "@/bindings";
 import { focusedCellEditor } from "@/editor/api";
 import { registerActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
-import { maybeEditorService } from "@/workbench/contributions";
+import { tx } from "@/platform/i18n";
+import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { existingNotebookSession, type NotebookSession, type NotebookView } from "./session";
 
-interface Focused {
+export interface Focused {
   session: NotebookSession;
   view?: NotebookView;
 }
 
 let focused: Focused | null = null;
+/** The pane that had focus last, for a notebook shown in several. */
+let recent: Focused | null = null;
 
 function setFocused(next: Focused | null) {
   focused = next;
+  if (next) recent = next;
   setContext("notebookFocus", !!next);
 }
 
@@ -33,15 +38,17 @@ export function trackNotebookFocus(root: Element, session: NotebookSession, view
   return () => {
     document.removeEventListener("focusin", onFocusIn);
     if (focused === own) setFocused(null);
+    if (recent === own) recent = null;
   };
 }
 
 /** The notebook that has focus, else the active tab's: a popup such as Find Action holds focus itself. */
-function target(): Focused | null {
+export function target(): Focused | null {
   if (focused) return focused;
   const path = maybeEditorService()?.activeInput?.()?.path;
   const session = path ? existingNotebookSession(path) : undefined;
-  return session ? { session } : null;
+  if (!session) return null;
+  return recent?.session === session ? recent : { session };
 }
 
 type Next = "stay" | "select" | "insert";
@@ -75,6 +82,27 @@ async function runCell(next: Next) {
   else if (cell.cellType !== "code") session.reveal(cell.id, undefined, "auto", { view, target: "cell" });
 }
 
+/** Runs the code cells above the selected cell, or from it on. */
+function runCells(part: "above" | "below") {
+  const session = target()?.session;
+  if (!session) return;
+  const { running, frozen, snapshot } = session.getState();
+  if (!snapshot || running || frozen) return;
+  const editor = focusedCellEditor();
+  if (editor) closeCompletion(editor);
+  const selected = session.selectedCell;
+  const pick = (cells: NotebookCell[]) => {
+    const at = cells.findIndex((c) => (selected ? c.id === selected : c.cellType === "code"));
+    if (at < 0) {
+      // The selected cell is gone: falling back to the first one would run the whole notebook.
+      if (selected) notifications().notify({ level: "info", title: tx("Select a cell to run from") });
+      return [];
+    }
+    return part === "above" ? cells.slice(0, at) : cells.slice(at);
+  };
+  void session.execute(pick).catch((error) => session.report(error));
+}
+
 export function registerRunCellActions(): () => void {
   const shared = {
     category: "Run",
@@ -98,6 +126,18 @@ export function registerRunCellActions(): () => void {
       id: "notebook.runCellInsertBelow",
       title: "Run Cell and Insert Below",
       run: () => runCell("insert"),
+    },
+    {
+      ...shared,
+      id: "notebook.runAboveCells",
+      title: "Run Above Cells",
+      run: () => runCells("above"),
+    },
+    {
+      ...shared,
+      id: "notebook.runCellAndBelow",
+      title: "Run Cell and Below",
+      run: () => runCells("below"),
     },
   ]);
 }

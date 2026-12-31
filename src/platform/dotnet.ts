@@ -1,6 +1,17 @@
 import { Channel } from "@tauri-apps/api/core";
 import { parseArgs, parseWindowsArgs } from "./commandLine";
-import { call, commands, ideEventsReady, onIdeEvent, type OutputChunk, type RunConfig, type RunId } from "./ipc";
+import { helperRun } from "./helperRun";
+import { hostSupports } from "./hostCommands";
+import {
+  call,
+  commands,
+  ideEventsReady,
+  nextRequestId,
+  onIdeEvent,
+  type OutputChunk,
+  type RunConfig,
+  type RunId,
+} from "./ipc";
 import { dirname, useProject } from "./project";
 import { tx } from "./i18n";
 
@@ -106,7 +117,7 @@ export async function dotnet(args: string[], cwd: string, signal?: AbortSignal):
   };
   signal?.addEventListener("abort", stop);
   try {
-    const info = await call(commands.runStart(dotnetConfig(args, cwd), channel, null));
+    const info = await call(commands.runStart(helperRun(dotnetConfig(args, cwd)), channel, null));
     id = info.id;
     if (signal?.aborted || overflow) stop();
     if (exits.has(id)) finish(exits.get(id)!);
@@ -160,7 +171,14 @@ export function solutionPaths(text: string, xml: boolean, dir: string): string[]
   return [...new Set(names.filter((p) => SOLUTION_PROJECT.test(p)).map((p) => dotnetAbsolutePath(dir, p)))];
 }
 
-const SOLUTION_FOLDER_TYPE = "2150E333-8FDC-42A3-9474-1A3956D46DE8";
+/**
+ * Whether a solution lists native C++ projects only, as CMake's Visual Studio generator writes. One
+ * without projects stays: a new solution is empty until a project is added.
+ */
+export const isNativeSolution = (projects: readonly string[]) =>
+  projects.length > 0 && projects.every((p) => /\.vcx?proj$/i.test(p));
+
+export const SOLUTION_FOLDER_TYPE = "2150E333-8FDC-42A3-9474-1A3956D46DE8";
 
 /**
  * The solution folders of a `.sln` (folder-type projects, their `NestedProjects` parents and
@@ -243,6 +261,14 @@ export function solutionFolders(text: string, xml: boolean, dir: string): Soluti
     if (path) folders.get(JSON.stringify(path))?.projects.push(dotnetAbsolutePath(dir, e.path));
   }
   return [...folders.values()].sort((a, b) => a.path.length - b.path.length);
+}
+
+export const isXmlSolution = (path: string) => /\.slnx$/i.test(path);
+
+export function parseSolution(path: string, text: string): DotnetSolution {
+  const xml = isXmlSolution(path);
+  const folders = solutionFolders(text, xml, dirname(path));
+  return { path, projects: solutionPaths(text, xml, dirname(path)), ...(folders.length && { folders }) };
 }
 
 export function globalRunner(text: string): DotnetRunner {
@@ -377,6 +403,39 @@ export async function evaluateProject(
   };
 }
 
+const WORKSPACE_FILE = /\.(?:(?:cs|fs|vb)proj|slnx?)$/i;
+const SKIPPED_DIRS = ["bin", "obj", "node_modules", "target", "packages"];
+
+/** The solutions and .NET language projects under `root`, nearest folders first. */
+async function projectFiles(root: string, signal?: AbortSignal): Promise<string[]> {
+  signal?.throwIfAborted();
+  if (hostSupports("fs_find_by_extension")) {
+    const request = nextRequestId();
+    const cancel = () => void commands.cancelRequest(request).catch(() => {});
+    signal?.addEventListener("abort", cancel);
+    try {
+      const extensions = ["csproj", "fsproj", "vbproj", "sln", "slnx"];
+      return await call(commands.fsFindByExtension(root, extensions, SKIPPED_DIRS, request));
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
+  }
+  // An earlier version of the server: a request per folder.
+  const found: string[] = [];
+  const queue = [root];
+  while (queue.length) {
+    signal?.throwIfAborted();
+    // oxlint-disable-next-line no-await-in-loop -- BFS enumeration; cancellation and the growing queue make each read sequential
+    for (const entry of await call(commands.fsReadDir(queue.shift()!))) {
+      if (entry.kind === "dir") {
+        if (!entry.excluded && !entry.name.startsWith(".") && !SKIPPED_DIRS.includes(entry.name))
+          queue.push(entry.path);
+      } else if (WORKSPACE_FILE.test(entry.name)) found.push(entry.path);
+    }
+  }
+  return found;
+}
+
 /** MSBuild evaluations run side by side: one at a time, a solution of 100 projects took half a minute. */
 const EVALUATION_CONCURRENCY = 4;
 
@@ -392,29 +451,18 @@ export async function dotnetWorkspace(
 ): Promise<DotnetWorkspace> {
   const paths = new Set<string>();
   const solutions: DotnetSolution[] = [];
-  const queue = [root];
-  while (queue.length) {
+  for (const path of await projectFiles(root, signal)) {
     signal?.throwIfAborted();
-    const dir = queue.shift()!;
-    // oxlint-disable-next-line no-await-in-loop -- BFS enumeration; cancellation and the growing queue make each read sequential
-    for (const entry of await call(commands.fsReadDir(dir))) {
-      if (
-        entry.kind === "dir" &&
-        !entry.excluded &&
-        !/^(?:\.|bin$|obj$|node_modules$|target$|packages$)/.test(entry.name)
-      )
-        queue.push(entry.path);
-      else if (LANGUAGE_PROJECT.test(entry.name)) paths.add(entry.path);
-      else if (/\.slnx?$/i.test(entry.name)) {
-        // oxlint-disable-next-line no-await-in-loop -- solution projects feed the shared `paths` set in traversal order
-        const text = await call(commands.fsReadText(entry.path));
-        const xml = /\.slnx$/i.test(entry.name);
-        const projects = solutionPaths(text, xml, dirname(entry.path));
-        const folders = solutionFolders(text, xml, dirname(entry.path));
-        solutions.push({ path: entry.path, projects, ...(folders.length && { folders }) });
-        projects.filter((p) => LANGUAGE_PROJECT.test(p)).forEach((p) => paths.add(p));
-      }
+    if (LANGUAGE_PROJECT.test(path)) {
+      paths.add(path);
+      continue;
     }
+    // oxlint-disable-next-line no-await-in-loop -- solution projects feed the shared `paths` set in traversal order
+    const solution = parseSolution(path, await call(commands.fsReadText(path)));
+    const { projects } = solution;
+    if (isNativeSolution(projects)) continue;
+    solutions.push(solution);
+    projects.filter((p) => LANGUAGE_PROJECT.test(p)).forEach((p) => paths.add(p));
   }
   if (solutions.length) onSolutions?.(solutions);
   // Results keep the discovery order of `paths`, which grows with the references found.

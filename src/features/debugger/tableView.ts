@@ -1,7 +1,7 @@
 /**
- * View as Table (PyCharm's View as Array / DataFrame): one window of a pandas DataFrame /
- * Series or numpy array at a time, read with `evaluate` in the paused frame. The debuggee
- * slices the object itself, so only the rows and columns on screen cross the wire.
+ * View as Table (PyCharm's View as Array / DataFrame): one window of a pandas or polars
+ * DataFrame / Series or numpy array at a time, read with `evaluate` in the paused frame. The
+ * debuggee slices the object itself, so only the rows and columns on screen cross the wire.
  */
 import { stringText } from "./valueText";
 
@@ -37,9 +37,13 @@ export interface TablePage {
 export type TableResult = { page: TablePage } | { error: string; ndim?: number };
 
 // Runs in the debuggee. Cells are cut at 200 characters so one huge cell can't flood the reply.
+// polars formats its own dates and times (`get_fmt`, as in its HTML output): Python's have no
+// nanoseconds and end at year 9999. It also formats a column whose nested dates Python refuses.
+// Its panics are not `Exception`s.
 const HELPER = `
 def f(o, r0, nr, c0, nc):
-    import json
+    import json, sys
+    p = sys.modules.get('polars')
     s = lambda v: str(v)[:200]
     try:
         if hasattr(o, 'iloc') and hasattr(o, 'columns'):
@@ -60,11 +64,25 @@ def f(o, r0, nr, c0, nc):
             d = a[r0:r0 + nr, c0:c0 + nc] if a.ndim == 2 else a[r0:r0 + nr].reshape(-1, 1)
             dt, h = [str(o.dtype)], [str(c0 + j) for j in range(d.shape[1])] if a.ndim == 2 else ['0']
             idx, cells = [str(r0 + i) for i in range(d.shape[0])], [[s(v) for v in r] for r in d]
+        elif hasattr(p, 'DataFrame') and isinstance(o, (p.DataFrame, p.Series)):
+            k = 'frame' if isinstance(o, p.DataFrame) else 'series'
+            R, C = len(o), (o.width if k == 'frame' else 1)
+            d = o[r0:r0 + nr, c0:c0 + nc].get_columns() if k == 'frame' else [o[r0:r0 + nr]]
+            dt, h = [s(x.dtype) for x in d], [s(x.name) for x in d]
+            fmt = lambda x: [s(x._s.get_fmt(i, 200)) for i in range(len(x))]
+            def col(x):
+                if x.dtype in (p.Date, p.Datetime, p.Duration, p.Time):
+                    return fmt(x)
+                try:
+                    return ['null' if v is None else s(v) for v in x.to_list()]
+                except BaseException:
+                    return fmt(x)
+            idx, cells = [str(i) for i in range(r0, min(r0 + nr, R))], [list(r) for r in zip(*map(col, d))]
         else:
             return json.dumps({'error': 'type'})
         return json.dumps({'kind': k, 'shape': list(o.shape), 'rows': R, 'columns': C, 'dtypes': dt,
                            'headers': h, 'index': idx, 'cells': cells})
-    except Exception as e:
+    except BaseException as e:
         return json.dumps({'error': '%s: %s' % (type(e).__name__, e)})
 `;
 

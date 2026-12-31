@@ -3,8 +3,16 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Action } from "@/platform/actions";
 import { keymapReference, KeymapReferenceOverlay, showKeymapReference } from "../KeymapReference";
-import { windowTitle } from "../title";
-import { aboutRows } from "../AboutDialog";
+import { installWindowTitle, isLinkedWorktree, windowTitle } from "../title";
+import type { Worktree } from "@/bindings";
+import { useVcs, type RepoHead } from "@/features/vcs/store";
+import { commands } from "@/platform/ipc";
+import { setLocale } from "@/platform/i18n";
+import { useProject } from "@/platform/project";
+import { AboutOverlay, aboutRows, showAbout, useAbout } from "../AboutDialog";
+import { generateReleaseArt } from "@/ui/releaseArt";
+import { releaseArtSeed } from "@/ui/releaseArtSeed";
+import * as host from "../host";
 import { ask, MessagesHost as PromptOverlay } from "@/workbench/messages";
 import { usePlatform } from "@/platform/platformInfo";
 
@@ -17,6 +25,69 @@ describe("window title", () => {
   it("names the host of a remote project", () => {
     expect(windowTitle("rproj", "/home/me/rproj/a.ts", false, "me@server")).toBe("rproj [me@server] – a.ts");
     expect(windowTitle("rproj", null, false, "me@server")).toBe("rproj [me@server]");
+  });
+  it("names the branch of a worktree window", () => {
+    expect(windowTitle("openidea", "/w/fix-lexer/src/a.rs", false, null, "fix-lexer")).toBe(
+      "openidea (fix-lexer) – a.rs",
+    );
+    expect(windowTitle("openidea", null, false, null, "fix-lexer")).toBe("openidea (fix-lexer)");
+  });
+  it("keeps the host of a remote worktree window", () => {
+    expect(windowTitle("openidea", null, false, "me@server", "fix")).toBe("openidea [me@server] (fix)");
+  });
+  it("tells a linked worktree from the main checkout", () => {
+    const tree = (path: string, main: boolean): Worktree => ({
+      path,
+      head: "abc123",
+      branch: "b",
+      main,
+      locked: false,
+      prunable: false,
+    });
+    const worktrees = [
+      tree("/repo/openidea", true),
+      tree("/data/worktrees/fix-lexer/", false),
+      tree("C:\\w\\Fix", false),
+    ];
+    expect(isLinkedWorktree("/data/worktrees/fix-lexer", worktrees)).toBe(true);
+    expect(isLinkedWorktree("c:/w/fix", worktrees)).toBe(true);
+    expect(isLinkedWorktree("/repo/openidea", worktrees)).toBe(false);
+    expect(isLinkedWorktree("/elsewhere", worktrees)).toBe(false);
+  });
+});
+
+describe("window title of a linked worktree", () => {
+  it("follows the branch in the VCS store and asks Git once", async () => {
+    const root = "/data/worktrees/fix-lexer";
+    const project = useProject.getState().project;
+    const worktrees = vi.spyOn(commands, "vcsWorktrees").mockResolvedValue({
+      status: "ok",
+      data: [{ path: root, head: "a", branch: "agent/fix", main: false, locked: false, prunable: false }],
+    });
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      invoke: async () => null,
+      metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
+    });
+    const branch = (head: string | null) =>
+      useVcs.setState((s) => ({ version: s.version + 1, heads: { [root]: { head } as RepoHead } }));
+    useProject.setState({ project: { root, name: "openidea" } as never });
+    const off = installWindowTitle();
+    try {
+      expect(document.title).toBe("openidea");
+      branch("agent/fix");
+      await vi.waitFor(() => expect(document.title).toBe("openidea (agent/fix)"));
+      branch("agent/renamed");
+      expect(document.title).toBe("openidea (agent/renamed)");
+      branch(null);
+      expect(document.title).toBe("openidea");
+      expect(worktrees).toHaveBeenCalledTimes(1);
+    } finally {
+      off();
+      worktrees.mockRestore();
+      vi.unstubAllGlobals();
+      useVcs.setState({ heads: {} });
+      useProject.setState({ project });
+    }
   });
 });
 
@@ -65,19 +136,56 @@ describe("keymap reference", () => {
 });
 
 describe("about", () => {
-  it("lists version, build and platform", () => {
-    const rows = aboutRows(
-      {
-        version: "0.1.0",
-        build: "dev",
-        profile: "debug",
-        os: "macos",
-        arch: "aarch64",
-        tauri: "2.12.4",
-        updates: false,
+  const build = {
+    version: "0.1.0",
+    build: "dev",
+    profile: "debug",
+    os: "macos",
+    arch: "aarch64",
+    tauri: "2.12.4",
+    updates: false,
+  };
+
+  it("copies English diagnostics while keeping the dialog in Chinese", async () => {
+    await setLocale("zh");
+    const buildInfo = vi.spyOn(host, "buildInfo").mockResolvedValue({ ...build, os: "web" });
+    let copied: string | undefined;
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      transformCallback: () => 1,
+      invoke: async (cmd: string, args: { text: string }) => {
+        if (cmd === "app_info") return { configDir: "/配置" };
+        if (cmd === "clipboard_write_text") copied = args.text;
+        return null;
       },
-      "/cfg",
-    );
+    });
+    try {
+      showAbout();
+      render(<AboutOverlay />);
+      await screen.findByText("浏览器 aarch64");
+      await screen.findByText("/配置");
+      await userEvent.setup().click(screen.getByRole("button", { name: "复制信息" }));
+      expect(screen.getByRole("dialog", { name: "关于 OpenIDEA" })).toHaveTextContent("平台:");
+      expect(screen.getByRole("button", { name: "已复制" })).toBeInTheDocument();
+      expect(copied).toBe(
+        [
+          "About OpenIDEA",
+          "Version: 0.1.0",
+          "Build: dev (debug)",
+          "Platform: Browser aarch64",
+          "Runtime: Tauri 2.12.4",
+          "Configuration: /配置",
+        ].join("\n"),
+      );
+    } finally {
+      act(() => useAbout.setState({ open: false }));
+      buildInfo.mockRestore();
+      vi.unstubAllGlobals();
+      await setLocale("en");
+    }
+  });
+
+  it("lists version, build and platform", () => {
+    const rows = aboutRows(build, "/cfg");
     expect(rows).toEqual([
       ["Version", "0.1.0"],
       ["Build", "dev (debug)"],
@@ -85,6 +193,34 @@ describe("about", () => {
       ["Runtime", "Tauri 2.12.4"],
       ["Configuration", "/cfg"],
     ]);
+  });
+
+  it("shows release art seeded by the build", async () => {
+    const buildId = "99fed337097be4a73edf4b25b7280c8b8c3fc14c";
+    const buildInfo = vi.spyOn(host, "buildInfo").mockResolvedValue({
+      ...build,
+      version: "0.1.64",
+      build: buildId,
+      profile: "release",
+    });
+    try {
+      showAbout();
+      render(<AboutOverlay />);
+      await screen.findByText(`Build #${buildId} (release)`);
+      expect(screen.getByText("Version 0.1.64")).toBeInTheDocument();
+      const art = (await vi.waitFor(() => {
+        const el = screen.getByRole("dialog").querySelector("[data-release-art]");
+        expect(el).not.toBeNull();
+        return el;
+      }))!;
+      expect(art).toHaveAttribute("viewBox", "0 0 520 160");
+      expect(art).toHaveAttribute("aria-hidden", "true");
+      const palette = generateReleaseArt(releaseArtSeed({ build: buildId, version: "0.1.64" })).palette;
+      expect(art.innerHTML).toContain(palette.primary);
+    } finally {
+      act(() => useAbout.setState({ open: false }));
+      buildInfo.mockRestore();
+    }
   });
 });
 

@@ -97,9 +97,17 @@ impl Flow {
         let paths = files.iter().map(|f| self.root.join(f)).collect();
         ops::vcs::vcs_stage(&self.host, WINDOW, paths).await.unwrap();
         let options = CommitOptions { run_hooks: true, ..Default::default() };
-        ops::vcs::vcs_commit(&self.host, WINDOW, None, message.into(), options, ide_core::RequestId::next())
-            .await
-            .unwrap()
+        ops::vcs::vcs_commit(
+            &self.host,
+            WINDOW,
+            None,
+            message.into(),
+            options,
+            ide_core::RequestId::next(),
+            ide_host::ops::Channel::new(|_| {}),
+        )
+        .await
+        .unwrap()
     }
 
     async fn head(&self) -> ide_vcs::Commit {
@@ -205,6 +213,20 @@ async fn change_commit_branch_stash_and_merge_a_conflict() {
     assert_eq!(head.parents.len(), 2, "{head:?}");
     assert!(f.status().await.is_empty());
     assert_eq!(std::fs::read_to_string(&lib_path).unwrap(), resolved);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_commit_list_does_not_open_the_log_index() {
+    let flow = Flow::new("rust-app").await;
+    let index = flow.host.local_data_dir.join("cache/git-log");
+    let log = |list_only| {
+        let query = LogQuery { list_only, limit: 10, ..Default::default() };
+        ops::vcs::vcs_log(&flow.host, WINDOW, Some(flow.root.clone()), query)
+    };
+    assert_eq!(log(true).await.unwrap().len(), 1);
+    assert!(!index.exists());
+    assert_eq!(log(false).await.unwrap().len(), 1);
+    assert!(index.exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

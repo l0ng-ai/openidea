@@ -1,7 +1,7 @@
 //! The files of a search scope, for analyses that read whole files
 //! (Inspect Code, Locate Duplicates, Structural Search).
 
-use crate::engine::{rel_path, roots, walk_files};
+use crate::engine::{reads_parent_ignore_files, rel_path, roots, walk_files, walk_rules};
 use crate::{FileMask, PathFilter, SearchScope};
 use ide_core::{CancellationToken, IdeResult};
 use ignore::WalkState;
@@ -31,15 +31,15 @@ pub fn scope_files(
     cancel: &CancellationToken,
 ) -> IdeResult<Vec<ScopeFile>> {
     let pattern = scope.pattern()?;
-    let keep = |rel: &str| {
-        mask.matches(rel) && pattern.as_ref().is_none_or(|p| p.matches(rel)) && filter.is_none_or(|f| f(rel))
+    let keep = |rel: &str, path: &std::path::Path| {
+        mask.matches(rel) && pattern.as_ref().is_none_or(|p| p.matches(rel)) && filter.is_none_or(|f| f(rel, path))
     };
     let mut files = Vec::new();
     let mut on_disk = Vec::new();
     for path in roots(root, scope)? {
         if !path.exists() && matches!(scope, SearchScope::Files { .. }) {
             let rel = rel_path(root, &path);
-            if keep(&rel) {
+            if keep(&rel, &path) {
                 files.push(ScopeFile { path, rel_path: rel });
             }
         } else {
@@ -47,11 +47,15 @@ pub fn scope_files(
         }
     }
     let (tx, rx) = mpsc::channel::<Vec<ScopeFile>>();
+    let read_parent_ignore_files = reads_parent_ignore_files(scope, &on_disk);
+    let start = on_disk.first().filter(|_| !matches!(scope, SearchScope::Files { .. }));
+    let rules = start.map(|start| walk_rules(root, start, read_parent_ignore_files, &[]));
     walk_files(
         &on_disk,
         true,
-        crate::engine::reads_parent_ignore_files(scope, &on_disk),
-        &|path| mask.has_directory_exclusions() && mask.excludes_dir(&rel_path(root, path)),
+        read_parent_ignore_files,
+        rules.as_ref(),
+        &|path| cancel.is_cancelled() || mask.has_directory_exclusions() && mask.excludes_dir(&rel_path(root, path)),
         || {
             let keep = &keep;
             let mut batch = Batch { tx: tx.clone(), files: Vec::with_capacity(BATCH) };
@@ -60,7 +64,7 @@ pub fn scope_files(
                     return WalkState::Quit;
                 }
                 let rel = rel_path(root, path);
-                if keep(&rel) {
+                if keep(&rel, path) {
                     batch.files.push(ScopeFile { path: path.to_path_buf(), rel_path: rel });
                     if batch.files.len() >= BATCH && batch.tx.send(std::mem::take(&mut batch.files)).is_err() {
                         return WalkState::Quit;
@@ -126,7 +130,7 @@ mod tests {
         let only_rs = scope_files(dir.path(), &SearchScope::Project, &rs, None, &cancel).unwrap();
         assert_eq!(rels(&only_rs), vec!["src/a.rs", "src/sub/b.rs"]);
 
-        let not_sub: PathFilter<'_> = &|rel: &str| !rel.starts_with("src/sub/");
+        let not_sub: PathFilter<'_> = &|rel, _| !rel.starts_with("src/sub/");
         let filtered = scope_files(dir.path(), &SearchScope::Project, &none, Some(not_sub), &cancel).unwrap();
         assert_eq!(rels(&filtered), vec![".gitignore", "src/a.rs", "src/c.txt"]);
     }

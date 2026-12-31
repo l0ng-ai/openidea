@@ -33,6 +33,7 @@ use translate::{Translator, Update};
 
 use crate::SESSION_STATE_UPDATE;
 use crate::provider::ProviderSpec;
+use crate::security;
 
 /// How long the CLI gets to answer a control request.
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -292,6 +293,7 @@ struct State {
     /// When the usage limit the CLI last reported as reached resets.
     limit_resets_ms: Option<f64>,
     subscription: Option<String>,
+    account: Option<String>,
     terminal_only: Vec<String>,
     titled: bool,
     /// A title is being read or generated.
@@ -345,6 +347,7 @@ struct Proc {
     /// Client permission requests in flight, by the CLI's request id.
     asks: Mutex<HashMap<String, CancellationToken>>,
     kill: CancellationToken,
+    stop_with_commands: Option<mpsc::Sender<oneshot::Sender<()>>>,
     pid: Option<u32>,
     shim_pid: Arc<AtomicU32>,
     next: AtomicU64,
@@ -605,6 +608,8 @@ impl Shim {
         let skills = params.pointer("/_meta/openidea/skills");
         let memory = params.pointer("/_meta/openidea/memory");
         let cli_settings = build_cli_settings(skills, memory);
+        let mut tr = Translator::new(id, cwd.clone(), self.subagents.load(Ordering::Acquire));
+        tr.seed_subagents(params);
         let session = Arc::new(Session {
             id: id.to_owned(),
             mcp_config,
@@ -620,12 +625,13 @@ impl Shim {
                 pending,
                 settings: Settings::default(),
                 chosen: Vec::new(),
-                tr: Translator::new(id, cwd.clone(), self.subagents.load(Ordering::Acquire)),
+                tr,
                 turn: None,
                 autonomous: false,
                 cancel_at: None,
                 limit_resets_ms: None,
                 subscription: None,
+                account: None,
                 terminal_only: Vec::new(),
                 titled: false,
                 titling: false,
@@ -836,6 +842,7 @@ impl Shim {
                 update["plan"] = json!(session.st.lock().subscription);
                 Ok(update)
             }
+            "_openidea/account" => Ok(json!(self.session(&params)?.st.lock().account)),
             "_openidea/context_usage" => {
                 let session = self.session(&params)?;
                 let proc = session.st.lock().proc.clone().ok_or_else(|| internal("Claude Code is not running"))?;
@@ -857,10 +864,18 @@ impl Shim {
                 rt.block_on(proc.control(json!({ "subtype": "stop_task", "task_id": task }))).map_err(internal)?;
                 Ok(json!({}))
             }
+            "_openidea/stop_with_commands" => {
+                let session = self.session(&params)?;
+                rt.block_on(async {
+                    let _guard = session.starting.lock().await;
+                    session.stop_with_commands().await;
+                });
+                Ok(json!({}))
+            }
             "_openidea/rollback" => {
                 let session = self.session(&params)?;
                 let turns = params.get("turns").and_then(Value::as_u64).unwrap_or(0) as usize;
-                rt.block_on(session.rollback(turns)).map_err(internal)?;
+                rt.block_on(session.rollback(turns, &params)).map_err(internal)?;
                 Ok(json!({}))
             }
             "session/close" => {
@@ -1026,6 +1041,12 @@ impl Session {
             old.kill.cancel();
             old.end();
         }
+        let saved = match &start {
+            Start::New { .. } => None,
+            Start::Resume { id, .. } | Start::Fork { from: id, .. } => {
+                shim.transcript(&self.cwd, id).and_then(|path| history::saved_tokens(&path))
+            }
+        };
         let mut args = shim.config.args.clone();
         if let Some(config) = &self.mcp_config {
             args.extend(["--mcp-config".to_owned(), config.to_string_lossy().into_owned()]);
@@ -1073,6 +1094,7 @@ impl Session {
             pending: Mutex::new(HashMap::new()),
             asks: Mutex::new(HashMap::new()),
             kill: io.kill.clone(),
+            stop_with_commands: io.stop_with_commands,
             pid: io.pid,
             shim_pid: shim.pid.clone(),
             next: AtomicU64::new(1),
@@ -1133,7 +1155,10 @@ impl Session {
             }
         });
         // Stop ends the turn only: the client stops background tasks one by one.
-        let init = match proc.control(json!({ "subtype": "initialize", "perTaskStopAffordance": true })).await {
+        // Prompt suggestions stay off when the user's own Claude Code settings turn them off.
+        let hello =
+            json!({ "subtype": "initialize", "perTaskStopAffordance": true, "promptSuggestions": !self.ephemeral });
+        let init = match proc.control(hello).await {
             Ok(init) => init,
             Err(_) if !no_bypass && refused_root(&proc.output).await => {
                 tracing::info!("claude session {}: Claude Code runs as root; starting it without bypass mode", self.id);
@@ -1147,9 +1172,11 @@ impl Session {
         let chosen = {
             let mut st = self.st.lock();
             st.subscription = init.pointer("/account/subscriptionType").and_then(Value::as_str).map(str::to_owned);
+            st.account = init.pointer("/account/email").and_then(Value::as_str).map(str::to_owned);
             st.settings = Settings::from_cli(&init, &applied);
             st.settings.no_bypass = no_bypass;
             st.proc = Some(proc.clone());
+            st.tr.new_process(saved.unwrap_or_default());
             st.start = start;
             st.chosen.clone()
         };
@@ -1228,12 +1255,20 @@ impl Session {
                 match e.get("type").and_then(Value::as_str) {
                     Some("user") if history::is_turn_start(e) || e.pointer("/message/content").is_some() => {
                         let is_prompt = history::is_turn_start(e);
-                        let msg = json!({ "type": "user", "message": e.get("message"),
+                        let msg = json!({ "type": "user", "message": e.get("message"), "cwd": e.get("cwd"),
                             "parent_tool_use_id": Value::Null, "tool_use_result": e.get("toolUseResult") });
                         updates.extend(if is_prompt { st.tr.on_history_user(&msg) } else { st.tr.on_message(&msg) });
                     }
                     Some("assistant") => {
-                        let msg = json!({ "type": "assistant", "message": e.get("message"), "parent_tool_use_id": Value::Null });
+                        let msg = json!({ "type": "assistant", "message": e.get("message"), "cwd": e.get("cwd"),
+                            "parent_tool_use_id": Value::Null });
+                        updates.extend(st.tr.on_message(&msg));
+                    }
+                    Some("system") if e.get("subtype").and_then(Value::as_str) == Some("compact_boundary") => {
+                        let n = |k: &str| e.pointer(&format!("/compactMetadata/{k}"));
+                        let msg = json!({ "type": "system", "subtype": "compact_boundary", "uuid": e.get("uuid"),
+                            "compact_metadata": { "pre_tokens": n("preTokens"), "post_tokens": n("postTokens"),
+                                "duration_ms": n("durationMs") } });
                         updates.extend(st.tr.on_message(&msg));
                     }
                     _ => {}
@@ -1267,6 +1302,7 @@ impl Session {
             if st.cancel_at.take().is_some_and(|t| t.elapsed() < EARLY_CANCEL) {
                 return Ok(TurnEnd::Stop("cancelled"));
             }
+            st.tr.new_turn();
             let (tx, rx) = oneshot::channel();
             st.turn = Some(Turn {
                 uuids: vec![uuid],
@@ -1340,7 +1376,22 @@ impl Session {
         }
     }
 
-    async fn rollback(self: &Arc<Self>, turns: usize) -> Result<(), String> {
+    async fn stop_with_commands(&self) {
+        // Take the process out of the session first so its exit isn't reported as a crash.
+        let old = self.st.lock().proc.take();
+        if let Some(proc) = old {
+            if let Some(stop) = &proc.stop_with_commands {
+                let (done, answer) = oneshot::channel();
+                if stop.send(done).await.is_ok() {
+                    let _ = answer.await;
+                }
+            }
+            proc.kill.cancel();
+            proc.end();
+        }
+    }
+
+    async fn rollback(self: &Arc<Self>, turns: usize, params: &Value) -> Result<(), String> {
         let shim = self.shim().ok_or("closed")?;
         let _guard = self.starting.lock().await;
         let (start, pending) = {
@@ -1370,11 +1421,13 @@ impl Session {
         if turns == 0 && next == start {
             return Ok(());
         }
+        self.stop_with_commands().await;
         shim.save_pending(&self.id, Some(&next));
         {
             let mut st = self.st.lock();
             st.pending = true;
             st.tr = Translator::new(&self.id, self.cwd.clone(), shim.subagents.load(Ordering::Acquire));
+            st.tr.seed_subagents(params);
         }
         self.launch(next).await.map(|_| ())
     }
@@ -1386,7 +1439,12 @@ impl Session {
         if proc.kill.is_cancelled() || !current {
             return;
         }
-        let updates = self.st.lock().tr.stop_children();
+        let updates = {
+            let mut st = self.st.lock();
+            let mut updates = st.tr.stop_children();
+            updates.extend(st.tr.stop_compaction());
+            updates
+        };
         let Some(shim) = self.shim() else { return };
         shim.notify(updates);
         self.fail_turn(&exit_message(&proc.output.lock()));
@@ -1459,6 +1517,8 @@ impl Session {
                         st.sends_now = capabilities.iter().any(|c| c == "interrupt_send_now_v1");
                     }
                     Some("status") => {
+                        let cancelled = st.turn.as_ref().is_some_and(|t| t.cancelled);
+                        updates.extend(st.tr.on_compact_status(&msg, cancelled));
                         if let Some(mode) = msg.get("permissionMode").and_then(Value::as_str)
                             && mode != st.settings.mode
                         {
@@ -1497,6 +1557,18 @@ impl Session {
                     if let Some(mut report) = st.tr.on_rate_limit(&info) {
                         report.update["plan"] = json!(st.subscription);
                         updates.push(report);
+                    }
+                }
+                // Generated after the turn; it is about the conversation as it was then.
+                "prompt_suggestion" => {
+                    if st.turn.is_none()
+                        && let Some(text) = msg.get("suggestion").and_then(Value::as_str)
+                    {
+                        updates.push(Update {
+                            session: self.id.clone(),
+                            update: json!({ "sessionUpdate": "prompt_suggestions_update",
+                                "suggestions": [{ "prompt": [{ "type": "text", "text": text }] }] }),
+                        });
                     }
                 }
                 "command_lifecycle" => {
@@ -1542,7 +1614,9 @@ impl Session {
                     }
                 }
                 "result" => {
-                    updates.extend(st.tr.on_result(&msg));
+                    // Before the end of a turn of Claude's own, after which a queued prompt may
+                    // start: its tokens aren't that prompt's.
+                    updates.splice(0..0, st.tr.on_result(&msg));
                     if st.pending {
                         // The CLI wrote the session: it resumes as it is from now on.
                         st.pending = false;
@@ -1611,9 +1685,13 @@ impl Session {
             };
             let n = |k: &str| usage.get(k).and_then(Value::as_u64);
             let (Some(used), Some(size)) = (n("totalTokens"), n("maxTokens").filter(|m| *m > 0)) else { return };
-            let update = me.st.lock().tr.on_context_usage(used, size);
+            let updates = {
+                let mut st = me.st.lock();
+                let usage = st.tr.on_context_usage(used, size);
+                std::iter::once(usage).chain(st.tr.on_compacted_usage(used)).collect()
+            };
             if let Some(shim) = me.shim() {
-                shim.notify(vec![update]);
+                shim.notify(updates);
             }
         });
     }
@@ -1692,22 +1770,21 @@ impl Session {
             updates.extend(st.tr.child_state(&session, true));
             (session, updates)
         };
-        let call = self.st.lock().tr.tool_call(&tool_use, &name, &input);
+        let call = self.st.lock().tr.tool_call_in(&session, &tool_use, &name, &input);
         shim.notify(std::mem::take(&mut updates));
         let token = CancellationToken::new();
         proc.asks.lock().insert(request_id.to_owned(), token.clone());
+        let explicit = explicit_ask(req);
         let ask = |call: Value, options: Value| {
+            let mut params = json!({ "sessionId": session, "toolCall": call, "options": options });
+            if let Some(explicit) = &explicit {
+                params["_meta"] = json!({ security::EXPLICIT_ASK: explicit });
+            }
             let client = client.clone();
             let token = token.clone();
-            let session = session.clone();
             async move {
-                let r: Result<Value, RpcError> = client
-                    .request(
-                        "session/request_permission",
-                        json!({ "sessionId": session, "toolCall": call, "options": options }),
-                        Some(token),
-                    )
-                    .await;
+                let r: Result<Value, RpcError> =
+                    client.request("session/request_permission", params, Some(token)).await;
                 r.ok()
                     .filter(|v| v.pointer("/outcome/outcome").and_then(Value::as_str) == Some("selected"))
                     .and_then(|v| v.pointer("/outcome/optionId").and_then(Value::as_str).map(str::to_owned))
@@ -1723,9 +1800,10 @@ impl Session {
                 },
             )
         } else {
-            let options = permission_options(&name);
+            let updates = session_updates(&name, req.get("permission_suggestions"));
+            let options = permission_options(&name, explicit.is_some(), updates.as_deref());
             let chosen = ask(call, options).await;
-            permission_result(&name, &input, &tool_use, req.get("permission_suggestions"), chosen.as_deref())
+            permission_result(&input, &tool_use, updates, chosen.as_deref())
         };
         proc.asks.lock().remove(request_id);
         let back = self.st.lock().tr.child_state(&session, false);
@@ -1734,8 +1812,62 @@ impl Session {
     }
 }
 
-/// The options of a permission request for tool `name`.
-fn permission_options(name: &str) -> Value {
+/// Set when a hook or an `ask` rule of the user's Claude Code settings wants this call
+/// confirmed, which holds in every permission mode; with the reason the hook gives.
+fn explicit_ask(req: &Value) -> Option<Value> {
+    let kind = req.get("decision_reason_type").and_then(Value::as_str)?;
+    matches!(kind, "hook" | "rule").then(|| json!({ "reason": req.get("decision_reason") }))
+}
+
+/// What "Allow for this session" changes: what Claude Code suggests remembering, for this session
+/// only. It suggests nothing for a command it cannot check, and a rule for all of Bash would allow
+/// far more than the request shows, so only a tool of an MCP server is then allowed as a whole.
+fn session_updates(name: &str, suggestions: Option<&Value>) -> Option<Vec<Value>> {
+    let mut updates = suggestions.and_then(Value::as_array).cloned().unwrap_or_default();
+    if updates.is_empty() && name.starts_with("mcp__") {
+        updates.push(json!({ "type": "addRules", "rules": [{ "toolName": name }], "behavior": "allow" }));
+    }
+    for update in &mut updates {
+        update["destination"] = json!("session");
+    }
+    (!updates.is_empty()).then_some(updates)
+}
+
+/// What `updates` allow, as the option's tooltip names it.
+fn describe_updates(updates: &[Value]) -> String {
+    const MAX_CHARS: usize = 300;
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    let mut parts = Vec::new();
+    for update in updates {
+        match update["type"].as_str().unwrap_or_default() {
+            "addRules" | "replaceRules" => {
+                for rule in update["rules"].as_array().into_iter().flatten() {
+                    let tool = text(&rule["toolName"]);
+                    parts.push(match rule["ruleContent"].as_str() {
+                        Some(content) => format!("{tool}({content})"),
+                        None => tool,
+                    });
+                }
+            }
+            "addDirectories" => {
+                parts.extend(
+                    update["directories"].as_array().into_iter().flatten().map(|d| format!("access to {}", text(d))),
+                );
+            }
+            "setMode" => parts.push(format!("{} mode", text(&update["mode"]))),
+            other => parts.push(other.to_owned()),
+        }
+    }
+    let all = parts.join(", ");
+    match all.char_indices().nth(MAX_CHARS) {
+        Some((end, _)) => format!("{}…", &all[..end]),
+        None => all,
+    }
+}
+
+/// The options of a permission request for tool `name`, `updates` being its [`session_updates`].
+/// An `explicit` ask comes again for every call, whatever the session allows.
+fn permission_options(name: &str, explicit: bool, updates: Option<&[Value]>) -> Value {
     if name == "ExitPlanMode" {
         return json!([
             { "optionId": "plan-accept-edits", "name": "Yes, and accept edits", "kind": "allow_always" },
@@ -1743,21 +1875,17 @@ fn permission_options(name: &str) -> Value {
             { "optionId": "reject", "name": "No, keep planning", "kind": "reject_once" },
         ]);
     }
-    json!([
-        { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
-        { "optionId": "allow-always", "name": "Allow for this session", "kind": "allow_always" },
-        { "optionId": "reject", "name": "Reject", "kind": "reject_once" },
-    ])
+    let mut options = vec![json!({ "optionId": "allow", "name": "Allow", "kind": "allow_once" })];
+    if let Some(updates) = updates.filter(|_| !explicit) {
+        let name = format!("Allow for this session: {}", describe_updates(updates));
+        options.push(json!({ "optionId": "allow-always", "name": name, "kind": "allow_always" }));
+    }
+    options.push(json!({ "optionId": "reject", "name": "Reject", "kind": "reject_once" }));
+    Value::Array(options)
 }
 
 /// The CLI's `PermissionResult` for the option the user chose (`None`: cancelled).
-fn permission_result(
-    name: &str,
-    input: &Value,
-    tool_use: &str,
-    suggestions: Option<&Value>,
-    chosen: Option<&str>,
-) -> Value {
+fn permission_result(input: &Value, tool_use: &str, updates: Option<Vec<Value>>, chosen: Option<&str>) -> Value {
     let allow = |updates: Option<Value>| {
         let mut r = json!({ "behavior": "allow", "updatedInput": input, "toolUseID": tool_use });
         if let Some(u) = updates {
@@ -1768,17 +1896,7 @@ fn permission_result(
     let set_mode = |mode: &str| json!([{ "type": "setMode", "mode": mode, "destination": "session" }]);
     match chosen {
         Some("allow") => allow(None),
-        Some("allow-always") => {
-            // What Claude Code suggests remembering, for this session only.
-            let mut rules: Vec<Value> = suggestions.and_then(Value::as_array).cloned().unwrap_or_default();
-            for r in &mut rules {
-                r["destination"] = json!("session");
-            }
-            if rules.is_empty() {
-                rules.push(json!({ "type": "addRules", "rules": [{ "toolName": name }], "behavior": "allow", "destination": "session" }));
-            }
-            allow(Some(Value::Array(rules)))
-        }
+        Some("allow-always") => allow(updates.map(Value::Array)),
         Some("plan-accept-edits") => allow(Some(set_mode("acceptEdits"))),
         Some("plan-default") => allow(Some(set_mode("default"))),
         Some(_) => json!({ "behavior": "deny", "message": "The user declined this.", "toolUseID": tool_use }),

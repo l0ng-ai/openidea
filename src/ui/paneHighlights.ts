@@ -1,11 +1,11 @@
 import { usePaneShown } from "./paneShown";
 import { useCallback, useLayoutEffect, useRef } from "react";
 
-const rangesByName = new Map<string, Map<HTMLElement, readonly Range[]>>();
+const rangesByName = new Map<string, Map<HTMLElement, readonly AbstractRange[]>>();
 
 /** Visible panes share each CSS highlight. Even an empty registry entry makes WebKit
  * resolve highlight styles for text painted elsewhere in the window. */
-function setPaneHighlights(name: string, pane: HTMLElement, ranges: readonly Range[], priority = 0) {
+function setPaneHighlights(name: string, pane: HTMLElement, ranges: readonly AbstractRange[], priority = 0) {
   const registry = globalThis.CSS?.highlights;
   if (!registry || typeof Highlight === "undefined") return;
 
@@ -51,7 +51,7 @@ export function usePaneHighlights(enabled = true) {
     };
   }, [enabled, shown]);
 
-  return useCallback((name: string, pane: HTMLElement, ranges: readonly Range[], priority = 0) => {
+  return useCallback((name: string, pane: HTMLElement, ranges: readonly AbstractRange[], priority = 0) => {
     const names = owned.current;
     if (!names) return;
     const previous = names.get(name);

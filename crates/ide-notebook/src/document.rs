@@ -78,6 +78,12 @@ pub enum NotebookEdit {
         after: Option<String>,
         cell_type: String,
     },
+    /// Adds a copy of a cell, of this notebook or another one, with its outputs. It gets an
+    /// identity of its own: `copy.id` is not used.
+    PasteCell {
+        after: Option<String>,
+        copy: NotebookCell,
+    },
     DeleteCell {
         cell: String,
     },
@@ -88,6 +94,19 @@ pub enum NotebookEdit {
     SetCellType {
         cell: String,
         cell_type: String,
+    },
+    /// Moves the start of a cell, `above`, into a new cell above it. The cell keeps `below`, its
+    /// identity and its outputs: a code cell shows the result of its last lines.
+    SplitCell {
+        cell: String,
+        above: String,
+        below: String,
+    },
+    /// Removes the neighbour `with`; `cell` takes `source`, the text of both.
+    MergeCells {
+        cell: String,
+        with: String,
+        source: String,
     },
     SetOutputs {
         cell: String,
@@ -131,6 +150,7 @@ enum Change {
     Insert { index: usize, node: Node, state: CellState, before: Layout, after: Layout },
     Delete { index: usize, node: Node, state: CellState, before: Layout, after: Layout },
     Move { from: usize, to: usize, before: Layout, after: Layout },
+    Group(Vec<Change>),
 }
 
 struct History {
@@ -537,13 +557,14 @@ impl NotebookDocument {
                     value["outputs"] = json!([]);
                     value["execution_count"] = Value::Null;
                 }
-                let node = Node::new(value);
-                let state = CellState { id, display_ids: Vec::new(), pending_clear: false };
-                let before = self.root.get("cells").expect("cells").layout();
-                self.array_mut().insert(index, node.clone());
-                self.cells.insert(index, state.clone());
-                let after = self.root.get("cells").expect("cells").layout();
-                Change::Insert { index, node, state, before, after }
+                self.insert_cell(index, id, value)
+            }
+            NotebookEdit::PasteCell { after, copy } => {
+                validate_cell_type(&copy.cell_type)?;
+                let index = after.map_or(Ok(0), |id| self.index(&id).map(|index| index + 1))?;
+                let id = unique_id(&mut self.cells.iter().map(|state| state.id.clone()).collect());
+                let value = self.copied_cell(&id, copy)?;
+                self.insert_cell(index, id, value)
             }
             NotebookEdit::DeleteCell { cell } => {
                 let index = self.index(&cell)?;
@@ -587,6 +608,57 @@ impl NotebookDocument {
                 self.cells[index].pending_clear = false;
                 let after = Fields::capture(&self.nodes()[index], &keys);
                 Change::Fields { cell, before, after }
+            }
+            NotebookEdit::SplitCell { cell, above, below } => {
+                let index = self.index(&cell)?;
+                let old = &self.nodes()[index];
+                validate_cell_type(string_field(old, "cell_type").expect("validated type"))?;
+                // A copy, so that both parts keep the cell's metadata and the images they show.
+                let mut node = old.clone();
+                node.set("source", Some(rewritten_source(old.get("source"), above)));
+                let id = unique_id(&mut self.cells.iter().map(|state| state.id.clone()).collect());
+                if node.get("id").is_some() || uint_field(&self.root, "nbformat_minor").expect("minor") >= 5 {
+                    node.set("id", Some(Node::new(json!(id))));
+                }
+                let before = Fields::capture(old, &["source"]);
+                let value = rewritten_source(old.get("source"), below);
+                self.cell_mut(index).set("source", Some(value));
+                let after = Fields::capture(&self.nodes()[index], &["source"]);
+                let source = Change::Fields { cell, before, after };
+
+                let before = self.root.get("cells").expect("cells").layout();
+                self.array_mut().insert(index, node);
+                self.cells.insert(index, CellState { id, display_ids: Vec::new(), pending_clear: false });
+                self.clear_run(index);
+                let (node, state) = (self.nodes()[index].clone(), self.cells[index].clone());
+                let after = self.root.get("cells").expect("cells").layout();
+                Change::Group(vec![source, Change::Insert { index, node, state, before, after }])
+            }
+            NotebookEdit::MergeCells { cell, with, source: text } => {
+                let (index, other) = (self.index(&cell)?, self.index(&with)?);
+                let (node, removed) = (&self.nodes()[index], &self.nodes()[other]);
+                let cell_type = string_field(node, "cell_type").expect("validated type");
+                validate_cell_type(cell_type)?;
+                if index.abs_diff(other) != 1 || string_field(removed, "cell_type") != Some(cell_type) {
+                    return Err(IdeError::invalid("Only neighbouring cells of one type can be merged"));
+                }
+                let attachments = merged_attachments(node.get("attachments"), removed.get("attachments"))?;
+                let value = rewritten_source(node.get("source"), text);
+                let keys = ["source", "attachments", "outputs", "execution_count", "metadata"];
+                let before = Fields::capture(node, &keys);
+                let node = self.cell_mut(index);
+                node.set("source", Some(value));
+                node.set("attachments", attachments);
+                // Neither cell's output is the result of the merged code.
+                self.clear_run(index);
+                let after = Fields::capture(&self.nodes()[index], &keys);
+                let merged = Change::Fields { cell, before, after };
+
+                let before = self.root.get("cells").expect("cells").layout();
+                let node = self.array_mut().remove(other);
+                let state = self.cells.remove(other);
+                let after = self.root.get("cells").expect("cells").layout();
+                Change::Group(vec![merged, Change::Delete { index: other, node, state, before, after }])
             }
             NotebookEdit::SetOutputs { .. } => unreachable!("output edits handled above"),
         };
@@ -691,8 +763,58 @@ impl NotebookDocument {
                 }
                 self.array_mut().restore_layout(if forward { after } else { before }.clone());
             }
+            Change::Group(changes) if forward => {
+                for change in changes {
+                    self.apply_history(change, forward)?;
+                }
+            }
+            Change::Group(changes) => {
+                for change in changes.iter_mut().rev() {
+                    self.apply_history(change, forward)?;
+                }
+            }
         }
         Ok(())
+    }
+
+    fn insert_cell(&mut self, index: usize, id: String, value: Value) -> Change {
+        let node = Node::new(value);
+        let outputs = node.get("outputs").and_then(Node::array).map_or(0, <[Node]>::len);
+        let state = CellState { id, display_ids: vec![None; outputs], pending_clear: false };
+        let before = self.root.get("cells").expect("cells").layout();
+        self.array_mut().insert(index, node.clone());
+        self.cells.insert(index, state.clone());
+        let after = self.root.get("cells").expect("cells").layout();
+        Change::Insert { index, node, state, before, after }
+    }
+
+    /// The JSON of a new cell `id` with the content of `copy`.
+    fn copied_cell(&self, id: &str, copy: NotebookCell) -> IdeResult<Value> {
+        let NotebookCell { cell_type, source, metadata, outputs, execution_count, attachments, .. } = copy;
+        if !metadata.is_object() {
+            return Err(IdeError::invalid("Cell metadata must be an object"));
+        }
+        let files = attachments.as_object().ok_or_else(|| IdeError::invalid("Cell attachments must be an object"))?;
+        let has_files = !files.is_empty();
+        // One line per element, as Jupyter writes a source.
+        let lines: Vec<&str> = source.split_inclusive('\n').collect();
+        let mut value = json!({ "cell_type": cell_type, "metadata": metadata, "source": lines });
+        if uint_field(&self.root, "nbformat_minor").expect("minor") >= 5 {
+            value["id"] = json!(id);
+        }
+        if has_files {
+            value["attachments"] = attachments;
+        }
+        if cell_type == "code" {
+            let outputs = outputs.into_iter().map(persisted_output).collect::<IdeResult<Vec<_>>>()?;
+            let outputs = Value::Array(outputs);
+            for output in Node::new(outputs.clone()).array().expect("outputs array") {
+                validate_output_node(output)?;
+            }
+            value["outputs"] = outputs;
+            value["execution_count"] = json!(execution_count);
+        }
+        Ok(value)
     }
 
     fn move_cell(&mut self, from: usize, to: usize) {
@@ -950,6 +1072,31 @@ impl NotebookDocument {
         }
         changed
     }
+
+    /// Leaves a code cell as if it had not run; other cells have nothing to clear.
+    fn clear_run(&mut self, index: usize) {
+        if string_field(&self.nodes()[index], "cell_type") != Some("code") {
+            return;
+        }
+        self.clear_outputs(index);
+        self.clear_timing(index);
+        self.cell_mut(index).set("execution_count", Some(Node::new(Value::Null)));
+    }
+}
+
+/// The attachments of two cells becoming one. Their texts refer to them by name, so one name
+/// cannot stand for two files.
+fn merged_attachments(kept: Option<&Node>, removed: Option<&Node>) -> IdeResult<Option<Node>> {
+    let (Some(kept), Some(removed)) = (kept, removed) else { return Ok(kept.or(removed).cloned()) };
+    let mut merged = kept.clone();
+    for Member { key, value, .. } in removed.members().expect("validated attachments") {
+        match kept.get(key) {
+            Some(same) if same.value() == value.value() => {}
+            Some(_) => return Err(IdeError::invalid(format!("Both cells have an attachment named {key}"))),
+            None => merged.set(key, Some(value.clone())),
+        }
+    }
+    Ok(Some(merged))
 }
 
 fn display_id(content: &Value) -> Option<String> {

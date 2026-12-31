@@ -31,15 +31,15 @@ test("side-by-side unchanged separators expand both panes from the keyboard", as
   const right = page.locator(".cm-merge-b");
   const row = left.locator(".cm-collapsedLines").first();
   await expect(row).toBeVisible();
-  const control = row.getByRole("button", { name: "8 unchanged lines" });
+  const control = row.getByRole("button", { name: "7 unchanged lines" });
   await expect(control).toBeVisible();
   await expect(control).toHaveCSS("font-size", "13px");
-  await expect(right.getByRole("button", { name: "8 unchanged lines" })).toBeVisible();
+  await expect(right.getByRole("button", { name: "7 unchanged lines" })).toBeVisible();
   await expect(left.locator(".cm-line").getByText("item1", { exact: true })).toBeHidden();
 
   await control.press("Enter");
-  await expect(left.getByRole("button", { name: "8 unchanged lines" })).toBeHidden();
-  await expect(right.getByRole("button", { name: "8 unchanged lines" })).toBeHidden();
+  await expect(left.getByRole("button", { name: "7 unchanged lines" })).toBeHidden();
+  await expect(right.getByRole("button", { name: "7 unchanged lines" })).toBeHidden();
   await expect(left.locator(".cm-line").getByText("item1", { exact: true })).toBeVisible();
   await expect(right.locator(".cm-line").getByText("item1", { exact: true })).toBeVisible();
   await expect(left.locator(".cm-content")).toBeFocused();
@@ -82,19 +82,38 @@ test("the first visible split diff frame has aligned line numbers and divider", 
   for (const frame of frames) expect(frame).toEqual(first);
 });
 
+test("word highlights sit on their lines below separators where WebKit adds button margins", async ({
+  workbench: page,
+}) => {
+  // WebKit before Safari 16.2 gives an auto-height button 2px above and below unless a rule sets its margin.
+  await page.addStyleTag({ content: ":where(button) { margin-block: 2px; }" });
+  await openDiff(page, "split");
+  for (const side of ["a", "b"]) {
+    const pane = page.locator(`.cm-merge-${side}`);
+    await expect(pane.locator(".cm-collapsedLines > button")).toHaveCount(3);
+    const words = pane.locator(".cm-diffWordLayer .cm-diffWord");
+    await expect(words).toHaveCount(2);
+    const lines = pane.locator(".cm-diffLine-modified");
+    for (const index of [0, 1]) {
+      const line = (await lines.nth(index).boundingBox())!;
+      await expect.poll(async () => (await words.nth(index).boundingBox())!.y).toBeCloseTo(line.y, 0);
+    }
+  }
+});
+
 test("the unified separator stays legible in a narrow viewer and expands on click", async ({ workbench: page }) => {
   await page.setViewportSize({ width: 640, height: 650 });
   await openDiff(page, "unified");
   const pane = page.locator(".cm-merge-b");
   const first = pane.locator(".cm-collapsedLines").first();
   await expect(first).toBeVisible();
-  const control = first.getByRole("button", { name: "8 unchanged lines" });
+  const control = first.getByRole("button", { name: "7 unchanged lines" });
   await expect(control).toBeInViewport({ ratio: 1 });
   const row = (await first.boundingBox())!;
   const bounds = (await control.boundingBox())!;
   expect(bounds.width).toBeGreaterThanOrEqual(row.width - 1);
   await control.click();
-  await expect(pane.getByRole("button", { name: "8 unchanged lines" })).toBeHidden();
+  await expect(pane.getByRole("button", { name: "7 unchanged lines" })).toBeHidden();
   await expect(pane.locator(".cm-line").getByText("item1", { exact: true })).toBeVisible();
   await expect(pane.locator(".cm-collapsedLines").first()).toBeVisible();
 });

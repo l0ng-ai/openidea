@@ -148,6 +148,24 @@ describe("CodePreview", () => {
     expect(container.querySelector(".cm-openidea-searchResult")?.textContent).toBe("order");
   });
 
+  it("marks where the matches are by now when the file is edited before it loads", async () => {
+    const tab = new EditorSlot(await manager.acquire(path), "tab", host);
+    let line = 1;
+    const { container } = render(
+      <CodePreview
+        path={path}
+        line={1}
+        highlights={[{ line: 1, ranges: [[4, 9]] }]}
+        locate={() => ({ line, highlights: [{ line, ranges: [[4, 9]] }] })}
+      />,
+    );
+    tab.dispatchLocal({ changes: { from: 0, insert: "// a\n" } });
+    line = 2;
+    await preview(container);
+    expect(container.querySelector(".cm-openidea-searchResult")?.textContent).toBe("order");
+    expect(container.querySelector(".cm-activeLine")?.textContent).toBe("val order = 1");
+  });
+
   it("shows bookmark markers in the gutter when requested", async () => {
     useBookmarks.setState({
       items: [{ path, line: 1, text: "val order = 1", created: 1, list: "default" }],

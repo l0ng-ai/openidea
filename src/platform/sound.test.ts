@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { playTone } from "./sound";
+import { isSoundId, playSound, playTerminalBell, playTone } from "./sound";
 
 interface FakeOscillator {
   frequency: { value: number };
@@ -85,6 +85,44 @@ afterEach(() => {
   vi.runAllTimers();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+describe("playSound", () => {
+  it("plays the tones of a sound one after the other, then closes the AudioContext", () => {
+    playSound("rising");
+    const ctx = FakeAudioContext.instances[0]!;
+    expect(ctx.oscillators.map((osc) => osc.frequency.value)).toEqual([660, 990]);
+    expect(ctx.oscillators[0]!.start).toHaveBeenCalledWith(1.5);
+    expect(ctx.oscillators[1]!.start.mock.calls[0]![0]).toBeCloseTo(1.64);
+    vi.advanceTimersByTime(980);
+    expect(ctx.close).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(20);
+    expect(ctx.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("knows its own sounds only", () => {
+    expect(["chime", "none", "toString", undefined].map(isSoundId)).toEqual([true, false, false, false]);
+  });
+});
+
+describe("playTerminalBell", () => {
+  it("keeps the old bell at 50%, with a louder maximum and independent notifications", () => {
+    playTerminalBell(0);
+    expect(FakeAudioContext.instances).toHaveLength(0);
+    playTerminalBell(50);
+    playTerminalBell(100);
+    playSound("chime");
+    const ctx = FakeAudioContext.instances[0]!;
+    expect(ctx.gains.map((g) => g.gain.setValueAtTime.mock.calls[0]![0])).toEqual([0.08, 0.32, 0.08]);
+    expect(ctx.oscillators[0]!.stop).toHaveBeenCalledWith(1.63);
+    expect(ctx.gains[0]!.gain.exponentialRampToValueAtTime).toHaveBeenCalledWith(0.0001, 1.62);
+  });
+
+  it("fades out even at the lowest nonzero volume", () => {
+    playTerminalBell(1);
+    const { gain } = FakeAudioContext.instances[0]!.gains[0]!;
+    expect(gain.exponentialRampToValueAtTime.mock.calls[0]![0]).toBeLessThan(gain.setValueAtTime.mock.calls[0]![0]);
+  });
 });
 
 describe("playTone", () => {

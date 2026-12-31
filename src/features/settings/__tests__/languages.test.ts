@@ -40,6 +40,7 @@ describe("languages settings", () => {
         jdtlsJdk: " /opt/jdk-25 ",
         maven: {
           runnerJre: " /opt/jdk-21 ",
+          vmOptions: " -Xmx4g ",
           home: " /opt/maven ",
           daemon: "yes",
           mvndHome: " /opt/mvnd ",
@@ -63,6 +64,7 @@ describe("languages settings", () => {
     expect(v.java.jdtlsJdk).toBe("/opt/jdk-25");
     expect(v.java.maven).toEqual({
       runnerJre: "/opt/jdk-21",
+      vmOptions: "-Xmx4g",
       home: "/opt/maven",
       userSettings: "",
       toolchains: "",
@@ -114,6 +116,9 @@ describe("languages settings", () => {
       hideOtherProjectInterpreters: false,
       showInterpreterPaths: true,
     });
+    expect(validateLanguages({}).python.useIpython).toBe(true);
+    expect(validateLanguages({ python: { useIpython: false } }).python.useIpython).toBe(false);
+    expect(validateLanguages({ python: { useIpython: "yes" } }).python.useIpython).toBe(true);
     const v = validateLanguages({
       python: {
         interpreters: [" /envs/a/bin/python ", "", "/envs/a/bin/python", 3],
@@ -400,6 +405,15 @@ describe("languages settings", () => {
           mainClass: " com.example.Main ",
           includeLibraries: [" servlet-api ", "servlet-api", ""],
         },
+        {
+          name: " app:jar ",
+          kind: "jar",
+          module: ".",
+          outputDirectory: " out/artifacts/app_jar ",
+          mainClass: " Main ",
+          includeLibraries: ["deps"],
+          extractLibraries: true,
+        },
       ],
     });
     expect(ps.compilerOutput).toBe("out/production");
@@ -437,6 +451,15 @@ describe("languages settings", () => {
         outputDirectory: "target/app-exploded",
         mainClass: "com.example.Main",
         includeLibraries: ["servlet-api"],
+      },
+      {
+        name: "app:jar",
+        kind: "jar",
+        module: ".",
+        outputDirectory: "out/artifacts/app_jar",
+        mainClass: "Main",
+        includeLibraries: ["deps"],
+        extractLibraries: true,
       },
     ]);
   });
@@ -479,6 +502,7 @@ describe("language pages", () => {
       "All Interpreters",
       "Dependencies",
       "Docstrings",
+      "External Documentation",
       "Testing",
       "Profiler",
       "Ruff",
@@ -488,6 +512,7 @@ describe("language pages", () => {
       "python.interpreters",
       "python.interpreter",
       "python.docstrings",
+      "python.externalDocumentation",
       "python.testing",
       "python.profiler",
       "python.ruff",

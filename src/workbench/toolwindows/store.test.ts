@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getContext, setContext } from "@/platform/context";
+import { beginFeaturesReady, finishFeaturesReady } from "@/platform/startupReadiness";
 import { useProject } from "@/platform/project";
 import { actionToggled, executeAction, getAction } from "@/platform/actions";
 import { registerToolWindow } from "../contributions";
@@ -63,6 +64,33 @@ beforeEach(() => {
 afterEach(() => disposers.forEach((d) => d()));
 
 describe("tool window semantics", () => {
+  it("waits for deferred features before syncing or saving a layout", async () => {
+    const scope = "/work/deferred";
+    const key = `openidea.layout.v1:${scope}`;
+    const snapshot = toolWindowLayoutSnapshot();
+    localStorage.setItem(key, JSON.stringify({ ...snapshot, visible: { ...snapshot.visible, left: "late" } }));
+    beginFeaturesReady();
+    try {
+      loadToolWindowLayout(scope);
+      const before = localStorage.getItem(key);
+      // A change while features are still registering must not write a layout without their windows.
+      setToolWindowSize("left", 222);
+      expect(localStorage.getItem(key)).toBe(before);
+
+      disposers.push(
+        registerToolWindow({ id: "late", title: "Late", icon: "folder", anchor: "left", component: Empty }),
+      );
+      finishFeaturesReady();
+      await Promise.resolve();
+      expect(useToolWindowLayout.getState().visible.left).toBe("late");
+
+      setToolWindowSize("left", 333);
+      expect(JSON.parse(localStorage.getItem(key)!).visible.left).toBe("late");
+    } finally {
+      finishFeaturesReady();
+    }
+  });
+
   it("shows one window per anchor; showing another replaces it", () => {
     expect(isToolWindowVisible("project")).toBe(true);
     showToolWindow("structure");
@@ -869,6 +897,16 @@ describe("narrow window", () => {
     exitDistractionFreeLayout();
     expect(saved().left).toBe("project");
     restoreSidesAfterNarrowWindow();
+    expect(isToolWindowVisible("project")).toBe(true);
+  });
+
+  it("keeps the sides hidden when the window widens in Distraction Free Mode, and shows them after it", () => {
+    collapseSidesForNarrowWindow();
+    enterDistractionFreeLayout();
+    restoreSidesAfterNarrowWindow();
+    expect(isToolWindowVisible("project")).toBe(false);
+    expect(saved().left).toBe("project");
+    exitDistractionFreeLayout();
     expect(isToolWindowVisible("project")).toBe(true);
   });
 

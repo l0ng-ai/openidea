@@ -26,7 +26,7 @@ const OVERRIDES: Record<string, string> = {
   "/shop/mail/welcome.j2": "django-html",
 };
 
-afterEach(() => useBreakpoints.setState({ byFile: {} }));
+afterEach(() => useBreakpoints.setState({ byFile: {}, lost: {} }));
 
 const withBreakpoints = (byFile: Record<string, boolean>) =>
   useBreakpoints.setState({
@@ -44,6 +44,11 @@ it("tells Django templates from Jinja2 ones by the file's language", async () =>
   withBreakpoints({ "/flask/templates/index.html": false });
   expect(await templateBreakpoints()).toEqual({ django: false, jinja: false });
   expect(ipc.docLanguage).not.toHaveBeenCalledWith("/shop/views.py", null);
+});
+
+it("counts a breakpoint whose line is gone: it can come back while the program runs", async () => {
+  useBreakpoints.setState({ lost: { "/flask/templates/index.html": [{ ...makeBreakpoint(3), lost: true }] } });
+  expect(await templateBreakpoints()).toEqual({ django: false, jinja: true });
 });
 
 it("goes by the language a file is typed as", async () => {

@@ -68,7 +68,7 @@ export function TextEditorHost({ tabId }: { tabId: string }) {
           label="Editor font size"
           size={zoom.size}
           offset={zoom.offset}
-          settingsPage="editor.general"
+          settingsPage="editor.font#fontSize"
           settingsTitle="Open Editor Settings"
           onReset={() => {
             zoom.view.focus();

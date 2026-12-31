@@ -274,12 +274,37 @@ mod imp {
         wit::ui::pick_many(title, &pick_items(items)).map_err(error)
     }
 
+    pub fn pick_search(
+        title: &str,
+        initial: &[PickItem],
+        multiple: bool,
+        mut search: impl FnMut(&str, Option<&str>) -> Result<PickPage, Error>,
+    ) -> Result<Option<Vec<String>>, Error> {
+        use wit::ui::PickStep;
+        let mut step = wit::ui::pick_search(title, &pick_items(initial), multiple).map_err(error)?;
+        loop {
+            match step {
+                PickStep::Finished(keys) => return Ok(keys),
+                PickStep::Search(query) => {
+                    let page = search(&query.text, query.cursor.as_deref())
+                        .map(|page| wit::ui::PickPage { items: pick_items(&page.items), next: page.next })
+                        .map_err(|err| err.to_string());
+                    step = wit::ui::pick_reply(page.as_ref().map_err(String::as_str)).map_err(error)?;
+                }
+            }
+        }
+    }
+
     pub fn input(prompt: &str, value: Option<&str>) -> Result<Option<String>, Error> {
         wit::ui::input(prompt, value).map_err(error)
     }
 
     pub fn input_multiline(prompt: &str, value: Option<&str>) -> Result<Option<String>, Error> {
         wit::ui::input_multiline(prompt, value).map_err(error)
+    }
+
+    pub fn read_key() -> Result<Option<String>, Error> {
+        wit::ui::read_key().map_err(error)
     }
 
     pub fn confirm(title: &str, body: &str) -> Result<bool, Error> {
@@ -297,6 +322,10 @@ mod imp {
 
     pub fn reveal_view(view: &str) -> Result<(), Error> {
         wit::views::reveal(view).map_err(error)
+    }
+
+    pub fn reveal_view_at(view: &str, path: &str, range: Range) -> Result<(), Error> {
+        wit::views::reveal_at(view, path, range_out(range)).map_err(error)
     }
 
     pub fn set_view_badge(view: &str, badge: Option<&str>) -> Result<(), Error> {
@@ -358,6 +387,11 @@ mod imp {
         p.read_file(path).map_err(error)
     }
 
+    pub fn project_read_files(p: &ProjectRes, paths: &[&str]) -> Result<Vec<Option<String>>, Error> {
+        let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
+        p.read_files(&paths).map_err(error)
+    }
+
     pub fn project_read_bytes(p: &ProjectRes, path: &str) -> Result<Vec<u8>, Error> {
         p.read_bytes(path).map_err(error)
     }
@@ -374,8 +408,16 @@ mod imp {
         wit::editor::refresh_line_markers(p, path).map_err(error)
     }
 
+    pub fn project_refresh_tab_titles(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        wit::editor::refresh_tab_titles(p, path).map_err(error)
+    }
+
     pub fn project_refresh_rendered_docs(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
         wit::editor::refresh_rendered_docs(p, path).map_err(error)
+    }
+
+    pub fn project_refresh_inlay_hints(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        wit::editor::refresh_inlay_hints(p, path).map_err(error)
     }
 
     pub fn project_apply_document_edits(
@@ -412,6 +454,13 @@ mod imp {
                 remote: branch.remote,
             }),
         })
+    }
+
+    pub fn invocation_git_action_commits(i: InvocationRef<'_>) -> Vec<GitActionCommit> {
+        i.git_action_commits()
+            .into_iter()
+            .map(|commit| GitActionCommit { repository: commit.repository, hash: commit.hash, subject: commit.subject })
+            .collect()
     }
 
     pub fn editor_path(e: &EditorRes) -> String {
@@ -563,6 +612,27 @@ mod imp {
             .collect::<Vec<_>>();
         wit::decorations::set_styled(path, set, &items).map_err(error)
     }
+    fn card_action(a: &CardAction) -> wit::types::CardAction {
+        wit::types::CardAction {
+            icon: a.icon.clone(),
+            label: a.label.clone(),
+            tooltip: a.tooltip.clone(),
+            command: a.command.clone(),
+            argument: a.argument.clone(),
+        }
+    }
+    pub fn set_editor_notice(path: &str, id: &str, notice: &EditorNotice) -> Result<(), Error> {
+        let notice = wit::decorations::EditorNotice {
+            level: notice.level.clone(),
+            text: notice.text.clone(),
+            icon: notice.icon.clone(),
+            actions: notice.actions.iter().map(card_action).collect(),
+        };
+        wit::decorations::set_editor_notice(path, id, &notice).map_err(error)
+    }
+    pub fn clear_editor_notice(path: Option<&str>, id: &str) -> Result<(), Error> {
+        wit::decorations::clear_editor_notice(path, id).map_err(error)
+    }
     pub fn set_actionable_decorations(path: &str, set: &str, items: &[ActionableDecoration]) -> Result<(), Error> {
         let items = items
             .iter()
@@ -576,17 +646,7 @@ mod imp {
                     foreground: c.foreground.clone(),
                     background: c.background.clone(),
                 }),
-                actions: d
-                    .actions
-                    .iter()
-                    .map(|a| wit::types::CardAction {
-                        icon: a.icon.clone(),
-                        label: a.label.clone(),
-                        tooltip: a.tooltip.clone(),
-                        command: a.command.clone(),
-                        argument: a.argument.clone(),
-                    })
-                    .collect(),
+                actions: d.actions.iter().map(card_action).collect(),
             })
             .collect::<Vec<_>>();
         wit::decorations::set_actionable(path, set, &items).map_err(error)
@@ -604,6 +664,61 @@ mod imp {
             })
             .collect::<Vec<_>>();
         wit::decorations::set_labels(path, set, &items).map_err(error)
+    }
+    fn decoration_font_out(font: &DecorationFont) -> wit::decorations::DecorationFont {
+        use wit::decorations as w;
+        w::DecorationFont {
+            family: font.family.map(|family| match family {
+                DecorationFontFamily::Editor => w::DecorationFontFamily::Editor,
+                DecorationFontFamily::Monospace => w::DecorationFontFamily::Monospace,
+                DecorationFontFamily::Ui => w::DecorationFontFamily::Ui,
+            }),
+            size_percent: font.size_percent,
+            weight: font.weight.map(|weight| match weight {
+                DecorationFontWeight::Normal => w::DecorationFontWeight::Normal,
+                DecorationFontWeight::Medium => w::DecorationFontWeight::Medium,
+                DecorationFontWeight::Semibold => w::DecorationFontWeight::Semibold,
+                DecorationFontWeight::Bold => w::DecorationFontWeight::Bold,
+            }),
+            style: font.style.map(|style| match style {
+                DecorationFontStyle::Normal => w::DecorationFontStyle::Normal,
+                DecorationFontStyle::Italic => w::DecorationFontStyle::Italic,
+            }),
+        }
+    }
+    pub fn set_font_decorations(path: &str, set: &str, items: &[FontDecoration]) -> Result<(), Error> {
+        let items = items
+            .iter()
+            .map(|d| wit::decorations::FontDecoration {
+                range: range_out(d.range),
+                style: d.style.clone(),
+                hover: d.hover.clone(),
+                after: d.after.clone(),
+                markdown_hover: d.markdown_hover.clone(),
+                colors: d.colors.as_ref().map(|c| wit::decorations::DecorationColors {
+                    foreground: c.foreground.clone(),
+                    background: c.background.clone(),
+                }),
+                actions: d.actions.iter().map(card_action).collect(),
+                font: d.font.as_ref().map(decoration_font_out),
+            })
+            .collect::<Vec<_>>();
+        wit::decorations::set_fonts(path, set, &items).map_err(error)
+    }
+    pub fn set_font_labels(path: &str, set: &str, items: &[FontInlineLabel]) -> Result<(), Error> {
+        let items = items
+            .iter()
+            .map(|d| wit::decorations::FontInlineLabel {
+                position: wit::types::Position { line: d.position.line, character: d.position.character },
+                text: d.text.clone(),
+                colors: d.colors.as_ref().map(|c| wit::decorations::DecorationColors {
+                    foreground: c.foreground.clone(),
+                    background: c.background.clone(),
+                }),
+                font: d.font.as_ref().map(decoration_font_out),
+            })
+            .collect::<Vec<_>>();
+        wit::decorations::set_label_fonts(path, set, &items).map_err(error)
     }
     pub fn clear_decorations(set: &str) -> Result<(), Error> {
         wit::decorations::clear(set).map_err(error)
@@ -689,6 +804,10 @@ mod imp {
         wit::vcs::fetch(p).map_err(error)
     }
 
+    pub fn vcs_mark_resolved(p: &ProjectRes, path: &str) -> Result<(), Error> {
+        wit::vcs::mark_resolved(p, path).map_err(error)
+    }
+
     pub fn vcs_remotes(p: &ProjectRes) -> Result<Vec<(String, String)>, Error> {
         wit::vcs::remotes(p).map_err(error)
     }
@@ -751,6 +870,18 @@ mod imp {
         wit::events::subscribe_paths_with_options(kind, &opts).map_err(error)
     }
 
+    pub fn current_input_method() -> Result<Option<InputMethodSnapshot>, Error> {
+        wit::events::current_input_method()
+            .map(|snapshot| {
+                snapshot.map(|s| InputMethodSnapshot {
+                    source_id: s.source_id,
+                    language: s.language,
+                    ime_open: s.ime_open,
+                })
+            })
+            .map_err(error)
+    }
+
     pub fn subscribe(k: EventKind) -> Result<(), Error> {
         wit::events::subscribe(k.name()).map_err(error)
     }
@@ -778,6 +909,10 @@ mod imp {
 
     pub fn begin_task(title: &str, cancellable: bool) -> TaskRes {
         wit::tasks::begin(title, cancellable)
+    }
+
+    pub fn begin_detached_task(id: &str, title: &str) -> Result<TaskRes, Error> {
+        wit::tasks::begin_detached(id, title).map_err(error)
     }
 
     pub fn task_report(t: &TaskRes, done: u32, total: Option<u32>, message: Option<&str>) {
@@ -845,6 +980,29 @@ mod imp {
     pub fn fs_read_range(path: &str, offset: u64, max: u32) -> Result<super::fs::ByteRange, Error> {
         let range = wit::fs::read_range(path, offset, max).map_err(error)?;
         Ok(super::fs::ByteRange { offset: range.offset, data: range.data, size: range.size })
+    }
+
+    pub fn fs_source_version_of(path: &str) -> Result<super::fs::SourceVersion, Error> {
+        let v = wit::fs::source_version_of(path).map_err(error)?;
+        Ok(super::fs::SourceVersion { size: v.size, revision: v.revision })
+    }
+
+    pub type WriteSessionRes = wit::fs::WriteSession;
+
+    pub fn fs_begin_write(source: &str, expected_revision: &str, target: &str) -> Result<WriteSessionRes, Error> {
+        wit::fs::begin_write(source, expected_revision, target).map_err(error)
+    }
+
+    pub fn fs_copy_range(session: &WriteSessionRes, offset: u64, length: u64) -> Result<(), Error> {
+        session.copy_range(offset, length).map_err(error)
+    }
+
+    pub fn fs_append(session: &WriteSessionRes, data: &[u8]) -> Result<(), Error> {
+        session.append(data).map_err(error)
+    }
+
+    pub fn fs_commit(session: WriteSessionRes) -> Result<(), Error> {
+        wit::fs::commit(session).map_err(error)
     }
 
     pub fn fs_stat(path: &str) -> Result<FileStat, Error> {
@@ -933,14 +1091,31 @@ mod imp {
         r.close()
     }
 
+    fn http_response(r: wit::net::Response) -> HttpResponse {
+        HttpResponse {
+            status: r.status,
+            headers: r.headers.into_iter().map(|h| (h.name, h.value)).collect(),
+            body: r.body,
+        }
+    }
+
     pub fn fetch(req: &HttpRequest) -> Result<HttpResponse, Error> {
-        wit::net::fetch(&net_request(req))
-            .map(|r| HttpResponse {
-                status: r.status,
-                headers: r.headers.into_iter().map(|h| (h.name, h.value)).collect(),
-                body: r.body,
-            })
-            .map_err(error)
+        wit::net::fetch(&net_request(req)).map(http_response).map_err(error)
+    }
+
+    pub type PendingResponseRes = wit::net::PendingResponse;
+
+    pub fn start_fetch(req: &HttpRequest, timer: Option<&str>) -> Result<PendingResponseRes, Error> {
+        wit::net::start(&net_request(req), timer).map_err(error)
+    }
+    pub fn pending_response_id(p: &PendingResponseRes) -> u64 {
+        p.id()
+    }
+    pub fn pending_response_poll(p: &PendingResponseRes) -> Option<Result<HttpResponse, Error>> {
+        p.poll().map(|r| r.map(http_response).map_err(error))
+    }
+    pub fn pending_response_cancel(p: &PendingResponseRes) {
+        p.cancel()
     }
 
     pub type WebSocketRes = wit::net::Websocket;
@@ -1227,6 +1402,14 @@ mod imp {
     ) -> Result<String, Error> {
         wit::language_servers::request(project, server, method, params).map_err(error)
     }
+    pub fn plugin_api_call(
+        project: &ProjectRes,
+        api: &str,
+        method: &str,
+        params: Option<&str>,
+    ) -> Result<String, Error> {
+        wit::plugin_apis::call(project, api, method, params).map_err(error)
+    }
     pub fn lsp_notify(project: &ProjectRes, server: &str, method: &str, params: Option<&str>) -> Result<(), Error> {
         wit::language_servers::notify(project, server, method, params).map_err(error)
     }
@@ -1371,6 +1554,14 @@ mod imp {
         };
         wit::project_structure::set(project, &structure).map_err(error)
     }
+    pub fn set_script_libraries(project: &ProjectRes, libraries: &ScriptLibraries) -> Result<(), Error> {
+        let libraries = wit::project_structure::ScriptLibraries {
+            files: libraries.files.clone(),
+            lib: libraries.lib.clone(),
+            shared_globals: libraries.shared_globals,
+        };
+        wit::project_structure::set_script_libraries(project, &libraries).map_err(error)
+    }
     pub fn build_artifacts(project: &ProjectRes) -> Result<Vec<ArtifactInfo>, Error> {
         use wit::build::{ArtifactKind as K, ArtifactOrigin as O};
         wit::build::artifacts(project)
@@ -1475,6 +1666,10 @@ mod imp {
         })
         .map_err(error)
     }
+    pub fn mcp_tools_changed() {
+        wit::mcp::tools_changed()
+    }
+
     pub fn mcp_stdio_command() -> Option<Vec<String>> {
         wit::mcp::stdio_command()
     }
@@ -1799,6 +1994,24 @@ mod imp {
             .collect())
     }
 
+    fn program_status(status: wit::process::ProgramStatus) -> ProgramState {
+        use wit::process::ProgramStatus;
+        match status {
+            ProgramStatus::Ready => ProgramState::Ready,
+            ProgramStatus::NotGranted => ProgramState::NotGranted,
+            ProgramStatus::NotApproved => ProgramState::NotApproved,
+            ProgramStatus::Changed => ProgramState::Changed,
+        }
+    }
+
+    pub fn program_state(program: &str, cwd: Option<&ProjectRes>) -> Result<ProgramState, Error> {
+        wit::process::program_state(program, cwd).map(program_status).map_err(error)
+    }
+
+    pub fn approve_program(program: &str) -> Result<ProgramState, Error> {
+        wit::process::approve_program(program).map(program_status).map_err(error)
+    }
+
     pub fn run_process(
         program: &str,
         args: &[String],
@@ -1940,9 +2153,16 @@ impl<'a> Invocation<'a> {
     }
 
     /// The click-time repository and branch selection of a Git menu command (API 1.21).
-    /// Requires `vcs.read`. Commands invoked from other surfaces have no Git action context.
+    /// Requires `vcs.read`. Commands invoked from other surfaces have no Git action context;
+    /// for `git.log.context`, `repositories` holds the selected commits' roots and `branch` is `None`.
     pub fn git_action_context(&self) -> Option<GitActionContext> {
         imp::invocation_git_action_context(self.inner)
+    }
+
+    /// The selected Git commits of a `git.log.context` command, in display order (newest first; API 1.26).
+    /// Requires `vcs.read`. Empty for other surfaces or when `vcs.read` is not granted.
+    pub fn git_action_commits(&self) -> Vec<GitActionCommit> {
+        imp::invocation_git_action_commits(self.inner)
     }
 }
 
@@ -1952,6 +2172,14 @@ pub struct Project {
 }
 
 impl Project {
+    /// The project of a call that only lends its handle: the export's glue releases it.
+    #[cfg(target_arch = "wasm32")]
+    #[doc(hidden)]
+    pub fn __borrowed(project: &imp::ProjectRes) -> std::mem::ManuallyDrop<Self> {
+        // SAFETY: the handle outlives the call, and this copy never drops it.
+        std::mem::ManuallyDrop::new(Self { inner: unsafe { imp::ProjectRes::from_handle(project.handle()) } })
+    }
+
     /// Creates/replaces only this plugin's source. Requires database.sources and trust.
     pub fn upsert_data_source(&self, source: &PluginDataSource) -> Result<(), Error> {
         imp::database_upsert(&self.inner, source)
@@ -2057,6 +2285,17 @@ impl Project {
         imp::lsp_notify(&self.inner, server, method, params)
     }
 
+    /// Calls `method` of `api`, exposed by another plugin (API 1.27), and returns its answer as
+    /// JSON. `params` is JSON. The API must be listed under `apis` in `[[depends]]` and granted
+    /// by the user, else [`Error::Denied`]; the project must be trusted.
+    ///
+    /// [`Error::NotFound`] when the plugin is missing, switched off or cannot run, or has no such
+    /// API, version or method: what a plugin with an optional dependency handles. The other
+    /// plugin's own error is passed on.
+    pub fn call_plugin_api(&self, api: &str, method: &str, params: Option<&str>) -> Result<String, Error> {
+        imp::plugin_api_call(&self.inner, api, method, params)
+    }
+
     /// The Maven / Gradle dependency graph of `module` (a Maven `groupId:artifactId` or a
     /// Gradle project path such as `:app`), or of every module with `None` (API 1.10), as
     /// the IDE last resolved it: no build tool runs. A flat list, each module a root; see
@@ -2083,6 +2322,21 @@ impl Project {
     /// [`Error::Invalid`]. Requires `project.structure` and a trusted project.
     pub fn set_structure(&self, structure: &ProjectStructure) -> Result<(), Error> {
         imp::set_project_structure(&self.inner, structure)
+    }
+
+    /// Replaces the script libraries this plugin gives this project's JavaScript and TypeScript
+    /// code (API 1.26) and applies them to the running language server: `.d.ts` / `.js` files,
+    /// the `lib` they are checked with, and whether files share one global scope. Trees with
+    /// their own `tsconfig.json` / `jsconfig.json` are left alone. Several plugins' libraries are
+    /// merged, and a later edit of a file is picked up without another call.
+    ///
+    /// They stay while the project is open, also when the idle plugin is unloaded; an empty
+    /// [`ScriptLibraries`] clears them, and disabling or uninstalling the plugin does too. Set
+    /// them again when a project opens. The files must be ones the plugin may read (its plugin
+    /// or install directory, an `fs.read` grant, or this project with `project.read`). Requires
+    /// `project.structure` and a trusted project.
+    pub fn set_script_libraries(&self, libraries: &ScriptLibraries) -> Result<(), Error> {
+        imp::set_script_libraries(&self.inner, libraries)
     }
 
     /// Project Structure › Artifacts definitions of this project (API 1.21).
@@ -2148,6 +2402,15 @@ impl Project {
         imp::project_read(&self.inner, path)
     }
 
+    /// Reads several UTF-8 files inside the project (API 1.27), in order, each
+    /// as [`Self::read_file`] reads it: unsaved editor contents win and a
+    /// missing, unreadable, refused or over-16-MiB path is `None`. At most 512
+    /// paths and 16 MiB of text per call; a larger batch is `Error::Invalid`.
+    /// Needs `project.read`.
+    pub fn read_files(&self, paths: &[&str]) -> Result<Vec<Option<String>>, Error> {
+        imp::project_read_files(&self.inner, paths)
+    }
+
     /// Reads the bytes of a file inside the project (absolute or
     /// root-relative) — images, archives, fonts — at most 16 MiB, the file on
     /// disk. Paths leaving the root are rejected; a missing path is
@@ -2172,6 +2435,19 @@ impl Project {
     /// declared language in this trusted project (API 1.25). Works from timers too.
     pub fn refresh_rendered_docs(&self, path: Option<&str>) -> Result<(), Error> {
         imp::project_refresh_rendered_docs(&self.inner, path)
+    }
+
+    /// Invalidate cached editor tab titles for one project-relative file, or all
+    /// matching open files in this project (API 1.26).
+    pub fn refresh_tab_titles(&self, path: Option<&str>) -> Result<(), Error> {
+        imp::project_refresh_tab_titles(&self.inner, path)
+    }
+
+    /// Ask for inlay hints again in one project-relative file or every open editor
+    /// of a declared language in this trusted project (API 1.27). Works from timers
+    /// and process or network events too, once their data is there.
+    pub fn refresh_inlay_hints(&self, path: Option<&str>) -> Result<(), Error> {
+        imp::project_refresh_inlay_hints(&self.inner, path)
     }
 
     /// Applies versioned edits to an explicitly named open document. Returns
@@ -2226,6 +2502,17 @@ impl Project {
     /// Fetches all remotes. Needs `vcs.write`; long-running, so call it in a [`Task`].
     pub fn vcs_fetch(&self) -> Result<(), Error> {
         imp::vcs_fetch(&self.inner)
+    }
+
+    /// Marks the conflicted file at `path` (absolute or project-relative) resolved with its
+    /// content on disk, as the built-in merge editor's Apply does: Git stages it, Subversion
+    /// runs `svn resolve --accept working`. The Conflicts dialog and the Commit window then
+    /// refresh, and the dialog comes back while the repository has other conflicts. A file
+    /// outside the project or not in conflict is `Error::Invalid`. Call it after writing the
+    /// merge result, typically from the editor a `[[contributes.mergeEditor]]` command opened
+    /// (API 1.26). Needs `vcs.write` and a trusted project.
+    pub fn vcs_mark_resolved(&self, path: &str) -> Result<(), Error> {
+        imp::vcs_mark_resolved(&self.inner, path)
     }
 
     /// Project files whose root-relative path matches `glob` (`**/*Mapper.xml`),
@@ -2292,6 +2579,56 @@ pub fn fetch(request: &HttpRequest) -> Result<HttpResponse, Error> {
 /// the headers. At most eight streams may be open at once.
 pub fn fetch_stream(request: &HttpRequest) -> Result<ResponseStream, Error> {
     imp::fetch_stream(request).map(|inner| ResponseStream { inner })
+}
+
+/// As [`fetch`], with the same grants, secrets, redirects and response limit,
+/// but returns without waiting for the response (API 1.26), so the plugin keeps
+/// serving commands, views and events while it is in flight; take the outcome
+/// with [`PendingResponse::poll`]. A request the grants or secrets refuse fails
+/// here, before anything connects. `timeout_ms` bounds the whole request (default
+/// 30 s, at most 120 s) instead of the call's budget.
+///
+/// With `timer`, the IDE fires that [`schedule`] timer ([`crate::Event::Timer`], in the
+/// window of the call that started the request) once the request finishes: poll
+/// there instead of on a schedule. At most eight requests are pending per plugin,
+/// counting finished ones not yet polled; keep the [`PendingResponse`] (in the
+/// plugin's state) until then, as dropping it cancels the request.
+///
+/// ```no_run
+/// # use openidea_plugin::{host, HttpRequest};
+/// let pending = host::start_fetch(&HttpRequest::get("https://example.com/api/items"), Some("items-ready"))?;
+/// // Later, in `handle_events` for `Event::Timer("items-ready")`:
+/// if let Some(outcome) = pending.poll() {
+///     let response = outcome?;
+/// }
+/// # Ok::<(), openidea_plugin::Error>(())
+/// ```
+pub fn start_fetch(request: &HttpRequest, timer: Option<&str>) -> Result<PendingResponse, Error> {
+    imp::start_fetch(request, timer).map(|inner| PendingResponse { inner })
+}
+
+/// A request started with [`start_fetch`] (API 1.26). Dropping it cancels the
+/// request if it is still in flight.
+pub struct PendingResponse {
+    inner: imp::PendingResponseRes,
+}
+
+impl PendingResponse {
+    /// Unique among this plugin's pending requests.
+    pub fn id(&self) -> u64 {
+        imp::pending_response_id(&self.inner)
+    }
+    /// Never waits: `None` while the request is in flight, then its outcome as
+    /// [`fetch`] would have returned it. The outcome is returned once; a later
+    /// poll returns [`Error::Invalid`], and one after [`cancel`](Self::cancel)
+    /// [`Error::Cancelled`].
+    pub fn poll(&self) -> Option<Result<HttpResponse, Error>> {
+        imp::pending_response_poll(&self.inner)
+    }
+    /// Stops the request and drops its outcome.
+    pub fn cancel(&self) {
+        imp::pending_response_cancel(&self.inner)
+    }
 }
 
 /// A response whose body is still arriving (API 1.19). Dropping it closes the
@@ -2572,6 +2909,19 @@ impl Child {
     }
 }
 
+/// Checks a process grant without prompting or launching it (API 1.26).
+/// As for [`run_command`], project choices override the global executable.
+pub fn program_state(program: &str, project: Option<&Project>) -> Result<ProgramState, Error> {
+    imp::program_state(program, project.map(|p| &p.inner))
+}
+
+/// From a window command or user action, ask to approve the program now
+/// on PATH for a [`ProgramState::NotApproved`] grant (API 1.26). Returns
+/// [`Error::NotFound`] if still missing and [`Error::Cancelled`] on refusal.
+pub fn approve_program(program: &str) -> Result<ProgramState, Error> {
+    imp::approve_program(program)
+}
+
 /// Runs a [`Command`] to its end (API 1.3). Its environment only adds new
 /// variables; an existing key fails with an error naming it.
 pub fn run_command(cmd: &Command, project: Option<&Project>, stdin: Option<&str>) -> Result<ProcessOutput, Error> {
@@ -2704,8 +3054,7 @@ pub fn call_budget() -> CallBudget {
     imp::call_budget()
 }
 
-/// Long-running work shown in the status bar; dropping it ends it. While a
-/// task is open, the current call may run for up to 60 s instead of 5 s.
+/// A progress indicator in the status bar. Drop the handle to finish.
 pub struct Task {
     inner: imp::TaskRes,
 }
@@ -2722,9 +3071,18 @@ impl Task {
     }
 }
 
-/// Starts a task (see [`Task`]).
+/// Starts a task for this call, extending its budget to 60 s instead of 5 s.
 pub fn begin_task(title: &str, cancellable: bool) -> Task {
     Task { inner: imp::begin_task(title, cancellable) }
+}
+
+/// Starts a window-bound task that survives across calls without extending
+/// their budgets (API 1.26). Keep the handle until the job finishes. Cancel
+/// delivers [`crate::Event::Other`] with kind `task-cancelled` and the id as
+/// a JSON string, and releases the idle pin. Up to four may be open, each
+/// with a unique 1–128 byte id.
+pub fn begin_detached_task(id: &str, title: &str) -> Result<Task, Error> {
+    imp::begin_detached_task(id, title).map(|inner| Task { inner })
 }
 
 /// Writes to the IDE log, tagged with the plugin id.
@@ -2817,6 +3175,20 @@ pub fn pick_many(title: &str, items: &[PickItem]) -> Result<Option<Vec<String>>,
     imp::pick_many(title, items)
 }
 
+/// Opens a searchable picker in a window command or event. The host filters
+/// loaded items immediately, then asks for a page after typing pauses. Reuse
+/// the same key for each item across queries. Errors are displayed for retry.
+/// The callback runs in this invocation with its existing grants and budget.
+/// Returns all chosen keys (one for single selection), or None on dismissal.
+pub fn pick_search(
+    title: &str,
+    initial: &[PickItem],
+    multiple: bool,
+    search: impl FnMut(&str, Option<&str>) -> Result<PickPage, Error>,
+) -> Result<Option<Vec<String>>, Error> {
+    imp::pick_search(title, initial, multiple, search)
+}
+
 /// Asks for a line of text, pre-filled with `value`; `None` when dismissed.
 /// Same rules as [`pick`].
 pub fn input(prompt: &str, value: Option<&str>) -> Result<Option<String>, Error> {
@@ -2828,6 +3200,16 @@ pub fn input(prompt: &str, value: Option<&str>) -> Result<Option<String>, Error>
 /// on Cmd/Ctrl+Enter.
 pub fn input_multiline(prompt: &str, value: Option<&str>) -> Result<Option<String>, Error> {
     imp::input_multiline(prompt, value)
+}
+
+/// Reads the next key pressed in the calling window's focused editor (API 1.28)
+/// as its DOM `KeyboardEvent.key` string (`"a"`, `"Escape"`, `"ArrowUp"`, …),
+/// or `None` when the editor loses focus, the prompt closes or the call is
+/// cancelled. Auto-repeat, IME composition and a bare modifier key are ignored;
+/// the editor does not handle the returned key. Requires `events.input`. Same
+/// window rules as [`pick`], and waiting doesn't count against the call's budget.
+pub fn read_key() -> Result<Option<String>, Error> {
+    imp::read_key()
 }
 
 /// Asks for confirmation: `true` on OK, `false` on Cancel or Escape.
@@ -2847,6 +3229,14 @@ pub fn message(kind: NotificationLevel, title: &str, body: &str) -> Result<(), E
 /// current command or event came from.
 pub fn reveal_view(view: &str) -> Result<(), Error> {
     imp::reveal_view(view)
+}
+
+/// Opens a declared `popup = true` dialog anchored to `range` in `path` when
+/// that file's editor is visible in the invoking window, or moves it there if
+/// already open (API 1.28). Falls back to the default centred popup when no
+/// visible editor shows `path` or `range` is out of bounds.
+pub fn reveal_view_at(view: &str, path: &str, range: Range) -> Result<(), Error> {
+    imp::reveal_view_at(view, path, range)
 }
 
 /// Sets (`Some`) or clears (`None`) the stripe badge of this plugin's view
@@ -2898,6 +3288,14 @@ pub fn subscribe_paths(kind: &str, globs: &[&str]) -> Result<(), Error> {
 /// Requires `events`. Register during activation before the events you want to observe (API 1.18).
 pub fn subscribe_paths_with_options(kind: &str, options: &crate::SubscriptionOptions) -> Result<(), Error> {
     imp::subscribe_paths_with_options(kind, options)
+}
+
+/// Samples the invoking window's current native input source under `events.input` (API 1.26).
+/// Does not subscribe or switch anything. Returns `None` for startup without a window,
+/// a window without focus, and hosts that do not support the read, including a
+/// remote project's server.
+pub fn current_input_method() -> Result<Option<InputMethodSnapshot>, Error> {
+    imp::current_input_method()
 }
 
 /// Delivers `kind` events to [`crate::Plugin::handle_events`] for the rest of
@@ -3009,6 +3407,53 @@ pub mod fs {
     /// At or beyond EOF, returns no bytes and clamps the offset to the size.
     pub fn read_range(path: &str, offset: u64, max: u32) -> Result<ByteRange, Error> {
         imp::fs_read_range(path, offset, max)
+    }
+
+    /// A file's size in bytes and opaque revision on disk (API 1.28).
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct SourceVersion {
+        pub size: u64,
+        pub revision: String,
+    }
+
+    /// Capture before scanning with [`read_range`] and recheck before showing a preview.
+    /// The revision detects replacement, truncation and appends, but not an in-place
+    /// edit that preserves both the size and the modification time.
+    pub fn source_version_of(path: &str) -> Result<SourceVersion, Error> {
+        imp::fs_source_version_of(path)
+    }
+
+    /// Starts an atomic rewrite (API 1.28). Pass the same path twice for an in-place
+    /// save. Needs read access to `source` and write access to `target`. Returns
+    /// [`Error::Stale`] if `source` no longer matches the revision from [`source_version_of`].
+    pub fn begin_write(source: &str, expected_revision: &str, target: &str) -> Result<WriteSession, Error> {
+        imp::fs_begin_write(source, expected_revision, target).map(|inner| WriteSession { inner })
+    }
+
+    /// Builds the target in call order. A failed operation invalidates the session;
+    /// dropping it without [`commit`] discards all output.
+    pub struct WriteSession {
+        inner: imp::WriteSessionRes,
+    }
+
+    impl WriteSession {
+        /// Appends exactly `length` bytes from absolute byte `offset` in the original
+        /// source, without transferring them to the plugin. The range must fit in the file.
+        pub fn copy_range(&self, offset: u64, length: u64) -> Result<(), Error> {
+            imp::fs_copy_range(&self.inner, offset, length)
+        }
+
+        /// Appends new bytes, at most 16 MiB per call.
+        pub fn append(&self, data: &[u8]) -> Result<(), Error> {
+            imp::fs_append(&self.inner, data)
+        }
+    }
+
+    /// Publishes exactly the assembled bytes, with no implicit suffix. Returns
+    /// [`Error::Stale`] if the source or target changed, or [`Error::Invalid`]
+    /// if the target has unsaved editor changes.
+    pub fn commit(session: WriteSession) -> Result<(), Error> {
+        imp::fs_commit(session.inner)
     }
 
     /// Metadata of an existing path; a missing path is [`Error::NotFound`].
@@ -3155,7 +3600,9 @@ pub fn ipc_connect(name: &str) -> Result<Connection, Error> {
 /// Executes a stable action or plugin command in the invoking window (API 1.4).
 /// Requires high-risk `ide.commands`, except for this plugin's declared commands.
 /// IDE actions return `None`; plugin commands return their result. Waiting instances
-/// cannot re-enter themselves; command nesting is bounded.
+/// cannot re-enter themselves; command nesting is bounded. A confirmed `destructive` MCP
+/// tool call may run only this plugin's own `pluginExecutor.<plugin-id>.run` and `.debug`
+/// (OpenIDEA with API 1.26).
 pub fn execute_command(id: &str, arg: Option<&str>) -> Result<Option<String>, Error> {
     imp::execute_command(id, arg)
 }
@@ -3253,6 +3700,18 @@ pub fn set_actionable_decorations(path: &str, set: &str, items: &[ActionableDeco
 pub fn set_inline_labels(path: &str, set: &str, items: &[InlineLabel]) -> Result<(), Error> {
     imp::set_inline_labels(path, set, items)
 }
+/// Replace a file's editor decorations with typography overrides (API 1.26). Unset
+/// dimensions keep the decoration's normal styling; `size_percent` is 50-200.
+/// Requires project.read; the same limits and set ids as [`set_decorations`].
+pub fn set_font_decorations(path: &str, set: &str, items: &[FontDecoration]) -> Result<(), Error> {
+    imp::set_font_decorations(path, set, items)
+}
+/// Replace a file's inline labels with typography overrides (API 1.26). The label
+/// text uses `font`; the characters under it are unchanged. Requires project.read;
+/// the same limits and set ids as [`set_decorations`].
+pub fn set_font_labels(path: &str, set: &str, items: &[FontInlineLabel]) -> Result<(), Error> {
+    imp::set_font_labels(path, set, items)
+}
 /// Clear this plugin's editor decoration set in all projects. Requires project.read.
 pub fn clear_decorations(set: &str) -> Result<(), Error> {
     imp::clear_decorations(set)
@@ -3264,6 +3723,15 @@ pub fn set_file_decoration(path: &str, set: &str, item: &FileDecoration) -> Resu
 /// Clear this plugin's tree decoration set in all projects. Requires project.read.
 pub fn clear_file_decorations(set: &str) -> Result<(), Error> {
     imp::clear_file_decorations(set)
+}
+/// Show or replace a notice above all text editors of this file (API 1.27, project.read).
+/// At most 16 ids, three notices per file, three actions per notice and 256 characters per line.
+pub fn set_editor_notice(path: &str, id: &str, notice: &EditorNotice) -> Result<(), Error> {
+    imp::set_editor_notice(path, id, notice)
+}
+/// Clear a notice on one file or, for None, all files (API 1.27, project.read).
+pub fn clear_editor_notice(path: Option<&str>, id: &str) -> Result<(), Error> {
+    imp::clear_editor_notice(path, id)
 }
 /// Set a note shown after a file's name in the project tree, replacing this tree set's
 /// annotation for the file (API 1.7). One line of at most 200 characters. Requires project.read.
@@ -3440,6 +3908,11 @@ pub fn register_run_target_with_overrides(
 /// Withdraws a target owned by this plugin.
 pub fn unregister_run_target(project: &Project, id: &str) {
     imp::unregister_run_target(&project.inner, id);
+}
+
+/// Notify MCP clients after a runtime change to tool visibility. Settings invalidate automatically.
+pub fn mcp_tools_changed() {
+    imp::mcp_tools_changed()
 }
 
 /// Stdio bridge argv for the invoking project, none while the built-in MCP server is off.

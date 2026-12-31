@@ -18,16 +18,19 @@
  * `?openidea=dialog`) `openidea.dialog`, run-configuration forms
  * (`[[contributes.runConfigTypes]]`, `?openidea=run-config`) `openidea.runConfig`,
  * keyed web editor tabs (`[[contributes.webTabs]]`, `?openidea=web-tab`) `openidea.tab`,
- * and progress bar skins (`[[contributes.progressBar]]`, `?openidea=progress`)
- * `openidea.progress`.
+ * progress bar skins (`[[contributes.progressBar]]`, `?openidea=progress`)
+ * `openidea.progress`, and caret effects (`[[contributes.caretEffects]]`,
+ * `?openidea=caret`) `openidea.caret`.
  */
 (initialTheme) => {
   const TAG = "openidea-view";
   const listeners = [];
   const themeListeners = [];
   const documentListeners = [];
+  const outlineNavigateListeners = [];
   const runConfigListeners = [];
   const tabListeners = [];
+  const viewListeners = [];
   const progressListeners = [];
   const fileDropListeners = [];
   const fileDragStateListeners = [];
@@ -46,6 +49,7 @@
   const runConfigFrame = /(?:^|[?&])openidea=run-config(?:&|$)/.test(location.search.slice(1));
   const webTabFrame = /(?:^|[?&])openidea=web-tab(?:&|$)/.test(location.search.slice(1));
   const progressFrame = /(?:^|[?&])openidea=progress(?:&|$)/.test(location.search.slice(1));
+  const caretFrame = /(?:^|[?&])openidea=caret(?:&|$)/.test(location.search.slice(1));
   const pending = new Map();
   const root = document.documentElement;
   let theme = null;
@@ -103,6 +107,76 @@
   };
 
   if (initialTheme) applyTheme(initialTheme);
+
+  // A fresh port for each loaded document. The only reply is whether this
+  // document painted the current snapshot. The page gets no editor commands.
+  if (caretFrame) {
+    let port;
+    let latest;
+    let renderer;
+    let settings = Object.freeze(Object.create(null));
+    const paint = () => {
+      if (!port || !latest) return;
+      let ready = false;
+      try {
+        ready = renderer?.(latest.snapshot) === true;
+      } catch (err) {
+        console.error(err);
+      }
+      port.postMessage({ sequence: latest.sequence, ready });
+    };
+    const release = () => {
+      port?.postMessage(null);
+      port?.close();
+      port = latest = undefined;
+    };
+    window.addEventListener("pagehide", release);
+    window.addEventListener("error", release);
+    window.addEventListener("unhandledrejection", release);
+    window.addEventListener("message", (e) => {
+      if (e.source !== window.parent || e.data?.tag !== TAG) return;
+      if (e.data.theme) {
+        // Theme listeners can repaint immediately. Install the matching settings first.
+        settings = Object.freeze(Object.assign(Object.create(null), e.data.caretSettings));
+        applyTheme(e.data.theme);
+      }
+      if (e.data.caret !== true || !e.ports[0]) return;
+      release();
+      port = e.ports[0];
+      port.onmessage = ({ data }) => {
+        for (const rect of data.snapshot.carets) Object.freeze(rect);
+        Object.freeze(data.snapshot.carets);
+        Object.freeze(data.snapshot);
+        latest = data;
+        paint();
+      };
+    });
+    window.openidea = Object.freeze({
+      get theme() {
+        return theme;
+      },
+      onThemeChange: (fn) => {
+        if (typeof fn === "function") themeListeners.push(fn);
+      },
+      caret: Object.freeze({
+        get settings() {
+          return settings;
+        },
+        /** Draw the latest snapshot and each change. Return true only after painting all visible carets. */
+        render(fn) {
+          if (typeof fn !== "function") throw new TypeError("Expected a caret renderer");
+          renderer = fn;
+          paint();
+          return () => {
+            if (renderer !== fn) return;
+            renderer = undefined;
+            paint();
+          };
+        },
+      }),
+    });
+    return;
+  }
 
   const stepFrameFontZoom = (delta) => {
     const cur = Math.round((parseFloat(root.style.zoom || "1") || 1) * 100);
@@ -172,12 +246,16 @@
       const p = pending.get(m.reply);
       pending.delete(m.reply);
       if (p) "error" in m ? p.reject(new Error(String(m.error))) : p.resolve(m.value);
+    } else if (typeof m.outlineNavigate === "string") {
+      for (const l of outlineNavigateListeners) safely(l, m.outlineNavigate);
     } else if (m.document) {
       for (const l of documentListeners) safely(l, m.document);
     } else if (runConfigFrame && m.runConfig && typeof m.runConfig === "object") {
       for (const l of runConfigListeners) safely(l, m.runConfig);
     } else if (webTabFrame && m.webTab && typeof m.webTab === "object") {
       for (const l of tabListeners) safely(l, m.webTab);
+    } else if (m.viewGeometry && typeof m.viewGeometry === "object") {
+      for (const l of viewListeners) safely(l, m.viewGeometry);
     } else if (progressFrame && typeof m.progressDocument === "number") {
       progressDocument = m.progressDocument;
       progressPort = e.ports[0];
@@ -205,6 +283,12 @@
     bytes: () => call("document.bytes"),
     size: () => call("document.size"),
     readRange: (offset, length) => call("document.readRange", { offset, length }),
+    /** The id of the language the text editor would use for a binary custom editor's file. */
+    resolveLanguage: () => call("document.resolveLanguage"),
+    setOutline: (nodes) => call("document.setOutline", { nodes }),
+    onOutlineNavigate: (fn) => {
+      if (typeof fn === "function") outlineNavigateListeners.push(fn);
+    },
     /** Called with `{ version, text }` when the document changes other than through this frame. */
     onChange: (fn) => {
       if (typeof fn === "function") documentListeners.push(fn);
@@ -264,10 +348,10 @@
 
   /** Where the overlay floats over the window. */
   const overlayApi = Object.freeze({
-    /** `{ anchor, width, height }`: one of nine anchors (`top-left` … `bottom-right`) and the size in pixels. */
+    /** `{ anchor, width, height, x?, y? }`: one of nine anchors or `custom`, and the size in pixels. */
     get: () => call("overlay.get"),
-    /** Moves or resizes the overlay (any of `anchor`, `width`, `height`; sizes 40–800, within the window); resolves with `get()`. */
-    place: ({ anchor, width, height } = {}) => call("overlay.place", { anchor, width, height }),
+    /** Moves or resizes the overlay (any of `anchor`, `x`, `y`, `width`, `height`; sizes 40–800, within the window); resolves with `get()`. */
+    place: ({ anchor, x, y, width, height } = {}) => call("overlay.place", { anchor, x, y, width, height }),
   });
 
   /** The run configuration being edited (`[[contributes.runConfigTypes]]`). */
@@ -378,6 +462,14 @@
     },
   });
 
+  /** The view's rectangle in the IDE window and the IDE window's screen rectangle. */
+  const viewApi = Object.freeze({
+    /** `{ view: { x, y, width, height }, window: { x, y, width, height }, devicePixelRatio }` in CSS pixels. */
+    geometry: () => call("view.geometry"),
+    /** Called with `geometry()` when the view moves or resizes, at most once a frame. */
+    onGeometry: listen(viewListeners),
+  });
+
   window.openidea = Object.freeze({
     /** To the plugin's code (`ViewEvent::Message`, or `ViewEvent::TabMessage` inside a web tab). */
     postMessage: (text) => window.parent.postMessage({ tag: TAG, text: String(text) }, "*"),
@@ -431,9 +523,18 @@
         if (i !== -1) fileDragStateListeners.splice(i, 1);
       };
     },
+    view: viewApi,
     ...(editorPanel ? { editor: editorApi } : {}),
     ...(overlayFrame ? { overlay: overlayApi } : {}),
-    ...(dialogFrame ? { dialog: Object.freeze({ close: () => call("dialog.close") }) } : {}),
+    ...(dialogFrame
+      ? {
+          dialog: Object.freeze({
+            close: () => call("dialog.close"),
+            /** Resizes the dialog (any of `width`, `height`, clamped to allowed bounds); resolves with `{ width, height }`. */
+            resize: ({ width, height } = {}) => call("dialog.resize", { width, height }),
+          }),
+        }
+      : {}),
     ...(runConfigFrame ? { runConfig: runConfigApi } : {}),
     ...(webTabFrame ? { tab: tabApi } : {}),
     ...(progressFrame ? { progress: progressApi } : {}),

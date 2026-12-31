@@ -1,10 +1,12 @@
 /** Tool list + running installs. Installs show in the status-bar task list too. */
 import { create } from "zustand";
-import type { RequestId, ToolInfo, ToolUpdate } from "@/bindings";
+import type { InstallEvent, RequestId, ToolInfo, ToolUpdate } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { isCancelled, nextRequestId } from "@/platform/ipc";
 import { notifications, useToolInstalls, useToolUpdates } from "@/workbench/contributions";
 import { cancelTask, queueTask, upsertTask, useTasks } from "@/workbench/tasks";
+import { ask, confirm } from "@/workbench/messages";
+import { isRemoteWindow } from "@/platform/remote";
 import { toolsBackend } from "./backend";
 import { tx } from "@/platform/i18n";
 
@@ -234,6 +236,33 @@ export function toolByName(name: string): ToolInfo | undefined {
   return useTools.getState().tools.find((t) => t.name === name);
 }
 
+async function offerNode(download: NonNullable<ToolInfo["nodeDownload"]>, display: string) {
+  const title = tx("Download Node.js (30–60 MB)");
+  const ok = tx("Download and Install");
+  const scope = isRemoteWindow()
+    ? tx("Only IDE tools on the remote machine will use this copy.")
+    : tx("Only IDE tools on this computer will use this copy.");
+  if (download.reason === "upgrade") {
+    const { found } = download;
+    const required = download.required.replace(/^>=([0-9.]+)$/, "$1+");
+    const { button } = await ask({
+      title,
+      width: 540,
+      body: tx`${display} needs Node.js ${required}. Found ${found}.` + " " + scope,
+      buttons: [
+        { id: "download", label: ok, primary: true },
+        { id: "current", label: tx("Try Current Version") },
+      ],
+    });
+    return button;
+  }
+  const message =
+    download.reason === "packageManager"
+      ? tx`OpenIDEA needs npm or pnpm to install ${display}.`
+      : tx`OpenIDEA needs Node.js to install ${display}.`;
+  return (await confirm({ title, message: message + " " + scope, ok })) ? "download" : "cancel";
+}
+
 /**
  * Installs `name` (or reinstalls it). Resolves with the new info, or null on
  * failure / cancellation (already reported). Restarts language servers of that
@@ -242,22 +271,26 @@ export function toolByName(name: string): ToolInfo | undefined {
 export function installTool(name: string, opts: { notificationKey?: string } = {}): Promise<ToolInfo | null> {
   const existing = running.get(name);
   if (existing) return existing;
-  const display = toolByName(name)?.displayName ?? name;
+  const tool = toolByName(name);
+  const display = tx(tool?.displayName ?? name);
   const request = nextRequestId();
   const taskId = `tools:${name}`;
   const key = opts.notificationKey ?? `tools-install-${name}`;
   useTools.setState((s) => ({ jobs: { ...s.jobs, [name]: { request, lines: [], fraction: null, message: null } } }));
   const title = tx`Installing ${display}`;
-  const cancel = () => toolsBackend().cancel(request);
+  let cancelled = false;
+  const cancel = () => {
+    cancelled = true;
+    toolsBackend().cancel(request);
+  };
   const task = (message: string | null, fraction: number | null) =>
     upsertTask({ id: taskId, title, message, fraction, done: false, cancel });
 
   const p = (async () => {
     try {
       // Downloads and package managers run one at a time; the rest wait, cancellable.
-      const info = await queueTask(DOWNLOAD_QUEUE, { id: taskId, title }, () => {
-        task(null, null);
-        return toolsBackend().install(name, request, (e) => {
+      const info = await queueTask(DOWNLOAD_QUEUE, { id: taskId, title }, async () => {
+        const onEvent = (e: InstallEvent) => {
           if (e.type === "line") {
             patchJob(name, (j) => ({ ...j, lines: [...j.lines, e.text].slice(-MAX_LOG_LINES), message: e.text }));
             task(e.text, null);
@@ -265,8 +298,33 @@ export function installTool(name: string, opts: { notificationKey?: string } = {
             patchJob(name, (j) => ({ ...j, fraction: e.fraction, message: e.message }));
             task(e.message, e.fraction);
           }
-        });
+        };
+        task(null, null);
+        // An earlier job may already have installed the runtime for another tool.
+        if (!tool || tool.installMethod === "npm" || tool.nodeDownload) {
+          const [current] = await toolsBackend().list([name]);
+          if (cancelled) return null;
+          if (current?.nodeDownload && current.canInstall) {
+            const choice = await offerNode(current.nodeDownload, display);
+            if (cancelled || (choice !== "download" && choice !== "current")) return null;
+            // Another window may have downloaded it while this one was asking.
+            const download = choice === "download" && (await toolsBackend().list([name]))[0]?.nodeDownload;
+            if (download && !cancelled) {
+              const runtime = await toolsBackend().install("node-runtime", request, (e) =>
+                onEvent(e.type === "progress" ? { ...e, message: tx`Node.js · ${e.message}` } : e),
+              );
+              upsertTool(runtime);
+              announceToolsChanged();
+            }
+          }
+        }
+        if (cancelled) return null;
+        return toolsBackend().install(name, request, onEvent);
       });
+      if (!info) {
+        endJob(name, "Cancelled");
+        return null;
+      }
       upsertTool(info);
       endJob(name, null);
       // Standalone Settings has no status bar. Remove the update from the cache other windows read.

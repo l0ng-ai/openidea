@@ -4,7 +4,6 @@
  */
 import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard";
 import { createElement, Fragment } from "react";
-import { askUsagesDetected, fileUsages, showFileUsages, viewUsages } from "@/editor/refactor";
 import { executeAction, getAction } from "@/platform/actions";
 import {
   archiveContainerPath,
@@ -20,14 +19,14 @@ import { deleteNotice, deleteToTrash, overwriteNotice } from "@/workbench/trashD
 import { hostTrash, type TrashSupport } from "@/platform/trash";
 import { osClipboard } from "./clipboard";
 import { lastFileRefactoring, nextFileOperation, runFileRefactoring, undoFileRefactoring } from "./fileRefactor";
-import { openFileRefactorDialog, rememberedOptions } from "./FileRefactorDialogs";
-import { beginLocalImport, projectFs } from "./fs";
-import { renameCopiedJavaType } from "./javaCopy";
-import { javaPackageAt, pastedJavaClass, withJavaPackage } from "./javaPaste";
+import { openFileRefactorDialog, rememberedOptions } from "./fileRefactorState";
+import { beginCopy, beginDelete, beginLocalImport, projectFs } from "./fs";
+import { javaPackageAt } from "./javaPackage";
 import { currentRoots } from "@/platform/projectRoots";
 import { notifyFileOperation } from "@/platform/fileOps";
 import { ipcPath } from "@/platform/paths";
 import { IpcError, isCancelled } from "@/platform/ipc";
+import { lazyFunction } from "@/platform/lazyFunction";
 import { MEMBER_PREFIX, unityAssetsRoot, type ProjectNode } from "./model";
 import {
   isInside,
@@ -64,8 +63,22 @@ import { pathToCopy, type PathKind } from "@/platform/copyPath";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
 export type { PathKind } from "@/platform/copyPath";
 
+const renameJavaType = lazyFunction(() => import("./javaCopy"), "renameCopiedJavaType");
+/** Only a Java file has a type to rename: other copies don't load the parser. */
+const renameCopiedJavaType = async (from: string, to: string) => {
+  if (from.endsWith(".java") && to.endsWith(".java")) await renameJavaType(from, to);
+};
+
 /** Nodes that may be renamed, moved or deleted (not roots, groups, library sources or unavailable paths). */
-const mutable = (n: ProjectNode) => !n.root && !n.placeholder && !n.readOnly && !isUnavailablePath(n.path);
+const mutable = (n: ProjectNode) =>
+  !n.root &&
+  !n.placeholder &&
+  !n.group &&
+  !n.virtualFolder &&
+  !n.member &&
+  !n.readOnly &&
+  !isReadOnlyPath(n.path) &&
+  !isUnavailablePath(n.path);
 
 const get = () => useProjectTree.getState();
 const caseInsensitiveOs = (os: string) => os === "windows" || os === "macos";
@@ -183,8 +196,23 @@ export async function openFile(
   }
 }
 
+/**
+ * The file a project view node stands for, when Jump to Source or its row opens it: a file's own
+ * path, the project or solution file of a generated root (`menuPath`), or the file of a leaf node
+ * (a project reference's `.csproj`).
+ */
+export function jumpFile(node: ProjectNode): string | null {
+  if (node.placeholder || node.virtualFolder) return null;
+  if (node.menuPath) return node.menuPath;
+  if (node.target) return node.target;
+  return node.dir || node.group ? null : node.path;
+}
+
 export function openSelection() {
-  for (const n of selectedNodes()) if (!n.dir) void openFile(n.path);
+  for (const n of selectedNodes()) {
+    const file = jumpFile(n);
+    if (file) void openFile(file);
+  }
 }
 
 /** Files among the selected nodes, for actions that open them. */
@@ -257,11 +285,16 @@ export function openMoveDialog(nodes: ProjectNode[] = selectedNodes(), target?: 
 
 /** Copy… (F5): IDEA's Copy dialog for the selection, into the folder it is in. */
 export function openCopyDialog(nodes: ProjectNode[] = selectedNodes(), options: { forceOpenInEditor?: boolean } = {}) {
-  const copyable = nodes.filter((n) => !n.root && !n.group && !isUnavailablePath(n.path));
+  const copyable = nodes.filter(
+    (n) => !n.root && !n.group && !n.placeholder && !n.virtualFolder && !n.member && !isUnavailablePath(n.path),
+  );
   const paths = topLevelPaths(copyable);
   if (!paths.length) return;
   const single = paths.length === 1 && copyable.some((n) => n.path === paths[0] && n.dir);
-  openCopyDialogFor(paths, parentOf(paths[0]!), single, options);
+  const parent = parentOf(paths[0]!);
+  const fallback = get().root;
+  const target = isReadOnlyPath(parent) && fallback && !isReadOnlyPath(fallback) ? fallback : parent;
+  openCopyDialogFor(paths, target, single, options);
 }
 
 function openMoveDialogFor(paths: string[], target?: string, dir?: boolean, done?: () => void) {
@@ -465,6 +498,7 @@ export async function safeToDelete(files: string[]): Promise<boolean> {
   }, SAFE_DELETE_PROGRESS_DELAY_MS);
   let result;
   try {
+    const { fileUsages } = await import("@/editor/refactor");
     result = await fileUsages(files, abort.signal);
   } catch {
     if (user.choice) return user.choice === "skip";
@@ -483,6 +517,7 @@ export async function safeToDelete(files: string[]): Promise<boolean> {
   if (result.status !== "ok" || !result.usages.length) return true;
   const name = files.length === 1 ? nameOf(files[0]!) : `${files.length} files`;
   const subject = files.length === 1 ? tx`File '${name}'` : tx`The ${files.length} files`;
+  const { askUsagesDetected, viewUsages } = await import("@/editor/refactor");
   const answer = await askUsagesDetected(subject, result.usages, files.length > 1);
   if (answer === "view") viewUsages(name, result.usages);
   return answer === "delete";
@@ -490,7 +525,7 @@ export async function safeToDelete(files: string[]): Promise<boolean> {
 
 /** Find Usages (⌥F7) on a file: its imports and usages of its top-level symbols from other files. */
 export function findFileUsages(path: string) {
-  return showFileUsages(path);
+  return import("@/editor/refactor").then((m) => m.showFileUsages(path));
 }
 
 /**
@@ -523,6 +558,7 @@ export async function deleteSelection(nodes: ProjectNode[] = selectedNodes()) {
   const top = new Set(paths);
   const folders = nodes.filter((n) => n.dir && top.has(n.path)).length;
   const files = nodes.filter((n) => !n.dir && top.has(n.path)).map((n) => n.path);
+  const subpackages = nodes.some((n) => n.subpackages && top.has(n.path));
   // IDEA's Delete dialog: "Safe delete (with usage search)", remembered.
   const searchable = files.length > 0 && files.length <= SAFE_DELETE_MAX_FILES;
   const trash = await hostTrash();
@@ -539,7 +575,11 @@ export async function deleteSelection(nodes: ProjectNode[] = selectedNodes()) {
       Fragment,
       null,
       deleteQuestion(paths, folders > 0),
-      ...deleteNotice(trash).flatMap((line) => [createElement("br"), line]),
+      ...[
+        // Flattened, the subpackages are rows of their own.
+        ...(subpackages ? [tx`Subpackages are deleted too.`] : []),
+        ...deleteNotice(trash),
+      ].flatMap((line) => [createElement("br"), line]),
     ),
   });
   if (!answer) return;
@@ -554,7 +594,15 @@ export async function deleteSelection(nodes: ProjectNode[] = selectedNodes()) {
   const rows = visibleNodes();
   const fs = projectFs(root);
   // Snapshots and errors keep path order for Undo.
-  const result = await deleteToTrash(paths, (p, permanent) => fs.delete(p, permanent), permanently);
+  const task = beginDelete(paths.length);
+  const result = await deleteToTrash(
+    paths,
+    (p, permanent) => {
+      task.start(p);
+      return fs.delete(p, permanent);
+    },
+    permanently,
+  ).finally(() => task.finish());
   const deleted = result.deleted.map(({ path, value }) => ({ path, restore: value }));
   const parents = new Set(deleted.map(({ path }) => parentOf(path)));
   const errors = result.failed.map(({ path, error }) => `${nameOf(path)}: ${errorMessage(error)}`);
@@ -625,9 +673,9 @@ export async function undoDelete(): Promise<boolean> {
 // ---------------------------------------------------------------------------
 // Clipboard / move / copy
 
-export function copySelection(cut: boolean) {
+export function copySelection(cut: boolean, nodes?: ProjectNode[]) {
   const paths = topLevelPaths(
-    selectedNodes().filter((n) => (cut ? mutable(n) : !n.root && !n.group && !isUnavailablePath(n.path))),
+    (nodes ?? selectedNodes()).filter((n) => (cut ? mutable(n) : !n.root && !n.group && !isUnavailablePath(n.path))),
   );
   if (!paths.length) return;
   // Remote paths are useful as text, but do not name files on the client.
@@ -736,6 +784,7 @@ async function pasteJavaCode(target: string): Promise<boolean> {
   const raw = await readClipboardPlainText().catch(() => "");
   if (raw.length > 1_000_000) return false;
   const text = raw.replace(/\r\n?/g, "\n");
+  const { pastedJavaClass, withJavaPackage } = await import("./javaPaste");
   const className = pastedJavaClass(text);
   if (!className) return false;
   const name = `${className}.java`;
@@ -959,6 +1008,7 @@ export async function transfer(
   name?: string,
   source: "project" | "local" | "clipboard" = "project",
 ): Promise<string | boolean> {
+  if (isReadOnlyPath(target)) return false;
   paths = assetPaths(paths);
   if (mode === "move") return moveInto(paths, target);
   const { root } = get();
@@ -974,7 +1024,7 @@ export async function transfer(
   let first: string | null = null;
   const newName = name;
   const local = source !== "project";
-  const upload = local && isRemoteWindow() ? beginLocalImport() : undefined;
+  const upload = local && isRemoteWindow();
   const ask = local && !(paths.length === 1 && newName);
   const conflicts = ask ? paths.filter((p) => isTaken(nameOf(p))) : [];
   const own = new Set<string>();
@@ -999,9 +1049,11 @@ export async function transfer(
   let conflictsLeft = conflicts.length - own.size;
   const trash: TrashSupport = conflictsLeft > 0 ? await hostTrash() : "trash";
   let forAll: ConflictChoice | null = null;
+  const copies: { from: string; to: string; dir: boolean }[] = [];
+  const task = upload ? beginLocalImport() : beginCopy(paths.length);
   try {
     for (const src of paths) {
-      if (upload?.cancelled) break;
+      if (task.cancelled) break;
       const name = nameOf(src);
       if (!upload && isSameOrInside(target, src) && target !== parentOf(src) && src !== target) {
         errors.push(`${name}: cannot copy a folder into itself`);
@@ -1030,7 +1082,7 @@ export async function transfer(
       const to = joinPath(target, finalName);
       try {
         if (local) {
-          const write = () => fs.importLocal(src, to, upload);
+          const write = () => fs.importLocal(src, to, task);
           // oxlint-disable-next-line no-await-in-loop -- cancellation is checked per source; each import feeds the taken-name set
           const skipped = await (replace ? replaceFile(to, write, trash) : write());
           // Kept when asked to delete it permanently.
@@ -1038,21 +1090,35 @@ export async function transfer(
           errors.push(...skipped);
           if (replace && skipped.length) continue;
         } else {
-          // oxlint-disable-next-line no-await-in-loop -- copies pick conflict-free names from the shared taken set
-          await fs.copy(src, to);
-          if (!srcIsDir)
-            // oxlint-disable-next-line no-await-in-loop -- the Java type rename follows this copy, before the next source
-            await renameCopiedJavaType(src, to).catch(() => undefined);
+          copies.push({ from: src, to, dir: srcIsDir });
         }
         taken.add(caseInsensitive ? finalName.toLowerCase() : finalName);
-        first ??= to;
+        if (local) first ??= to;
       } catch (e) {
         if (isCancelled(e)) break;
         errors.push(`${name}: ${errorMessage(e)}`);
       }
     }
+    if (copies.length && !task.cancelled) {
+      const failed = await fs.copyAll(
+        copies.map(({ from, to }) => ({ from, to })),
+        task,
+      );
+      for (const [i, { from, to, dir }] of copies.entries()) {
+        const error = failed[i];
+        if (error) {
+          if (error.kind !== "cancelled") errors.push(`${nameOf(from)}: ${error.message}`);
+          continue;
+        }
+        // oxlint-disable-next-line no-await-in-loop -- one copied type is renamed at a time
+        if (!dir) await renameCopiedJavaType(from, to).catch(() => undefined);
+        first ??= to;
+      }
+    }
+  } catch (e) {
+    if (!isCancelled(e)) errors.push(errorMessage(e));
   } finally {
-    upload?.finish();
+    task.finish();
   }
   if (errors.length)
     notifications().notify({ level: "error", title: "Some items could not be copied", body: errors.join("\n") });
@@ -1069,7 +1135,9 @@ export async function transfer(
  * the options last used in the Move dialog). Refuses to overwrite.
  */
 async function moveInto(paths: string[], target: string): Promise<boolean> {
-  paths = assetPaths(paths);
+  if (isReadOnlyPath(target)) return false;
+  paths = assetPaths(paths).filter((p) => !isReadOnlyPath(p));
+  if (!paths.length) return false;
   await loadDir(target);
   const caseInsensitive = caseInsensitiveOs(hostOs());
   const taken = new Set(siblingsOf(target).map((n) => (caseInsensitive ? n.toLowerCase() : n)));
@@ -1098,7 +1166,17 @@ export async function dropPaths(paths: string[], target: string, copy: boolean) 
   const movable = topLevelPaths(
     paths
       .map((p) => currentModel().byKey.get(currentModel().keyOfPath.get(p) ?? p))
-      .filter((n): n is ProjectNode => !!n && !isUnavailablePath(n.path) && (copy || !n.readOnly)),
+      .filter(
+        (n): n is ProjectNode =>
+          !!n &&
+          !n.root &&
+          !n.group &&
+          !n.placeholder &&
+          !n.virtualFolder &&
+          !n.member &&
+          !isUnavailablePath(n.path) &&
+          (copy || (!n.readOnly && !isReadOnlyPath(n.path))),
+      ),
   ).filter((p) => copy || parentOf(p) !== target);
   if (!movable.length) return;
   // IDEA opens the Move refactoring dialog for drops inside the project.
@@ -1260,7 +1338,7 @@ export function delegate(id: string, arg: unknown): boolean {
  * a directory or several nodes open the Reformat Code dialog. False when nothing applies.
  */
 export function reformatNodes(nodes: readonly ProjectNode[]): boolean {
-  const targets = nodes.filter((n) => !n.group && !n.readOnly && !isUnavailablePath(n.path));
+  const targets = nodes.filter((n) => !n.group && !n.readOnly && !isReadOnlyPath(n.path) && !isUnavailablePath(n.path));
   if (!targets.length) return false;
   if (targets.length === 1 && !targets[0]!.dir) return delegate("code.reformatFile", { path: targets[0]!.path });
   return delegate("code.reformatFiles", {

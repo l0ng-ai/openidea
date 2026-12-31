@@ -1,5 +1,6 @@
 /** Duplicates tool window: clone groups, and the selected group's fragments side by side. */
 import { useCallback, useMemo, useState } from "react";
+import { ResultLine, currentRange, resultAt, useResultEdits } from "@/editor/resultPositions";
 import type { DuplicateGroup, Fragment } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
 import { basename } from "@/platform/project";
@@ -8,6 +9,7 @@ import { EmptyState, Icon, IconButton, Spinner, Tree, fileIconName, showContextM
 import {
   cancelDuplicates,
   diffPair,
+  fragmentEnd,
   fragmentLines,
   rerunDuplicates,
   selectedDiffPair,
@@ -22,11 +24,21 @@ type Node =
   | { kind: "fragment"; key: string; index: number; at: number; fragment: Fragment };
 
 function openFragment(f: Fragment, focus = true) {
+  const { line, col } = currentRange(resultAt(f.range));
   void editorService().openFile(f.path, {
-    selection: { line: f.range.start.line, col: f.range.start.col },
+    selection: { line, col },
     focus,
     preview: !focus,
   });
+}
+
+/** `12–20`: the lines a fragment is on now. */
+function FragmentRange({ fragment: f }: { fragment: Fragment }) {
+  return (
+    <>
+      <ResultLine path={f.path} result={resultAt(f.range)} />–<ResultLine path={f.path} result={fragmentEnd(f)} />
+    </>
+  );
 }
 
 export function DuplicatesHeaderActions() {
@@ -50,7 +62,23 @@ export function DuplicatesHeaderActions() {
 }
 
 function FragmentPane({ fragment }: { fragment: Fragment }) {
-  const lines = useMemo(() => fragmentLines(fragment.text, fragment.range.start.line), [fragment]);
+  useResultEdits(fragment.path);
+  const lines = fragmentLines(fragment);
+  // Kept through edits that don't move it: a fragment can have thousands of lines.
+  const code = useMemo(
+    () => (
+      <pre className={styles.code}>
+        {lines.map((l) => (
+          <div key={l.was}>
+            <span className={styles.lineNo}>{l.no}</span>
+            {l.text}
+          </div>
+        ))}
+      </pre>
+    ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the lines by value
+    [fragment, lines.map((l) => l.no).join()],
+  );
   return (
     <section className={styles.fragment} aria-label={fragment.relPath}>
       <button
@@ -62,17 +90,10 @@ function FragmentPane({ fragment }: { fragment: Fragment }) {
         <Icon name={fileIconName(basename(fragment.path), fragment.path)} size={16} className={styles.fileIcon} />
         <span className={styles.strong}>{basename(fragment.path)}</span>
         <span className={styles.muted}>
-          {fragment.range.start.line + 1}–{fragment.range.end.line + 1}
+          <FragmentRange fragment={fragment} />
         </span>
       </button>
-      <pre className={styles.code}>
-        {lines.map((l) => (
-          <div key={l.no}>
-            <span className={styles.lineNo}>{l.no}</span>
-            {l.text}
-          </div>
-        ))}
-      </pre>
+      {code}
     </section>
   );
 }
@@ -142,7 +163,7 @@ export function DuplicatesView() {
                   />
                   <span>{basename(n.fragment.path)}</span>
                   <span className={styles.muted}>
-                    :{n.fragment.range.start.line + 1}–{n.fragment.range.end.line + 1}
+                    :<FragmentRange fragment={n.fragment} />
                   </span>
                   <span className={styles.count}>{n.fragment.relPath}</span>
                 </span>

@@ -7,9 +7,10 @@ import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
 import { basename } from "@/platform/project";
 import { setConsoleSoftWrap, useWorkflowSettings } from "@/platform/workflowSettings";
 import { Icon, IconButton, SplitGroup, SplitHandle, SplitPanel, T, Tabs, type TabItem } from "@/ui";
-import { SERVICES_WINDOW, type DebugSessionExtension } from "@/workbench/contributions";
+import { SERVICES_WINDOW } from "@/workbench/contributions";
 import { showApplicationUpdate, useApplicationUpdates } from "./applicationUpdate";
 import { ConsoleView } from "./ConsoleView";
+import { configuredBrowserFor } from "./browserField";
 import { openUrl, runDirectory } from "./navigate";
 import { containerTarget } from "./remote";
 import {
@@ -101,6 +102,11 @@ function deploymentStatusLabel(item: TomcatDeploymentItem): string {
               ? tx("Failed")
               : tx("Pending");
   return item.durationMs !== undefined && item.status === "deployed" ? `${base} (${item.durationMs} ms)` : base;
+}
+
+function openSessionUrl(url: string, config: RunConfig) {
+  const browser = configuredBrowserFor(config);
+  void (browser ? openUrl(url, { browser }) : openUrl(url));
 }
 
 export function TomcatServerTab({
@@ -196,7 +202,7 @@ export function TomcatServerTab({
             type="button"
             className={styles.urlButton}
             title={tx("Open in Browser")}
-            onClick={() => void openUrl(serverUrl)}
+            onClick={() => openSessionUrl(serverUrl, session.config)}
           >
             {serverUrl}
           </button>
@@ -303,7 +309,7 @@ export function TomcatDeploymentTab({ session }: { session: RunSession }) {
             icon="web"
             title="Open in Browser"
             disabled={!canChangeDeployment || !selected}
-            onClick={() => selected && void openUrl(selected.url)}
+            onClick={() => selected && openSessionUrl(selected.url, session.config)}
           />
           <IconButton
             icon="refresh"
@@ -382,7 +388,7 @@ export function TomcatDeploymentTab({ session }: { session: RunSession }) {
                           size="small"
                           title="Open in Browser"
                           disabled={!live}
-                          onClick={() => void openUrl(item.url)}
+                          onClick={() => openSessionUrl(item.url, session.config)}
                         />
                       </div>
                     </div>
@@ -583,7 +589,7 @@ export function TomcatSessionPanel({
           icon="web"
           title="Open in Browser"
           disabled={!running}
-          onClick={() => void openUrl(tomcatBrowserUrl(session.config))}
+          onClick={() => openSessionUrl(tomcatBrowserUrl(session.config), session.config)}
         />
       </div>
       <div className={styles.toolbarGroup}>
@@ -650,7 +656,7 @@ function useBackingTomcatSession(config: RunConfig, processId: RunId | null): Ru
   }, [sessions, config, processId]);
 }
 
-function TomcatDebugServerTab({
+export function TomcatDebugServerTab({
   config,
   processId,
   fallback,
@@ -665,12 +671,12 @@ function TomcatDebugServerTab({
   return <TomcatServerTab session={session} occurrencesScope={SERVICES_WINDOW} />;
 }
 
-function TomcatDebugDeploymentTab({ config, processId }: { config: RunConfig; processId: RunId | null }) {
+export function TomcatDebugDeploymentTab({ config, processId }: { config: RunConfig; processId: RunId | null }) {
   const session = useBackingTomcatSession(config, processId);
   return <TomcatDeploymentTab session={session} />;
 }
 
-function TomcatDebugLogTab({
+export function TomcatDebugLogTab({
   config,
   processId,
   logKind,
@@ -681,30 +687,4 @@ function TomcatDebugLogTab({
 }) {
   const session = useBackingTomcatSession(config, processId);
   return <TomcatLogTab session={session} logKind={logKind} />;
-}
-
-export function tomcatDebugExtension(config: RunConfig, processId: RunId | null): DebugSessionExtension {
-  return {
-    consoleLabel: "Server",
-    consolePane: (fallback?: ReactNode) => (
-      <TomcatDebugServerTab config={config} processId={processId} fallback={fallback} />
-    ),
-    extraTabs: [
-      {
-        id: "tomcat-deployment",
-        label: "Deployment",
-        render: () => <TomcatDebugDeploymentTab config={config} processId={processId} />,
-      },
-      {
-        id: "tomcat-localhost",
-        label: "Tomcat Localhost Log",
-        render: () => <TomcatDebugLogTab config={config} processId={processId} logKind="localhost" />,
-      },
-      {
-        id: "tomcat-catalina",
-        label: "Tomcat Catalina Log",
-        render: () => <TomcatDebugLogTab config={config} processId={processId} logKind="catalina" />,
-      },
-    ],
-  };
 }

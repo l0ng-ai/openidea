@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentConfigOption, AgentTask } from "@/bindings";
 import {
@@ -25,6 +26,9 @@ vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: {
     agentCreate: backend.create,
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: backend.entries,
     agentCancel: backend.cancel,
     agentDelete: backend.remove,
@@ -128,6 +132,20 @@ describe("optimizerAgent", () => {
       provider: "another",
       projectRoot: "/other",
     });
+  });
+
+  it("uses Claude Code's plan mode, and no other agent's", () => {
+    const modes = (...values: string[]) => ({
+      ...modeOption,
+      values: values.map((value) => ({ ...modeOption.values[0]!, value })),
+    });
+    const claude = modes("default", "acceptEdits", "plan", "bypassPermissions");
+    expect(optimizerAgent({ ...target, config: [modelOption("smart"), claude] }, "/p")?.config[1]).toEqual({
+      id: modeOption.id,
+      value: "plan",
+    });
+    const other = modes("default", "plan", "yolo");
+    expect(optimizerAgent({ ...target, config: [modelOption("smart"), other] }, "/p")).toBeNull();
   });
 
   it("never falls back to a different model, an ask mode or another composer", () => {
@@ -315,13 +333,21 @@ describe("optimizePrompt", () => {
     expect(backend.remove).toHaveBeenCalledWith("new", false, false);
   });
 
-  it("stops and removes a task that asks for permission", async () => {
-    createdTask("needsInput");
-    await optimizePrompt("t1");
-    expect(backend.cancel).toHaveBeenCalledWith("new", null);
-    expect(backend.remove).toHaveBeenCalledWith("new", false, false);
-    expect(backend.notify).toHaveBeenCalledWith(
-      expect.objectContaining({ level: "error", body: "The agent asked for permission to continue" }),
-    );
+  it("stops and removes a task left asking for input", async () => {
+    vi.useFakeTimers();
+    try {
+      createdTask("needsInput");
+      const pending = optimizePrompt("t1");
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(180_000);
+      await pending;
+      expect(backend.cancel).toHaveBeenCalledWith("new", null);
+      expect(backend.remove).toHaveBeenCalledWith("new", false, false);
+      expect(backend.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ level: "error", body: "The agent asked for permission to continue" }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

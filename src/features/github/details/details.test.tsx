@@ -14,6 +14,7 @@ import { submitOrCreateReview } from "../data/operations";
 import { clearPullRequests, setPullRequestData } from "../data/pullRequest";
 import { useGhRepository } from "../data/repository";
 import { GithubDialogHost } from "../ui/dialogs";
+import { merge } from "./flow";
 import { ReviewActions } from "./ReviewActions";
 import { useReviewText } from "./state";
 import { StatusSection } from "./StatusSection";
@@ -96,6 +97,45 @@ afterEach(() => {
   cleanup();
   clearPullRequests();
   useGhRepository.setState({ connection: null });
+});
+
+describe("merge", () => {
+  const dialogMessage = async () =>
+    ((await screen.findByRole("textbox", { name: "Merge commit message" })) as HTMLTextAreaElement).value;
+
+  beforeEach(() => {
+    setPullRequestData(7, "details", () => pr());
+    setPullRequestData(7, "commits", () => [{ commit: { messageHeadline: "first" } }] as never);
+    render(<GithubDialogHost />);
+  });
+
+  it("squashes with the message github.com proposes, as edited", async () => {
+    vi.spyOn(api, "findSquashMessage").mockResolvedValue({ title: "fix: title (#7)", body: "Why.\n\nMore." });
+    const send = vi.spyOn(api, "mergePullRequest").mockResolvedValue();
+    const merged = merge(7, "squash");
+    expect(await dialogMessage()).toBe("fix: title (#7)\n\nWhy.\n\nMore.");
+    fireEvent.click(screen.getByRole("button", { name: "Merge" }));
+    await merged;
+    expect(send).toHaveBeenCalledWith(7, "squash", "head", { title: "fix: title (#7)", body: "Why.\n\nMore." });
+  });
+
+  it("lists the commits when the server proposes no message", async () => {
+    vi.spyOn(api, "findSquashMessage").mockRejectedValue(new Error("Field doesn't exist"));
+    const merged = merge(7, "squash");
+    expect(await dialogMessage()).toBe("Merge pull request #7\n\n* first");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await merged;
+  });
+
+  it("keeps the merge commit's own message", async () => {
+    const lookup = vi.spyOn(api, "findSquashMessage");
+    lookup.mockClear();
+    const merged = merge(7, "merge");
+    expect(await dialogMessage()).toBe("Merge pull request #7\n\nTitle");
+    expect(lookup).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await merged;
+  });
 });
 
 describe("StatusSection", () => {

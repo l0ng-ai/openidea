@@ -77,7 +77,7 @@ test("a plugin diff keeps failed comments and accepts replies and resolution on 
   await send.click();
   await expect(pane.getByText("Try again")).toBeVisible();
   await expect(field).toHaveText("Why two?");
-  await send.click();
+  await field.press("Meta+Enter");
   const thread = pane.locator('[data-thread-inlay="one"]');
   await expect(thread.getByText("Why two?")).toBeVisible();
   await expect(field).toHaveCount(0);
@@ -341,11 +341,9 @@ test("a window-bound review keeps the pending draft across layout changes and gu
   await field.pressSequentially("Pending");
   const send = page.getByRole("button", { name: "Add Review Comment", exact: true });
   await send.click();
-  await page.getByRole("button", { name: "Unified Viewer", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Unified Viewer", exact: true })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+  await page.getByRole("button", { name: "Viewer", exact: true }).click();
+  await page.getByRole("option", { name: "Unified viewer", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Viewer", exact: true })).toHaveText("Unified viewer");
   await expect(page.locator(".cm-editor.cm-merge-a")).toHaveCount(0);
   await expect(field).toHaveText("Pending");
   await expect(send).toBeDisabled();

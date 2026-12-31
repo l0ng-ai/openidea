@@ -16,7 +16,7 @@ import { hideSplash } from "./platform/splash";
 import { isWebMode } from "./platform/webBridge";
 import { installMiddleClickPasteGuard, installWebKitClipboardGuard } from "./platform/webkitClipboard";
 import { installMacCmdInputGuard } from "./platform/webkitCmdInput";
-import { prefetchLazyComponents } from "./ui";
+import { prefetchLazyComponents } from "./ui/lazy";
 import { installFullscreenEscapeGuard } from "./workbench/fullscreenEscape";
 import { installFullscreenDragGuard, installWindowDrag, trackFullscreen } from "./workbench/window-drag";
 

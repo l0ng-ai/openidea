@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { useProject } from "@/platform/project";
 import { EditorController, LIGHT_EDIT_SESSION, openFilePaths, useTabs } from "./controller";
 import { createMemoryBackend } from "./backend";
-import { initialTabsState } from "./model/tabs";
+import { closeTab, initialTabsState } from "./model/tabs";
 import { loadSession, storeSession } from "./model/session";
 
 let ctrl: EditorController | null = null;
@@ -95,5 +95,40 @@ describe("editor tabs after the window closes", () => {
     useProject.setState({ project: { root: PROJECT, name: "proj" }, lightEdit: false } as never);
     await flush();
     expect(paths()).toEqual(["/proj/main.ts"]);
+  });
+});
+
+describe("a closed file's caret is kept across reopenings", () => {
+  it("restores the caret when a closed file reopens, in-memory only", async () => {
+    storeSession(LIGHT_EDIT_SESSION, {
+      version: 1,
+      layout: { kind: "pane", tabs: [{ path: "/p/a.ts" }], active: 0 },
+      activePane: 0,
+      files: {},
+      closed: { "/p/b.ts": { anchor: 5, head: 5, topLine: 1 } },
+    });
+    const doc = "0123456789\nabcdefghij\nABCDEFGHIJ\nJKLMNOPQRS";
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "a", "/p/b.ts": doc }));
+    ctrl.start();
+    useProject.setState({ project: null, lightEdit: true });
+    await flush();
+    useProject.setState({ project: null, lightEdit: false });
+    await flush();
+    useProject.setState({ project: null, lightEdit: true });
+    await flush();
+    await ctrl.openFile("/p/b.ts", { focus: true });
+    await flush();
+    expect(ctrl.activeSlot?.viewState()).toEqual({ anchor: 5, head: 5, topLine: 1 });
+    // The record is kept, not spent: a later close refreshes it instead of losing it.
+    expect((ctrl as unknown as { closedViews: Map<string, unknown> }).closedViews.has("/p/b.ts")).toBe(true);
+    // Close the tab again and reopen: the remembered position survives the tab lifecycle.
+    const s = useTabs.getState();
+    const paneId = Object.keys(s.panes)[0]!;
+    const tab = s.panes[paneId]!.tabs.find((t) => t.input.kind === "file" && t.input.path === "/p/b.ts")!;
+    useTabs.setState(closeTab(useTabs.getState(), paneId, tab.id), true);
+    await flush();
+    await ctrl.openFile("/p/b.ts", { focus: true });
+    await flush();
+    expect(ctrl.activeSlot?.viewState()).toEqual({ anchor: 5, head: 5, topLine: 1 });
   });
 });

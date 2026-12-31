@@ -27,7 +27,9 @@ test("App icon previews the user's own SVG and resets to the installed icon", as
   // Drawing to a canvas must work in every engine, or the icon could not be rendered.
   await input.setInputFiles(file('<circle cx="5" cy="5" r="4"/>'));
   await expect(preview).toHaveAttribute("src", /^data:image\/png;base64,/);
-  await expect(dialog.getByText("Shown in the Dock or taskbar while OpenIDEA is running")).toBeVisible();
+  await expect(
+    dialog.getByText("Shown in the Dock or taskbar instead of the installed icon, also while OpenIDEA is closed"),
+  ).toBeVisible();
 
   await page.setViewportSize({ width: 520, height: 800 });
   for (const button of [choose, reset]) {

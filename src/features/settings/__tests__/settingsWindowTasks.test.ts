@@ -34,7 +34,13 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 });
 
 import { cancelTask, upsertTask, useTasks, type MirroredTask } from "@/workbench/tasks";
-import { installSettingsHost, installTaskForwarder } from "../window/bridge";
+import {
+  forwardActionToParent,
+  installPythonVenvListener,
+  installSettingsHost,
+  installTaskForwarder,
+  notifySettingsPythonVenvCreated,
+} from "../window/bridge";
 
 const sentTasks = () => emitted.filter((e) => e.event === TASKS).map((e) => e.payload as MirroredTask[]);
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
@@ -154,5 +160,68 @@ describe("settings window background tasks", () => {
     expect(useTasks.getState().tasks).toHaveLength(1);
     off();
     expect(useTasks.getState().tasks).toHaveLength(0);
+  });
+
+  it("forwards python.createVenv to the parent window, survives Settings close, and relays created environments back", async () => {
+    windowLabel.value = "settings-main";
+    const arg = {
+      tool: "venv",
+      base: "/usr/bin/python3",
+      location: "/project/.venv",
+      installPackages: false,
+      inheritPackages: false,
+      root: "/project",
+      assignScope: "project",
+    };
+    expect(forwardActionToParent("python.createVenv", arg)).toBe(true);
+    expect(emitted).toContainEqual({
+      to: "main",
+      event: "openidea://settings/exec",
+      payload: { id: "python.createVenv", arg },
+    });
+
+    // A background creation task owned by the project window survives when the settings window closes (TASKS: []).
+    windowLabel.value = "main";
+    const offHost = installSettingsHost();
+    try {
+      upsertTask({
+        id: "python-venv:1",
+        title: "Creating environment",
+        message: "/project/.venv",
+        fraction: null,
+        done: false,
+      });
+      listeners.get(TASKS)!({ payload: [] });
+      expect(useTasks.getState().tasks.map((t) => t.id)).toEqual(["python-venv:1"]);
+    } finally {
+      offHost();
+    }
+
+    const received = vi.fn();
+    windowLabel.value = "settings-main";
+    const off = installPythonVenvListener(received);
+    await tick();
+    windowLabel.value = "main";
+    expect(forwardActionToParent("python.createVenv", arg)).toBe(false);
+    const payload = {
+      sdk: {
+        path: "/project/.venv/bin/python",
+        name: "Python 3.12 (.venv)",
+        version: "3.12.0",
+        source: "venv",
+        home: "/project/.venv",
+        extra: null,
+      },
+      root: "/project",
+      savedGlobalList: true,
+      savedInterpreterScope: "project" as const,
+      updatedProjectInterpreter: true,
+    };
+    notifySettingsPythonVenvCreated(payload);
+    const sent = emitted.find((e) => e.event === "openidea://settings/python-venv-created");
+    expect(sent).toEqual({ to: "settings-main", event: "openidea://settings/python-venv-created", payload });
+    listeners.get("openidea://settings/python-venv-created")!({ payload });
+    expect(received).toHaveBeenCalledWith(payload);
+    off();
   });
 });

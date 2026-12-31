@@ -6,14 +6,25 @@
  */
 import { registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
-import { call, commands, isErrorKind, type FileProbe } from "@/platform/ipc";
-import { activeEditor, useEditorRegistry } from "@/editor/api";
+import { hostSupports } from "@/platform/hostCommands";
+import { call, commands, isErrorKind } from "@/platform/ipc";
+import {
+  activeEditor,
+  asyncIntentionProviders,
+  intentionProviders,
+  registerAnchorProvider,
+  registerEditorContribution,
+  useEditorRegistry,
+} from "@/editor/api";
+import { registerLanguageSemantics } from "@/editor/lsp/semantic/languages";
 import { openWithSystemApp } from "@/platform/fileManager";
 import { onFileTypesChange } from "@/platform/fileTypes";
+import { isArchivePath } from "@/platform/paths";
 import { basename, useProject } from "@/platform/project";
 import { fileIconName, lazyComponent } from "@/ui";
 import {
   defaultTextEditorWrapperFor,
+  editorService,
   provideMarkdownDraftEditor,
   registerEditorKind,
   registerExternalFileOpenHandler,
@@ -43,16 +54,30 @@ import {
 import { ImageViewer, toggleChessboard, toggleGrid, useImageViewers } from "./ImageViewer";
 import { HexViewer } from "./HexViewer";
 import { MediaViewer } from "./MediaViewer";
+import { jsonTextKind, showJsonText } from "./jsonText";
 import { isMediaPath, MAX_MEDIA_SIZE } from "./previewMedia";
+import { markdownAnchorLine } from "./markdown/anchors";
+import { markdownGenerateEntries } from "./markdown/generate";
+import { headerSpaceInspection } from "./markdown/headerSpace";
+import { linkDefinitionInspections } from "./markdown/linkDefinitionInspections";
+import { linkSpacesInspection } from "./markdown/linkSpaces";
 import { registerMarkdownLiveSource } from "./markdown/live";
+import { pipeInCodeSpanInspection } from "./markdown/pipeInCodeSpan";
 import { setMarkdownMode, useMarkdownModes, useMarkdownSourceHidden } from "./markdown/modes";
-import type { LayoutMode } from "./layoutModes";
+import { omitHeadingIntentions } from "./markdown/omitHeading";
+import { outdatedTableInspection } from "./markdown/outdatedTable";
+import { reformatTableIntentions } from "./markdown/reformatTable";
+import { tableEditIntentions } from "./markdown/tableEdits";
+import { tableNavigationKeys } from "./markdown/tableNavigation";
+import { tableNewRow } from "./markdown/tableNewRow";
+import type { LayoutMode } from "@/workbench/layoutModes";
 import { registerSvgLiveSource } from "./svg/live";
 import { registerRstLiveSource } from "./rst/live";
 import { rstModes, RstLayoutActions } from "./rst/RstLayoutActions";
 import { SvgLayoutActions, svgModes } from "./svg/SvgEditor";
 import { MarkdownLayoutActions } from "./markdown/MarkdownLayoutActions";
 import { markdownPreviewFontActions } from "./markdown/previewFontActions";
+import { canExportMarkdown } from "./markdown/canExport";
 import { canExtractImages, extractImages, EXTRACT_IMAGES, EXTRACT_IMAGES_TITLE } from "./markdown/extractImages";
 
 const titleOf = (input: EditorInput) => basename(input.path ?? input.key);
@@ -113,6 +138,20 @@ function imageActions(): Action[] {
   ];
 }
 
+const CONVERT_SVG = "image.convertSvgToPng";
+
+/** The SVG file a PNG can be written next to: the one the Project view's menu is for, else the editor's. */
+function svgToConvert(arg: unknown): string | null {
+  const editor = activeEditor();
+  const path =
+    typeof arg === "string"
+      ? arg
+      : editor?.ctx.virtual || editor?.ctx.readOnly
+        ? null
+        : (editor?.tabPath ?? editor?.ctx.path);
+  return path && isSvgPath(path) && !isArchivePath(path) && hostSupports("fs_replace_file_bytes") ? path : null;
+}
+
 function activeWrapperId(path: string, virtual = false): string | undefined {
   const { wrappers, overrides } = useTextEditorWrappers.getState();
   return textEditorWrapperFor(wrappers, path, virtual, overrides)?.id;
@@ -168,16 +207,24 @@ function markdownLiveTarget(arg: unknown = getContext().markdownDraftTab): strin
 }
 
 function markdownActions(): Action[] {
+  const untargetedActive = (ctx: { textEditorActive?: unknown; markdownDraftTab?: unknown }) =>
+    ctx.textEditorActive !== false || Boolean(ctx.markdownDraftTab);
   const mode = (id: string, title: string, m: LayoutMode, icon: string): Action => ({
     id,
     title,
     category: "Markdown",
     icon,
     keywords: ["markdown", "svg", "preview", "layout"],
-    when: "textEditorActive || markdownDraftTab",
-    enabled: ({ arg }) => !!layoutTarget(arg),
-    run: ({ arg }) => {
-      const target = layoutTarget(arg);
+    // Keyboard shortcuts apply only to the focused text/draft editor, while tab-strip buttons pass
+    // an explicit `tabId` so clicking them on an inactive split still works (including on WebKit,
+    // where clicking a `<button>` does not focus its pane).
+    keyWhen: "textEditorActive || markdownDraftTab",
+    enabled: ({ ctx, arg }) =>
+      typeof arg === "string"
+        ? !!layoutTarget(arg)
+        : untargetedActive(ctx) && !!layoutTarget(arg ?? ctx.markdownDraftTab),
+    run: ({ ctx, arg }) => {
+      const target = layoutTarget(arg ?? ctx.markdownDraftTab);
       target?.set(target.tabId, m);
     },
   });
@@ -190,10 +237,13 @@ function markdownActions(): Action[] {
       category: "Markdown",
       icon: "live-preview",
       keywords: ["markdown", "live", "preview", "wysiwyg", "layout"],
-      when: "textEditorActive || markdownDraftTab",
-      enabled: ({ arg }) => !!markdownLiveTarget(arg),
-      run: ({ arg }) => {
-        const tabId = markdownLiveTarget(arg);
+      keyWhen: "textEditorActive || markdownDraftTab",
+      enabled: ({ ctx, arg }) =>
+        typeof arg === "string"
+          ? !!markdownLiveTarget(arg)
+          : untargetedActive(ctx) && !!markdownLiveTarget(arg ?? ctx.markdownDraftTab),
+      run: ({ ctx, arg }) => {
+        const tabId = markdownLiveTarget(arg ?? ctx.markdownDraftTab);
         if (tabId) setMarkdownMode(tabId, "live");
       },
     },
@@ -206,21 +256,23 @@ function markdownActions(): Action[] {
       enabled: () => canExtractImages(),
       run: extractImages,
     },
+    {
+      id: "markdown.exportHtml",
+      title: "Export Markdown File to HTML…",
+      category: "Markdown",
+      icon: "export",
+      keywords: ["html", "convert", "save", "print"],
+      when: "textEditorActive",
+      enabled: () => canExportMarkdown(),
+      run: () => import("./markdown/exportHtml").then((m) => m.exportMarkdown()),
+    },
   ];
 }
 
 export function activate(): () => void {
-  const probes = new Map<string, Promise<FileProbe>>();
-  /** Shares an in-flight `fs_probe` per path between the media and hex providers. */
-  const probe = (path: string) => {
-    let pending = probes.get(path);
-    if (!pending) {
-      pending = call(commands.fsProbe(path)).finally(() => probes.delete(path));
-      probes.set(path, pending);
-    }
-    return pending;
-  };
+  registerLanguageSemantics("markdown", { generate: markdownGenerateEntries });
   const disposers = [
+    registerAnchorProvider(markdownAnchorLine),
     // Open tabs gain or lose the Markdown preview when File Types change.
     onFileTypesChange(() =>
       useTextEditorWrappers.setState((w) => ({
@@ -236,20 +288,24 @@ export function activate(): () => void {
         associatedApplication(path, useProject.getState().settings?.files?.associatedApplications ?? []),
       open: openWithSystemApp,
     }),
+    registerEditorKind(jsonTextKind),
     registerEditorKind({
       kind: IMAGE_KIND,
+      restorable: true,
       component: ImageViewer,
       title: titleOf,
       icon: iconOf,
     }),
     registerEditorKind({
       kind: BINARY_KIND,
+      restorable: true,
       component: HexViewer,
       title: titleOf,
       icon: iconOf,
     }),
     registerEditorKind({
       kind: MEDIA_KIND,
+      restorable: true,
       component: MediaViewer,
       title: titleOf,
       icon: iconOf,
@@ -266,17 +322,17 @@ export function activate(): () => void {
       id: "viewers.media",
       order: 20,
       matches: isMediaPath,
-      resolve: async (path) => {
-        const { size } = await probe(path);
+      resolve: async (path, ctx) => {
+        const { size } = await ctx.probe();
         return size <= MAX_MEDIA_SIZE ? mediaInput(path, size) : null;
       },
     }),
     registerFileEditorProvider({
       id: "viewers.hex",
       order: 50,
-      resolve: async (path) => {
+      resolve: async (path, ctx) => {
         // A file that doesn't exist yet (one a template is about to create) isn't binary.
-        const found = await probe(path).catch((e: unknown) => {
+        const found = await ctx.probe().catch((e: unknown) => {
           if (isErrorKind(e, "notFound")) return null;
           throw e;
         });
@@ -290,14 +346,57 @@ export function activate(): () => void {
       keepAlive: true,
       matches: isMarkdownPath,
       matchesVirtual: isMarkdownRevision,
-      component: lazyComponent(() => import("./markdown/MarkdownEditor").then((m) => m.MarkdownEditor), {
-        prefetch: true,
-      }),
+      component: lazyComponent(() => import("./markdown/MarkdownEditor").then((m) => m.MarkdownEditor)),
       tabActions: MarkdownLayoutActions,
       useSourceHidden: useMarkdownSourceHidden,
       findBarInSource: true,
     }),
     registerMarkdownLiveSource(),
+    registerEditorContribution({
+      id: "markdown.reformatTable",
+      extensions: ({ language }) =>
+        language === "markdown" || language === "mdx" ? intentionProviders.of(reformatTableIntentions) : [],
+    }),
+    registerEditorContribution({
+      id: "markdown.tableEdits",
+      extensions: ({ language }) =>
+        language === "markdown" || language === "mdx" ? intentionProviders.of(tableEditIntentions) : [],
+    }),
+    registerEditorContribution({
+      id: "markdown.omitHeading",
+      extensions: ({ language }) => (language === "markdown" ? asyncIntentionProviders.of(omitHeadingIntentions) : []),
+    }),
+    registerEditorContribution({
+      id: "markdown.outdatedTableOfContents",
+      extensions: (doc) => (doc.language === "markdown" ? outdatedTableInspection(doc) : []),
+    }),
+    registerEditorContribution({
+      id: "markdown.headerSpace",
+      extensions: (doc) => (doc.language === "markdown" ? headerSpaceInspection(doc) : []),
+    }),
+    registerEditorContribution({
+      id: "markdown.pipeInCodeSpan",
+      extensions: (doc) => (doc.language === "markdown" ? pipeInCodeSpanInspection(doc) : []),
+    }),
+    registerEditorContribution({
+      id: "markdown.linkSpaces",
+      extensions: (doc) => (doc.language === "markdown" ? linkSpacesInspection(doc) : []),
+    }),
+    registerEditorContribution({
+      id: "markdown.linkDefinitions",
+      extensions: (doc) => (doc.language === "markdown" ? linkDefinitionInspections(doc) : []),
+    }),
+    registerEditorContribution({
+      id: "markdown.tableNavigation",
+      // After live templates, which Tab expands in a cell too.
+      order: 110,
+      extensions: ({ language }) => (language === "markdown" || language === "mdx" ? tableNavigationKeys : []),
+    }),
+    registerEditorContribution({
+      id: "markdown.tableNewRow",
+      extensions: ({ language }) => (language === "markdown" || language === "mdx" ? tableNewRow : []),
+      diffEditExtensions: ({ language }) => (language === "markdown" || language === "mdx" ? tableNewRow : []),
+    }),
     provideMarkdownDraftEditor(
       lazyComponent(() => import("./markdown/MarkdownDraftEditor").then((m) => m.MarkdownDraftEditor)),
     ),
@@ -327,7 +426,51 @@ export function activate(): () => void {
       items: (_menu, { paths: [path] }) =>
         path === activeEditor()?.ctx.path && canExtractImages() ? [{ kind: "action", action: EXTRACT_IMAGES }] : [],
     }),
-    registerActions([...imageActions(), ...markdownActions(), ...markdownPreviewFontActions()]),
+    registerMenuGroup({
+      id: CONVERT_SVG,
+      menus: ["projectView"],
+      items: (_menu, { paths, dirs }) =>
+        paths.length === 1 && !dirs?.[0] && svgToConvert(paths[0])
+          ? [{ kind: "action", action: CONVERT_SVG, arg: paths[0] }]
+          : [],
+    }),
+    registerActions([
+      showJsonText,
+      ...imageActions(),
+      {
+        id: CONVERT_SVG,
+        title: "Convert to PNG",
+        category: "Image",
+        keywords: ["svg", "export", "raster"],
+        enabled: ({ arg }) => !!svgToConvert(arg),
+        run: async ({ arg }) => {
+          const path = svgToConvert(arg);
+          if (path) await import("./svg/convertToPng").then((m) => m.convertSvgToPng(path));
+        },
+      },
+      ...markdownActions(),
+      ...markdownPreviewFontActions(),
+      {
+        id: "viewers.openInHex",
+        title: "Open in Hex View",
+        category: "View",
+        hidden: true,
+        run: async ({ arg }) => {
+          const target =
+            typeof arg === "string"
+              ? { path: arg }
+              : typeof arg === "object" && arg !== null && typeof (arg as { path?: unknown }).path === "string"
+                ? (arg as { path: string; size?: number; binary?: boolean })
+                : null;
+          if (!target) return;
+          const probe =
+            typeof target.size === "number" && typeof target.binary === "boolean"
+              ? { size: target.size, binary: target.binary, tooLarge: true }
+              : await call(commands.fsProbe(target.path));
+          await editorService().openInput(binaryInput(target.path, probe));
+        },
+      },
+    ]),
   ];
   return () => disposers.reverse().forEach((d) => d());
 }

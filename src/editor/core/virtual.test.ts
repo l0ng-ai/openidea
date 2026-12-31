@@ -42,7 +42,8 @@ vi.mock("@/platform/virtualDocs", async (importOriginal) => {
   };
 });
 
-const { EditorController, isTextInput, useTabs, virtualInput } = await import("./controller");
+const { EditorController, isTextInput, tabIcon, tabTitle, useTabs, virtualInput } = await import("./controller");
+const { effectivePomUri } = await import("@/platform/virtualDocs");
 const { createMemoryBackend } = await import("./backend");
 const { initialTabsState } = await import("./model/tabs");
 const { serializeSession } = await import("./model/session");
@@ -296,4 +297,18 @@ describe("virtual editor input", () => {
       expect(Object.values(useTabs.getState().panes).flatMap((p) => p.tabs)).toHaveLength(0);
     },
   );
+});
+
+describe("Effective POM tab presentation", () => {
+  it("uses the Maven icon for a title that has no file extension", () => {
+    const input = virtualInput({
+      uri: effectivePomUri("app/pom.xml"),
+      title: "Effective POM (app)",
+      description: "app/pom.xml › effective-pom",
+      decompiled: false,
+    });
+    const kinds = contributions.useContributions.getState().editorKinds;
+    expect(tabTitle(input, kinds)).toBe("Effective POM (app)");
+    expect(tabIcon(input, kinds)).toBe("file-maven");
+  });
 });

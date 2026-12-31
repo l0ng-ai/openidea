@@ -11,7 +11,7 @@ test("project speed search fits above the rows without taking keyboard focus", a
   const search = project.getByRole("status").filter({ hasText: query });
   await expect(search).toBeVisible();
   const rows = (await tree.boundingBox())!;
-  const box = (await search.boundingBox())!;
+  const box = (await search.locator("..").boundingBox())!;
   expect(box.y + box.height).toBeLessThanOrEqual(rows.y + 1);
   expect(rows.y - box.y - box.height).toBeLessThan(4);
   expect(box.x - rows.x).toBeGreaterThanOrEqual(0);
@@ -35,10 +35,10 @@ test("project speed search fits above the rows without taking keyboard focus", a
   const longSearch = project.getByRole("status").filter({ hasText: longQuery });
   await expect(longSearch).toBeInViewport({ ratio: 1 });
   const side = (await tree.boundingBox())!;
-  const narrow = (await longSearch.boundingBox())!;
+  const narrow = (await longSearch.locator("..").boundingBox())!;
   expect(narrow.x + narrow.width).toBeLessThanOrEqual(side.x + side.width + 1);
   expect(narrow.y + narrow.height).toBeLessThanOrEqual(side.y + 1);
-  expect(await longSearch.getByText(longQuery).evaluate((text) => text.scrollWidth > text.clientWidth)).toBe(true);
+  expect(await longSearch.evaluate((text) => text.scrollWidth > text.clientWidth)).toBe(true);
   await expect(file).toHaveAttribute("aria-selected", "true");
   await tree.press("Escape");
   await expect(longSearch).toBeHidden();

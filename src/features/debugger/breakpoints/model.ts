@@ -1,10 +1,11 @@
 /** Pure breakpoint list operations (0-based lines). */
 import type { ChangeDesc, Text } from "@codemirror/state";
 import type { Breakpoint } from "@/platform/ipc";
+import type { LineMark } from "@/platform/lineMark";
 
-export interface BreakpointEntry {
+/** A `lost` one is kept apart (`BreakpointState.lost`). */
+export interface BreakpointEntry extends LineMark {
   id: string;
-  line: number;
   enabled: boolean;
   condition: string | null;
   /** A DAP log template (`text {expression}`): breakpoints from older versions and the MCP tool. */
@@ -16,8 +17,18 @@ export interface BreakpointEntry {
   temporary?: boolean;
   /** `false`: the breakpoint never suspends (IDEA's "Suspend" unchecked). Absent means it suspends. */
   suspend?: boolean;
+  /** IDEA's "Suspend: Thread": only the thread that hits it stops. Absent means "All". */
+  suspendPolicy?: "thread";
   /** Log the IDEA-style "Breakpoint reached at file:line" message on every hit. */
   logHit?: boolean;
+  /** The user's note, shown in the Breakpoints dialog (IDEA's Edit Description). */
+  description?: string;
+  /** The group it was moved to in the Breakpoints dialog (IDEA's Move to Group). */
+  group?: string;
+  /** The id of the breakpoint that has to be hit first (IDEA's "Disable until hitting the following breakpoint"). */
+  dependsOn?: string;
+  /** Once enabled that way it stays so ("Leave enabled"). Absent: its own hit disables it again. */
+  leaveEnabled?: boolean;
 }
 
 export interface BreakpointStatus {
@@ -33,12 +44,9 @@ export function newBreakpointId(): string {
   return `bp${Date.now().toString(36)}-${seq}`;
 }
 
-export function makeBreakpoint(
-  line: number,
-  props: Partial<Omit<BreakpointEntry, "id" | "line">> = {},
-): BreakpointEntry {
+export function makeBreakpoint(line: number, props: Partial<Omit<BreakpointEntry, "line">> = {}): BreakpointEntry {
   return {
-    id: newBreakpointId(),
+    id: props.id ?? newBreakpointId(),
     line,
     enabled: props.enabled ?? true,
     condition: props.condition ?? null,
@@ -46,9 +54,21 @@ export function makeBreakpoint(
     hitCondition: props.hitCondition ?? null,
     ...(props.temporary ? { temporary: true } : {}),
     ...(props.suspend === false ? { suspend: false } : {}),
+    ...(props.suspendPolicy === "thread" ? { suspendPolicy: "thread" as const } : {}),
     ...(props.logHit ? { logHit: true } : {}),
     ...(props.logExpression ? { logExpression: props.logExpression } : {}),
+    ...(props.description ? { description: props.description } : {}),
+    ...(props.group ? { group: props.group } : {}),
+    ...(props.dependsOn ? { dependsOn: props.dependsOn } : {}),
+    ...(props.leaveEnabled ? { leaveEnabled: true } : {}),
   };
+}
+
+const NOT_SENT = new Set(["description", "group", "leaveEnabled"]);
+
+/** The debugger isn't sent the breakpoints again for what it doesn't get (hit counts could restart). */
+export function changesDebugger(patch: object): boolean {
+  return Object.keys(patch).some((key) => !NOT_SENT.has(key));
 }
 
 export function suspends(b: BreakpointEntry): boolean {
@@ -149,8 +169,14 @@ export function mapLines<T extends { line: number }>(
  * The list sent to the backend; muting disables everything without touching the stored flags.
  * A non-suspending breakpoint becomes a DAP logpoint; one that logs nothing has no DAP
  * equivalent and stays disabled. Suspending breakpoints log from the UI when they stop.
+ * `waiting`: those disabled until another breakpoint is hit.
  */
-export function toBackend(list: readonly BreakpointEntry[], muted: boolean, path = ""): Breakpoint[] {
+export function toBackend(
+  list: readonly BreakpointEntry[],
+  muted: boolean,
+  path = "",
+  waiting: (b: BreakpointEntry) => boolean = () => false,
+): Breakpoint[] {
   return list.map((b) => {
     const log = suspends(b) ? null : logParts(b, path).join("\n") || null;
     return {
@@ -158,7 +184,8 @@ export function toBackend(list: readonly BreakpointEntry[], muted: boolean, path
       condition: b.condition?.trim() || null,
       hitCondition: b.hitCondition?.trim() || null,
       logMessage: log,
-      enabled: b.enabled && !muted && (suspends(b) || log != null),
+      ...(b.suspendPolicy === "thread" ? { suspendThread: true } : {}),
+      enabled: b.enabled && !muted && !waiting(b) && (suspends(b) || log != null),
     };
   });
 }
@@ -177,7 +204,12 @@ export function sameEntries(a: readonly BreakpointEntry[], b: readonly Breakpoin
       x.hitCondition === y.hitCondition &&
       !!x.temporary === !!y.temporary &&
       suspends(x) === suspends(y) &&
-      !!x.logHit === !!y.logHit
+      x.suspendPolicy === y.suspendPolicy &&
+      !!x.logHit === !!y.logHit &&
+      (x.description ?? "") === (y.description ?? "") &&
+      x.group === y.group &&
+      x.dependsOn === y.dependsOn &&
+      !!x.leaveEnabled === !!y.leaveEnabled
     );
   });
 }

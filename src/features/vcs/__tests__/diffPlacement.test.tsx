@@ -114,6 +114,9 @@ describe("Diff placement settings menu", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     const move = await screen.findByRole("menuitem", { name: "Show Diff in Separate Window" });
+    expect(move.querySelector("[data-menu-icon] svg")).not.toBeNull();
+    expect(move.nextElementSibling?.nextElementSibling).toHaveTextContent("Show Whitespaces");
+    expect(move.nextElementSibling).toHaveAttribute("role", "separator");
     expect(screen.queryByText("Show Diff in Editor Tab")).toBeNull();
     fireEvent.click(move);
 

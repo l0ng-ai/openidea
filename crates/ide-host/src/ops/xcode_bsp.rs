@@ -105,13 +105,18 @@ fn unconfigured_container(root: &Path) -> Option<String> {
 /// What the project root needs for code insight in its Xcode project; `None` when it has no
 /// Xcode project, or already has a BSP config.
 #[command(trust = trusted)]
-pub fn xcode_bsp_setup(host: &Host, window: &str) -> IdeResult<Option<XcodeBspSetup>> {
+pub async fn xcode_bsp_setup(host: &Host, window: &str) -> IdeResult<Option<XcodeBspSetup>> {
     let root = host.project(window)?.root.clone();
-    let Some(container) = unconfigured_container(&root) else { return Ok(None) };
-    let search = ide_core::tool_path::search_path_in(&root);
-    let tool =
-        TOOLS.iter().find(|t| ide_core::tool_path::find_command(t, &search, &root).is_some()).map(|t| t.to_string());
-    Ok(Some(XcodeBspSetup { container, tool }))
+    host.blocking(move || {
+        let Some(container) = unconfigured_container(&root) else { return Ok(None) };
+        let search = ide_core::tool_path::search_path_in(&root);
+        let tool = TOOLS
+            .iter()
+            .find(|t| ide_core::tool_path::find_command(t, &search, &root).is_some())
+            .map(|t| t.to_string());
+        Ok(Some(XcodeBspSetup { container, tool }))
+    })
+    .await
 }
 
 /// Writes the BSP config at the project root with `tool`, adds it to `.git/info/exclude`

@@ -12,6 +12,8 @@ import { Button, EmptyState, T } from "@/ui";
 import { cliData, reattachCliTab, startTab, useClis } from "./cli";
 import { cliSession } from "./cliSessions";
 import { TerminalFindBar } from "./FindBar";
+import { TerminalFontZoomIndicator } from "./TerminalFontZoomIndicator";
+import { CompletionPopup } from "./CompletionPopup";
 import styles from "./Cli.module.css";
 // The pane is the terminal tool window's own: same xterm layout, cursor and scrollbar.
 import terminalStyles from "./Terminal.module.css";
@@ -74,6 +76,8 @@ export function CliEditor({ input }: { input: EditorInput }) {
           if (e.target === e.currentTarget) cliSession(input.key)?.focus();
         }}
       />
+      {shown && <TerminalFontZoomIndicator session={cliSession(input.key)} />}
+      {shown && <CompletionPopup session={cliSession(input.key)} />}
     </div>
   );
 }

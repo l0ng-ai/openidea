@@ -5,13 +5,17 @@
  * back to the default (mirrors `ide-core::settings` defaults).
  */
 import { AGENT_IDLE_RELEASE_LIMITS, DEFAULT_AGENT_SETTINGS } from "@/platform/agentSettings";
+import { validateActionAbbreviations, type ActionAbbreviations } from "@/platform/actionAbbreviations";
 import { DEFAULT_FILE_COLORS, validateFileColors, type FileColorSettings } from "@/platform/fileColors";
+import { validateQuickLists, type QuickListValid } from "../quickLists";
 import { validateScopes, type NamedScope } from "@/platform/scopes";
 import { validateCMake, validateToolchains, type ToolchainValid } from "@/platform/cmakeSettings";
 import { SUPPORTED_LOCALES, type Locale } from "@/platform/i18n";
 import { DEFAULT_IGNORED_NAMES } from "@/platform/ignoredNames";
+import { validateCustomFileTypes, type CustomFileTypes } from "@/platform/customFileTypes";
 import { validateFileTypeOverrides, validateFileTypes, type FileTypeAssociations } from "@/platform/fileTypes";
 import type {
+  ContainerEngine,
   AgentSettings,
   JsonSchemaMapping,
   LanguageServerSettings,
@@ -108,6 +112,8 @@ export interface ValidSettings extends WorkflowSettings {
   /** Languages & Frameworks › JSON Schema Mappings. */
   jsonSchemas: JsonSchemaMappingValid[];
   fileColors: FileColorSettings;
+  /** Appearance & Behavior › Quick Lists (global). */
+  quickLists: QuickListValid[];
   /** Database › Data Editor and Viewer and Query Execution. */
   database: ReturnType<typeof validateSqlDialectSettings> & {
     /** Data grids shade every second row (IDEA's Data Editor and Viewer › Alternate row colors). */
@@ -159,6 +165,8 @@ export interface ValidSettings extends WorkflowSettings {
     localHistoryMaxMb: number;
     /** File Types: the user's patterns per language id. */
     fileTypes: FileTypeAssociations;
+    /** File types the user defined, by language id. */
+    customFileTypes: CustomFileTypes;
     /** Override File Type: file → language id (project scope). */
     fileTypeOverrides: Record<string, string>;
     /** Files opened in associated applications: file-name patterns. */
@@ -166,9 +174,12 @@ export interface ValidSettings extends WorkflowSettings {
   };
   keymapOverrides: Record<string, string[]>;
   customKeymaps: Record<string, CustomKeymapSettings>;
+  /** Keymap › action abbreviations (global). */
+  actionAbbreviations: ActionAbbreviations;
   notifications: NotificationsValid;
   /** System Settings › HTTP Proxy (global). */
   proxy: ProxySettingsValid;
+  docker: { engine: ContainerEngine; executable: string };
   remoteDevelopment: { idleTimeoutMinutes: number };
   /** Tools › Web Server (global). Empty username: `user`; no port/host: 8080 on 127.0.0.1. */
   webServer: {
@@ -185,6 +196,7 @@ export interface ValidSettings extends WorkflowSettings {
   toolDownloads: {
     githubMirror: string;
     configuredRegistriesOnly: boolean;
+    preferManagedNode: boolean;
     vueLanguageServerVersion: string;
     autoCheckUpdates: boolean;
     autoDownloadUpdates: boolean;
@@ -210,6 +222,8 @@ export interface ValidSettings extends WorkflowSettings {
   /** Agents › IDE MCP Server (global). */
   mcpServer: {
     enabled: boolean;
+    /** `claude` in a terminal connects to the project window. Independent of `enabled`. */
+    claudeCodeIde: boolean;
     runWithoutConfirmation: boolean;
     agentTabLimit: number;
     agentArchiveLimit: number;
@@ -287,6 +301,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   scopes: [],
   jsonSchemas: [],
   fileColors: DEFAULT_FILE_COLORS,
+  quickLists: [],
   database: {
     alternateRowColors: false,
     tableColorMapping: DEFAULT_COLOR_MAPPING,
@@ -326,21 +341,25 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     exclude: ["**/.git", "**/node_modules", "**/target"],
     ignoredNames: [...DEFAULT_IGNORED_NAMES],
     trimTrailingWhitespace: true,
-    ensureFinalNewline: true,
+    ensureFinalNewline: false,
     localHistoryDays: 5,
     localHistoryMaxMb: 512,
     fileTypes: {},
+    customFileTypes: {},
     fileTypeOverrides: {},
     associatedApplications: ["*.xlsx", "*.xls", "*.docx", "*.doc", "*.pptx", "*.ppt", "*.pdf"],
   },
   keymapOverrides: {},
   customKeymaps: {},
+  actionAbbreviations: {},
   notifications: DEFAULT_NOTIFICATIONS,
   proxy: DEFAULT_PROXY,
+  docker: { engine: "auto", executable: "" },
   remoteDevelopment: { idleTimeoutMinutes: DEFAULT_REMOTE_IDLE_MINUTES },
   toolDownloads: {
     githubMirror: "",
     configuredRegistriesOnly: false,
+    preferManagedNode: false,
     vueLanguageServerVersion: "",
     autoCheckUpdates: true,
     autoDownloadUpdates: false,
@@ -358,6 +377,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   agents: DEFAULT_AGENT_SETTINGS,
   mcpServer: {
     enabled: false,
+    claudeCodeIde: true,
     runWithoutConfirmation: false,
     agentTabLimit: DEFAULT_AGENT_RUNS.tabLimit,
     agentArchiveLimit: DEFAULT_AGENT_RUNS.archiveLimit,
@@ -585,6 +605,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
     scopes: validateScopes(root.scopes),
     jsonSchemas: validateJsonSchemas(root.jsonSchemas),
     fileColors: validateFileColors(root.fileColors),
+    quickLists: validateQuickLists(root.quickLists),
     database: {
       ...validateSqlDialectSettings(root.database),
       alternateRowColors: bool(obj(root.database).alternateRowColors, d.database.alternateRowColors),
@@ -650,6 +671,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       localHistoryDays: num(f.localHistoryDays, d.files.localHistoryDays, LIMITS.localHistoryDays, true),
       localHistoryMaxMb: num(f.localHistoryMaxMb, d.files.localHistoryMaxMb, LIMITS.localHistoryMaxMb, true),
       fileTypes: validateFileTypes(f.fileTypes),
+      customFileTypes: validateCustomFileTypes(f.customFileTypes),
       fileTypeOverrides: validateFileTypeOverrides(f.fileTypeOverrides),
       associatedApplications: Array.isArray(f.associatedApplications)
         ? stringList(f.associatedApplications)
@@ -657,8 +679,13 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
     },
     keymapOverrides: overrides,
     customKeymaps,
+    actionAbbreviations: validateActionAbbreviations(root.actionAbbreviations),
     notifications: validateNotifications(root.notifications),
     proxy: validateProxy(root.proxy),
+    docker: {
+      engine: oneOf(obj(root.docker).engine, ["auto", "docker", "podman"] as const, "auto"),
+      executable: str(obj(root.docker).executable, ""),
+    },
     remoteDevelopment: {
       idleTimeoutMinutes: validRemoteIdleMinutes(obj(root.remoteDevelopment).idleTimeoutMinutes),
     },
@@ -668,6 +695,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
           ? String(obj(root.toolDownloads).githubMirror).trim()
           : "",
       configuredRegistriesOnly: obj(root.toolDownloads).configuredRegistriesOnly === true,
+      preferManagedNode: obj(root.toolDownloads).preferManagedNode === true,
       vueLanguageServerVersion:
         typeof obj(root.toolDownloads).vueLanguageServerVersion === "string"
           ? String(obj(root.toolDownloads).vueLanguageServerVersion).trim()
@@ -709,7 +737,11 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       showCost: bool(agents.showCost, d.agents.showCost),
       showClaudeStatusLine: bool(agents.showClaudeStatusLine, d.agents.showClaudeStatusLine),
       smoothText: bool(agents.smoothText, d.agents.smoothText),
-      fitWindowWidth: bool(agents.fitWindowWidth, d.agents.fitWindowWidth),
+      conversationWidth: oneOf(
+        agents.conversationWidth,
+        ["normal", "wide", "full"] as const,
+        d.agents.conversationWidth,
+      ),
       optimizePromptButton: bool(agents.optimizePromptButton, d.agents.optimizePromptButton),
       dictationButton: bool(agents.dictationButton, d.agents.dictationButton),
       readAloudVoice: str(agents.readAloudVoice, d.agents.readAloudVoice),
@@ -734,6 +766,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       whileRunning: oneOf(agents.whileRunning, ["queue", "steer"] as const, d.agents.whileRunning),
       attachOpenFile: bool(agents.attachOpenFile, d.agents.attachOpenFile),
       newTaskApprovals: oneOf(agents.newTaskApprovals, ["bypass", "ask"] as const, d.agents.newTaskApprovals),
+      reviewEdits: bool(agents.reviewEdits, d.agents.reviewEdits),
       networkRetryWindow: oneOf(
         agents.networkRetryWindow,
         ["off", "15m", "1h", "4h", "24h"] as const,
@@ -759,6 +792,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
     },
     mcpServer: {
       enabled: bool(obj(root.mcpServer).enabled, d.mcpServer.enabled),
+      claudeCodeIde: bool(obj(root.mcpServer).claudeCodeIde, d.mcpServer.claudeCodeIde),
       runWithoutConfirmation: bool(obj(root.mcpServer).runWithoutConfirmation, d.mcpServer.runWithoutConfirmation),
       agentTabLimit: validateAgentRuns(root.mcpServer).tabLimit,
       agentArchiveLimit: validateAgentRuns(root.mcpServer).archiveLimit,

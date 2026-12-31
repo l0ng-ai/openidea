@@ -1,0 +1,156 @@
+.layout {
+  display: grid;
+  grid-template-columns: minmax(170px, 32%) minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+  font-size: var(--fs-ui);
+}
+
+.listsPane {
+  min-width: 0;
+  height: clamp(280px, 46vh, 420px);
+}
+
+.list {
+  flex: 1;
+  min-height: 0;
+}
+
+.listRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+}
+
+.listName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.listCount {
+  flex-shrink: 0;
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+}
+
+.empty {
+  padding: var(--space-3);
+  color: var(--fg-muted);
+}
+
+.detail {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.input {
+  width: 100%;
+}
+
+.actionsBox {
+  height: clamp(190px, 32vh, 290px);
+}
+
+.toolbarSpacer {
+  flex: 1;
+}
+
+.actionRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+}
+
+.actionIcon {
+  flex-shrink: 0;
+  width: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg-muted);
+}
+
+.actionTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actionCategory {
+  flex-shrink: 0;
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+}
+
+.actionShortcut {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+  font-family: var(--font-mono);
+}
+
+.actionMissing {
+  font-family: var(--font-mono);
+  color: var(--fg-muted);
+}
+
+.separatorRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+}
+
+.separatorLine {
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.keymapHint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+.shortcutBadge {
+  font-family: var(--font-mono);
+  color: var(--fg);
+}
+
+.picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  height: min(380px, 56vh);
+}
+
+.pickerList {
+  flex: 1;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control, 4px);
+}
+
+@container settings-content (max-width: 580px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .listsPane {
+    height: clamp(148px, 28vh, 200px);
+  }
+}

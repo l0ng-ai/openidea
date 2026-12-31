@@ -406,7 +406,7 @@ Validates the trigger, workspace trust, and provider first, then always asks the
 Never modifies OS login-service settings (`autoStartService`) or global approval ceilings, and refuses calls from unattended scheduled runs.",
         |call| async move {
             ensure_not_scheduled_caller(&call)?;
-            call.project.require_trust()?;
+            call.require_trust()?;
 
             let host = call.host();
             let root = ide_core::canonicalize(call.root()).unwrap_or_else(|_| call.root().to_path_buf());
@@ -738,7 +738,7 @@ fn control_automation() -> Tool {
 Always asks for confirmation in an open project window first (even in MCP brave mode), and refuses calls from unattended scheduled runs.",
         |call| async move {
             ensure_not_scheduled_caller(&call)?;
-            call.project.require_trust()?;
+            call.require_trust()?;
 
             let action = call.str("action")?;
             let host = call.host();

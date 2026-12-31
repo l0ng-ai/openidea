@@ -271,7 +271,7 @@ describe("the Spring index after a change", () => {
     libraryConstants.mockResolvedValue(jar("/v1"));
     dispose = registerSpringEndpointProvider();
     expect(await urls()).toEqual(["/v1/a/list /p/src/AController.java"]);
-    expect(libraryConstants).toHaveBeenCalledWith("com.lib.ApiPaths");
+    expect(libraryConstants).toHaveBeenCalledWith("com.lib.ApiPaths", expect.any(Number));
 
     libraryConstants.mockResolvedValue(jar("/v2"));
     notifyBuildSynced(tool, false);
@@ -281,6 +281,48 @@ describe("the Spring index after a change", () => {
     expect(await urls()).toEqual(["/v2/a/list /p/src/AController.java"]);
     expect(libraryConstants).toHaveBeenCalledTimes(2);
     expect(scanSources).toHaveBeenCalledTimes(1);
+  });
+
+  it("indexes a custom route annotation declared in a dependency jar (#15257)", async () => {
+    const annotation = `package com.example.annotation;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.core.annotation.AliasFor;
+@RequestMapping
+public @interface OpenApi {
+    @AliasFor(annotation = RequestMapping.class)
+    String name() default "";
+    @AliasFor(annotation = RequestMapping.class, attribute = "value")
+    String[] value() default {};
+    @AliasFor(annotation = RequestMapping.class, attribute = "path")
+    String[] path() default {};
+    @AliasFor(annotation = RequestMapping.class)
+    RequestMethod[] method() default RequestMethod.POST;
+}`;
+    const source = {
+      path: "/p/src/ExampleController.java",
+      text: `package com.acme;
+import com.example.annotation.OpenApi;
+@RestController
+@RequestMapping({"/api/open/v2"})
+class ExampleController {
+    @OpenApi("/seal/fetchSignResult") public void fetchSignResult() {}
+}`,
+    };
+    scanSources.mockResolvedValue({ status: "ok", data: [source] });
+    onDisk({});
+    libraryConstants.mockResolvedValue({ status: "ok", data: annotation });
+    dispose = registerSpringEndpointProvider();
+    expect(await routeIndex("/p")).toMatchObject([
+      {
+        method: "POST",
+        url: "/api/open/v2/seal/fetchSignResult",
+        controller: "ExampleController",
+        methodName: "fetchSignResult",
+        path: source.path,
+      },
+    ]);
+    expect(libraryConstants).toHaveBeenCalledWith("com.example.annotation.OpenApi", expect.any(Number));
   });
 
   it("retries a missing library constant after a Java classpath refresh", async () => {
@@ -430,6 +472,23 @@ import com.lib.ApiPaths;
     changed(api("").path);
     expect(await urls()).toEqual(["/people /p/src/OwnerRestController.java"]);
     expect(scanSources).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a controller that names no mapping itself when it is saved", async () => {
+    const api = {
+      path: "/p/src/OwnersApi.java",
+      text: `package com.acme;\npublic interface OwnersApi { @GetMapping("/owners") String list(); }`,
+    };
+    const rest = {
+      path: "/p/src/OwnerRestController.java",
+      text: `package com.acme;\n@RestController class OwnerRestController implements OwnersApi { public String list() { return ""; } }`,
+    };
+    scanSources.mockResolvedValue({ status: "ok", data: [api, rest] });
+    dispose = registerSpringEndpointProvider();
+    await urls();
+    onDisk({ [rest.path]: rest.text.replace('""', '"saved"') });
+    changed(rest.path);
+    expect(await urls()).toEqual(["/owners /p/src/OwnerRestController.java"]);
   });
 
   it("keeps a change made while the last one is still being read", async () => {

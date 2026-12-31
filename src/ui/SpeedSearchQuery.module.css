@@ -1,0 +1,28 @@
+/* SpeedSearch query: the typed text with a blinking caret, red when nothing matches. */
+.query {
+  color: var(--fg-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+.noMatch {
+  color: var(--danger);
+}
+.caret {
+  flex-shrink: 0;
+  width: 1px;
+  height: 16px;
+  margin: 0 auto 0 -2px;
+  background: var(--fg-strong);
+  animation: caret-blink 1s steps(1) infinite;
+}
+@keyframes caret-blink {
+  50% {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .caret {
+    animation: none;
+  }
+}

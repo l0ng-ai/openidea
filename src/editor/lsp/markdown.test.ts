@@ -96,12 +96,48 @@ describe("markdown rendering", () => {
     expect(md.markupToHtml({ kind: "plaintext", value: "<b>" })).toBe('<p class="cm-lsp-plain">&#60;b&#62;</p>');
   });
 
+  it.each([
+    ["svelte", '<script>let count = 1;</script>\n<button class="x">{count}</button>'],
+    ["astro", '---\nconst count = 1;\n---\n<button class="x">{count}</button>'],
+    ["bat", "@echo off\nrem hello\nset A=1"],
+  ])("highlights %s fenced code blocks and files", async (language, code) => {
+    const md = await freshMarkdown();
+    expect((await md.highlightTokens(code, language)).some((t) => t.cls.includes("tok-"))).toBe(true);
+    expect((await md.highlightTokens(code, md.languageForPath(`/p/a.${language}`))).length).toBeGreaterThan(0);
+  });
+
   it("renders LaTeX math in LSP / documentation markdown", async () => {
     const md = await freshMarkdown();
     await md.loadMarkdown();
     const root = document.createElement("div");
     root.innerHTML = md.markupToHtml({ kind: "markdown", value: "Complexity $O(n \\log n)$" });
     expect(root.querySelector(".katex")).not.toBeNull();
+  });
+
+  it("renders Python docstrings structurally only for Python documentation", async () => {
+    const md = await freshMarkdown();
+    await md.loadMarkdown();
+    const value = "Summary\n\n:param x: value";
+    const python = document.createElement("div");
+    python.innerHTML = md.markupToHtml({ kind: "markdown", value }, true, "Python");
+    expect(python.querySelector("h4")).not.toBeNull();
+    expect(python.querySelector("ul li code")?.textContent).toBe("x");
+    const java = document.createElement("div");
+    java.innerHTML = md.markupToHtml({ kind: "markdown", value }, true, "Java");
+    expect(java.querySelector("h4")).toBeNull();
+    expect(java.textContent).toContain(":param x: value");
+    expect(md.markupToHtml({ kind: "markdown", value: "**Bold** and `code`" }, true, "Python")).toBe(
+      md.markupToHtml({ kind: "markdown", value: "**Bold** and `code`" }),
+    );
+  });
+
+  it("applies Python docstring rendering once the parser loads", async () => {
+    const md = await freshMarkdown();
+    const el = md.renderMarkup({ kind: "markdown", value: "Args:\n    path (str): file" }, "Python");
+    expect(el.querySelector(".cm-lsp-plain")).not.toBeNull();
+    await md.loadMarkdown();
+    await vi.waitFor(() => expect(el.querySelector("h4")?.textContent).toBe("Args"));
+    expect(el.querySelector("ul li code")?.textContent).toBe("path");
   });
 });
 

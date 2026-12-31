@@ -94,6 +94,144 @@ describe("Cucumber steps", () => {
     const matched = featureSteps(FEATURE).map((s) => defs.findIndex((d) => matchesStep(d, s)));
     expect(matched).toEqual([0, 1, 2, 3, 1, 3]);
   });
+
+  describe("escapes in Examples cells", () => {
+    const outline = (step: string, ...rows: string[]) =>
+      featureSteps(
+        [
+          "Feature: f",
+          "  Scenario Outline: o",
+          `    When ${step}`,
+          "    Examples:",
+          ...rows.map((r) => `      ${r}`),
+        ].join("\n"),
+      )[0]!;
+
+    it("keeps an escaped pipe in its cell", () => {
+      const step = outline("I pipe <command> into <count> files", "| command | count |", String.raw`| ls \| wc | 3 |`);
+      expect(step.matchText).toBe("I pipe ls | wc into 3 files");
+      const [definition] = stepDefinitions("When('I pipe {} into {int} files', () => {});");
+      expect(matchesStep(definition!, step)).toBe(true);
+    });
+
+    it("ends a cell at the pipe after an escaped backslash", () => {
+      const step = outline("I open <dir> as <user>", "| dir | user |", String.raw`| C:\\ | root |`);
+      expect(step.matchText).toBe(String.raw`I open C:\ as root`);
+    });
+
+    it("reads an escaped pipe in the header", () => {
+      expect(outline("I see <a|b>", String.raw`| a\|b |`, "| 1 |").matchText).toBe("I see 1");
+    });
+
+    it("keeps an escaped pipe that ends the last cell", () => {
+      expect(outline("I type <text>", "| text |", String.raw`| a \||`).matchText).toBe("I type a |");
+    });
+
+    it("leaves other backslashes as written", () => {
+      expect(outline("I match <re>", "| re |", String.raw`| \d+\n |`).matchText).toBe(String.raw`I match \d+\n`);
+    });
+
+    it("keeps empty cells in place and reads a row without its closing pipe", () => {
+      expect(outline("I see <a>-<b>-<c>", "| a | b | c |", "| 1 | | 3").matchText).toBe("I see 1--3");
+    });
+  });
+});
+
+describe("commented step definitions", () => {
+  const sources = (text: string, path = "steps/cart.steps.ts") => stepDefinitions(text, path).map((d) => d.source);
+
+  it("skips line and block comments", () => {
+    expect(
+      sources(
+        [
+          "// Given('an old step', () => {});",
+          "Given('a step', () => {}); // Given('a trailing one', fn)",
+          "/* When('a block', () => {}); */ When('after a block', () => {});",
+          "/**",
+          " * Then('a doc example', () => {});",
+          " */",
+          "Then('last', () => {});",
+        ].join("\n"),
+      ),
+    ).toEqual(["a step", "after a block", "last"]);
+  });
+
+  it("skips commented annotations in Java and Kotlin", () => {
+    const text = '// @Given("old")\n/* @When("older") */\n@Given("an http://shop page") // see @Then("x")\n';
+    expect(sources(text, "CartSteps.java")).toEqual(["an http://shop page"]);
+    expect(sources(text, "CartSteps.kt")).toEqual(["an http://shop page"]);
+  });
+
+  it.each([
+    ["a string", "const glob = 'src/**/*.ts', url = \"http://x\"; Given('a', f); /* c */"],
+    ["an escaped quote", String.raw`const s = 'it\'s /*'; Given('a', f); /* c */`],
+    ["a template", "const s = `/* ${on ? `// ${x}` : { a: '/*' }.a} /*`; Given('a', f); /* c */"],
+    ["a regular expression", "const re = /[/*]\\/*/; f(/^\\/*/); Given('a', f); /* c */"],
+    ["a returned regular expression", "const re = () => { return /\\/*/; }; Given('a', f); /* c */"],
+    ["an arrow's regular expression", "const re = () => /\\/*/; Given('a', f); /* c */"],
+    ["a regular expression after a condition", "if (x) /\\/*/.test(y);\nGiven('a', f); /* c */"],
+    ["a joined regular expression", "const re = b + /`/.source;\nGiven('a', f); // Given('old', f)\nconst s = ``;"],
+    ["JSX text", "const el = <a>src/* http://x</a>; Given('a', f); /* c */"],
+    ["an apostrophe in JSX text", "const el = <p>Don't</p>;\nGiven('a', f); /* it's */"],
+  ])("reads the definition after a comment opening in %s", (_, text) => {
+    expect(sources(text)).toEqual(["a"]);
+  });
+
+  it("reads the definition after a comment opening in a JVM string or quoted name", () => {
+    expect(sources('String s = """\n  /* " \\""" /*\n  """; char q = \'"\'; @Given("a") /* c */', "S.java")).toEqual([
+      "a",
+    ]);
+    expect(sources('fun `any /* name`() {}\n@Given("a") /* c */', "S.kt")).toEqual(["a"]);
+    expect(sources('val p = """C:\\"""\n// @Given("old")\n@Given("a") /* c */ val q = """/*"""', "S.kt")).toEqual([
+      "a",
+    ]);
+    expect(sources('val a = "${m["/*"]}"\n@Given("a") /* c */', "S.kt")).toEqual(["a"]);
+  });
+});
+
+describe("step patterns written in several literals", () => {
+  const read = (text: string, path: string) => stepDefinitions(text, path);
+
+  it("joins strings concatenated with +", () => {
+    const text = '@Given("^I have (\\\\d+) " + // how many\n    "items$")\npublic void items(int n) {}';
+    const [definition] = read(text, "CartSteps.java");
+    expect(definition!.source).toBe("^I have (\\d+) items$");
+    expect(text.slice(definition!.from, definition!.to)).toMatch(/^"\^I[^]*items\$"$/);
+    expect(definition!.regexp.test("I have 3 items")).toBe(true);
+    expect(definition!.regexp.test("I have 3 ")).toBe(false);
+    expect(read("Given('a ' + `b`, () => {});", "a.ts").map((d) => d.source)).toEqual(["a b"]);
+  });
+
+  it("lets a joined part that isn't a literal match anything", () => {
+    const [expression] = read('@Given("I have " + Text.COUNT + " items")', "CartSteps.java");
+    expect(expression!.source).toBe("I have … items");
+    expect(expression!.regexp.test("I have 3 items")).toBe(true);
+    expect(expression!.regexp.test("I have 3 apples")).toBe(false);
+    const [regexp] = read('@Given("^I have (\\\\d+) " + ITEMS + "$")', "CartSteps.java");
+    expect(regexp!.regexp.test("I have 3 cucumbers")).toBe(true);
+    expect(regexp!.regexp.test("I have many cucumbers")).toBe(false);
+    const [call] = read("Given('I have ' + (n + 'x'), () => {});", "a.ts");
+    expect(call!.regexp.test("I have 3x")).toBe(true);
+  });
+
+  it("reads Java text blocks", () => {
+    const block = (...lines: string[]) =>
+      read(['    @Given("""', ...lines, "    public void f() {}"].join("\n"), "S.java").map((d) => d.source);
+    expect(block('        I say "hi" to {string}""")')).toEqual(['I say "hi" to {string}']);
+    expect(block("        I have {int} \\", '        items""")')).toEqual(["I have {int} items"]);
+    expect(block(String.raw`        ^(\\d+) \"""$""")`)).toEqual(['^(\\d+) """$']);
+    // Closing quotes on their own line leave a line break in the pattern, as javac does.
+    expect(block("          a", "            b", '        """)')).toEqual(["  a\n    b\n"]);
+    expect(read('@Given("""\r\n    a step""")\r\n', "S.java").map((d) => d.source)).toEqual(["a step"]);
+  });
+
+  it("reads Kotlin raw strings", () => {
+    const [definition] = read('@Given("""^I pay (\\d+) "EUR"$""")', "CartSteps.kt");
+    expect(definition!.source).toBe('^I pay (\\d+) "EUR"$');
+    expect(definition!.regexp.test('I pay 12 "EUR"')).toBe(true);
+    expect(read('@Given("""say "hi"""")', "CartSteps.kt").map((d) => d.source)).toEqual(['say "hi"']);
+    expect(read('@Given("""I pay $AMOUNT""")', "CartSteps.kt")).toEqual([]);
+  });
 });
 
 describe("stepSnippet", () => {
@@ -208,7 +346,7 @@ public class CartSteps {
 
 describe("Gherkin languages", () => {
   it("reads the steps of a feature in its # language", async () => {
-    const { GHERKIN_DIALECTS } = await import("./gherkinDialects");
+    const { GHERKIN_DIALECTS } = await import("@/platform/gherkinDialects");
     const zh = `# language: zh-CN
 功能: 购物车
 

@@ -29,6 +29,11 @@ const { renameNamePart } = await import("./rename");
 const { lspDoc } = await import("./lsp");
 const { useLspPopup, closePopup } = await import("./popupStore");
 const options = await import("./renameOptions");
+const { markLibraryFile } = await import("@/editor/api");
+const { createMemoryBackend } = await import("@/editor/core/backend");
+const { DocumentManager } = await import("@/editor/core/model/document");
+const { useProject } = await import("@/platform/project");
+const { useProjectRoots } = await import("@/platform/projectRoots");
 
 async function rename(path: string) {
   const view = new EditorView({
@@ -84,5 +89,41 @@ describe("Search in comments and strings", () => {
     options.setSearchInComments(true);
     await rename("/p/a.ts");
     expect(cmd.refactorPythonMentionEdits).not.toHaveBeenCalled();
+  });
+});
+
+describe("Files outside the project folder", () => {
+  it.each([
+    ["renames in a linked module", "/linked/src/a.py", 1],
+    ["refuses in a source from an archive", "/linked/lib/dep.jar!/a.py", 0],
+    ["refuses in a source that is not the project's", "/cache/sources/a.py", 0],
+  ])("%s", async (_, path, applied) => {
+    useProject.setState({ project: { root: "/p" } as never });
+    useProjectRoots.setState({
+      root: "/p",
+      librariesListed: true,
+      linkedModules: ["/linked"],
+      detected: [{ path: "linked", kind: "source", detectedFrom: "/linked/pom.xml" }],
+    });
+    const manager = new DocumentManager(createMemoryBackend({ [path]: "a = 1\n" }), {
+      settings: () => null,
+      notify: () => {},
+    });
+    markLibraryFile(path);
+    const edit: WorkspaceEdit = { files: [{ kind: "edit", path, edits: [at(0)] }] };
+    cmd.lspRename.mockReturnValueOnce(ok({ edit, incomplete: null }));
+    const model = await manager.acquire(path);
+    const view = new EditorView({
+      state: EditorState.create({ doc: "a = 1\n", extensions: lspDoc.of(model.ctx()) }),
+      parent: document.body,
+    });
+    await renameNamePart(view, { from: 0, to: 1 }, "b");
+    expect(cmd.applyWorkspaceEdit).toHaveBeenCalledTimes(applied);
+    if (applied) expect(cmd.applyWorkspaceEdit).toHaveBeenCalledWith(edit);
+    cmd.lspRename.mockReset().mockImplementation(() => ok({ edit: server, incomplete: null }));
+    view.destroy();
+    manager.releaseProjectDocuments();
+    useProjectRoots.setState({ root: null, librariesListed: false, linkedModules: [], detected: [] });
+    useProject.setState({ project: null });
   });
 });

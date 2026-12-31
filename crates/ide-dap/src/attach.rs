@@ -382,6 +382,17 @@ mod windows_processes {
         Ok(out)
     }
 
+    pub(super) fn exe_path(pid: u32) -> Option<String> {
+        // SAFETY: plain call; a non-null result is a process handle owned here.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return None;
+        }
+        // SAFETY: as above.
+        let process = unsafe { OwnedHandle::from_raw_handle(handle) };
+        image_path(&process)
+    }
+
     fn image_path(process: &OwnedHandle) -> Option<String> {
         let mut buf = vec![0u16; 32 * 1024];
         let mut len = buf.len() as u32;
@@ -447,6 +458,12 @@ pub(crate) fn exe_path(pid: u32) -> Option<String> {
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) fn exe_path(_pid: u32) -> Option<String> {
     None
+}
+
+/// The full image path through `QueryFullProcessImageNameW`.
+#[cfg(windows)]
+pub(crate) fn exe_path(pid: u32) -> Option<String> {
+    windows_processes::exe_path(pid)
 }
 
 /// Node's default inspector port, which `SIGUSR1` opens.
@@ -718,6 +735,16 @@ mod tests {
         assert!(status.success());
         assert!(is_go_binary(bin.to_str().unwrap()));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exe_path_reads_the_current_process() {
+        let path = exe_path(std::process::id()).expect("current process image path");
+        let file = Path::new(&path);
+        assert!(file.is_file(), "{path} should exist");
+        let expected = std::env::current_exe().unwrap();
+        assert_eq!(file.file_name(), expected.file_name());
     }
 
     #[cfg(unix)]

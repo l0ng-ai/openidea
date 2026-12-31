@@ -73,7 +73,7 @@ export async function unwrapAtCaret(slot: EditorSlot) {
     to: posToOffset(state.doc, n.range.end),
     field: n.field,
   }));
-  const options = unwrapOptions(state.doc, chain);
+  const options = unwrapOptions(state, chain);
   if (!options.length) {
     hint("Nothing to unwrap here");
     return;

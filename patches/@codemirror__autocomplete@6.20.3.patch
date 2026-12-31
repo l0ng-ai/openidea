@@ -1,0 +1,120 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 28d0aad4b3ad90d3074fea0955334677b15294ac..2ee6a228a331a7d336c8a988b687f8afe46f4258 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -1442,15 +1442,17 @@ class FieldPos {
+     }
+ }
+ class FieldRange {
+-    constructor(field, from, to) {
++    constructor(field, from, to, filled = from < to) {
+         this.field = field;
+         this.from = from;
+         this.to = to;
++        // Whether the field has ever had text.
++        this.filled = filled;
+     }
+-    map(changes) {
+-        let from = changes.mapPos(this.from, -1, state.MapMode.TrackDel);
+-        let to = changes.mapPos(this.to, 1, state.MapMode.TrackDel);
+-        return from == null || to == null ? null : new FieldRange(this.field, from, to);
++    map(changes, fromSide = -1, toSide = 1) {
++        let from = changes.mapPos(this.from, fromSide, state.MapMode.TrackDel);
++        let to = changes.mapPos(this.to, toSide, state.MapMode.TrackDel);
++        return from == null || to == null ? null : new FieldRange(this.field, from, to, this.filled || from < to);
+     }
+ }
+ class Snippet {
+@@ -1536,10 +1538,20 @@ class ActiveSnippet {
+         this.active = active;
+         this.deco = view.Decoration.set(ranges.map(r => (r.from == r.to ? fieldMarker : fieldRange).range(r.from, r.to)), true);
+     }
+-    map(changes) {
++    map(changes, history = false) {
+         let ranges = [];
+-        for (let r of this.ranges) {
+-            let mapped = r.map(changes);
++        for (let i = 0; i < this.ranges.length; i++) {
++            let r = this.ranges[i], mapped;
++            // Text inserted where the active field touches another one belongs to the active field.
++            // Undo and redo may also bring back the other field's own text.
++            if (r.field == this.active || history && r.filled)
++                mapped = r.map(changes);
++            else if (this.ranges.some((a, j) => j < i && a.field == this.active && a.to == r.from))
++                mapped = r.map(changes, 1, 1);
++            else if (this.ranges.some((a, j) => j > i && a.field == this.active && a.from == r.to))
++                mapped = r.map(changes, -1, -1);
++            else
++                mapped = r.map(changes);
+             if (!mapped)
+                 return null;
+             ranges.push(mapped);
+@@ -1564,7 +1576,7 @@ const snippetState = state.StateField.define({
+                 return new ActiveSnippet(value.ranges, effect.value);
+         }
+         if (value && tr.docChanged)
+-            value = value.map(tr.changes);
++            value = value.map(tr.changes, tr.isUserEvent("undo") || tr.isUserEvent("redo"));
+         if (value && tr.selection && !value.selectionInsideField(tr.selection))
+             value = null;
+         return value;
+diff --git a/dist/index.js b/dist/index.js
+index 4810a1e5077e38fc049ab44d10cb79dae5fab736..efa7d97af8e0ab55a716c57b2f8064885bb04f92 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1440,15 +1440,17 @@ class FieldPos {
+     }
+ }
+ class FieldRange {
+-    constructor(field, from, to) {
++    constructor(field, from, to, filled = from < to) {
+         this.field = field;
+         this.from = from;
+         this.to = to;
++        // Whether the field has ever had text.
++        this.filled = filled;
+     }
+-    map(changes) {
+-        let from = changes.mapPos(this.from, -1, MapMode.TrackDel);
+-        let to = changes.mapPos(this.to, 1, MapMode.TrackDel);
+-        return from == null || to == null ? null : new FieldRange(this.field, from, to);
++    map(changes, fromSide = -1, toSide = 1) {
++        let from = changes.mapPos(this.from, fromSide, MapMode.TrackDel);
++        let to = changes.mapPos(this.to, toSide, MapMode.TrackDel);
++        return from == null || to == null ? null : new FieldRange(this.field, from, to, this.filled || from < to);
+     }
+ }
+ class Snippet {
+@@ -1534,10 +1536,20 @@ class ActiveSnippet {
+         this.active = active;
+         this.deco = Decoration.set(ranges.map(r => (r.from == r.to ? fieldMarker : fieldRange).range(r.from, r.to)), true);
+     }
+-    map(changes) {
++    map(changes, history = false) {
+         let ranges = [];
+-        for (let r of this.ranges) {
+-            let mapped = r.map(changes);
++        for (let i = 0; i < this.ranges.length; i++) {
++            let r = this.ranges[i], mapped;
++            // Text inserted where the active field touches another one belongs to the active field.
++            // Undo and redo may also bring back the other field's own text.
++            if (r.field == this.active || history && r.filled)
++                mapped = r.map(changes);
++            else if (this.ranges.some((a, j) => j < i && a.field == this.active && a.to == r.from))
++                mapped = r.map(changes, 1, 1);
++            else if (this.ranges.some((a, j) => j > i && a.field == this.active && a.from == r.to))
++                mapped = r.map(changes, -1, -1);
++            else
++                mapped = r.map(changes);
+             if (!mapped)
+                 return null;
+             ranges.push(mapped);
+@@ -1562,7 +1574,7 @@ const snippetState = /*@__PURE__*/StateField.define({
+                 return new ActiveSnippet(value.ranges, effect.value);
+         }
+         if (value && tr.docChanged)
+-            value = value.map(tr.changes);
++            value = value.map(tr.changes, tr.isUserEvent("undo") || tr.isUserEvent("redo"));
+         if (value && tr.selection && !value.selectionInsideField(tr.selection))
+             value = null;
+         return value;

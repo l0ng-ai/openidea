@@ -86,6 +86,7 @@ impl Workspace {
                 kind: action_kind(action),
                 old_path: None,
                 link: None,
+                version: None,
             })
             .collect();
         out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -466,7 +467,13 @@ impl Backend for Workspace {
         let rel = self.rel_paths(&depot.iter().map(|(f, _)| f.clone()).collect::<Vec<_>>())?;
         let mut files: Vec<ChangedFile> = depot
             .into_iter()
-            .map(|(file, kind)| ChangedFile { path: rel[&file].clone(), kind, old_path: None, link: None })
+            .map(|(file, kind)| ChangedFile {
+                path: rel[&file].clone(),
+                kind,
+                old_path: None,
+                link: None,
+                version: None,
+            })
             .collect();
         files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(files)
@@ -494,7 +501,7 @@ impl Backend for Workspace {
                     existing.old_path = old_path;
                 }
                 Some(_) => {}
-                None => files.push(ChangedFile { path: opened.rel_path, kind, old_path, link: None }),
+                None => files.push(ChangedFile { path: opened.rel_path, kind, old_path, link: None, version: None }),
             }
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));

@@ -39,6 +39,7 @@ import { offsetToPos, textEditsToChanges } from "./positions";
 import { tx, txTemplate } from "@/platform/i18n";
 import { showHint } from "./hint";
 import { openPopup, type ReformatOptions } from "./popupStore";
+import { reformatChangedTextOnly, setReformatChangedTextOnly } from "./reformatScope";
 
 export interface FormatResult {
   applied: boolean;
@@ -58,11 +59,16 @@ const NOTHING: FormatResult = { applied: false, changes: 0, lines: 0 };
  */
 export const formatAsFile = Facet.define<string, string | null>({ combine: (paths) => paths[0] ?? null });
 
-/**
- * Local clean-ups Optimize Imports runs on a `formatAsFile` text after the server's edits, or in
- * their place when the server cannot organize it.
- */
-export const snapshotImportsCleanup = Facet.define<(state: EditorState) => TransactionSpec | null>();
+/** How Optimize Imports treats a `formatAsFile` text beyond the server's edits. */
+export interface SnapshotImports {
+  /** While it returns a reason, the text is incomplete: the server is not asked, and the reason is shown. */
+  incomplete?: (state: EditorState) => string | null;
+  /** Local clean-up of what the server organized. */
+  cleanUp?: (state: EditorState) => TransactionSpec | null;
+  /** Local organizing in place of the server, when it is not asked or cannot do it. */
+  organize?: (state: EditorState) => TransactionSpec | null;
+}
+export const snapshotImports = Facet.define<SnapshotImports>();
 
 /** Lines of the new document touched by `changes` (given against `doc`), as IDEA counts "Formatted N lines". */
 export function formattedLines(doc: Text, changes: readonly { from: number; to: number; insert: string }[]): number {
@@ -123,6 +129,8 @@ interface FormatDocumentOptions {
   ranges?: readonly OffsetRange[];
   /** Runs Ruff's safe lint fixes on the whole document instead of any formatting provider. */
   safeFix?: boolean;
+  /** Stops before requesting or applying formatting when aborted (batch cleanup / reformat). */
+  signal?: AbortSignal;
 }
 
 interface OffsetRange {
@@ -167,8 +175,9 @@ export async function formatDocument(
 export function formatAttachedDocument(
   doc: DocumentAttachment,
   ranges?: readonly OffsetRange[],
+  signal?: AbortSignal,
 ): Promise<FormatResult> {
-  return format(doc, { explicit: false, selectionOnly: false, ranges });
+  return format(doc, { explicit: false, selectionOnly: false, ranges, signal });
 }
 
 /** Ruff's safe lint fixes on save, before the file is written and independently of formatting. */
@@ -177,6 +186,7 @@ export async function fixRuffDocument(view: EditorView): Promise<FormatResult> {
 }
 
 async function format(target: EditorView | DocumentAttachment, opts: FormatDocumentOptions): Promise<FormatResult> {
+  if (opts.signal?.aborted) return NOTHING;
   const { project, settings } = useProject.getState();
   const guard = formatGuardOptions(settings);
   const view = "context" in target ? null : target;
@@ -191,6 +201,7 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
   if ("context" in target) {
     if (target.readOnly) return NOTHING;
     await target.synced();
+    if (opts.signal?.aborted) return NOTHING;
   }
   const stateBeforeSync = "context" in target ? target.formattingState() : target.state;
   const own = contributedAt<ContributedFormatter>(stateBeforeSync, CONTRIBUTED_FORMAT, 0);
@@ -202,6 +213,7 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
   if (snapshot === null && (!doc || doc.readOnly)) return NOTHING;
   // The server formats the backend's copy: let pending keystrokes reach it first.
   if (view && doc) await whenSynced(view);
+  if (opts.signal?.aborted) return NOTHING;
   const state = view?.state ?? stateBeforeSync;
   const targets = targetRanges(state, opts);
   if (!targets.length) return NOTHING;
@@ -240,7 +252,7 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
             csharpier: { failed: "CSharpier formatting failed", timedOut: "CSharpier formatting timed out" },
           }[e.data.tool]
         : undefined;
-    if (e instanceof IpcError && e.data?.type === "tool" && formatter) {
+    if (e instanceof IpcError && e.data?.type === "tool" && (formatter || e.data.tool === "node-runtime")) {
       const tool = e.data.tool;
       if (e.kind === "notFound" && e.data.missing) {
         await executeAction("tools.promptInstall", {
@@ -250,7 +262,7 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
         });
         // The formatter is not installed: a batch counts the file as having none.
         return { ...NOTHING, noFormatter: true };
-      } else if (e.kind !== "cancelled") {
+      } else if (formatter && e.kind !== "cancelled") {
         notifications().notify({
           group: "tools",
           level: "error",
@@ -266,6 +278,7 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
     } else reportLspError(view, e, opts.explicit);
     return isUnavailable(e) ? { ...NOTHING, noFormatter: true } : NOTHING;
   }
+  if (opts.signal?.aborted) return NOTHING;
   const unchanged = "context" in target ? target.contents().eq(state.doc) : target.state.doc === state.doc;
   if (!unchanged) {
     if (view && opts.explicit) showHint(view, "The file changed while formatting; try again");
@@ -275,6 +288,50 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
     ? disjoint(formatted)
     : guardFormatChanges(state.doc.toString(), disjoint(formatted), guard);
   return applyFormatChanges(target, state.doc, changes, opts);
+}
+
+/**
+ * Applying tens of thousands of edits to a single long line (e.g. a minified JSON file) triggers
+ * O(E * L) line slicing inside CodeMirror's `ChangeSet.apply`. Above this many changes on one
+ * line, merge that line's changes in a single linear pass before dispatching.
+ */
+const COALESCE_LINE_EDITS_THRESHOLD = 64;
+
+function coalesceLongLineChanges(doc: Text, changes: readonly Change[]): Change[] {
+  if (changes.length <= COALESCE_LINE_EDITS_THRESHOLD) return [...changes];
+  const out: Change[] = [];
+  let i = 0;
+  while (i < changes.length) {
+    const first = changes[i]!;
+    const line = doc.lineAt(first.from);
+    if (first.to > line.to) {
+      out.push(first);
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    while (j < changes.length && changes[j]!.to <= line.to) j++;
+    const count = j - i;
+    if (count <= COALESCE_LINE_EDITS_THRESHOLD) {
+      for (let k = i; k < j; k++) out.push(changes[k]!);
+    } else {
+      const from = first.from;
+      const to = changes[j - 1]!.to;
+      const slice = doc.sliceString(from, to);
+      const parts: string[] = [];
+      let pos = from;
+      for (let k = i; k < j; k++) {
+        const c = changes[k]!;
+        if (c.from > pos) parts.push(slice.slice(pos - from, c.from - from));
+        parts.push(c.insert);
+        pos = c.to;
+      }
+      if (to > pos) parts.push(slice.slice(pos - from, to - from));
+      out.push({ from, to, insert: parts.join("") });
+    }
+    i = j;
+  }
+  return out;
 }
 
 function applyFormatChanges(
@@ -291,10 +348,17 @@ function applyFormatChanges(
       );
     return NOTHING;
   }
+  const appliedChanges = coalesceLongLineChanges(doc, changes);
   const annotations = [isolateHistory.of("full")];
-  if ("context" in target) target.edit(changes, "format.reformat", annotations);
-  else dispatchKeepingCaretRow(target, { changes, userEvent: "format.reformat", annotations, scrollIntoView: false });
-  return { applied: true, changes: changes.length, lines: formattedLines(doc, changes) };
+  if ("context" in target) target.edit(appliedChanges, "format.reformat", annotations);
+  else
+    dispatchKeepingCaretRow(target, {
+      changes: appliedChanges,
+      userEvent: "format.reformat",
+      annotations,
+      scrollIntoView: false,
+    });
+  return { applied: true, changes: appliedChanges.length, lines: formattedLines(doc, appliedChanges) };
 }
 
 /**
@@ -501,8 +565,15 @@ function contributedFormatChanges(
 export async function vcsChangedRanges(
   target: EditorView | DocumentAttachment,
 ): Promise<Array<{ from: number; to: number }>> {
+  return (await trackedChangedRanges(target)) ?? [];
+}
+
+/** {@link vcsChangedRanges}, but null for a file outside version control. */
+async function trackedChangedRanges(
+  target: EditorView | DocumentAttachment,
+): Promise<Array<{ from: number; to: number }> | null> {
   const path = "context" in target ? target.path : docOf(target)?.path;
-  if (!path) return [];
+  if (!path) return null;
   // The hunks are computed against the backend's copy of the text.
   if ("context" in target) await target.synced();
   else await whenSynced(target);
@@ -510,12 +581,24 @@ export async function vcsChangedRanges(
   try {
     hunks = await call(commands.vcsLineHunks(path));
   } catch {
-    return [];
+    return null;
   }
   const doc = "context" in target ? target.contents() : target.state.doc;
   return hunks
     .filter((h) => h.lines > 0 && h.start < doc.lines)
     .map((h) => ({ from: doc.line(h.start + 1).from, to: doc.line(Math.min(h.start + h.lines, doc.lines)).to }));
+}
+
+/**
+ * Reformat Code (⌥⌘L), as IDEA's: the selection, else the lines changed since the last commit when
+ * "Only VCS changed text" was last chosen (a file outside version control in full), else the file.
+ */
+export async function reformatCode(view: EditorView): Promise<FormatResult> {
+  if (view.state.selection.main.empty && reformatChangedTextOnly()) {
+    const ranges = await trackedChangedRanges(view);
+    if (ranges) return formatDocument(view, { explicit: true, selectionOnly: false, ranges });
+  }
+  return formatDocument(view, { explicit: true });
 }
 
 /** The dialog's last choices, as IDEA remembers them. */
@@ -555,7 +638,7 @@ export async function reformatDialog(
     hasVcsChanges: changed.length > 0,
     canOptimizeImports: !contributedAt(view.state, CONTRIBUTED_FORMAT, 0),
     canRearrange: !!steps.rearrange,
-    initial: lastOptions,
+    initial: { ...lastOptions, changedTextOnly: reformatChangedTextOnly() },
     onRun: (options) =>
       void (async () => {
         lastOptions = {
@@ -564,8 +647,9 @@ export async function reformatDialog(
           selectionOnly: sel.empty ? lastOptions.selectionOnly : options.selectionOnly,
           // As IDEA: remembered only when the choice was offered and Selected text wasn't taken.
           changedTextOnly:
-            options.selectionOnly || !changed.length ? lastOptions.changedTextOnly : options.changedTextOnly,
+            options.selectionOnly || !changed.length ? reformatChangedTextOnly() : options.changedTextOnly,
         };
+        setReformatChangedTextOnly(lastOptions.changedTextOnly);
         view.focus();
         if (options.optimizeImports) await steps.optimizeImports(view);
         const wholeFile = !options.selectionOnly && !options.changedTextOnly;

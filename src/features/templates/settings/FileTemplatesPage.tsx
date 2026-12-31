@@ -101,6 +101,9 @@ function TemplateSplit({ list, children }: { list: ReactNode; children: ReactNod
   );
 }
 
+/** A user's own template keeps the name they gave it. */
+const nameOf = (t: FileTemplate) => (isBuiltinFileTemplate(t.id) ? tx(t.name) : t.name);
+
 function FilesTab() {
   const templates = useFileTemplates((s) => s.templates);
   useFileTemplates((s) => s.custom);
@@ -158,8 +161,11 @@ function FilesTab() {
                   aria-label={tx`Enable ${t.name}`}
                 />
                 <Icon name={templateIcon(t)} size={14} className={layout.itemIcon} />
-                <span className={clsx(layout.itemName, isModifiedFileTemplate(t.id) && styles.modified)} title={t.name}>
-                  {t.name}
+                <span
+                  className={clsx(layout.itemName, isModifiedFileTemplate(t.id) && styles.modified)}
+                  title={nameOf(t)}
+                >
+                  {nameOf(t)}
                 </span>
               </div>
             ))}
@@ -286,6 +292,7 @@ function FileTemplateEditor({ template: t }: { template: FileTemplate }) {
       <div className={clsx(styles.hint, layout.notes)}>
         <T>Variables:</T> <code>$NAME$</code> <code>$PACKAGE$</code> <code>$FILE_NAME$</code>{" "}
         <code>$PROJECT_NAME$</code> <code>$USER$</code> <code>$DATE$</code> <code>$TIME$</code> <code>$YEAR$</code>{" "}
+        <code>$MONTH$</code> <code>$DAY$</code> <code>$HOUR$</code> <code>$MINUTE$</code> <code>$SECOND$</code>{" "}
         <T>(or</T> <code>{"${NAME}"}</code>…); <code>$END$</code> <T>places the caret. A line with</T>{" "}
         <code>$PACKAGE$</code> <T>is omitted (with one following blank line) when there is no package.</T>{" "}
         <code>#parse("File Header")</code> <T>inserts a template from the Includes or Code tab.</T>

@@ -199,6 +199,22 @@ function SessionInfoDetails({
     };
   }, [canRead, requestKey, task.id, task.provider]);
 
+  const canReadAccount = task.status !== "archived" && hostSupports("agent_account");
+  const [account, setAccount] = useState<string | null>(null);
+  useEffect(() => {
+    if (!canReadAccount) return;
+    let current = true;
+    call(commands.agentAccount(task.id)).then(
+      (value) => {
+        if (current) setAccount(value);
+      },
+      () => {},
+    );
+    return () => {
+      current = false;
+    };
+  }, [canReadAccount, task.id]);
+
   const canQueryBreakdown = Boolean(usage && task.capabilities?.contextUsage && task.status !== "archived");
   const [report, setReport] = useState<AgentContextUsage | null>(null);
   const [error, setError] = useState("");
@@ -394,10 +410,18 @@ function SessionInfoDetails({
         </div>
       )}
 
-      {!limitItems.length && refreshLimits && (readingLimits || (!usage && !cost && !turnTokens)) && (
-        <span className={styles.sessionInfoMuted}>{readingLimits ? tx("Loading…") : tx("Unavailable")}</span>
+      {account && (
+        <div className={styles.sessionInfoRow}>
+          <span>
+            <T>Account</T>
+          </span>
+          <span className={styles.sessionInfoAccount} {...tooltipAttrs(account, undefined, true)}>
+            {account}
+          </span>
+        </div>
       )}
-      {limitItems.length > 0 && (
+
+      {(limitItems.length > 0 || refreshLimits) && (
         <div className={clsx(styles.sessionInfoSection, (usage || cost || turnTokens) && styles.sessionInfoDivided)}>
           <div
             className={styles.sessionInfoSectionTitle}
@@ -407,6 +431,9 @@ function SessionInfoDetails({
             {info?.plan && <span className={styles.limitPlan}>{info.plan}</span>}
           </div>
           <div className={styles.limitsList}>
+            {!limitItems.length && (
+              <span className={styles.sessionInfoMuted}>{readingLimits ? tx("Loading…") : tx("Unavailable")}</span>
+            )}
             {limitItems.map((item) => {
               if (item.expired)
                 return (

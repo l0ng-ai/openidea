@@ -88,6 +88,51 @@ describe("single-instance runs", () => {
     expect(useRun.getState().sessions.map((s) => s.id)).toEqual(["run1"]);
   });
 
+  it.each([
+    ["Run", "is running"],
+    ["Run", "is being debugged"],
+    ["Run", "is already stopping"],
+    ["Debug", "is being debugged"],
+  ])("%s on a configuration that %s stops its process once, then waits", async (action, state) => {
+    const runStop = vi.spyOn(commands, "runStop").mockResolvedValue({ status: "ok", data: null });
+    const off = activate();
+    const app = config("app");
+    useRun.setState({
+      sessions: [{ ...running("run1", app, 7), status: state === "is already stopping" ? "stopping" : "running" }],
+    });
+    if (state === "is being debugged") {
+      // As the debugger does: its Stop ends the process it is attached to.
+      const stop = async (options?: { stopProcess?: boolean }) => {
+        if (options?.stopProcess !== false) await executeAction("run.stopProcess", 7);
+      };
+      const debug = {
+        config: app,
+        startedAt: 0,
+        status: "running" as const,
+        processId: 7,
+        rerun: null,
+        stop,
+        show() {},
+      };
+      useDebugRunSessions.setState({
+        serviceSessions: [
+          { ...debug, id: 1 },
+          { ...debug, id: 2 },
+        ] as never,
+      });
+    }
+    let done = false;
+    const next = (action === "Run" ? startRun(app) : stopRunningInstances(app)).then(() => (done = true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(runStop).toHaveBeenCalledTimes(state === "is already stopping" ? 0 : 1);
+    expect(done).toBe(false);
+
+    onRunExited(7 as never, 130);
+    await next;
+    runStop.mockRestore();
+    off?.();
+  });
+
   it("does nothing when the restart is cancelled", async () => {
     confirm.mockResolvedValue(false);
     const app = config("app");
@@ -214,9 +259,32 @@ describe("HTTP port", () => {
   it("is taken from the web server's started line and cleared on rerun", async () => {
     const app = config("app", { kind: "spring-boot" });
     const session = (await startRun(app))!;
+    expect(useRun.getState().sessions[0]!.startupState).toBe("starting");
     runtime(session.id)!.console.append({ kind: "stdout", text: "Tomcat started on port 8085 (http)\n" });
     expect(useRun.getState().sessions[0]!.httpPort).toBe(8085);
+    expect(useRun.getState().sessions[0]!.startupState).toBe("ready");
     await startRun(app, session.id);
+    expect(useRun.getState().sessions[0]!.httpPort).toBeUndefined();
+    expect(useRun.getState().sessions[0]!.startupState).toBe("starting");
+  });
+
+  it("transitions Spring Boot startupState on Started, Application run failed, and DevTools restart lines", async () => {
+    const app = config("worker", { kind: "spring-boot" });
+    const session = (await startRun(app))!;
+    const out = runtime(session.id)!.console;
+    expect(useRun.getState().sessions[0]!.startupState).toBe("starting");
+
+    out.append({ kind: "stdout", text: "Tomcat initialized with port(s): 8989 (http)\n" });
+    expect(useRun.getState().sessions[0]!.startupState).toBe("starting");
+
+    out.append({ kind: "stdout", text: "Started WorkerApplication in 4.2 seconds (JVM running for 4.9)\n" });
+    expect(useRun.getState().sessions[0]!.startupState).toBe("ready");
+
+    out.append({ kind: "stdout", text: "Starting WorkerApplication using Java 17 on host with PID 42\n" });
+    expect(useRun.getState().sessions[0]!.startupState).toBe("starting");
+
+    out.append({ kind: "stderr", text: "o.s.boot.SpringApplication : Application run failed\n" });
+    expect(useRun.getState().sessions[0]!.startupState).toBe("failed");
     expect(useRun.getState().sessions[0]!.httpPort).toBeUndefined();
   });
 });
@@ -290,6 +358,33 @@ describe("Tomcat browser launch", () => {
       }
     },
   );
+
+  it("passes the per-configuration browser when auto-opening Tomcat and Spring Boot", async () => {
+    const open = vi.spyOn(navigate, "openUrl").mockResolvedValue();
+    try {
+      const tomcat = config("tomcat-chrome", {
+        kind: "tomcat",
+        params: { openBrowser: "true", browser: "chrome", httpPort: "18080", contextPath: "/demo" },
+      });
+      const tcSession = (await startRun(tomcat))!;
+      runtime(tcSession.id)!.console.append({ kind: "stderr", text: "INFO Server startup in [420] milliseconds\n" });
+      expect(open).toHaveBeenCalledExactlyOnceWith("http://localhost:18080/demo/", { browser: "chrome" });
+
+      open.mockClear();
+      const boot = config("boot-edge", {
+        kind: "spring-boot",
+        params: { openBrowser: "true", browser: "edge" },
+      });
+      const bootSession = (await startRun(boot))!;
+      runtime(bootSession.id)!.console.append({
+        kind: "stdout",
+        text: "Tomcat started on port 8085 (http) with context path '/api'\n",
+      });
+      expect(open).toHaveBeenCalledExactlyOnceWith("http://localhost:8085/api/", { browser: "edge" });
+    } finally {
+      open.mockRestore();
+    }
+  });
 });
 
 describe("closing a Run tab", () => {
@@ -602,6 +697,25 @@ describe("plugin test selection launches", () => {
 });
 
 describe("Go SDK recovery", () => {
+  it("offers settings when the project needs a newer SDK before the process starts", async () => {
+    const notify = vi.fn();
+    provideNotificationService({ notify });
+    const message = "go.mod requires Go 1.25.1, but the selected SDK is Go 1.24.0";
+    vi.stubGlobal("__TAURI_INTERNALS__", { transformCallback: () => 1 });
+    const start = vi.spyOn(commands, "runStart").mockResolvedValue({
+      status: "error",
+      error: { kind: "invalidInput", message, data: { type: "tool", tool: "go", missing: false } },
+    });
+    try {
+      const session = await startRun(config("go", { kind: "go", command: "go", args: ["run", "."] }));
+      expect(session?.status).toBe("failed");
+      expect(notify.mock.calls[0]![0]).toMatchObject({ body: message, actions: [{ label: "Go Settings…" }] });
+    } finally {
+      start.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([
     ["mise ERROR No version is set for shim: go", "go", 1, true],
     ["No version is set for shim: go", "shell", 1, false],

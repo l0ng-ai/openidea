@@ -1,7 +1,10 @@
 //! Rebase / cherry-pick / revert / reset / tags, the shelf and patches, against
 //! throwaway repositories created with the git CLI.
 
-use ide_core::{CancellationToken, workflow_settings::EmptyCherryPickAction};
+use ide_core::{
+    CancellationToken,
+    workflow_settings::{EmptyCherryPickAction, FetchTagsMode},
+};
 use ide_vcs::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -90,8 +93,46 @@ fn diverged() -> Fixture {
 }
 
 #[test]
+fn update_preserves_resolved_merge_and_rebase() {
+    for operation in ["merge", "rebase"] {
+        let fx = diverged();
+        let repo = fx.repo();
+        let (cancel, out) = quiet();
+        if operation == "merge" {
+            assert!(repo.merge("main").is_err());
+        } else {
+            assert!(repo.rebase("main").is_err());
+        }
+        fx.write("f.txt", "resolved\n");
+        repo.stage(&[fx.path("f.txt")]).unwrap();
+        let tree = fx.git(&["write-tree"]);
+        assert!(repo.pull_for_project_update(false, FetchTagsMode::Auto, &cancel, &out).is_err());
+        assert_eq!(repo.operation().unwrap().as_deref(), Some(operation));
+        assert_eq!(fx.git(&["write-tree"]), tree);
+        assert!(repo.stashes().unwrap().is_empty());
+        repo.continue_operation(&cancel, &out).unwrap();
+        assert_eq!(fx.git(&["show", "HEAD:f.txt"]), "resolved");
+        if operation == "merge" {
+            assert_eq!(fx.git(&["rev-parse", "HEAD^2"]), fx.git(&["rev-parse", "main"]));
+        }
+    }
+}
+
+#[test]
+fn local_changes_are_put_aside_during_a_bisect() {
+    let fx = diverged();
+    fx.git(&["bisect", "start"]);
+    fx.write("f.txt", "local edit\n");
+    fx.repo().rebase("HEAD~1").unwrap();
+    assert_eq!(fx.read("f.txt"), "local edit\n");
+    assert!(fx.repo().stashes().unwrap().is_empty());
+}
+
+#[test]
 fn rebase_conflict_then_continue() {
     let fx = diverged();
+    let message = "#123 topic edit\n\n# details";
+    fx.git(&["commit", "--amend", "-m", message]);
     let repo = fx.repo();
     let (cancel, out) = quiet();
     assert!(repo.rebase("main").is_err());
@@ -105,8 +146,49 @@ fn rebase_conflict_then_continue() {
     repo.continue_operation(&cancel, &out).unwrap();
     assert_eq!(repo.branch_info().unwrap().operation, None);
     assert_eq!(fx.read("f.txt"), "resolved\n");
-    assert_eq!(fx.git(&["log", "-1", "--format=%s"]), "topic edit");
+    assert_eq!(fx.git(&["log", "-1", "--format=%B"]), message);
     assert_eq!(fx.git(&["rev-parse", "HEAD~1"]), fx.git(&["rev-parse", "main"]));
+}
+
+#[test]
+fn continuing_in_a_terminal_leaves_no_conflict_notes_in_the_message() {
+    let options = RebaseOptions::default();
+    for editor in [false, true] {
+        let fx = diverged();
+        let repo = fx.repo();
+        let (cancel, out) = quiet();
+        let result = if editor {
+            repo.rebase_with_editor(Some("main"), &options, &cancel, &out, &|edit| {
+                Some(RebaseEditorReply::from(edit.text))
+            })
+        } else {
+            repo.rebase("main")
+        };
+        assert!(result.is_err());
+        fx.write("f.txt", "resolved\n");
+        fx.git(&["add", "f.txt"]);
+        fx.git(&["-c", "core.editor=true", "rebase", "--continue"]);
+        assert_eq!(fx.git(&["log", "-1", "--format=%B"]), "topic edit");
+    }
+}
+
+#[test]
+fn continue_external_rebase_uses_the_original_comment_character() {
+    let fx = diverged();
+    let message = "topic edit\n\n# details";
+    fx.git(&["config", "core.commentChar", ";"]);
+    fx.git(&["commit", "--amend", "-m", message]);
+    let start = Command::new("git").current_dir(&fx.dir).args(["rebase", "main"]).output().unwrap();
+    assert!(!start.status.success());
+    let repo = fx.repo();
+    fx.write("f.txt", "resolved\n");
+    repo.stage(&[fx.path("f.txt")]).unwrap();
+    let (cancel, out) = quiet();
+    repo.rebase_editor_operation(RebaseEditorOperation::Continue { stage: false }, &cancel, &out, &|_| {
+        panic!("no editor for an external rebase")
+    })
+    .unwrap();
+    assert_eq!(fx.git(&["log", "-1", "--format=%B"]), message);
 }
 
 #[test]
@@ -408,6 +490,34 @@ fn reviewed_formatting_keeps_the_index_transaction_scoped_and_preserves_worktree
     assert_eq!(repo.operation().unwrap(), None);
     assert_eq!(fx.git(&["show", "HEAD:f.txt"]), "resolved");
     assert_eq!(fx.read("f.txt"), "other unstaged edit\n");
+}
+
+#[test]
+fn reword_preserves_legacy_author_on_target_and_descendant() {
+    let fx = Fixture::new();
+    fx.write("f.txt", "base\n");
+    fx.git(&["add", "."]);
+    let tree = fx.git(&["write-tree"]);
+    let mut parent = String::new();
+    let mut root = String::new();
+    for subject in ["first", "deuxième"] {
+        let raw = format!(
+            "tree {tree}\n{parent}author René <test@example.com> 1700000000 +0000\ncommitter Test <test@example.com> 1700000000 +0000\nencoding ISO-8859-1\n\n{subject}\n"
+        );
+        std::fs::write(fx.path(".git/raw"), encoding_rs::WINDOWS_1252.encode(&raw).0).unwrap();
+        let id = fx.git(&["hash-object", "-w", "-t", "commit", ".git/raw"]);
+        if parent.is_empty() {
+            root = id.clone();
+        }
+        parent = format!("parent {id}\n");
+        fx.git(&["update-ref", "HEAD", &id]);
+    }
+    let authors = || fx.git(&["log", "--encoding=UTF-8", "--format=%an"]);
+    assert_eq!(authors(), "René\nRené");
+    fx.repo().reword(&root, "新标题").unwrap();
+    assert_eq!(authors(), "René\nRené");
+    assert_eq!(fx.git(&["log", "--encoding=UTF-8", "--format=%s"]), "deuxième\n新标题");
+    assert_eq!(fx.git(&["log", "--format=%at"]), "1700000000\n1700000000");
 }
 
 #[test]
@@ -991,6 +1101,47 @@ fn staging_patch_handles_unborn_head_and_an_index_with_intent_to_add() {
     assert!(patch.contains("+working\n") && patch.contains("+intent to add\n"), "{patch}");
     assert!(!patch.contains("index\n"), "{patch}");
     assert_eq!(patch.matches("new file mode").count(), 2, "{patch}");
+}
+
+#[test]
+fn binary_patch_paths_containing_the_destination_prefix_stay_distinct() {
+    let fx = Fixture::new();
+    fx.write("base.txt", "base\n");
+    let base = fx.commit_all("base");
+    fx.write("assets b/icon.bin", "\0one");
+    fx.write("images b/icon.bin", "\0two");
+    let commit = fx.commit_all("add icons");
+    let repo = fx.repo();
+    let patch = repo.create_commits_patch(&[commit], false).unwrap();
+    fx.git(&["checkout", "-q", "--detach", &base]);
+    let files = repo.patch_preview(&patch).unwrap();
+    assert_eq!(
+        files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(),
+        ["assets b/icon.bin", "images b/icon.bin"]
+    );
+    repo.apply_selected_patch(&patch, &["images b/icon.bin".into()]).unwrap();
+    assert_eq!(fx.read("images b/icon.bin"), "\0two");
+    assert!(!fx.path("assets b/icon.bin").exists());
+}
+
+#[test]
+fn reverse_patches_keep_paths_without_text_hunks() {
+    let fx = Fixture::new();
+    fx.write("base.txt", "base\n");
+    fx.commit_all("base");
+    fx.write("empty file", "");
+    fx.write("image.bin", "\0data");
+    let repo = fx.repo();
+    let working = repo.create_patch(&[fx.path("empty file"), fx.path("image.bin")], true).unwrap();
+    let commit = fx.commit_all("add files");
+    let committed = repo.create_commits_patch(&[commit], true).unwrap();
+    for patch in [&working, &committed] {
+        let files = repo.patch_preview(patch).unwrap();
+        assert_eq!(files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["empty file", "image.bin"]);
+    }
+    repo.apply_selected_patch(&committed, &["image.bin".into()]).unwrap();
+    assert!(!fx.path("image.bin").exists());
+    assert!(fx.path("empty file").exists());
 }
 
 #[test]

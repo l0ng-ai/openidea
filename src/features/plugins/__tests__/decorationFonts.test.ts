@@ -58,7 +58,9 @@ describe("plugin decoration font style", () => {
     expect(highlight.get("font-weight")).toBe("600");
     expect(highlight.has("font-style")).toBe(false);
     const label = declarations(".label::before");
-    expect(label.get("font-weight")).toBe("600");
-    expect(label.get("font-style")).toBe("normal");
+    expect(label.get("font-weight")).toBe("var(--label-font-weight, 600)");
+    expect(label.get("font-style")).toBe("var(--label-font-style, normal)");
+    expect(label.get("font-family")).toBe("var(--label-font-family, inherit)");
+    expect(label.get("font-size")).toBe("var(--label-font-size, inherit)");
   });
 });

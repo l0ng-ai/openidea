@@ -49,6 +49,10 @@ pub async fn doc_save_as(host: &Host, window: &str, doc: DocId, path: PathBuf) -
     let project = host.project(window)?;
     host.blocking(move || {
         let info = project.documents.save_as(doc, &path)?;
+        if ide_build::maven::is_load_input_path(&path) {
+            ide_build::maven::invalidate_loads(&project.root);
+        }
+        project.agents.review_ide_created(&path);
         if let Some(dir) = path.parent().filter(|_| project.light) {
             project.watch_light_dir(dir);
         }
@@ -61,8 +65,19 @@ pub async fn doc_save_as(host: &Host, window: &str, doc: DocId, path: PathBuf) -
 #[command(trust = always)]
 pub async fn doc_copy_as(host: &Host, window: &str, doc: DocId, path: PathBuf) -> IdeResult<bool> {
     let project = host.project(window)?;
+    let open = project.documents.snapshot(doc)?;
+    let copies = [ide_workspace::FileMove { from: open.path.clone(), to: path.clone().into() }];
+    let edit = super::refactor::copy_edits(&project, &copies, Some(open)).await;
+    let sink = host.window_sink(window);
     host.blocking(move || {
         let copied = project.documents.copy_as(doc, &path)?;
+        if copied {
+            if ide_build::maven::is_load_input_path(&path) {
+                ide_build::maven::invalidate_loads(&project.root);
+            }
+            super::refactor::update_copies(edit, &sink);
+            project.agents.review_ide_created(&path);
+        }
         if let Some(dir) = path.parent().filter(|_| project.light) {
             project.watch_light_dir(dir);
         }
@@ -94,7 +109,8 @@ pub async fn doc_edit(host: &Host, window: &str, doc: DocId, base_version: u32, 
 pub async fn doc_save(host: &Host, window: &str, doc: DocId) -> IdeResult<()> {
     let project = host.project(window)?;
     host.blocking(move || {
-        project.documents.save(doc)?;
+        let (_, written) = project.documents.save_written(doc, false)?;
+        user_saved(&project, doc, written);
         remember_saved_encodings(&project);
         Ok(())
     })
@@ -109,6 +125,19 @@ pub async fn doc_reload_from_disk(host: &Host, window: &str, doc: DocId) -> IdeR
     host.blocking(move || project.documents.discard_and_reload(doc)).await
 }
 
+/// Tells review what a save asked for in the editor put on disk. Saves made for an agent's
+/// tools do not come this way.
+fn user_saved(project: &crate::project::Project, doc: DocId, written: Option<Vec<u8>>) {
+    if let Some(bytes) = written
+        && let Ok((path, _)) = project.documents.identity(doc)
+    {
+        if ide_build::maven::is_load_input_path(&path) {
+            ide_build::maven::invalidate_loads(&project.root);
+        }
+        project.agents.review_user_saved(&path, &bytes);
+    }
+}
+
 /// An automatic save: `false` (nothing written) when the file changed on disk after the
 /// buffer was edited, which only an explicit save overwrites.
 #[command(trust = always)]
@@ -116,7 +145,8 @@ pub async fn doc_autosave(host: &Host, window: &str, doc: DocId) -> IdeResult<bo
     let project = host.project(window)?;
     let saved = host
         .blocking(move || {
-            let saved = project.documents.autosave(doc)?;
+            let (saved, written) = project.documents.save_written(doc, true)?;
+            user_saved(&project, doc, written);
             remember_saved_encodings(&project);
             Ok(saved)
         })

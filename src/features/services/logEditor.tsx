@@ -17,7 +17,7 @@ import { logLanguage } from "@/editor/core/cm/log";
 import { boundedAppend } from "@/editor/core/cm/logAppend";
 import { caretExtension, fontZoom, setFontZoom, softWrapActive, stepFontZoom } from "@/editor/core/cm/prefs";
 import { fontExtension, heavyExtension, lineNumbersExtension, prefsOf } from "@/editor/core/cm/setup";
-import { openideaTheme } from "@/editor/core/cm/theme";
+import { openideaTheme, textCursorFor } from "@/editor/core/cm/theme";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
 import { editorPrefs } from "@/platform/editorSettings";
 import { tx } from "@/platform/i18n";
@@ -30,6 +30,7 @@ import { editorService, type EditorInput } from "@/workbench/contributions";
 import { isRunning } from "./model";
 import { connectionState, endpointOf, errorMessage, useServices } from "./store";
 import { wheelZoomStep } from "@/platform/wheelZoom";
+import { usePlatform } from "@/platform/platformInfo";
 
 export const DOCKER_LOG_EDITOR_KIND = "dockerLog";
 
@@ -201,6 +202,7 @@ function DockerLogEditorBody({ input, data }: { input: EditorInput; data: Docker
           fontZoom,
           wheelZoom,
           caretRowHighlight,
+          textCursorFor(usePlatform.getState().os),
           openideaTheme,
           highlightSpecialChars(),
           syntaxHighlighting(openideaHighlightStyle),
@@ -447,8 +449,8 @@ function DockerLogEditorBody({ input, data }: { input: EditorInput; data: Docker
   return (
     <div ref={rootRef} className={logStyles.pane} onKeyDown={onKeyDown}>
       <div className={logStyles.toolbar}>
-        <Toggle checked={timestamps} onChange={setTimestamps} label="Timestamps" aria-label="Timestamps" />
-        <Toggle checked={wrap} onChange={setWrap} label="Soft-wrap" aria-label="Soft-wrap" />
+        <Toggle checked={timestamps} onChange={setTimestamps} label={tx("Timestamps")} aria-label={tx("Timestamps")} />
+        <Toggle checked={wrap} onChange={setWrap} label={tx("Soft-wrap")} aria-label={tx("Soft-wrap")} />
         <span className={logStyles.flex} />
         <IconButton icon="search" size="small" title="Find in Logs" onClick={openFind} />
         <IconButton icon="scroll-to-end" size="small" title="Scroll to End" pressed={follow} onClick={toggleFollow} />

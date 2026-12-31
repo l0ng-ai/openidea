@@ -215,6 +215,22 @@ fn hono_and_elysia_run_without_prompting() {
     assert!(!elysia.after[0].applies(&values));
 }
 
+/// `gleam new` writes either target with Gleam alone: neither Erlang nor Node.js is required.
+#[test]
+fn gleam_creates_either_target_with_gleam_alone() {
+    let def = def("gleam").unwrap();
+    let mut values = with_defaults(&def, "web-demo", &Values::new());
+    values.insert("target".into(), "javascript".into());
+    values.insert("package".into(), "web_app".into());
+    assert_eq!(argv(&def.steps[0], &values), ["gleam", "new", ".", "--name", "web_app", "--template", "javascript"]);
+    for target in ["erlang", "javascript"] {
+        values.insert("target".into(), target.into());
+        let required: Vec<&str> =
+            def.requires.iter().filter(|r| matches(&r.when, &values)).map(|r| r.program.as_str()).collect();
+        assert_eq!(required, ["gleam"], "{target}");
+    }
+}
+
 #[test]
 fn conditional_arguments() {
     let def = def("python").unwrap();
@@ -255,6 +271,11 @@ fn dotnet_pins_the_sdk_and_creates_a_solution() {
     assert_eq!(pin, None);
     assert_eq!(lines, ["dotnet new console --name Shop --output . --language C#", "dotnet new gitignore"]);
 
+    // A project for an open solution: no solution, pin or .gitignore of its own.
+    let (pin, lines) = render(&[("solution", "existing"), ("sdk", "8.0.404")]);
+    assert_eq!(pin, None);
+    assert_eq!(lines, ["dotnet new console --name Shop --output . --language C#"]);
+
     // With the installed templates listed, the chosen template's options follow, and the fixed
     // language field (hidden then, so it renders empty) is replaced by the template's own.
     let (_, lines) = render(&[
@@ -283,6 +304,7 @@ fn dotnet_pins_the_sdk_and_creates_a_solution() {
     assert_eq!(folder(&[("solution-name", "Store")]), "Store");
     assert_eq!(folder(&[]), "Shop");
     assert_eq!(folder(&[("solution", "false")]), "Shop");
+    assert_eq!(folder(&[("solution", "existing")]), "Shop");
     assert_eq!(folder(&[("solution-name", " ")]), "Shop");
 }
 
@@ -442,6 +464,28 @@ fn versions_and_ansi() {
 }
 
 #[test]
+fn a_new_project_never_replaces_a_folder_even_if_it_fills_during_generation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("site");
+    let req = request("html", tmp.path(), "site", &[]);
+    let cancel = CancellationToken::new();
+    let race = |_: ScaffoldEvent| {
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("notes.txt"), "mine").unwrap();
+    };
+    assert!(create_new(&req, None, &cancel, &race).is_err());
+    assert_eq!(std::fs::read_dir(&target).unwrap().count(), 1);
+    assert_eq!(std::fs::read_to_string(target.join("notes.txt")).unwrap(), "mine");
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+
+    std::fs::remove_file(target.join("notes.txt")).unwrap();
+    assert!(create_new(&req, None, &cancel, &|_| panic!("generator started")).is_err());
+    // The local wizard can still use an existing empty folder.
+    create(&req, None, &cancel, &|_| {}).unwrap();
+    assert!(target.join("index.html").is_file());
+}
+
+#[test]
 fn taken_targets_and_free_names() {
     let tmp = tempfile::tempdir().unwrap();
     let at = |n: &str| tmp.path().join(n);
@@ -535,6 +579,34 @@ fn cpp_projects_are_executables_or_libraries() {
     let (_tmp, dir) = create_template("cpp", "My Lib", &[("lang", "c"), ("kind", "executable")]);
     assert_eq!(tree(&dir), [".gitignore", "CMakeLists.txt", "src/main.c"]);
     assert!(read(&dir, "CMakeLists.txt").ends_with("\nadd_executable(my_lib src/main.c)\n"));
+}
+
+#[test]
+fn names_that_are_not_identifiers_still_compile() {
+    let read = |dir: &Path, file: &str| std::fs::read_to_string(dir.join(file)).unwrap().replace("\r\n", "\n");
+
+    for (name, file, namespace) in [("3d-engine", "3d_engine", "lib3d_engine"), ("new", "new", "libnew")] {
+        let (_tmp, dir) = create_template("cpp", name, &[("kind", "library")]);
+        let (open, close) = (format!("\nnamespace {namespace} {{\n"), format!("}} // namespace {namespace}\n"));
+        for source in [read(&dir, &format!("include/{file}.h")), read(&dir, &format!("src/{file}.cpp"))] {
+            assert!(source.contains(&open) && source.ends_with(&close), "{source}");
+        }
+        let (_tmp, dir) = create_template("cpp", name, &[("lang", "c"), ("kind", "library")]);
+        assert_eq!(
+            read(&dir, &format!("include/{file}.h")),
+            format!("#pragma once\n\nvoid {namespace}_hello(void);\n")
+        );
+        assert!(read(&dir, &format!("src/{file}.c")).contains(&format!("\nvoid {namespace}_hello(void) {{\n")));
+    }
+
+    let (_tmp, dir) = create_template("java", "switch", &[]);
+    assert!(read(&dir, "pom.xml").contains("<artifactId>switch</artifactId>"));
+    assert!(read(&dir, "src/main/java/com/example/switch_/Main.java").starts_with("package com.example.switch_;"));
+    // `in` is a keyword in Kotlin alone.
+    for (generator, main) in [("java", "java/in/co/acme/app/Main.java"), ("kotlin", "kotlin/in_/co/acme/app/Main.kt")] {
+        let (_tmp, dir) = create_template(generator, "app", &[("group", "in.co.acme")]);
+        assert!(dir.join("src/main").join(main).is_file(), "{:?}", tree(&dir));
+    }
 }
 
 fn apple_project(generator: &str, platform: &str, testing: &str) -> (tempfile::TempDir, PathBuf) {

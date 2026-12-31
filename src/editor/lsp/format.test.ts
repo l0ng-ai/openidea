@@ -24,17 +24,26 @@ import {
   formatDocument,
   formatOptionsOf,
   formattedLines,
+  reformatCode,
 } from "./format";
+import { setReformatChangedTextOnly } from "./reformatScope";
 import { formatsOnSave, registerFormatOnSave, ruffFixesOnSave } from "./actions";
 import * as lsp from "./lsp";
 import { setInvokeRoute } from "@/platform/tauriCore";
+import { useLspPopup } from "./popupStore";
+import * as popupStore from "./popupStore";
 
 const ruffFix = vi.hoisted(() => vi.fn());
+const lineHunks = vi.hoisted(() => vi.fn());
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
   return {
     ...real,
-    commands: { ...real.commands, ruffFix: (...args: unknown[]) => ruffFix(...args) },
+    commands: {
+      ...real.commands,
+      ruffFix: (...args: unknown[]) => ruffFix(...args),
+      vcsLineHunks: (...args: unknown[]) => lineHunks(...args),
+    },
   };
 });
 
@@ -94,6 +103,51 @@ describe("formattedLines", () => {
         { from: lineStart(1), to: lineStart(1) + 1, insert: "f" },
       ]),
     ).toBe(3);
+  });
+});
+
+describe("Reformat File with Rearrange entries", () => {
+  afterEach(() => {
+    useLspPopup.setState({ popup: null });
+  });
+
+  it("optimizes imports, rearranges a Java whole file and then formats it", async () => {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "class A {}\n",
+        extensions: [lsp.lspDoc.of({ doc: 1, path: "/p/A.java", language: "java", uiMode: null, readOnly: false })],
+      }),
+    });
+    const calls: string[] = [];
+    const optimizeImports = vi.fn(async () => {
+      calls.push("imports");
+    });
+    const rearrange = vi.fn(async () => {
+      calls.push("rearrange");
+    });
+    const formatting = vi.spyOn(commands, "lspFormat").mockImplementation(async () => {
+      calls.push("format");
+      return { status: "ok", data: [] };
+    });
+    try {
+      setInvokeRoute(async (cmd) => {
+        if (cmd === "vcs_line_hunks") return { status: "error", error: { kind: "unavailable", message: "no VCS" } };
+        throw new Error(`Unexpected invoke ${cmd}`);
+      });
+      const reformatDialog = vi.spyOn(await import("./format"), "reformatDialog");
+      await reformatDialog(view, { optimizeImports, rearrange });
+      expect(reformatDialog).toHaveBeenCalled();
+      const requested = popupStore.useLspPopup.getState().popup;
+      if (requested?.kind !== "reformat") throw new Error("Reformat File did not open");
+      expect(requested.canRearrange).toBe(true);
+      requested.onRun({ selectionOnly: false, changedTextOnly: false, optimizeImports: true, rearrange: true });
+      await vi.waitFor(() => expect(formatting).toHaveBeenCalled());
+      expect(calls).toEqual(["imports", "rearrange", "format"]);
+    } finally {
+      setInvokeRoute(null);
+      view.destroy();
+      formatting.mockRestore();
+    }
   });
 });
 
@@ -287,6 +341,27 @@ describe("formatting given ranges (Only VCS changed text)", () => {
       expect(view.state.doc.toString()).toBe(["a =  1", "b  =  2", "c =  3"].join("\n"));
     } finally {
       view.destroy();
+    }
+  });
+
+  // #11923: Reformat Code reuses "Only VCS changed text" as last chosen, as IDEA does.
+  it.each([
+    ["remembered, in version control", true, true, ["a  =  1", "b =  2", "c  =  3"]],
+    ["remembered, outside version control", true, false, ["a =  1", "b =  2", "c =  3"]],
+    ["not remembered", false, true, ["a =  1", "b =  2", "c =  3"]],
+  ])("Reformat Code with Only VCS changed text %s", async (_, remembered, tracked, expected) => {
+    vi.spyOn(lsp, "lspRequest").mockImplementation(async () => wholeFile());
+    setReformatChangedTextOnly(remembered);
+    lineHunks.mockImplementation(async () =>
+      tracked ? { status: "ok", data: [{ start: 1, lines: 1 }] } : { status: "error", error: { kind: "unavailable" } },
+    );
+    const view = viewOf();
+    try {
+      await reformatCode(view);
+      expect(view.state.doc.toString()).toBe(expected.join("\n"));
+    } finally {
+      view.destroy();
+      setReformatChangedTextOnly(false);
     }
   });
 
@@ -505,6 +580,46 @@ describe("Reformat Code in a view shown as a file (a merge result)", () => {
     expect(results.map((r) => r.applied)).toEqual([false, false]);
     views.forEach((view) => view.destroy());
     expect(formatText).not.toHaveBeenCalled();
+  });
+
+  it("coalesces many single-line edits on a long minified JSON line before dispatching", async () => {
+    // Reproduces #15722: applying thousands of fine-grained token edits to a single long line
+    // causes O(E * L) memory blowup inside CodeMirror's `ChangeSet.apply`.
+    const items = Array.from({ length: 400 }, (_, i) => ({
+      id: i,
+      name: `item_${i}`,
+      tags: ["alpha", "beta"],
+      meta: { score: i, ok: i % 2 === 0 },
+    }));
+    const raw = JSON.stringify({ data: items });
+    const formatted = JSON.stringify({ data: items }, null, 2);
+    const edits: TextEdit[] = [];
+    for (let ri = 0, fi = 0; ri < raw.length && fi < formatted.length;) {
+      if (raw[ri] === formatted[fi]) {
+        ri++;
+        fi++;
+        continue;
+      }
+      const start = fi;
+      while (fi < formatted.length && (formatted[fi] === "\n" || formatted[fi] === " ")) fi++;
+      edits.push({
+        range: { start: { line: 0, col: ri }, end: { line: 0, col: ri } },
+        new_text: formatted.slice(start, fi),
+      });
+    }
+    expect(edits.length).toBeGreaterThan(5_000);
+
+    vi.spyOn(commands, "lspFormatText").mockResolvedValue({ status: "ok", data: edits });
+    const view = new EditorView({
+      state: EditorState.create({ doc: raw, extensions: formatAsFile.of("/p/big.json") }),
+    });
+    try {
+      const result = await formatDocument(view, { explicit: false });
+      expect(result).toEqual({ applied: true, changes: 1, lines: formatted.split("\n").length });
+      expect(view.state.doc.toString()).toBe(formatted);
+    } finally {
+      view.destroy();
+    }
   });
 });
 

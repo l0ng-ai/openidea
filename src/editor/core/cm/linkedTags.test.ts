@@ -1,16 +1,23 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { syntaxTree } from "@codemirror/language";
 import { history, isolateHistory, redo, undo } from "@codemirror/commands";
 import { html } from "@codemirror/lang-html";
 import { javascript } from "@codemirror/lang-javascript";
+import { languages } from "@codemirror/language-data";
 import { linkedTags } from "./linkedTags";
 import { prefsExtension } from "./prefs";
 import { angular } from "./angular";
 import { astro } from "./astro";
 import { django } from "./django";
+import { freemarker } from "./freemarker";
+import { jinjaHtml } from "./jinja";
+import { gsp } from "./gsp";
 import { jsp } from "./jsp";
 import { razor } from "./razor";
+import { svelte } from "./svelte";
+import { twig } from "./twig";
 import { vueLanguage } from "./vue";
 import { validateEditorExtras } from "@/platform/editorSettings";
 
@@ -196,13 +203,69 @@ describe("linked html tags", () => {
   });
 
   it("does not follow structural characters typed at the name's edge", () => {
-    // `/` would make the open tag self-closing; `>` would end it: neither extends the name.
+    // `/` would make the open tag self-closing; `>` would end it; `?`/`!` start PI/comment/CDATA.
     const v = make("<div|></div>");
     type(v, "/");
     expect(v.state.doc.toString()).toBe("<div/></div>");
     const closing = make("<div>content</di|v>");
     type(closing, ">");
     expect(closing.state.doc.toString()).toBe("<div>content</di>v>");
+    for (const ch of ["?", "!", "[", ",", "#", "@", "$", "%", "*"]) {
+      const w = make("<|div>content</div>");
+      type(w, ch);
+      expect(w.state.doc.toString()).toBe(`<${ch}div>content</div>`);
+      backspace(w);
+      expect(w.state.doc.toString()).toBe("<div>content</div>");
+    }
+    for (const ch of ["1", "-", "."]) {
+      const w = make("<|div>content</div>");
+      type(w, ch);
+      expect(w.state.doc.toString()).toBe(`<${ch}div>content</div>`);
+      backspace(w);
+      expect(w.state.doc.toString()).toBe("<div>content</div>");
+    }
+    for (const ch of [",", "#", "@", "$", "%", "*"]) {
+      const w = make("<div|>content</div>");
+      type(w, ch);
+      expect(w.state.doc.toString()).toBe(`<div${ch}>content</div>`);
+      backspace(w);
+      expect(w.state.doc.toString()).toBe("<div>content</div>");
+    }
+  });
+
+  it("preserves Unicode combining marks in HTML tag names", () => {
+    const v = make("<cafe|>x</cafe>");
+    type(v, "\u0301");
+    expect(v.state.doc.toString()).toBe("<cafe\u0301>x</cafe\u0301>");
+  });
+
+  it("does not extend the outer document when editing an unclosed tag inside a closed nested script mount", () => {
+    const tail = "<section><p>some text content here for testing</p></section>\n".repeat(8000);
+    for (const mime of ["text/html", "text/typescript-jsx"]) {
+      const inner = mime === "text/html" ? "<unclosed|>hi" : "const a = <unclosed|>hi;";
+      const doc = `<script type="${mime}">${inner}</script>\n${tail}`;
+      const v = make(doc);
+      const before = syntaxTree(v.state).length;
+      type(v, "x");
+      expect(syntaxTree(v.state).length, mime).toBeLessThan(before + 4096);
+    }
+  });
+
+  it("restores an emptied HTML tag pair on the next edit and undoes as one step", () => {
+    const v = make('<div| class="a">x</div>', history());
+    for (let i = 0; i < 3; i++) backspace(v);
+    expect(show(v)).toBe('<| class="a">x</>');
+    v.dispatch({ annotations: isolateHistory.of("after") });
+    for (const ch of "span") type(v, ch);
+    expect(show(v)).toBe('<span| class="a">x</span>');
+    expect(undo(v)).toBe(true);
+    expect(show(v)).toBe('<| class="a">x</>');
+    expect(redo(v)).toBe(true);
+    expect(show(v)).toBe('<span| class="a">x</span>');
+    // Pre-existing malformed `<>x</>` is never treated as a JSX fragment in HTML.
+    const stray = make("<|>x</>");
+    type(stray, "p");
+    expect(stray.state.doc.toString()).toBe("<p>x</>");
   });
 
   // #5314: removing a tag piece by piece is a deletion, not a rename. Once its `>` (or `</`)
@@ -293,14 +356,18 @@ describe("linked html tags", () => {
     expect(v.state.doc.toString()).toBe("<divx></divx>");
   });
 
-  // Every mode whose outer parser is `@lezer/html`: renaming an opening tag follows into
-  // the closing one (prefs.ts enables the filter for exactly these language ids).
+  // Every mode backed by `@lezer/html`: renaming an opening tag follows into
+  // the closing one (prefs.ts enables the filter for these language ids).
   describe("in the html-based modes", () => {
     const modes: [string, () => Extension][] = [
       ["Vue", () => vueLanguage()],
+      ["Svelte", () => svelte()],
       ["Angular Template", () => angular()],
       ["JSP", () => jsp()],
+      ["GSP", () => gsp()],
       ["Django Template", () => django()],
+      ["Twig", () => twig()],
+      ["FreeMarker", () => freemarker()],
       ["Razor", () => razor()],
       ["Astro", () => astro()],
     ];
@@ -318,6 +385,270 @@ describe("linked html tags", () => {
         expect(v.state.doc.toString()).toBe('<div class="a">x');
       });
     }
+
+    it("renames Svelte special and member tags while leaving scripts alone", () => {
+      const special = makeWith([svelte(), linkedTags], "<svelte:head|>x</svelte:head>");
+      type(special, "s");
+      expect(special.state.doc.toString()).toBe("<svelte:heads>x</svelte:heads>");
+      const comp = makeWith([svelte(), linkedTags], "<Widget.Sub|>x</Widget.Sub>");
+      type(comp, "s");
+      expect(comp.state.doc.toString()).toBe("<Widget.Subs>x</Widget.Subs>");
+      const script = makeWith([svelte(), linkedTags], '<script lang="ts">const ok = a < b|;</script>');
+      type(script, "1");
+      expect(script.state.doc.toString()).toBe('<script lang="ts">const ok = a < b1;</script>');
+    });
+
+    it("leaves FreeMarker directives and macros alone while renaming HTML inside them", () => {
+      const dir = makeWith([freemarker(), linkedTags], "<#if| x><div>a</div></#if>");
+      type(dir, "s");
+      expect(dir.state.doc.toString()).toBe("<#ifs x><div>a</div></#if>");
+      const macro = makeWith([freemarker(), linkedTags], "<@card|><span>a</span></@card>");
+      type(macro, "s");
+      expect(macro.state.doc.toString()).toBe("<@cards><span>a</span></@card>");
+      const inner = makeWith([freemarker(), linkedTags], "<#if x><div|>a</div></#if>");
+      type(inner, "s");
+      expect(inner.state.doc.toString()).toBe("<#if x><divs>a</divs></#if>");
+      // Typing `#` or `@` at a tag start does not corrupt the closing tag and backspaces cleanly.
+      for (const ch of ["#", "@"]) {
+        const w = makeWith([freemarker(), linkedTags], "<|div>a</div>");
+        type(w, ch);
+        expect(w.state.doc.toString()).toBe(`<${ch}div>a</div>`);
+        backspace(w);
+        expect(w.state.doc.toString()).toBe("<div>a</div>");
+      }
+    });
+
+    it("renames and restores root tags past the initial parse frontier across all overlay HTML modes", async () => {
+      const php = await languages.find((l) => l.name === "PHP")!.load();
+      const overlayCases: [string, Extension, string][] = [
+        ["PHP", php, `<main|>\n${"<section><?php echo $item->name; ?></section>\n".repeat(250)}</main>`],
+        ["Twig", twig(), `<main|>\n${"<section>{% if ok %}{{ item.name }}{% endif %}</section>\n".repeat(500)}</main>`],
+        [
+          "Jinja HTML",
+          jinjaHtml(),
+          `<main|>\n${"<section>{% if ok %}{{ item.name }}{% endif %}</section>\n".repeat(500)}</main>`,
+        ],
+        [
+          "Django",
+          django(),
+          `<main|>\n${"<section>{% if ok %}{{ item.name }}{% endif %}</section>\n".repeat(500)}</main>`,
+        ],
+        [
+          "FreeMarker",
+          freemarker(),
+          `<main|>\n${"<section><#if ok>${item.name}</#if></section>\n".repeat(500)}</main>`,
+        ],
+        ["JSP", jsp(), `<main|>\n${"<section><% out.print(x); %></section>\n".repeat(500)}</main>`],
+        ["GSP", gsp(), `<main|>\n${"<section>${item.name}</section>\n".repeat(700)}</main>`],
+        ["Razor", razor(), `<main|>\n${"<section>@if (ok) { <span>x</span> }</section>\n".repeat(500)}</main>`],
+        ["Astro", astro(), `<main|>\n${"<section>{item.name}</section>\n".repeat(700)}</main>`],
+      ];
+      for (const [label, ext, doc] of overlayCases) {
+        const v = makeWith([ext, linkedTags], doc);
+        type(v, "s");
+        expect(v.state.doc.toString().endsWith("</mains>"), `${label} rename`).toBe(true);
+
+        const emptyDoc = doc.replace("<main|>", "<[main]>");
+        const w = makeWith([ext, linkedTags], emptyDoc);
+        backspace(w);
+        expect(w.state.doc.toString().endsWith("</>"), `${label} empty`).toBe(true);
+        type(w, "article");
+        expect(w.state.doc.toString().endsWith("</article>"), `${label} restore`).toBe(true);
+      }
+
+      // Consecutive character-by-character typing stays in sync even on ~115 KB overlay files
+      // where `LanguageState.apply` can interrupt `parseMixed` within its 20 ms budget.
+      const largeOverlays: [string, Extension, string][] = [
+        [
+          "Twig 119KB",
+          twig(),
+          `<main|>\n${"<section>{% if ok %}{{ item.name }}{% endif %}</section>\n".repeat(2100)}</main>`,
+        ],
+        ["Razor 117KB", razor(), `<main|>\n${"<section>@if (ok) { <span>x</span> }</section>\n".repeat(2500)}</main>`],
+      ];
+      for (const [label, ext, doc] of largeOverlays) {
+        const v = makeWith([ext, linkedTags], doc);
+        for (const ch of "abc") type(v, ch);
+        expect(v.state.doc.toString().endsWith("</mainabc>"), label).toBe(true);
+      }
+    });
+
+    it("restores the pair when the initial parse stopped before the opening tag", async () => {
+      const php = await languages.find((l) => l.name === "PHP")!.load();
+      const doc = `<[main]>\n${"<section><?php echo $item->name; ?></section>\n".repeat(250)}</main>`;
+      const realNow = Date.now;
+      let clock = 0;
+      let w;
+      try {
+        // Advance the clock past the 20 ms init parse budget so the initial tree is nearly empty.
+        Date.now = () => realNow() + ++clock * 100;
+        w = makeWith([php, linkedTags], doc);
+      } finally {
+        Date.now = realNow;
+      }
+      backspace(w);
+      expect(w.state.doc.toString().endsWith("</>"), "PHP empty").toBe(true);
+      type(w, "article");
+      expect(w.state.doc.toString().endsWith("</article>"), "PHP restore").toBe(true);
+    });
+
+    it("renames HTML inside PHP templates while leaving PHP code and strings alone", async () => {
+      const php = await languages.find((l) => l.name === "PHP")!.load();
+      const tpl = makeWith([php, linkedTags], '<div| class="<?= $cls ?>"><?php echo $x; ?></div>');
+      type(tpl, "s");
+      expect(tpl.state.doc.toString()).toBe('<divs class="<?= $cls ?>"><?php echo $x; ?></divs>');
+      const str = makeWith([php, linkedTags], '<?php echo "<div|>a</div>"; ?>');
+      type(str, "s");
+      expect(str.state.doc.toString()).toBe('<?php echo "<divs>a</div>"; ?>');
+      const docblock = makeWith([php, linkedTags], "<?php /** @var array<int|, string> */ $a = $x < $y; ?>");
+      type(docblock, "s");
+      expect(docblock.state.doc.toString()).toBe("<?php /** @var array<ints, string> */ $a = $x < $y; ?>");
+    });
+  });
+
+  describe("in XML", () => {
+    const loadXml = () => languages.find((l) => l.name === "XML")!.load();
+
+    it("renames matching opening and closing tags in both directions", async () => {
+      const xml = await loadXml();
+      const open = makeWith(
+        [xml, linkedTags, history()],
+        "<dependency>\n  <groupId|>com.example</groupId>\n</dependency>",
+      );
+      type(open, "s");
+      expect(show(open)).toBe("<dependency>\n  <groupIds|>com.example</groupIds>\n</dependency>");
+      expect(undo(open)).toBe(true);
+      expect(open.state.doc.toString()).toBe("<dependency>\n  <groupId>com.example</groupId>\n</dependency>");
+
+      const close = makeWith([xml, linkedTags], "<dependency>\n  <groupId>com.example</group|Id>\n</dependency>");
+      type(close, "X");
+      expect(show(close)).toBe("<dependency>\n  <groupXId>com.example</groupX|Id>\n</dependency>");
+    });
+
+    it("renames namespaced, dotted, and hyphenated XML tag names", async () => {
+      const xml = await loadXml();
+      const ns = makeWith([xml, linkedTags], '<ns:foo| attr="1"><ns:bar/></ns:foo>');
+      type(ns, "2");
+      expect(ns.state.doc.toString()).toBe('<ns:foo2 attr="1"><ns:bar/></ns:foo2>');
+
+      const prefix = makeWith([xml, linkedTags], "<xs|:element>x</xs:element>");
+      type(prefix, "d");
+      expect(prefix.state.doc.toString()).toBe("<xsd:element>x</xsd:element>");
+
+      const dotted = makeWith([xml, linkedTags], "<android.widget.Button|>ok</android.widget.Button>");
+      type(dotted, "2");
+      expect(dotted.state.doc.toString()).toBe("<android.widget.Button2>ok</android.widget.Button2>");
+
+      const combining = makeWith([xml, linkedTags], "<\u0915|>x</\u0915>");
+      type(combining, "\u093E");
+      expect(combining.state.doc.toString()).toBe("<\u0915\u093E>x</\u0915\u093E>");
+
+      // Full-name paste replacement rejects multi-separator names, matching emptyPairs validation.
+      const invalidPaste = makeWith([xml, linkedTags], "<[foo]>x</foo>");
+      type(invalidPaste, "a:b:c");
+      expect(invalidPaste.state.doc.toString()).toBe("<a:b:c>x</foo>");
+
+      const invalidJsxPaste = makeWith([javascript({ jsx: true, typescript: true }), linkedTags], "<[Foo]>x</Foo>");
+      type(invalidJsxPaste, "a:b.c");
+      expect(invalidJsxPaste.state.doc.toString()).toBe("<a:b.c>x</Foo>");
+    });
+
+    it("restores an emptied XML tag pair from either side, with or without attributes, and undoes as one step", async () => {
+      const xml = await loadXml();
+      const fromOpen = makeWith(
+        [xml, linkedTags, history()],
+        '<[dependency] scope="test"><groupId>a</groupId></dependency>',
+      );
+      backspace(fromOpen);
+      expect(show(fromOpen)).toBe('<| scope="test"><groupId>a</groupId></>');
+      fromOpen.dispatch({ annotations: isolateHistory.of("after") });
+      type(fromOpen, "plugin");
+      expect(show(fromOpen)).toBe('<plugin| scope="test"><groupId>a</groupId></plugin>');
+      expect(undo(fromOpen)).toBe(true);
+      expect(show(fromOpen)).toBe('<| scope="test"><groupId>a</groupId></>');
+      expect(redo(fromOpen)).toBe(true);
+      expect(show(fromOpen)).toBe('<plugin| scope="test"><groupId>a</groupId></plugin>');
+
+      const fromClose = makeWith([xml, linkedTags], "<groupId>a</[groupId]>");
+      backspace(fromClose);
+      expect(show(fromClose)).toBe("<>a</|>");
+      type(fromClose, "ns:artifact-id");
+      expect(show(fromClose)).toBe("<ns:artifact-id>a</ns:artifact-id|>");
+
+      // Invalid start characters (digit, `?`, `!`) do not mirror into an emptied pair.
+      const invalid = makeWith([xml, linkedTags], "<[foo]>x</foo>");
+      backspace(invalid);
+      type(invalid, "1");
+      expect(invalid.state.doc.toString()).toBe("<1>x</>");
+    });
+
+    it("skips self-closing tags, mismatches, incomplete tags, CDATA, comments, PI, and structural chars", async () => {
+      const xml = await loadXml();
+      for (const [doc, insert, expected] of [
+        ["<item|/>", "s", "<items/>"],
+        ["<foo|>x</bar>", "s", "<foos>x</bar>"],
+        ["<Foo|>x</foo>", "s", "<Foos>x</foo>"],
+        ["<foo|>x</foo", "s", "<foos>x</foo"],
+        ["<root><!-- <a|>x</a> --></root>", "b", "<root><!-- <ab>x</a> --></root>"],
+        ['<?xml| version="1.0"?><root/>', "s", '<?xmls version="1.0"?><root/>'],
+        ["<|foo>x</foo>", "?", "<?foo>x</foo>"],
+        ["<|foo>x</foo>", "!", "<!foo>x</foo>"],
+        ["<|>x</>", "p", "<p>x</>"],
+      ] as const) {
+        const v = makeWith([xml, linkedTags], doc);
+        type(v, insert);
+        expect(v.state.doc.toString(), `${doc} + ${insert}`).toBe(expected);
+      }
+
+      // CDATA contains `[` and `]`, so construct its state directly without `makeWith`'s selection markers.
+      const cdataDoc = "<root><![CDATA[<a>x</a>]]></root>";
+      const cdataAt = cdataDoc.indexOf("<a>") + 2;
+      const cdataView = new EditorView({
+        state: EditorState.create({
+          doc: cdataDoc,
+          selection: EditorSelection.cursor(cdataAt),
+          extensions: [xml, linkedTags],
+        }),
+        parent: document.body,
+      });
+      views.push(cdataView);
+      type(cdataView, "b");
+      expect(cdataView.state.doc.toString()).toBe("<root><![CDATA[<ab>x</a>]]></root>");
+
+      const del = makeWith([xml, linkedTags], "<groupId>a</groupId>|");
+      for (let i = 0; i < "</groupId>".length; i++) backspace(del);
+      expect(del.state.doc.toString()).toBe("<groupId>a");
+    });
+
+    it("renames and restores a root tag across a large XML document beyond the initial parse frontier", async () => {
+      const xml = await loadXml();
+      const body = "  <dependency><groupId>com.example</groupId></dependency>\n".repeat(1000);
+      const v = makeWith([xml, linkedTags], `<project|>\n${body}</project>`);
+      type(v, "s");
+      expect(v.state.doc.toString().endsWith("</projects>")).toBe(true);
+
+      const emptied = makeWith([xml, linkedTags], `<[project]>\n${body}</project>`);
+      backspace(emptied);
+      expect(emptied.state.doc.toString().endsWith("</>")).toBe(true);
+      type(emptied, "model");
+      expect(emptied.state.doc.toString().endsWith("</model>")).toBe(true);
+    });
+
+    it("keeps extra parsing bounded when typing repeatedly inside an unclosed tag in a huge document", async () => {
+      const xml = await loadXml();
+      const huge = `<unclosed|>\n${"  <dependency><groupId>com.example</groupId></dependency>\n".repeat(9000)}`;
+      const v = makeWith([xml, linkedTags], huge);
+      for (let i = 0; i < 6; i++) type(v, "x");
+      // The quantized 128 KiB horizon must never cumulatively march across a 500 KB+ file.
+      expect(syntaxTree(v.state).length).toBeLessThan(200 * 1024);
+
+      // Adding a closing tag outside the opening tag invalidates the unclosed cache immediately.
+      const line1End = v.state.doc.line(1).to;
+      v.dispatch({ changes: { from: line1End, to: line1End, insert: "</unclosedxxxxxx>" } });
+      v.dispatch({ selection: { anchor: v.state.doc.line(1).text.indexOf(">") } });
+      type(v, "y");
+      expect(v.state.doc.line(1).text).toBe("<unclosedxxxxxxy></unclosedxxxxxxy>");
+    });
   });
 
   describe("in JSX / TSX", () => {
@@ -403,11 +734,62 @@ describe("linked html tags", () => {
     });
 
     it("links tags for the html-based language ids", () => {
-      for (const language of ["vue", "jsp", "django-html", "astro"]) {
+      for (const language of [
+        "vue",
+        "svelte",
+        "jsp",
+        "gsp",
+        "django-html",
+        "jinja-html",
+        "gohtml",
+        "twig",
+        "freemarker",
+        "php",
+        "astro",
+        "razor",
+      ]) {
         const v = prefs(language);
         type(v, "s");
         expect(v.state.doc.toString()).toBe("<divs></divs>");
       }
+    });
+
+    it("links tags for XML, Avalonia XAML, and UXML and honors simultaneousTagEditing", async () => {
+      const xml = await languages.find((l) => l.name === "XML")!.load();
+      for (const language of ["xml", "axaml", "uxml"]) {
+        const v = makeWith(
+          [
+            xml,
+            prefsExtension({
+              prefs: validateEditorExtras({ smartKeys: {} }),
+              path: "",
+              showWhitespace: false,
+              hardWrapAt: 120,
+              readOnly: false,
+              language,
+            }),
+          ],
+          "<item|>x</item>",
+        );
+        type(v, "s");
+        expect(v.state.doc.toString(), language).toBe("<items>x</items>");
+      }
+      const off = makeWith(
+        [
+          xml,
+          prefsExtension({
+            prefs: validateEditorExtras({ smartKeys: { simultaneousTagEditing: false } }),
+            path: "",
+            showWhitespace: false,
+            hardWrapAt: 120,
+            readOnly: false,
+            language: "xml",
+          }),
+        ],
+        "<item|>x</item>",
+      );
+      type(off, "s");
+      expect(off.state.doc.toString()).toBe("<items>x</item>");
     });
 
     it("links tags for JSX / TSX", () => {
@@ -749,5 +1131,77 @@ describe("JSX fragment to element", () => {
 
   it("leaves a child's position alone", () => {
     expect(run("const a = <>|</>;", "x")).toBe("const a = <>x</>;");
+  });
+});
+
+describe("when parsing runs out of time", () => {
+  // Every time-limited parse finds its budget already spent after one step, as on a busy machine.
+  const slowClock = () => {
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => (now += 100));
+  };
+  afterEach(() => void vi.restoreAllMocks());
+
+  const jsx = javascript({ jsx: true, typescript: true });
+  const vue = vueLanguage();
+
+  it.each([
+    ["an HTML opening tag", html(), '<div| class="a">x</div>', '<divs| class="a">x</divs>'],
+    ["an HTML closing tag", html(), '<div class="a">x</div|>', '<divs class="a">x</divs|>'],
+    ["a nested HTML tag", html(), "<b><b|><b></b></b></b>", "<b><bs|><b></b></bs></b>"],
+    ["a Vue template tag", vue, "<template><p|>x</p></template>", "<template><ps|>x</ps></template>"],
+    ["a JSX opening tag", jsx, "const a = <Foo| x={1}>x</Foo>;", "const a = <Foos| x={1}>x</Foos>;"],
+    [
+      "a JSX opening tag with long props",
+      jsx,
+      `const a = <Foo| x={f(${"1, ".repeat(1000)})}>x</Foo>;`,
+      `const a = <Foos| x={f(${"1, ".repeat(1000)})}>x</Foos>;`,
+    ],
+    ["a JSX closing tag", jsx, "const a = <Foo x={1}>x</Foo|>;", "const a = <Foos x={1}>x</Foos|>;"],
+    ["a JSX member name", jsx, "const a = <A.B|>x</A.B>;", "const a = <A.Bs|>x</A.Bs>;"],
+    ["a fragment's opening tag", jsx, "const a = <|>x</>;", "const a = <s|>x</s>;"],
+    ["a fragment's closing tag", jsx, "const a = <>x</|>;", "const a = <s>x</s|>;"],
+  ])("still renames both tags from %s", (_name, language, before, after) => {
+    slowClock();
+    const v = makeWith([language, linkedTags], before);
+    type(v, "s");
+    expect(show(v)).toBe(after);
+  });
+
+  it.each([
+    ["an opening tag without its `>`", html(), "<div| <b>x</b></div>", "<divs| <b>x</b></div>"],
+    ["an element without a closing tag", html(), "<div|>x", "<divs|>x"],
+    ["tags that already differ", html(), "<div|>x</p>", "<divs|>x</p>"],
+    ["a self-closing tag", jsx, "const a = <Foo| />;", "const a = <Foos| />;"],
+    ["a string", jsx, 'const a = "<b|></b>";', 'const a = "<bs|></b>";'],
+    ["an empty tag in a string", jsx, 'const a = "<|></>";', 'const a = "<s|></>";'],
+    ["a type argument", jsx, "const a = new Map<Foo|>();", "const a = new Map<Foos|>();"],
+  ])("still leaves the text alone in %s", (_name, language, before, after) => {
+    slowClock();
+    const v = makeWith([language, linkedTags], before);
+    type(v, "s");
+    expect(show(v)).toBe(after);
+  });
+
+  it("does not parse up to a distant second caret for a fragment without a pair", () => {
+    const rows = "const b = <p>some text</p>;\n".repeat(20_000);
+    const v = makeWith(
+      [EditorState.allowMultipleSelections.of(true), jsx, linkedTags],
+      `const a = <main><|></></section>;\n${rows}|`,
+    );
+    type(v, "s");
+    expect(v.state.doc.line(1).text).toBe("const a = <main><s></></section>;");
+    expect(syntaxTree(v.state).length).toBeLessThan(200 * 1024);
+  });
+
+  it("restores a pair emptied and named again", () => {
+    slowClock();
+    for (const language of [html(), jsx]) {
+      const v = makeWith([language, linkedTags], "<div|><i>x</i></div>");
+      for (let i = 0; i < 3; i++) backspace(v);
+      expect(show(v)).toBe("<|><i>x</i></>");
+      for (const ch of "main") type(v, ch);
+      expect(show(v)).toBe("<main|><i>x</i></main>");
+    }
   });
 });

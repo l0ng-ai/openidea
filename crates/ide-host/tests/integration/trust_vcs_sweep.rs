@@ -381,7 +381,6 @@ async fn restricted_vcs_commands_run_no_program_of_the_repository() {
                 result.ok().flatten().is_some_and(|review| review.paths.len() == 1 && review.paths[0].0 == file)
             }),
         ),
-        // Last: it rewrites nothing of an existing repository, but it does touch it.
         call!("vcs_refs_version", "project", vcs::vcs_refs_version(host, w, root())),
         call!("vcs_refs_version", "external", vcs::vcs_refs_version(host, w, log())),
         call!("vcs_commit_refs", "project", vcs::vcs_commit_refs(host, w, root(), vec![project.head.clone()])),
@@ -433,13 +432,15 @@ async fn restricted_vcs_commands_run_no_program_of_the_repository() {
     );
 
     assert!(executed.is_empty(), "Restricted Mode ran a program of the repository:\n{}", executed.join("\n"));
-    // Only the listings of the commit whose tree is gone have nothing to return.
+    // The listings of the commit whose tree is gone have nothing to return, and Create Git Repository
+    // leaves a `.git` that is already there alone.
     assert_eq!(
         failed,
         [
             "vcs_revision_children (missing tree)",
             "vcs_revision_files (missing tree)",
-            "vcs_revision_children (external, missing tree)"
+            "vcs_revision_children (external, missing tree)",
+            "vcs_init"
         ]
     );
 }

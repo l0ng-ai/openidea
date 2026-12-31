@@ -111,25 +111,36 @@ pub fn request_body(doc: &Document, at: Position, model: &str) -> Option<String>
     Some(body.to_string())
 }
 
-/// The suggestion in a `/v1/completions` response.
-pub fn suggestion(response: &str) -> Option<String> {
-    let v: Value = serde_json::from_str(response).ok()?;
-    let text = v["choices"][0]["text"].as_str()?.trim_end().to_owned();
-    (!text.trim().is_empty()).then_some(text)
+/// The suggestions in a `/v1/completions` response, one per choice.
+pub fn suggestions(response: &str) -> Vec<String> {
+    let Ok(v) = serde_json::from_str::<Value>(response) else { return Vec::new() };
+    let mut out: Vec<String> = Vec::new();
+    for choice in v["choices"].as_array().into_iter().flatten() {
+        let text = choice["text"].as_str().unwrap_or_default().trim_end();
+        if !text.trim().is_empty() && !out.iter().any(|t| t == text) {
+            out.push(text.to_owned());
+        }
+    }
+    out
 }
 
 impl Providers for AiCompletion {
     fn inline_completion(&mut self, doc: &Document, at: Position) -> Option<InlineSuggestion> {
+        self.inline_completions(doc, at).into_iter().next()
+    }
+
+    /// Every choice the endpoint returns, cycled with Show Next Inline Proposal.
+    fn inline_completions(&mut self, doc: &Document, at: Position) -> Vec<InlineSuggestion> {
         let c = config();
         if !c.enabled {
-            return None;
+            return Vec::new();
         }
-        let body = request_body(doc, at, &c.model)?;
+        let Some(body) = request_body(doc, at, &c.model) else { return Vec::new() };
         let mut req = HttpRequest::post(&format!("{}/v1/completions", c.endpoint.trim_end_matches('/')), body)
             .header("Content-Type", "application/json");
         if c.openai {
             if !host::secret_is_set("api-key") {
-                return None;
+                return Vec::new();
             }
             req = req.header("Authorization", "Bearer {{secret:api-key}}");
         }
@@ -137,10 +148,13 @@ impl Providers for AiCompletion {
         match host::fetch(&req) {
             Ok(r) if r.status == 200 => {
                 self.last_error = None;
-                suggestion(&r.text()).map(|insert_text| InlineSuggestion { insert_text, replace: None })
+                suggestions(&r.text())
+                    .into_iter()
+                    .map(|insert_text| InlineSuggestion { insert_text, replace: None })
+                    .collect()
             }
             // Superseded by the next keystroke: nothing to report.
-            Err(Error::Cancelled) => None,
+            Err(Error::Cancelled) => Vec::new(),
             other => {
                 let failure = other.map(|r| format!("HTTP {}: {}", r.status, head(&r.text(), 200)));
                 let msg = match &failure {
@@ -157,7 +171,7 @@ impl Providers for AiCompletion {
                     host::notify(NotificationLevel::Warning, "AI Completion", &notice);
                     self.last_notice = Some(notice);
                 }
-                None
+                Vec::new()
             }
         }
     }
@@ -212,7 +226,7 @@ impl Plugin for AiCompletion {
     }
 }
 
-register_plugin!(AiCompletion, providers);
+register_plugin!(AiCompletion, providers, inline_completions);
 
 #[cfg(test)]
 mod tests {
@@ -238,6 +252,23 @@ mod tests {
             .unwrap();
         assert_eq!(s.insert_text, "a + b");
         assert_eq!(host.requests()[0].url, "http://localhost:11434/v1/completions");
+    }
+
+    #[test]
+    fn every_choice_is_a_variant() {
+        let host = MockHost::install().with_capabilities(&["storage", "net:localhost"]);
+        host.on_fetch(|_| {
+            let body = br#"{"choices":[{"text":"a + b\n"},{"text":"  \n"},{"text":"a - b"},{"text":"a + b"}]}"#;
+            Ok(HttpResponse { status: 200, headers: vec![], body: body.to_vec() })
+        });
+        host.open_editor("/p/a.rs", "rust", "let x = ", &[]);
+        let texts: Vec<_> = host
+            .inline_completions(&mut AiCompletion::default(), Position::new(0, 8))
+            .unwrap()
+            .into_iter()
+            .map(|s| s.insert_text)
+            .collect();
+        assert_eq!(texts, ["a + b", "a - b"], "blank and repeated choices dropped");
     }
 
     #[test]

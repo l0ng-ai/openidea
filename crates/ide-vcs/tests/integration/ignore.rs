@@ -27,7 +27,10 @@ impl Fixture {
         let root = ide_core::canonicalize(tmp.path()).unwrap().join("repo");
         std::fs::create_dir(&root).unwrap();
         git(&root, &["init", "-q"]);
-        git(&root, &["config", "core.excludesFile", if cfg!(windows) { "NUL" } else { "/dev/null" }]);
+        // An empty file: newer Git for Windows refuses `NUL` here.
+        let excludes = tmp.path().join("no-excludes");
+        std::fs::write(&excludes, "").unwrap();
+        git(&root, &["config", "core.excludesFile", excludes.to_str().unwrap()]);
         Self { _tmp: tmp, root }
     }
     fn file(&self, name: &str) -> PathBuf {

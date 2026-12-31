@@ -25,7 +25,7 @@ import {
 import { notifications } from "@/workbench/contributions";
 import { confirmDialog, openDialog } from "./dialogs";
 import { formatTime } from "./model";
-import { errorMessage } from "./ops";
+import { errorMessage } from "./errorMessage";
 import { addSvnLocation, discardSvnLocation, editSvnLocation, loadSvnLocations, useSvnLocations } from "./svnLocations";
 import { joinSvnUrl, normalizeSvnUrl, validateSvnRevision } from "./svnUrls";
 import commonStyles from "./common.module.css";
