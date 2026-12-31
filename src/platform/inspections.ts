@@ -459,6 +459,9 @@ export const REGEXP_DUPLICATE_CHARACTER_INSPECTION = "builtin:regexp-duplicate-c
 /** IDEA's suspicious back reference inspection (`editor/lsp/semantic/javascript/suspiciousBackReference.ts`). */
 export const REGEXP_SUSPICIOUS_BACK_REFERENCE_PRODUCER = "regexp-suspicious-back-reference";
 export const REGEXP_SUSPICIOUS_BACK_REFERENCE_INSPECTION = "builtin:regexp-suspicious-back-reference";
+/** IDEA's octal escape inspection (`editor/lsp/semantic/javascript/octalEscape.ts`). */
+export const REGEXP_OCTAL_ESCAPE_PRODUCER = "regexp-octal-escape";
+export const REGEXP_OCTAL_ESCAPE_INSPECTION = "builtin:regexp-octal-escape";
 /** IDEA's single character alternation inspection (`editor/lsp/semantic/javascript/singleCharAlternation.ts`). */
 export const REGEXP_SINGLE_CHAR_ALTERNATION_PRODUCER = "regexp-single-char-alternation";
 export const REGEXP_SINGLE_CHAR_ALTERNATION_INSPECTION = "builtin:regexp-single-char-alternation";
@@ -1419,6 +1422,17 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports a back reference to a group that can't have matched when it is reached, in a regular expression literal in JavaScript and TypeScript: the group is defined later, as in /\\1(abc)/, is in another branch, as in /a(b)c|(xy)\\1z/, contains the reference, or is in a negative lookaround. In JavaScript such a reference matches the empty string, so the expression matches more than it says.",
     defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_OCTAL_ESCAPE_INSPECTION,
+    suppressId: "RegExpOctalEscape",
+    producer: REGEXP_OCTAL_ESCAPE_PRODUCER,
+    name: "Octal escape",
+    group: "RegExp",
+    description:
+      "Reports an octal escape in a regular expression literal in JavaScript and TypeScript, such as /\\033\\[/. It is easily confused with a back reference: /\\1/ is an octal escape only as long as the expression has no group. Alt+Enter replaces it with a hexadecimal escape: \\x1b.",
+    // As in IDEA, INFORMATION means no highlighting by default; the action is offered at the caret either way.
+    defaultLevel: "none",
   },
   {
     id: REGEXP_SINGLE_CHAR_ALTERNATION_INSPECTION,
