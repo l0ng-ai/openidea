@@ -112,20 +112,45 @@ export function hunksOverlapping(
   return out;
 }
 
+function hunkHash(text: string) {
+  let x = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) x = Math.imul(x ^ text.charCodeAt(i), 0x01000193);
+  return `${(x >>> 0).toString(36)}:${text.length}`;
+}
+
 /**
- * Identity of a changed block that survives edits elsewhere in the file: its old and
- * new text (an FNV-1a hash), plus how often the same block occurs before it.
+ * The HEAD range identifies a block across working-tree edits, even for identical changes.
+ * The content key also identifies the exact text for line exclusions and older saved selections.
  */
-export function hunkKeys(text: string, hunks: readonly Pick<LineHunk, "start" | "lines" | "oldText">[]): string[] {
+export function hunkKeys(text: string, hunks: readonly LineHunk[]): string[] {
   const seen = new Map<string, number>();
   const starts = lineStarts(text);
   return hunks.map((h) => {
-    const body = `${h.oldText}\u0000${currentHunkText(text, h, starts)}`;
-    let x = 0x811c9dc5;
-    for (let i = 0; i < body.length; i++) x = Math.imul(x ^ body.charCodeAt(i), 0x01000193);
-    const base = `${(x >>> 0).toString(36)}:${body.length}`;
+    const base = hunkHash(`${h.oldText}\u0000${currentHunkText(text, h, starts)}`);
     const n = seen.get(base) ?? 0;
     seen.set(base, n + 1);
-    return `${base}:${n}`;
+    return `${h.oldStart}:${h.oldLines}:${hunkHash(h.oldText)}|${base}:${n}`;
   });
+}
+
+/** Keep unmatched keys so a stale selection stops the commit. Only whole blocks may follow edits. */
+export function resolveHunkExclusions<T>(
+  keys: readonly string[],
+  excluded: Set<string> | undefined,
+  lines: Map<string, T> | undefined,
+) {
+  if (!excluded?.size && !lines?.size) return { excluded, lines };
+  const blocks = new Map<string, string>();
+  const legacy = new Map<string, string>();
+  for (const key of keys) {
+    const [block, content] = key.split("|");
+    if (content) {
+      blocks.set(block!, key);
+      legacy.set(content, key);
+    }
+  }
+  return {
+    excluded: excluded && new Set([...excluded].map((key) => blocks.get(key.split("|")[0]!) ?? legacy.get(key) ?? key)),
+    lines: lines && new Map([...lines].map(([key, value]) => [legacy.get(key) ?? key, value])),
+  };
 }

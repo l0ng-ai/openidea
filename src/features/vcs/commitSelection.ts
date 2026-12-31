@@ -24,7 +24,7 @@ import { dialogListChecks, useChangelists } from "./changelists";
 import { protectedAmendBranches } from "./amendTargets";
 import { inclusionChecks, stagedRepositories, stagedRepositoryScope, stagingAreaOn, statusForCommit } from "./staging";
 import { sameCommitDraft, setAmend, useCommit } from "./commitStore";
-import { currentHunkText, hunkKeys, lineStarts } from "./hunks";
+import { currentHunkText, hunkKeys, lineStarts, resolveHunkExclusions } from "./hunks";
 import { baseName, rootOf, stripSlash } from "./model";
 import { saveAll } from "./ops";
 import { currentRepo, refreshNow, useVcs, vcsKindOf, type VcsState } from "./store";
@@ -250,8 +250,7 @@ export function currentPlan(press?: CommitPress): PlannedCommit {
 
 /**
  * The included blocks of files committed partially, as hunk ranges against HEAD of the
- * text on disk (saved just before). A file whose blocks are all included again (e.g. it
- * was edited since) is committed whole.
+ * text on disk (saved just before). Unmatched exclusions require a fresh selection.
  */
 export async function partialCommitFiles(
   paths: readonly string[],
@@ -267,9 +266,13 @@ export async function partialCommitFiles(
     const hunks = await commands.vcsDiffHunks(head ?? "", text);
     const keys = hunkKeys(text, hunks);
     const starts = lineStarts(text);
-    const excluded = excludedHunks.get(path) ?? excludedHunks.get(`${path}/`);
-    const linesByHunk = excludedHunkLines.get(path) ?? excludedHunkLines.get(`${path}/`);
-    if (linesByHunk && [...linesByHunk.keys()].some((key) => !keys.includes(key))) throw staleDiff();
+    const { excluded, lines: linesByHunk } = resolveHunkExclusions(
+      keys,
+      excludedHunks.get(path) ?? excludedHunks.get(`${path}/`),
+      excludedHunkLines.get(path) ?? excludedHunkLines.get(`${path}/`),
+    );
+    const known = new Set(keys);
+    if ([...(excluded ?? []), ...(linesByHunk?.keys() ?? [])].some((key) => !known.has(key))) throw staleDiff();
     const lineHunks: PartialCommitHunk[] = [];
     const chosen = hunks.flatMap((h, i) => {
       const key = keys[i]!;
