@@ -1196,3 +1196,30 @@ fn the_docstrings_of_overrides_follow_the_change() {
         )],
     );
 }
+
+#[test]
+#[ignore = "needs rope"]
+fn descriptions_and_other_sections_are_not_parameter_entries() {
+    check(
+        &[(
+            "m.py",
+            "def load(path, limit, *rest):\n    \"\"\"Loads rows.\n\n    Args:\n        path (str): file to read\n            limit: is not this\n\n            path: neither\n        limit: how many rows\n            path: goes too\n        *rest: the others\n\n    Returns:\n        path: what was read\n    \"\"\"\n\n\ndef save(path, limit):\n    \"\"\"Saves rows.\n\n    Parameters\n    ----------\n    path : str\n        path: file to write\n    limit\n        how many rows\n\n        path: goes too\n\n    Returns\n    -------\n    path : str\n        what was written\n    \"\"\"\n",
+        )],
+        change("m.py", "def load(", "load(", "load", vec![("source", "", 0), ("*more", "", 2)]),
+        &[(
+            "m.py",
+            "def load(source, *more):\n    \"\"\"Loads rows.\n\n    Args:\n        source (str): file to read\n            limit: is not this\n\n            path: neither\n        *more: the others\n\n    Returns:\n        path: what was read\n    \"\"\"\n\n\ndef save(path, limit):\n    \"\"\"Saves rows.\n\n    Parameters\n    ----------\n    path : str\n        path: file to write\n    limit\n        how many rows\n\n        path: goes too\n\n    Returns\n    -------\n    path : str\n        what was written\n    \"\"\"\n",
+        )],
+    );
+    check(
+        &[(
+            "m.py",
+            "def save(path, limit):\n    \"\"\"Saves rows.\n\n    Parameters\n    ----------\n    path : str\n        path: file to write\n    limit\n        how many rows\n\n        path: goes too\n\n    Returns\n    -------\n    path : str\n        what was written\n    \"\"\"\n",
+        )],
+        change("m.py", "def save(", "save(", "save", vec![("target", "", 0)]),
+        &[(
+            "m.py",
+            "def save(target):\n    \"\"\"Saves rows.\n\n    Parameters\n    ----------\n    target : str\n        path: file to write\n\n    Returns\n    -------\n    path : str\n        what was written\n    \"\"\"\n",
+        )],
+    );
+}

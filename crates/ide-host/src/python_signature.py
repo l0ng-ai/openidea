@@ -343,11 +343,11 @@ def definition_edit(d, rows):
 # ---------------------------------------------------------------- docstrings
 
 
-MARKER_PARAM = re.compile(r"^([ \t]*)([:@])(?:param|parameter|type)\s+(?:[\w.*\[\], ]+\s+)?(\*{0,2})(\w+)\s*:")
-GOOGLE_PARAM = re.compile(r"^([ \t]+)(\*{0,2})(\w+)(\s*\([^)]*\))?\s*:")
-NUMPY_PARAM = re.compile(r"^([ \t]+)(\*{0,2})(\w+)\s*:")
-SECTION_HEADER = re.compile(r"^([ \t]*)(\w[\w ]*?)\s*:\s*$")
-NUMPY_HEADER = re.compile(r"^\s*Parameters\s*$")
+MARKER_PARAM = re.compile(r"^[ \t]*[:@](?:param|parameter|type)\s+(?:[\w.*\[\], |]+\s+)?\*{0,2}(\w+)\s*:")
+GOOGLE_PARAM = re.compile(r"^[ \t]*\*{0,2}(\w+)\s*(?:\(.*?\))?\s*:")
+NUMPY_PARAM = re.compile(r"^[ \t]*\*{0,2}(\w+)\s*(?::|$)")
+SECTION_HEADER = re.compile(r"^[ \t]*(\w[\w ]*?)\s*:\s*$")
+NUMPY_HEADER = re.compile(r"^\s*(?:Other )?Parameters\s*$")
 DASHES = re.compile(r"^\s*-{3,}\s*$")
 # the sections whose entries describe parameters, Google style
 PARAM_SECTIONS = {"args", "arguments", "parameters", "other parameters", "other params"}
@@ -388,53 +388,54 @@ def docstring_edits(src, node, renames, removed):
     def pos(i, col=0):
         return at + offs[i] + col
 
-    def name_of(m, style):
-        return (m.group(3), m.group(4)) if style == "marker" else (m.group(2), m.group(3))
+    def indent(line):
+        return len(line) - len(line.lstrip())
 
-    def entry_end(i, style):
-        """The first line after `i` the entry opening there does not own: its description ends."""
-        j = i + 1
-        while j < len(lines):
-            line = lines[j]
-            if not line.strip() or DASHES.match(line) or SECTION_HEADER.match(line) or NUMPY_HEADER.match(line):
+    def entry_end(i):
+        """The first line after the entry at `i`: its description is indented deeper, and may
+        hold blank lines."""
+        last = i
+        for j in range(i + 1, len(lines)):
+            if not lines[j].strip():
+                continue
+            if indent(lines[j]) <= indent(lines[i]):
                 break
-            deeper = style != "marker" or len(line) - len(line.lstrip()) > len(lines[i]) - len(lines[i].lstrip())
-            starts = (
-                GOOGLE_PARAM.match(line) if style == "google" else NUMPY_PARAM.match(line) if style == "numpy" else MARKER_PARAM.match(line)
-            )
-            if starts or not deeper:
-                break
-            j += 1
-        return j
+            last = j
+        return last + 1
 
     out = []
-    style = "marker"  # "google" / "numpy" inside one of their sections, else marker entries
+    pattern, header, level = MARKER_PARAM, 0, None  # `level`: how far a section's entries are indented
     i = 0
     while i < len(lines):
         line = lines[i]
-        if NUMPY_HEADER.match(line) and i + 1 < len(lines) and DASHES.match(lines[i + 1]):
-            style = "numpy"
+        if not line.strip():
+            i += 1
+            continue
+        if i + 1 < len(lines) and DASHES.match(lines[i + 1]):  # a NumPy section
+            pattern, level = (NUMPY_PARAM, indent(line)) if NUMPY_HEADER.match(line) else (MARKER_PARAM, None)
             i += 2
             continue
-        h = SECTION_HEADER.match(line)
-        if h:
-            style = "google" if h.group(2).strip().lower() in PARAM_SECTIONS else "marker"
+        if pattern is GOOGLE_PARAM:
+            if level is None and indent(line) > header:
+                level = indent(line)
+            elif level is None or indent(line) < level:
+                pattern, level = MARKER_PARAM, None
+        if pattern is MARKER_PARAM:
+            h = SECTION_HEADER.match(line)
+            if h and h.group(1).lower() in PARAM_SECTIONS:
+                pattern, header, level = GOOGLE_PARAM, indent(line), None
+                i += 1
+                continue
+        m = pattern.match(line) if level is None or indent(line) == level else None
+        if not m:
             i += 1
             continue
-        if DASHES.match(line):
-            i += 1
-            continue
-        m = GOOGLE_PARAM.match(line) if style == "google" else NUMPY_PARAM.match(line) if style == "numpy" else MARKER_PARAM.match(line)
-        if m:
-            stars, name = name_of(m, style)
-            if name in removed:
-                out.append((pos(i), pos(entry_end(i, style)), ""))
-            elif name in renames:
-                col = m.start(4 if style == "marker" else 3)
-                out.append((pos(i, col), pos(i, col + len(name)), stars + renames[name]))
-            i = entry_end(i, style)
-            continue
-        i += 1
+        end_line, name = entry_end(i), m.group(1)
+        if name in removed:
+            out.append((pos(i), pos(end_line - 1, len(lines[end_line - 1])), ""))
+        elif name in renames:
+            out.append((pos(i, m.start(1)), pos(i, m.end(1)), renames[name]))
+        i = end_line
     return out
 
 
