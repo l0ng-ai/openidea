@@ -652,8 +652,11 @@ export const commands = {
 	appUpdateAnnouncement: (version: string, automatic: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("app_update_announcement", { version, automatic })),
 	appUpdateStatus: () => typedError<UpdateStatus, IdeError>(__TAURI_INVOKE("app_update_status")),
 	appUpdateWindowReady: (ready: boolean, systemLocale: string) => typedError<null, IdeError>(__TAURI_INVOKE("app_update_window_ready", { ready, systemLocale })),
-	/**  Applies a (previewed) workspace edit, e.g. after rename confirmation. */
-	applyWorkspaceEdit: (edit: WorkspaceEdit) => typedError<null, IdeError>(__TAURI_INVOKE("apply_workspace_edit", { edit })),
+	/**
+	 *  Applies a (previewed) workspace edit, e.g. after rename confirmation.
+	 *  Returns the history id that undoes it.
+	 */
+	applyWorkspaceEdit: (edit: WorkspaceEdit) => typedError<number | null, IdeError>(__TAURI_INVOKE("apply_workspace_edit", { edit })),
 	/**  Every ASP.NET Core route source of the project, for the request-path index. */
 	aspnetRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("aspnet_route_sources")),
 	/**  `type_name` (at `member`, when given) decompiled to a read-only C# file, or IL with `il`. */
@@ -1926,6 +1929,16 @@ export const commands = {
 	lspReferences: (request: RequestId, doc: DocId, pos: Pos, includeDeclaration: boolean, projectWide: boolean, libraries: boolean, countOnly: boolean, onPartial: Channel<References>) => typedError<References, IdeError>(__TAURI_INVOKE("lsp_references", { request, doc, pos, includeDeclaration, projectWide, libraries, countOnly, onPartial })),
 	/**  Computes the rename edit without applying it, so the UI can preview conflicts. */
 	lspRename: (request: RequestId, doc: DocId, pos: Pos, newName: string) => typedError<Renamed, IdeError>(__TAURI_INVOKE("lsp_rename", { request, doc, pos, newName })),
+	/**
+	 *  Captures a TypeScript rename's original text before the rename is applied,
+	 *  so its new errors can be found afterwards.
+	 */
+	lspRenameBaseline: (doc: DocId, edit: WorkspaceEdit) => typedError<RenameCheckBaseline, IdeError>(__TAURI_INVOKE("lsp_rename_baseline", { doc, edit })),
+	/**
+	 *  Lists the TypeScript errors a just-applied rename added compared with the
+	 *  baseline captured before it. Leaves tsserver holding the current text.
+	 */
+	lspRenameCheck: (doc: DocId, token: number) => typedError<RenameCheck, IdeError>(__TAURI_INVOKE("lsp_rename_check", { doc, token })),
 	/**
 	 *  A plugin can opt into rename policy for the document and anchor, including
 	 *  an indexed symbol whose edits are provided by the host rather than the plugin.
@@ -22024,6 +22037,26 @@ export type RemoteUpgradeResult = {
 	version: string,
 	build: string,
 	method: RemoteUpgradeMethod,
+};
+
+/**  TypeScript errors a rename added, checked after the rename was applied. */
+export type RenameCheck = {
+	/**  Errors the project did not have before the rename. */
+	errors: RenameCheckError[],
+};
+
+/**  A TypeScript rename's original text, captured before the rename is applied. */
+export type RenameCheckBaseline = {
+	/**  Passed back to the post-rename check. */
+	token: number,
+};
+
+export type RenameCheckError = {
+	path: IpcPath,
+	/**  0-based line. */
+	line: number,
+	message: string,
+	code: string | null,
 };
 
 /**  Whether an applicable policy permits the rename. A nonempty reason refuses it. */
