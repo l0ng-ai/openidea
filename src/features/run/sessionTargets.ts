@@ -16,6 +16,7 @@ export function selectedTarget(
     ...runs
       .filter((s) => isLive(s) && s.config.id === selectedId && (!instance || sameRunInstance(s.config, instance)))
       .map((s) => ({
+        runSession: s.id,
         name: s.config.name,
         startedAt: s.startedAt,
         debug: false,
@@ -32,7 +33,7 @@ export function selectedTarget(
           s.configId === selectedId &&
           (!instance || !s.config || sameRunInstance(s.config, instance)),
       )
-      .map((s) => ({ ...s, debug: true })),
+      .map((s) => ({ ...s, runSession: null, debug: true })),
   ];
   return candidates.sort((a, b) => b.startedAt - a.startedAt)[0] ?? null;
 }
