@@ -3860,9 +3860,7 @@
     min-height: 36px;
     min-width: 36px;
   }
-  /* The rule above also hits the subagent chip's buttons: at 36px they overflowed the
-     chip's 22px row, so the details divider crossed into the wrapped rows around it.
-     Size the chip to the row it is on, like every other phone control here. */
+  /* As tall as its buttons, which the rule above makes 36px. */
   .subagentChip {
     height: 36px;
   }
