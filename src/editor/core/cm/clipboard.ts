@@ -118,7 +118,7 @@ export function dispatchPaste(view: EditorView, text: string, userEvent = "input
     const restoreBreaks = wholeLines && !isMergedLineCopy(state.selection);
     let i = 0;
     const spec = view.state.changeByRange((range) => {
-      // 文件最后一行可能没有换行符，只补回选区实际覆盖的换行符。
+      // The last line may have no line break: put back only one the selection covered.
       const line = lines[i++]!;
       const selectedBreak = restoreBreaks && !range.empty && state.doc.lineAt(range.to).from === range.to;
       const insert = state.toText(selectedBreak ? line + state.lineBreak : line);
@@ -144,7 +144,7 @@ export function dispatchPaste(view: EditorView, text: string, userEvent = "input
 function pasteLinesPerCaret(text: string, caretCount: number, trim = false): string[] | undefined {
   if (caretCount <= 1) return undefined;
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
-  // 编辑器整行复制只在行间插入换行符，末尾的空串代表复制的空行。
+  // A line-wise copy has line breaks between lines only, so a trailing empty string is a copied blank line.
   if (lines.length === 2 && lines[1] === "" && !isLinewiseClipboardText(text)) lines.pop();
   if (lines.length === 1) return Array(caretCount).fill(trim ? lines[0]!.trim() : lines[0]!);
   return Array.from({ length: caretCount }, (_, i) => {

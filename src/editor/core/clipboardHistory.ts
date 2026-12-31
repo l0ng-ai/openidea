@@ -28,7 +28,7 @@ export function clipboardHistory(): readonly ClipboardEntry[] {
 export function recordClipboard(text: string, linewise = false) {
   if (!text && !linewise) return;
 
-  // 从历史粘贴时复用原条目，保留其与复制选区的关联。
+  // Pasting from the history keeps the entry, and with it the selection it was copied from.
   const entry = entries.find((e) => e.text === text && e.linewise === linewise) ?? { text, linewise };
   entries = [entry, ...entries.filter((e) => e.text !== text)].slice(0, MAX_CLIPBOARD_ENTRIES);
 }
@@ -110,7 +110,8 @@ function selectCopiedLines(view: EditorView, lines: ReturnType<typeof distinctCa
     lines.findIndex(({ line }) => line.number === mainLine),
   );
 
-  // CodeMirror 会把相邻的空末行合入上一行。只在原选区粘贴时复用复制文本里的换行符。
+  // CodeMirror merges an adjacent empty last line into the line above. Only a paste over that same
+  // selection takes the line breaks from the copied text.
   if (lines.length > 1 && selection.ranges.length === 1 && entries[0]) mergedLineCopies.set(entries[0], selection);
   view.dispatch({ selection, userEvent: "select", scrollIntoView: true });
 }
