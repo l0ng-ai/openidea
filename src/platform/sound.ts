@@ -41,6 +41,12 @@ export function playSound(id: SoundId) {
   for (const tone of SOUNDS[id]) playTone(tone);
 }
 
+/** A quadratic volume curve keeps the original gain of 0.08 at 50%. */
+export function playTerminalBell(volume: number) {
+  if (volume === 0) return;
+  playTone({ gain: 0.32 * (volume / 100) ** 2, fadeSec: 0.12, durationSec: 0.13 });
+}
+
 const IDLE_CLOSE_MS = 500;
 
 let audio: AudioContext | null = null;
@@ -94,7 +100,7 @@ export function playTone({
     const start = ctx.currentTime + delaySec;
     osc.frequency.value = frequency;
     gain.gain.setValueAtTime(initialGain, start);
-    gain.gain.exponentialRampToValueAtTime(0.0001, start + fadeSec);
+    gain.gain.exponentialRampToValueAtTime(Math.min(0.0001, initialGain / 10), start + fadeSec);
     osc.connect(gain).connect(ctx.destination);
     osc.onended = () => {
       try {

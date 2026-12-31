@@ -99,6 +99,14 @@ describe("core service-aware Feign navigation", () => {
     });
   });
 
+  it("resolves a service when its YAML mapping keys have trailing comments", async () => {
+    files.set(
+      "/p/admin/src/main/resources/application.yaml",
+      "spring: # Boot\n  application: # identity\n    name: admin # local\n",
+    );
+    expect((await resolve()).map((t) => t.path)).toEqual([users]);
+  });
+
   it("returns every candidate for unknown identities and explicit URLs", async () => {
     expect((await resolve(client.replace('name="users"', 'name="${service}"'))).map((t) => t.path)).toEqual([
       admin,
@@ -176,6 +184,21 @@ describe("core service-aware Feign navigation", () => {
     emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [config], removed: [] });
     await resolve();
     expect(commands.springRouteSources).toHaveBeenCalledTimes(2);
+  });
+
+  it("matches only the Kotlin controller method whose arrayOf includes the requested verb", async () => {
+    files.delete(users);
+    files.set(
+      "/p/users/src/main/kotlin/Users.kt",
+      `import org.springframework.web.bind.annotation.*
+@RestController class Users {
+  @RequestMapping("/users/{id}", method = arrayOf(RequestMethod.GET, RequestMethod.HEAD))
+  fun find(): String = ""
+  @RequestMapping("/users/{id}", method = arrayOf(RequestMethod.POST))
+  fun create(): String = ""
+}`,
+    );
+    expect((await resolve()).map((t) => t.name)).toEqual(["Users.find"]);
   });
 
   it("does not inherit parent module identities or leave the open project", async () => {

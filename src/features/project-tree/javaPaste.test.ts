@@ -12,6 +12,11 @@ describe("Java code pasted into the Project view", () => {
     expect(pastedJavaClass("interface Shape { double area(); }")).toBe("Shape");
   });
 
+  it("uses the public modifier, ignoring annotation text and comments", () => {
+    expect(pastedJavaClass('@SuppressWarnings("not public api") class Helper {}\npublic class Main {}')).toBe("Main");
+    expect(pastedJavaClass("class Helper {}\npublic/* API */final class Main {}")).toBe("Main");
+  });
+
   it("is not code without a type: a statement, prose, a class only named in a comment", () => {
     expect(pastedJavaClass("int x = 1;")).toBeNull();
     expect(pastedJavaClass("hello world")).toBeNull();

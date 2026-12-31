@@ -15,6 +15,10 @@ pub mod framing {
 
     /// Upper bound for one message body; anything larger is treated as a corrupt stream.
     pub const MAX_MESSAGE_LEN: usize = 256 * 1024 * 1024;
+    /// Bodies below this are sent as they are: gzip saves nothing on a small message.
+    const COMPRESS_MIN: usize = 1024;
+    /// Bodies from this size are compressed off the async threads.
+    const COMPRESS_BLOCKING: usize = 256 * 1024;
     /// Upper bound for one header line.
     const MAX_HEADER_LINE: u64 = 8 * 1024;
 
@@ -38,6 +42,7 @@ pub mod framing {
         on_noise: &mut (dyn FnMut(&[u8]) + Send),
     ) -> std::io::Result<Option<Vec<u8>>> {
         let mut content_length: Option<usize> = None;
+        let mut gzip = false;
         let mut saw_any = false;
         let mut line = Vec::with_capacity(64);
         loop {
@@ -101,12 +106,48 @@ pub mod framing {
                     return Err(Error::new(ErrorKind::InvalidData, format!("message too large: {len} bytes")));
                 }
                 content_length = Some(len);
+            } else if name.eq_ignore_ascii_case("content-encoding") {
+                gzip = match value.trim() {
+                    "gzip" => true,
+                    "identity" => false,
+                    other => {
+                        return Err(Error::new(ErrorKind::InvalidData, format!("unknown Content-Encoding: {other:?}")));
+                    }
+                };
             }
         }
         let len = content_length.unwrap_or_default();
         let mut body = vec![0u8; len];
         reader.read_exact(&mut body).await?;
-        Ok(Some(body))
+        Ok(Some(if gzip { gunzip(&body, MAX_MESSAGE_LEN)? } else { body }))
+    }
+
+    /// Decompresses `body`, refusing more than `max` bytes of output.
+    pub(crate) fn gunzip(body: &[u8], max: usize) -> std::io::Result<Vec<u8>> {
+        use std::io::Read;
+        let mut out = Vec::with_capacity(body.len().saturating_mul(4).min(max));
+        flate2::read::GzDecoder::new(body).take(max as u64 + 1).read_to_end(&mut out)?;
+        if out.len() > max {
+            return Err(Error::new(ErrorKind::InvalidData, "message too large once decompressed"));
+        }
+        Ok(out)
+    }
+
+    /// `body` for a peer that accepts gzip, and whether it is compressed.
+    pub(crate) async fn compress(body: Vec<u8>) -> (Vec<u8>, bool) {
+        if body.len() < COMPRESS_MIN {
+            return (body, false);
+        }
+        let long = body.len() >= COMPRESS_BLOCKING;
+        let encode = move || {
+            use std::io::Write;
+            let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            match encoder.write_all(&body).and_then(|()| encoder.finish()) {
+                Ok(packed) if packed.len() < body.len() => (packed, true),
+                _ => (body, false),
+            }
+        };
+        if long { tokio::task::spawn_blocking(encode).await.expect("gzip does not panic") } else { encode() }
     }
 
     /// Consumes the rest of a long noise line after a `prefix_len`-byte prefix was already reported.
@@ -143,7 +184,7 @@ pub mod framing {
 
     /// Writes one framed message and flushes once.
     pub async fn write_message<W: AsyncWrite + Unpin>(writer: &mut W, body: &[u8]) -> std::io::Result<()> {
-        super::Framing::ContentLength.write(writer, body, None).await
+        super::Framing::ContentLength.write(writer, body, false, None).await
     }
 
     /// Reads one newline-terminated message, skipping blank lines.
@@ -167,7 +208,7 @@ pub mod framing {
 
     /// Writes one message followed by `\n` and flushes once.
     pub async fn write_line_message<W: AsyncWrite + Unpin>(writer: &mut W, body: &[u8]) -> std::io::Result<()> {
-        super::Framing::Lines.write(writer, body, None).await
+        super::Framing::Lines.write(writer, body, false, None).await
     }
 }
 
@@ -335,6 +376,8 @@ struct Inner {
     pending: Mutex<Pending>,
     next_id: AtomicI64,
     trace_payloads: bool,
+    /// The peer said it reads gzip bodies.
+    compress: AtomicBool,
     /// Set once the transport is gone; new requests fail fast.
     transport_closed: AtomicBool,
     /// A write or flush made no progress for the configured timeout.
@@ -447,6 +490,7 @@ impl Framing {
         self,
         writer: &mut W,
         body: &[u8],
+        gzip: bool,
         write_timeout: Option<std::time::Duration>,
     ) -> std::io::Result<()> {
         use std::io::IoSlice;
@@ -454,7 +498,10 @@ impl Framing {
         use tokio::time::timeout;
 
         let (header, trailer): (String, &[u8]) = match self {
-            Framing::ContentLength => (format!("Content-Length: {}\r\n\r\n", body.len()), b""),
+            Framing::ContentLength => {
+                let encoding = if gzip { "Content-Encoding: gzip\r\n" } else { "" };
+                (format!("Content-Length: {}\r\n{encoding}\r\n", body.len()), b"")
+            }
             Framing::Lines => (String::new(), b"\n"),
         };
         let parts = [header.as_bytes(), body, trailer];
@@ -869,6 +916,7 @@ impl Peer {
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(1),
             trace_payloads: handler.trace_payloads(),
+            compress: AtomicBool::new(false),
             transport_closed: AtomicBool::new(false),
             write_timed_out: AtomicBool::new(false),
             closed,
@@ -914,7 +962,10 @@ impl Peer {
                         }
                         Outgoing::Close => break,
                     };
-                    let write = framing.write(&mut writer, &body, write_timeout);
+                    let accepts_gzip = framing == Framing::ContentLength
+                        && weak.upgrade().is_some_and(|inner| inner.compress.load(Ordering::Acquire));
+                    let (body, gzip) = if accepts_gzip { framing::compress(body).await } else { (body, false) };
+                    let write = framing.write(&mut writer, &body, gzip, write_timeout);
                     let result = if write_timeout.is_some() {
                         tokio::select! {
                             _ = kill.cancelled() => return,
@@ -1096,6 +1147,12 @@ impl Peer {
     /// for queue space: a full bounded queue fails the same way as [`Self::notify`].
     pub fn send_prepared(&self, prepared: PreparedNotify) -> Result<(), RpcError> {
         self.inner.send_body(prepared.body)
+    }
+
+    /// Sends larger messages gzip-compressed from now on. Only for a peer that said it reads
+    /// them: an earlier version would take the body for JSON.
+    pub fn compress_output(&self) {
+        self.inner.compress.store(true, Ordering::Release);
     }
 
     /// Closes what the peer reads, after everything queued so far: a server told to `exit`

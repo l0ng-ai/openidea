@@ -73,6 +73,7 @@ import { usePlatform } from "@/platform/platformInfo";
 import { whitespaceMarks } from "@/editor/core/cm/prefs";
 import { indentGuides } from "@/editor/core/cm/indentGuides";
 import { getDiffInsights, hasInnerFragments, type DiffViewOptions } from "./diffOptions";
+import { hasInclusionColumn } from "./hunkInclusion";
 
 /** IDEA's change types (TextDiffType): both sides have text, only the new side, only the old side. */
 export type DiffKind = "modified" | "inserted" | "deleted";
@@ -258,6 +259,8 @@ const wordLayer = layer({
     u.docChanged ||
     u.viewportChanged ||
     u.geometryChanged ||
+    // A long line can keep the content width fixed while the checkboxes shift the text.
+    hasInclusionColumn(u.startState) !== hasInclusionColumn(u.state) ||
     getChunks(u.startState)?.chunks !== getChunks(u.state)?.chunks,
 });
 

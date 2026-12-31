@@ -38,6 +38,7 @@ mod provider;
 mod quota;
 pub mod registry;
 pub mod review;
+mod search;
 pub mod security;
 mod shell;
 pub mod skill_installer;
@@ -61,11 +62,14 @@ pub use mcp_registry::{
 pub use model::*;
 pub use observability::*;
 pub use provider::{LoginLaunch, gh_authenticated_accounts, gh_login_launch};
+pub use search::{
+    AgentHistorySearchResult, AgentSearchHighlight, AgentSearchHit, AgentSearchHitKind, AgentSearchTaskResult,
+};
 pub use skill_installer::{
     InstallRemoteSkillRequest, RemoteSkillBrowseResult, RemoteSkillCandidate, RemoteSkillFile, RemoteSkillPreview,
     SkillScanWarning, SkillScanWarningKind,
 };
-pub use worktree::canonical_repo_root;
+pub use worktree::{canonical_repo_root, file_version};
 
 use conversation::{Conversation, SavedSubagent, Session};
 use ide_core::{IdeError, IdeResult, IpcPath, error::ErrorKind};
@@ -652,6 +656,8 @@ struct Shared {
     /// their captured epoch and exit quietly instead of failing the task or overwriting
     /// what shutdown persisted.
     shutdown_epoch: AtomicU64,
+    /// Behind the search in past conversations.
+    search: Arc<search::HistoryIndex>,
 }
 
 struct LocalChangeClaim {
@@ -2221,6 +2227,7 @@ impl AgentManager {
                 checkpoint_store = None;
             }
         }
+        let search = Arc::new(search::HistoryIndex::new(paths.store_dir.clone()));
         let known = paths.catalogs.store(&paths.models_file);
         let providers = paths.specs_with_env(None);
         let pending = paths.env_secrets.is_some() && providers.iter().any(|p| !p.env.is_empty());
@@ -2282,6 +2289,7 @@ impl AgentManager {
             local_change_claims: Mutex::new(HashMap::new()),
             local_ide_writes: Mutex::new(HashMap::new()),
             shutdown_epoch: AtomicU64::new(0),
+            search,
         });
         shared.paths.catalogs.subscribe(&shared);
         let mut tasks = HashMap::new();
@@ -5394,6 +5402,22 @@ impl AgentManager {
         self.shared.read_limits(&live, Some((id, model.as_deref()))).await
     }
 
+    /// The account the connected agent of task `id` is signed in to; `None` when it reports none,
+    /// as with an API key.
+    pub async fn account(&self, id: &str) -> IdeResult<Option<String>> {
+        let live = self.task(id)?.live.lock().clone().filter(|l| !l.peer.is_closed());
+        let Some(live) = live.filter(|l| matches!(l.quota.as_deref(), Some(quota::Source::Native))) else {
+            return Ok(None);
+        };
+        let request =
+            live.peer.request::<_, Option<String>>("_openidea/account", json!({ "sessionId": live.session }), None);
+        let account = tokio::time::timeout(Duration::from_secs(20), request)
+            .await
+            .map_err(|_| IdeError::unavailable("the agent did not report its account"))?
+            .map_err(|_| IdeError::unavailable("the agent did not report its account"))?;
+        Ok(account.filter(|a| !a.trim().is_empty()))
+    }
+
     pub async fn context_usage(&self, id: &str) -> IdeResult<AgentContextUsage> {
         let task = self.task(id)?;
         let live = task.live.lock().clone().filter(|l| !l.peer.is_closed());
@@ -6295,6 +6319,11 @@ impl AgentManager {
         Ok(())
     }
 
+    /// Searches what the user and the agents wrote in the store's saved conversations.
+    pub async fn search_history(&self, query: &str, limit: u32) -> IdeResult<AgentHistorySearchResult> {
+        self.shared.search.search(query, limit).await
+    }
+
     /// Drops what the store keeps for `id` and tells the views: the record, its turn directory and
     /// the skills farm it was given. Only the id is needed, so it also clears a task that
     /// [`Self::delete`] was handed without a task behind it.
@@ -6324,6 +6353,8 @@ impl AgentManager {
                 skills::remove_farm(&store, id);
             }
         }
+        let (search, task) = (self.shared.search.clone(), id.to_owned());
+        self.shared.runtime.spawn(async move { search.forget(&task).await });
         // The list drops the task now; removing a large worktree's folder can take a while.
         self.shared.emit(AgentEvent::Removed { id: id.to_owned() });
         // Its change claims go with it: a new task may claim the files it left in the checkout.
@@ -7342,46 +7373,68 @@ impl AgentManager {
         Ok(())
     }
 
+    fn accept_source(&self, id: &str) -> IdeResult<AcceptSource> {
+        let task = self.task(id)?;
+        let s = task.state.lock();
+        if s.task.batch.as_deref().is_some_and(|b| b.role == AgentBatchRole::Judge) {
+            return Err(IdeError::invalid("the judge session is read-only and has no changes to accept"));
+        }
+        if s.task.isolation != Isolation::Worktree {
+            return Err(IdeError::invalid("the task works in the local checkout: there is nothing to accept"));
+        }
+        let Some(base) = s.task.base_commit.clone() else {
+            return Err(IdeError::invalid("the task has no base revision to accept from"));
+        };
+        let root = s.task.project_root.clone().map(|p| p.0).unwrap_or_else(|| self.shared.paths.project_root.clone());
+        Ok((s.task.cwd.0.clone(), base, root, s.before.clone()))
+    }
+
+    /// The task's `list` for `view`, each row with the version it shows when that can be accepted.
+    pub async fn mark_acceptable(&self, id: &str, list: AgentChanges, view: AgentChangesView) -> AgentChanges {
+        let Ok((cwd, base, root, before)) = self.accept_source(id) else { return list };
+        let turn = self.task(id).ok().and_then(|task| task.last_turn().1);
+        let mut marked = list.clone();
+        let mark = move || {
+            worktree::mark_acceptable(&mut marked, &root, (&cwd, &base), &before, view, turn.as_deref())?;
+            Ok(marked)
+        };
+        vcs(&self.shared, mark).await.unwrap_or(list)
+    }
+
     /// Accept: copies the task's changed files among `rel_paths` (all with `None`) from its
     /// worktree into the local checkout, uncommitted, for the user to review and commit.
-    /// Files the checkout changed itself are left alone and reported. Only worktree tasks
-    /// have anything to accept.
-    pub async fn accept_changes(&self, id: &str, rel_paths: Option<Vec<String>>) -> IdeResult<AgentAcceptOutcome> {
+    /// Files the checkout changed itself are left alone and reported, as are those `unsaved` in
+    /// an editor and, with `versions`, those that are no longer the version named there.
+    pub async fn accept_changes(
+        &self,
+        id: &str,
+        rel_paths: Option<Vec<String>>,
+        versions: Option<BTreeMap<String, String>>,
+        unsaved: impl Fn(&Path) -> bool + Send + 'static,
+    ) -> IdeResult<AgentAcceptOutcome> {
         let task = self.task(id)?;
         if task.state.lock().busy {
             return Err(IdeError::invalid("the agent is working: stop it before accepting its changes"));
         }
-        let (isolation, is_judge, cwd, base, root, before, prev_applied) = {
-            let s = task.state.lock();
-            (
-                s.task.isolation,
-                s.task.batch.as_deref().is_some_and(|b| b.role == AgentBatchRole::Judge),
-                s.task.cwd.0.clone(),
-                s.task.base_commit.clone(),
-                s.task.project_root.clone().map(|p| p.0).unwrap_or_else(|| self.shared.paths.project_root.clone()),
-                (*s.before).clone(),
-                s.applied_files.clone(),
-            )
-        };
-        if is_judge {
-            return Err(IdeError::invalid("the judge session is read-only and has no changes to accept"));
-        }
-        if isolation != Isolation::Worktree {
-            return Err(IdeError::invalid("the task works in the local checkout: there is nothing to accept"));
-        }
-        let Some(base) = base else {
-            return Err(IdeError::invalid("the task has no base revision to accept from"));
-        };
+        let (cwd, base, root, before) = self.accept_source(id)?;
+        let prev_applied = task.state.lock().applied_files.clone();
         let checkout_root = worktree::local_checkout_root(&root);
         let applied_dir = self.shared.paths.store_dir.join(format!("{id}.applied"));
-        let (outcome, ledger) = vcs(&self.shared, move || {
-            let wanted: Vec<AgentChange> = worktree::without_untouched(worktree::changes(&cwd, &base)?, &before)
-                .into_iter()
-                .filter(|c| rel_paths.as_ref().is_none_or(|p| p.contains(&c.rel_path)))
-                .collect();
-            worktree::accept_with_ledger(&root, &cwd, &base, &wanted, Some(&applied_dir), &prev_applied)
-        })
-        .await?;
+        let (outcome, ledger) =
+            vcs(&self.shared, move || {
+                let mut wanted = worktree::without_untouched(worktree::changes(&cwd, &base)?, &before);
+                wanted.retain(|c| rel_paths.as_ref().is_none_or(|p| p.contains(&c.rel_path)));
+                let applied = (Some(applied_dir.as_path()), &prev_applied);
+                let (mut outcome, ledger) =
+                    worktree::accept_with_ledger(&root, &cwd, &base, &wanted, applied, versions.as_ref(), &unsaved)?;
+                let found: HashSet<_> =
+                    wanted.into_iter().flat_map(|c| [Some(c.rel_path), c.old_path]).flatten().collect();
+                outcome.skipped.extend(rel_paths.into_iter().flatten().filter(|path| !found.contains(path)).map(
+                    |path| AgentAcceptSkipped { path, reason: "the task no longer has a change to it".to_owned() },
+                ));
+                Ok((outcome, ledger))
+            })
+            .await?;
 
         if !ledger.is_empty() {
             let overwritten: Vec<String> = ledger.keys().cloned().collect();
@@ -7490,7 +7543,7 @@ impl AgentManager {
         } else {
             None
         };
-        let mut out = self.accept_changes(to_id, rel_paths).await?;
+        let mut out = self.accept_changes(to_id, rel_paths, None, |_| false).await?;
         if let Some(undo) = undo {
             for s in undo.skipped {
                 if !out.skipped.iter().any(|existing| existing.path == s.path) {
@@ -15826,6 +15879,9 @@ fn known_repos(shared: &Shared, cwd: &Path) -> Option<(PathBuf, ide_vcs::Repos)>
     let canon = ide_core::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     Some((canon, repos))
 }
+
+/// The worktree to accept from, its base, the project's root and what was changed as the task started.
+type AcceptSource = (PathBuf, String, PathBuf, Arc<BTreeMap<String, worktree::Stamp>>);
 
 /// [`blocking`] for work that runs git: the repositories it opens run the project's git.
 /// Fails without running it while Git integration is off.

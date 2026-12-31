@@ -43,6 +43,20 @@
   grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr));
 }
 
+.bellControls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: 1 1 132px;
+  max-width: 192px;
+  min-width: 0;
+}
+
+.bellControls > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
 @container settings-content (max-width: 440px) {
   section .textRow[class] {
     grid-template-columns: minmax(0, 1fr);

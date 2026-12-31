@@ -369,6 +369,10 @@
   color: var(--fg-secondary);
   white-space: nowrap;
 }
+.unusedKey {
+  color: var(--fg-faint);
+  text-decoration: line-through;
+}
 .treeError {
   color: var(--danger);
 }
@@ -488,6 +492,13 @@
 :global(:root[data-form-factor="phone"]) .dbToolbar .textTool {
   min-width: var(--size-icon-button-small);
   height: var(--size-icon-button-small);
+}
+.dbToolbarPlugins {
+  display: flex;
+  gap: inherit;
+}
+.dbToolbarPlugins:empty {
+  display: none;
 }
 .dbToolbarSep {
   flex: none;
@@ -1000,8 +1011,8 @@
 /* The range the console's next run would submit (DataGrip's current-statement border). */
 :global(.cm-openidea-db-preview) {
   box-sizing: border-box;
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--bg-sql-statement, var(--accent)) 8%, transparent);
+  border: 1px solid var(--border-sql-statement, var(--accent));
   border-radius: 3px;
 }
 :global(.cm-openidea-db-elapsed) {
@@ -1117,6 +1128,24 @@
   max-height: 120px;
   overflow-y: auto;
   overflow-wrap: anywhere;
+}
+.virtualKeyForm {
+  display: grid;
+  grid-template-columns: minmax(0, 30%) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+.virtualKeyTable {
+  overflow-wrap: anywhere;
+}
+.virtualKeyPairs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+}
+.virtualKeyPair {
+  display: contents;
 }
 .formLabelLeft {
   color: var(--fg-secondary);
@@ -1398,10 +1427,18 @@
 .headerFilterOn {
   color: var(--accent);
 }
+/* A status bar item without an action: a BarButton's text. */
+.gridPosition {
+  padding: 0 4px;
+  color: var(--fg-secondary);
+  font-size: var(--fs-chrome);
+  white-space: pre;
+}
 .filterPill {
   position: absolute;
   right: 12px;
-  bottom: 12px;
+  /* Above the floating pager, where there is one. */
+  bottom: calc(12px + var(--grid-end-room, 0px));
   display: flex;
   gap: var(--space-2);
   align-items: center;
@@ -1967,6 +2004,7 @@
 
 /* The grid beside the Record / Value / Aggregates panel, under its search bar. */
 .dataMain {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -2006,12 +2044,16 @@
   background: var(--bg-text-search-result-current);
 }
 
-.pagerDock {
-  flex: none;
+/* IDEA's floating pager: over the bottom of the grid, which leaves room for it after its last row
+   (`useFloatingPager`). Above the grid's header, which a very short grid would otherwise draw over it. */
+.pagerFloat {
+  position: absolute;
+  inset: auto 0 var(--space-3);
+  z-index: 2;
   display: flex;
   justify-content: center;
-  padding: var(--space-1) var(--space-2) var(--space-2);
-  background: var(--bg-editor);
+  padding: 0 var(--space-2);
+  pointer-events: none;
 }
 .resultPager {
   display: flex;
@@ -2028,6 +2070,7 @@
   font-size: var(--fs-small);
   box-shadow: var(--shadow-popup, none);
   white-space: nowrap;
+  pointer-events: auto;
 }
 .resultPagerRange {
   padding: 0 6px;

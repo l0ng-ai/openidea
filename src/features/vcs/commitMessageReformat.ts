@@ -5,6 +5,7 @@ import { fieldEcho } from "@/editor/TextField";
 import { setContext } from "@/platform/context";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { useCommit } from "./commitStore";
+import { AUTHOR_TRAILER_RE } from "./commitTrailers";
 
 const LIST_ITEM_RE = /^(?:[-*+]\s|\d+[.)]\s)/;
 const QUOTE_OR_COMMENT_RE = /^[>#]/;
@@ -27,7 +28,7 @@ function isPreservedBodyLine(line: string): boolean {
   if (/^\s/.test(line)) return true;
   if (LIST_ITEM_RE.test(line)) return true;
   if (QUOTE_OR_COMMENT_RE.test(line)) return true;
-  if (TRAILER_RE.test(line) || CHERRY_PICK_RE.test(line)) return true;
+  if (TRAILER_RE.test(line) || AUTHOR_TRAILER_RE.test(line) || CHERRY_PICK_RE.test(line)) return true;
   return false;
 }
 

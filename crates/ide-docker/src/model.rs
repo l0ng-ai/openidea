@@ -17,6 +17,8 @@ pub enum DockerAvailability {
     },
     /// No `docker` executable was found.
     NotInstalled,
+    /// The program chosen in Settings, and why it cannot be used.
+    Unusable { message: String },
     /// The CLI is there but cannot reach a daemon (not started, wrong context…).
     DaemonDown { message: String, context: Option<String> },
 }

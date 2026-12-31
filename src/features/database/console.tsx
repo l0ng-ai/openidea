@@ -50,7 +50,7 @@ import {
   splitTarget,
   targetOf,
 } from "./model";
-import { isTable } from "./nodes";
+import { columnIcon, isTable } from "./nodes";
 import { runsSql } from "./objects";
 import { loadSavedCatalog, offerIntrospection } from "./introspection";
 import { analyze, templateContexts } from "./sql/analyze";
@@ -97,7 +97,7 @@ import {
 } from "./store";
 import { ALL_ROWS, supportsAllRows } from "./resultView";
 import styles from "./Database.module.css";
-import { tx } from "@/platform/i18n";
+import { tx, txNumber } from "@/platform/i18n";
 import { databaseRequest, projectRequest } from "./requests";
 import type { ResultTab } from "./store";
 
@@ -612,7 +612,8 @@ function ConsoleBar({ path, view }: { path: string; view: EditorView }) {
         value={String(maxRows)}
         options={ROW_LIMITS.map((v) => ({
           value: v,
-          label: Number(v) === ALL_ROWS ? tx`All` : tx`${Number(v).toLocaleString("en")} rows`,
+          label: Number(v) === ALL_ROWS ? tx`All` : tx`${txNumber(Number(v))} rows`,
+          keywords: v,
           disabled: Number(v) === ALL_ROWS && !canAllRows,
         }))}
         onChange={(v) => useDatabase.setState({ maxRows: Number(v) })}
@@ -857,7 +858,7 @@ const ICONS: Record<CandidateKind, string | null> = {
 
 function iconOf(c: SqlCandidate): string | null {
   if (c.kind !== "column") return ICONS[c.kind];
-  return c.primaryKey ? "db-column-key" : c.foreignKey ? "db-column-fk" : "db-column";
+  return columnIcon(c);
 }
 
 function docNode(text: string): Node {

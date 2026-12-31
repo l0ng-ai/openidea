@@ -1,9 +1,12 @@
 import { confirmDiscardComments } from "@/workbench/review/confirmDiscard";
 import { closeDiffReview, DIFF_REVIEW_KIND, diffReviewSession } from "@/workbench/review/diffSession";
+import { PROPOSED_EDIT_KIND, proposedEditId, proposedEditTabClosed } from "@/workbench/review/proposedEdit";
 import { registerDiffViewerProvider } from "./diffViewerProviders";
 import { InlineDiffReview } from "./InlineDiffReview";
+import { ProposedEditToolbar } from "./ProposedEditToolbar";
 import { tx } from "@/platform/i18n";
 import { lazyComponent } from "@/ui";
+import { createElement } from "react";
 import { registerEditorKind } from "@/workbench/contributions";
 import { COMBINED_DIFF_KIND, combinedDiffDocumentOwner, type CombinedDiffData } from "./allInOneDiff";
 import { DIFF_KIND, diffInput, diffInputAtCaret, diffTitle, isReviewDiff, type DiffData } from "./diffInput";
@@ -24,6 +27,13 @@ export function activateDiffViewer(): () => void {
       return session ? new InlineDiffReview(session) : null;
     },
   });
+  const proposed = registerDiffViewerProvider({
+    id: PROPOSED_EDIT_KIND,
+    create: ({ context }) => {
+      const id = proposedEditId(context);
+      return id === null ? null : { Toolbar: () => createElement(ProposedEditToolbar, { id }) };
+    },
+  });
   const single = registerEditorKind({
     kind: DIFF_KIND,
     standalone: true,
@@ -37,7 +47,12 @@ export function activateDiffViewer(): () => void {
     navigationInput: diffInputAtCaret,
     isBusy: (input) => diffReviewSession((input.data as DiffData).context)?.hasDrafts() ?? false,
     confirmBusyClose: confirmDiscardComments,
-    onClose: (input) => closeDiffReview((input.data as DiffData).context),
+    onClose: (input) => {
+      const { context } = input.data as DiffData;
+      closeDiffReview(context);
+      const edit = proposedEditId(context);
+      if (edit !== null) proposedEditTabClosed(edit);
+    },
     canNavigate: (input, open) => open || !isReviewDiff(input.data as DiffData),
     document: (input) => (stagedDiffPath(input.data as DiffData) ? staged : undefined),
   });
@@ -53,6 +68,7 @@ export function activateDiffViewer(): () => void {
   });
   return () => {
     review();
+    proposed();
     single();
     combined();
   };

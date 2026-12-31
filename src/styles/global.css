@@ -52,6 +52,13 @@
   }
 }
 
+/* The picture a closing popup, dialog or balloon leaves behind (`ui/exitFade`). */
+[data-leaving],
+[data-leaving] * {
+  animation: none !important;
+  pointer-events: none !important;
+}
+
 html,
 body,
 #root {

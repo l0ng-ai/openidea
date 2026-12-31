@@ -17,10 +17,10 @@ from different computers.
 
 ## Closing or stopping a remote backend
 
-- **Keep Backend Running** (the default when closing a remote window) disconnects the window without interrupting
+- **Keep Project Running** (the default when closing a remote window) disconnects the window without interrupting
   terminal sessions, runs, indexing or agent turns. Reopen the same project to reattach. A network drop also leaves
   the backend running.
-- **Stop Backend** on close, or **File › Stop Remote Backend**, stops the project and its workloads on the host. The
+- **Stop Project** on close, or **File › Stop Project**, stops the project and its workloads on the host. The
   backend exits once it serves no other project and no paired phone.
   Active Run configurations with a stop command, such as `docker compose down`, run that command first. Stopping the
   IDE backend in a dev container does not stop the dev container itself.
@@ -28,8 +28,8 @@ from different computers.
   work. In a connected window, open **Settings › Tools › Remote Development › Stop backend when idle**. Pick a
   preset, choose **Custom…** to enter minutes, hours, or days, or choose **Never** to keep an idle project running.
   **Apply** saves the choice for your user on that host. It takes effect the next time a backend becomes idle, without a restart.
-  **Never** does not prevent **Stop Backend**, and backends that never opened a project still clean themselves up.
-- The close dialog shows what **Keep Backend Running** means for this host. A positive
+  **Never** does not prevent **Stop Project**, and backends that never opened a project still clean themselves up.
+- The close dialog shows what **Keep Project Running** means for this host. A positive
   `OPENIDEA_SERVER_IDLE_TIMEOUT_SECONDS` set at server startup takes precedence, even over **Never**;
   Settings shows that value read-only. Reconnecting resets the idle timer. Save
   your edits before leaving a project idle: unsaved buffers retained after a network drop are kept only in memory.

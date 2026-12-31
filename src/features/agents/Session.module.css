@@ -749,6 +749,27 @@
   background-color: var(--bg-text-search-result-current);
 }
 
+@keyframes searchHitFlash {
+  0% {
+    background-color: var(--bg-text-search-result-current);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.stream [data-search-hit] {
+  border-radius: var(--radius-control);
+  animation: searchHitFlash 1.8s var(--ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stream [data-search-hit] {
+    animation: none;
+    outline: 1px solid var(--focus-ring);
+  }
+}
+
 .user {
   width: 100%;
   box-sizing: border-box;
@@ -3084,6 +3105,13 @@
 .sessionInfoStrong {
   color: var(--fg);
   font-weight: 600;
+}
+.sessionInfoAccount {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .sessionInfoValue {
   color: var(--fg);

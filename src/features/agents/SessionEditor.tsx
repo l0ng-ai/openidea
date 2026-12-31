@@ -52,6 +52,7 @@ import { QuestionCard, type QuestionAnswer } from "./session/QuestionForm";
 import { SessionComposer } from "./session/SessionComposer";
 import { SessionHeader } from "./session/SessionHeader";
 import { Stream } from "./session/Stream";
+import { useConversationJump } from "./historySearch";
 import { openSessionUsage, useObservabilityUi } from "./observabilityModel";
 import {
   focusedSession,
@@ -293,9 +294,15 @@ function TaskSession({
   const seat = task?.swarm ?? null;
   const coordinating = seat?.member === "coordinator";
   const jump = useObservabilityUi((s) => (s.jump?.task === id ? s.jump : undefined));
+  const searchJump = useConversationJump((s) => (s.jump?.task === id ? s.jump : undefined));
+  const lastFindQuery = useConversationJump((s) => s.queries[id] ?? "");
   if (shown && jump) {
     if (typeof jump.target === "string") {
       if (path.length !== 1 || view !== jump.target) setPath([jump.target]);
+    } else if (view) setPath([]);
+  } else if (shown && searchJump) {
+    if (searchJump.subagent) {
+      if (path.length !== 1 || view !== searchJump.subagent) setPath([searchJump.subagent]);
     } else if (view) setPath([]);
   }
   useLayoutEffect(() => {
@@ -342,6 +349,12 @@ function TaskSession({
             rootCardIndex={cards[0] && entries && firstEntry(entries) + entries.indexOf(cards[0])}
             onOpenSubagent={openSubagent}
             traceEntry={shown && !view && typeof jump?.target === "number" ? jump.target : undefined}
+            searchJump={
+              shown && searchJump && (searchJump.subagent ?? null) === view
+                ? { entryIndex: searchJump.entryIndex, seq: searchJump.seq }
+                : null
+            }
+            initialFindQuery={lastFindQuery}
             finding={finding}
             findFocus={findFocus}
             turnsRequest={turnsRequest}

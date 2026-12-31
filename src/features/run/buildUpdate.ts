@@ -67,8 +67,11 @@ export async function runUpdateBuild(build: RunConfig): Promise<void> {
   const errors = compileErrorCollector();
   upsertTask({ id: taskId, title: build.name, message: null, fraction: null, done: false, cancel });
   try {
+    // The update's progress lives in its task, and its console opens with the Run window when
+    // wanted: a build that a frame deactivation started must not bring the window up itself.
     const session = await startRun(build, undefined, undefined, {
       noDevice: true,
+      show: false,
       onLine: (text) => {
         errors.add(text);
         const progress = buildProgressLine(text);
