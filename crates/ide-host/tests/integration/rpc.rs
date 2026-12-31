@@ -481,6 +481,7 @@ async fn local_deployment_runs_on_the_project_host() {
         "db_set_ssh_secret",
         "db_trust_ssh_host",
         "db_connected",
+        "db_unencrypted",
         "db_connect",
         "db_set_manual_commit",
         "db_finish_transaction",

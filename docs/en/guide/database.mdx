@@ -86,7 +86,7 @@ The data source dialog has a name, an optional **Color:** (tints the tree and co
   <Accordion title="SSH/SSL">
     **Use SSH tunnel** with a saved SSH configuration or custom fields (host or `~/.ssh/config` alias, port, user, and authentication by **OpenSSH config and authentication agent**, **Password** or **Key pair**).
 
-    SSL **Mode:** **Disable**, **Prefer**, **Require**, **Verify CA** or **Verify Full**, with optional **CA file:**, **Client certificate file:** and **Client key file:**. Not available for SQLite. MongoDB has **Disable**, **Require** and **Verify Full** only.
+    SSL **Mode:** **Disable**, **Prefer**, **Require**, **Verify CA** or **Verify Full**, with optional **CA file:**, **Client certificate file:** and **Client key file:**. Not available for SQLite. MongoDB has **Disable**, **Require** and **Verify Full** only. **Prefer** connects without encryption when the TLS handshake fails; the data source then shows a warning icon. Use **Require** or stricter to refuse such a connection.
 
   </Accordion>
   <Accordion title="Schemas">

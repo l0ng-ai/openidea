@@ -252,6 +252,12 @@ pub fn db_connected(host: &Host, window: &str) -> IdeResult<Vec<String>> {
 }
 
 #[command(trust = trusted)]
+pub fn db_unencrypted(host: &Host, window: &str) -> IdeResult<Vec<String>> {
+    // The connected data sources that SSL mode Prefer left without TLS, because its handshake failed.
+    Ok(host.project(window)?.db.unencrypted())
+}
+
+#[command(trust = trusted)]
 pub async fn db_connect(host: &Host, window: &str, id: String) -> IdeResult<()> {
     // Connects (fails with `permissionDenied` when the password is missing or wrong).
     let db = host.project(window)?.db.clone();
@@ -1376,6 +1382,7 @@ ide_command::domain!(
     db_completion,
     db_connect,
     db_connected,
+    db_unencrypted,
     db_console_path,
     db_consoles_dir,
     db_consoles,
