@@ -162,6 +162,11 @@ pub struct MavenProject {
     pub aggregated: bool,
     pub plugins: Vec<MavenPlugin>,
     pub dependencies: Vec<MavenDependency>,
+    /// Exclusions by dependency management key. A sync replaces the dependency tree
+    /// but its output does not include the exclusions declared on each edge.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub dependency_exclusions: HashMap<String, Vec<(String, String)>>,
     /// Local classpath entries from the POM. The synced dependency tree has coordinates only.
     #[serde(skip)]
     pub system_paths: Vec<PathBuf>,
@@ -196,6 +201,15 @@ pub struct MavenProject {
 }
 
 impl MavenProject {
+    pub(crate) fn exclusions_for(&self, dep: &MavenDependency) -> &[(String, String)] {
+        if self.dependency_exclusions.is_empty() {
+            return &[];
+        }
+        let key =
+            format!("{}:{}:{}:{}", dep.group_id, dep.artifact_id, dep.kind, dep.classifier.as_deref().unwrap_or(""));
+        self.dependency_exclusions.get(&key).map_or(&[], Vec::as_slice)
+    }
+
     pub fn key(&self) -> String {
         format!("{}:{}", self.group_id, self.artifact_id)
     }
@@ -491,9 +505,14 @@ struct RawDep {
     scope: Option<String>,
     system_path: Option<String>,
     optional: Option<String>,
+    exclusions: Vec<(String, String)>,
 }
 
 impl RawDep {
+    fn resolved_exclusions(&self, props: &HashMap<String, String>) -> Vec<(String, String)> {
+        self.exclusions.iter().map(|(g, a)| (interpolate(g, props), interpolate(a, props))).collect()
+    }
+
     /// Inheritance uses raw keys. Dependency management matches after property expansion.
     fn resolved_key(&self, props: &HashMap<String, String>) -> String {
         let key = self.key();
@@ -649,6 +668,11 @@ fn read_dep(e: &Element) -> Option<RawDep> {
         scope: e.text_of("scope"),
         system_path: e.text_of("systemPath"),
         optional: e.text_of("optional"),
+        exclusions: e
+            .list("exclusions", "exclusion")
+            .into_iter()
+            .filter_map(|x| Some((x.text_of("groupId")?, x.text_of("artifactId")?)))
+            .collect(),
     })
 }
 
@@ -1547,6 +1571,7 @@ impl Resolver {
                 classifier: d.classifier.as_deref().map(|v| interpolate(v, &props)),
                 version: d.version.as_deref().map(|v| interpolate(v, &props)),
                 scope: d.scope.as_deref().map(|v| interpolate(v, &props)),
+                exclusions: d.resolved_exclusions(&props),
                 ..d.clone()
             })
             .collect();
@@ -2850,6 +2875,14 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
                 ..MavenDependency::default()
             })
             .collect();
+        let dependency_exclusions = ctx
+            .deps
+            .iter()
+            .filter_map(|dep| {
+                let source = if dep.exclusions.is_empty() { management(dep)? } else { dep };
+                (!source.exclusions.is_empty()).then(|| (dep.resolved_key(&props), source.resolved_exclusions(&props)))
+            })
+            .collect();
         let system_paths: Vec<PathBuf> = ctx
             .deps
             .iter()
@@ -2964,6 +2997,7 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
             aggregated,
             plugins,
             dependencies,
+            dependency_exclusions,
             system_paths,
             maven_system_paths,
             local_parents: Vec::new(),
