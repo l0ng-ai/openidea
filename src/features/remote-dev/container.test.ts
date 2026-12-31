@@ -71,10 +71,13 @@ it.each([true, false])("opens only if the Node.js and CLI install completed (%s)
   mocks.tauri = true;
   mocks.checkRequirements.mockResolvedValue({ status: "ok", data: { met: true } });
   const missing = { name: "devcontainer", status: "missing", canInstall: true, nodeDownload: { reason: "missing" } };
-  mocks.toolsList.mockResolvedValueOnce({ status: "ok", data: [missing] }).mockResolvedValueOnce({
-    status: "ok",
-    data: [installed ? { status: "installed", path: "/tools/devcontainer" } : missing],
-  });
+  mocks.toolsList
+    .mockResolvedValueOnce({ status: "ok", data: [missing] })
+    .mockResolvedValueOnce({ status: "ok", data: [{ name: "devcontainer-rs", status: "missing" }] })
+    .mockResolvedValueOnce({
+      status: "ok",
+      data: [installed ? { status: "installed", path: "/tools/devcontainer" } : missing],
+    });
   await openDevContainer("/Users/me/app", "");
   expect(mocks.install).toHaveBeenCalledWith("tools.install", "devcontainer");
   expect(mocks.confirm).not.toHaveBeenCalled();
@@ -97,9 +100,24 @@ it("restores just the missing runtime for an installed CLI", async () => {
   const cli = { status: "installed", canInstall: true, path: "/tools/devcontainer" };
   mocks.toolsList
     .mockResolvedValueOnce({ status: "ok", data: [{ ...cli, nodeDownload: { reason: "missing" } }] })
+    .mockResolvedValueOnce({ status: "ok", data: [{ name: "devcontainer-rs", status: "missing" }] })
     .mockResolvedValueOnce({ status: "ok", data: [cli] });
   await openDevContainer("/Users/me/app", "");
   expect(mocks.install).toHaveBeenCalledExactlyOnceWith("tools.install", "node-runtime");
+  expect(mocks.open).toHaveBeenCalledOnce();
+});
+
+it.each(["missing", "installed"])("opens with devcontainer-rs when the official CLI (%s) can't run", async (status) => {
+  mocks.tauri = true;
+  mocks.checkRequirements.mockResolvedValue({ status: "ok", data: { met: true } });
+  const official = { name: "devcontainer", status, canInstall: true, nodeDownload: { reason: "missing" } };
+  mocks.toolsList
+    .mockResolvedValueOnce({ status: "ok", data: [official] })
+    .mockResolvedValueOnce({ status: "ok", data: [{ name: "devcontainer-rs", status: "installed" }] });
+  await openDevContainer("/Users/me/app", "");
+  expect(mocks.toolsList).toHaveBeenLastCalledWith(["devcontainer-rs"]);
+  expect(mocks.install).not.toHaveBeenCalled();
+  expect(mocks.confirm).not.toHaveBeenCalled();
   expect(mocks.open).toHaveBeenCalledOnce();
 });
 

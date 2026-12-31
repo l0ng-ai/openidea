@@ -23,5 +23,8 @@ export function phoneIconSource(
     connection: session,
     path: forwarded?.path ?? workspace.path,
     read: (path) => invokeOn<string>(session, "fs_read_image", { path }),
+    detect: session.commands.includes("project_detect_icon")
+      ? (root) => invokeOn<string | null>(session, "project_detect_icon", { root })
+      : undefined,
   };
 }

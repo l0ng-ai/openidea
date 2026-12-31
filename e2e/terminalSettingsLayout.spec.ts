@@ -29,6 +29,8 @@ test("Terminal settings keep shell controls and font groups readable as the wind
   const lineHeight = dialog.getByRole("textbox", { name: "Terminal line height", exact: true });
   const column = dialog.getByRole("textbox", { name: "Terminal column width", exact: true });
   const bell = dialog.getByRole("checkbox", { name: "Audible bell", exact: true });
+  const volume = dialog.getByRole("slider", { name: "Bell volume" });
+  const preview = dialog.getByRole("button", { name: "Preview bell" });
   const shortcuts = dialog.getByRole("checkbox", { name: "Override IDE shortcuts", exact: true });
   await expect(shell).toHaveAttribute("placeholder", "/bin/zsh");
 
@@ -75,7 +77,22 @@ test("Terminal settings keep shell controls and font groups readable as the wind
       expect(right.x).toBeCloseTo(left.x, 0);
       expect(right.y).toBeGreaterThan(left.y);
     }
+    await bell.scrollIntoViewIfNeeded();
+    await expect(volume).toBeInViewport({ ratio: 1 });
+    await expect(preview).toBeInViewport({ ratio: 1 });
   }
+
+  await expect(volume).toHaveValue("50");
+  await volume.press("Home");
+  await expect(preview).toBeDisabled();
+  await volume.press("End");
+  await expect(volume).toHaveAttribute("aria-valuetext", "100%");
+  await bell.uncheck();
+  await expect(volume).toBeDisabled();
+  await expect(preview).toBeDisabled();
+  await bell.check();
+  await expect(volume).toHaveValue("100");
+  await expect(preview).toBeEnabled();
 
   await shells.click();
   await page.getByRole("menuitemcheckbox", { name: shellPath, exact: true }).click();

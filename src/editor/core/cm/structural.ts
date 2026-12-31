@@ -130,7 +130,10 @@ function trimEnd(state: EditorState, s: Span): Span {
 const commentTokens = (state: EditorState, pos: number) =>
   state.languageDataAt<{ line?: string; block?: BlockTokens }>("commentTokens", pos)[0];
 
-/** The node starts its line and nothing but `;`, `,` or a comment that ends there follows it on its last line. */
+/**
+ * The node starts its line and nothing but `;`, `,`, a shell's `&` or a comment that ends there
+ * follows it on its last line.
+ */
 function ownsLines(state: EditorState, s: Span): boolean {
   const first = state.doc.lineAt(s.from);
   if (state.sliceDoc(first.from, s.from).trim()) return false;
@@ -143,7 +146,16 @@ function ownsLines(state: EditorState, s: Span): boolean {
   const comment = rest.slice(end).trimStart();
   if (block && comment.startsWith(block.open) && !comment.includes(block.close)) return false;
   const code = rest.slice(0, end).trim();
-  return code === "" || code === ";" || code === ",";
+  return code === "" || code === ";" || code === "," || code === "&";
+}
+
+/**
+ * A shell command whose line can't move alone: it has other commands of an `if` (moving it could carry
+ * it past `then` or `fi`), or the `;;` of a `case` branch.
+ */
+function sharesShellLine(state: EditorState, block: SyntaxNode | null, s: Span): boolean {
+  if (block?.kind === "if_statement") return !ownsLines(state, s);
+  return block?.kind === "case_item" && /^\s*;;/.test(state.sliceDoc(s.to, state.doc.lineAt(s.to).to));
 }
 
 /** Whether `text` is nothing but block comments; `nested` where they nest, as in Kotlin and Swift. */
@@ -240,6 +252,7 @@ export function planMoveStatement(
   const sibling = useStatement ? (up ? r.prevStatement : r.nextStatement) : up ? r.prevDeclaration : r.nextDeclaration;
   if (!node) return { kind: "fallback" };
   const cur = trimEnd(state, offsets(state, node));
+  if (useStatement && sharesShellLine(state, r.block, cur)) return { kind: "noop" };
   if (!ownsLines(state, cur) || !reliableBounds(state, node, cur, errors)) return { kind: "fallback" };
   if (!sibling) return { kind: "noop" };
   const sib = trimEnd(state, offsets(state, sibling));
@@ -450,7 +463,8 @@ export function planCompleteStatement(
     // Inside a complete statement spanning more lines: continue below it, not inside it.
     const node = r && (statementIsInnermost(state, r) ? r.statement : r.declaration);
     const opensBlock = /[{([]$|\b(do|then)$|:$/.test(code) || !!KEYWORD_BLOCKS[language]?.head.test(code);
-    if (node && !node.hasError && !opensBlock) {
+    // The commands of a shell `case` branch come below its pattern, inside the node.
+    if (node && node.kind !== "case_item" && !node.hasError && !opensBlock) {
       const span = offsets(state, node);
       const endLine = state.doc.lineAt(span.to);
       if (endLine.number > line.number && contains(span, { from: head, to: head })) {

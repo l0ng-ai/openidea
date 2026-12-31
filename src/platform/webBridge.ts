@@ -9,6 +9,11 @@
  */
 import { create } from "zustand";
 import { resolveLocale, setLocale, tx } from "./i18n";
+import type { WebTabFrame } from "./webProjectTabs";
+
+export function webTab() {
+  return typeof window === "undefined" ? undefined : (window.frameElement as WebTabFrame | null)?.openIdeaTab;
+}
 
 export type WebConnectionStatus = "idle" | "connecting" | "connected" | "reconnecting" | "superseded";
 
@@ -167,7 +172,7 @@ export function shouldActivateWebRuntime(): boolean {
   return false;
 }
 
-function allocateWindowLabel(): string {
+export function allocateWindowLabel(): string {
   const params = new URLSearchParams(window.location.search);
   const explicit = params.get("window")?.trim();
   if (explicit) {
@@ -289,7 +294,7 @@ async function serverRefusedConnection(): Promise<boolean> {
   const abort = new AbortController();
   const timer = window.setTimeout(() => abort.abort(), REFUSAL_CHECK_TIMEOUT_MS);
   try {
-    const url = new URL(window.location.href);
+    const url = new URL(webTab() ? document.baseURI : window.location.href);
     url.hash = "";
     const response = await fetch(url, { credentials: "include", cache: "no-store", signal: abort.signal });
     return response.status === 401 || response.status === 403;
@@ -325,9 +330,10 @@ function waitForRetry(delay: number): Promise<void> {
 export async function initWebRuntime(): Promise<boolean> {
   if (!shouldActivateWebRuntime()) return false;
 
-  const windowLabel = allocateWindowLabel();
-  const requestedProject = new URLSearchParams(window.location.search).get("project");
-  const wsUrl = resolveWebSocketUrl(window.location.href);
+  const tab = webTab();
+  const windowLabel = tab?.label ?? allocateWindowLabel();
+  const requestedProject = tab ? tab.root : new URLSearchParams(window.location.search).get("project");
+  const wsUrl = resolveWebSocketUrl(tab ? document.baseURI : window.location.href);
 
   let nextCallbackId = 1;
   let nextEventId = 1;
@@ -435,10 +441,14 @@ export async function initWebRuntime(): Promise<boolean> {
         return null;
       }
       case "plugin:window|set_title": {
-        if (typeof args.title === "string") document.title = args.title;
+        const title = args.value ?? args.title;
+        if (typeof title === "string") {
+          document.title = title;
+          tab?.updateTitle(title);
+        }
         return null;
       }
-      // One browser tab is one window with one webview.
+      // Each workbench has one server window and one webview.
       case "plugin:window|get_all_windows":
         return [windowLabel];
       case "plugin:webview|get_all_webviews":
@@ -452,7 +462,7 @@ export async function initWebRuntime(): Promise<boolean> {
       case "plugin:window|is_focused":
         return document.hasFocus();
       case "plugin:window|is_visible":
-        return !document.hidden;
+        return !document.hidden && !tab?.frame.inert;
       case "plugin:window|scale_factor":
         return window.devicePixelRatio || 1;
       case "plugin:window|inner_size":
@@ -464,7 +474,7 @@ export async function initWebRuntime(): Promise<boolean> {
       case "plugin:window|theme":
         return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
       case "plugin:window|set_focus":
-        window.focus();
+        if (!tab?.frame.inert) window.focus();
         return null;
       case "plugin:path|resolve_directory": {
         const dir = Number(args.directory ?? 0);
@@ -482,8 +492,12 @@ export async function initWebRuntime(): Promise<boolean> {
     }
   };
 
+  if (tab) tab.refresh = () => dispatchLocalEvent("ide://event", { type: "windowGroupsChanged" });
+
   const invoke = (cmd: string, rawArgs?: Record<string, unknown>): Promise<unknown> => {
     const args = rawArgs ?? {};
+    const group = tab?.command(cmd, args);
+    if (group) return group;
     if (cmd.startsWith("plugin:")) {
       const local = handlePluginCommand(cmd, args);
       if (local !== undefined) return Promise.resolve(local);
@@ -582,7 +596,8 @@ export async function initWebRuntime(): Promise<boolean> {
             // A restarted server has none of this page's projects, terminals or runs: start over.
             // The unsaved-changes guard still asks before the page goes.
             if (serverInstance !== null && serverInstance !== msg.instance) {
-              window.location.reload();
+              if (tab) window.parent.location.reload();
+              else window.location.reload();
               return;
             }
             serverInstance = msg.instance;

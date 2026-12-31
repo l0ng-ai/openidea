@@ -85,6 +85,7 @@ import {
 } from "./store";
 import { revealColumnWhenOpen, tableInput, type TableRef } from "./tableInput";
 import { DIAGRAM_TABLE_LIMIT, diagramInput, type DiagramData, type DiagramTable } from "./erDiagram";
+import { removeVirtualKey } from "./virtualKeys";
 import { dumpScope, mysqlDumpScope } from "./dumpTools";
 import type { ContextKeys } from "@/platform/context";
 import { tx, txTemplate } from "@/platform/i18n";
@@ -586,6 +587,7 @@ const SQL_ACTIONS = new Set([
   "db.sqlScript",
   "db.showDiagram",
   "db.showDiagramPopup",
+  "db.newVirtualForeignKey",
 ]);
 
 const onSqlSource = (n: DbNode | null) => runsSql(n ? sourceById(nodeTarget(n))?.driver : undefined);
@@ -848,6 +850,7 @@ export function registerDatabaseTreeActions(): () => void {
         if (n.kind === "sourceFolder") return void removeSourceFolder(n.folder);
         const id = nodeTarget(n);
         if (n.kind === "source") return void removeSources([n.source]);
+        if (n.kind === "foreignKey" && n.virtual) return void removeVirtualKey(n.id, n.virtual.key);
         if (n.kind === "database" || n.kind === "table") return; // A deselected lead is not a drop target.
         if (isGenerated(n)) return;
         const o = objectOf(n);
@@ -938,6 +941,19 @@ export function registerDatabaseTreeActions(): () => void {
         const t = n && tableOf(n);
         if (t && !t.view && canModifyTable(driverOf(t.id)) && !inGeneratedTable(n))
           openDialog({ kind: "modifyTable", id: t.id, schema: t.schema, table: t.table, addColumn: true });
+      },
+    }),
+    tree({
+      id: "db.newVirtualForeignKey",
+      title: "Add Virtual Foreign Key…",
+      icon: "db-foreign-key",
+      keywords: ["relation", "reference", "related rows"],
+      run: ({ arg }) => {
+        const n = nodeFrom(arg);
+        const t = n && tableOf(n);
+        if (!t || t.catalog !== undefined) return;
+        const column = n.kind === "column" ? n.column.name : undefined;
+        openDialog({ kind: "virtualKey", id: t.id, schema: t.schema, table: t.table, column });
       },
     }),
     tree({

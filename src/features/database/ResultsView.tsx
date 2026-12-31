@@ -46,6 +46,8 @@ import {
   duplicateRows,
   revertRows,
   rowsHaveEdits,
+  stageGridEdits,
+  type GridEditRow,
   splitTarget,
   type Cell,
   type PendingEdits,
@@ -90,7 +92,7 @@ import {
 import { EditButtons } from "./EditButtons";
 import styles from "./Database.module.css";
 import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from "./tableEditorFocus";
-import { tx } from "@/platform/i18n";
+import { tx, txNumber } from "@/platform/i18n";
 import { discardingEdits } from "./unsubmittedEdits";
 
 function time(t: number): string {
@@ -196,7 +198,7 @@ function Pager({ tab, disabled = !!tab.busy }: { tab: ResultTab; disabled?: bool
     disabled,
   );
   const { first, last } = w;
-  const total = w.total === null ? `${w.last + 1}+` : String(w.total);
+  const total = w.total === null ? `${txNumber(w.last + 1)}+` : txNumber(w.total);
   const canAll = supportsAllRows(sourceById(tab.sourceId)?.driver ?? "sqlite");
   const sizes = [
     ...new Set([
@@ -213,7 +215,9 @@ function Pager({ tab, disabled = !!tab.busy }: { tab: ResultTab; disabled?: bool
       value={String(pageSize)}
       options={sizes.map((v) => ({
         value: String(v),
-        label: v === ALL_ROWS ? tx`All` : String(v),
+        label: v === ALL_ROWS ? tx`All` : txNumber(v),
+        // Typed as 1000, shown as 1,000.
+        keywords: String(v),
         disabled: v === ALL_ROWS && !canAll,
       }))}
       renderValue={label ? () => label : undefined}
@@ -227,7 +231,7 @@ function Pager({ tab, disabled = !!tab.busy }: { tab: ResultTab; disabled?: bool
   if (!all && !canPrevious && !canNext && count !== null)
     return (
       <Toolbar className={styles.resultPager} aria-label="Result pages" title={outcomeSummary(tab.outcome)}>
-        {sizeSelect(tx`${count} rows`)}
+        {sizeSelect(tx`${txNumber(count)} rows`)}
       </Toolbar>
     );
   // Only an actual All load shows its loading state; submitting edits disables paging but is not loading rows.
@@ -259,7 +263,9 @@ function Pager({ tab, disabled = !!tab.busy }: { tab: ResultTab; disabled?: bool
         }
         onClick={() => void countResult(tab.id)}
       >
-        {all && (allLoading || partial) ? tx`1-${last} loaded` : tx`${first}-${last} of ${total}`}
+        {all && (allLoading || partial)
+          ? tx`1-${txNumber(last)} loaded`
+          : tx`${txNumber(first)}-${txNumber(last)} of ${total}`}
       </button>
       <IconButton
         icon="chevron-right"
@@ -374,10 +380,11 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     );
   }, [detailsValue, sources, resultNames, eq]);
   // Nullability and defaults follow the table's details once they load (they gate Set NULL / Set DEFAULT).
+  // A computed or renamed column has none, also when it is named like a column of the table.
   const gridColumns = useMemo(
     () =>
-      columns.map((c) => {
-        const d = detailsValue?.columns.find((x) => eq(x.name, c.name));
+      columns.map((c, i) => {
+        const d = detailsValue?.columns.find((x) => eq(x.name, sources[i]));
         return {
           ...c,
           type: d?.dataType ?? c.type,
@@ -386,7 +393,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           default: d?.default ?? null,
         };
       }),
-    [columns, pk, detailsValue, eq],
+    [columns, pk, detailsValue, sources, eq],
   );
   const displayColumns = useMemo(() => order?.map((i) => gridColumns[i]!) ?? gridColumns, [order, gridColumns]);
   const readOnlySource = source?.readOnly ?? false;
@@ -444,24 +451,15 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     }
   };
 
-  const onEdit = (row: number, col: number, v: Cell) => {
-    if (!editable || busy || !sources[col]) return; // an aliased or computed column
-    const name = resultNames[col]!;
-    setEdits((e) => {
-      const next: PendingEdits = { updates: new Map(e.updates), deletes: new Set(e.deletes), inserts: [...e.inserts] };
-      if (row >= loaded) {
-        const ins = new Map(next.inserts[row - loaded]);
-        ins.set(name, v);
-        next.inserts[row - loaded] = ins;
-      } else {
-        const upd = new Map(next.updates.get(row));
-        if ((r ? cellOf(r, row, col) : null) === v) upd.delete(name);
-        else upd.set(name, v);
-        if (upd.size) next.updates.set(row, upd);
-        else next.updates.delete(row);
-      }
-      return next;
-    });
+  const editRows = (left: number, rows: GridEditRow[]) => {
+    if (!editable || busy || !r) return;
+    const columnName = (displayCol: number) => {
+      const col = order?.[displayCol] ?? displayCol;
+      return sources[col] ? resultNames[col]! : null;
+    };
+    setEdits((e) =>
+      stageGridEdits(e, loaded, left, rows, columnName, (row, col) => cellOf(r, row, order?.[col] ?? col)),
+    );
   };
 
   const onResetCell = (row: number, col: number) => {
@@ -788,7 +786,8 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
               rowState={(row) => (row >= loaded ? "inserted" : edits.deletes.has(row) ? "deleted" : null)}
               isModified={(row, col) => !!edits.updates.get(row)?.has(resultNames[order?.[col] ?? col]!)}
               editable={editable && !busy}
-              onEdit={(row, col, v) => onEdit(row, order?.[col] ?? col, v)}
+              onEdit={(row, col, v) => editRows(col, [{ row, values: [v] }])}
+              onPasteRows={editRows}
               onResetCell={(row, col) => onResetCell(row, order?.[col] ?? col)}
               revealColumn={revealColumn}
               revealCell={revealCell}

@@ -110,7 +110,8 @@ function ContainingBranches({
   const [all, setAll] = useState(false);
   const [sort, setSort] = useState<BranchSort>("name");
   const [menuBelow, dropdown] = useDropdownMenu();
-  const lastCommits = useBranchLastCommits(repo);
+  // The whole branch list, read only for the order that needs it.
+  const lastCommits = useBranchLastCommits(sort === "recent" ? repo : null);
   const sorted = useMemo(() => {
     const list = [...branches];
     if (sort === "name") return list.sort((a, b) => a.localeCompare(b));

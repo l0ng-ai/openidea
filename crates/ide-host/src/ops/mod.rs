@@ -174,18 +174,18 @@ pub(crate) fn join_error(e: tokio::task::JoinError) -> IdeError {
 /// Runs blocking work (disk I/O, parsing, large copies) on the ambient runtime's blocking
 /// pool, keeping it off the main thread and the async runtime's workers.
 pub async fn blocking<T: Send + 'static>(f: impl FnOnce() -> IdeResult<T> + Send + 'static) -> IdeResult<T> {
-    tokio::task::spawn_blocking(f).await.map_err(join_error)?
+    tokio::task::spawn_blocking(ide_ssh::secrets::for_caller(f)).await.map_err(join_error)?
 }
 
 /// [`blocking`] for work that cannot fail: only a panic or cancellation is an error.
 pub(crate) async fn blocking_value<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> IdeResult<T> {
-    tokio::task::spawn_blocking(f).await.map_err(join_error)
+    tokio::task::spawn_blocking(ide_ssh::secrets::for_caller(f)).await.map_err(join_error)
 }
 
 impl Host {
     /// [`blocking`] on this host's runtime instead of the ambient one.
     pub async fn blocking<T: Send + 'static>(&self, f: impl FnOnce() -> IdeResult<T> + Send + 'static) -> IdeResult<T> {
-        self.runtime.spawn_blocking(f).await.map_err(join_error)?
+        self.runtime.spawn_blocking(ide_ssh::secrets::for_caller(f)).await.map_err(join_error)?
     }
 }
 

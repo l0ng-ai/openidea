@@ -24,6 +24,7 @@ import { openRemoteProject } from "@/workbench/projectWindow";
 import { windowBackgroundHex } from "@/workbench/theme";
 import { WindowDialogFrame } from "@/workbench/WindowDialogFrame";
 import { devContainerTargetConfig, findDevContainerConfigs, openDevContainer } from "./container";
+import { DirectoryInput } from "./DirectoryInput";
 import {
   browsableFolders,
   closeConnectDialog,
@@ -31,6 +32,7 @@ import {
   remoteParent,
   stageLabel,
   useConnectDialog,
+  withoutTrailingSlash,
   wslSharePath,
 } from "./model";
 import styles from "./RemoteDev.module.css";
@@ -175,7 +177,7 @@ export function ConnectDialog({
   const iroh = kind === "iroh";
   const canUseContainer = !isRemoteWindow() && !isWebMode();
   const canUseIroh = !isWebMode();
-  const folder = container ? ipcPath(localPath.trim()) : "";
+  const folder = container ? withoutTrailingSlash(ipcPath(localPath.trim())) : "";
   const scanned = containerFolder?.path === folder ? containerFolder : null;
   const containerConfigs = scanned?.configs ?? [];
   const config = containerConfigs.includes(pickedConfig) ? pickedConfig : containerConfigs[0];
@@ -199,6 +201,16 @@ export function ConnectDialog({
       : { kind: "ssh", config: ssh };
   const sshTarget = target;
 
+  // Whose folders complete the project directory: a dev container's is on this machine. Not WSL's:
+  // reading them would start a distribution that isn't running.
+  const directoryTarget: RemoteTarget | null = container
+    ? absolutePath(folder)
+      ? { kind: "devContainer", folder: "", config: "" }
+      : null
+    : name && !wsl
+      ? target
+      : null;
+
   useEffect(() => {
     if (!absolutePath(folder)) return;
     let live = true;
@@ -213,6 +225,11 @@ export function ConnectDialog({
       live = false;
     };
   }, [folder]);
+
+  const changePath = (value: string) => {
+    setPath(value);
+    setError(null);
+  };
 
   const changeFolder = (value: string) => {
     setLocalPath(value);
@@ -338,7 +355,7 @@ export function ConnectDialog({
     setError(null);
     setBusy(true);
     try {
-      const dir = container ? folder : path.trim() || "~";
+      const dir = container ? folder : withoutTrailingSlash(path.trim()) || "~";
       const destination: RemoteTarget =
         container && config
           ? { kind: "devContainer", folder, config: devContainerTargetConfig(containerConfigs, config) }
@@ -523,14 +540,13 @@ export function ConnectDialog({
           {tx("Project directory:")}
         </label>
         <div className={styles.row}>
-          <Input
+          <DirectoryInput
             id="remote-dev-path"
             className={styles.grow}
-            data-autofocus
             value={container ? localPath : path}
-            spellCheck={false}
+            onChange={container ? changeFolder : changePath}
+            target={directoryTarget}
             disabled={container && busy}
-            onChange={(e) => (container ? changeFolder(e.target.value) : setPath(e.target.value))}
           />
           {/* SSH and P2P list over RPC; local and WSL folders open the desktop folder dialog. */}
           <Button

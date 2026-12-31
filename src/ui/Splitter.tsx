@@ -158,9 +158,13 @@ export function SplitGroup({
 export interface SplitPanelProps extends PanelProps {
   /** The panel's name where panels take turns (a phone): defaults to its `id`, capitalised. */
   title?: string;
+  /** Where panels take turns, mounts the panel only once it is shown: for one that loads its own data. */
+  lazy?: boolean;
+  /** Where panels take turns, the one shown first. */
+  first?: boolean;
 }
 
-export function SplitPanel({ className, title: _title, ...rest }: SplitPanelProps) {
+export function SplitPanel({ className, title: _title, lazy: _lazy, first: _first, ...rest }: SplitPanelProps) {
   return <Panel className={clsx(styles.panel, className)} {...rest} />;
 }
 
@@ -189,8 +193,17 @@ function panelTitle(p: SplitPanelProps, index: number): string {
  */
 function PhoneSplit({ className, children }: { className?: string; children?: ReactNode }) {
   const panels = panelsOf(children);
-  const [active, setActive] = useState(0);
+  const [active, setActive] = useState(() =>
+    Math.max(
+      0,
+      panels.findIndex((p) => p.props.first),
+    ),
+  );
   const shown = Math.min(active, Math.max(0, panels.length - 1));
+  const keyOf = (i: number) => panels[i]?.props.id ?? `${i}`;
+  // Shown once, a panel stays mounted and keeps its state.
+  const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set());
+  if (panels.length && !visited.has(keyOf(shown))) setVisited(new Set(visited).add(keyOf(shown)));
   const advance = (e: MouseEvent) => {
     const target = e.target instanceof Element ? e.target : null;
     const item = target?.closest('[role="option"], [role="treeitem"], [role="row"]');
@@ -225,7 +238,7 @@ function PhoneSplit({ className, children }: { className?: string; children?: Re
           hidden={i !== shown}
           onClick={i === shown && i < panels.length - 1 ? advance : undefined}
         >
-          {p.props.children}
+          {(!p.props.lazy || i === shown || visited.has(keyOf(i))) && p.props.children}
         </div>
       ))}
     </div>
