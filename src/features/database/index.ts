@@ -436,6 +436,7 @@ export function activate(): () => void {
         loaded: false,
         foldersLoaded: false,
         connected: new Set(),
+        unencrypted: new Set(),
         databases: {},
         catalogs: {},
         schemas: {},

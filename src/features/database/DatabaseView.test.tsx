@@ -79,6 +79,7 @@ beforeEach(() => {
     foldersLoaded: true,
     folders: [],
     connected: new Set(),
+    unencrypted: new Set(),
     sources: [{ id: "pg", name: "PostgreSQL", driver: "postgres", options: { singleDatabase: true } }],
     schemas: { pg: { status: "ok", value: ["public"] } },
     tables: { [tablesKey("pg", "public")]: { status: "ok", value: [] } },
@@ -102,6 +103,15 @@ beforeEach(() => {
     serverObjects: {},
     treeExpanded: new Set(["pg", "pg/public", "pg/public/routines"]),
   });
+});
+
+it("marks a connected source whose connection lost TLS", () => {
+  useDatabase.setState({ connected: new Set(["pg"]), unencrypted: new Set(["pg"]) });
+  render(<DatabaseView />);
+  const mark = screen.getByRole("img", { name: "Not encrypted" });
+  expect(mark).toHaveAttribute("title", "The TLS handshake failed, so this connection is not encrypted.");
+  act(() => useDatabase.setState({ connected: new Set() }));
+  expect(screen.queryByRole("img", { name: "Not encrypted" })).toBeNull();
 });
 
 describe("data source folders", () => {

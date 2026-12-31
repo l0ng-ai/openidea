@@ -356,6 +356,8 @@ sqlx_pool!(MysqlManager, MysqlHandle, MySqlConnectOptions, MySqlConnection, init
 pub struct ServerPool<M: ManageConnection> {
     inner: Bb8Pool<M>,
     transaction_read_only: bool,
+    /// The TLS handshake failed and SSL mode Prefer went on without it.
+    tls_dropped: bool,
     closed: AtomicBool,
 }
 
@@ -1331,6 +1333,14 @@ impl Pool {
         matches!(self, Pool::Postgres(p) if p.transaction_read_only)
     }
 
+    pub(crate) fn tls_dropped(&self) -> bool {
+        match self {
+            Pool::Postgres(p) => p.tls_dropped,
+            Pool::Mysql(p) => p.tls_dropped,
+            _ => false,
+        }
+    }
+
     pub fn driver(&self) -> DbDriver {
         match self {
             Pool::Sqlite(_) => DbDriver::Sqlite,
@@ -1485,6 +1495,7 @@ impl Pool {
                 };
                 let mut fallback = fallback;
                 let mut try_plain = source.ssl == DbSslMode::Prefer;
+                let mut tls_dropped = false;
                 let first = loop {
                     let mut login_failed = false;
                     let result = tokio::time::timeout(timeout, async {
@@ -1498,6 +1509,7 @@ impl Pool {
                         Err(e) if login_failed && try_plain && tls_failed(&e) => {
                             tracing::info!("TLS handshake failed, connecting without TLS (SSL mode Prefer): {e}");
                             try_plain = false;
+                            tls_dropped = true;
                             manager.options.connection =
                                 manager.options.connection.clone().ssl_mode(PgSslMode::Disable);
                             fallback = fallback.map(|opts| opts.ssl_mode(PgSslMode::Disable));
@@ -1536,7 +1548,12 @@ impl Pool {
                 let transaction_read_only = manager.options.read_only == PgReadOnly::Transaction;
                 let pool = Bb8Pool::builder().max_size(MAX).connection_timeout(timeout).build_unchecked(manager);
                 let _ = pool.add(first);
-                Ok(Pool::Postgres(ServerPool { inner: pool, transaction_read_only, closed: AtomicBool::new(false) }))
+                Ok(Pool::Postgres(ServerPool {
+                    inner: pool,
+                    transaction_read_only,
+                    tls_dropped,
+                    closed: AtomicBool::new(false),
+                }))
             }
             DbDriver::Mysql => {
                 let mut opts = MySqlConnectOptions::new()
@@ -1590,7 +1607,8 @@ impl Pool {
                 let mut manager = MysqlManager { options: opts.set_names(false), init, timeout };
                 // Open once directly so authentication failures retain their database error.
                 let mut first = manager.connect().await;
-                if source.ssl == DbSslMode::Prefer && first.as_ref().is_err_and(tls_failed) {
+                let tls_dropped = source.ssl == DbSslMode::Prefer && first.as_ref().is_err_and(tls_failed);
+                if tls_dropped {
                     if let Err(e) = &first {
                         tracing::info!("TLS handshake failed, connecting without TLS (SSL mode Prefer): {e}");
                     }
@@ -1607,6 +1625,7 @@ impl Pool {
                 Ok(Pool::Mysql(ServerPool {
                     inner: pool,
                     transaction_read_only: false,
+                    tls_dropped,
                     closed: AtomicBool::new(false),
                 }))
             }
@@ -3577,7 +3596,12 @@ echo finished
     }
 
     /// A MySQL server that accepts any login and answers every query, passing its text on.
-    async fn fake_mysql(mut socket: tokio::net::TcpStream, queries: tokio::sync::mpsc::UnboundedSender<String>) {
+    /// With `broken_tls` it offers TLS and fails the handshake.
+    async fn fake_mysql(
+        mut socket: tokio::net::TcpStream,
+        queries: tokio::sync::mpsc::UnboundedSender<String>,
+        broken_tls: bool,
+    ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         fn packet(sequence: u8, body: &[u8]) -> Vec<u8> {
@@ -3597,10 +3621,15 @@ echo finished
 
         // PROTOCOL_41, SECURE_CONNECTION and PLUGIN_AUTH.
         let mut hello = b"\x0a5.7.25-OceanBase-v3.2.4.7\0\x01\0\0\x0012345678\0\x00\x82\x2d\x02\0\x08\0\x15".to_vec();
+        hello[b"\x0a5.7.25-OceanBase-v3.2.4.7\0\x01\0\0\x0012345678\0\x00".len()] |= if broken_tls { 0x08 } else { 0 };
         hello.extend([0; 10]);
         hello.extend(b"123456789012\0mysql_native_password\0");
         socket.write_all(&packet(0, &hello)).await.unwrap();
-        read(&mut socket).await.unwrap();
+        // The request for TLS is the login packet without its user name.
+        if read(&mut socket).await.unwrap().len() == 32 {
+            let _ = socket.write_all(b"no TLS here").await;
+            return;
+        }
         socket.write_all(&packet(2, OK)).await.unwrap();
         while let Ok(command) = read(&mut socket).await {
             let query = String::from_utf8_lossy(&command[1..]).into_owned();
@@ -3622,6 +3651,36 @@ echo finished
         }
     }
 
+    #[tokio::test]
+    async fn a_connection_that_lost_tls_says_so() {
+        let port = |broken_tls| async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                while let Ok((socket, _)) = listener.accept().await {
+                    tokio::spawn(fake_mysql(socket, tokio::sync::mpsc::unbounded_channel().0, broken_tls));
+                }
+            });
+            port
+        };
+        let connect = |port, ssl| async move {
+            let source = DataSource {
+                driver: DbDriver::Mysql,
+                host: "127.0.0.1".into(),
+                port: Some(port),
+                user: "root".into(),
+                ssl,
+                ..Default::default()
+            };
+            Pool::connect(&source, None, None).await
+        };
+        let broken = port(true).await;
+        assert!(connect(broken, DbSslMode::Prefer).await.unwrap().tls_dropped());
+        assert!(!connect(broken, DbSslMode::Disable).await.unwrap().tls_dropped());
+        assert!(connect(broken, DbSslMode::Require).await.is_err());
+        assert!(!connect(port(false).await, DbSslMode::Prefer).await.unwrap().tls_dropped());
+    }
+
     // OceanBase has no `SET a = b, NAMES c` (#14428).
     #[tokio::test]
     async fn mysql_names_are_a_statement_of_their_own() {
@@ -3630,7 +3689,7 @@ echo finished
         let (sender, mut queries) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
-                tokio::spawn(fake_mysql(socket, sender.clone()));
+                tokio::spawn(fake_mysql(socket, sender.clone(), false));
             }
         });
         let source = DataSource {
@@ -3697,7 +3756,12 @@ echo finished
             .connection_timeout(blocked_for)
             .retry_connection(false)
             .build_unchecked(manager);
-        let pool = Pool::Postgres(ServerPool { inner, transaction_read_only: false, closed: AtomicBool::new(false) });
+        let pool = Pool::Postgres(ServerPool {
+            inner,
+            transaction_read_only: false,
+            tls_dropped: false,
+            closed: AtomicBool::new(false),
+        });
         let mut held = Vec::with_capacity(SLOTS as usize);
         for _ in 0..SLOTS {
             held.push(Held::acquire(&pool).await.unwrap_or_else(|e| panic!("checkout: {e}")));
@@ -3816,7 +3880,12 @@ echo finished
         };
         let inner = Bb8Pool::builder().max_size(1).connection_timeout(Duration::from_secs(5)).build_unchecked(manager);
         (
-            Pool::Postgres(ServerPool { inner, transaction_read_only: false, closed: AtomicBool::new(false) }),
+            Pool::Postgres(ServerPool {
+                inner,
+                transaction_read_only: false,
+                tls_dropped: false,
+                closed: AtomicBool::new(false),
+            }),
             opened,
             port,
         )
