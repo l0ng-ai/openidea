@@ -10,6 +10,12 @@ pub(crate) fn path_key(key: &str) -> &str {
     if cfg!(windows) && key.eq_ignore_ascii_case("PATH") { "PATH" } else { key }
 }
 
+/// The characters a backslash escapes in double quotes; before any other one it is part of the value,
+/// as in `"^\d+$"` and `"C:\Users"`.
+const ESCAPED: &str = "ntr\\\"'$`\n";
+/// The default of a `${VAR:-default}` reference can also escape braces, so `\}` doesn't close it.
+const ESCAPED_IN_DEFAULT: &str = "ntr\\\"'$`\n{}";
+
 /// Parses `text`; `lookup` resolves `${VAR}` / `$VAR` not defined earlier in the file.
 pub fn parse(text: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)> {
     parse_with_keys(text, lookup, |key| key)
@@ -38,12 +44,12 @@ fn parse_with_keys(
             quoted(body, '\'', &mut lines).unwrap_or_else(|| rest.to_owned())
         } else if let Some(body) = rest.strip_prefix('"') {
             let v = quoted(body, '"', &mut lines).unwrap_or_else(|| rest.to_owned());
-            expand(&v, true, &out, lookup, normalize)
+            expand(&v, ESCAPED, &out, lookup, normalize)
         } else {
             // A `#` after white space starts a comment, also when there is no value before it.
             let comment = after.match_indices('#').find(|(i, _)| after[..*i].ends_with(char::is_whitespace));
             let v = comment.map_or(after, |(i, _)| &after[..i]);
-            expand(v.trim(), false, &out, lookup, normalize)
+            expand(v.trim(), "", &out, lookup, normalize)
         };
         out.retain(|(k, _)| k != key);
         out.push((key.to_owned(), value));
@@ -74,10 +80,10 @@ fn quoted(first: &str, quote: char, lines: &mut std::str::Lines<'_>) -> Option<S
     }
 }
 
-/// Resolves references in `value`; `escapes` also decodes backslash escapes, so `\$` stays a literal `$`.
+/// Resolves references in `value` and decodes a backslash before one of `escapes`, so `\$` stays a literal `$`.
 fn expand(
     value: &str,
-    escapes: bool,
+    escapes: &str,
     earlier: &[(String, String)],
     lookup: &dyn Fn(&str) -> Option<String>,
     normalize: fn(&str) -> &str,
@@ -96,9 +102,9 @@ fn expand(
     let bytes = value.as_bytes();
     let mut i = 0;
     while i < value.len() {
-        if escapes
-            && bytes[i] == b'\\'
+        if bytes[i] == b'\\'
             && let Some(c) = value[i + 1..].chars().next()
+            && escapes.contains(c)
         {
             out.push(match c {
                 'n' => '\n',
@@ -111,12 +117,13 @@ fn expand(
         }
         if bytes[i] == b'$' {
             if bytes.get(i + 1) == Some(&b'{')
-                && let Some((name, default, len)) = braced(&value[i + 2..], escapes)
+                && let Some((name, default, len)) = braced(&value[i + 2..], !escapes.is_empty())
             {
                 let mut resolved = resolve(name);
                 if resolved.is_empty()
                     && let Some(default) = default
                 {
+                    let escapes = if escapes.is_empty() { "" } else { ESCAPED_IN_DEFAULT };
                     resolved = expand(default, escapes, earlier, lookup, normalize);
                 }
                 out.push_str(&resolved);
@@ -124,7 +131,8 @@ fn expand(
                 continue;
             }
             let name_len = value[i + 1..].bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
-            if name_len > 0 {
+            // No variable name starts with a digit: the `$1` of `pa$123` is text.
+            if name_len > 0 && !bytes[i + 1].is_ascii_digit() {
                 out.push_str(&resolve(&value[i + 1..i + 1 + name_len]));
                 i += name_len + 1;
                 continue;
@@ -259,13 +267,44 @@ mod tests {
         let v = parse(text, &none);
         let get = |k: &str| v.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
         assert_eq!(get("PASS"), Some("p$ss"));
-        assert_eq!(get("BRACES"), Some("${ss} ${ss}"));
+        assert_eq!(get("BRACES"), Some("${ss} $\\{ss}"));
         assert_eq!(get("BACKSLASH"), Some("\\no"));
-        assert_eq!(get("NAME_END"), Some("no\nx no_y"));
+        assert_eq!(get("NAME_END"), Some("no\nx no\\_y"));
         assert_eq!(get("COPY"), Some("p$ss"));
         assert_eq!(get("UNQUOTED"), Some("C:\\new\\no"));
-        assert_eq!(get("UNICODE"), Some("éno"));
+        assert_eq!(get("UNICODE"), Some("\\éno"));
         assert_eq!(get("SINGLE"), Some("p\\$ss"));
+    }
+
+    #[test]
+    fn a_backslash_that_escapes_nothing_is_kept() {
+        let text = concat!(
+            "RE=\"^\\d+\\.\\w{2}\\}$\"\n",
+            "WIN=\"C:\\Users\\dev\"\n",
+            "KNOWN=\"a\\tb\\\\d \\\"q\\\" it\\'s \\`c\\`\"\n",
+            "END=\"C:\\Users\\\\\"\n",
+            "DEFAULT=\"${DIR:-C:\\Users\\}}\\}\"\n",
+            "JSON=\"${DIR:-\\{\\\"a\\\":1\\}}\"\n",
+            "NESTED=\"${DIR:-${OTHER:-\\d\\}}}\"\n",
+        );
+        let v = parse(text, &none);
+        let get = |k: &str| v.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("RE"), Some(r"^\d+\.\w{2}\}$"));
+        assert_eq!(get("WIN"), Some(r"C:\Users\dev"));
+        assert_eq!(get("KNOWN"), Some("a\tb\\d \"q\" it's `c`"));
+        assert_eq!(get("END"), Some(r"C:\Users\"));
+        assert_eq!(get("DEFAULT"), Some(r"C:\Users}\}"));
+        assert_eq!(get("JSON"), Some(r#"{"a":1}"#));
+        assert_eq!(get("NESTED"), Some(r"\d}"));
+    }
+
+    #[test]
+    fn a_dollar_before_a_digit_is_text() {
+        let text = "PW=abc$123\nQUOTED=\"$5 $a1 $_b\"\nBRACED=${1}x\nEND=a$\n";
+        let vars = [("a1", "x"), ("_b", "y"), ("123", "no"), ("1", "one")];
+        let v = parse(text, &|n| vars.iter().find(|(k, _)| *k == n).map(|(_, v)| (*v).to_owned()));
+        let v: Vec<_> = v.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(v, [("PW", "abc$123"), ("QUOTED", "$5 x y"), ("BRACED", "onex"), ("END", "a$")]);
     }
 
     #[test]

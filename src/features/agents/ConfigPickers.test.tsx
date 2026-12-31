@@ -1,8 +1,9 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentConfigOption } from "@/bindings";
+import type { AgentConfigOption, AgentProvider } from "@/bindings";
 import { useFormFactor } from "@/platform/formFactor";
 import { setLocale, useI18n } from "@/platform/i18n";
+import { iconMarkup } from "@/ui/icons";
 import {
   ComposerConfigPickers,
   ConfigPickers,
@@ -373,6 +374,73 @@ it("shows Codex's collaboration mode next to its approval mode and sends Plan", 
   fireEvent.click(screen.getByRole("button", { name: "Collaboration mode" }));
   fireEvent.click(screen.getByRole("option", { name: "Plan" }));
   expect(onChange).toHaveBeenCalledExactlyOnceWith("collaboration_mode", "plan");
+});
+
+describe("mode icons of Ask", () => {
+  const mode = (ids: string[]): AgentConfigOption => ({
+    id: "mode",
+    name: "Mode",
+    category: "mode",
+    description: null,
+    current: "ask",
+    via: "option",
+    values: ids.map((id) => value(id, id === "ask" ? "Ask" : "Read-only")),
+  });
+  const glyph = (name: string) => {
+    const host = document.createElement("span");
+    host.innerHTML = iconMarkup(name)!;
+    return host.querySelector("svg")!.innerHTML;
+  };
+  // The current option also draws a check mark, so an option holds more than one glyph.
+  const optionGlyphs = (name: string) =>
+    [...screen.getByRole("option", { name }).querySelectorAll("svg")].map((svg) => svg.innerHTML);
+  const withProviders = (run: () => void) => {
+    const previous = useAgents.getState().providers;
+    useAgents.setState({
+      providers: [{ id: "codex" }, { id: "codex-work", base: "codex" }, { id: "cursor" }] as AgentProvider[],
+    });
+    try {
+      run();
+    } finally {
+      useAgents.setState({ providers: previous });
+    }
+  };
+
+  it.each([
+    ["codex", ["read-only", "ask"], "lock"],
+    ["codex-work", ["read-only", "ask"], "lock"],
+    ["codex", ["ask"], "lock"],
+    ["cursor", ["ask"], "eye"],
+  ])("shows %s with modes %j an Ask %s", (provider, ids, icon) => {
+    withProviders(() => {
+      render(<ConfigPickers provider={provider} config={[mode(ids)]} onChange={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: "Mode" }));
+      expect(optionGlyphs("Ask")).toContain(glyph(icon));
+      if (ids.includes("read-only")) expect(optionGlyphs("Read-only")).toContain(glyph("eye"));
+    });
+  });
+
+  it("puts the lock on the settings button when Codex's Ask does not fit the toolbar", () => {
+    // A toolbar narrower than the mode chip tucks the mode into the settings menu.
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return { width: this.hasAttribute("data-composer-toolbar") ? 50 : 100 } as DOMRect;
+    });
+    try {
+      withProviders(() => {
+        render(
+          <div data-composer-toolbar="">
+            <ConfigPickers provider="codex" config={[mode(["read-only", "ask"])]} onChange={vi.fn()} />
+          </div>,
+        );
+        const trigger = screen.getByRole("button", { name: "Agent settings" });
+        expect(trigger.querySelector("svg")!.innerHTML).toBe(glyph("lock"));
+      });
+    } finally {
+      rect.mockRestore();
+    }
+  });
 });
 
 it("sends the complete nested model id through ConfigPickers", () => {

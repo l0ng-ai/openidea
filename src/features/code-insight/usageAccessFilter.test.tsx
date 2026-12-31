@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { render } from "@testing-library/react";
 import {
+  UsageAccessFilter,
   filterUsageAccess,
   hasImportStatements,
   isImportStatement,
@@ -92,6 +94,25 @@ describe("import statements", () => {
     expect(loadAccessOptions()).toEqual({ read: true, write: true, imports: false });
     toggleUsageAccess("imports");
     expect(useUsageAccessOptions.getState()).toEqual({ read: true, write: true, imports: true });
+  });
+  it("scans the usages only when the items array changes", () => {
+    let reads = 0;
+    const counted = (usages: Usage[]) =>
+      new Proxy(usages, {
+        get(target, prop, receiver) {
+          if (prop === "0" || prop === "length") reads++;
+          return Reflect.get(target, prop, receiver) as unknown;
+        },
+      });
+    const items = counted([statement("import a.B;")]);
+    const next = counted([statement("import a.B;")]);
+    const view = render(<UsageAccessFilter items={items} />);
+    expect(reads).toBeGreaterThan(0);
+    const scanned = reads;
+    view.rerender(<UsageAccessFilter items={items} />);
+    expect(reads).toBe(scanned);
+    view.rerender(<UsageAccessFilter items={next} />);
+    expect(reads).toBeGreaterThan(scanned);
   });
 });
 

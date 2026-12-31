@@ -30,14 +30,18 @@ import type { BracketSyntax } from "./rainbowBrackets";
 import { _languageMode, editorsFor } from "@/editor/api";
 import { customFileTypes, isCustomFileType, withCustomFileTypes } from "@/platform/customFileTypes";
 import { effectivePatterns, wildcardMatch, type FileTypeAssociations } from "@/platform/fileTypes";
+import { projectFolder, useProject } from "@/platform/project";
+import { isRequirementsFile, REQUIREMENTS_UI_MODE } from "@/platform/pythonManifests";
 import { CSS_TAGS } from "./cssTags";
 import { customFileTypeMode } from "./customFileType";
 import { jsChainIndent } from "./jsChains";
 import { JS_TAGS } from "./jsTags";
+import { goClosingBrace, goIndent } from "./goIndent";
 import { goLiterals } from "./goLiterals";
 import { literalBounds } from "./javaLiterals";
 import { jsonBraces, jsonBrackets, jsonColon, jsonComma, jsonPropertyKey, rustMacro, rustSelf } from "./highlight";
 import { jsonEscapes } from "./jsonEscapes";
+import { yamlValueColors } from "./yamlValueColors";
 import { docCommentTags } from "./docCommentTags";
 import { SCRIPT_RANGE_LANGUAGES, inScriptRange, scriptRangesField } from "./scriptRanges";
 import { COMMENT_HOSTS, withCommentInjections } from "./commentHosts";
@@ -238,7 +242,10 @@ const OWN_MODES = [
   }),
   LanguageDescription.of({
     name: "LaTeX",
-    load: () => import("./latex").then((m) => new LanguageSupport(m.latexLanguage)),
+    load: async () => {
+      const [{ latexLanguage }, { latexPairing }] = await Promise.all([import("./latex"), import("./latexPairing")]);
+      return new LanguageSupport(latexLanguage, latexPairing);
+    },
   }),
   LanguageDescription.of({
     name: "Typst",
@@ -353,6 +360,11 @@ const OWN_MODES = [
   LanguageDescription.of({ name: "Angular Template", load: () => import("./angular").then((m) => m.angular()) }),
   LanguageDescription.of({ name: "Thymeleaf", load: () => import("./thymeleaf").then((m) => m.thymeleafSupport()) }),
   LanguageDescription.of({
+    name: "EJS",
+    extensions: ["ejs"],
+    load: () => import("./ejs").then((m) => m.ejs()),
+  }),
+  LanguageDescription.of({
     name: "ERB",
     alias: ["erb", "rhtml"],
     extensions: ["erb", "rhtml"],
@@ -427,6 +439,11 @@ const OWN_MODES = [
     extensions: ["svelte"],
     load: () => import("./svelte").then((m) => m.svelte()),
   }),
+  // Overrides the language-data Go mode, whose grammar misreads `for range x` and `a || b.c`.
+  LanguageDescription.of({
+    name: "Go",
+    load: () => import("./go").then((m) => m.go()),
+  }),
   // Overrides the language-data HTML mode so versioned `<script>` types highlight as JavaScript.
   LanguageDescription.of({
     name: "HTML",
@@ -451,6 +468,10 @@ const OWN_MODES = [
   LanguageDescription.of({
     name: "TOML",
     load: async () => new LanguageSupport(StreamLanguage.define((await import("./toml")).tomlParser)),
+  }),
+  LanguageDescription.of({
+    name: REQUIREMENTS_UI_MODE,
+    load: () => import("./requirements").then((m) => new LanguageSupport(m.requirementsLanguage)),
   }),
   LanguageDescription.of({
     name: "PowerShell",
@@ -549,7 +570,12 @@ const BUILTIN_MODES: readonly LanguageDescription[] = [...languageData, batchLan
 /** The modes `@codemirror/language-data` lacks or that replace its own (Svelte, Astro, Batch, …). */
 export const ownModes: readonly LanguageDescription[] = [...OWN_MODES, batchLanguageDescription];
 
-export function findLanguageDescription(uiMode: string | null, path: string): LanguageDescription | null {
+/** The language description matching `path`'s backend mode, requirements and file name. */
+export function findLanguageDescription(
+  uiMode: string | null,
+  path: string,
+  root?: string,
+): LanguageDescription | null {
   if (uiMode) {
     const custom = customFileTypeMode(uiMode);
     if (custom) return custom;
@@ -559,6 +585,14 @@ export function findLanguageDescription(uiMode: string | null, path: string): La
     if (exact) return exact;
     const loose = LanguageDescription.matchLanguageName(BUILTIN_MODES, uiMode, false);
     if (loose) return OWN_MODES.find((l) => l.name === loose.name) ?? loose;
+  }
+  if (!uiMode) {
+    const project = useProject.getState().project;
+    const projectRoot = root ?? projectFolder(project, path)?.root ?? project?.root ?? "";
+    if (isRequirementsFile(path, projectRoot)) {
+      const requirements = OWN_MODES.find((l) => l.name === REQUIREMENTS_UI_MODE);
+      if (requirements) return requirements;
+    }
   }
   const own = LanguageDescription.matchFilename(OWN_MODES, path.slice(path.lastIndexOf("/") + 1));
   if (own) return own;
@@ -577,8 +611,9 @@ export async function languageDescriptionFor(
   path: string,
   firstLine?: string,
   backend: DocBackend | null = infosBackend,
+  root?: string,
 ): Promise<LanguageDescription | null> {
-  return (await languageAndModeFor(path, firstLine, backend)).desc;
+  return (await languageAndModeFor(path, firstLine, backend, root)).desc;
 }
 
 /** `languageDescriptionFor` with the backend language id it went by (`null` when not detected). */
@@ -586,14 +621,15 @@ export async function languageAndModeFor(
   path: string,
   firstLine?: string,
   backend: DocBackend | null = infosBackend,
+  root?: string,
 ): Promise<{ language: string | null; desc: LanguageDescription | null }> {
   const open = editorsFor(path)[0]?.ctx;
-  if (open) return { language: open.language, desc: findLanguageDescription(open.uiMode, path) };
+  if (open) return { language: open.language, desc: findLanguageDescription(open.uiMode, path, root) };
   const detected = await backend?.languageOf?.(path, firstLine).catch(() => null);
   const uiMode = detected
     ? (detected.uiMode ?? languageInfo(detected.language)?.uiMode ?? null)
     : (uiModeForPath(path) ?? null);
-  return { language: detected?.language ?? null, desc: findLanguageDescription(uiMode, path) };
+  return { language: detected?.language ?? null, desc: findLanguageDescription(uiMode, path, root) };
 }
 
 /** Supports `patchSupport` produced; `desc.support` is the unpatched one when its `load()` ran elsewhere. */
@@ -781,6 +817,7 @@ const JSX_TAG_PAIRS = [
 const EXTRA_PROPS: Record<string, NonNullable<Parameters<LRLanguage["configure"]>[0]["props"]>> = {
   JSX: JSX_TAG_PAIRS,
   TSX: JSX_TAG_PAIRS,
+  Go: [goIndent],
   // The stock grammar continues only statements: a member's unfinished initializer stayed at the
   // member's column, where a local variable's goes one level deeper.
   Java: [indentNodeProp.add({ "FieldDeclaration ConstantDeclaration": javaMemberIndent })],
@@ -852,6 +889,9 @@ function bareExceptIndent(state: EditorState, pos: number): number | undefined {
   const line = state.doc.lineAt(pos);
   if (!/^\s*except:/.test(line.text)) return undefined;
   const own = line.text.search(/\S/);
+  // At column 0 no line above has a smaller indent (blank lines are -1, the rest >= 0), so the scan could only
+  // walk to line 1 and return undefined.
+  if (own <= 0) return undefined;
   for (let n = line.number - 1; n >= 1; n--) {
     const text = state.doc.line(n).text;
     const indent = text.search(/\S/);
@@ -953,7 +993,7 @@ const cppAccessSpecifierIndent = [
 
 /** Extensions the stock modes lack, by CodeMirror language name. */
 const EXTRA_SUPPORT: Record<string, Extension[]> = {
-  Go: [goLiterals()],
+  Go: [goLiterals(), goClosingBrace],
   Java: [annotationIndent],
   Python: pythonDedent,
   C: [caseBodyIndent],
@@ -961,7 +1001,7 @@ const EXTRA_SUPPORT: Record<string, Extension[]> = {
   PHP: [caseBodyIndent],
   JSON: [jsonEscapes],
   Kotlin: [kotlinContinuation, kotlinLanguageComments(templateLanguage)],
-  YAML: [yamlIndent],
+  YAML: [yamlIndent, yamlValueColors],
   JavaScript: [jsChainIndent],
   TypeScript: [jsChainIndent],
   JSX: [jsChainIndent],

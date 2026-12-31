@@ -312,15 +312,23 @@ export const useMemoryCatalog = create<MemoryCatalogState>(() => ({
 }));
 
 let listenerAttached = false;
+let catalogSeq = 0;
+
+export function resetMemoryCatalog(): void {
+  catalogSeq++;
+  useMemoryCatalog.setState({ catalog: EMPTY_MEMORY_CATALOG, loaded: false });
+}
 
 export async function refreshMemoryCatalog(backend: MemoryBackend = defaultMemoryBackend): Promise<void> {
   if (!isTauri()) return;
+  const seq = ++catalogSeq;
   const catalog = await backend.list().catch(() => null);
-  if (catalog) useMemoryCatalog.setState({ catalog, loaded: true });
+  if (catalog && seq === catalogSeq) useMemoryCatalog.setState({ catalog, loaded: true });
 }
 
 export function useMemoryCatalogSync(eager: boolean, backend: MemoryBackend = defaultMemoryBackend): void {
   const root = useProject((s) => s.project?.root);
+  const trusted = useProject((s) => s.project?.trusted);
   useEffect(() => {
     if (!isTauri()) return;
     const onFocus = () => void refreshMemoryCatalog(backend);
@@ -337,5 +345,5 @@ export function useMemoryCatalogSync(eager: boolean, backend: MemoryBackend = de
       });
     }
     return () => window.removeEventListener("focus", onFocus);
-  }, [eager, root, backend]);
+  }, [eager, root, trusted, backend]);
 }

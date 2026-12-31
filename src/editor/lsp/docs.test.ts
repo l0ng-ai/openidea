@@ -22,8 +22,37 @@ vi.mock("@/workbench/contributions", async (orig) => {
   };
 });
 
+const { openCodeLocation, lspHover, readFileLines, withDocument } = vi.hoisted(() => ({
+  openCodeLocation: vi.fn(async () => {}),
+  lspHover: vi.fn<() => Promise<{ contents: { kind: "markdown" | "plaintext"; value: string } } | null>>(
+    async () => null,
+  ),
+  readFileLines: vi.fn(async () => ["    public static function getTeamUnreadNoticeIds() {"]),
+  withDocument: vi.fn(async (_path: string, fn: (doc: number) => Promise<unknown>) => fn(1)),
+}));
+vi.mock("@/editor/api", async (orig) => {
+  const actual = await orig<typeof import("@/editor/api")>();
+  return { ...actual, openCodeLocation };
+});
+vi.mock("@/platform/ipc", async (orig) => {
+  const actual = await orig<typeof import("@/platform/ipc")>();
+  return {
+    ...actual,
+    commands: { ...actual.commands, lspHover },
+  };
+});
+vi.mock("./files", async (orig) => {
+  const actual = await orig<typeof import("./files")>();
+  return { ...actual, readFileLines, withDocument };
+});
+vi.mock("./lsp", async (orig) => {
+  const actual = await orig<typeof import("./lsp")>();
+  return { ...actual, lspRequest: <T>(fn: () => Promise<T>) => fn() };
+});
 const {
+  docLinkHandler,
   docStep,
+  hoverDoc,
   linkSignatureTypes,
   prepareDocSignature,
   moveDocPopupToWindow,
@@ -38,6 +67,9 @@ const text = (value: string) => ({ markup: { kind: "plaintext" as const, value }
 
 afterEach(() => {
   showToolWindow.mockClear();
+  openCodeLocation.mockClear();
+  lspHover.mockClear();
+  lspHover.mockResolvedValue(null);
   isToolWindowVisible.mockReturnValue(false);
   closePopup();
   useDocWindow.setState({ entries: [], index: 0, themeClasses: "" });
@@ -158,6 +190,83 @@ describe("signature names", () => {
     });
     fireEvent.mouseOver(dom.querySelector("span")!);
     await vi.waitFor(() => expect(dom.querySelector("[data-doc-ref]")?.textContent).toBe("Item"));
+  });
+});
+
+describe("source link clicks in Quick Documentation (#15360)", () => {
+  const plainClick = () => new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: false, ctrlKey: false });
+
+  it("opens the source directly when the link targets the current entry's own source line", async () => {
+    const close = vi.fn();
+    const targetPath = "D:/www/app/service/AnnouncementNoticeService.php";
+    lspHover.mockResolvedValue({
+      contents: { kind: "markdown", value: "Plugin documentation for getTeamUnreadNoticeIds" },
+    });
+    const host = hoverDoc(
+      {
+        markup: { kind: "markdown", value: "Plugin documentation for getTeamUnreadNoticeIds" },
+        language: "PHP",
+        file: "D:/www/app/controller/Caller.php",
+        source: async () => ({
+          path: "D:\\www\\app\\service\\AnnouncementNoticeService.php",
+          range: { start: { line: 83, col: 27 }, end: { line: 83, col: 49 } },
+        }),
+      },
+      close,
+    );
+
+    const handled = docLinkHandler(host)(`file:///${targetPath}#L84`, plainClick());
+    expect(handled).toBe(true);
+    await vi.waitFor(() => expect(openCodeLocation).toHaveBeenCalledWith(targetPath, { line: 83, col: 0 }));
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(lspHover).not.toHaveBeenCalled();
+    expect(host.getState().entries).toHaveLength(1);
+  });
+
+  it("opens the source when docAt returns identical markup to the current card", async () => {
+    const close = vi.fn();
+    const targetPath = "/www/app/service/AnnouncementNoticeService.php";
+    const markup = { kind: "markdown" as const, value: "Plugin documentation (323 chars)" };
+    lspHover.mockResolvedValue({ contents: markup });
+    const host = hoverDoc(
+      {
+        markup,
+        language: "PHP",
+        file: "/www/app/controller/Caller.php",
+      },
+      close,
+    );
+
+    docLinkHandler(host)(`file://${targetPath}#L84`, plainClick());
+    await vi.waitFor(() => expect(openCodeLocation).toHaveBeenCalledWith(targetPath, { line: 83, col: 0 }));
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(host.getState().entries).toHaveLength(1);
+  });
+
+  it("still pushes history when a source link resolves to different documentation", async () => {
+    const close = vi.fn();
+    const targetPath = "/www/app/model/User.php";
+    const nextMarkup = { kind: "markdown" as const, value: "class User documentation" };
+    lspHover.mockResolvedValue({ contents: nextMarkup });
+    const host = hoverDoc(
+      {
+        markup: { kind: "markdown", value: "method getTeamUnreadNoticeIds documentation" },
+        language: "PHP",
+        file: "/www/app/controller/Caller.php",
+        source: async () => ({
+          path: "/www/app/service/AnnouncementNoticeService.php",
+          range: { start: { line: 83, col: 27 }, end: { line: 83, col: 49 } },
+        }),
+      },
+      close,
+    );
+
+    docLinkHandler(host)(`file://${targetPath}#L1`, plainClick());
+    await vi.waitFor(() => expect(host.getState().entries).toHaveLength(2));
+    expect(host.getState().index).toBe(1);
+    expect(host.getState().entries[1]?.markup).toEqual(nextMarkup);
+    expect(openCodeLocation).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
   });
 });
 

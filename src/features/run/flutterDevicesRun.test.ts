@@ -107,6 +107,7 @@ it("debugs on the second emulator without stopping the debugger of the first", a
     paused: false,
     stop,
     resume: () => {},
+    show: () => {},
     rerun: null,
   };
   useDebugRunSessions.setState({

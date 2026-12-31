@@ -21,6 +21,8 @@ export interface ExceptionClassEntry {
   classFiltersEnabled: boolean;
   /** The user's note, shown in the Breakpoints dialog. */
   description?: string;
+  /** The group it was moved to in the Breakpoints dialog. */
+  group?: string;
 }
 
 interface ExceptionClassState {
@@ -45,6 +47,7 @@ export function sanitizeExceptionClasses(raw: unknown): ExceptionClassEntry[] {
       classFilters: typeof x.classFilters === "string" ? x.classFilters : "",
       classFiltersEnabled: x.classFiltersEnabled === true,
       ...(typeof x.description === "string" && x.description ? { description: x.description } : {}),
+      ...(typeof x.group === "string" && x.group ? { group: x.group } : {}),
     }));
 }
 

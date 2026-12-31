@@ -42,6 +42,7 @@ vi.mock("@/platform/project", () => ({ useProject: { getState: () => ({ project:
 const {
   declarationKey,
   forgetInheritanceGraph,
+  inheritanceGraphPaths,
   inheritanceIndex,
   invalidatePythonImports,
   projectPythonIndex,
@@ -51,6 +52,7 @@ const {
   updateInheritanceGraphForEdits,
 } = await import("./inheritanceGraph");
 const { moveResults } = await import("@/editor/resultPositions");
+const { classAt, projectPythonHierarchy } = await import("./pythonHierarchy");
 
 beforeEach(() => {
   readFiles.mockReset();
@@ -62,6 +64,56 @@ beforeEach(() => {
   disk = [cls("/p/base.py", "Base"), cls("/p/a.py", "Old", ["Base"])];
   live = [];
   forgetInheritanceGraph();
+});
+
+describe("inheritanceGraphPaths", () => {
+  it("is null until a graph is loaded, then lists the files the graph knows", async () => {
+    expect(inheritanceGraphPaths()).toBeNull();
+    await pythonInheritanceGraph();
+    const paths = await inheritanceGraphPaths();
+    expect(paths ? [...paths].sort() : []).toEqual(["/p/a.py", "/p/base.py"]);
+  });
+
+  it("lists a module without classes a base was resolved through, also after that file was saved", async () => {
+    const pkg = "/p/pkg.py";
+    openPaths.push(pkg);
+    disk = [cls("/p/base.py", "Base"), cls("/p/other.py", "Base"), cls("/p/a.py", "Child", ["Base"])];
+    readFiles.mockImplementation(
+      async (paths) =>
+        new Map(paths.map((path) => [path, [path === pkg ? "from base import Base" : "from pkg import Base"]])),
+    );
+    const { index } = await projectPythonIndex();
+    expect((await index.resolve("Base", "/p/a.py")).map((c) => c.path)).toEqual(["/p/base.py"]);
+    updateInheritanceGraphForChanged([pkg]);
+    const paths = await inheritanceGraphPaths();
+    expect(paths?.has(pkg)).toBe(true);
+    // `/p/a.py` is both a class-bearing file and an import source: listed once.
+    expect(paths ? [...paths].sort() : []).toEqual(["/p/a.py", "/p/base.py", "/p/other.py", pkg]);
+  });
+
+  it("reflects classes replaced in the loaded project index", async () => {
+    const project = await projectPythonIndex();
+    const paths = await inheritanceGraphPaths();
+    expect(paths?.has("/p/new.py")).toBe(false);
+    project.index.replaceClasses("/p/new.py", [cls("/p/new.py", "New")]);
+    project.index.replaceClasses("/p/base.py", []);
+    expect(paths?.has("/p/new.py")).toBe(true);
+    expect(paths?.has("/p/base.py")).toBe(false);
+    expect(paths ? [...paths].sort() : []).toEqual(["/p/a.py", "/p/new.py"]);
+  });
+
+  it("follows a patched graph and becomes null again when forgotten", async () => {
+    openPaths.push("/p/a.py");
+    await pythonInheritanceGraph();
+    live = [cls("/p/a.py", "New", ["Base"])];
+    updateInheritanceGraphForChanged(["/p/a.py"]);
+    const paths = await inheritanceGraphPaths();
+    expect(paths?.has("/p/a.py")).toBe(true);
+    expect(paths?.has("/p/base.py")).toBe(true);
+    expect(paths ? [...paths].sort() : []).toEqual(["/p/a.py", "/p/base.py"]);
+    forgetInheritanceGraph();
+    expect(inheritanceGraphPaths()).toBeNull();
+  });
 });
 
 describe("updateInheritanceGraphForChanged", () => {
@@ -218,6 +270,17 @@ describe("projectPythonIndex across a patched save", () => {
     expect(patched.index.byName.get("New")?.map((c) => c.name)).toEqual(["New"]);
     expect(await projectPythonIndex()).toBe(patched);
   });
+
+  it("answers classAt from the patched hierarchy, without a separate line index", async () => {
+    openPaths.push("/p/a.py");
+    await projectPythonHierarchy();
+    live = [cls("/p/a.py", "New", ["Base"])];
+    updateInheritanceGraphForChanged(["/p/a.py"]);
+    const hierarchy = await projectPythonHierarchy();
+    expect(classAt(hierarchy, "/p/a.py", { line: 0, col: 0 })?.name).toBe("New");
+    expect(classAt(hierarchy, "/p/base.py", { line: 0, col: 0 })?.name).toBe("Base");
+    expect(classAt(hierarchy, "/p/missing.py", { line: 0, col: 0 })).toBeNull();
+  });
 });
 
 it("refreshes gutter and project subclass answers when an unsaved edit retargets an import", async () => {
@@ -243,6 +306,52 @@ it("refreshes gutter and project subclass answers when an unsaved edit retargets
   expect(refreshed.get(declarationKey(second))).toEqual([child]);
   expect(readFiles).toHaveBeenCalledTimes(2);
   expect(calls.whole).toBe(1);
+});
+
+it("keeps subclass caches when an unsaved edit does not change imports", async () => {
+  const first = cls("/p/first.py", "Base");
+  const child = cls("/p/child.py", "Child", ["Base"]);
+  disk = [first, child];
+  const before = ["from first import (", "    Base,", ")", "class Child(Base):", "    pass"];
+  readFiles.mockResolvedValue(new Map([[child.path, before]]));
+  const project = await projectPythonIndex();
+  const { index, subclasses } = project;
+
+  expect((await subclasses()).get(declarationKey(first))).toEqual([child]);
+  expect((await index.subclassesIn(first.path)).get(declarationKey(first))).toEqual([child]);
+  expect(readFiles).toHaveBeenCalledTimes(1);
+
+  const after = ["from first import (", "    Base,", ")", "class Child(Base):", "    pass  # note"];
+  invalidatePythonImports(child.path, Text.of(before), Text.of(after));
+  expect(await projectPythonIndex()).toBe(project);
+  expect((await index.subclassesIn(first.path)).get(declarationKey(first))).toEqual([child]);
+  expect((await subclasses()).get(declarationKey(first))).toEqual([child]);
+  expect(readFiles).toHaveBeenCalledTimes(1);
+});
+
+it("clears subclass caches when an unsaved edit changes imports", async () => {
+  const first = cls("/p/first.py", "Base");
+  const second = cls("/p/second.py", "Base");
+  const child = cls("/p/child.py", "Child", ["Base"]);
+  disk = [first, second, child];
+  const before = ["from first import Base", "class Child(Base):"];
+  readFiles.mockResolvedValue(new Map([[child.path, before]]));
+  const project = await projectPythonIndex();
+  const { index, subclasses } = project;
+
+  expect((await subclasses()).get(declarationKey(first))).toEqual([child]);
+  expect((await index.subclassesIn(first.path)).get(declarationKey(first))).toEqual([child]);
+
+  const after = ["from second import Base", "class Child(Base):"];
+  readFiles.mockResolvedValue(new Map([[child.path, after]]));
+  invalidatePythonImports(child.path, Text.of(before), Text.of(after));
+  expect(await projectPythonIndex()).toBe(project);
+  expect((await index.subclassesIn(first.path)).size).toBe(0);
+  expect((await index.subclassesIn(second.path)).get(declarationKey(second))).toEqual([child]);
+  const refreshed = await subclasses();
+  expect(refreshed.has(declarationKey(first))).toBe(false);
+  expect(refreshed.get(declarationKey(second))).toEqual([child]);
+  expect(readFiles).toHaveBeenCalledTimes(2);
 });
 
 it("resolves an import from an indexed package outside the module search roots", async () => {

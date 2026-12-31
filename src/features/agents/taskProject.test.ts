@@ -3,7 +3,7 @@ import { gzipSync } from "node:zlib";
 import * as phoneRoute from "@/phone/route";
 import { useActiveWorkspace, type Workspace } from "@/platform/phoneWorkspace";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentTask, ProjectInfo } from "@/bindings";
+import type { AgentEntry, AgentTask, ProjectInfo } from "@/bindings";
 import { useRemote } from "@/platform/remote";
 import { DRAFT_KEY, savedDraft } from "./storePersistence";
 import { useProject } from "@/platform/project";
@@ -37,6 +37,7 @@ const backend = vi.hoisted(() => ({
   providers: vi.fn(),
   mobileSubscribe: vi.fn(),
   entries: vi.fn(),
+  page: null as null | ((task: string, subagent: string | null, before: number | null, from: number | null) => unknown),
   respond: vi.fn(),
   organize: vi.fn(),
   markUnread: vi.fn(),
@@ -66,6 +67,9 @@ vi.mock("@/platform/ipc", async (original) => ({
     get agentConversation() {
       return conversationOf(this.agentEntries);
     },
+    get agentEntriesMobile() {
+      return backend.page ?? (async () => missing("agent_entries_mobile"));
+    },
     agentEntries: backend.entries,
     agentRespond: backend.respond,
     agentProviders: backend.providers,
@@ -81,6 +85,10 @@ vi.mock("@/workbench/contributions", async (original) => ({
   toolWindowService: () => ({ show: backend.show }),
 }));
 
+const missing = (command: string) => ({
+  status: "error" as const,
+  error: { kind: "protocol", message: `command ${command} is not available remotely`, data: null },
+});
 const ok = <T>(data: T) => ({ status: "ok" as const, data });
 function deferred() {
   let resolve!: (value: unknown) => void;
@@ -119,6 +127,7 @@ beforeEach(() => {
   disconnect();
   localStorage.clear();
   vi.resetAllMocks();
+  backend.page = null;
   backend.closeAvailable = true;
   backend.close.mockResolvedValue(true);
   backend.organize.mockResolvedValue(ok([false, 0, { groups: [], groupOf: {}, pinned: [], order: {} }]));
@@ -244,6 +253,78 @@ describe("phone approval revalidation", () => {
     expect(await reviewRequest({ ...target, index: 1 }, active)).toMatchObject({ state: "ready", index: 1 });
     expect((await reviewRequest(target, active)).state).toBe("confirmed");
     expect(backend.respond).toHaveBeenCalledOnce();
+  });
+
+  const question: Decision = {
+    type: "question",
+    id: "ask-42",
+    title: "Which branch?",
+    chosen: null,
+    questions: [{ question: "Which branch?", options: [{ label: "main" }] }],
+  };
+  const mobilePage = (start: number, entries: AgentEntry[]) =>
+    ok({ start, earlier: [], entries: gzipSync(JSON.stringify(entries)).toString("base64"), images: [] });
+
+  it("reads only the reviewed entry from a large session and shows a pending question", async () => {
+    const at = 4360;
+    backend.page = vi.fn(async (_task, _subagent, before, from) => {
+      expect([before, from]).toEqual([at + 1, at]);
+      return mobilePage(at, [question]);
+    });
+    backend.entries.mockRejectedValue(new Error("must not read the full conversation"));
+    const result = await reviewRequest(
+      { workspace: "studio", task: "source", request: { type: "question", id: "ask-42" }, index: at },
+      active,
+    );
+    expect(result).toEqual({ state: "ready", entry: question, index: at });
+    expect(backend.page).toHaveBeenCalledExactlyOnceWith("source", null, at + 1, at);
+    expect(backend.entries).not.toHaveBeenCalled();
+  });
+
+  it("finds a pending question from the bounded recent page without loading full entries", async () => {
+    const at = 4360;
+    backend.page = vi.fn(async (_task, _subagent, before, from) => {
+      expect([before, from]).toEqual([null, null]);
+      return mobilePage(at, [question]);
+    });
+    backend.entries.mockRejectedValue(new Error("must not read the full conversation"));
+    const result = await reviewRequest(
+      { workspace: "studio", task: "source", request: { type: "question", id: "ask-42" } },
+      active,
+    );
+    expect(result).toEqual({ state: "ready", entry: question, index: at });
+    expect(backend.page).toHaveBeenCalledExactlyOnceWith("source", null, null, null);
+    expect(backend.entries).not.toHaveBeenCalled();
+  });
+
+  it("reads earlier pages when the pending question is not in the recent one", async () => {
+    backend.page = vi.fn(async (_task, _subagent, before) =>
+      before === null ? mobilePage(200, [entry]) : mobilePage(100, [question]),
+    );
+    const result = await reviewRequest(
+      { workspace: "studio", task: "source", request: { type: "question", id: "ask-42" } },
+      active,
+    );
+    expect(result).toEqual({ state: "ready", entry: question, index: 100 });
+    expect(backend.page).toHaveBeenLastCalledWith("source", null, 200, null);
+  });
+
+  it("uses the loaded conversation index to read one entry instead of the recent page", async () => {
+    const at = 5;
+    useAgents.setState({
+      entries: new Map([["source", [entry, entry, entry, entry, entry, question]]]),
+    });
+    backend.page = vi.fn(async (_task, _subagent, before, from) => {
+      expect([before, from]).toEqual([at + 1, at]);
+      return mobilePage(at, [question]);
+    });
+    const result = await reviewRequest(
+      { workspace: "studio", task: "source", request: { type: "question", id: "ask-42" } },
+      active,
+    );
+    expect(result).toEqual({ state: "ready", entry: question, index: at });
+    expect(backend.page).toHaveBeenCalledExactlyOnceWith("source", null, at + 1, at);
+    expect(backend.entries).not.toHaveBeenCalled();
   });
 });
 

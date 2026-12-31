@@ -6,7 +6,7 @@
  * skipped; loop bindings and `forloop` are hidden in a loop's `{% empty %}` branch.
  */
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
-import { EditorState, type Extension } from "@codemirror/state";
+import { EditorState, type Extension, type Text } from "@codemirror/state";
 import type { EditorDocContext, NavigationMatch } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { position } from "./pyscan";
@@ -436,6 +436,18 @@ export function parseTemplateVariables(text: string): ParsedTemplateVariables {
   return { scopes, elements };
 }
 
+const parsedByDoc = new WeakMap<Text, ParsedTemplateVariables>();
+
+/** One scan per document snapshot, shared by the completion sources that run on the same state. */
+export function parsedTemplateVariables(doc: Text): ParsedTemplateVariables {
+  let parsed = parsedByDoc.get(doc);
+  if (!parsed) {
+    parsed = parseTemplateVariables(doc.toString());
+    parsedByDoc.set(doc, parsed);
+  }
+  return parsed;
+}
+
 /** Receiver identifiers of a member expression ending in the `.` at `dotIndex`, when it is a `forloop` chain. */
 function receiverChain(tokens: readonly TemplateToken[], dotIndex: number): string[] | null {
   const parts: string[] = [];
@@ -677,7 +689,7 @@ function variableDetail(kind: VisibleKind): string {
 
 /** Completion of the enclosing template variables in `{{ ... }}` and tag expressions. */
 export function templateVariableCompletion(ctx: CompletionContext): CompletionResult | null {
-  const parsed = parseTemplateVariables(ctx.state.doc.toString());
+  const parsed = parsedTemplateVariables(ctx.state.doc);
   const site = expressionSiteAt(parsed, ctx.pos);
   if (!site) return null;
   if (site.member) {

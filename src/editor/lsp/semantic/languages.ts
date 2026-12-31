@@ -47,6 +47,8 @@ export interface ConstructDoc {
 export interface LanguageSemantics {
   /** Classifies identifiers from the parse tree (`"from:to"` → kind). */
   symbolKinds?(tree: Tree, doc: Text): Map<string, string>;
+  /** With `rangesIn`: the `symbolKinds` entry for the identifier at `from..to`, resolved lazily. */
+  symbolKindAt?(tree: Tree, doc: Text, from: number, to: number): string | undefined;
   /** Parse-tree ranges styling what the LSP tokens do not cover; `format` is `editor.docstringFormat`. */
   syntaxRanges?(tree: Tree, doc: Text, symbols: Map<string, string>, format?: string): SemanticRange[];
   /** Fast local guesses shown while the server is pending. */
@@ -145,6 +147,7 @@ const modules = {
   rust: () => import("./rust"),
   scala: () => import("./scala"),
   shell: () => import("./shell"),
+  toml: () => import("./toml"),
   yaml: () => import("./yaml"),
 };
 const loaders: Record<string, keyof typeof modules> = {
@@ -160,6 +163,7 @@ const loaders: Record<string, keyof typeof modules> = {
   typescript: "javascript",
   typescriptreact: "javascript",
   svelte: "javascript",
+  vue: "javascript",
   json: "json",
   jsonc: "json",
   kotlin: "kotlin",
@@ -172,6 +176,7 @@ const loaders: Record<string, keyof typeof modules> = {
   rust: "rust",
   scala: "scala",
   shellscript: "shell",
+  toml: "toml",
   yaml: "yaml",
 };
 const loading = new Map<string, Promise<void>>();

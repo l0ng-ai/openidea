@@ -78,7 +78,7 @@ test("Logcat filter completion and scoped Select All / Copy (#14269)", async ({ 
   await filterInput.fill("ta");
   const list = page.getByRole("listbox", { name: "Filter log lines" });
   await expect(list).toBeVisible();
-  await expect(list.getByRole("option", { name: /tag:/ })).toBeVisible();
+  await expect(list.getByRole("option", { name: /^tag:/ })).toBeVisible();
 
   await page.keyboard.press("Tab");
   await expect(filterInput).toHaveValue("tag:");

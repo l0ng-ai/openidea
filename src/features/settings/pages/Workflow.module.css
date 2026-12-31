@@ -80,6 +80,38 @@
   font-size: var(--fs-small);
   line-height: 1.4;
 }
+.importBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-4);
+}
+.importList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 320px;
+  overflow: auto;
+}
+.importError {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--danger);
+}
+.importRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: var(--space-2);
+  align-items: center;
+}
+.importDetail {
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .ok {
   color: var(--success, var(--fg-muted));
 }
@@ -95,6 +127,10 @@
 }
 .small {
   width: 64px;
+}
+.excludedType {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Editable tables / lists. */

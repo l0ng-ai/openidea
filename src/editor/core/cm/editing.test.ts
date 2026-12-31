@@ -28,6 +28,7 @@ import {
   unselectOccurrence,
   toggleCaseText,
 } from "./editing";
+import { parsedState } from "@/test/parsedState";
 import { batchLanguage, commentTokens, findLanguageDescription, loadSupport } from "./languages";
 import { toggleCaret } from "./multiCaret";
 import { restructuredtextLanguage } from "./restructuredtext";
@@ -60,7 +61,7 @@ function make(text: string, extensions: Extension = []) {
     else doc += ch;
   }
   const view = new EditorView({
-    state: EditorState.create({
+    state: parsedState({
       doc,
       selection: EditorSelection.create(ranges.length ? ranges : [EditorSelection.cursor(0)]),
       extensions: [EditorState.allowMultipleSelections.of(true), extensions, indentUnit.of("  ")],
@@ -861,6 +862,14 @@ describe("Python indentation", async () => {
 
   it("aligns a bare except: with its try as it is typed", () => {
     const v = make("try:\n    load()\n    except|", [ext, indentOnInput()]);
+    const r = v.state.selection.main;
+    const insert = () => v.state.update(v.state.replaceSelection(":"), { userEvent: "input.type" });
+    if (!v.state.facet(EditorView.inputHandler).some((h) => h(v, r.from, r.to, ":", insert))) v.dispatch(insert());
+    expect(show(v)).toBe("try:\n    load()\nexcept:|");
+  });
+
+  it("leaves a top-level bare except: at column 0 as it is typed", () => {
+    const v = make("try:\n    load()\nexcept|", [ext, indentOnInput()]);
     const r = v.state.selection.main;
     const insert = () => v.state.update(v.state.replaceSelection(":"), { userEvent: "input.type" });
     if (!v.state.facet(EditorView.inputHandler).some((h) => h(v, r.from, r.to, ":", insert))) v.dispatch(insert());

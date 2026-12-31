@@ -707,6 +707,109 @@ async fn kill_terminates_process() {
     tokio::time::timeout(Duration::from_secs(5), peer.closed()).await.unwrap();
 }
 
+/// Enough payload to fill a stdio pipe so a server that is not reading blocks the writer.
+#[cfg(unix)]
+fn fill_stdin(peer: &Peer) {
+    let payload = "x".repeat(64 * 1024);
+    for _ in 0..64 {
+        if peer.notify("fill", &payload).is_err() {
+            break;
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spawned_server_that_stops_reading_stdin_is_killed_when_writes_stall() {
+    let timeout = Duration::from_secs(1);
+    let peer = Peer::spawn_with_write_timeout(
+        "sleep",
+        &["30".into()],
+        &std::env::temp_dir(),
+        &[],
+        Arc::new(NoopHandler),
+        Box::new(|_| {}),
+        timeout,
+    )
+    .unwrap();
+    let pid = peer.pid().unwrap().to_string();
+    let start = std::time::Instant::now();
+    fill_stdin(&peer);
+    tokio::time::timeout(Duration::from_secs(5), peer.closed()).await.expect("write stall ends the process");
+    assert!(start.elapsed() >= timeout);
+    assert!(peer.stopped_reading());
+    peer.exited().await;
+    let alive = std::process::Command::new("kill").args(["-0", &pid]).status().unwrap().success();
+    assert!(!alive, "the hung process is killed");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spawned_server_that_reads_slowly_is_left_alone() {
+    let timeout = Duration::from_secs(1);
+    let peer = Peer::spawn_with_write_timeout(
+        "python3",
+        &[
+            "-c".into(),
+            "import os, time\nwhile True:\n    data = os.read(0, 4096)\n    if not data:\n        break\n    time.sleep(0.15)\n"
+                .into(),
+        ],
+        &std::env::temp_dir(),
+        &[],
+        Arc::new(NoopHandler),
+        Box::new(|_| {}),
+        timeout,
+    )
+    .unwrap();
+    let payload = "x".repeat(256 * 1024);
+    peer.notify("fill", &payload).unwrap();
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(!peer.is_closed(), "progressing writes must not trip the timeout");
+    assert!(!peer.stopped_reading());
+    peer.kill();
+    tokio::time::timeout(Duration::from_secs(5), peer.closed()).await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spawned_server_with_a_write_timeout_keeps_an_unbounded_queue() {
+    let peer = Peer::spawn_with_write_timeout(
+        "sh",
+        &["-c".into(), "cat > /dev/null".into()],
+        &std::env::temp_dir(),
+        &[],
+        Arc::new(NoopHandler),
+        Box::new(|_| {}),
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    for _ in 0..WRITE_SLOTS + 8 {
+        peer.notify("event", ()).unwrap();
+    }
+    peer.flush().await.unwrap();
+    assert!(!peer.is_closed());
+    assert!(peer.has_write_room());
+    peer.kill();
+}
+
+/// A server that only exits once its input ends must not have to be killed.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn close_input_lets_a_server_waiting_for_end_of_input_exit() {
+    let peer = Peer::spawn(
+        "sh",
+        &["-c".into(), "cat > /dev/null; exit 7".into()],
+        &std::env::temp_dir(),
+        &[],
+        Arc::new(NoopHandler),
+        Box::new(|_| {}),
+    )
+    .unwrap();
+    assert!(tokio::time::timeout(Duration::from_millis(200), peer.closed()).await.is_err(), "waits for its input");
+    peer.close_input();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(5), peer.closed()).await.unwrap(), Some(7));
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn exited_resolves_once_the_killed_process_is_reaped() {

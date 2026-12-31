@@ -1,9 +1,7 @@
 /**
  * The window's Tauri runtime as the frontend sees it (callbacks, `Channel`s, the event
  * plugin, path resolution), with every app command handed to `window.__openideaForward`:
- * a real `openidea-server` on the other end (`smoke/desktop.ts` in jsdom, `evals/` in
- * Chromium). Self-contained: Playwright serialises this function into the page, so it
- * may use nothing from outside its body.
+ * a real `openidea-server` connected by `smoke/desktop.ts` in jsdom.
  */
 
 export interface ShimConfig {

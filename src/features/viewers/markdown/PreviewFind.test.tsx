@@ -6,10 +6,18 @@ import { useContextKeys } from "@/platform/context";
 import { PREVIEW_FIND_CURRENT_HIGHLIGHT, PREVIEW_FIND_HIGHLIGHT } from "./highlight";
 import { PreviewFind } from "./PreviewFind";
 
+function rangeText(range: AbstractRange): string {
+  if (range instanceof Range) return range.toString();
+  const live = document.createRange();
+  live.setStart(range.startContainer, range.startOffset);
+  live.setEnd(range.endContainer, range.endOffset);
+  return live.toString();
+}
+
 function highlightTexts(name: string): string[] {
-  const registry = (globalThis as unknown as { CSS: { highlights: Map<string, Set<Range>> } }).CSS.highlights;
+  const registry = (globalThis as unknown as { CSS: { highlights: Map<string, Set<AbstractRange>> } }).CSS.highlights;
   const set = registry.get(name);
-  return set ? [...set].map((r) => r.toString()) : [];
+  return set ? [...set].map(rangeText) : [];
 }
 
 function Harness({ shown, previewOnly = true }: { shown: boolean; previewOnly?: boolean }) {
@@ -206,5 +214,25 @@ describe("PreviewFind", () => {
     });
     expect(screen.getByText("1/1")).toBeInTheDocument();
     expect(geo.getScrollTop()).toBe(500);
+  });
+
+  it("registers StaticRanges in CSS.highlights and reuses the preview text index across keystrokes", () => {
+    render(<Harness shown />);
+    const preview = screen.getByRole("document", { name: "Markdown preview" });
+    installGeometry(preview);
+    const scan = vi.spyOn(preview, "querySelectorAll");
+
+    preview.focus();
+    fireEvent.keyDown(preview, { key: "f", metaKey: true });
+    const field = screen.getByRole("textbox", { name: "Find in Preview" });
+    fireEvent.change(field, { target: { value: "n" } });
+    fireEvent.change(field, { target: { value: "ne" } });
+    fireEvent.change(field, { target: { value: "needle" } });
+
+    expect(scan).toHaveBeenCalledTimes(1);
+    const registry = (globalThis as unknown as { CSS: { highlights: Map<string, Set<AbstractRange>> } }).CSS.highlights;
+    for (const r of registry.get(PREVIEW_FIND_HIGHLIGHT) ?? []) {
+      expect(r).toBeInstanceOf(StaticRange);
+    }
   });
 });

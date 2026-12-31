@@ -449,6 +449,22 @@ describe("Tree speed search", () => {
     expect(labels(tree)).toEqual(["src", "main", "util.ts", "README.md"]);
   });
 
+  it("keeps Show Only Matches on while rows are expanded or collapsed from the keyboard", () => {
+    const { tree, key } = setup({ speedSearchField: true });
+    for (const c of "src") key(c);
+    fireEvent.click(screen.getByRole("button", { name: "Show Only Matches" }));
+    expect(labels(tree)).toEqual(["src"]);
+    key("ArrowRight");
+    expect(labels(tree)).toEqual(["src", "main", "util.ts"]);
+    expect(screen.getByRole("status")).toHaveTextContent("src");
+    key("ArrowLeft");
+    expect(labels(tree)).toEqual(["src"]);
+    expect(screen.getByRole("status")).toHaveTextContent("src");
+    key("Enter");
+    expect(labels(tree)).toEqual(["src", "main", "util.ts"]);
+    expect(screen.getByRole("status")).toHaveTextContent("src");
+  });
+
   it("⌘F / Ctrl+F opens the field before anything is typed, and Escape closes it", () => {
     const os = usePlatform.getState().os;
     try {
@@ -574,6 +590,76 @@ describe("Tree horizontal scrolling", () => {
     }
   });
 
+  it("measures its rows once after the pane stops resizing", async () => {
+    const observers: Array<{ callback: ResizeObserverCallback; targets: Set<Element> }> = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        targets = new Set<Element>();
+        constructor(callback: ResizeObserverCallback) {
+          observers.push({ callback, targets: this.targets });
+        }
+        observe(target: Element) {
+          this.targets.add(target);
+        }
+        unobserve(target: Element) {
+          this.targets.delete(target);
+        }
+        disconnect() {
+          this.targets.clear();
+        }
+      },
+    );
+    const resize = (tree: HTMLElement, all: boolean) =>
+      act(() => {
+        for (const { callback, targets } of observers) {
+          const entries = [...targets].filter((target) => all || target !== tree).map((target) => ({ target }));
+          if (targets.has(tree) && [...targets].some((target) => target.hasAttribute("data-row")))
+            callback(entries as unknown as ResizeObserverEntry[], {} as ResizeObserver);
+        }
+      });
+    let shown = 300;
+    const pane = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => shown);
+    const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(640);
+    try {
+      const { tree } = setup({ horizontalScroll: true, defaultExpanded: ["src"] });
+      await frame();
+      resize(tree, true); // What the observer reports first.
+      await frame();
+      width.mockClear();
+      width.mockReturnValue(700);
+      for (let i = 0; i < 3; i++) {
+        shown += 10;
+        resize(tree, true);
+        // The rows follow in a batch of their own when the tree renders in between.
+        resize(tree, false);
+        // oxlint-disable-next-line no-await-in-loop -- one resize a frame
+        await frame();
+      }
+      expect(width).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(spacer(tree)?.style.width).toBe("700px"));
+      expect(width).toHaveBeenCalledTimes(tree.querySelectorAll("[data-row]").length);
+
+      // Rows that change alone, as with another font, and a pane shown again are measured right away.
+      width.mockReturnValue(720);
+      resize(tree, false);
+      await frame();
+      expect(spacer(tree)?.style.width).toBe("720px");
+      shown = 0;
+      resize(tree, true);
+      await frame();
+      width.mockReturnValue(740);
+      shown = 300;
+      resize(tree, true);
+      await frame();
+      expect(spacer(tree)?.style.width).toBe("740px");
+    } finally {
+      width.mockRestore();
+      pane.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("removes widths belonging to collapsed descendants", async () => {
     const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (
       this: HTMLElement,
@@ -622,21 +708,33 @@ describe("Tree wheel scrolling", () => {
     vi.useRealTimers();
   });
 
-  function scrollable() {
+  function scrollable({
+    os: platformOs = "windows",
+    horizontalOverlay = false,
+  }: { os?: string; horizontalOverlay?: boolean } = {}) {
     vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
-    usePlatform.setState({ os: "windows" });
-    const { tree } = setup();
+    usePlatform.setState({ os: platformOs });
+    const { tree } = setup(horizontalOverlay ? { horizontalScroll: true, overlayHorizontalScrollbar: true } : {});
+    let scrollHeight = 20_000;
     Object.defineProperty(tree, "clientHeight", { value: 200 });
-    Object.defineProperty(tree, "scrollHeight", { value: 20_000 });
-    tree.scrollTo = ((to: ScrollToOptions) => void (tree.scrollTop = to.top!)) as typeof tree.scrollTo;
+    Object.defineProperty(tree, "scrollHeight", { get: () => scrollHeight, configurable: true });
+    tree.scrollTo = ((to: ScrollToOptions) => {
+      const max = Math.max(0, scrollHeight - tree.clientHeight);
+      tree.scrollTop = Math.max(0, Math.min(to.top ?? tree.scrollTop, max));
+    }) as typeof tree.scrollTo;
     // `ticks` is 120 per mouse notch; a trackpad sends other values.
-    const wheel = (deltaY: number, ticks = -1.2 * deltaY) => {
-      const event = new WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true });
+    const wheel = (deltaY: number, ticks = -1.2 * deltaY, deltaX = 0) => {
+      const event = new WheelEvent("wheel", { deltaY, deltaX, bubbles: true, cancelable: true });
       Object.defineProperty(event, "wheelDeltaY", { value: ticks });
       act(() => void tree.dispatchEvent(event));
       return event;
     };
-    return { tree, wheel, run: (ms: number) => act(() => void vi.advanceTimersByTime(ms)) };
+    return {
+      tree,
+      wheel,
+      run: (ms: number) => act(() => void vi.advanceTimersByTime(ms)),
+      setScrollHeight: (value: number) => (scrollHeight = value),
+    };
   }
 
   it("animates mouse notches and covers the whole distance of a fast spin", () => {
@@ -670,6 +768,45 @@ describe("Tree wheel scrolling", () => {
     const { tree, wheel } = scrollable();
     prepare();
     wheel(100, ticks);
+    expect(tree.scrollTop).toBe(100);
+  });
+
+  it("cancels macOS wheel input at the top and bottom without scrolling", () => {
+    const { tree, wheel } = scrollable({ os: "macos" });
+    expect(wheel(-100).defaultPrevented).toBe(true);
+    expect(tree.scrollTop).toBe(0);
+    tree.scrollTop = 19_800;
+    expect(wheel(100).defaultPrevented).toBe(true);
+    expect(tree.scrollTop).toBe(19_800);
+  });
+
+  it("scrolls macOS wheel input only from the main-thread offset", () => {
+    const { tree, wheel } = scrollable({ os: "macos" });
+    expect(wheel(100).defaultPrevented).toBe(true);
+    expect(tree.scrollTop).toBe(100);
+    expect(wheel(-40).defaultPrevented).toBe(true);
+    expect(tree.scrollTop).toBe(60);
+  });
+
+  it("cancels macOS vertical wheel input at horizontal overlay limits", () => {
+    const { tree, wheel } = scrollable({ os: "macos", horizontalOverlay: true });
+    Object.defineProperty(tree, "clientWidth", { value: 200 });
+    Object.defineProperty(tree, "scrollWidth", { value: 1000 });
+    expect(wheel(-100).defaultPrevented).toBe(true);
+    expect(tree.scrollTop).toBe(0);
+    tree.scrollTop = 19_800;
+    expect(wheel(100).defaultPrevented).toBe(true);
+    expect(tree.scrollTop).toBe(19_800);
+  });
+
+  it("keeps the scripted path after macOS content height changes", () => {
+    const { tree, wheel, setScrollHeight } = scrollable({ os: "macos" });
+    // Everything fits: the wheel scrolls the page around the tree.
+    setScrollHeight(200);
+    expect(wheel(100).defaultPrevented).toBe(false);
+    expect(tree.scrollTop).toBe(0);
+    setScrollHeight(20_000);
+    expect(wheel(100).defaultPrevented).toBe(true);
     expect(tree.scrollTop).toBe(100);
   });
 });

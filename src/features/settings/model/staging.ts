@@ -6,8 +6,15 @@
 import { create } from "zustand";
 import { executeAction, overrideActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
-import { call, commands, isTauri, type Settings } from "@/platform/ipc";
+import { call, commands, isTauri, type DeploymentSettings, type Settings } from "@/platform/ipc";
+import {
+  validateDeployment,
+  type DeploymentServerValid,
+  type DeploymentSettingsValid,
+} from "@/platform/remoteSettings";
+import { tx } from "@/platform/i18n";
 import { loadSettings, useProject } from "@/platform/project";
+import { fixDefaultServer, projectServers } from "../pages/deploymentModel";
 import { lastSettingsPage, rememberSettingsPage } from "./lastPage";
 import { deepEqual, getAt, putAt, setAt, validateSettings, type ValidSettings } from "./schema";
 import { createWebDescriptors } from "@/platform/projectFacets";
@@ -77,9 +84,11 @@ export interface SettingsDialogState {
   focus: string | null;
   query: string;
   /** Effective settings when the dialog opened / last applied. */
-  base: ValidSettings;
+  base: ValidSettings & { deployment: DeploymentSettingsValid & { projectDefault?: string | null } };
   /** Defaults + global layer (no project values): what the Global scope edits. */
   globalBase: ValidSettings;
+  /** A placeholder global layer cannot be used to move entries between files. */
+  globalLoad?: "pending" | "failed";
   /** "Settings for New Projects": every page edits the global layer. */
   newProjects: boolean;
   staged: Record<string, StagedChange>;
@@ -155,9 +164,28 @@ export function splitPageTarget(target: string): { pageId: string; focus: string
   return { pageId: rawId, focus: rawFocus };
 }
 
+/** Edit only this file's rows. Keep the stored id even when the effective default is hidden. */
+function deploymentBase(raw: DeploymentSettings) {
+  const deployment = validateDeployment(raw);
+  if (!("project" in raw && raw.project)) return deployment;
+  return {
+    ...deployment,
+    servers: deployment.servers.slice(0, raw.project.serverCount),
+    groups: validateDeployment(raw.project).groups,
+    projectDefault: raw.project.defaultServer ?? null,
+  };
+}
+
+function dialogBase() {
+  const settings = useProject.getState().settings;
+  const base = validateSettings(settings);
+  if (settings?.deployment) base.deployment = deploymentBase(settings.deployment);
+  return base;
+}
+
 export function openSettings(pageId?: string, opts: { newProjects?: boolean; globalBase?: ValidSettings } = {}) {
   const s = useSettingsDialog.getState();
-  const base = validateSettings(useProject.getState().settings);
+  const base = dialogBase();
   const newProjects = opts.newProjects ?? false;
   // IDEA reopens Settings on the page it was left on; Settings for New Projects has its own pages.
   const target = splitPageTarget(pageId ?? (newProjects ? s.pageId : (lastSettingsPage() ?? s.pageId)));
@@ -169,6 +197,7 @@ export function openSettings(pageId?: string, opts: { newProjects?: boolean; glo
     query: "",
     base,
     globalBase: opts.globalBase ?? base,
+    globalLoad: !opts.globalBase && isTauri() && useProject.getState().project ? "pending" : undefined,
     newProjects,
     staged: {},
     projectHas: {},
@@ -195,7 +224,7 @@ export function openProjectStructure(section?: string, module: string | null = n
     if (module !== null) useSettingsDialog.setState({ projectStructureModule: module });
     return;
   }
-  const base = validateSettings(useProject.getState().settings);
+  const base = dialogBase();
   useSettingsDialog.setState({
     open: false,
     projectStructureOpen: true,
@@ -255,14 +284,15 @@ async function loadGlobalBase() {
   if (!isTauri() || !useProject.getState().project) return;
   try {
     const globalBase = validateSettings(await commands.settingsGetGlobal());
-    useSettingsDialog.setState((s) => (s.open || s.projectStructureOpen ? { globalBase } : {}));
+    useSettingsDialog.setState((s) => (s.open || s.projectStructureOpen ? { globalBase, globalLoad: undefined } : {}));
   } catch (e) {
+    useSettingsDialog.setState((s) => (s.globalLoad === "pending" ? { globalLoad: "failed" } : {}));
     console.warn("cannot load global settings", e);
   }
 }
 
 export function rebaseSettings(globalBase?: ValidSettings) {
-  const base = validateSettings(useProject.getState().settings);
+  const base = dialogBase();
   useSettingsDialog.setState((s) => (s.open || s.projectStructureOpen ? { base, globalBase: globalBase ?? base } : {}));
   if (!globalBase) void loadGlobalBase();
 }
@@ -542,6 +572,7 @@ export function pendingChanges(s: Bases & Pick<SettingsDialogState, "staged">): 
 export interface PersistDeps {
   set(scope: Scope, key: string, json: string): Promise<Settings>;
   setSecret(id: string, secret: string, save: boolean): Promise<void>;
+  deploymentLayers?(): Promise<DeploymentSettingsValid[]>;
   /** Re-reads effective settings into `useProject`. */
   reload(): Promise<void>;
   /** Without a backend (plain browser) changes apply to the session only. */
@@ -551,6 +582,7 @@ export interface PersistDeps {
 const defaultDeps = (): PersistDeps => ({
   set: (scope, key, json) => call(commands.settingsSet(scope, key, json)),
   setSecret: (id, secret, save) => commands.sshSetSecret(id, secret, save),
+  deploymentLayers: async () => (await call(commands.settingsDeploymentLayers())).map(deploymentBase),
   reload: loadSettings,
   backend: isTauri(),
 });
@@ -559,6 +591,65 @@ export interface PersistResult {
   /** Stage ids (`scope|key`) that were written. */
   written: string[];
   error: string | null;
+}
+
+/** An unmodified project follows the Global page, including a replacement made in this dialog. */
+export function inheritedDeploymentDefault({ base, staged }: SettingsDialogState): string | undefined {
+  const saved = base.deployment;
+  if (saved.projectDefault !== null || saved.servers.length) return undefined;
+  if (["servers", "defaultServer", "defaultScope"].some((k) => staged[stageKey("project", `deployment.${k}`)]))
+    return undefined;
+  const choice = staged[stageKey("global", "deployment.defaultServer")]?.value;
+  return typeof choice === "string" ? choice : saved.defaultServer;
+}
+
+/** The id shown as default at Apply is the one to save, including no default. A scope
+ * change pins the choice even if the id did not change. Drop an empty project list. */
+function deploymentChanges(changes: StagedChange[], state: SettingsDialogState): StagedChange[] {
+  if (inheritedDeploymentDefault(state) !== undefined) return changes;
+  const local = (key: string) => changes.find((c) => c.scope === "project" && c.key === key);
+  const rows = local("deployment.servers");
+  const empty = Array.isArray(rows?.value) && !rows.value.length;
+  const project = stagedValue(state, "project", "deployment") as DeploymentSettingsValid;
+  const global = stagedValue(state, "global", "deployment") as DeploymentSettingsValid;
+  const shown = fixDefaultServer(projectServers(project.servers, global.servers), project.defaultServer, [
+    ...project.groups,
+    ...global.groups,
+  ]);
+  const saved = state.base.deployment.projectDefault ?? state.globalBase.deployment.defaultServer;
+  const choice = local("deployment.defaultServer");
+  const out = changes.map((c) => (empty && c === rows ? { ...c, value: null } : c));
+  if (choice || local("deployment.defaultScope")?.value || empty || shown !== saved) {
+    return [
+      { scope: "project", key: "deployment.defaultServer", value: shown, page: "build.deployment" },
+      ...out.filter((c) => c !== choice),
+    ];
+  }
+  return out;
+}
+
+/** What decides where files go. Options such as the automatic upload mode may change meanwhile. */
+const uploadTargets = (d: DeploymentSettingsValid & { projectDefault?: string | null }) => [
+  d.servers,
+  d.groups,
+  d.defaultServer,
+  d.defaultScope,
+  d.projectDefault,
+];
+
+/** Write a moved server to its destination first. For a swap, keep the outgoing rows until both copies exist. */
+function orderServerMoves(changes: StagedChange[], { base, globalBase }: Bases) {
+  const global = changes.find((c) => c.key === "deployment.servers" && c.scope === "global");
+  const project = changes.find((c) => c.key === "deployment.servers" && c.scope === "project");
+  if (!global?.value || !project?.value) return changes;
+  const next = project.value as DeploymentServerValid[];
+  const others = global.value as DeploymentServerValid[];
+  const moved = (s: DeploymentServerValid, from: DeploymentServerValid[], to: DeploymentServerValid[]) =>
+    from.some((g) => g.id === s.id) && !to.some((g) => g.id === s.id);
+  if (!next.some((s) => moved(s, globalBase.deployment.servers, others))) return changes;
+  const keep = base.deployment.servers.filter((s) => moved(s, others, next));
+  const first = keep.length ? { ...project, value: [...next, ...keep] } : project;
+  return [first, ...changes.filter((c) => c !== first)];
 }
 
 /** Persists `changes` in order, stopping at the first failure (earlier writes stay, as in IDEA). */
@@ -576,13 +667,14 @@ export async function persistChanges(
     useProject.setState({ settings });
     return { written, error: null };
   }
+  const ordered = orderServerMoves(changes, useSettingsDialog.getState());
   let error: string | null = null;
-  for (const c of changes) {
+  for (const c of ordered) {
     try {
       // oxlint-disable-next-line no-await-in-loop -- writes are ordered, stop at the first failure, and each response replaces the shared project settings
       const settings = await deps.set(c.scope, c.key, JSON.stringify(c.value));
       useProject.setState({ settings });
-      written.push(stageKey(c.scope, c.key));
+      if (c.key !== "deployment.servers" || changes.includes(c)) written.push(stageKey(c.scope, c.key));
     } catch (e) {
       error = `${c.key}: ${e instanceof Error ? e.message : String(e)}`;
       break;
@@ -654,13 +746,30 @@ function withPrunedQuickListSettings(changes: StagedChange[], state: SettingsDia
 export async function applySettings(deps: PersistDeps = defaultDeps()): Promise<boolean> {
   const initial = useSettingsDialog.getState();
   if (initial.saving) return false;
-  const changes = withPrunedQuickListSettings(pendingChanges(initial), initial);
+  let changes = withPrunedQuickListSettings(pendingChanges(initial), initial);
   const secrets = Object.entries(initial.stagedSecrets);
   const external = Object.entries(initial.stagedExternal);
   if (!changes.length && !secrets.length && !external.length) return true;
   useSettingsDialog.setState({ saving: true, error: null });
   let error: string | null = null;
   try {
+    if (
+      deps.backend &&
+      initial.base.deployment.projectDefault !== undefined &&
+      changes.some((c) => c.key.startsWith("deployment."))
+    ) {
+      // Check before writing anything, even when only the default or group membership changed.
+      const saved = await deps.deploymentLayers?.();
+      const shown = [initial.globalBase.deployment, initial.base.deployment];
+      if (saved && !deepEqual(saved.map(uploadTargets), shown.map(uploadTargets))) {
+        // Refresh the next dialog without rebasing this one over pending edits.
+        error = tx("Deployment changed. Reopen Settings.");
+        await deps.reload();
+        return false;
+      }
+      if (!initial.newProjects && changes.some((c) => c.page === "build.deployment"))
+        changes = deploymentChanges(changes, initial);
+    }
     const root = useProject.getState().project?.root;
     if (
       deps.backend &&
@@ -684,7 +793,7 @@ export async function applySettings(deps: PersistDeps = defaultDeps()): Promise<
       const done = new Set(written);
       // 切换渠道后立即按新渠道检查更新，省去手动点「立即检查」
       if (done.has(stageKey("global", "general.updateChannel"))) void executeAction("app.checkForUpdates");
-      const base = validateSettings(useProject.getState().settings);
+      const base = dialogBase();
       useSettingsDialog.setState((st) => ({
         base,
         // Written global values right away; the backend's copy follows.

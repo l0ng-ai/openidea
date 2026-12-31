@@ -122,7 +122,7 @@ function SchemasView() {
               });
         return (
           <span className={styles.row}>
-            <Icon name="text" size={16} />
+            <Icon name="file-text" size={16} />
             <span className={styles.label}>{tx("Schema discovery summary")}</span>
             <span className={styles.muted}>- {detail}</span>
           </span>

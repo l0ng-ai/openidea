@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   reveal: vi.fn(),
   confirmAnswer: true,
   confirmed: [] as string[],
+  lastConfirm: null as { title: string; focusCancel?: boolean; message?: unknown } | null,
   rolledBack: [] as Array<[string, string[] | null, string | null]>,
   accepted: [] as Array<[string, string[] | null]>,
   changes: [] as AgentChange[],
@@ -52,8 +53,9 @@ vi.mock("@/platform/clipboard", () => ({
 }));
 
 vi.mock("@/workbench/messages", () => ({
-  confirm: vi.fn(async (opts: { title: string }) => {
+  confirm: vi.fn(async (opts: { title: string; focusCancel?: boolean; message?: unknown }) => {
     mocks.confirmed.push(opts.title);
+    mocks.lastConfirm = opts;
     return mocks.confirmAnswer;
   }),
 }));
@@ -160,6 +162,7 @@ beforeEach(() => {
   mocks.openInput.mockClear();
   mocks.reveal.mockClear();
   mocks.confirmed = [];
+  mocks.lastConfirm = null;
   mocks.confirmAnswer = true;
   mocks.rolledBack = [];
   mocks.accepted = [];
@@ -494,6 +497,42 @@ describe("ChangesTab file tree context menu and copy/jump shortcuts (#10708)", (
     } finally {
       base.mockImplementation(async () => ({ status: "ok", data: "" }));
     }
+  });
+
+  it("names another same-checkout task on rollback and focuses Cancel; not a different worktree", async () => {
+    const peer = makeTask({ id: "task-2", title: "Peer task", cwd: "/repo" });
+    const worktreePeer = makeTask({
+      id: "task-wt",
+      title: "Separate worktree",
+      cwd: "/repo/.openidea/worktrees/wt",
+      isolation: "worktree",
+    });
+    mocks.changesByTask.set("task-2", [makeChange("src/service.ts")]);
+    mocks.changesByTask.set("task-wt", [makeChange("src/service.ts")]);
+    useAgents.setState({
+      tasks: new Map([
+        ["task-1", makeTask()],
+        ["task-2", peer],
+        ["task-wt", worktreePeer],
+      ]),
+      changes: new Map([["task-1", mocks.changes]]),
+      groupedChanges: new Map(),
+      recordedChanges: new Map(),
+      turnChanges: new Map(),
+      entries: new Map(),
+    });
+    renderTab();
+    const tree = await screen.findByRole("tree", { name: "Changed files" });
+    const row = within(tree).getByText("service.ts").closest('[role="treeitem"]')!;
+    fireEvent.contextMenu(row);
+    fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Rollback…" }));
+    await waitFor(() => expect(vi.mocked(confirm)).toHaveBeenCalled());
+    const opts = vi.mocked(confirm).mock.lastCall![0];
+    expect(opts.focusCancel).toBe(true);
+    const { container, unmount } = render(<>{opts.message}</>);
+    expect(container.textContent).toContain("Peer task");
+    expect(container.textContent).not.toContain("Separate worktree");
+    unmount();
   });
 
   it("warns before a grouped rollback that drops edits from before the task", async () => {

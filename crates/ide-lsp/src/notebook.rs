@@ -8,6 +8,7 @@ use crate::server::{Running, Server};
 use crate::text::DocText;
 use crate::{Attached, DocState, LspManager, uri};
 use ide_core::{DocId, LanguageId, ServerId};
+use ide_jsonrpc::Peer;
 use lsp_types as lsp;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Serialize;
@@ -236,7 +237,7 @@ impl LspManager {
                 && let Some(d) = docs.get_mut(&doc)
             {
                 if d.text.as_str() != cell.source {
-                    Arc::make_mut(&mut d.text).set(&cell.source);
+                    d.text = Arc::new(DocText::new(&cell.source));
                     d.changed = std::time::Instant::now();
                 }
                 d.version += 1;
@@ -288,7 +289,7 @@ impl LspManager {
             if d.text.as_str() == cell.source {
                 continue;
             }
-            Arc::make_mut(&mut d.text).set(&cell.source);
+            d.text = Arc::new(DocText::new(&cell.source));
             d.version += 1;
             d.changed = std::time::Instant::now();
             content.push(json!({
@@ -302,12 +303,23 @@ impl LspManager {
             return changed;
         }
         state.version += 1;
+        let targets = state.open_targets();
+        if targets.is_empty() {
+            return changed;
+        }
         let params = json!({
             "notebookDocument": { "uri": state.uri, "version": state.version },
             "change": { "cells": { "textContent": content } },
         });
-        for (server, run) in state.open_targets() {
-            if let Err(e) = run.peer.notify("notebookDocument/didChange", params.clone()) {
+        let prepared = match Peer::prepare_notify("notebookDocument/didChange", &params) {
+            Ok(prepared) => prepared,
+            Err(e) => {
+                tracing::debug!("notebookDocument/didChange: {e}");
+                return changed;
+            }
+        };
+        for (server, run) in targets {
+            if let Err(e) = run.peer.send_prepared(prepared.clone()) {
                 tracing::debug!("{}: notebookDocument/didChange: {e}", server.name);
             }
         }
@@ -397,6 +409,65 @@ impl LspManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ide_jsonrpc::{NoopHandler, framing};
+    use ide_language::LanguageServerConfig;
+    use parking_lot::RwLock;
+
+    fn manager() -> Arc<LspManager> {
+        LspManager::new(
+            PathBuf::from("/work"),
+            Arc::new(crate::LanguageRegistry::from_configs(Vec::new())),
+            Arc::new(|_: ide_core::IdeEvent| {}),
+        )
+    }
+
+    /// A running server whose client peer's notifications arrive on `reader`.
+    struct TestServer {
+        server: Arc<Server>,
+        generation: u64,
+        reader: tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+        _remote_writer: tokio::io::WriteHalf<tokio::io::DuplexStream>,
+    }
+
+    impl TestServer {
+        async fn notification_body(&mut self) -> Vec<u8> {
+            tokio::time::timeout(std::time::Duration::from_secs(5), framing::read_message(&mut self.reader))
+                .await
+                .expect("a notification arrives in time")
+                .unwrap()
+                .expect("a notification")
+        }
+    }
+
+    fn open_server(name: &str) -> TestServer {
+        let cfg: LanguageServerConfig = toml::from_str(&format!("name = \"{name}\"\ncommand = \"{name}\"")).unwrap();
+        let server = Arc::new(Server::new(cfg, PathBuf::from("/work"), LanguageId::new("python")));
+        let (client_io, remote_io) = tokio::io::duplex(1 << 16);
+        let (client_read, client_write) = tokio::io::split(client_io);
+        let peer = Peer::connect(client_read, client_write, Arc::new(NoopHandler));
+        let (remote_read, remote_write) = tokio::io::split(remote_io);
+        let caps = json!({
+            "notebookDocumentSync": {
+                "notebookSelector": [{
+                    "notebook": { "scheme": "file", "notebookType": "jupyter-notebook" },
+                    "cells": [{ "language": "python" }],
+                }],
+            },
+        });
+        let generation = server.begin_start().expect("a fresh server starts");
+        let run = Running {
+            generation,
+            peer,
+            caps: Arc::new(RwLock::new(crate::caps::ServerCaps::parse(caps))),
+            watchers: Default::default(),
+            documents: Default::default(),
+            opened_projects: Default::default(),
+            workspace_projects: Default::default(),
+            roslyn_projects_loaded: Default::default(),
+        };
+        assert!(server.mark_ready(generation, run));
+        TestServer { server, generation, reader: tokio::io::BufReader::new(remote_read), _remote_writer: remote_write }
+    }
 
     #[test]
     fn cell_uris_name_the_notebook_file_and_the_cell() {
@@ -433,5 +504,68 @@ mod tests {
 
         // A document the notebook service does not know stays unknown.
         assert!(manager.cell_text(DocId(9999)).is_none());
+    }
+
+    /// A cell change is serialized once and the same prepared body reaches every open server.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn notebook_cell_change_is_prepared_once_for_every_open_server() {
+        let manager = manager();
+        let path = PathBuf::from("/work/a.ipynb");
+        let python = LanguageId::new("python");
+        manager.sync_notebook(&path, &python, &[NotebookCell { id: "cell-a".into(), source: "x=1".into() }]);
+        let doc = manager.notebook_cells(&path)[0].doc;
+
+        let mut first = open_server("first");
+        let mut second = open_server("second");
+        {
+            let mut notebooks = manager.notebooks.lock();
+            let state = notebooks.get_mut(&path).expect("the notebook is open");
+            state.servers = vec![first.server.clone(), second.server.clone()];
+            state.opened = vec![(first.server.id, first.generation), (second.server.id, second.generation)];
+        }
+
+        manager.sync_notebook(&path, &python, &[NotebookCell { id: "cell-a".into(), source: "x=2".into() }]);
+
+        let first_body = first.notification_body().await;
+        let second_body = second.notification_body().await;
+        assert_eq!(first_body, second_body, "both targets get the same prepared bytes");
+        let message: Value = serde_json::from_slice(&first_body).unwrap();
+        assert_eq!(message["jsonrpc"], "2.0");
+        assert_eq!(message["method"], "notebookDocument/didChange");
+        assert_eq!(
+            message["params"]["notebookDocument"],
+            json!({ "uri": uri::path_to_uri_string(&path), "version": 2 })
+        );
+        assert_eq!(
+            message["params"]["change"]["cells"]["textContent"],
+            json!([{
+                "document": { "uri": cell_uri(&path, "cell-a"), "version": 2 },
+                "changes": [{ "text": "x=2" }],
+            }])
+        );
+        let text = manager.cell_text(doc).expect("a cell document answers");
+        assert_eq!(text.text, "x=2");
+        assert_eq!(text.version, 2);
+    }
+
+    /// Without an open server a change still updates the cell and notebook versions.
+    #[test]
+    fn notebook_change_without_open_servers_still_updates_versions() {
+        let manager = manager();
+        let path = PathBuf::from("/work/a.ipynb");
+        let python = LanguageId::new("python");
+        manager.sync_notebook(&path, &python, &[NotebookCell { id: "cell-a".into(), source: "x=1".into() }]);
+        let doc = manager.notebook_cells(&path)[0].doc;
+
+        manager.sync_notebook(&path, &python, &[NotebookCell { id: "cell-a".into(), source: "x=2".into() }]);
+        let text = manager.cell_text(doc).expect("a cell document answers");
+        assert_eq!(text.text, "x=2");
+        assert_eq!(text.version, 2);
+        assert_eq!(manager.notebooks.lock().get(&path).expect("the notebook is open").version, 2);
+
+        // A sync with the same text changes neither version.
+        manager.sync_notebook(&path, &python, &[NotebookCell { id: "cell-a".into(), source: "x=2".into() }]);
+        assert_eq!(manager.cell_text(doc).expect("a cell document answers").version, 2);
+        assert_eq!(manager.notebooks.lock().get(&path).expect("the notebook is open").version, 2);
     }
 }

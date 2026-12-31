@@ -13,6 +13,13 @@
 //! decorators and the comments directly above it; overload signatures and a getter/setter pair
 //! move together. A class is left alone when a field, static block or index signature sits among
 //! its methods, a method name is computed (evaluated in order), or a decorator names another method.
+//!
+//! Java: constructors, static methods, instance methods, then nested types, each group in its
+//! original order. Fields, initializer blocks and unattached comments delimit runs, and only
+//! members within a run move. Annotations and directly attached comments move with a member.
+//!
+//! In every language, a class with a region marker or a comment that turns a tool off or on
+//! (`@formatter:off`, `eslint-disable`) among its members is left alone.
 
 use crate::{LanguageId, Syntax};
 use std::ops::Range;
@@ -25,6 +32,7 @@ impl Syntax {
         self.analyze(lang, text, |g, tree, text| match g.spec.name {
             "python" => rearranged_classes(tree.root_node(), text, Arrangement::Python),
             "typescript" | "tsx" | "javascript" => rearranged_classes(tree.root_node(), text, Arrangement::Script),
+            "java" => rearranged_classes(tree.root_node(), text, Arrangement::Java),
             _ => None,
         })
     }
@@ -44,6 +52,7 @@ enum Arrangement {
     Python,
     /// TypeScript, TSX and JavaScript.
     Script,
+    Java,
 }
 
 /// Every class of the parsed `text` rearranged in one pass: a moved method carries the classes
@@ -63,6 +72,13 @@ fn rearranged_classes(root: Node, text: &str, arrangement: Arrangement) -> Optio
         let change = match (arrangement, node.kind()) {
             (Arrangement::Python, "class_definition") => class_change(node, text),
             (Arrangement::Script, "class_body") => script_class_change(node, text),
+            (
+                Arrangement::Java,
+                "class_body" | "interface_body" | "enum_body_declarations" | "annotation_type_body",
+            ) => {
+                changes.extend(java_body_changes(node, text));
+                None
+            }
             _ => None,
         };
         changes.extend(change);
@@ -173,6 +189,58 @@ fn is_marker(comment: Node, text: &str) -> bool {
     ["region", "endregion", "fmt:", "yapf:", "isort:", "<editor-fold", "</editor-fold", "prettier-ignore"]
         .iter()
         .any(|m| body.starts_with(m))
+        || is_switch(comment, text)
+}
+
+/// Whether a comment turns a tool off or back on for the lines below it (`// @formatter:off`,
+/// `// CHECKSTYLE:ON`, `/* eslint-disable */`), unlike one about a single line or declaration
+/// (`eslint-disable-next-line`).
+fn is_switch(comment: Node, text: &str) -> bool {
+    const TOOLS: [&str; 12] = [
+        "checkstyle:",
+        "checkstyle.",
+        "cs",
+        "cpd-",
+        "spotless:",
+        "clang-format ",
+        "eslint-",
+        "pylint:",
+        "ruff:",
+        "biome-ignore-",
+        "c8 ignore ",
+        "v8 ignore ",
+    ];
+    const STATES: [&str; 7] = ["off", "on", "disable", "enable", "start", "stop", "end"];
+    let source = &text[comment.byte_range()];
+    if switches_formatter(source) {
+        return true;
+    }
+    let body = source.trim_start_matches(|c: char| matches!(c, '#' | '/' | '*') || c.is_whitespace());
+    TOOLS.iter().any(|tool| {
+        let Some((name, rest)) = body.split_at_checked(tool.len()) else { return false };
+        let rest = if tool.ends_with(':') { rest.trim_start() } else { rest };
+        let word = rest.split(|c: char| !c.is_alphanumeric() && c != '-').next().unwrap_or_default();
+        name.eq_ignore_ascii_case(tool)
+            && STATES.iter().any(|state| word.eq_ignore_ascii_case(state))
+            // After code, pylint applies the comment to that line only.
+            && (*tool != "pylint:" || starts_line(comment, text))
+    })
+}
+
+/// Whether the formatter tags in `comment` reach past it. The formatter reads them anywhere in a
+/// comment and ends a region at an "on" tag on a later line, so such a pair moves with its comment.
+fn switches_formatter(comment: &str) -> bool {
+    let mut off = false;
+    for line in comment.lines() {
+        if off {
+            off = !line.contains("@formatter:on");
+        } else if line.contains("@formatter:off") {
+            off = true;
+        } else if line.contains("@formatter:on") {
+            return true;
+        }
+    }
+    off
 }
 
 /// Pre-order walk of `root`'s subtree, stopping early when `visit` returns true.
@@ -459,6 +527,127 @@ fn script_class_change(body: Node, text: &str) -> Option<Change> {
     Some(Change { region: ranges[0].start..ranges.last()?.end, methods: ranges, gaps, order })
 }
 
+/// Java declarations that can be ordered inside a contiguous class-body run.
+fn java_member_group(member: Node) -> Option<u8> {
+    match member.kind() {
+        "constructor_declaration" | "compact_constructor_declaration" => Some(0),
+        "method_declaration" => {
+            let mut cursor = member.walk();
+            let is_static = member.children(&mut cursor).filter(|child| child.kind() == "modifiers").any(|modifiers| {
+                let mut cursor = modifiers.walk();
+                modifiers.children(&mut cursor).any(|modifier| modifier.kind() == "static")
+            });
+            Some(if is_static { 1 } else { 2 })
+        }
+        "class_declaration"
+        | "interface_declaration"
+        | "annotation_type_declaration"
+        | "enum_declaration"
+        | "record_declaration" => Some(3),
+        _ => None,
+    }
+}
+
+fn java_comment(node: Node) -> bool {
+    matches!(node.kind(), "line_comment" | "block_comment")
+}
+
+fn java_doc_comment(comment: Node, text: &str) -> bool {
+    let source = &text[comment.byte_range()];
+    source.starts_with("/**") || source.starts_with("///")
+}
+
+/// Whole lines owned by this declaration, including complete attached comment nodes.
+fn java_member_range(members: &[Node], index: usize, text: &str) -> Option<Range<usize>> {
+    let member = members[index];
+    if !starts_line(member, text) {
+        return None;
+    }
+
+    let mut head = member;
+    let mut leading = members[..index].iter().rev().copied().take_while(|&node| java_comment(node));
+    while let Some(comment) = leading.next() {
+        let is_doc = java_doc_comment(comment, text);
+        // Documentation can belong to a declaration even with blank lines before it.
+        let leading_doc =
+            is_doc && starts_line(comment, text) && comment.end_position().row < head.start_position().row;
+        if leading_doc || directly_above(&[comment], head, text) {
+            head = comment;
+        } else {
+            // Leave the declaration in place if its documentation did not move with it.
+            if is_doc || leading.any(|node| java_doc_comment(node, text)) {
+                return None;
+            }
+            break;
+        }
+    }
+
+    let mut tail = member;
+    for &comment in &members[index + 1..] {
+        if !java_comment(comment) || comment.start_position().row != tail.end_position().row {
+            break;
+        }
+        // Inline documentation may describe the following declaration.
+        if java_doc_comment(comment, text) {
+            return None;
+        }
+        tail = comment;
+    }
+    let end = line_end(text, tail.end_byte());
+    if !text[tail.end_byte()..end].trim().is_empty() {
+        return None;
+    }
+    let start = line_start(text, head.start_byte());
+    if head.prev_sibling().is_some_and(|node| node.end_byte() > start)
+        || tail.next_sibling().is_some_and(|node| node.start_byte() < end)
+    {
+        return None;
+    }
+    Some(start..end)
+}
+
+fn java_run_change(run: Vec<(u8, Range<usize>)>) -> Option<Change> {
+    let mut order: Vec<usize> = (0..run.len()).collect();
+    order.sort_by_key(|&index| run[index].0);
+    if order.iter().enumerate().all(|(position, &index)| position == index) {
+        return None;
+    }
+    let methods: Vec<_> = run.into_iter().map(|(_, range)| range).collect();
+    let gaps = methods.windows(2).map(|pair| pair[0].end..pair[1].start).collect();
+    Some(Change { region: methods.first()?.start..methods.last()?.end, methods, gaps, order })
+}
+
+/// Reorders runs separated only by blank lines. Other declarations and standalone comments stay
+/// in place as boundaries.
+fn java_body_changes(body: Node, text: &str) -> Vec<Change> {
+    let mut cursor = body.walk();
+    let members: Vec<_> = body.named_children(&mut cursor).collect();
+    if members.iter().any(|&node| java_comment(node) && is_marker(node, text)) {
+        return Vec::new();
+    }
+
+    let mut changes = Vec::new();
+    let mut run: Vec<(u8, Range<usize>)> = Vec::new();
+    for (index, &member) in members.iter().enumerate() {
+        if java_comment(member) {
+            continue;
+        }
+        let Some(group) = java_member_group(member) else {
+            changes.extend(java_run_change(std::mem::take(&mut run)));
+            continue;
+        };
+        let Some(range) = java_member_range(&members, index, text) else { continue };
+        if let Some((_, previous)) = run.last()
+            && (previous.end > range.start || !text[previous.end..range.start].trim().is_empty())
+        {
+            changes.extend(java_run_change(std::mem::take(&mut run)));
+        }
+        run.push((group, range));
+    }
+    changes.extend(java_run_change(run));
+    changes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -587,6 +776,175 @@ mod tests {
 
     fn script(lang: &str, text: &str) -> Option<String> {
         Syntax::default().rearranged(&LanguageId::new(lang), text)
+    }
+
+    #[test]
+    fn java_classes_order_constructors_static_methods_instance_methods_and_nested_types() {
+        let text = "class A {\n  private void validate() {}\n  public A() {}\n  public void generate() {}\n  static void prepare() {}\n  class Nested {}\n}\n";
+        let expected = "class A {\n  public A() {}\n  static void prepare() {}\n  private void validate() {}\n  public void generate() {}\n  class Nested {}\n}\n";
+        assert_eq!(script("java", text).as_deref(), Some(expected));
+        assert_eq!(script("java", expected), None);
+    }
+
+    #[test]
+    fn java_fields_and_initializers_are_boundaries_and_keep_their_order() {
+        let text = "class A {\n  void z() {}\n  int first = 1;\n  void b() {}\n  A() {}\n  void a() {}\n  static {}\n  void c() {}\n  static void s() {}\n  class Nested {}\n}\n";
+        let expected = "class A {\n  void z() {}\n  int first = 1;\n  A() {}\n  void b() {}\n  void a() {}\n  static {}\n  static void s() {}\n  void c() {}\n  class Nested {}\n}\n";
+        assert_eq!(script("java", text).as_deref(), Some(expected));
+        assert_eq!(script("java", expected), None);
+    }
+
+    #[test]
+    fn java_attached_javadoc_annotations_and_comments_move_with_members() {
+        let text = "class A {\n  /** Runs the operation. */\n  @Deprecated\n  void run() {}\n  A() {}\n  // Creates a helper.\n  class Helper {}\n}\n";
+        let expected = "class A {\n  A() {}\n  /** Runs the operation. */\n  @Deprecated\n  void run() {}\n  // Creates a helper.\n  class Helper {}\n}\n";
+        assert_eq!(script("java", text).as_deref(), Some(expected));
+        assert_eq!(script("java", expected), None);
+    }
+
+    #[test]
+    fn java_fixed_comments_and_invalid_classes_are_not_reordered() {
+        let section = "class A {\n  void run() {}\n  // section note\n\n  A() {}\n}\n";
+        assert_eq!(script("java", section), None);
+        let broken = "class A {\n  void run() {}\n  A( {\n}\n";
+        assert_eq!(script("java", broken), None);
+    }
+
+    #[test]
+    fn java_record_compact_constructors_and_nested_types_are_stable() {
+        let text = "record A(int value) {\n  void run() {}\n  static class Nested {}\n  A { if (value < 0) throw new IllegalArgumentException(); }\n  static void prepare() {}\n  interface Helper {}\n}\n";
+        let expected = "record A(int value) {\n  A { if (value < 0) throw new IllegalArgumentException(); }\n  static void prepare() {}\n  void run() {}\n  static class Nested {}\n  interface Helper {}\n}\n";
+        assert_eq!(script("java", text).as_deref(), Some(expected));
+        assert_eq!(script("java", expected), None);
+    }
+
+    #[test]
+    fn java_enums_and_nested_bodies_are_rearranged() {
+        let text = "enum A { ONE;\n  void run() {}\n  A() {}\n  static void prepare() {}\n  class Nested { void run() {} A() {} }\n}\n";
+        let expected = "enum A { ONE;\n  A() {}\n  static void prepare() {}\n  void run() {}\n  class Nested { void run() {} A() {} }\n}\n";
+        assert_eq!(script("java", text).as_deref(), Some(expected));
+        assert_eq!(script("java", expected), None);
+    }
+
+    #[test]
+    fn java_members_sharing_a_line_or_with_standalone_comments_are_safe() {
+        let text = "class A {\n  void run() {}\n  A() {} void helper() {}\n}\n";
+        assert_eq!(script("java", text), None);
+        let text = "class A {\n  void run() {}\n  static void prepare() {}\n  // section note\n\n  A() {}\n}\n";
+        let expected = "class A {\n  static void prepare() {}\n  void run() {}\n  // section note\n\n  A() {}\n}\n";
+        assert_eq!(script("java", text).as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn java_leaves_ambiguous_trailing_comments_and_region_markers_in_place() {
+        for text in [
+            "class A {\n  void run() {}\n  A() {} /* note */ int fixed = 1;\n}\n",
+            "class A {\n  void run() {} /** Constructor docs. */\n  A() {}\n}\n",
+            "class A {\n  // region methods\n  void run() {}\n  // endregion\n  A() {}\n}\n",
+        ] {
+            assert_eq!(script("java", text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn comments_that_switch_a_tool_off_and_on_keep_the_class_in_place() {
+        for (off, on) in [
+            ("// @formatter:off", "// @formatter:on"),
+            ("//@formatter:off", "//@formatter:on"),
+            ("/* @formatter:off */", "/* @formatter:on */"),
+            ("/**\n   * Keep the table.\n   * @formatter:off\n   */", "// @formatter:on"),
+            ("// @formatter:off (until @formatter:on)", "// @formatter:on"),
+            ("/* @formatter:on\n   * @formatter:off */", "// @formatter:on"),
+            ("// CHECKSTYLE:OFF", "// CHECKSTYLE:ON"),
+            ("// checkstyle:off: MagicNumber", "// checkstyle:on: MagicNumber"),
+            ("// CHECKSTYLE.OFF: MagicNumber", "// CHECKSTYLE.ON: MagicNumber"),
+            ("// CSOFF: MagicNumber", "// CSON: MagicNumber"),
+            ("// CPD-OFF", "// CPD-ON"),
+            ("// spotless:off", "// spotless:on"),
+            ("// clang-format off", "// clang-format on"),
+        ] {
+            let methods = format!("class A {{\n  {off}\n  void run() {{}}\n  {on}\n  A() {{}}\n}}\n");
+            assert_eq!(script("java", &methods), None, "{methods}");
+            // Around a field: the closing comment sits right above a method.
+            let field =
+                format!("class A {{\n  {off}\n  int[] m = {{1,  2}};\n  {on}\n  void run() {{}}\n  A() {{}}\n}}\n");
+            assert_eq!(script("java", &field), None, "{field}");
+        }
+        for (off, on) in [
+            ("/* eslint-disable no-console */", "/* eslint-enable no-console */"),
+            ("// biome-ignore-start lint: generated", "// biome-ignore-end lint: generated"),
+            ("/* v8 ignore start */", "/* v8 ignore stop */"),
+            ("// @formatter:off", "// @formatter:on"),
+        ] {
+            let text = format!("class A {{\n  {off}\n  run() {{}}\n  {on}\n  constructor() {{}}\n}}\n");
+            assert_eq!(script("typescript", &text), None, "{text}");
+            assert_eq!(script("javascript", &text), None, "{text}");
+        }
+        for (off, on) in [
+            ("# pylint: disable=invalid-name", "# pylint: enable=invalid-name"),
+            ("# pylint:disable=invalid-name", "# pylint:enable=invalid-name"),
+            ("# ruff: disable[N802]", "# ruff: enable[N802]"),
+            ("# @formatter:off", "# @formatter:on"),
+        ] {
+            let text = format!(
+                "class A:\n    x = 1\n    {off}\n    def b(self): ...\n    {on}\n    def __init__(self): ...\n"
+            );
+            assert_eq!(rearranged(&text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn comments_about_one_method_move_with_it() {
+        for comment in [
+            "// eslint-disable-next-line no-console",
+            "/* v8 ignore next */",
+            "// Formats with clang-format off by default.",
+        ] {
+            let text = format!("class A {{\n  {comment}\n  run() {{}}\n  constructor() {{}}\n}}\n");
+            let expected = format!("class A {{\n  constructor() {{}}\n  {comment}\n  run() {{}}\n}}\n");
+            assert_eq!(script("typescript", &text), Some(expected));
+        }
+        let text = "class A {\n  b() {} // eslint-disable-line no-empty-function\n  constructor() {}\n}\n";
+        let expected = "class A {\n  constructor() {}\n  b() {} // eslint-disable-line no-empty-function\n}\n";
+        assert_eq!(script("typescript", text).as_deref(), Some(expected));
+        // A table kept as typed inside one Javadoc comment, and a mention of a tool.
+        for comment in [
+            "/**\n   * @formatter:off\n   * a | b\n   * @formatter:on\n   */",
+            "// Checkstyle requires this one.",
+            "// Checkstyle on CI requires this one.",
+            "// ESLint on save leaves this alone.",
+            "//noinspection unused",
+        ] {
+            let text = format!("class A {{\n  {comment}\n  void run() {{}}\n  A() {{}}\n}}\n");
+            let expected = format!("class A {{\n  A() {{}}\n  {comment}\n  void run() {{}}\n}}\n");
+            assert_eq!(script("java", &text), Some(expected));
+        }
+        // After code, pylint reads the comment for that line only.
+        let text = "class A:\n    x = 1  # pylint: disable=invalid-name\n    # pylint: disable-next=invalid-name\n    def b(self): ...\n    def __init__(self): ...\n";
+        let expected = "class A:\n    x = 1  # pylint: disable=invalid-name\n    def __init__(self): ...\n    # pylint: disable-next=invalid-name\n    def b(self): ...\n";
+        assert_eq!(rearranged(text).as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn java_moves_a_complete_multiline_trailing_comment_with_its_member() {
+        let text = "class A {\n  void run() {} /* attached\n    continuation */\n  A() {}\n}\n";
+        let expected = "class A {\n  A() {}\n  void run() {} /* attached\n    continuation */\n}\n";
+        assert_eq!(script("java", text).as_deref(), Some(expected));
+        assert_eq!(script("java", expected), None);
+    }
+
+    #[test]
+    fn java_does_not_move_a_fixed_declaration_sharing_a_trailing_comment_line() {
+        let text = "class A {\n  void run() {}\n  A() {} /* note */ int fixed = 1;\n}\n";
+        assert_eq!(script("java", text), None);
+    }
+
+    #[test]
+    fn java_keeps_leading_documentation_and_complete_trailing_comments_with_their_members() {
+        let text = "class A {\n  /** Runs the operation. */\n\n  void run() {} /* one */ // two\n  A() {}\n}\n";
+        let expected = "class A {\n  A() {}\n  /** Runs the operation. */\n\n  void run() {} /* one */ // two\n}\n";
+        assert_eq!(script("java", text).as_deref(), Some(expected));
+        assert_eq!(script("java", expected), None);
     }
 
     #[test]

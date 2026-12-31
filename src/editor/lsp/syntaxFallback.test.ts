@@ -208,6 +208,24 @@ describe("declarationFallback", () => {
     });
   });
 
+  it.each([
+    ["LineService", ["/p/LineService.java"]],
+    // Declared in a parent of the receiver's type.
+    ["ChildService", ["/p/LineController.java", "/p/LineService.java", "/p/LineServiceImpl.java"]],
+  ])("takes the Java method of the receiver's declared type %s", async (type, paths) => {
+    const java = { doc: 1, path: "/p/Use.java", language: "java" };
+    const source = Text.of([`class Use { ${type} service;`, "  void f() { service.capLine(); }", "}"]);
+    cmd.syntaxLocals.mockReturnValueOnce(
+      ok({ status: "notLocal", name: "capLine", range: r(1, 21, 28), reason: "member" }),
+    );
+    cmd.syntaxNodeAt.mockReturnValueOnce(ok({ node: node("identifier", r(1, 21, 28)), ancestors: [] }));
+    cmd.findSymbols.mockReturnValueOnce(
+      ok(["LineController", "LineService", "LineServiceImpl"].map((c) => sym("capLine", "method", `/p/${c}.java`, c))),
+    );
+    const res = await fb.declarationFallback(java, source, { line: 1, col: 24 });
+    expect(res.kind === "targets" && res.targets.map((t) => t.path)).toEqual(paths);
+  });
+
   it("takes the Java class the file imports among same-named ones", async () => {
     const java = { doc: 1, path: "/p/src/com/example/Demo.java", language: "java" };
     const source = Text.of(["package com.example;", "", "import com.example.a.User;", "", "class Demo { User u; }"]);

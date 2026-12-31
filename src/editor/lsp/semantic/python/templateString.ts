@@ -12,11 +12,10 @@ import type { ContributedIntention, EditorDocContext } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { readFileLines } from "../../files";
 import { docOf } from "../../lsp";
 import { hasError } from "./deMorgan";
+import { clearRequiresPythonCache, requiresPythonMinor } from "./pyproject";
 import { afterCutTemplate, templatePrefix } from "./quotes";
-import { requiredMinor } from "./typeHints";
 
 export type TemplateStringDirection = "fToT" | "tToF";
 
@@ -231,24 +230,27 @@ function caretInComment(tree: Tree, pos: number): boolean {
   return false;
 }
 
-/** How far back an open bracket is looked for: every character is checked against the tree. */
+/** How far back an open bracket is looked for. */
 const BRACKET_LOOKBACK = 10_000;
 
-/** Whether `pos` is inside brackets still open before it. */
+/**
+ * Whether `pos` is inside brackets still open before it.
+ * Only bracket characters can change the depth, so the syntax tree is consulted
+ * only at brackets and inside literals/comments found there.
+ */
 function insideBrackets(state: EditorState, tree: Tree, before: number): boolean {
   let depth = 0;
   for (let i = before - 1; i >= Math.max(0, before - BRACKET_LOOKBACK); i--) {
+    const ch = state.sliceDoc(i, i + 1);
+    if (ch !== "(" && ch !== ")" && ch !== "[" && ch !== "]" && ch !== "{" && ch !== "}") continue;
     const literal = enclosingLiteralOrComment(tree, i);
     if (literal) {
       i = literal.from;
       continue;
     }
-    const ch = state.sliceDoc(i, i + 1);
     if (ch === ")" || ch === "]" || ch === "}") depth++;
-    else if (ch === "(" || ch === "[" || ch === "{") {
-      if (depth === 0) return true;
-      depth--;
-    }
+    else if (depth === 0) return true;
+    else depth--;
   }
   return false;
 }
@@ -535,16 +537,10 @@ function cached<T>(key: string, compute: () => Promise<T>): Promise<T> {
 
 export function clearTemplateStringCache(): void {
   cache.clear();
+  clearRequiresPythonCache();
 }
 
 useProject.subscribe(() => clearTemplateStringCache());
-
-function pyprojectMinor(root: string): Promise<number> {
-  return cached(`pyproject:${root}`, async () => {
-    const lines = await readFileLines(`${root}/pyproject.toml`).catch(() => null);
-    return lines ? requiredMinor(lines) : 0;
-  });
-}
 
 /** The Python 3 minor version in a version string; 99 for a newer major, null when unknown. */
 export function pythonMinor(version: string | null | undefined): number | null {
@@ -564,17 +560,15 @@ function interpreterMinor(python: string): Promise<number | null> {
 }
 
 async function templatesSupported(doc: EditorDocContext, live: () => boolean): Promise<boolean> {
-  const root = useProject.getState().project?.root;
-  if (root) {
-    const minor = await pyprojectMinor(root);
-    if (!live()) return false;
-    if (minor > 0) return minor >= 14;
-  }
+  const minor = await requiresPythonMinor(doc.path);
   if (!live()) return false;
-  const python = await call(commands.sdkPythonEffective(doc.path)).catch(() => null);
+  if (minor > 0) return minor >= 14;
+  const python = await cached(`python-effective:${doc.path}`, async () => {
+    return await call(commands.sdkPythonEffective(doc.path)).catch(() => null);
+  });
   if (!live() || !python) return false;
-  const minor = await interpreterMinor(python);
-  return live() && minor !== null && minor >= 14;
+  const interpreter = await interpreterMinor(python);
+  return live() && interpreter !== null && interpreter >= 14;
 }
 
 export async function pythonTemplateStringIntentions(

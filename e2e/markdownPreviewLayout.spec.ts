@@ -480,6 +480,12 @@ test("copies fenced Markdown code with hover or keyboard in both preview layouts
   await page.mouse.move(0, 0);
   await copies.first().focus();
   await page.keyboard.press("Tab");
+  // Only the shell block can run; its button follows Copy Code.
+  const run = preview.getByRole("button", { name: "Run in Terminal", exact: true });
+  await expect(run).toHaveCount(1);
+  await expect(run).toBeFocused();
+  await expect(run).toHaveCSS("opacity", "1");
+  await page.keyboard.press("Tab");
   await expect(copies.nth(1)).toBeFocused();
   await expect(copies.nth(1)).toHaveCSS("opacity", "1");
   await page.keyboard.press("Enter");
@@ -1144,10 +1150,19 @@ for (const mode of ["Preview Only", "Editor and Preview"] as const) {
     await expect(count).toHaveText("2/2");
     await expect
       .poll(() =>
-        page.evaluate(() => ({
-          current: [...(CSS.highlights.get("markdown-preview-find-current") ?? [])].map((r) => (r as Range).toString()),
-          other: [...(CSS.highlights.get("markdown-preview-find") ?? [])].map((r) => (r as Range).toString()),
-        })),
+        page.evaluate(() => {
+          const textOf = (r: AbstractRange) => {
+            if (r instanceof Range) return r.toString();
+            const live = document.createRange();
+            live.setStart(r.startContainer, r.startOffset);
+            live.setEnd(r.endContainer, r.endOffset);
+            return live.toString();
+          };
+          return {
+            current: [...(CSS.highlights.get("markdown-preview-find-current") ?? [])].map(textOf),
+            other: [...(CSS.highlights.get("markdown-preview-find") ?? [])].map(textOf),
+          };
+        }),
       )
       .toEqual({ current: ["needle"], other: ["needle"] });
     // Let any post-return animation frames settle before confirming scrollTop stayed put.

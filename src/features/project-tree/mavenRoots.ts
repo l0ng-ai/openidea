@@ -38,18 +38,21 @@ function lexical(path: string): string {
 }
 
 /**
- * Top-level Maven projects whose directory is outside `projectRoot`. A module
- * nested in another linked directory is left to that directory's listing.
+ * Maven projects and modules (`<module>../core</module>`) whose directory is outside
+ * `projectRoot`. One nested in another such directory, or in a folder of `shown` that
+ * already has a node of its own, is left to that directory's listing.
  */
 export function mavenExternalRoots(
-  projects: readonly { dir: string; aggregated: boolean }[],
+  projects: readonly { dir: string }[],
   projectRoot: string,
+  shown: readonly string[] = [],
 ): MavenExternalRoot[] {
   const root = ipcPath(projectRoot).replace(/\/$/, "");
-  const items = projects
-    .filter((project) => !project.aggregated)
+  const listed = [root, ...shown.map((path) => resolveMavenDir(root, path))];
+  const outside = projects
     .map((project) => resolveMavenDir(root, project.dir))
-    .filter((path) => path.length > 0 && !isSameOrInside(path, root));
+    .filter((path) => path.length > 0 && !listed.some((folder) => isSameOrInside(path, folder)));
+  const items = [...new Set(outside)];
   const top = items.filter((path) => !items.some((other) => other !== path && isSameOrInside(path, other)));
   top.sort((a, b) => a.localeCompare(b));
   return top.map((path) => ({

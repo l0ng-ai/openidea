@@ -1,8 +1,56 @@
 //! Replacing files atomically where another process may have the target open.
 
+use std::collections::BTreeSet;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
+
+static TARGETS: Mutex<BTreeSet<Arc<PathBuf>>> = Mutex::new(BTreeSet::new());
+static RELEASED: Condvar = Condvar::new();
+
+/// An exclusive in-process write to one target. Dropping it releases the target.
+#[must_use]
+pub struct TargetGuard(Arc<PathBuf>);
+
+impl Drop for TargetGuard {
+    fn drop(&mut self) {
+        TARGETS.lock().unwrap().remove(&self.0);
+        RELEASED.notify_all();
+    }
+}
+
+fn target_key(path: &Path) -> Arc<PathBuf> {
+    // A new file must keep the same key once created, including under a symlinked parent.
+    let key = path.canonicalize().unwrap_or_else(|_| {
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        match (parent.canonicalize(), path.file_name()) {
+            (Ok(parent), Some(name)) => parent.join(name),
+            _ => path.to_owned(),
+        }
+    });
+    #[cfg(windows)]
+    let key = PathBuf::from(key.to_string_lossy().to_lowercase());
+    Arc::new(key)
+}
+
+fn try_claim(targets: &mut BTreeSet<Arc<PathBuf>>, key: &Arc<PathBuf>) -> Option<TargetGuard> {
+    targets.insert(key.clone()).then(|| TargetGuard(key.clone()))
+}
+
+/// Blocks until no other writer holds this target. Not reentrant; acquire once
+/// before checking the target, and hold through publication or rollback.
+/// A streaming commit holds this lock for a full read of the published file to verify its contents.
+pub fn lock_target(path: &Path) -> TargetGuard {
+    let key = target_key(path);
+    let mut targets = TARGETS.lock().unwrap();
+    loop {
+        if let Some(guard) = try_claim(&mut targets, &key) {
+            return guard;
+        }
+        targets = RELEASED.wait(targets).unwrap();
+    }
+}
 
 /// On Windows a file can't be replaced while another process has it open without
 /// delete sharing: an antivirus or indexer scan, a sync client, a program reading
@@ -56,6 +104,37 @@ fn retrying(
 mod tests {
     use super::*;
     use std::io::{Error, ErrorKind, Write};
+
+    #[test]
+    fn target_lock_orders_aliases_across_file_creation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let first = lock_target(&sub.join("..").join("state.json"));
+        std::fs::write(&path, b"first").unwrap();
+
+        #[cfg(unix)]
+        let alias = {
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            link
+        };
+        #[cfg(windows)]
+        let alias = dir.path().join("STATE.JSON");
+        #[cfg(not(any(unix, windows)))]
+        let alias = path.clone();
+
+        let try_lock = |path: &Path| {
+            let key = target_key(path);
+            try_claim(&mut TARGETS.lock().unwrap(), &key)
+        };
+        assert!(try_lock(&alias).is_none());
+        let _other = try_lock(&dir.path().join("other")).expect("unrelated write");
+        drop(first);
+        let _second = try_lock(&alias).expect("released after creation");
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+    }
 
     #[test]
     fn replacing_is_retried_only_while_a_file_is_held() {

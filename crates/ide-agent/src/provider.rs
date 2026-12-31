@@ -394,20 +394,29 @@ impl ProviderSpec {
         if self.base_id() != "claude" || self.service.is_some() {
             return None;
         }
-        let mut launch = self.resolve_login(cwd, None, true, None)?;
-        launch.args = vec!["auth".into(), "status".into()];
+        let launch = self.resolve_login(cwd, None, true, None)?;
+        let stdout = self.status_output(cwd, launch, &["auth", "status"])?;
+        parse_claude_auth_status(&stdout)
+    }
+
+    fn status_output(&self, cwd: &Path, mut launch: LoginLaunch, args: &[&str]) -> Option<Vec<u8>> {
+        launch.args = args.iter().map(|arg| (*arg).to_owned()).collect();
         let mut env = launch.env.into_iter().collect();
         crate::node_runtime::prepare(&self.name, &mut launch.program, &mut launch.args, &mut env, cwd).ok()?;
         let mut cmd = std::process::Command::new(&launch.program);
         cmd.args(&launch.args).current_dir(cwd).envs(ide_core::process::shell_env_in(cwd)).envs(env);
         ide_core::process::prepare_tool(&mut cmd, None);
-        let out = crate::native::bounded_command_output(
-            ide_core::process::own_group(&mut cmd)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped()),
-        )?;
-        out.status.success().then(|| parse_claude_auth_status(&out.stdout)).flatten()
+        let cmd = ide_core::process::own_group(&mut cmd)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        // Qoder's account lookup can take longer than a local version probe on Windows.
+        let out = if matches!(self.base_id(), "qoder" | "qodercn") {
+            crate::native::command_output_with_timeout(cmd, std::time::Duration::from_secs(15))
+        } else {
+            crate::native::bounded_command_output(cmd)
+        }?;
+        out.status.success().then_some(out.stdout)
     }
 
     pub(crate) fn can_sign_in(&self, cwd: &Path, terminal_auth_args: Option<&[String]>) -> bool {
@@ -422,11 +431,17 @@ impl ProviderSpec {
         cwd: &Path,
         terminal_auth_args: Option<&[String]>,
     ) -> AgentExecutables {
-        let login_program = self
-            .resolve_login(cwd, terminal_auth_args, true, None)
-            .map(|launch| launch.program.to_string_lossy().into_owned());
+        let login = self.resolve_login(cwd, terminal_auth_args, true, None);
+        let login_program = login.as_ref().map(|launch| launch.program.to_string_lossy().into_owned());
         let Some(builtin) = builtin_spec(self.base_id()) else {
-            return AgentExecutables { installs: vec![], login_program };
+            return AgentExecutables { login_program, ..Default::default() };
+        };
+        let signed_in = if matches!(self.base_id(), "qoder" | "qodercn") && self.service.is_none() {
+            login
+                .and_then(|launch| self.status_output(cwd, launch, &["status", "-o", "json"]))
+                .and_then(|stdout| parse_qoder_signed_in(&stdout))
+        } else {
+            None
         };
         // What an empty setting launches: the built-in command, through the managed install when there is one.
         let mut auto = self.clone();
@@ -462,7 +477,7 @@ impl ProviderSpec {
                 managed,
             })
             .collect();
-        AgentExecutables { installs, login_program }
+        AgentExecutables { installs, login_program, signed_in }
     }
 }
 
@@ -471,6 +486,14 @@ pub struct LoginLaunch {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+}
+
+fn parse_qoder_signed_in(stdout: &[u8]) -> Option<bool> {
+    #[derive(Deserialize)]
+    struct Status {
+        logged_in: bool,
+    }
+    serde_json::from_slice::<Status>(stdout).ok().map(|status| status.logged_in)
 }
 
 fn parse_claude_auth_status(stdout: &[u8]) -> Option<ClaudeAuthStatus> {
@@ -2841,6 +2864,43 @@ github.com
         assert_eq!(launch.program, bin);
         assert_eq!(launch.args, ["auth", "login"]);
         assert_eq!(launch.env.get("CLAUDE_CONFIG_DIR").map(String::as_str), Some("/home/me/.claude-work"));
+    }
+
+    #[test]
+    fn qoder_status_requires_an_explicit_sign_in_flag() {
+        assert_eq!(parse_qoder_signed_in(br#"{"logged_in":true,"username":"example"}"#), Some(true));
+        assert_eq!(parse_qoder_signed_in(br#"{"logged_in":false}"#), Some(false));
+        for unknown in ["", "not logged in", "{}", r#"{"logged_in":"false"}"#] {
+            assert_eq!(parse_qoder_signed_in(unknown.as_bytes()), None);
+        }
+    }
+
+    #[test]
+    fn qoder_status_uses_the_configured_sign_in_program_and_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join(if cfg!(windows) { "local cli.cmd" } else { "local cli" });
+        #[cfg(windows)]
+        std::fs::write(
+            &bin,
+            "@echo off\r\nif not \"%~1 %~2 %~3\"==\"status -o json\" exit /b 2\r\necho {\"logged_in\":%TEST_SIGNED_IN%}\r\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(
+                &bin,
+                "#!/bin/sh\n[ \"$*\" = 'status -o json' ] || exit 2\nprintf '{\"logged_in\":%s}' \"$TEST_SIGNED_IN\"\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut spec = builtin_spec("qodercn").unwrap();
+        spec.command = bin.to_string_lossy().into_owned();
+        spec.env = vec![("TEST_SIGNED_IN".into(), "true".into()), ("PATH".into(), dir.path().display().to_string())];
+        let found = spec.executables(None, dir.path(), None);
+        assert_eq!(found.login_program.as_deref(), bin.to_str());
+        assert_eq!(found.signed_in, Some(true));
     }
 
     #[test]

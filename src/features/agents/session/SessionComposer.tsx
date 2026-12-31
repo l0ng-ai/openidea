@@ -91,7 +91,7 @@ import { ClaudeStatusline } from "../statusline/ClaudeStatusline";
 import {
   agentIcon,
   cancelQueuedEdit,
-  clearQueuedEdit,
+  clearConsumedDraft,
   dismissInterruptedTask,
   stopTask,
   editQueued,
@@ -277,13 +277,25 @@ function WaitingForNetworkBanner({ task }: { task: AgentTask }) {
   const retry = task.retry!;
   const { wait } = retryParts(retry, now);
   const remaining = formatDuration(Math.max(0, (retry.deadlineMs ?? now) - now));
+  const probing = wait > 0;
+  const text = probing
+    ? tx`Connection lost — probing in ${wait}s (auto-retry window: ${remaining})`
+    : tx`Connection lost — checking connectivity (auto-retry window: ${remaining})`;
+  const [announced, setAnnounced] = useState(text);
+  const announcedProbing = useRef(probing);
+  useEffect(() => {
+    if (announcedProbing.current === probing) return;
+    announcedProbing.current = probing;
+    setAnnounced(text);
+  }, [probing, text]);
   return (
-    <div className={styles.banner} role="status">
+    <div className={styles.banner}>
       <Icon name="clock" size={14} className={styles.bannerIcon} />
-      <span className={styles.bannerText} title={retry.error ?? undefined}>
-        {wait > 0
-          ? tx`Connection lost — probing in ${wait}s (auto-retry window: ${remaining})`
-          : tx`Connection lost — checking connectivity (auto-retry window: ${remaining})`}
+      <span className={styles.srOnly} role="status">
+        {announced}
+      </span>
+      <span className={styles.bannerText} title={retry.error ?? undefined} aria-hidden="true">
+        {text}
       </span>
       <div className={styles.bannerActions}>
         <RecoveryWindowPicker task={task} />
@@ -351,35 +363,29 @@ function ActivityBar({
   const planShown = !!plan && plan.items.length > 0 && done < plan.items.length;
   const activeStep = plan?.items.find((i) => i.status === "in_progress")?.content ?? null;
 
-  const changeCount = changes?.length ?? 0;
   const rollbackableChanges = useMemo(
     () => (changes ?? []).filter((c) => !isReadOnlyChange(task, c, projectRoot)),
     [changes, task, projectRoot],
   );
   const commitCount = commits.length;
-  const extraRecorded = useMemo(() => {
-    if (changes === null) return [];
+  const recordedFiles = useMemo(() => {
+    // Review lists both groups. The composer only falls back to history once live changes are empty.
+    if (changes === null || changes.length > 0) return [];
     const base = recordedChanges ?? (entries ? deriveRecordedChangesFromEntries(entries, task.cwd) : []);
-    if (!base.length) return [];
-    if (changeCount === 0 && commitCount === 0) return base;
+    if (!base.length || commitCount === 0) return base;
     const covered = new Set<string>();
-    for (const c of changes) covered.add(recordedPathKey(c.path));
     for (const commit of commits) {
       for (const f of commit.files) covered.add(recordedPathKey(f.path));
     }
     return base.filter((r) => !covered.has(recordedPathKey(r.path)));
-  }, [changes, changeCount, commitCount, commits, recordedChanges, entries, task.cwd]);
-  const recordedCount = extraRecorded.length;
-  const recordedOnly = changeCount === 0 && commitCount === 0 && recordedCount > 0;
-  const added = changes?.reduce((n, c) => n + c.added, 0) ?? 0;
-  const removed = changes?.reduce((n, c) => n + c.removed, 0) ?? 0;
-  const recordedAdded = extraRecorded.reduce((n, c) => n + c.added, 0);
-  const recordedRemoved = extraRecorded.reduce((n, c) => n + c.removed, 0);
+  }, [changes, commitCount, commits, recordedChanges, entries, task.cwd]);
+  const files = changes?.length ? changes : recordedFiles;
+  const fileDrawer = changes?.length ? "edits" : "recorded";
+  const recordedOnly = commitCount === 0 && recordedFiles.length > 0;
+  const added = files.reduce((n, c) => n + c.added, 0);
+  const removed = files.reduce((n, c) => n + c.removed, 0);
   const editsHidden = useEditsHidden(task.id, entries) && task.isolation !== "worktree";
-  const hasEdits =
-    (changeCount > 0 || commitCount > 0 || recordedCount > 0) &&
-    !editsHidden &&
-    !(phone && entries?.some(isOpenRequest));
+  const hasEdits = (files.length > 0 || commitCount > 0) && !editsHidden && !(phone && entries?.some(isOpenRequest));
 
   const subagents = (entries ?? []).filter((e): e is SubagentEntry => e.type === "subagent");
   const subagentsWorking = subagents.filter((e) => subagentWorking(e.status)).length;
@@ -400,19 +406,15 @@ function ActivityBar({
 
   const openDrawer =
     (drawer === "plan" && planShown) ||
-    (drawer === "edits" && hasEdits && changeCount > 0) ||
-    (drawer === "recorded" && hasEdits && recordedCount > 0) ||
+    (drawer === fileDrawer && hasEdits && files.length > 0) ||
     (drawer === "subagents" && subagents.length > 0)
       ? drawer
       : null;
-  const filesLabel =
-    changeCount > 0
-      ? tx(changeCount === 1 ? "1 changed file" : "{count} changed files").replace("{count}", String(changeCount))
-      : "";
-  const recordedLabel =
-    recordedCount > 0
-      ? tx(recordedCount === 1 ? "1 edited file" : "{count} edited files").replace("{count}", String(recordedCount))
-      : "";
+  const filesLabel = (
+    fileDrawer === "edits"
+      ? tx(files.length === 1 ? "1 changed file" : "{count} changed files")
+      : tx(files.length === 1 ? "1 edited file" : "{count} edited files")
+  ).replace("{count}", String(files.length));
   const commitsLabel =
     commitCount > 0
       ? tx(commitCount === 1 ? "1 commit" : "{count} commits").replace("{count}", String(commitCount))
@@ -452,42 +454,23 @@ function ActivityBar({
               </button>
             )}
             {planShown && hasEdits && <span className={styles.activitySep} aria-hidden="true" />}
-            {hasEdits && changeCount > 0 && (
+            {hasEdits && files.length > 0 && (
               <button
                 type="button"
                 className={styles.activityChip}
-                aria-expanded={openDrawer === "edits"}
+                aria-expanded={openDrawer === fileDrawer}
                 title={filesLabel}
-                onClick={() => setDrawer((d) => (d === "edits" ? null : "edits"))}
+                onClick={() => setDrawer((d) => (d === fileDrawer ? null : fileDrawer))}
               >
                 <Icon
                   name="chevron-right"
                   size={11}
-                  className={clsx(styles.activityChevron, openDrawer === "edits" && styles.activityChevronOpen)}
+                  className={clsx(styles.activityChevron, openDrawer === fileDrawer && styles.activityChevronOpen)}
                 />
                 <Icon name="edit" size={12} />
                 <span className={styles.activityChipText}>{filesLabel}</span>
                 {added > 0 && <span className={styles.added}>+{added}</span>}
                 {removed > 0 && <span className={styles.removed}>−{removed}</span>}
-              </button>
-            )}
-            {hasEdits && recordedCount > 0 && (
-              <button
-                type="button"
-                className={styles.activityChip}
-                aria-expanded={openDrawer === "recorded"}
-                title={recordedLabel}
-                onClick={() => setDrawer((d) => (d === "recorded" ? null : "recorded"))}
-              >
-                <Icon
-                  name="chevron-right"
-                  size={11}
-                  className={clsx(styles.activityChevron, openDrawer === "recorded" && styles.activityChevronOpen)}
-                />
-                <Icon name="edit" size={12} />
-                <span className={styles.activityChipText}>{recordedLabel}</span>
-                {recordedAdded > 0 && <span className={styles.added}>+{recordedAdded}</span>}
-                {recordedRemoved > 0 && <span className={styles.removed}>−{recordedRemoved}</span>}
               </button>
             )}
             {hasEdits && commitCount > 0 && (
@@ -588,9 +571,9 @@ function ActivityBar({
           <PlanList items={plan.items} explanation={plan.explanation} />
         </div>
       )}
-      {openDrawer === "recorded" && recordedCount > 0 && (
+      {openDrawer === "recorded" && (
         <div className={styles.activityDrawer}>
-          {extraRecorded.map((c) => {
+          {recordedFiles.map((c) => {
             const rel = c.relPath || c.path;
             const name = basename(rel);
             const slash = rel.lastIndexOf("/");
@@ -1005,8 +988,7 @@ export function SessionComposer({
       composer.images.length === 0 && !providerOwnsSlash ? parseScheduleSlashCommand(composer.text) : null;
     if (parsedSchedule) {
       if (parsedSchedule.kind === "automate") {
-        clearQueuedEdit(task.id);
-        updateComposer(task.id, emptyDraft());
+        clearConsumedDraft(task.id, composer);
         openAutomationDialog({ prefillPrompt: parsedSchedule.prompt, prefillSettings: task });
         return;
       }
@@ -1022,8 +1004,7 @@ export function SessionComposer({
           kind,
         })
         .then(async () => {
-          clearQueuedEdit(task.id);
-          updateComposer(task.id, emptyDraft());
+          clearConsumedDraft(task.id, composer);
           await refreshAutomations();
         })
         .catch((e: unknown) =>
@@ -1823,7 +1804,7 @@ function scheduleMenuItems(task: AgentTask, composer: ComposerDraft): MenuItem[]
         prompt: scheduledPrompt(task, composer, text),
         kind: { kind: "sendLater", runAtMs: Date.now() + delaySecs * 1000 },
       });
-      updateComposer(task.id, emptyDraft());
+      clearConsumedDraft(task.id, composer);
       await refreshAutomations();
     } catch (e: unknown) {
       notifications().notify({
@@ -1843,7 +1824,7 @@ function scheduleMenuItems(task: AgentTask, composer: ComposerDraft): MenuItem[]
         prompt: scheduledPrompt(task, composer, text),
         kind: { kind: "loop", intervalSecs },
       });
-      updateComposer(task.id, emptyDraft());
+      clearConsumedDraft(task.id, composer);
       await refreshAutomations();
     } catch (e: unknown) {
       notifications().notify({
@@ -1910,7 +1891,7 @@ function scheduleMenuItems(task: AgentTask, composer: ComposerDraft): MenuItem[]
       icon: "plus",
       run: () => {
         const prefill = draftText.trim();
-        if (prefill) updateComposer(task.id, emptyDraft());
+        if (prefill) clearConsumedDraft(task.id, composer);
         openAutomationDialog({ prefillPrompt: prefill, prefillSettings: task });
       },
     },

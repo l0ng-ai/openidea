@@ -42,6 +42,7 @@ const cmd = {
       ok({ locations: doc === BASE_DOC ? [call, superCall] : [], incomplete: null }),
   ),
   docOutline: vi.fn((doc: number) => ok(outlines[doc] ?? [])),
+  docPythonOutlineAt: vi.fn((path: string) => ok(path === "/p/base.py" ? (outlines[BASE_DOC] ?? []) : [])),
   docOpen: vi.fn((path: string) => ok({ id: path === "/p/base.py" ? BASE_DOC : 0 })),
   docClose: vi.fn(() => ok(null)),
   fsReadText: vi.fn((path: string) => ok(FILES[path] ?? "")),
@@ -82,12 +83,14 @@ const shown = (res: { groups: { usages: { path: string; line: number }[] }[] }) 
 
 beforeEach(() => {
   cmd.lspReferences.mockClear();
+  cmd.docPythonOutlineAt.mockClear();
 });
 
 describe("Find Usages of a Python method that overrides a base's", () => {
   it("adds the calls bound to the base's method but not super() calls, under the same request", async () => {
     const res = await fetchUsages(caret, 42 as never);
     expect(shown(res)).toEqual(["/p/service.py:4"]);
+    expect(cmd.docPythonOutlineAt).toHaveBeenCalledWith("/p/base.py");
     expect(cmd.lspReferences.mock.calls.map((c) => [c[0], c[1], c[2], c[4]])).toEqual([
       [42, IMPL_DOC, { line: 1, col: 9 }, true],
       [42, BASE_DOC, { line: 1, col: 8 }, true],
