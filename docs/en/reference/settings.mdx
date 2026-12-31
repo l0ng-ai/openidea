@@ -164,7 +164,7 @@ Sub-tables such as `[editor.general]`, `[editor.appearance]`, `[editor.completio
 
 A file's own entry wins over `.editorconfig`. A folder's entry applies where `.editorconfig` sets no `charset`, and wins over the project encoding; the nearest folder wins. An entry with an unknown encoding or a path outside the project is ignored.
 
-An XML file that is not UTF-8 is read and saved in the encoding its `<?xml … encoding="…"?>` declaration names, unless its bytes are not valid there; only the file's own entry wins over that.
+An XML file that is not UTF-8 is read and saved in the encoding its `<?xml … encoding="…"?>` declaration names, and an HTML page in the one its `<meta charset="…">` names, unless its bytes are not valid there; only the file's own entry wins over that.
 
 ### `[files]`
 

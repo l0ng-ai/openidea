@@ -2983,3 +2983,17 @@ fn xml_is_saved_in_the_encoding_it_declares() {
     f.docs.save(info.id).unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), format!("{utf8}<!-- 订单 -->"));
 }
+
+#[test]
+fn html_is_saved_in_the_encoding_its_meta_names() {
+    let f = fixture();
+    let path = f.root.join("index.html");
+    let text = |title: &str| format!("<html><head><meta charset=\"gb2312\"><title>{title}</title></head></html>\n");
+    fs::write(&path, ide_vfs::encode(&text("订单"), "gbk", false).unwrap()).unwrap();
+    let info = f.docs.open(&path).unwrap();
+    assert_eq!((info.text, info.encoding.as_str()), (text("订单"), "gbk"));
+    let at = text("").find("</title>").unwrap() as u32;
+    f.docs.edit(info.id, info.version, change(at, at, "支付")).unwrap();
+    f.docs.save(info.id).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), ide_vfs::encode(&text("支付订单"), "gbk", false).unwrap());
+}

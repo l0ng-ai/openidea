@@ -15,6 +15,7 @@ pub mod error;
 pub mod event;
 pub mod go;
 pub mod gradle;
+pub mod html_encoding;
 pub mod ids;
 pub mod ignored;
 pub mod input;
