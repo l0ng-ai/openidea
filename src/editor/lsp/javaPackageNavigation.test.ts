@@ -49,6 +49,28 @@ describe("Java package segments", () => {
     expect(within("import static a.b.Util.max;", 14)).toBe("a.b");
   });
 
+  it("keeps Unicode segments in declarations, imports and module directives", () => {
+    for (const line of [
+      "package com.示例.服务;",
+      "import static com.示例.服务.Service.id;",
+      "import com.示例.服务.*;",
+      "exports com.示例.服务 to consumer;",
+      "provides org.api.Service with org.impl.First, com.示例.服务.Second;",
+    ]) {
+      expect(packageSegmentAt(line, line.indexOf("示例") + 1)).toEqual({ name: "com.示例", within: "com.示例.服务" });
+    }
+    const line = "import org.café.$tools.Service;";
+    expect(at(line, line.indexOf("tools"))).toBe("org.café.$tools");
+    expect(at(line, line.indexOf("Service"))).toBeNull();
+  });
+
+  it("infers the source root from a Unicode package declaration", () => {
+    expect(packageRoots("/p/src/main/java/com/示例/服务/Service.java", "package com.示例.服务;")).toEqual([
+      "/p/src/main/java",
+      "/p/src/test/java",
+    ]);
+  });
+
   it("leaves types and other lines to the server", () => {
     expect(at(imp, imp.indexOf("CableModel") + 1)).toBeNull();
     expect(at("import static a.b.Util.max;", 20)).toBeNull();
@@ -108,6 +130,7 @@ describe("Go to Declaration on a Java package", () => {
   const PACKAGES: Record<string, { base: string; path: string }> = {
     "/p/app/src/main/java": { base: "", path: "com/acme/app" },
     "/p/core/src/main/java": { base: "", path: "com/acme/core" },
+    "/p/services/src/main/java": { base: "", path: "com/示例/服务" },
     [JDK]: { base: "/java.base", path: "java/util" },
     [GUAVA]: { base: "", path: "com/google/common/collect" },
   };
@@ -116,6 +139,7 @@ describe("Go to Declaration on a Java package", () => {
     "import java.util.Collections;",
     "import com.google.common.collect.*;",
     "import static com.acme.core.Util.max;",
+    "import com.示例.服务.Service;",
     "import org.missing.Type;",
     "class Main {}",
   ].join("\n");
@@ -159,6 +183,7 @@ describe("Go to Declaration on a Java package", () => {
       detected: [
         { path: "app/src/main/java", kind: "source", detectedFrom: "app/pom.xml" },
         { path: "core/src/main/java", kind: "source", detectedFrom: "core/pom.xml" },
+        { path: "services/src/main/java", kind: "source", detectedFrom: "services/pom.xml" },
         { path: "core/src/main/resources", kind: "resources", detectedFrom: "core/pom.xml" },
       ],
     });
@@ -190,6 +215,7 @@ describe("Go to Declaration on a Java package", () => {
     ["a dependency jar, middle segment", "import com.google", "google", `${GUAVA}/com/google`],
     ["the file's own module", "package", "acme", "/p/app/src/main/java/com/acme"],
     ["another module, static import", "import static", "core", "/p/core/src/main/java/com/acme/core"],
+    ["a module with Chinese package names", "import com.示例", "服务", "/p/services/src/main/java/com/示例/服务"],
   ])("selects and underlines a package of %s", async (_, line, segment, dir) => {
     const offset = offsetOf(line, segment);
     mouse("mousemove", offset);

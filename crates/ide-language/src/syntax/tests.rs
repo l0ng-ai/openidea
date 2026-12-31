@@ -3077,3 +3077,52 @@ fn cfml_script_ranges_are_utf16_offsets_after_multibyte_text() {
     assert_eq!(ranges.len(), 2);
     assert_eq!(String::from_utf16(&units[ranges[0] as usize..ranges[1] as usize]).unwrap(), "x = 1;");
 }
+
+#[test]
+fn spelling_ignores_string_content_left_by_error_recovery() {
+    // Error recovery can leave a parentless `string_content` running to the end
+    // of the file (Kotlin 2.2 `$$"…"` interpolation that the grammar doesn't
+    // support yet, or a string that is still being typed); the code after it
+    // must not be spell-checked as string text.
+    let dollar = "class A {\n    @Value($$\"${demo.kafka.topic}\")\n    private lateinit var topic: String\n}\n";
+    let parts: String = syntax()
+        .spelling_regions(&lang("kotlin"), dollar)
+        .unwrap()
+        .iter()
+        .filter(|r| r.kind == SpellingKind::String)
+        .map(|r| &dollar[r.start..r.end])
+        .collect();
+    assert!(!parts.contains("lateinit") && !parts.contains("topic"), "{parts}");
+
+    let unclosed = "class A {\n    val x = \"unclosed\n    private lateinit var topic: String\n}\n";
+    let parts: String = syntax()
+        .spelling_regions(&lang("kotlin"), unclosed)
+        .unwrap()
+        .iter()
+        .filter(|r| r.kind == SpellingKind::String)
+        .map(|r| &unclosed[r.start..r.end])
+        .collect();
+    assert!(!parts.contains("lateinit") && !parts.contains("topic"), "{parts}");
+
+    // A healthy tree still checks the string's contents.
+    let healthy = "class A {\n    val x = \"mesage wrng\"\n    private lateinit var topic: String\n}\n";
+    let parts: String = syntax()
+        .spelling_regions(&lang("kotlin"), healthy)
+        .unwrap()
+        .iter()
+        .filter(|r| r.kind == SpellingKind::String)
+        .map(|r| &healthy[r.start..r.end])
+        .collect();
+    assert!(parts.contains("mesage") && parts.contains("wrng"), "{parts}");
+
+    // So does the text of a literal that isn't called a string.
+    let heredoc = "<?php\n$x = <<<EOT\nmesage wrng\nEOT;\n";
+    let parts: String = syntax()
+        .spelling_regions(&lang("php"), heredoc)
+        .unwrap()
+        .iter()
+        .filter(|r| r.kind == SpellingKind::String)
+        .map(|r| &heredoc[r.start..r.end])
+        .collect();
+    assert!(parts.contains("mesage") && parts.contains("wrng"), "{parts}");
+}

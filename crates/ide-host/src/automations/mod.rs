@@ -3174,11 +3174,10 @@ impl AutomationService {
     }
 
     fn reload_from_disk(&self) {
-        let path = self.dir.join(STATE_FILE);
-        match read_state_file(&path) {
-            Ok(Some(loaded)) => {
-                *self.state.lock() = loaded;
-            }
+        // Locked before reading, so a write finishing in between isn't undone by the older file content.
+        let mut state = self.state.lock();
+        match read_state_file(&self.dir.join(STATE_FILE)) {
+            Ok(Some(loaded)) => *state = loaded,
             Ok(None) => {}
             Err(err) => {
                 tracing::warn!("ignoring unreadable automations state.json: {err}");
@@ -3449,4 +3448,46 @@ fn read_state_file(path: &Path) -> IdeResult<Option<StoredState>> {
         )));
     }
     Ok(Some(parsed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reload_during_a_write_keeps_the_finished_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = AutomationService::new(dir.path(), None);
+        let run: AutomationRun = serde_json::from_value(serde_json::json!({
+            "id": "run",
+            "automationId": "auto",
+            "automationName": "Auto",
+            "runNumber": 1,
+            "provider": "mock",
+            "origin": { "kind": "manual" },
+            "status": "running",
+            "startedMs": 1.0,
+        }))
+        .unwrap();
+        service
+            .with_mutated_state(|state| {
+                state.runs.push(run);
+                Ok(((), true))
+            })
+            .unwrap();
+
+        let reader = service
+            .with_mutated_state(|state| {
+                let svc = service.clone();
+                let reader = std::thread::spawn(move || svc.reload_from_disk());
+                // Long enough for a reload that doesn't wait for this write to read the old file.
+                std::thread::sleep(Duration::from_millis(200));
+                state.runs[0].status = AutomationRunStatus::Completed;
+                Ok((reader, true))
+            })
+            .unwrap();
+        reader.join().unwrap();
+
+        assert_eq!(service.state.lock().runs[0].status, AutomationRunStatus::Completed);
+    }
 }

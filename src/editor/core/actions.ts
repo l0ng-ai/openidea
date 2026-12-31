@@ -2554,11 +2554,11 @@ export function registerEditorActions(): () => void {
       icon: "save",
       category: "File",
       keywords: ["save"],
-      // `{ skipUntitled: true }`: an automatic save, which leaves untitled buffers and files changed on disk alone.
+      // `{ skipUntitled: true }`: a timer's save, which leaves untitled buffers, files changed on disk and the blank lines at the caret alone.
       run: ({ arg }) =>
         ctrl.saveAll(
           typeof arg === "object" && arg !== null && (arg as { skipUntitled?: unknown }).skipUntitled === true
-            ? { skipUntitled: true, keepDiskChanges: true }
+            ? { skipUntitled: true, timed: true }
             : undefined,
         ),
     },

@@ -8,6 +8,30 @@
   --w-toolwindow-toolbar: var(--h-header);
 }
 
+/* A tool window's horizontal toolbar has IDEA's 24px buttons and 20px separators; compact mode and phones keep theirs. */
+:global(:root:not([data-compact], [data-form-factor="phone"])) .toolWindowToolbar {
+  --size-icon-button-small: 24px;
+  --radius-small: var(--radius-toolbar-button);
+  --toolbar-separator-size: 20px;
+  --toolbar-button-gap: var(--space-0-5);
+}
+
+/* A search field's own buttons keep their size inside its frame. */
+:global(:root:not([data-compact], [data-form-factor="phone"])) .toolWindowToolbar :has(> input) {
+  --size-icon-button-small: 20px;
+  --radius-small: 4px;
+}
+
+/* For one that needs the room of its group spacing to fit the window's default width. */
+.toolWindowToolbarTight {
+  composes: toolWindowToolbar;
+}
+:global(:root:not([data-compact], [data-form-factor="phone"])) .toolWindowToolbarTight {
+  --toolbar-separator-margin: 0;
+  column-gap: var(--space-0-5);
+  padding-inline: var(--space-1);
+}
+
 .toolWindowRail {
   flex: none;
   display: flex;

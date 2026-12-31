@@ -47,6 +47,7 @@ import {
   sshLabel,
   sshTunnelReady,
 } from "./model";
+import { DatabaseField, useDatabaseNames, type AcceptedLogin } from "./DatabaseField";
 import { closeDialog, loadDatabases, loadSchemas, saveSource, useDatabase } from "./store";
 import { DUCKDB_JDBC_PREFIX, VENDORS, blankSnowflake, sourceUrl, vendorById, vendorOf, vendorPreset } from "./vendors";
 import { JdbcDriverProfiles, jdbcProfileOption, useJdbcDrivers } from "./JdbcDriverProfiles";
@@ -524,6 +525,41 @@ function externalReviewKey(source: DataSource): string | null {
   ]);
 }
 
+/**
+ * Whether agents may query a database without a read-only session the IDE can verify. The backend keeps
+ * it on this machine for the server `source` names, apart from the data source.
+ */
+function useAgentQueries(source: DataSource) {
+  const applies = source.driver === "sqlServer" || source.driver === "mysql";
+  // An older server of a remote window has no such permission.
+  const [saved, setSaved] = useState<boolean | null>(null);
+  const [allowed, setAllowed] = useState(false);
+  const first = useRef(source);
+  useEffect(() => {
+    if (!applies) return;
+    let active = true;
+    void call(commands.dbAgentQueries(first.current)).then(
+      (allow) => {
+        if (!active) return;
+        setSaved(allow === true);
+        setAllowed(allow === true);
+      },
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, [applies]);
+  return {
+    offered: applies && saved !== null,
+    allowed,
+    setAllowed,
+    save: async (next: DataSource) => {
+      if (applies && saved !== null && (allowed || saved)) await call(commands.dbSetAgentQueries(next, allowed));
+    },
+  };
+}
+
 /** Only the desktop can resolve the actual SSH host or attest to a previous approval. */
 function usePgpassReview(source: DataSource | null, ssh: DbSsh) {
   const request =
@@ -629,6 +665,7 @@ export function SourceDialog({
   const [sshSecret, setSshSecret] = useState<string | undefined>(undefined);
   const [tab, setTab] = useState<Tab>("general");
   const [test, setTest] = useState<{ ok: boolean; text: string; trust?: boolean; tunnel?: boolean } | null>(null);
+  const [accepted, setAccepted] = useState<AcceptedLogin | null>(null);
   const [busyKind, setBusy] = useState<"connecting" | "external" | "creatingLake" | null>(null);
   const busy = busyKind !== null;
   const [reviewRequest, setReviewRequest] = useState(0);
@@ -915,6 +952,18 @@ export function SourceDialog({
         (!duckdb || jdbcUrl.startsWith(DUCKDB_JDBC_PREFIX));
   const lakeDriver = jdbcProfile?.className === "org.duckdb.DuckDBDriver";
   const pgpassAvailable = externalAvailable && hostOs() !== "windows" && !externalTunnel && !urlOnly;
+  const listsDatabases =
+    !urlOnly &&
+    !externalTunnel &&
+    !pgpass &&
+    (s.driver === "mysql" || postgres || s.driver === "sqlServer") &&
+    hostSupports("db_database_names");
+  // Editing anything that isn't about the login or the route keeps the names.
+  const unrelated = { name: "", color: null, comment: "", database: "", global: false, savePassword: false };
+  const loginKey = JSON.stringify([{ ...s, ...unrelated }, password, sshUsed, sshSecret]);
+  if (accepted && accepted.key !== loginKey) setAccepted(null);
+  const databaseNames = useDatabaseNames(accepted);
+  const agentQueries = useAgentQueries(s);
   const review = usePgpassReview(
     pgpass &&
       pgpassAvailable &&
@@ -1143,6 +1192,7 @@ export function SourceDialog({
     const stillTesting = () => request === null || externalRequest.current === request;
     setBusy(request === null ? "connecting" : "external");
     setTest(null);
+    setAccepted(null);
     try {
       if (pgpass && review.changed) await call(commands.dbApprovePgpass(source, review.host));
       const secret = sshOn ? (sshSecret ?? null) : null;
@@ -1156,6 +1206,8 @@ export function SourceDialog({
             : commands.dbTestExternalTunnel(request, source, windowsAuth ? null : (password ?? null)),
         );
         if (stillTesting()) setTest({ ok: true, text: tx`Succeeded: ${v}` });
+        if (listsDatabases)
+          setAccepted({ key: loginKey, source, password: windowsAuth ? null : (password ?? null), sshSecret: secret });
       }
     } catch (e) {
       if (stillTesting()) {
@@ -1194,6 +1246,7 @@ export function SourceDialog({
       if (source.duckLake) await call(commands.dbApproveDucklakeSource(source));
       else if (jdbc && !source.global) await call(commands.dbApproveJdbcSource(source));
       if (source.externalTunnel) await call(commands.dbApproveExternalTunnel(source));
+      await agentQueries.save(source);
       await saveSource(
         source,
         lakeMode || windowsAuth || pgpass
@@ -1735,18 +1788,29 @@ export function SourceDialog({
               <label className={styles.formLabel} htmlFor="db-database">
                 <T>Database:</T>
               </label>
-              <Input
-                id="db-database"
-                value={s.database ?? ""}
-                placeholder={
-                  oracle
-                    ? "Service name, e.g. ORCLPDB1"
-                    : mongodb
-                      ? "Signs in here unless authSource is set; admin when empty"
-                      : undefined
-                }
-                onChange={(e) => set({ database: e.target.value })}
-              />
+              {listsDatabases ? (
+                <DatabaseField
+                  value={s.database ?? ""}
+                  onChange={(database) => set({ database })}
+                  read={databaseNames}
+                  reading={!!accepted && !databaseNames}
+                  testing={busy}
+                  onRefresh={valid ? () => void runTest() : undefined}
+                />
+              ) : (
+                <Input
+                  id="db-database"
+                  value={s.database ?? ""}
+                  placeholder={
+                    oracle
+                      ? "Service name, e.g. ORCLPDB1"
+                      : mongodb
+                        ? "Signs in here unless authSource is set; admin when empty"
+                        : undefined
+                  }
+                  onChange={(e) => set({ database: e.target.value })}
+                />
+              )}
               {snowflake && (
                 <>
                   <label className={styles.formLabel} htmlFor="db-snowflake-schema">
@@ -1921,6 +1985,24 @@ export function SourceDialog({
         onChange={(readOnly) => set({ readOnly })}
         label="Read-only"
       />
+      {agentQueries.offered && (
+        <>
+          <span />
+          <Checkbox
+            checked={agentQueries.allowed}
+            onChange={agentQueries.setAllowed}
+            label="Let agents run queries without a verified read-only session"
+          />
+          <span className={styles.formWide}>
+            <span className={styles.formHint}>
+              <T>
+                For the MCP server's execute_sql_query tool. Each query asks for your confirmation. Use an account that
+                can only read: the IDE can't verify that nothing is changed.
+              </T>
+            </span>
+          </span>
+        </>
+      )}
       {duckDbMemory ? (
         <span className={styles.formWide}>
           <T>In-memory DuckDB databases require write access.</T>

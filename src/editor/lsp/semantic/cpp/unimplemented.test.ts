@@ -221,6 +221,89 @@ static int helper(int);
       expect(definition(`${header} {\n    int port() const;\n};`)).toBe("int URL::port() const {\n}\n");
   });
 
+  /** The definition of the last prototype in `src`, without its body. */
+  const signature = (src: string) => definitionText(src, functionPrototypes(src).at(-1)!).replace(" {\n}\n", "");
+
+  it("qualifies a return type declared in the class", () => {
+    const inClass = (member: string, fn: string) => signature(`struct Net {\n    ${member}\n    ${fn}\n};`);
+    for (const member of [
+      "struct Item { int id; };",
+      "struct Item;",
+      "class API Item final : Base {};",
+      "struct alignas(8) Item { int id; };",
+      "struct __attribute__((packed)) Item { int id; };",
+      "union Item { int a; float b; };",
+      "enum Item { A, B };",
+      "enum class Item : int { A, B };",
+      "enum class Item : int;",
+      "using Item = std::vector<int>;",
+      "using Base::Item;",
+      "using typename Base<int>::Item;",
+      "typedef std::map<int, int> Item;",
+      "typedef struct { int id; } Item;",
+      "typedef struct Tag { int id; } Item, *ItemPtr;",
+      "typedef enum { A, B } Item;",
+      "typedef void (*Item)(int);",
+      "typedef int Other, Item;",
+    ])
+      expect(inClass(member, "Item find() const;"), member).toBe("Net::Item Net::find() const");
+    const item = "struct Item {};";
+    expect(inClass(item, "const Item *find();")).toBe("const Net::Item *Net::find()");
+    expect(inClass(item, "Item::Kind kind();")).toBe("Net::Item::Kind Net::kind()");
+    expect(inClass(item, "std::map<Item, std::vector<Item>> all();")).toBe(
+      "std::map<Net::Item, std::vector<Net::Item>> Net::all()",
+    );
+    expect(inClass(item, "struct Item find();")).toBe("struct Net::Item Net::find()");
+    expect(inClass("template <class T> struct Item {};", "Item<int> find();")).toBe("Net::Item<int> Net::find()");
+  });
+
+  it("qualifies constants in a return type's template arguments", () => {
+    for (const member of [
+      "static constexpr int kSize = 4;",
+      "static constexpr int kSize{4};",
+      "static const int kSize;",
+      "enum { kOther = 1, kSize = 4 };",
+    ])
+      expect(signature(`struct Net {\n    ${member}\n    std::array<int, kSize> data();\n};`), member).toBe(
+        "std::array<int, Net::kSize> Net::data()",
+      );
+  });
+
+  it("qualifies a return type with the innermost scope that declares it", () => {
+    expect(signature("namespace a {\nstruct T {};\nT make();\n}")).toBe("a::T a::make()");
+    expect(signature("namespace a {\nstruct T {};\n}\nnamespace a::b {\nT make();\n}")).toBe("a::T a::b::make()");
+    expect(signature("namespace a {\nclass Vec {\n    Vec clone() const;\n};\n}")).toBe("a::Vec a::Vec::clone() const");
+    expect(signature("namespace a {\nstruct T {};\nclass C {\n    struct T {};\n    T get();\n};\n}")).toBe(
+      "a::C::T a::C::get()",
+    );
+  });
+
+  it("leaves the parameters, trailing return types and names of other scopes as they are", () => {
+    const inClass = (fn: string) =>
+      signature(`struct Net {\n    struct Item {};\n    struct string {};\n    ${fn}\n};`);
+    expect(inClass("void put(const Item &item);")).toBe("void Net::put(const Item &item)");
+    expect(inClass("auto find() -> Item;")).toBe("auto Net::find() -> Item");
+    expect(inClass("std::string name();")).toBe("std::string Net::name()");
+    expect(inClass("std :: string name();")).toBe("std :: string Net::name()");
+    expect(inClass("::Item find();")).toBe("::Item Net::find()");
+    expect(inClass("typename Traits::template Item<int> find();")).toBe(
+      "typename Traits::template Item<int> Net::find()",
+    );
+    expect(inClass("Tag<'\\'', 'Item', \"Item\"> tag();")).toBe("Tag<'\\'', 'Item', \"Item\"> Net::tag()");
+    expect(signature("namespace app {\nusing namespace gfx::ui;\nui::Button make();\n}")).toBe(
+      "ui::Button app::make()",
+    );
+    expect(inClass("int /* Item */ count();")).toBe("int /* Item */ Net::count()");
+    // Declared elsewhere, later, or only named by a declaration.
+    expect(signature("struct Item {};\nstruct Net {\n    Item find();\n};")).toBe("Item Net::find()");
+    expect(signature("struct Other { struct Item {}; };\nstruct Net {\n    Item find();\n};")).toBe("Item Net::find()");
+    const later = "namespace a {\nItem find();\nstruct Item {};\n}";
+    expect(signature(later)).toBe("Item a::find()");
+    expect(signature("struct Net {\n    struct Item *next;\n    friend class Item;\n    Item find();\n};")).toBe(
+      "Item Net::find()",
+    );
+  });
+
   it('leaves out extern "C" and Qt\'s override macros', () => {
     expect(definition('extern "C" int c_api(const char *name);')).toBe("int c_api(const char *name) {\n}\n");
     expect(definition("extern int plain(int a);")).toBe("int plain(int a) {\n}\n");

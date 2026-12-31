@@ -63,7 +63,7 @@
 }
 .sep {
   width: 1px;
-  height: 16px;
+  height: var(--toolbar-separator-size, 16px);
   margin: 0 4px;
   background: var(--border);
 }

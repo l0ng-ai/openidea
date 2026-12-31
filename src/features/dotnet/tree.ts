@@ -21,6 +21,7 @@ import {
   type ProjectViewRootContribution,
   type ProjectViewRootEntry,
 } from "@/workbench/contributions";
+import { pageGate } from "@/workbench/mobile/pageGate";
 import { solutionFolderItems } from "./edit";
 import { ensureDotnetModel, rereadSolution, useDotnet } from "./store";
 import { isDotnetProjectPath, isDotnetSolutionPath } from "./target";
@@ -379,13 +380,16 @@ export function activateTree(): () => void {
       // No index to ask yet: the armed retry asks again once it settles.
     }
   };
+  const gate = pageGate("project", () => void scanIfDotnet());
   const subscriptions = [
+    () => gate.dispose(),
     useDotnet.subscribe(sync),
     useProject.subscribe((s, prev) => {
       if (s.project?.root === prev.project?.root) return;
       // Another project's solutions must not show while this one is scanned.
       clear();
-      if (s.project) void scanIfDotnet();
+      if (s.project) gate.request();
+      else gate.cancel();
     }),
     // An undone edit, or one of another program.
     onIdeEvent("fsChanged", (event) => {
@@ -397,10 +401,10 @@ export function activateTree(): () => void {
     onIdeEvent("indexState", (event) => {
       if (event.indexing || !retryWhenIndexed) return;
       retryWhenIndexed = false;
-      void scanIfDotnet();
+      gate.request();
     }),
   ];
-  if (useProject.getState().project) void scanIfDotnet();
+  if (useProject.getState().project) gate.request();
   return () => {
     clear();
     subscriptions.forEach((d) => d());

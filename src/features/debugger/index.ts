@@ -10,6 +10,7 @@ import { useProject } from "@/platform/project";
 import { validateWorkflow } from "@/platform/workflowSettings";
 import { selectionValueTooltip, valueTooltip } from "./editor/valueTooltip";
 import { quickEvaluateMouse } from "./editor/quickEvaluate";
+import { expressionHighlight } from "./editor/expressionHighlight";
 import { registerEditorContribution } from "@/editor/api";
 import {
   registerBookmarkGroup,
@@ -189,6 +190,7 @@ export function activate(): () => void {
         runToCursorInlay(ctx),
         valueTooltip(),
         selectionValueTooltip(),
+        expressionHighlight(),
         quickEvaluateMouse(),
         smartStepTargets(ctx),
         exceptionBreakpointIntention(ctx),

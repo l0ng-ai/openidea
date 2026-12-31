@@ -70,7 +70,16 @@ function concatenationAt(state: EditorState, at: SyntaxNode): SyntaxNode | null 
   let chain = enclosing(at, (n) => isPlus(state, n));
   if (!chain) return null;
   while (chain.parent && isPlus(state, chain.parent)) chain = chain.parent;
-  return operands(state, chain).some((o) => STRINGS.has(o.name)) ? chain : null;
+  return operands(state, chain).some((o) => STRINGS.has(unparenthesized(o).name)) ? chain : null;
+}
+
+function unparenthesized(node: SyntaxNode): SyntaxNode {
+  while (node.name === "ParenthesizedExpression") {
+    const inner = nextCodeSibling(node.firstChild);
+    if (!inner?.nextSibling) break;
+    node = inner;
+  }
+  return node;
 }
 
 function operands(state: EditorState, chain: SyntaxNode): SyntaxNode[] {
@@ -98,7 +107,8 @@ function concatenationText(state: EditorState, chain: SyntaxNode): string {
 }
 
 /** The value of a literal operand, or null when it isn't one. */
-function literalValue(state: EditorState, node: SyntaxNode): string | null {
+function literalValue(state: EditorState, operand: SyntaxNode): string | null {
+  const node = unparenthesized(operand);
   const text = state.sliceDoc(node.from, node.to);
   switch (node.name) {
     case "StringLiteral":
@@ -108,13 +118,10 @@ function literalValue(state: EditorState, node: SyntaxNode): string | null {
     case "TextBlock":
       return textBlockValue(text);
     case "BooleanLiteral":
+    case "null":
       return text;
     case "IntegerLiteral":
       return /^(0|[1-9][0-9]*)$/.test(text) ? text : null;
-    case "ParenthesizedExpression": {
-      const inner = nextCodeSibling(node.firstChild);
-      return inner && inner.nextSibling ? literalValue(state, inner) : null;
-    }
     default:
       return null;
   }
@@ -138,8 +145,9 @@ export function textBlockLines(text: string): string[] | null {
 
 /** A text block's value: its lines with the escapes interpreted. */
 export function textBlockValue(text: string): string | null {
-  const lines = textBlockLines(text);
-  return lines && unescape(lines.join("\n"));
+  // Unicode escapes can introduce line breaks and incidental whitespace before indentation is stripped.
+  const lines = textBlockLines(translateUnicodeEscapes(text));
+  return lines && unescapeCharacters(lines.join("\n"));
 }
 
 const ESCAPES: Record<string, string> = {
@@ -154,10 +162,28 @@ const ESCAPES: Record<string, string> = {
   "\\": "\\",
 };
 
+/** A Unicode escape can supply the backslash of a string escape (JLS 3.3). */
+function translateUnicodeEscapes(text: string): string {
+  if (!text.includes("\\u")) return text;
+  let oddBackslashes = false;
+  let afterUnicode = false;
+  return text.replace(/\\(?:u+([0-9a-fA-F]{4}))?|[^\\]+/g, (raw, hex: string | undefined) => {
+    // A raw backslash after a translated escape is always eligible, even after a translated backslash.
+    const translated = hex && (afterUnicode || !oddBackslashes) ? String.fromCharCode(parseInt(hex, 16)) : null;
+    const value = translated ?? raw;
+    afterUnicode = translated !== null;
+    oddBackslashes = value === "\\" && !oddBackslashes;
+    return value;
+  });
+}
+
 /** Java escape sequences, including octal, unicode and (in text blocks) line continuations. */
 export function unescape(text: string): string {
-  return text.replace(/\\(u+[0-9a-fA-F]{4}|[0-3][0-7]{0,2}|[4-7][0-7]?|\n|.)/g, (all, e: string) => {
-    if (e[0] === "u") return String.fromCharCode(parseInt(e.slice(-4), 16));
+  return unescapeCharacters(translateUnicodeEscapes(text));
+}
+
+function unescapeCharacters(text: string): string {
+  return text.replace(/\\([0-3][0-7]{0,2}|[4-7][0-7]?|\n|.)/g, (all, e: string) => {
     if (/^[0-7]/.test(e)) return String.fromCharCode(parseInt(e, 8));
     if (e === "\n") return "";
     return ESCAPES[e] ?? all;

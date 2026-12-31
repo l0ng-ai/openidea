@@ -329,6 +329,8 @@ testWindows("Ctrl+D in the Project menu compares the two selected files", async 
   const second = tree.getByRole("treeitem", { name: "settings.gradle.kts", exact: true });
   await first.click();
   await second.click({ modifiers: ["Control"] });
+  // On macOS the browser itself opens the context menu for Ctrl+click, over the row.
+  if (process.platform === "darwin") await page.keyboard.press("Escape");
   await second.click({ button: "right" });
   const menu = page.getByRole("menu", { name: "Context menu" });
   await expect(first).toHaveAttribute("aria-selected", "true");
@@ -394,8 +396,12 @@ test("keeps New open on a slow diagonal path across sibling items", async ({ wor
   const submenu = page
     .getByRole("menu")
     .filter({ has: page.getByRole("menuitem", { name: "Directory", exact: true }) });
+  // The submenu can be taller than the window: aim at the lowest part of it on screen.
   const target = (await submenu.getByRole("menuitem").last().boundingBox())!;
-  const end = { x: target.x + 20, y: target.y + target.height / 2 };
+  const end = {
+    x: target.x + 20,
+    y: Math.min(target.y + target.height / 2, page.viewportSize()!.height - target.height),
+  };
   // Keep the gesture cadence independent of the runner's input and assertion round trips.
   await page.clock.pauseAt(new Date(Date.now() + 1000));
   for (let step = 1; step <= 10; step++) {

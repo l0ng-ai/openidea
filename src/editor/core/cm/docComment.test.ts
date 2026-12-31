@@ -73,6 +73,10 @@ describe("Enter after /**", () => {
       "@param int $a",
       "@param Foo&Bar $b",
     ]);
+    expect(phpDocTags("function __construct(public private(set) string $a, protected(set) int $b = 1) {}")).toEqual([
+      "@param string $a",
+      "@param int $b",
+    ]);
     expect(phpDocTags("function run(array &$x = array(1, 2), &$y): void {}")).toEqual(["@param array $x", "@param $y"]);
     expect(phpDocTags("abstract protected function find(int|string $id): ?Model;")).toEqual([
       "@param int|string $id",
