@@ -1,4 +1,5 @@
 /** Debugger actions (ids match `keymaps/intellij-macos.ts`). */
+import { closeHoverTooltips } from "@codemirror/view";
 import { executeAction, getAction, registerActions, type Action } from "@/platform/actions";
 import {
   call,
@@ -113,6 +114,7 @@ import {
   type DebugSession,
 } from "./state";
 import { addInlineWatch } from "./inlineWatches";
+import { clearExpressionUnderline, underlineExpression } from "./editor/expressionHighlight";
 import { focusedDebugView } from "./ui/focusedView";
 import { browseFocusedConsoleHistory } from "./ui/expressionHistory";
 import { expressionAt, showQuickValue } from "./editor/valueTooltip";
@@ -320,7 +322,13 @@ async function quickEvaluate(arg?: unknown) {
   if (!view) return;
   const { doc, selection } = view.state;
   const pos = target?.pos ?? selection.main.from;
-  const expression = evaluateSeed(view, target?.pos).trim();
+  // IDEA underlines what it evaluates: keep the range, not just the text.
+  const sel = selection.main;
+  const inSelection = !sel.empty && (pos == null || (sel.from <= pos && pos <= sel.to));
+  const expr = inSelection
+    ? { from: sel.from, to: sel.to, text: doc.sliceString(sel.from, sel.to) }
+    : expressionAt(view, pos ?? sel.head, { calls: true });
+  const expression = (expr?.text ?? "").trim();
   if (!expression) return showHint(view, "Nothing to evaluate at the caret");
   const session = activeSession();
   const stop = useDebug.getState().stopSeq;
@@ -339,8 +347,14 @@ async function quickEvaluate(arg?: unknown) {
   try {
     // Unlike a plain hover, an explicit Quick Evaluate may call methods (adapters refuse that for "hover").
     const value = await evaluate(expression, "watch", session);
-    if (session && stillCurrent()) showQuickValue(view, pos, expression, value, session.id);
+    if (session && stillCurrent()) {
+      // The mouse rests on the expression: close the hover value tooltip so it cannot cover this popup.
+      view.dispatch({ effects: closeHoverTooltips });
+      underlineExpression(view, expr!.from, expr!.to);
+      showQuickValue(view, pos, expression, value, session.id);
+    }
   } catch (e) {
+    clearExpressionUnderline(view);
     if (stillCurrent()) showHint(view, e instanceof Error ? e.message : String(e), { pos, tone: "error" });
   }
 }

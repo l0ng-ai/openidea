@@ -224,6 +224,7 @@ export function stashLabel(message: string): { branch: string | null; text: stri
 /** SSH front hosts that serve the same service as the web host in the value. */
 const WEB_HOST_ALIASES: Record<string, string> = {
   "ssh.bitbucket.org": "bitbucket.org",
+  "altssh.bitbucket.org": "bitbucket.org",
   "ssh.github.com": "github.com",
   "altssh.gitlab.com": "gitlab.com",
 };
@@ -245,8 +246,9 @@ export function remoteWebUrl(url: string): string | null {
   let host: string;
   let port = "";
   let path: string;
-  const scp = /^(?:[^@/]+@)?([^:/]+):(?!\/\/)(.+)$/.exec(u);
-  const full = /^(ssh|git|https?):\/\/(?:[^@/]+@)?([^/:]+)(:\d+)?\/(.+)$/.exec(u);
+  // Colons inside a bracketed IPv6 host belong to the host, before the port or scp path.
+  const scp = /^(?:[^@/]+@)?(\[[\da-fA-F:.]+\]|[^:/[\]]+):(?!\/\/)(.+)$/.exec(u);
+  const full = /^(ssh|git|https?):\/\/(?:[^@/]+@)?(\[[\da-fA-F:.]+\]|[^:/[\]]+)(:\d+)?\/(.+)$/.exec(u);
   if (full) {
     [, , host, , path] = full as unknown as [string, string, string, string, string];
     if (full[1]!.startsWith("http")) [scheme, port] = [full[1]!, full[3] ?? ""];
@@ -262,7 +264,8 @@ export function remoteWebUrl(url: string): string | null {
 export function commitWebUrl(remoteUrl: string, sha: string): string | null {
   const base = remoteWebUrl(remoteUrl);
   if (!base) return null;
-  return `${base}/${/bitbucket\.org\//.test(base) ? "commits" : "commit"}/${sha}`;
+  const bitbucket = /^https?:\/\/bitbucket\.org(?::\d+)?\//i.test(base);
+  return `${base}/${bitbucket ? "commits" : "commit"}/${sha}`;
 }
 
 /** How a Git hosting service lays out its file pages. */

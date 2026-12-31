@@ -81,6 +81,12 @@ describe("Encode XML/HTML Special Characters", () => {
     expect(run("<!-- <c> --><![CDATA[<x> &]]><?pi a<b?><a>&amp;</a>", xml)).toBeNull();
   });
 
+  it("keeps existing references when encoding textarea contents", () => {
+    const encoded = "<textarea>&amp; &copy; &#65; &#x42; &amp; more</textarea>";
+    expect(run("<textarea>&amp; &copy; &#65; &#x42; & more</textarea>")).toBe("⟦" + encoded + "⟧");
+    expect(run(encoded)).toBeNull();
+  });
+
   it("escapes only the selected text, in every selection", () => {
     expect(run("<a>⟦<⟧</a>\n<a>⟦<⟧</a>\n<a>⟦<⟧</a>\n")).toBe("<a>⟦&lt;⟧</a>\n<a>⟦&lt;⟧</a>\n<a>⟦&lt;⟧</a>\n");
     expect(run("<p>⟦a & b⟧ & c</p>")).toBe("<p>⟦a &amp; b⟧ & c</p>");

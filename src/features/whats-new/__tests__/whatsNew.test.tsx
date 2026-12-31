@@ -2,8 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Settings } from "@/platform/ipc";
+import { generateReleaseArt } from "@/ui/releaseArt";
+import { releaseArtSeed } from "@/ui/releaseArtSeed";
 
-const appBuildInfo = vi.fn(async () => ({ version: "0.1.41", updates: true }));
+const appBuildInfo = vi.fn(async () => ({
+  version: "0.1.41",
+  build: "99fed337097be4a73edf4b25b7280c8b8c3fc14c",
+  updates: true,
+}));
 const appReleaseNotes = vi.fn(async (): Promise<unknown> => ({ status: "ok", data: null }));
 // The backend answers with the whole settings object, the changed key included.
 const settingsSet = vi.fn(async (_scope: string, key: string, value: string) => {
@@ -70,7 +76,11 @@ describe("the first start after an update", () => {
     expect(openInput.mock.calls[0]![0]).toMatchObject({
       kind: "whatsNew",
       key: "whatsNew:0.1.41",
-      data: { version: "0.1.41", notes: "## What's new\n\n- dev containers" },
+      data: {
+        version: "0.1.41",
+        build: "99fed337097be4a73edf4b25b7280c8b8c3fc14c",
+        notes: "## What's new\n\n- dev containers",
+      },
     });
   });
 
@@ -96,7 +106,11 @@ describe("the first start after an update", () => {
   });
 
   it("does nothing in a build without an update endpoint", async () => {
-    appBuildInfo.mockResolvedValueOnce({ version: "0.1.41", updates: false });
+    appBuildInfo.mockResolvedValueOnce({
+      version: "0.1.41",
+      build: "99fed337097be4a73edf4b25b7280c8b8c3fc14c",
+      updates: false,
+    });
     await checkAfterUpdate();
     expect(settingsSet).not.toHaveBeenCalled();
     expect(openInput).not.toHaveBeenCalled();
@@ -122,6 +136,27 @@ describe("the page", () => {
     expect(screen.getByText("OpenIDEA 0.1.41")).toBeInTheDocument();
     expect(document.body.textContent).toContain("Fixed a crash");
     expect(screen.getByRole("checkbox")).toBeChecked();
+  });
+
+  it("shows release art seeded by the build", async () => {
+    const build = "99fed337097be4a73edf4b25b7280c8b8c3fc14c";
+    const { container } = render(
+      <WhatsNewPage
+        input={{
+          kind: "whatsNew",
+          key: "whatsNew:0.1.41",
+          data: { version: "0.1.41", build, notes: "- Fixed a crash", texts: null },
+        }}
+      />,
+    );
+    const art = (await waitFor(() => {
+      const el = container.querySelector("[data-release-art]");
+      expect(el).not.toBeNull();
+      return el;
+    }))!;
+    expect(art).toHaveAttribute("aria-hidden", "true");
+    const palette = generateReleaseArt(releaseArtSeed({ build, version: "0.1.41" })).palette;
+    expect(art.innerHTML).toContain(palette.primary);
   });
 
   it("writes the checkbox to the setting, which the page reads back", async () => {

@@ -21,6 +21,7 @@ import { createMemoryBackend, type DocDirtyEvent, type MemoryBackend } from "../
 import { _resetLanguages, findLanguageDescription } from "../cm/languages";
 import { backendFolds } from "../cm/folding";
 import { heavyExtension } from "../cm/setup";
+import { cursorLineDown, cursorLineUp } from "../cm/verticalMotion";
 import {
   DocModel,
   DocumentManager,
@@ -809,7 +810,7 @@ describe("DocumentManager + slots", () => {
     }
   });
 
-  it.each(["explicit", "auto"] as const)(
+  it.each(["explicit", "auto", "timed"] as const)(
     "%s save leaves untouched documents byte-for-byte unchanged",
     async (reason) => {
       const files = {
@@ -838,8 +839,8 @@ describe("DocumentManager + slots", () => {
         }
         expect(backend.files.get("/p/edited.java")).toBe("// edited\nclass Edited {}\n");
         expect(save.mock.calls).toEqual([[edited.model.doc]]);
-        expect(participant).toHaveBeenCalledTimes(reason === "explicit" ? 1 : 0);
-        if (reason === "explicit") expect(participant.mock.calls[0]![0].path).toBe("/p/edited.java");
+        expect(participant).toHaveBeenCalledTimes(reason === "auto" ? 0 : 1);
+        if (reason !== "auto") expect(participant.mock.calls[0]![0].path).toBe("/p/edited.java");
         await manager.saveAll(reason);
         expect(save).toHaveBeenCalledTimes(1);
       } finally {
@@ -848,6 +849,128 @@ describe("DocumentManager + slots", () => {
       }
     },
   );
+
+  describe("a timer's save (#15664)", () => {
+    const path = "/p/main.rs";
+    const blanks = "fn a() {\n    b();\n    \n    \n}\n";
+
+    /** `b();` with two blank lines typed after it and `after` on the last of them, saved by a timer. */
+    async function timedSave(after = "", general = {}) {
+      const { backend, manager } = setup({ [path]: "fn a() {\n    b();\n}\n" }, { editor: { general } });
+      const save = vi.spyOn(backend, "save");
+      const model = await manager.acquire(path);
+      const slot = new EditorSlot(model, "t1", host);
+      const view = slot.mount(document.createElement("div"));
+      const insert = `\n    \n    ${after}`;
+      view.dispatch({ changes: { from: 17, insert }, selection: { anchor: 17 + insert.length }, userEvent: "input" });
+      await manager.saveAll("timed");
+      const type = (at: number, insert: string) =>
+        view.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length }, userEvent: "input" });
+      return { backend, manager, model, slot, view, save, type, disk: () => backend.files.get(path) };
+    }
+
+    it("lets the caret keep its column between the blank lines at it", async () => {
+      const { manager, model, view, disk } = await timedSave();
+      try {
+        expect(disk()).toBe(blanks);
+        expect(model.getMeta().dirty).toBe(false);
+        cursorLineUp(view);
+        expect(view.state.selection.main.head).toBe(22);
+        cursorLineDown(view);
+        expect(view.state.selection.main.head).toBe(27);
+      } finally {
+        manager.stop();
+      }
+    });
+
+    it("tidies the blank lines above code the caret is on, as nothing may be typed after it", async () => {
+      const { manager, disk } = await timedSave("\n    c();");
+      try {
+        expect(disk()).toBe("fn a() {\n    b();\n\n\n    c();\n}\n");
+      } finally {
+        manager.stop();
+      }
+    });
+
+    it("tidies the other lines, and those it left with the next edit once the caret is elsewhere", async () => {
+      const { manager, type, disk } = await timedSave();
+      try {
+        type(0, "// a  \n");
+        await manager.saveAll("timed");
+        expect(disk()).toBe("// a\nfn a() {\n    b();\n\n\n}\n");
+      } finally {
+        manager.stop();
+      }
+    });
+
+    it("remembers the lines it left once when a split shows them too", async () => {
+      const { manager, model, type } = await timedSave();
+      try {
+        new EditorSlot(model, "t2", host).mount(document.createElement("div")).dispatch({ selection: { anchor: 22 } });
+        type(27, "\n    ");
+        await manager.saveAll("timed");
+        const { length } = model.modified.ranges;
+        for (let i = 0; i < 3; i++) {
+          model.primarySlot()!.dispatchLocal({ changes: { from: 0, insert: "/" } });
+          // oxlint-disable-next-line no-await-in-loop -- one save after the other
+          await manager.saveAll("timed");
+        }
+        expect(model.modified.ranges).toHaveLength(length);
+      } finally {
+        manager.stop();
+      }
+    });
+
+    it.each(["explicit", "auto", "timed"] as const)(
+      "is not followed by another save just to tidy: %s",
+      async (reason) => {
+        const { manager, model, view, save } = await timedSave();
+        try {
+          view.dispatch({ selection: { anchor: 0 } });
+          await manager.saveAll(reason);
+          expect(save).toHaveBeenCalledOnce();
+          expect(view.state.doc.toString()).toBe(blanks);
+          expect(model.getMeta().dirty).toBe(false);
+        } finally {
+          manager.stop();
+        }
+      },
+    );
+
+    it("leaves what another program writes into the saved file as it is", async () => {
+      const { backend, manager, model, type, disk } = await timedSave();
+      try {
+        backend.patch(model.doc, [{ from: 27, to: 27, insert: "\n// theirs  " }]);
+        await backend.save(model.doc);
+        await settle();
+        type(0, "// a\n");
+        await manager.saveAll("timed");
+        expect(disk()).toBe("// a\nfn a() {\n    b();\n    \n    \n// theirs  \n}\n");
+      } finally {
+        manager.stop();
+      }
+    });
+
+    it("keeps the blank lines at the caret at the end of the file, too", async () => {
+      const { manager, type, disk } = await timedSave("", { removeTrailingBlankLines: true });
+      try {
+        type(blanks.length, "\n\n");
+        await manager.saveAll("timed");
+        expect(disk()).toBe("fn a() {\n    b();\n\n\n}\n\n\n");
+      } finally {
+        manager.stop();
+      }
+    });
+
+    it("strips them, too, when the caret's line does not keep its spaces", async () => {
+      const { manager, disk } = await timedSave("", { keepTrailingOnCaretLine: false });
+      try {
+        expect(disk()).toBe("fn a() {\n    b();\n\n\n}\n");
+      } finally {
+        manager.stop();
+      }
+    });
+  });
 
   it("save cleanup keeps what a rollback put back", async () => {
     const { backend, manager } = setup({ "/p/Posts.php": "<?php\n}\n", "/p/a.txt": "x\n" });

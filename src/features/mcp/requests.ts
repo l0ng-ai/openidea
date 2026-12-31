@@ -3,7 +3,10 @@ import { create } from "zustand";
 import { executeActionOrThrow } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { call, commands, type McpUiRequest } from "@/platform/ipc";
+import { tx } from "@/platform/i18n";
+import { basename } from "@/platform/project";
 import { editorService, opensExternally } from "@/workbench/contributions";
+import { addProposedEdit, dropProposedEdit } from "@/workbench/review/proposedEdit";
 
 type Confirm = Extract<McpUiRequest, { type: "confirm" }> & { id: number; error?: string };
 export const useMcpConfirms = create<{ queue: Confirm[] }>(() => ({ queue: [] }));
@@ -50,6 +53,27 @@ export async function handleMcpRequest(
     useMcpConfirms.setState((s) =>
       s.queue.some((c) => c.id === id) ? s : { queue: [...s.queue, { ...request, id }] },
     );
+    return;
+  }
+  if (request.type === "reviewEdit") {
+    const { path, oldText, newText } = request;
+    const name = basename(path);
+    const context = addProposedEdit(id, (accept) => void send(id, accept).catch(() => {}));
+    if (!context) return;
+    try {
+      await executeActionOrThrow("vcs.openDiff", {
+        path,
+        title: tx`Claude Code: ${name}`,
+        left: { type: "text", text: oldText ?? "", label: tx("Current version"), absent: oldText === null },
+        right: { type: "text", text: newText, label: tx("Proposed by Claude Code") },
+        context,
+        // The user may be typing in the terminal Claude runs in.
+        focus: false,
+      });
+    } catch (error) {
+      dropProposedEdit(id);
+      await send(id, false, error instanceof Error ? error.message : String(error)).catch(() => {});
+    }
     return;
   }
   if (request.type === "runConfiguration") {

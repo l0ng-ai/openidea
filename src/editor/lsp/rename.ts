@@ -25,12 +25,13 @@ import {
   type WorkspaceEdit,
 } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
-import { whenAllSynced, whenSynced, type EditorDocContext } from "@/editor/api";
+import { whenAllSynced, whenSynced, workspaceEditHistory, type EditorDocContext } from "@/editor/api";
 import { structure } from "@/editor/structure";
 import { docOf, incompleteNote, isUnavailable, lspRequest, reportLspError } from "./lsp";
 import { offsetToPos, rangeToOffsets } from "./positions";
 import { showHint } from "./hint";
 import { openPopup, type PreviewOccurrence } from "./popupStore";
+import { renameErrorList } from "./RenameErrorList";
 import { needsPreview, summarizeWorkspaceEdit, withoutFiles } from "./workspaceEdit";
 import { endInplaceRename, inplaceSession, startInplaceRename, type Span } from "./inplaceRename";
 import { shortcutLabel } from "@/platform/keymap";
@@ -43,16 +44,19 @@ import {
   type LocalRenamePlan,
 } from "./syntaxFallback";
 import { tx } from "@/platform/i18n";
-import { synchronizeDocumentIndexes } from "@/workbench/contributions";
+import { notifications, synchronizeDocumentIndexes } from "@/workbench/contributions";
 import { contributedRename, type ContributedRename } from "@/editor/refactorProviders";
 import { searchInComments, searchInCommentsAvailable } from "./renameOptions";
+import { TYPESCRIPT_LANGUAGES } from "./typescriptCommands";
 
-async function applyEdit(view: EditorView, edit: WorkspaceEdit) {
+/** Applies `edit`; returns the history id that undoes it, or null when it failed. */
+async function applyEdit(view: EditorView, edit: WorkspaceEdit): Promise<number | null> {
   try {
     await whenAllSynced();
-    await lspRequest(() => commands.applyWorkspaceEdit(edit));
+    return await lspRequest(() => commands.applyWorkspaceEdit(edit));
   } catch (e) {
     reportLspError(view, e, true);
+    return null;
   }
 }
 
@@ -438,7 +442,7 @@ async function presentRename(
   }
   // An edit that may leave usages behind is never applied unseen.
   if (!preview && !note && !needsPreview(summary)) {
-    await applyEdit(view, edit);
+    await applyRename(view, edit);
     return;
   }
   openPopup({
@@ -472,9 +476,64 @@ async function presentRename(
           chosen,
           mentions.filter((_, i) => excluded.has(i)),
         );
-      void applyEdit(view, chosen);
+      void applyRename(view, chosen);
     },
   });
+}
+
+/**
+ * Applies a rename edit and, for TypeScript/JavaScript, checks afterwards whether
+ * it added errors. The check is silent when it fails or times out.
+ */
+async function applyRename(view: EditorView, edit: WorkspaceEdit) {
+  const context = docOf(view);
+  const baseline =
+    context && TYPESCRIPT_LANGUAGES.includes(context.language) ? await beginRenameBaseline(context, edit) : null;
+  const editId = await applyEdit(view, edit);
+  if (baseline === null || editId === null || !context) return;
+  void checkRenameErrorsAfter(context, baseline, editId);
+}
+
+async function beginRenameBaseline(doc: EditorDocContext, edit: WorkspaceEdit): Promise<number | null> {
+  try {
+    return (await lspRequest(() => commands.lspRenameBaseline(doc.doc, edit))).token;
+  } catch {
+    return null;
+  }
+}
+
+async function checkRenameErrorsAfter(doc: EditorDocContext, token: number, editId: number) {
+  let errors;
+  try {
+    errors = (await lspRequest(() => commands.lspRenameCheck(doc.doc, token))).errors;
+  } catch {
+    // A failed or timed-out check leaves the rename in place without a notice.
+    return;
+  }
+  if (!errors.length) return;
+  const count = errors.length;
+  notifications().notify({
+    level: "warning",
+    group: "lsp",
+    key: "refactor.workspaceEdit",
+    title: count === 1 ? tx`Rename added 1 error` : tx`Rename added ${count} errors`,
+    body: renameErrorList(errors),
+    actions: [{ label: "Undo", run: () => void undoRename(editId) }],
+  });
+}
+
+async function undoRename(editId: number) {
+  try {
+    await whenAllSynced();
+    await workspaceEditHistory(editId);
+  } catch (error) {
+    notifications().notify({
+      level: "error",
+      group: "lsp",
+      title: "Cannot undo rename",
+      body: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 /** `edit` without the replacements at `dropped`; its preconditions stay. */

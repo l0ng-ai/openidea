@@ -43,9 +43,18 @@ it("shares an in-flight successful request", async () => {
   await expect(first).resolves.toBe(build);
 });
 
+it("exposes the last resolved build info synchronously", async () => {
+  appBuildInfo.mockResolvedValue(build);
+  const { buildInfo, currentBuildInfo } = await import("../host");
+  expect(currentBuildInfo()).toBeNull();
+  await expect(buildInfo()).resolves.toBe(build);
+  expect(currentBuildInfo()).toBe(build);
+});
+
 it("does not invoke the backend outside Tauri", async () => {
   isTauri.mockReturnValue(false);
-  const { buildInfo } = await import("../host");
+  const { buildInfo, currentBuildInfo } = await import("../host");
   await expect(buildInfo()).resolves.toBeNull();
+  expect(currentBuildInfo()).toBeNull();
   expect(appBuildInfo).not.toHaveBeenCalled();
 });

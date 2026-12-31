@@ -32,9 +32,11 @@ pub use syntax::{
     merge_impl_traits, merge_kinds, merge_visibility, set_external_syntax, shift_pos, shift_range,
 };
 pub use syntax::{
-    MethodBody, PhpAlignment, PropertyKey, PytestFixture, PytestFixtureSlot, PytestFixtureUse, PytestFixtureUseKind,
-    PytestImport, PytestModule, PythonClassFacts, PythonFacts, PythonMethodFacts, PythonShadowing, PythonSuppression,
-    bundler_additional_data, bundler_aliases, resolve_fixture, visible_fixtures,
+    MethodBody, PhpAlignment, PropertyKey, PydanticBaseRef, PydanticClassInfo, PydanticFieldDecl, PydanticModule,
+    PytestFixture, PytestFixtureSlot, PytestFixtureUse, PytestFixtureUseKind, PytestImport, PytestModule,
+    PythonCallTarget, PythonClassFacts, PythonFacts, PythonMethodFacts, PythonShadowing, PythonSuppression,
+    bundler_additional_data, bundler_aliases, parse_pydantic_module, python_call_targets, resolve_fixture,
+    visible_fixtures,
 };
 
 /// Parsed form of `languages/<id>.toml`. Backend-only; the UI gets [`LanguageInfo`].
