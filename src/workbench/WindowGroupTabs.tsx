@@ -4,6 +4,7 @@ import { useTx } from "@/platform/i18n";
 import type { RemoteTarget } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { parseRemoteLocation, recentRemotes, sameTarget, targetName, useRemote } from "@/platform/remote";
+import { webTab } from "@/platform/webBridge";
 import { refreshWindowGroup, reorderedTabs, useWindowGroup } from "@/platform/windowGroups";
 import { dropIndex, Icon, IconButton, registerDropTarget, showContextMenu, startPointerDrag } from "@/ui";
 import { notifications } from "./contributions";
@@ -62,6 +63,7 @@ function run(work: Promise<unknown>) {
 }
 
 export function WindowGroupTabs() {
+  const web = !!webTab();
   const tabs = useWindowGroup((state) => state.tabs);
   const hidden = useProject((s) => s.settings?.appearance?.showProjectTabs === false);
   const irohLink = useRemote((s) => (s.lost === null ? s.irohLink : null));
@@ -253,16 +255,20 @@ export function WindowGroupTabs() {
               onContextMenu={(e) => {
                 e.preventDefault();
                 showContextMenu(e, [
-                  {
-                    label: "Move Tab to New Window",
-                    run: () => executeAction("window.detachTab", tab.label),
-                  },
+                  ...(!web
+                    ? [
+                        {
+                          label: "Move Tab to New Window",
+                          run: () => executeAction("window.detachTab", tab.label),
+                        },
+                      ]
+                    : []),
                   {
                     label: tx("Change Project Color…"),
                     run: () => executeAction("window.setTabColor", tab.label),
                   },
                   { kind: "separator" },
-                  ...(!tab.current && !tab.dormant && !remote
+                  ...(!web && !tab.current && !tab.dormant && !remote
                     ? [
                         {
                           label: tx("Hibernate Tab"),
@@ -337,13 +343,15 @@ export function WindowGroupTabs() {
                 title={tx`Close ${tab.name}`}
                 onClick={() => run(executeAction("window.closeTab", tab.label))}
               />
-              <IconButton
-                icon="move-to-window"
-                size="small"
-                className={styles.detach}
-                title={tx`Move ${tab.name} to New Window`}
-                onClick={() => run(executeAction("window.detachTab", tab.label))}
-              />
+              {!web && (
+                <IconButton
+                  icon="move-to-window"
+                  size="small"
+                  className={styles.detach}
+                  title={tx`Move ${tab.name} to New Window`}
+                  onClick={() => run(executeAction("window.detachTab", tab.label))}
+                />
+              )}
             </div>
           );
         })}

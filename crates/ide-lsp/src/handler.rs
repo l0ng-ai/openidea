@@ -522,11 +522,58 @@ impl ClientHandler {
                 &mut params.diagnostics,
             );
         }
+        let publish_seq = self.server.next_publish_seq(&path);
+        if crate::pydantic_field::has_candidates(&self.server.name, &params.diagnostics) {
+            let doc_text = mgr
+                .text_for_path(&path)
+                .or_else(|| std::fs::read_to_string(&path).ok().map(|t| Arc::new(crate::text::DocText::new(&t))));
+            let run = self.server.initialized_gen(self.generation);
+            let can_def = run.as_ref().is_some_and(|r| r.caps.read().has("definitionProvider"));
+            if let Some(pending) = crate::pydantic_field::begin_sanitize(
+                &self.server.name,
+                &path,
+                &params.uri,
+                doc_text,
+                enc,
+                can_def,
+                &mut params.diagnostics,
+            ) && let Some(run) = run
+            {
+                let (weak, server, generation) = (self.mgr.clone(), self.server.clone(), self.generation);
+                let mut diagnostics = params.diagnostics;
+                mgr.runtime.spawn(async move {
+                    let Some(mgr) = weak.upgrade() else { return };
+                    crate::pydantic_field::finish_sanitize(&mgr, &server, &run, pending, &mut diagnostics).await;
+                    if !server.is_latest_publish_seq(&path, publish_seq) {
+                        return;
+                    }
+                    if server.external_diagnostics.load(std::sync::atomic::Ordering::Acquire)
+                        && !mgr.docs.lock().values().any(|d| d.path == path)
+                    {
+                        return;
+                    }
+                    let handler = ClientHandler::new(Arc::downgrade(&mgr), server, generation);
+                    handler.finish_publish_diagnostics(&mgr, path, diagnostics, obsolete, enc);
+                });
+                return;
+            }
+        }
+        self.finish_publish_diagnostics(mgr, path, params.diagnostics, obsolete, enc);
+    }
+
+    fn finish_publish_diagnostics(
+        &self,
+        mgr: &LspManager,
+        path: PathBuf,
+        diagnostics: Vec<lsp::Diagnostic>,
+        obsolete: bool,
+        enc: Encoding,
+    ) {
         let Some(shown) = self.server.with_live_generation(self.generation, |_| {
             if obsolete {
-                self.server.set_obsolete_diagnostics(path.clone(), params.diagnostics)
+                self.server.set_obsolete_diagnostics(path.clone(), diagnostics)
             } else {
-                self.server.set_diagnostics(path.clone(), params.diagnostics)
+                self.server.set_diagnostics(path.clone(), diagnostics)
             }
         }) else {
             return;

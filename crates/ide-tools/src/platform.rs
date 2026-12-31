@@ -60,6 +60,15 @@ pub const fn any_arch(os: Os, pattern: &'static str) -> AssetRule {
     AssetRule { os, arch: None, pattern }
 }
 
+fn is_sidecar_checksum_or_sig(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".sha256")
+        || lower.ends_with(".sha256sum")
+        || lower.ends_with(".sha512")
+        || lower.ends_with(".sig")
+        || lower.ends_with(".asc")
+}
+
 /// Picks the asset for `platform`: rules are tried in order and the first
 /// rule matching any asset name wins. ARM64 macOS and Windows fall back to x64 assets
 /// under OS emulation when no native build exists.
@@ -68,7 +77,7 @@ pub fn select_asset<'a>(names: &[&'a str], rules: &[AssetRule], platform: Platfo
         rules
             .iter()
             .filter(|r| r.os == platform.os && r.arch.is_none_or(|a| a == arch))
-            .find_map(|r| names.iter().copied().find(|n| glob_match(r.pattern, n)))
+            .find_map(|r| names.iter().copied().find(|n| !is_sidecar_checksum_or_sig(n) && glob_match(r.pattern, n)))
     };
     pick(platform.arch).or_else(|| {
         (matches!(platform.os, Os::Mac | Os::Windows) && platform.arch == Arch::Arm64)

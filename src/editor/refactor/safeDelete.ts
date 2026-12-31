@@ -294,7 +294,7 @@ async function findUsages(ctx: EditorDocContext, target: SafeDeleteTarget): Prom
     return target.local.references.filter((r) => outside(ctx.path, r)).map((range) => ({ path: ctx.path, range }));
   const request = nextRequestId();
   const references = (doc: number, at: Pos) =>
-    lspRequest(() => commands.lspReferences(request, doc, at, false, true, false, new Channel()));
+    lspRequest(() => commands.lspReferences(request, doc, at, false, true, false, false, new Channel()));
   const overridden = overriddenMethods(ctx.path, ctx.doc, target.at);
   const own = await references(ctx.doc, target.at);
   const inherited = await overriddenReferences(await overridden, references);
@@ -559,6 +559,7 @@ export async function fileUsages(paths: readonly string[], signal?: AbortSignal)
                 nextRequestId(),
                 doc,
                 item.selection_range.start,
+                false,
                 false,
                 false,
                 false,

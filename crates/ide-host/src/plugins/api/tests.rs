@@ -331,6 +331,44 @@ fn storage_quota_counts_utf8_keys_and_values_and_preserves_data_on_failure() {
 }
 
 #[test]
+fn storage_get_caches_small_entries_and_updates_on_write_delete_and_invalidate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let api = api(tmp.path(), Arc::default());
+
+    // Missing key is cached as None; writing a small value updates the cache immediately.
+    assert_eq!(api.storage_get("missing").unwrap(), None);
+    api.storage_set("lang", Some("en".into())).unwrap();
+    let storage_dir = api.shared.storage_dir(api.id());
+    assert_eq!(api.storage_get("lang").unwrap().as_deref(), Some("en"));
+
+    // Remove the on-disk file behind the cache's back to prove cached reads skip the filesystem.
+    for entry in std::fs::read_dir(&storage_dir).unwrap().flatten() {
+        std::fs::remove_file(entry.path()).unwrap();
+    }
+    assert_eq!(api.storage_get("lang").unwrap().as_deref(), Some("en"));
+
+    // Updating a small key refreshes both disk and cache; deleting caches None.
+    api.storage_set("lang", Some("fr".into())).unwrap();
+    assert_eq!(api.storage_get("lang").unwrap().as_deref(), Some("fr"));
+    api.storage_set("lang", None).unwrap();
+    assert_eq!(api.storage_get("lang").unwrap(), None);
+
+    // Entries larger than MAX_CACHED_STORAGE_VALUE_BYTES bypass the cache and evict prior small values.
+    api.storage_set("blob", Some("small".into())).unwrap();
+    assert_eq!(api.storage_get("blob").unwrap().as_deref(), Some("small"));
+    let large = "x".repeat(MAX_CACHED_STORAGE_VALUE_BYTES + 1);
+    api.storage_set("blob", Some(large.clone())).unwrap();
+    assert!(!api.shared.storage_cache.lock().get(api.id()).unwrap().entries.contains_key("blob"));
+    assert_eq!(api.storage_get("blob").unwrap().as_deref(), Some(large.as_str()));
+
+    // Invalidation clears cached entries (used on plugin uninstall).
+    api.storage_set("lang", Some("de".into())).unwrap();
+    api.shared.invalidate_plugin_caches(api.id());
+    assert!(api.shared.storage_cache.lock().get(api.id()).unwrap().entries.is_empty());
+    assert_eq!(api.storage_get("lang").unwrap().as_deref(), Some("de"));
+}
+
+#[test]
 fn settings_get_caches_schema_by_ui_revision_and_uses_single_key_lookup() {
     use std::sync::atomic::AtomicUsize;
 

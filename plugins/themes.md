@@ -493,7 +493,7 @@ a token.
 | `--diff-inserted-stripe` | `#447152` | `#aadeaa` |
 | `--diff-deleted-stripe` | `#656e76` | `#c8c8c8` |
 | `--diff-conflict-stripe` | `#8f5247` | `#ffc8bd` |
-| `--diff-separator-wave` | `var(--fg-subtle)` | `var(--fg-subtle)` |
+| `--diff-separator-wave` | `#555555` | `#d0d0d0` |
 | `--bg-log-current-branch` | `color-mix(in srgb, var(--accent) 8%, var(--bg-app))` | `color-mix(in srgb, var(--accent) 8%, var(--bg-app))` |
 
 ### Repository colours (UI theme)

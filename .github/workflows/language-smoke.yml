@@ -225,10 +225,10 @@ jobs:
       - run: |
           set -euo pipefail
           mkdir -p smoke-bin
+          # Selecting integration tests also builds openidea-server, with the dev-dependencies' features.
           cargo test --locked -p ide-host --test language_smoke --test project_smoke --no-run --message-format=json \
             | jq -r 'select(.reason == "compiler-artifact" and .executable != null and .target.kind == ["test"]) | "\(.target.name) \(.executable)"' \
             | while read -r name exe; do cp "$exe" "smoke-bin/$name"; done
-          cargo build --locked -p ide-host --bin openidea-server
           cp "${CARGO_TARGET_DIR:-target}/debug/openidea-server" smoke-bin/
           ls -l smoke-bin
           test -x smoke-bin/language_smoke && test -x smoke-bin/project_smoke

@@ -142,9 +142,9 @@ The script uses `# %%` cell markers, the format VS Code and Jupytext read:
 - Code cells are copied as they are. IPython magics, shell lines and help requests (`%matplotlib inline`, `!pip list`, `files = !ls`, `df?`) are commented out, and so is a whole cell that starts with a cell magic such as `%%bash`, so the script runs with plain `python`.
 - Markdown cells become `# %% [markdown]` followed by commented lines; raw cells become `# %% [raw]`.
 - A commented line that starts with `%%`, such as a Mermaid comment or `# %%time` in a code cell, gets a backslash (`# \%% note`) so that it does not start a cell. Converting back removes it.
-- Outputs are not written to the script.
+- A cell's title and tags (`title` and `tags` in its metadata, as Jupytext stores them) go on its marker: `# %% Load data tags=["parameters"]`, `# %% [markdown] Notes`. A cell that starts with a cell magic keeps a bare marker. Other metadata and outputs are not written to the script.
 
-**Convert to Jupyter Notebook** on a `.py` file does the reverse: it writes `<name>.ipynb` with a Python 3 kernel and opens it. Each `# %%` (or `#%%`) line outside a string starts a cell, `[markdown]` and `[raw]` cells lose their `# ` prefix or the triple quotes (`"""` or `'''`) around their whole text, and a file without markers becomes a single code cell. Lines commented out on export stay comments.
+**Convert to Jupyter Notebook** on a `.py` file does the reverse: it writes `<name>.ipynb` with a Python 3 kernel and opens it. Each `# %%` (or `#%%`) line outside a string starts a cell, `[markdown]` and `[raw]` cells (the type may also follow the title, as in `# %% Notes [markdown]`) lose their `# ` prefix or the triple quotes (`"""` or `'''`) around their whole text, the title and tags of a marker go to the cell's metadata, and a file without markers becomes a single code cell. Lines commented out on export stay comments.
 
 ## Jupyter Variables
 

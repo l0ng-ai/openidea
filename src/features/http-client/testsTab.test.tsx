@@ -77,19 +77,37 @@ describe("HTTP Tests tab", () => {
     show(handler, { logs: [] });
     openTests();
     expect(screen.queryByRole("heading", { name: "Pre-request script" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Response handler log" })).toBeTruthy();
     expect(screen.getByText("status")).toBeTruthy();
     expect(screen.queryByText("No tests")).toBeNull();
+  });
+
+  it("shows the Response handler log section only when there are logs", () => {
+    show({ tests: [{ name: "status", passed: true, message: null }], logs: [], error: null });
+    openTests();
+    expect(screen.queryByRole("heading", { name: "Response handler log" })).toBeNull();
+    expect(screen.getByText("status")).toBeTruthy();
   });
 
   it("puts the Pre-request script section above handler results", () => {
     show(handler, { logs: ["signed"] });
     openTests();
-    const heading = screen.getByRole("heading", { name: "Pre-request script" });
-    const follows = (node: HTMLElement) =>
+    const preHeading = screen.getByRole("heading", { name: "Pre-request script" });
+    const logHeading = screen.getByRole("heading", { name: "Response handler log" });
+    const follows = (heading: HTMLElement, node: HTMLElement) =>
       (heading.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-    expect(follows(screen.getByText("signed"))).toBe(true);
-    expect(follows(screen.getByText("status"))).toBe(true);
-    expect(follows(screen.getByText("handler-log"))).toBe(true);
+    expect(follows(preHeading, screen.getByText("signed"))).toBe(true);
+    expect(follows(preHeading, screen.getByText("status"))).toBe(true);
+    expect(follows(preHeading, logHeading)).toBe(true);
+    expect(follows(logHeading, screen.getByText("handler-log"))).toBe(true);
+  });
+
+  it("shows the Response handler log section with only handler logs", () => {
+    show({ tests: [], logs: ["after"], error: null });
+    openTests();
+    expect(screen.queryByRole("heading", { name: "Pre-request script" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Response handler log" })).toBeTruthy();
+    expect(screen.getByText("after")).toBeTruthy();
   });
 
   it("opens a history entry without preScript with no section", () => {
