@@ -30,6 +30,7 @@ memchr = "2"
 roxmltree = "0.21"
 toml.workspace = true
 percent-encoding = "2"
+semver = "1"
 zip.workspace = true
 
 [dev-dependencies]

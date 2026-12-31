@@ -4,6 +4,7 @@
 use super::Channel;
 use crate::Host;
 use ide_command::command;
+use ide_core::settings::{ContainerEngine, DockerCliSettings};
 use ide_core::{CancellationToken, IdeError, IdeResult, RequestId};
 use ide_docker::{
     ComposeOp, ComposeService, ContainerOp, DockerContainer, DockerContainerStats, DockerContainerStatsSample,
@@ -419,6 +420,20 @@ pub async fn docker_compose_scale(
     .await
 }
 
+/// Settings › Docker, on this host. Starts no program.
+#[command(trust = always)]
+pub async fn docker_detect(host: &Host, engine: ContainerEngine) -> IdeResult<ide_docker::DockerDetection> {
+    let saved = host.global_settings.read_effective(|s| s.docker.clone());
+    host.blocking(move || Ok(ide_docker::detect(engine, &saved))).await
+}
+
+/// Settings › Docker › Test, on a choice that is not saved yet.
+#[command(trust = outside_restricted)]
+pub async fn docker_test(host: &Host, window: &str, settings: DockerCliSettings) -> IdeResult<String> {
+    host.require_trust_if_project(window)?;
+    host.blocking(move || ide_docker::test_cli(&settings)).await
+}
+
 /// Docker connections and registries of the project host.
 #[command(trust = always)]
 pub async fn docker_settings(host: &Host) -> IdeResult<DockerSettings> {
@@ -481,7 +496,7 @@ pub async fn docker_run_env(host: &Host, endpoint: DockerEndpoint) -> IdeResult<
     // A remote project gets them from the server, since its run configurations start on the remote host.
     endpoint.validate()?;
     let endpoint = resolve(host, endpoint).await?;
-    host.blocking(move || Ok(ide_docker::run_env(&endpoint))).await
+    host.blocking(move || ide_docker::run_env(&endpoint)).await
 }
 
 ide_command::domain!(
@@ -495,6 +510,7 @@ ide_command::domain!(
     docker_create,
     docker_devcontainer_set_limits,
     docker_devcontainer_status,
+    docker_detect,
     docker_disconnect,
     docker_events,
     docker_image_history,
@@ -510,5 +526,6 @@ ide_command::domain!(
     docker_set_registry_password,
     docker_settings,
     docker_snapshot,
+    docker_test,
     docker_volume_sizes,
 );

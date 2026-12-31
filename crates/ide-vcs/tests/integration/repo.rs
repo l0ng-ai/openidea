@@ -1120,6 +1120,77 @@ fn commits_changes_merge_selected_commits() {
 }
 
 #[test]
+fn restore_revision_binary_keeps_the_index_and_literal_path() {
+    let fx = Fixture::new();
+    let path = fx.path("image[1].bin");
+    let bytes = b"\x89PNG\0\xff\r\n";
+    std::fs::write(&path, bytes).unwrap();
+    fx.write("image1.bin", "original");
+    let rev = fx.commit_all("binary");
+    std::fs::remove_file(&path).unwrap();
+    fx.commit_all("removed");
+    fx.write("image1.bin", "local");
+    let before = fx.git(&["ls-files", "--stage"]);
+    fx.repo().restore_revision(std::slice::from_ref(&path), &rev).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(fx.read("image1.bin"), "local");
+    assert_eq!(fx.git(&["ls-files", "--stage"]), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_revision_replaces_the_link_without_modifying_its_target() {
+    use std::os::unix::fs::symlink;
+    let fx = Fixture::new();
+    let link = fx.path("link");
+    fx.write("a.txt", "a");
+    fx.write("b.txt", "b");
+    symlink("b.txt", &link).unwrap();
+    let rev = fx.commit_all("first link");
+    std::fs::remove_file(&link).unwrap();
+    symlink("a.txt", &link).unwrap();
+    fx.git(&["add", "link"]);
+    fx.write("a.txt", "local edits");
+    let before = fx.git(&["ls-files", "--stage"]);
+    fx.repo().restore_revision(std::slice::from_ref(&link), &rev).unwrap();
+    assert_eq!(fx.read("a.txt"), "local edits");
+    assert_eq!(std::fs::read_link(link).unwrap(), Path::new("b.txt"));
+    assert_eq!(fx.git(&["ls-files", "--stage"]), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_revision_recovers_executable_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    let path = fx.path("script");
+    fx.write("script", "#!/bin/sh\n");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fx.commit_all("script");
+    std::fs::remove_file(&path).unwrap();
+    fx.repo().restore_revision(std::slice::from_ref(&path), "HEAD").unwrap();
+    assert_ne!(std::fs::metadata(path).unwrap().permissions().mode() & 0o111, 0);
+}
+
+#[test]
+fn restore_revision_rejects_missing_entries_and_directory_collisions_before_checkout() {
+    let fx = Fixture::new();
+    fx.write("selected", "original");
+    fx.write("folder/file", "original");
+    fx.write("changed", "original");
+    fx.commit_all("base");
+    fx.write("selected", "local");
+    std::fs::remove_file(fx.path("changed")).unwrap();
+    fx.write("changed/nested", "keep");
+    let repo = fx.repo();
+    for path in ["absent", "folder", "changed"] {
+        assert!(repo.restore_revision(&[fx.path("selected"), fx.path(path)], "HEAD").is_err());
+        assert_eq!(fx.read("selected"), "local");
+        assert_eq!(fx.read("changed/nested"), "keep");
+    }
+}
+
+#[test]
 fn file_at_revisions_and_index() {
     let fx = Fixture::new();
     fx.write("f.txt", "v1\n");

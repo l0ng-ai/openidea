@@ -1,5 +1,5 @@
 /**
- * The files counter's popup of a diff chain ("2/5 files"), as IntelliJ's `GoToChangePopupUtil`:
+ * Go to Changed File for a diff chain, as in IntelliJ's `GoToChangePopupUtil`:
  * the chain's files under the change-tree group each came from (Staged / Unstaged, a change
  * list), grouped like the Commit tree by repository, module and directory, with its own Group
  * By options, Expand All / Collapse All and speed search. Picking one shows it in place of the

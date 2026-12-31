@@ -373,6 +373,11 @@ impl Restriction {
         self.allows("implementationProvider")
     }
 
+    /// Whether the server is used for go-to-definition navigation (Go to Source Definition too).
+    pub fn definition(&self) -> bool {
+        self.allows("definitionProvider")
+    }
+
     /// Whether the server's `publishDiagnostics` are shown.
     pub fn diagnostics(&self) -> bool {
         self.allows("diagnosticProvider")

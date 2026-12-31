@@ -793,6 +793,8 @@ export async function applySettings(deps: PersistDeps = defaultDeps()): Promise<
       const done = new Set(written);
       // 切换渠道后立即按新渠道检查更新，省去手动点「立即检查」
       if (done.has(stageKey("global", "general.updateChannel"))) void executeAction("app.checkForUpdates");
+      // Runs in the project window: OK closes this one.
+      if (done.has(stageKey("global", "docker"))) void executeAction("docker.offerRestart");
       const base = dialogBase();
       useSettingsDialog.setState((st) => ({
         base,

@@ -91,6 +91,7 @@ class Binding:
         self.statement, self.defined, self.conditional = statement, defined, conditional
         self.statements = []  # `import a.b` and `import a.c` both bind `a`
         self.count = 0
+        self.reassigned = False  # imported, then given another value
 
 
 def bindings(tree, package):
@@ -100,6 +101,10 @@ def bindings(tree, package):
     def add(name, conditional, statement=None, defined=False):
         b = found.setdefault(name, Binding(statement, defined, conditional))
         b.count += 1
+        # `helper = cache(helper)` after its import; not `except ImportError: json = None`
+        if defined and not (b.conditional and conditional):
+            b.reassigned = b.reassigned or not b.defined
+            b.defined = True
         if statement and statement not in b.statements:
             b.statements.append(statement)
 
@@ -118,6 +123,8 @@ def bindings(tree, package):
                     add(a.asname or a.name, conditional, f"from {module} import {a.name}{tail}")
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             add(node.name, conditional, defined=True)
+        elif isinstance(node, ast.AnnAssign) and not node.value and getattr(node.target, "id", None) in found:
+            pass  # `helper: Callable` assigns nothing
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
             add(node.id, conditional, defined=True)
         elif not isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
@@ -163,6 +170,12 @@ def bound_in(nodes):
                 found |= {getattr(n, "name", None), getattr(n, "rest", None)} - {None}
             stack.extend(ast.iter_child_nodes(n))
     return found, shared
+
+
+def written_globals(tree):
+    """The module names that functions assign through `global`."""
+    scopes = [bound_in(n.body) for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    return {name for found, shared in scopes for name in found & shared}
 
 
 class Scope:
@@ -340,8 +353,9 @@ def takes(tree, module):
     return False
 
 
-def rewrite_uses(path, text, package, names, source, dest, is_dest, warnings, show):
-    """`source.name` uses become `dest.name` (a bare `name` in the destination itself)."""
+def rewrite_uses(path, text, package, names, source, dest, is_dest, warnings, show, kept=()):
+    """`source.name` uses become `dest.name` (a bare `name` in the destination itself).
+    `kept`: the moved names the source imports back."""
     src, tree = Src(text), parse(text, path)
     modules = {}  # how this file spells the source module -> its import statements
     stars = []
@@ -377,7 +391,10 @@ def rewrite_uses(path, text, package, names, source, dest, is_dest, warnings, sh
             warnings.append(f"{show}:{node.lineno}: '{spelled}' is also a local name here; '{spelled}.{node.attr}' was not updated.")
             continue
         start, end = src.span(node)
+        assigned = not isinstance(node.ctx, ast.Load)
         if is_dest:
+            if assigned:  # a bare `name = …` would be a local name, or run before the moved code
+                raise Refused(f"{show}:{node.lineno}: '{spelled}.{node.attr}' is assigned here; move it by hand")
             root = next(n for n in ast.walk(node) if isinstance(n, ast.Name))
             if scopes[id(root)].hides(node.attr):
                 raise Refused(f"{show}:{node.lineno}: '{node.attr}' is a local name here; rename it first")
@@ -385,6 +402,8 @@ def rewrite_uses(path, text, package, names, source, dest, is_dest, warnings, sh
         else:
             if takes(tree, dest):
                 raise Refused(f"{show} already uses the name '{dest.split('.')[0]}' for something else")
+            if assigned and node.attr in kept:
+                warnings.append(f"{show}:{node.lineno}: '{node.attr}' is assigned here; {source} no longer sees the new value.")
             edits.append((start, end, f"{dest}.{node.attr}"))
             for statement in modules[spelled]:
                 after.setdefault(statement, set()).add(f"import {dest}")
@@ -527,6 +546,9 @@ def move(req):
     for node in ast.walk(tree):
         if isinstance(node, ast.Global) and set(node.names) & set(names):
             raise Refused(f"'{sorted(set(node.names) & set(names))[0]}' is written through 'global'")
+    shared = written_globals(dest_tree) & set(names)
+    if shared:
+        raise Refused(f"'{sorted(shared)[0]}' is written through 'global' in {dest['show']}")
     for node in (n for m in nodes for n in ast.walk(m)):
         if isinstance(node, ast.Global) and set(node.names) - set(names):
             raise Refused(f"The moved code writes the global '{node.names[0]}' of its module")
@@ -541,11 +563,16 @@ def move(req):
     # what the moved code needs where it lands
     read = names_read(nodes)
     needed, from_source = [], []
+    written = written_globals(tree)
     respelled = absolute_imports(src, nodes, source["package"]) if source["package"] != dest["package"] else []
     for name in sorted(read - set(names)):
         b = here.get(name)
         if b is None:
             continue
+        if b.reassigned:
+            raise Refused(f"'{name}' is imported or assigned in several places; move the code by hand")
+        if name in written:
+            warnings.append(f"'{name}' is written through 'global' in {source['show']}; {dest['show']} won't see the new value.")
         wanted = [f"from {source['module']} import {name}"] if b.defined else b.statements
         own = next((w for w in wanted if w.startswith(f"from {dest['module']} import ")), None)
         if own:  # it comes from the destination itself
@@ -626,7 +653,7 @@ def move(req):
     for path, other in req["others"].items():
         try:
             files[path] = rewrite_uses(
-                path, other["text"], other["package"], names, source["module"], dest["module"], False, warnings, other["show"]
+                path, other["text"], other["package"], names, source["module"], dest["module"], False, warnings, other["show"], still
             )
         except Unparsable:
             warnings.append(f"{other['show']} has a syntax error and was not checked.")

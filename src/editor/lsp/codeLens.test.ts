@@ -421,6 +421,7 @@ describe("background usage counts", () => {
       false,
       false,
       false,
+      true,
       expect.anything(),
     );
     expect(titles(view)).toEqual(["2 usages"]);

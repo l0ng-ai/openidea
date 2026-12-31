@@ -343,6 +343,7 @@ describe("rewriting calls", () => {
       false,
       true,
       false,
+      false,
       expect.anything(),
     );
     expect(readManyFileLines).not.toHaveBeenCalled();
@@ -448,6 +449,7 @@ describe("rewriting calls", () => {
       { line: 2, col: 8 },
       false,
       true,
+      false,
       false,
       expect.anything(),
     );

@@ -298,6 +298,30 @@ fn changelists_shelves_and_partial_submit() {
 }
 
 #[test]
+fn reshelving_a_changelist_keeps_files_no_longer_open() {
+    let Some(server) = server() else { return };
+    let ws = server.client("ws", "ann");
+    let a = write(&ws, "a.txt", "a\n");
+    let b = write(&ws, "b.txt", "b\n");
+    ws.files_added(&[a.clone(), b.clone()]).unwrap();
+    submit(&ws, &[a.clone(), b.clone()], "base");
+    let change = ws.create_changelist("feature", &[]).unwrap();
+    ws.open_for_edit(std::slice::from_ref(&a), Some(change)).unwrap();
+    std::fs::write(&a, "keep on shelf\n").unwrap();
+    ws.shelve(change, &[]).unwrap();
+    ws.discard(std::slice::from_ref(&a)).unwrap();
+
+    ws.open_for_edit(std::slice::from_ref(&b), Some(change)).unwrap();
+    std::fs::write(&b, "first edit\n").unwrap();
+    ws.shelve(change, &[]).unwrap();
+    std::fs::write(&b, "latest edit\n").unwrap();
+    ws.shelve(change, &[]).unwrap();
+    let rev = format!("shelved:{change}");
+    assert_eq!(ws.file_at(&a, Some(&rev), utf8()).unwrap().as_deref(), Some("keep on shelf\n"));
+    assert_eq!(ws.file_at(&b, Some(&rev), utf8()).unwrap().as_deref(), Some("latest edit\n"));
+}
+
+#[test]
 fn sync_conflicts_and_resolve() {
     let Some(server) = server() else { return };
     let ann = server.client("ann-ws", "ann");

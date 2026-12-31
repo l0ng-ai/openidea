@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { render } from "@testing-library/react";
 import { executeAction } from "@/platform/actions";
 import { getContext } from "@/platform/context";
+import { dispatchForwardedKey, installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { notifyFocusElement } from "@/workbench/focus";
 import { registerEditorKind } from "@/workbench/contributions";
 import { registerEditorActions } from "../actions";
@@ -97,5 +98,41 @@ describe("EditorAreaView iframe split-pane focus", () => {
     external.remove();
 
     unmount();
+  });
+
+  it("runs editor.maximizeInSplit from a forwarded shortcut inside a plugin iframe without ide.commands", async () => {
+    const prevKeymap = useKeymap.getState();
+    const uninstall = installKeyboardDispatcher(window);
+    useKeymap.setState({ overrides: { "editor.maximizeInSplit": ["Ctrl+D"] } });
+    try {
+      await ctrl.openInput({ kind: "testIframeTab", key: "slack-left" }, { focus: false });
+      await ctrl.openInput({ kind: "testIframeTab", key: "slack-right" }, { edge: "right", focus: true });
+
+      const { getByTestId, unmount } = render(<EditorAreaView />);
+      const root = useTabs.getState().layout as Extract<LayoutNode, { kind: "split" }>;
+      const [leftPane, rightPane] = Object.keys(useTabs.getState().panes) as [string, string];
+      stubSplit(root);
+
+      const leftFrame = getByTestId("iframe-slack-left");
+      notifyFocusElement(leftFrame);
+      expect(useTabs.getState().activePane).toBe(leftPane);
+
+      // First Ctrl+D forwarded from the restricted plugin iframe maximizes the clicked pane.
+      dispatchForwardedKey(leftFrame, { key: "d", code: "KeyD", ctrlKey: true });
+      await Promise.resolve();
+      expect(isMaximizedInSplit(root, leftPane)).toBe(true);
+      expect(isMaximizedInSplit(root, rightPane)).toBe(false);
+
+      // Second Ctrl+D normalizes splits again.
+      dispatchForwardedKey(leftFrame, { key: "d", code: "KeyD", ctrlKey: true });
+      await Promise.resolve();
+      expect(isMaximizedInSplit(root, leftPane)).toBe(false);
+      expect(isMaximizedInSplit(root, rightPane)).toBe(false);
+
+      unmount();
+    } finally {
+      uninstall();
+      useKeymap.setState(prevKeymap);
+    }
   });
 });

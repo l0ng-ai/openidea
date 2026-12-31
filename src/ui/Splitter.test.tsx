@@ -2,6 +2,7 @@ import { afterEach, expect, it } from "vitest";
 import { createRef } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { GroupImperativeHandle } from "react-resizable-panels";
+import { useFormFactor } from "@/platform/formFactor";
 import { SplitGroup, SplitHandle, SplitPanel } from "./Splitter";
 
 afterEach(() => {
@@ -74,4 +75,34 @@ it("equalizes only the two panels beside a double-clicked handle in a three-pane
   );
   fireEvent.doubleClick(screen.getByRole("separator", { name: "First handle" }));
   expect(ref.current!.getLayout()).toEqual({ a: 40, b: 40, c: 20 });
+});
+
+it("on a phone, shows the first-marked panel and mounts a lazy one when its tab is chosen", () => {
+  useFormFactor.setState({ formFactor: "phone", touch: true });
+  try {
+    render(
+      <SplitGroup orientation="horizontal">
+        <SplitPanel id="branches" lazy>
+          <p>branch list</p>
+        </SplitPanel>
+        <SplitPanel id="commits" first>
+          <p>commit list</p>
+        </SplitPanel>
+        <SplitPanel id="details">
+          <p>commit details</p>
+        </SplitPanel>
+      </SplitGroup>,
+    );
+    expect(screen.getByRole("tab", { name: "Commits" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByText("branch list")).toBeNull();
+    expect(screen.queryByText("commit details")).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Branches" }));
+    const list = screen.getByText("branch list");
+    // It keeps its state once shown.
+    fireEvent.click(screen.getByRole("tab", { name: "Commits" }));
+    expect(screen.getByText("branch list")).toBe(list);
+  } finally {
+    useFormFactor.setState({ formFactor: "desktop", touch: false });
+  }
 });

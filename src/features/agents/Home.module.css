@@ -25,6 +25,9 @@
   flex-direction: column;
   gap: var(--space-2);
 }
+.wideWidth .inner {
+  width: min(max(var(--agent-conversation-width), var(--agent-conversation-width-wide)), 100%);
+}
 .fitWidth .inner {
   width: 100%;
 }

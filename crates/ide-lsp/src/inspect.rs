@@ -297,7 +297,15 @@ impl LspManager {
                         self.pull_diagnostics(t, &opened.files[0].1, cancel, opts.timeout).await
                     } else {
                         let receiver = opened.hold_for_diagnostics(&snapshot, language, text);
-                        wait_for_snapshot_publish(receiver, opts, cancel).await
+                        let mut res = wait_for_snapshot_publish(receiver, opts, cancel).await;
+                        if let Ok(ref mut items) = res
+                            && crate::pydantic_field::has_candidates(&t.server.name, items)
+                            && let Some((_, snapshot_uri)) = opened.files.first()
+                        {
+                            crate::pydantic_field::sanitize_async(self, t, &snapshot, snapshot_uri, doc.clone(), items)
+                                .await;
+                        }
+                        res
                     };
                     if java_analyzer {
                         self.java_diagnostics(t, path, own, copy, versions, opts.timeout, cancel).await
