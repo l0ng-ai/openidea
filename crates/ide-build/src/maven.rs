@@ -418,6 +418,9 @@ pub fn artifact_file(
     let (ext, effective_classifier) = match kind {
         "" | "jar" | "bundle" | "maven-plugin" | "ejb" | "eclipse-plugin" => ("jar", classifier),
         "test-jar" => ("jar", classifier.or(Some("tests"))),
+        "java-source" => ("jar", classifier.or(Some("sources"))),
+        "javadoc" => ("jar", classifier.or(Some("javadoc"))),
+        "ejb-client" => ("jar", classifier.or(Some("client"))),
         other => (other, classifier),
     };
     let mut path = repo.to_path_buf();
@@ -8030,6 +8033,19 @@ mod tests {
         assert_eq!(plugins[0].goals, ["clean", "help"]);
         assert_eq!((deps[0].artifact_id.as_str(), deps[0].scope.as_str()), ("junit", "test"));
         assert_eq!(projects[1].0, "demo:p");
+    }
+
+    #[test]
+    fn classified_artifact_files_use_the_maven_handler_defaults() {
+        let repo = Path::new("repo");
+        let dir = repo.join("org/example/lib/1");
+        for (kind, default) in
+            [("java-source", "sources"), ("javadoc", "javadoc"), ("ejb-client", "client"), ("test-jar", "tests")]
+        {
+            let file = |classifier| artifact_file(repo, "org.example", "lib", "1", kind, classifier).unwrap();
+            assert_eq!(file(None), dir.join(format!("lib-1-{default}.jar")), "{kind}");
+            assert_eq!(file(Some("custom")), dir.join("lib-1-custom.jar"), "{kind}");
+        }
     }
 
     #[test]
