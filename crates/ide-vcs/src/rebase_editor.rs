@@ -121,20 +121,20 @@ impl Repo {
     /// Removes the comment lines Git left in the message of a stopped commit. Continue in the
     /// IDE strips them anyway; in a terminal they would no longer be comments and get committed.
     fn drop_private_notes(&self) -> IdeResult<()> {
-        let path = self.git_dir.join("MERGE_MSG");
-        let message = match fs::read(&path) {
-            Ok(message) => message,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e.into()),
-        };
-        let kept: Vec<u8> = message
-            .split_inclusive(|b| *b == b'\n')
-            .filter(|l| !l.starts_with(EDITOR_COMMENT.as_bytes()))
-            .flatten()
-            .copied()
-            .collect();
-        if kept.len() != message.len() {
-            fs::write(path, kept)?;
+        // Continue commits the second one after a conflict.
+        for name in ["MERGE_MSG", "rebase-merge/message"] {
+            let path = self.git_dir.join(name);
+            let message = match fs::read(&path) {
+                Ok(message) => message,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let lines = message.split_inclusive(|b| *b == b'\n');
+            let kept: Vec<_> = lines.filter(|line| !line.starts_with(EDITOR_COMMENT.as_bytes())).collect();
+            let kept = kept.concat();
+            if kept.len() != message.len() {
+                fs::write(path, kept)?;
+            }
         }
         Ok(())
     }
