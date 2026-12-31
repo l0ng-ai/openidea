@@ -10,7 +10,8 @@ import { commands } from "@/platform/ipc";
 import { setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { AboutOverlay, aboutRows, showAbout, useAbout } from "../AboutDialog";
-import { generateReleaseArt, releaseArtSeed } from "@/ui/releaseArt";
+import { generateReleaseArt } from "@/ui/releaseArt";
+import { releaseArtSeed } from "@/ui/releaseArtSeed";
 import * as host from "../host";
 import { ask, MessagesHost as PromptOverlay } from "@/workbench/messages";
 import { usePlatform } from "@/platform/platformInfo";
@@ -207,12 +208,15 @@ describe("about", () => {
       render(<AboutOverlay />);
       await screen.findByText(`Build #${buildId} (release)`);
       expect(screen.getByText("Version 0.1.64")).toBeInTheDocument();
-      const art = screen.getByRole("dialog").querySelector("[data-release-art]");
-      expect(art).toBeInTheDocument();
+      const art = (await vi.waitFor(() => {
+        const el = screen.getByRole("dialog").querySelector("[data-release-art]");
+        expect(el).not.toBeNull();
+        return el;
+      }))!;
       expect(art).toHaveAttribute("viewBox", "0 0 520 160");
       expect(art).toHaveAttribute("aria-hidden", "true");
       const palette = generateReleaseArt(releaseArtSeed({ build: buildId, version: "0.1.64" })).palette;
-      expect(art?.innerHTML).toContain(palette.primary);
+      expect(art.innerHTML).toContain(palette.primary);
     } finally {
       act(() => useAbout.setState({ open: false }));
       buildInfo.mockRestore();

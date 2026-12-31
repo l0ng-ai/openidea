@@ -7,11 +7,13 @@ import { t as translate, tEnglish, useT, type Translate } from "@/platform/i18n"
 import { commands, isTauri, type AppInfo, type BuildInfo } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import clsx from "clsx";
-import { Dialog, IconButton, ReleaseArt, selectableText } from "@/ui";
-import { releaseArtSeed } from "@/ui/releaseArt";
+import { Dialog, IconButton, lazyComponent, selectableText } from "@/ui";
+import { releaseArtSeed } from "@/ui/releaseArtSeed";
 import { useAppIcon } from "@/platform/appIcon";
 import { buildInfo, currentBuildInfo, guessOs } from "./host";
 import styles from "./app.module.css";
+
+const ReleaseArt = lazyComponent(() => import("@/ui/ReleaseArtView").then((m) => m.ReleaseArt));
 
 export const useAbout = create<{ open: boolean }>(() => ({ open: false }));
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { generateReleaseArt, hashSeed, releaseArtSeed, RELEASE_ART_HEIGHT, RELEASE_ART_WIDTH } from "./releaseArt";
+import { generateReleaseArt, hashSeed, RELEASE_ART_HEIGHT, RELEASE_ART_WIDTH } from "./releaseArt";
+import { releaseArtSeed } from "./releaseArtSeed";
 
 const BUILD_A = "99fed337097be4a73edf4b25b7280c8b8c3fc14c";
 const BUILD_B = "2e85c8a3e1234567890abcdef1234567890abcdef";

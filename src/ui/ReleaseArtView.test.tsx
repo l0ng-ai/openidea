@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { render } from "@testing-library/react";
 import { ReleaseArt } from "./ReleaseArtView";
-import { releaseArtSeed } from "./releaseArt";
+import { releaseArtSeed } from "./releaseArtSeed";
 
 it("keeps ids unique per instance and wires every paint reference", () => {
   const seed = releaseArtSeed({ build: "99fed337097be4a73edf4b25b7280c8b8c3fc14c", version: "0.1.64" });

@@ -9,14 +9,15 @@ import { call, commands } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
 import { updateSource } from "@/platform/updateSource";
-import { Checkbox, ReleaseArt, selectableText } from "@/ui";
-import { releaseArtSeed } from "@/ui/releaseArt";
+import { Checkbox, lazyComponent, selectableText } from "@/ui";
+import { releaseArtSeed } from "@/ui/releaseArtSeed";
 import { useAppIcon } from "@/platform/appIcon";
 import type { EditorInput } from "@/workbench/contributions";
 import { setShowAfterUpdate, type WhatsNewData } from "./model";
 import styles from "./WhatsNew.module.css";
 
 const RELEASES = "https://github.com/l0ng-ai/openidea/releases";
+const ReleaseArt = lazyComponent(() => import("@/ui/ReleaseArtView").then((m) => m.ReleaseArt));
 
 function releasePage(version: string) {
   return version ? RELEASES + "/tag/v" + version : RELEASES;

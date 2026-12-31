@@ -1,8 +1,9 @@
 /**
- * Deterministic generative release art for the About banner.
+ * Deterministic generative release art for the About and What's New banners.
  *
- * The build id seeds a small PRNG; the same build always yields the same art and every
- * release gets its own palette, washes, shapes, ribbons and sparkles. No assets to draw.
+ * The artwork is generated from the build id (`OPENIDEA_BUILD`) when present, otherwise from
+ * the app version for dev/web builds. The same build id and version always yield the same
+ * artwork; no assets to draw.
  */
 export const RELEASE_ART_WIDTH = 520;
 export const RELEASE_ART_HEIGHT = 160;
@@ -107,13 +108,6 @@ export interface ReleaseArtData {
   shards: ReleaseArtShard[];
   sparkles: ReleaseArtSparkle[];
   grain: ReleaseArtGrainDot[];
-}
-
-/** The release identity: the CI build id when there is one, else the dev version. */
-export function releaseArtSeed(build: { build?: string; version: string } | null): string {
-  if (!build) return "openidea";
-  const id = build.build && build.build !== "dev" && build.build !== "web" ? build.build : "dev";
-  return `${id}:${build.version}`;
 }
 
 /** FNV-1a mixed with a final avalanche, so short ids still spread well. */

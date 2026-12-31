@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Settings } from "@/platform/ipc";
-import { generateReleaseArt, releaseArtSeed } from "@/ui/releaseArt";
+import { generateReleaseArt } from "@/ui/releaseArt";
+import { releaseArtSeed } from "@/ui/releaseArtSeed";
 
 const appBuildInfo = vi.fn(async () => ({
   version: "0.1.41",
@@ -137,7 +138,7 @@ describe("the page", () => {
     expect(screen.getByRole("checkbox")).toBeChecked();
   });
 
-  it("shows release art seeded by the build", () => {
+  it("shows release art seeded by the build", async () => {
     const build = "99fed337097be4a73edf4b25b7280c8b8c3fc14c";
     const { container } = render(
       <WhatsNewPage
@@ -148,11 +149,14 @@ describe("the page", () => {
         }}
       />,
     );
-    const art = container.querySelector("[data-release-art]");
-    expect(art).toBeInTheDocument();
+    const art = (await waitFor(() => {
+      const el = container.querySelector("[data-release-art]");
+      expect(el).not.toBeNull();
+      return el;
+    }))!;
     expect(art).toHaveAttribute("aria-hidden", "true");
     const palette = generateReleaseArt(releaseArtSeed({ build, version: "0.1.41" })).palette;
-    expect(art?.innerHTML).toContain(palette.primary);
+    expect(art.innerHTML).toContain(palette.primary);
   });
 
   it("writes the checkbox to the setting, which the page reads back", async () => {
