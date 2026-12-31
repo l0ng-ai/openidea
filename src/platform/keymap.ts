@@ -1064,6 +1064,7 @@ export const FORWARDABLE_ACTIONS: ReadonlySet<string> = new Set([
   "file.save",
   "file.settings",
   "editor.closeTab",
+  "editor.maximizeInSplit",
   "navigate.back",
   "navigate.forward",
   "navigate.lastEditLocation",

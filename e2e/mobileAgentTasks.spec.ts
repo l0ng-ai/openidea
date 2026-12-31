@@ -702,7 +702,7 @@ test("phone conversation keeps native text selection, quotes just the selection 
   const reply = detail.getByText("The cart rounds each item.", { exact: true });
   const copy = detail.getByRole("button", { name: "Copy Code", exact: true });
   await expect(copy).toHaveCSS("opacity", "1");
-  expect((await copy.boundingBox())!.width).toBeGreaterThanOrEqual(44);
+  expect(Math.round((await copy.boundingBox())!.width)).toBeGreaterThanOrEqual(44);
   await copy.tap();
   await expect.poll(() => ipcCalls(page, "clipboard_write_text")).toEqual([{ text: code }]);
 

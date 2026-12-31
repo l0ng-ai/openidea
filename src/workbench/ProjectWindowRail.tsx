@@ -5,6 +5,7 @@ import { useTx } from "@/platform/i18n";
 import type { WindowTab } from "@/platform/ipc";
 import { basename, useProject } from "@/platform/project";
 import { parseRemoteLocation, targetName } from "@/platform/remote";
+import { webTab } from "@/platform/webBridge";
 import { useWindowGroup } from "@/platform/windowGroups";
 import { showContextMenu, tooltipAttrs } from "@/ui";
 import { notifications } from "./contributions";
@@ -39,6 +40,7 @@ function run(work: Promise<unknown>) {
  * actions as the top project window tabs.
  */
 export function ProjectWindowRail({ showNames }: { showNames: boolean }) {
+  const web = !!webTab();
   const tabs = useWindowGroup((s) => s.tabs);
   const hidden = useProject((s) => s.settings?.appearance?.showProjectWindowRail !== true);
   const tx = useTx();
@@ -73,16 +75,20 @@ export function ProjectWindowRail({ showNames }: { showNames: boolean }) {
             onContextMenu={(e) => {
               e.preventDefault();
               showContextMenu(e, [
-                {
-                  label: "Move Tab to New Window",
-                  run: () => executeAction("window.detachTab", tab.label),
-                },
+                ...(!web
+                  ? [
+                      {
+                        label: "Move Tab to New Window",
+                        run: () => executeAction("window.detachTab", tab.label),
+                      },
+                    ]
+                  : []),
                 {
                   label: tx("Change Project Color…"),
                   run: () => executeAction("window.setTabColor", tab.label),
                 },
                 { kind: "separator" },
-                ...(!tab.current && !tab.dormant && !remote
+                ...(!web && !tab.current && !tab.dormant && !remote
                   ? [
                       {
                         label: tx("Hibernate Tab"),

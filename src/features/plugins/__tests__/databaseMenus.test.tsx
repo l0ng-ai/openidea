@@ -1,6 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginInfo } from "@/bindings";
 import { registerAction } from "@/platform/actions";
+import { DatabaseView } from "@/features/database/DatabaseView";
 import { nodeMenu } from "@/features/database/treeMenu";
 import { useDatabase } from "@/features/database/store";
 import type { DbNode } from "@/features/database/nodes";
@@ -193,5 +195,90 @@ describe("database table plugin menu", () => {
     expect(
       nodeMenu(colNode, [colNode, schemaNode]).some((i) => i.kind === "action" && i.action.startsWith("plugin.")),
     ).toBe(false);
+  });
+
+  describe("database.toolbar", () => {
+    const pg = { id: "pg", name: "Primary", driver: "postgres", readOnly: false } as const;
+    const source: DbNode = { kind: "source", key: "pg", source: pg };
+    const orders: DbNode = {
+      kind: "table",
+      key: "pg/public/orders",
+      id: "pg",
+      schema: "public",
+      table: { name: "orders", kind: "table" },
+    };
+    const folder: DbNode = { kind: "prefixGroup", key: "pg/public/group" } as DbNode;
+    const sourceArg = { sourceId: "pg", name: "Primary", driver: "postgres", readOnly: false };
+    const tableArg = {
+      sourceId: "pg",
+      catalog: null,
+      schema: "public",
+      table: "orders",
+      kind: "table",
+      driver: "postgres",
+    };
+    const nothing = { sources: [], schemas: [], tables: [], columns: [] };
+    let args: unknown[];
+
+    const show = (when?: string) => {
+      args = [];
+      // The test setup gives every element the toolbar's width; a button takes 22px.
+      const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(22);
+      offs.push(() => width.mockRestore());
+      offs.push(registerAction({ id: "plugin.mapper.migrate", title: "Migrate", run: (c) => void args.push(c.arg) }));
+      useDatabase.setState({ loaded: true, sources: [pg] });
+      act(() =>
+        syncUiContributions(
+          [
+            {
+              pluginId: "mapper",
+              point: "menus",
+              key: "database.toolbar/migrate",
+              decl: { menu: "database.toolbar", command: "migrate", when },
+            },
+          ],
+          [plugin],
+        ),
+      );
+      render(<DatabaseView />);
+    };
+    const pick = (...selectedNodes: DbNode[]) =>
+      act(() => useDatabase.setState({ selectedNodes, selectedNode: selectedNodes.at(-1) ?? null }));
+    const press = () => {
+      fireEvent.click(screen.getByRole("button", { name: "Migrate" }));
+      return JSON.parse(args.at(-1) as string) as unknown;
+    };
+
+    it("passes the selected nodes by kind, and empty lists without one it knows", () => {
+      show();
+      expect(press()).toEqual(nothing);
+      pick(source);
+      expect(press()).toEqual({ ...nothing, sources: [sourceArg] });
+      pick(source, orders);
+      expect(press()).toEqual({ ...nothing, sources: [sourceArg], tables: [tableArg] });
+      pick(orders, folder);
+      expect(press()).toEqual(nothing);
+    });
+
+    it("shows the button while its when holds for every selected node", () => {
+      show("databaseObjectKind == source || databaseSelectionCount == 0");
+      const shown = () => screen.queryAllByRole("button", { name: "Migrate" }).length;
+      expect(shown()).toBe(1);
+      pick(source);
+      expect(shown()).toBe(1);
+      pick(source, orders);
+      expect(shown()).toBe(0);
+    });
+
+    it("follows a selected data source that is edited or removed", () => {
+      show("!databaseReadOnly");
+      pick(source);
+      act(() => useDatabase.setState({ sources: [{ ...pg, name: "Renamed" }] }));
+      expect(press()).toEqual({ ...nothing, sources: [{ ...sourceArg, name: "Renamed" }] });
+      act(() => useDatabase.setState({ sources: [{ ...pg, readOnly: true }] }));
+      expect(screen.queryAllByRole("button", { name: "Migrate" })).toHaveLength(0);
+      act(() => useDatabase.setState({ sources: [] }));
+      expect(press()).toEqual(nothing);
+    });
   });
 });

@@ -132,6 +132,7 @@
   height: 100%;
 }
 .results {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1;

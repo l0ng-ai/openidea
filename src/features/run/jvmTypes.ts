@@ -14,6 +14,7 @@ import { formatArgs, parseArgs } from "./configs";
 import { commandName } from "./commandName";
 import { isGradleTestTask } from "@/platform/buildModel";
 import { updatePolicyDefaults, updatePolicyFields } from "./updatePolicies";
+import { browserField, openBrowserAfterLaunchField } from "./browserField";
 
 /** Whether this window's commands run on Windows: the remote server's OS in a remote window, else the desktop's. */
 export const isWindows = () => hostOs() === "windows";
@@ -273,6 +274,7 @@ function jvmApplicationType(spring: boolean): RunConfigTypeContribution {
       { key: "programArgs", label: "Program arguments", control: "arguments", mono: true },
       ...(spring ? [profilesField("Comma separated; passed as --spring.profiles.active")] : []),
       ...(spring ? updatePolicyFields(false) : []),
+      ...(spring ? [openBrowserAfterLaunchField, browserField] : []),
       jreField,
       enhancedRedefinitionField,
       moduleField,

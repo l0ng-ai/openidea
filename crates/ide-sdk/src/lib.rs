@@ -13,6 +13,7 @@ mod cargo_features;
 pub mod container_python;
 mod css_modules;
 mod discover;
+pub mod docker;
 pub mod dotnet;
 pub mod env_script;
 mod exec;

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { DEFAULT_SSH_CONFIG } from "@/platform/remoteSettings";
 import { commands, type Settings } from "@/platform/ipc";
+import * as sound from "@/platform/sound";
 
 const settingsSet = vi.fn();
 const settingsGet = vi.fn();
@@ -88,6 +89,21 @@ async function openDialog(page?: string) {
 }
 
 describe("Settings dialog", () => {
+  it("previews the staged terminal bell volume and only saves it on Apply", async () => {
+    const play = vi.spyOn(sound, "playTerminalBell").mockImplementation(() => {});
+    try {
+      const dialog = within(await openDialog("tools.terminal"));
+      fireEvent.change(dialog.getByRole("slider", { name: "Bell volume" }), { target: { value: "75" } });
+      fireEvent.click(dialog.getByRole("button", { name: "Preview bell" }));
+      expect(play).toHaveBeenCalledExactlyOnceWith(75);
+      expect(settingsSet).not.toHaveBeenCalled();
+      await act(async () => fireEvent.click(dialog.getByRole("button", { name: "Apply" })));
+      expect(settingsSet).toHaveBeenCalledExactlyOnceWith("global", "terminal.bellVolume", "75");
+    } finally {
+      play.mockRestore();
+    }
+  });
+
   it("keeps automatic run configuration detection on by default and stages the global switch", async () => {
     const dialog = await openDialog("build.run");
     const toggle = within(dialog).getByRole("checkbox", { name: "Automatically detect run configurations" });
