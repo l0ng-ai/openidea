@@ -3085,6 +3085,13 @@
   color: var(--fg);
   font-weight: 600;
 }
+.sessionInfoAccount {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .sessionInfoValue {
   color: var(--fg);
   font-size: var(--fs-small);

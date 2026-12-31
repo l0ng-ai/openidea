@@ -36,6 +36,8 @@ export const commands = {
 	 *  local checkout, uncommitted; files the checkout changed itself are left alone and reported.
 	 */
 	agentAcceptChanges: (task: string, paths: string[] | null) => typedError<AgentAcceptOutcome, IdeError>(__TAURI_INVOKE("agent_accept_changes", { task, paths })),
+	/**  The account a connected agent is signed in to, when it reports one. */
+	agentAccount: (task: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("agent_account", { task })),
 	/**  Answers a non-blocking question, without cancelling the current turn. */
 	agentAnswerQuestion: (task: string, question: string, answer: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_answer_question", { task, question, answer })),
 	agentArchive: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_archive", { task })),
@@ -16558,7 +16560,10 @@ export type JavaSettings = {
 	 *  (VS Code's `java.jdt.ls.vmargs`).
 	 */
 	jdtlsVmArgs?: string,
-	/**  Share one JDT LS across builds in an ordinary project window; other windows remain separate. */
+	/**
+	 *  Share one JDT LS across builds in an ordinary project window; other windows remain separate.
+	 *  Maven builds that depend on each other share one either way.
+	 */
 	jdtlsShared?: boolean,
 	/**
 	 *  JDK homes added by hand (Platform Settings › SDKs › Add JDK from Disk…), listed with the
@@ -25224,6 +25229,8 @@ export type TerminalSettings = {
 	appTitleAsTabName?: string,
 	keepSshTabName?: boolean,
 	audibleBell?: boolean,
+	/**  Bell volume in percent. 50 preserves the original sound level. */
+	bellVolume?: number,
 	closeOnExit?: boolean,
 	mouseReporting?: boolean,
 	copyOnSelection?: boolean,

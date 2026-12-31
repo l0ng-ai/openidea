@@ -5394,6 +5394,22 @@ impl AgentManager {
         self.shared.read_limits(&live, Some((id, model.as_deref()))).await
     }
 
+    /// The account the connected agent of task `id` is signed in to; `None` when it reports none,
+    /// as with an API key.
+    pub async fn account(&self, id: &str) -> IdeResult<Option<String>> {
+        let live = self.task(id)?.live.lock().clone().filter(|l| !l.peer.is_closed());
+        let Some(live) = live.filter(|l| matches!(l.quota.as_deref(), Some(quota::Source::Native))) else {
+            return Ok(None);
+        };
+        let request =
+            live.peer.request::<_, Option<String>>("_openidea/account", json!({ "sessionId": live.session }), None);
+        let account = tokio::time::timeout(Duration::from_secs(20), request)
+            .await
+            .map_err(|_| IdeError::unavailable("the agent did not report its account"))?
+            .map_err(|_| IdeError::unavailable("the agent did not report its account"))?;
+        Ok(account.filter(|a| !a.trim().is_empty()))
+    }
+
     pub async fn context_usage(&self, id: &str) -> IdeResult<AgentContextUsage> {
         let task = self.task(id)?;
         let live = task.live.lock().clone().filter(|l| !l.peer.is_closed());
