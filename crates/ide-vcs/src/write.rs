@@ -1677,7 +1677,9 @@ pub(crate) fn checkout_with(
             let local = check_rev(&local)?;
             let remote = check_rev(&remote)?;
             crate::preserve::save(r, "Local changes saved before checkout")?;
-            let out = cli::run_raw(r.root(), &["rebase", "--end-of-options", remote, local], None)?;
+            let out = r.run_rebase(&["rebase", "--end-of-options", remote, local], |args| {
+                cli::run_raw(r.root(), args, None)
+            })?;
             if out.code == Some(0) {
                 crate::preserve::restore(r)?;
                 return Ok(CheckoutOutcome::Done);
@@ -2213,7 +2215,7 @@ fn merge_overwritten_files(r: &Repo, stderr: &str) -> IdeResult<Option<Vec<Strin
 pub(crate) fn rebase(r: &Repo, onto: &str) -> IdeResult<()> {
     let onto = unambiguous_branch_name(r, check_rev(onto)?);
     crate::preserve::around(r, "Local changes saved before rebase", || {
-        run(r.root(), &["rebase", onto], None).map(|_| ())
+        r.run_rebase(&["rebase", onto], |args| run(r.root(), args, None).map(|_| ()))
     })
 }
 
@@ -2243,7 +2245,9 @@ pub(crate) fn rebase_branch(
     check()?;
     crate::preserve::around(r, "Local changes saved before rebase", || {
         check()?;
-        cli::run_streaming(r.root(), &["rebase", unambiguous_branch_name(r, target)], cancel, out)?;
+        r.run_rebase(&["rebase", unambiguous_branch_name(r, target)], |args| {
+            cli::run_streaming(r.root(), args, cancel, out)
+        })?;
         completed_rebase(r, plan.head.branch.as_deref())
     })
 }
@@ -2286,16 +2290,17 @@ pub(crate) fn checkout_rebase(
     check_checkout_rebase_refs(r, plan, branch)?;
     crate::preserve::around(r, "Local changes saved before rebase", || {
         check_checkout_rebase_refs(r, plan, branch)?;
+        let mut args = vec!["rebase", &plan.base.commit];
         if let Some(remote) = &plan.remote
             && (plan.branch_tip.is_none() || remote.drop_local_commits)
         {
             let start = format!("refs/remotes/{}", remote.name);
             let create = if plan.branch_tip.is_some() { "-C" } else { "-c" };
             cli::run_streaming(r.root(), &["switch", create, branch, &start], cancel, out)?;
-            cli::run_streaming(r.root(), &["rebase", &plan.base.commit], cancel, out)?;
         } else {
-            cli::run_streaming(r.root(), &["rebase", &plan.base.commit, branch], cancel, out)?;
+            args.push(branch);
         }
+        r.run_rebase(&args, |args| cli::run_streaming(r.root(), args, cancel, out))?;
         completed_rebase(r, Some(branch))
     })
 }
