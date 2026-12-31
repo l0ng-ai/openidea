@@ -512,6 +512,69 @@ describe("Make 'default' the last case", () => {
     expect(replace("switch (x) { ¦default: a(); case 1: b(); break; }")).toBeNull();
   });
 
+  it.each([
+    ["a variable read by a later case", "default: int n = 1; a(n); break; case 1: n = 2; b(n); break;"],
+    ["a variable only assigned by a later case", "default: int n = 1; a(n); break; case 1: n = 2; break;"],
+    ["a variable a later case yields", "default: int n; yield 1; case 1: n = 2; yield n;"],
+    ["the second variable of a declaration", "default: int m = 1, n = 2; a(m, n); break; case 1: n = 3; b(n); break;"],
+    [
+      "a variable with a qualified generic type",
+      "default: java.util.function.Supplier<A> n = B::c; a(n); break; case 1: n = null; b(n); break;",
+    ],
+    [
+      "a variable with nested qualified generic types",
+      "default: java.util.function.Supplier<java.util.List<A>> n = B::c; a(n); break; case 1: n = null; b(n); break;",
+    ],
+    ["a constant used as a later label", "default: final int N = 1; a(N); break; case N: b(); break;"],
+  ])("isn't offered when default declares %s", (_, body) => {
+    expect(findings(`switch (x) { ${body} }`)).toHaveLength(1);
+    expect(fixed(`switch (x) { ${body} }`)).toBeNull();
+  });
+
+  it.each([
+    ["assigns a field of the same name", "default: n = 0; break; case 1: int n = 1; b(n); break;"],
+    ["reads a field of the same name", "default: a(n); break; case 1: int n = 1; b(n); break;"],
+    ["yields a field of the same name", "default: yield n; case 1: int n = 1; yield n;"],
+    ["declares it in a loop", "default: for (int n = 0; n < 2; n++) a(n); break; case 1: int n = 1; b(n); break;"],
+    ["declares it as a lambda parameter", "default: a(n -> 1); break; case 1: int n = 1; b(n); break;"],
+  ])("isn't offered when a later case declares a name and default %s", (_, body) => {
+    expect(findings(`switch (x) { ${body} }`)).toHaveLength(1);
+    expect(fixed(`switch (x) { ${body} }`)).toBeNull();
+  });
+
+  it.each([
+    ["a variable only it uses", "default: int n = 1; a(n); break;", "case 1: b(); break;"],
+    ["a variable in a block", "default: { int n = 1; a(n); } break;", "case 1: { int n = 2; b(n); } break;"],
+    [
+      "a variable named like a later member",
+      "default: int n = 1; a(n); break;",
+      "case 1: b(o.n, this.n); o.n(); break;",
+    ],
+    ["a call named like a later variable", "default: n(); o.n(); break;", "case 1: int n = 1; b(n); break;"],
+    [
+      "a variable read by both, declared before it",
+      "case 0: int n; break; default: n = 1; break;",
+      "case 1: n = 2; break;",
+    ],
+    ["a local class named like an outer one", "default: class P {} a(new P()); break;", "case 1: b(new P()); break;"],
+    [
+      "an outer class named like a later local one",
+      "default: a(new P()); break;",
+      "case 1: class P {} b(new P()); break;",
+    ],
+    ["the variable a later case also yields", "default: yield n;", "case 1: yield n;"],
+  ])("moves a default with %s", (_, before, after) => {
+    const at = before.indexOf("default");
+    const expected = `switch (x) { ${before.slice(0, at)}${after} ${before.slice(at)} }`;
+    expect(fixed(`switch (x) { ${before} ${after} }`)).toBe(expected);
+  });
+
+  it("moves an arrow default whose variables share names with other rules", () => {
+    expect(fixed("switch (x) { default -> { int n = 1; a(n); } case 1 -> { int n = 2; b(n); } }")).toBe(
+      "switch (x) { case 1 -> { int n = 2; b(n); } default -> { int n = 1; a(n); } }",
+    );
+  });
+
   it("leaves the caret on the moved default label", () => {
     const view = mount("switch (x) { ¦default: a(); break; case 1: b(); break; }");
     void javaDefaultNotLastCaseInSwitchIntentions(view)[0]!.run();

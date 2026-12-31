@@ -12,6 +12,7 @@ import { conditionalIntentions } from "./conditional";
 import { controlFlowBracesIntentions } from "./controlFlowBraces";
 import { deMorganIntentions } from "./deMorgan";
 import { duplicateAlternationBranchFixes, duplicateAlternationBranchIntentions } from "./duplicateAlternationBranch";
+import { emptyAlternationBranchFixes, emptyAlternationBranchIntentions } from "./emptyAlternationBranch";
 import { duplicateClassCharacterFixes, duplicateClassCharacterIntentions } from "./duplicateClassCharacter";
 import { elseIfBracesIntentions } from "./elseIfBraces";
 import { flipComparisonIntentions } from "./flipComparison";
@@ -23,6 +24,7 @@ import { operatorAssignmentFixes, operatorAssignmentIntentions } from "./operato
 import { splitDeclarationIntentions } from "./splitDeclaration";
 import { splitIfIntentions } from "./splitIf";
 import { numberLiteralIntentions } from "../numberLiterals";
+import { redundantEscapeFixes, redundantEscapeIntentions } from "./redundantEscape";
 import { repeatedSpaceFixes, repeatedSpaceIntentions } from "./repeatedSpace";
 import { shorthandPropertyFixes, shorthandPropertyIntentions } from "./shorthandProperty";
 import { singleCharAlternationFixes, singleCharAlternationIntentions } from "./singleCharAlternation";
@@ -282,10 +284,12 @@ const javascriptSemantics: LanguageSemantics = {
     ...operatorAssignmentIntentions(view),
     ...arrowFunctionBracesIntentions(view),
     ...duplicateAlternationBranchIntentions(view),
+    ...emptyAlternationBranchIntentions(view),
     ...repeatedSpaceIntentions(view),
     ...duplicateClassCharacterIntentions(view),
     ...singleCharAlternationIntentions(view),
     ...unnecessaryNonCapturingGroupIntentions(view),
+    ...redundantEscapeIntentions(view),
   ],
   quickFixes: (view, from, to) => [
     ...shorthandPropertyFixes(view, from, to),
@@ -293,10 +297,12 @@ const javascriptSemantics: LanguageSemantics = {
     ...arrowFunctionBracesFixes(view, from, to),
     ...stringConcatenationFixes(view, from, to),
     ...duplicateAlternationBranchFixes(view, from, to),
+    ...emptyAlternationBranchFixes(view, from, to),
     ...repeatedSpaceFixes(view, from, to),
     ...duplicateClassCharacterFixes(view, from, to),
     ...singleCharAlternationFixes(view, from, to),
     ...unnecessaryNonCapturingGroupFixes(view, from, to),
+    ...redundantEscapeFixes(view, from, to),
   ],
 };
 

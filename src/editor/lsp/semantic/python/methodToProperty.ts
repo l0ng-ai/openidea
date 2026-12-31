@@ -315,6 +315,7 @@ async function convertMethodToProperty(view: EditorView): Promise<void> {
         false,
         true,
         false,
+        false,
         new Channel(),
       ),
     );

@@ -518,6 +518,7 @@ impl Handler for FakeCopilotServer {
                 "totalNanoAiu": 4_211_400_000_000.0,
                 "totalPremiumRequestCost": 12.0,
             })),
+            "auth.getStatus" => Ok(json!({ "isAuthenticated": true, "authType": "user", "login": "octocat" })),
             "session.metadata.getContextAttribution" => Ok(json!({
                 "contextAttribution": {
                     "totalTokens": 405_200,
@@ -1360,6 +1361,8 @@ async fn context_usage_rpc_and_compact_command_work_end_to_end() {
     assert_eq!(ctx.total_tokens, 405_200);
     assert_eq!(ctx.max_tokens, 1_000_000);
     assert_eq!(ctx.reserved_tokens, Some(64_000));
+    let account: Value = client.request("_openidea/account", json!({ "sessionId": "cop-sess-1" }), None).await.unwrap();
+    assert_eq!(account, "octocat");
     assert!(ctx.categories.iter().any(|c| c.name == "System prompt" && c.group.as_deref() == Some("System")));
     assert!(ctx.categories.iter().any(|c| c.name == "Tool Definitions" && c.group.as_deref() == Some("System")));
     assert!(ctx.categories.iter().any(|c| c.name == "Tool Results" && c.group.as_deref() == Some("User Context")));

@@ -5,7 +5,7 @@
   min-height: 0;
 }
 .toolbar {
-  composes: toolWindowActions from "../../ui/Toolbar.module.css";
+  composes: toolWindowActions toolWindowToolbar from "../../ui/Toolbar.module.css";
   height: 32px;
   flex: none;
   display: flex;
@@ -19,7 +19,7 @@
 }
 .sep {
   width: 1px;
-  height: 16px;
+  height: var(--toolbar-separator-size, 16px);
   margin: 0 4px;
   background: var(--border);
 }

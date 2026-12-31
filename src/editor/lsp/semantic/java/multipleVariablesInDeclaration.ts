@@ -342,9 +342,15 @@ function changeOf(
   if (scanComments(head).comments.length) return undefined;
   const baseType = head.trimEnd();
   if (!baseType.trim()) return undefined;
+  // Declarator dimensions precede the shared ones (JLS 10.2). Their annotations belong to that level.
+  let element = node.getChild("ArrayType");
+  while (element?.name === "ArrayType") element = element.firstChild;
+  const split = element ? element.to - node.from : baseType.length;
+  const elementType = baseType.slice(0, split);
+  const sharedDims = baseType.slice(split);
   const lastIndex = parts.length - 1;
   const declarationText = (part: DeclaratorParts, tailComment: string) =>
-    `${typeWithDims(baseType, part.dims)} ${part.name}${part.rest}${tailComment}`;
+    `${typeWithDims(elementType, part.dims)}${sharedDims} ${part.name}${part.rest}${tailComment}`;
 
   if (kind !== "for") {
     const indent = lineIndentOf(doc, node.from);

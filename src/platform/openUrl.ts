@@ -1,8 +1,9 @@
-import { call, commands, isTauri } from "./ipc";
+import { call, commands, isTauri, type OpenBrowserResult } from "./ipc";
 import { logError } from "./errorLog";
 import { guessOs } from "./osInfo";
 import { isPhoneApp } from "./phoneApp";
 import { isWebMode } from "./webBridge";
+import { resolveBrowserTarget } from "./webBrowsers";
 
 const OPENABLE_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 const isWebLink = (url: URL) => url.protocol === "http:" || url.protocol === "https:";
@@ -148,6 +149,50 @@ async function runUrlHandlers(
   if (remaining <= 0) return false;
   if (await runSingleUrlHandler(handlers[index]!, url, remaining)) return true;
   return runUrlHandlers(handlers, url, deadlineMs, index + 1);
+}
+
+export interface OpenConfiguredBrowserOptions extends OpenExternalUrlOptions {
+  /**
+   * Explicit browser id from a run configuration or action (e.g. `"chrome"`).
+   * Omit or pass `"default"` / `null` to follow `Settings › Tools › Web Browsers and Preview`.
+   */
+  browser?: string | null;
+}
+
+/**
+ * Opens a web URL in the explicit `options.browser` or the IDE's configured Default browser
+ * (`Settings › Tools › Web Browsers and Preview`), falling back to the system default browser
+ * when the chosen browser is missing or cannot be launched.
+ */
+export async function openConfiguredBrowser(
+  url: string,
+  options?: OpenConfiguredBrowserOptions,
+): Promise<OpenBrowserResult | null> {
+  if (!isOpenable(url)) return null;
+  if (options?.allowHandlers) {
+    const handlers = matchingUrlHandlers(url);
+    const timeoutMs = Math.max(0, options.handlerTimeoutMs ?? URL_HANDLER_TIMEOUT_MS);
+    if (handlers.length > 0 && timeoutMs > 0 && (await runUrlHandlers(handlers, url, Date.now() + timeoutMs))) {
+      return null;
+    }
+  }
+  if (!isTauri() || isWebMode()) {
+    window.open(url, "_blank", "noopener");
+    return null;
+  }
+  const parsed = new URL(url);
+  try {
+    if (isPhoneApp() || !isWebLink(parsed)) {
+      const { openUrl } = await import("@tauri-apps/plugin-opener");
+      await openUrl(url);
+      return null;
+    }
+    const target = resolveBrowserTarget(options?.browser);
+    return await call(commands.webOpenIn(parsed.href, target));
+  } catch (error) {
+    logError("Could not open browser URL", error);
+    throw error;
+  }
 }
 
 /**
