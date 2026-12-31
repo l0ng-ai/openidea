@@ -261,6 +261,23 @@ describe("SQL statements of rows (#6143)", () => {
     driver: "postgres",
   };
 
+  it("matches keyless updates on original values including NULL", () => {
+    const data: ExportData = {
+      columns: [
+        { name: "name", type: "text" },
+        { name: "note", type: "text" },
+      ],
+      rows: [["New", "edited"]],
+      originalRows: [["Old", null]],
+      table: "people",
+      driver: "postgres",
+    };
+    expect(exportData("sqlUpdates", data)).toContain(
+      "UPDATE people SET name = 'New', note = 'edited' WHERE name = 'Old' AND note IS NULL;",
+    );
+    expect(exportData("sqlDeletes", data)).toContain("DELETE FROM people WHERE name = 'Old' AND note IS NULL;");
+  });
+
   it("writes one statement per row, in order, matching rows by the primary key", () => {
     expect(exportData("sql", rows)).toBe(
       [

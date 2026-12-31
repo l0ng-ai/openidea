@@ -653,7 +653,9 @@ export function Grid(props: GridProps) {
     const rows = picked.map((r) => cols.map((c) => value(r, c)));
     // A cut cell copies as its whole value.
     const cut = picked.flatMap((row, i) =>
-      cols.flatMap((col, j) => (props.truncated?.(row, col) != null ? [{ row, col, i, j }] : [])),
+      cols.flatMap((col, j) =>
+        !props.isModified?.(row, col) && props.truncated?.(row, col) != null ? [{ row, col, i, j }] : [],
+      ),
     );
     if (cut.length) {
       const full = await props.loadFull?.(cut);
@@ -888,7 +890,7 @@ export function Grid(props: GridProps) {
           current.columns === columns &&
           cellActions.current.canPaste()
         )
-          pasteText(text);
+          await pasteText(text);
       },
       copy: (kind) => {
         if (!actions.hasSelection()) return;
@@ -1021,14 +1023,20 @@ export function Grid(props: GridProps) {
     const text = e.clipboardData.getData("text/plain");
     if (!text) return;
     e.preventDefault();
-    pasteText(text);
+    void pasteText(text, e.clipboardData);
   };
 
-  const pasteText = (text: string) => {
+  const pasteText = async (text: string, transfer?: DataTransfer) => {
     if (editing || !editable || !onEdit || !sel) return;
     const { top, bottom: selectionBottom, left, right: selectionRight } = norm(sel);
-    const copied = props.onPasteRows ? gridClipboardRows(text) : null;
-    let allowMultiRowCsv = !!props.onPasteRows;
+    const snapshot = props.onPasteRows ? gridClipboardRows(text, transfer) : null;
+    const copied = snapshot instanceof Promise ? await snapshot : snapshot;
+    if (snapshot instanceof Promise) {
+      const current = liveEditRef.current;
+      if (!scrollRef.current || current.sel !== sel || current.columns !== columns || !cellActions.current.canPaste())
+        return;
+    }
+    let selectedColumns = selectionRight - left + 1;
     if (
       !copied &&
       props.pasteInsertTarget &&
@@ -1050,10 +1058,10 @@ export function Grid(props: GridProps) {
         return;
       }
       // Rejected INSERT statements contain commas too. Keep each statement as text.
-      if (insert.kind === "invalid") allowMultiRowCsv = false;
+      if (insert.kind === "invalid") selectedColumns = 1;
     }
     const available = columns.length - left;
-    const rows = copied ?? parseGridPaste(text, selectionRight - left + 1, allowMultiRowCsv);
+    const rows = copied ?? parseGridPaste(text, selectedColumns);
     if (props.onPasteRows && rows.some((cells) => cells.length > available)) {
       notifications().notify({
         level: "warning",
