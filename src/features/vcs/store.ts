@@ -76,6 +76,11 @@ export interface VcsState {
   /** `status` reflects the repository (false until the first refresh). */
   statusLoaded: boolean;
   /**
+   * Why the last read of the changes failed: `status` is older than that read and unverified, so
+   * nothing may be committed from it. Unlike `error`, a failed branch or stash lookup leaves it null.
+   */
+  statusError: string | null;
+  /**
    * `status` covers every repository of the project: the search for nested ones has ended and none
    * joined or left since the refresh before.
    */
@@ -121,6 +126,7 @@ const initial: VcsState = {
   status: [],
   resolvedConflicts: new Set(),
   statusLoaded: false,
+  statusError: null,
   rootsSettled: false,
   byPath: new Map(),
   branch: null,
@@ -533,7 +539,13 @@ async function runScheduled(): Promise<void> {
       const owner = repoOf(root, s.roots);
       return !owner || (owner !== root && (s.kinds[root] !== "git" || s.kinds[owner] !== "git"));
     });
-    if (!s.statusLoaded || lostRoots(s).length > 0 || repos.length >= s.roots.length || needsFull) {
+    if (
+      !s.statusLoaded ||
+      s.statusError !== null ||
+      lostRoots(s).length > 0 ||
+      repos.length >= s.roots.length ||
+      needsFull
+    ) {
       return refreshStatus(pendingRefs);
     }
     return refreshStatus(pendingRefs, repos);
@@ -581,7 +593,9 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
   const scopedList = scopedRepos?.length ? [...scopedRepos] : null;
   let bumpRefsVersion = false;
   let changedRefRepos: string[] = [];
-  inflight = (async () => {
+  let published = false;
+  let readAgain = false;
+  const run = (async () => {
     useVcs.setState({ loading: true });
     try {
       const s = useVcs.getState();
@@ -639,6 +653,7 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
           branchesLoaded: false,
           stashes: s.stashes.length ? [] : s.stashes,
           stashesLoaded: false,
+          statusError: null,
           error: null,
         });
         setContext("vcsAvailable", true);
@@ -661,7 +676,7 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
           branches: [],
           stashes: [],
         });
-        void refreshNow();
+        readAgain = true;
         return;
       }
       if ("error" in status) throw status.error;
@@ -673,9 +688,10 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
       useVcs.setState({ hasRemotes });
       const currentState = useVcs.getState();
       if (scopedList && (!sameRoots || !currentState.statusLoaded)) {
-        void refreshNow();
+        readAgain = true;
         return;
       }
+      published = true;
       const nextStatus = scopedList
         ? mergeRepoStatus(currentState.status, roots, scopedList, status.files)
         : status.files;
@@ -717,6 +733,7 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
             }
           : currentState.repoRefsVersion;
       const ownership = {
+        statusError: null,
         rootsSettled: sameRoots && !vcsRoots.some((r) => r.searching),
         unavailableRoots: nextUnavailable,
         deletedRoots,
@@ -815,7 +832,8 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
       }));
     } catch (e) {
       if (generation === projectGeneration) {
-        useVcs.setState({ error: e instanceof Error ? e.message : String(e) });
+        const error = e instanceof Error ? e.message : String(e);
+        useVcs.setState(published ? { error } : { error, statusError: error });
       }
     } finally {
       if (generation === projectGeneration) {
@@ -825,9 +843,13 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
           refsVersion: bumpRefsVersion ? st.refsVersion + 1 : st.refsVersion,
         }));
       }
-      inflight = null;
     }
   })();
+  // Callers act on what this read found, so they also wait for the read that replaces it.
+  inflight = run.then(() => {
+    inflight = null;
+    return readAgain ? refreshNow() : undefined;
+  });
   return inflight;
 }
 
@@ -841,6 +863,8 @@ export function refreshPathsNow(paths: readonly string[]): Promise<void> {
   if (
     !state.available ||
     !state.statusLoaded ||
+    // The answer for a few paths cannot verify the other rows.
+    state.statusError !== null ||
     paths.length === 0 ||
     paths.length > PATH_BATCH_LIMIT ||
     lostRoots(state).length > 0 ||
