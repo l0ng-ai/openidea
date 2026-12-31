@@ -264,7 +264,8 @@ export function remoteWebUrl(url: string): string | null {
 export function commitWebUrl(remoteUrl: string, sha: string): string | null {
   const base = remoteWebUrl(remoteUrl);
   if (!base) return null;
-  return `${base}/${/bitbucket\.org\//.test(base) ? "commits" : "commit"}/${sha}`;
+  const bitbucket = /^https?:\/\/bitbucket\.org(?::\d+)?\//i.test(base);
+  return `${base}/${bitbucket ? "commits" : "commit"}/${sha}`;
 }
 
 /** How a Git hosting service lays out its file pages. */

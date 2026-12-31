@@ -120,6 +120,61 @@ test("includes and excludes original and working lines in a unified diff selecti
   await expect(toolbar).not.toContainText("0 included");
 });
 
+test("word highlights follow the text when the commit checkboxes appear", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const path = "/dev/acme-api/config.txt";
+    const line = "theme = ocean";
+    // The long line keeps the content width unchanged when the gutter shifts the text.
+    const before = line + "\n" + "x".repeat(200) + "\n";
+    const after = before.replace("ocean", "sunset");
+    const handlers = window.__ipc.handlers;
+    handlers.vcs_file_at = () => before;
+    const ready = new Promise<void>((resolve) =>
+      window.addEventListener("show-hunks", () => resolve(), { once: true }),
+    );
+    handlers.vcs_diff_hunks = async () => {
+      await ready;
+      return [{ kind: "modified", start: 0, lines: 1, oldStart: 0, oldLines: 1, oldText: line + "\n" }];
+    };
+    handlers.fs_probe = () => ({ size: after.length, binary: false, tooLarge: false });
+    const backendPath = "/src/editor/core/backend.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendPath);
+    (docBackend() as MemoryBackend).files.set(path, after);
+    const storePath = "/src/features/vcs/store.ts";
+    const { useVcs } = await import(/* @vite-ignore */ storePath);
+    const status = { path, relPath: "config.txt", unstaged: "modified", staged: null, renamedFrom: null };
+    useVcs.setState({ status: [status], byPath: new Map([[path, status]]) });
+    const inputPath = "/src/features/vcs/diffInput.ts";
+    const { openDiff } = await import(/* @vite-ignore */ inputPath);
+    await openDiff({ path, left: { type: "rev", rev: "HEAD" }, right: { type: "worktree" }, mode: "split" });
+  });
+
+  // Let both panes paint their words before the hunk request returns.
+  await expect(page.locator(".cm-diffWordLayer .cm-diffWord")).toHaveCount(2);
+  await page.evaluate(() => window.dispatchEvent(new Event("show-hunks")));
+  await expect(page.locator(".cm-include-hunk")).toBeChecked();
+  for (const [side, word] of [
+    ["a", "ocean"],
+    ["b", "sunset"],
+  ] as const) {
+    const pane = page.locator(`.cm-merge-${side}`);
+    await expect
+      .poll(() =>
+        pane.evaluate((el, word) => {
+          const view = (el.querySelector(".cm-content") as HTMLElement & { cmTile: { view: EditorView } }).cmTile.view;
+          const start = view.state.doc.line(1).text.indexOf(word);
+          const rect = el.querySelector(".cm-diffWord")!.getBoundingClientRect();
+          return Math.max(
+            Math.abs(rect.left - view.coordsAtPos(start)!.left),
+            Math.abs(rect.right - view.coordsAtPos(start + word.length, -1)!.right),
+          );
+        }, word),
+      )
+      .toBeLessThan(1);
+  }
+});
+
 // #9508: the checkbox column emptied on every edit until the blocks were rechecked; when it came back
 // the text moved right and the caret stayed drawn where the text had been.
 const recheckCases = [

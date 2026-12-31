@@ -7,6 +7,7 @@
  */
 import { CLAUSE_WORDS, isReserved, isTableModifier, nameMatcher, type SqlDriver } from "./dialect";
 import { identName, inLiteral, lex, type Lexed, type Token } from "./lexer";
+import { routineStatementAt, type RoutineStatement } from "./plpgsql";
 
 export interface TableRef {
   /** Database of a three-part name (`database.schema.table`), as written. */
@@ -81,6 +82,8 @@ export interface Analysis {
   projectionStar?: boolean;
   /** DuckDB: projection names available in QUALIFY. */
   selectColumns?: string[];
+  /** PostgreSQL: the caret is in the body of a routine written in PL/pgSQL. */
+  routine?: Pick<RoutineStatement, "place" | "closer">;
 }
 
 /** A word character at `lastIndex` (a whole surrogate pair). */
@@ -236,6 +239,20 @@ export function analyze(
 ): Analysis {
   const word = wordBefore(text, pos);
   const prefix = { from: pos - word.length, text: word };
+
+  const inRoutine = driver === "postgres" ? routineStatementAt(text, pos, prefix.from, lexed) : null;
+  if (inRoutine) {
+    const a = analyze(text, pos, driver, inRoutine.lexed, opts);
+    const { lowerKeywords } = inRoutine;
+    if (!inRoutine.plpgsql) return { ...a, lowerKeywords };
+    const none = inRoutine.target || a.context.kind === "none";
+    return {
+      ...a,
+      lowerKeywords,
+      context: none ? { kind: "none" } : inRoutine.place ? { kind: "statement" } : a.context,
+      routine: { place: inRoutine.place, closer: inRoutine.closer },
+    };
+  }
 
   const { start: a, end: b } = statementTokenRange(lexed.tokens, prefix.from);
   const shared = partsOf(text, driver, lexed, a, b);
@@ -692,7 +709,9 @@ function fromInsertPos(st: Token[], parens: Parens, block: number, pos: number):
 export function templateContexts(a: Analysis): string[] {
   if (a.context.kind === "none" || a.qualifier) return [];
   const out = ["sql-code"];
-  if (a.context.kind === "statement") out.push("sql-statement", "sql-query");
+  if (a.routine?.place && !["body", "statement", "query"].includes(a.routine.place)) return [];
+  if (a.routine?.place === "query") out.push("sql-query");
+  else if (a.context.kind === "statement") out.push("sql-statement", "sql-query");
   else if (a.previous && (a.previous === "(" || SET_OPS.has(a.previous) || a.previous === "ALL")) out.push("sql-query");
   return out;
 }

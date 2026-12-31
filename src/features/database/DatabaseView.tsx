@@ -8,7 +8,7 @@
  * an option adds, so what is expanded, selected and navigated to stays the same.
  * Double-click a table to open its data, a data source to open its query console.
  */
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { DataSource, DbDatabases, DbServerObject, DbServerObjectKind, DbTableDetails } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
@@ -31,6 +31,8 @@ import {
   type TreeHandle,
   T,
 } from "@/ui";
+import { ContributedToolbar } from "@/workbench/ContributedToolbar";
+import { databaseSelectionWhen, useMenuSlotItems } from "@/workbench/contributions";
 import {
   databaseKey,
   inNaturalOrder,
@@ -92,7 +94,7 @@ import { openQueryFiles, useQueryFiles } from "./queryFiles";
 import { elementNodes, elementRows, routineKey, schemaRows } from "./schemaRows";
 import { MANAGED_CONSOLE_PATH } from "./sqlLanguage";
 import { DB_VIEW_FOCUS, canCompareStructure, databaseTree, openTableData, useViewOptionsMenu } from "./treeActions";
-import { newMenu, nodeMenu } from "./treeMenu";
+import { databaseSelection, newMenu, nodeMenu } from "./treeMenu";
 import {
   SERVER_OBJECT_KINDS,
   canHaveFolder,
@@ -1337,12 +1339,66 @@ export function DatabaseView() {
   );
 }
 
+/** How many plugin buttons fit in `bar` beside its own controls, which keep their places. */
+function useFittingButtons(bar: RefObject<HTMLDivElement | null>): number {
+  const [fitting, setFitting] = useState(Infinity);
+  useLayoutEffect(() => {
+    const el = bar.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const size = (value: string) => parseFloat(value) || 0;
+    const measure = () => {
+      const { columnGap, paddingLeft, paddingRight } = getComputedStyle(el);
+      const gap = size(columnGap);
+      let room = el.clientWidth - size(paddingLeft) - size(paddingRight);
+      if (room <= 0) return;
+      for (const child of el.querySelectorAll<HTMLElement>(":scope > :not([data-plugin-actions])")) {
+        const { marginLeft, marginRight } = getComputedStyle(child);
+        room -= child.offsetWidth + size(marginLeft) + size(marginRight) + gap;
+      }
+      const button = el.querySelector("button")!.offsetWidth + gap;
+      setFitting(Math.max(0, Math.floor(room / button)));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [bar]);
+  return fitting;
+}
+
+/** The buttons plugins add, for the selected nodes. */
+function PluginButtons({ fitting }: { fitting: number }) {
+  const any = useMenuSlotItems((s) => !!s.slots["database.toolbar"]?.length);
+  const nodes = useDatabase((s) => s.selectedNodes);
+  const sources = useDatabase((s) => s.sources);
+  if (!any) return null;
+  // The tree reports a selection as it was when it was made: a data source may be gone since.
+  const ids = new Set(sources.map((source) => source.id));
+  const present = nodes.filter((node) => {
+    const target = nodeTarget(node);
+    return !target || ids.has(splitTarget(target).id);
+  });
+  // Nothing while a folder or another node plugins know nothing of is selected.
+  const selection = databaseSelection(present) ?? databaseSelection([])!;
+  return (
+    <div className={styles.dbToolbarPlugins} data-plugin-actions="">
+      <ContributedToolbar
+        slot="database.toolbar"
+        whenContext={databaseSelectionWhen(selection)}
+        defaultArg={JSON.stringify(selection)}
+        fitting={fitting}
+      />
+    </div>
+  );
+}
+
 /**
  * The toolbar row of IDEA's Database tool window, always shown under the
  * title: New ▸, Properties | Refresh, Deactivate | Jump to Query Console,
- * Edit Data, DDL, Compare Structure | View Options.
+ * Edit Data, DDL, Compare Structure, plugin actions | View Options.
  */
 function DatabaseToolbar() {
+  const bar = useRef<HTMLDivElement>(null);
   const node = useDatabase((s) => s.selectedNode);
   const selectedNodes = useDatabase((s) => s.selectedNodes);
   const connected = useDatabase((s) => s.connected);
@@ -1365,9 +1421,11 @@ function DatabaseToolbar() {
       )
     : !!target && [...connected].some((t) => splitTarget(t).id === splitTarget(target).id);
   const sql = runsSql(sources.find((s) => !!target && s.id === splitTarget(target).id)?.driver);
+  const fitting = useFittingButtons(bar);
+  const plugins = <PluginButtons fitting={fitting} />;
   const button = { size: "small", iconSize: 16 } as const;
   return (
-    <Toolbar className={styles.dbToolbar} aria-label="Database actions">
+    <Toolbar ref={bar} className={styles.dbToolbar} aria-label="Database actions">
       <IconButton
         ref={plus}
         {...button}
@@ -1420,6 +1478,7 @@ function DatabaseToolbar() {
         action="db.compareSchemas"
         disabled={!sources.length || !canCompareStructure()}
       />
+      {fitting > 0 && plugins}
       <span className={styles.dbToolbarSep} />
       <IconButton
         ref={eye}
@@ -1439,6 +1498,8 @@ function DatabaseToolbar() {
         onClose={() => setViewOpen(false)}
         aria-label="View Options"
       />
+      {/* No room beside the built-in buttons: after them, so that only this one wraps. */}
+      {fitting <= 0 && plugins}
     </Toolbar>
   );
 }

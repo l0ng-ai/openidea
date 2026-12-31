@@ -3777,6 +3777,8 @@
   "Use editor font": "Использовать шрифт редактора",
   "Use lighter color in the dark theme and darker color in the light theme as a background": "Использовать более светлый цвет в тёмной теме и более тёмный цвет в светлой теме в качестве фона",
   "Use original line's indent for wrapped parts": "Использовать отступ исходной строки для перенесённых частей",
+  "Wrap at the \"Hard wrap at\" column": "Переносить по колонке «Жёсткий перенос на»",
+  "The column is set in Code Style. An editor narrower than that still wraps at its edge.": "Колонка задаётся в стиле кода. Если редактор уже, строки переносятся по его краю.",
   "Use pretty formatting": "Использовать наглядное форматирование",
   "Use project colors in main toolbar": "Использовать цвета проекта на главной панели инструментов",
   "Use smaller indents in trees": "Использовать меньшие отступы в деревьях",

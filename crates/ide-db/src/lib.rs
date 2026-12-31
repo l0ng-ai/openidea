@@ -36,6 +36,7 @@ pub use agent_queries::validate_agent_query;
 pub use catalog::{CatalogDatabase, CatalogSchema, SourceCatalog};
 pub use conn::{Held, Pool, QueryResult, ResultColumn, TruncatedCell};
 pub use history::HistoryEntry;
+pub use manual_session::DbTransactionOutcome;
 pub use plan::{PlanNode, PlanProperty};
 pub use source::{
     DataSource, DbAuth, DbColor, DbDriver, DbDuckLake, DbDuckLakeKind, DbExternalTunnel, DbIntrospection, DbOptions,
@@ -3264,7 +3265,7 @@ impl DbManager {
     }
 
     /// Commits (or rolls back) the open transaction of a manual-commit data source.
-    pub async fn finish_transaction(&self, id: &str, commit: bool) -> IdeResult<()> {
+    pub async fn finish_transaction(&self, id: &str, commit: bool) -> IdeResult<DbTransactionOutcome> {
         if self.source(id).is_ok_and(|s| s.driver == DbDriver::Clickhouse) {
             return Err(IdeError::invalid("ClickHouse manual transactions are unsupported"));
         }
@@ -3272,7 +3273,7 @@ impl DbManager {
             return Err(IdeError::invalid("Custom JDBC manual transactions are unsupported"));
         }
         let session = self.sessions.lock().get(id).cloned();
-        let Some(session) = session else { return Ok(()) };
+        let Some(session) = session else { return Ok(DbTransactionOutcome::NoTransaction) };
         session.finish(commit).await
     }
 
@@ -3299,7 +3300,7 @@ impl DbManager {
         id: &str,
         console: ConsoleId<'_>,
         commit: bool,
-    ) -> IdeResult<()> {
+    ) -> IdeResult<DbTransactionOutcome> {
         let session =
             self.opened_connection(id).and_then(|connection| connection.console_transactions.session(console));
         match session {

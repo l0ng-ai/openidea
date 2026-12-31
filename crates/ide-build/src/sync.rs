@@ -116,6 +116,21 @@ pub struct SyncOptions {
     pub changed_only: bool,
 }
 
+/// Maven classpath order matters. Omitted nodes and their subtrees never reach javac.
+fn resolution(tree: &[MavenDependency]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    fn visit(tree: &[MavenDependency], hash: &mut impl Hasher) {
+        for dep in tree.iter().filter(|dep| dep.resolved()) {
+            (&dep.group_id, &dep.artifact_id, &dep.version, &dep.kind, &dep.classifier, &dep.scope, dep.optional)
+                .hash(hash);
+            visit(&dep.children, hash);
+        }
+    }
+    let mut hash = std::hash::DefaultHasher::new();
+    visit(tree, &mut hash);
+    hash.finish()
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct CachedMavenProject {
     key: String,
@@ -162,6 +177,9 @@ struct MavenCache {
     at_ms: f64,
     error: Option<String>,
     projects: Vec<CachedMavenProject>,
+    /// By POM, since separate reactors can share coordinates. Absent in older caches.
+    #[serde(default)]
+    resolutions: Option<BTreeMap<String, u64>>,
     #[serde(default)]
     missing_poms: Vec<CachedMissingPom>,
     /// The trees list omitted occurrences (`-Dverbose`); older caches are reloaded.
@@ -675,12 +693,17 @@ fn check_run(
         return Err(format!("{} can change without a change in the project", coordinates(dep)));
     }
     // Maven goes on without the dependencies of a POM it can't read.
-    match text.lines().find_map(|line| line.strip_prefix("[WARNING] The POM for ")) {
+    match pom_warning(text) {
         Some(warning) => {
             Err(format!("the POM of {} is missing or invalid", warning.split(" is ").next().unwrap_or(warning)))
         }
         None => Ok(()),
     }
+}
+
+/// Maven can exit successfully with an incomplete transitive graph.
+fn pom_warning(text: &str) -> Option<&str> {
+    text.lines().find_map(|line| line.strip_prefix("[WARNING] The POM for "))
 }
 
 /// The dependencies the projects in `trees` use whose POM a run that printed `text` didn't find.
@@ -795,10 +818,15 @@ pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) 
     }
     for p in &mut model.projects {
         let key = p.key();
+        // Failed reactors may have no displayed projects at all. Keep their last good digest.
+        p.resolution = cache.resolutions.as_ref().and_then(|saved| saved.get(&p.pom).copied());
         if let Some(c) = cache.projects.iter().find(|c| c.key == key && c.pom.as_ref().is_none_or(|pom| pom == &p.pom))
         {
             if !c.plugins.is_empty() {
                 p.plugins = c.plugins.clone();
+            }
+            if cache.resolutions.is_none() && cache.verbose && cache.error.is_none() {
+                p.resolution = Some(resolution(&c.dependencies));
             }
             p.dependencies = c.dependencies.clone();
         }
@@ -1265,9 +1293,17 @@ pub fn sync_maven_skipping(
         version: u32,
         #[serde(default)]
         history: Vec<Vec<String>>,
+        #[serde(default)]
+        resolutions: Option<BTreeMap<String, u64>>,
     }
     let previous = read_cache::<Kept>(cache_dir, MAVEN_CACHE).filter(|c| c.version == MAVEN_CACHE_VERSION);
-    cache.history = previous.map(|c| c.history).unwrap_or_default();
+    let mut resolutions = BTreeMap::new();
+    if let Some(previous) = previous {
+        cache.history = previous.history;
+        resolutions = previous.resolutions.unwrap_or_default();
+        let current: HashSet<_> = model.projects.iter().map(|p| &p.pom).collect();
+        resolutions.retain(|pom, _| current.contains(pom));
+    }
     let results = cache_dir.join(MAVEN_RESULTS);
     let (mut used, mut packed, mut dropped) = (Vec::new(), Vec::new(), Vec::new());
     let mut errors: Vec<String> = Vec::new();
@@ -1350,6 +1386,9 @@ pub fn sync_maven_skipping(
                 .map(|(key, plugins, _)| (key, plugins))
                 .collect();
             cache.projects.extend(projects.into_iter().map(|mut project| {
+                if let Some(pom) = &project.pom {
+                    resolutions.insert(pom.clone(), resolution(&project.dependencies));
+                }
                 project.plugins = plugins.remove(&project.key).unwrap_or_default();
                 project
             }));
@@ -1386,6 +1425,22 @@ pub fn sync_maven_skipping(
             Err(_) => own,
         };
         let members: HashMap<_, _> = own.iter().map(|project| (project.key(), &project.pom)).collect();
+        // A missing tree falls back to direct dependencies for display only. Never publish
+        // that partial graph as a new classpath, even when Maven exited successfully.
+        let reported: HashSet<_> = trees.iter().map(|(key, _)| key).collect();
+        if out.success
+            && truncation_note(&out).is_none()
+            && pom_warning(&out.text).is_none()
+            && members.len() == own.len()
+            && reported.len() == trees.len()
+            && members.keys().all(|key| reported.contains(key))
+        {
+            for (key, tree) in &trees {
+                if let Some(pom) = members.get(key) {
+                    resolutions.insert((*pom).clone(), resolution(tree));
+                }
+            }
+        }
         let start = cache.projects.len();
         for (key, plugins, deps) in effective_projects {
             let Some(pom) = members.get(&key) else { continue };
@@ -1458,6 +1513,7 @@ pub fn sync_maven_skipping(
             dropped.retain(|dropped| *dropped != name);
         }
     }
+    cache.resolutions = Some(resolutions);
     cache.history.insert(0, used);
     let mut seen = HashSet::new();
     cache.history.retain_mut(|sync| {
@@ -2312,6 +2368,26 @@ printf '@openidea-model\t%s\n' '{app}'
     }
 
     #[test]
+    fn resolution_tracks_order_and_transitive_artifacts_but_not_omissions() {
+        let library = MavenDependency { artifact_id: "lib".into(), ..Default::default() };
+        let mut bridge =
+            MavenDependency { artifact_id: "bridge".into(), children: vec![library.clone()], ..Default::default() };
+        let digest = |d: &MavenDependency| resolution(std::slice::from_ref(d));
+        let original = digest(&bridge);
+        let child = &mut bridge.children[0];
+        child.managed_from = Some("old".into());
+        assert_eq!(original, digest(&bridge));
+        bridge.children[0].scope = "runtime".into();
+        assert_ne!(original, digest(&bridge));
+        bridge.children[0].omitted = Some(maven::Omission::Duplicate);
+        let omitted = digest(&bridge);
+        bridge.children.clear();
+        assert_eq!(omitted, digest(&bridge));
+        assert_ne!(original, omitted);
+        assert_ne!(resolution(&[bridge.clone(), library.clone()]), resolution(&[library, bridge]));
+    }
+
+    #[test]
     fn caches_merge_and_go_stale() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("p");
@@ -2349,6 +2425,19 @@ printf '@openidea-model\t%s\n' '{app}'
         assert!(!model.stale);
         assert_eq!(model.projects[0].plugins.len(), 1);
         assert_eq!(model.projects[0].dependencies[0].artifact_id, "dep");
+        // Upgrade from a cache with trees but no digest. A failed run can have no tree at all.
+        let digest = resolution(&model.projects[0].dependencies);
+        assert_eq!(model.projects[0].resolution, Some(digest));
+        let failed = MavenCache {
+            error: Some("failed".into()),
+            projects: Vec::new(),
+            resolutions: Some(BTreeMap::from([("pom.xml".into(), digest)])),
+            ..cache
+        };
+        write_cache(&cache_dir, MAVEN_CACHE, &failed).unwrap();
+        let mut model = maven::load_with_repo(&root, None);
+        apply_maven_cache(&root, &cache_dir, &mut model);
+        assert_eq!(model.projects[0].resolution, Some(digest));
 
         std::fs::write(
             root.join("pom.xml"),
