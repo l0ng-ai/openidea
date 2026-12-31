@@ -156,6 +156,7 @@ Object.assign(ATTRIBUTE_NAMES, {
   DIFF_INSERTED: "diffInserted",
   DIFF_DELETED: "diffDeleted",
   DIFF_CONFLICT: "diffConflict",
+  GRID_NULL_VALUE: "dbNull",
   PHP_KEYWORD: "php.keyword",
   PHP_VAR: "php.identifier",
   PHP_PARAMETER: "php.parameter",
@@ -295,6 +296,7 @@ const COLOR_NAMES: Record<string, [string, "foreground" | "background"]> = {
   CONSOLE_BACKGROUND_KEY: ["consoleBackground", "background"],
   DIFF_SEPARATOR_WAVE: ["diffSeparatorWave", "foreground"],
   ANNOTATIONS_LAST_COMMIT_COLOR: ["gitAnnotationsLastCommit", "foreground"],
+  GRID_STRIPE_COLOR: ["dbRowStripe", "background"],
 };
 
 Object.assign(ATTRIBUTE_NAMES, {
@@ -604,10 +606,10 @@ export function exportIcls(
 ): string {
   const custom = customSchemes(customs)[id];
   const name = listSchemes(customs).find((s) => s.id === id)?.name ?? id;
-  const tokens = resolvedSchemeTokens(id, customs);
+  const tokens = resolvedSchemeTokens(id, customs, false, overrides);
   const tokenStyle = (attr: (typeof ATTRIBUTES)[number]): TextAttributesOverride => {
     if (!attr.token) return {};
-    // A colour-only override must preserve the inherited Static symbol italic on round-trip.
+    // A font-only override must preserve the inherited Function call colour on round-trip.
     if (attr.id === "java.staticMethodCall")
       return resolvedAttribute(id, attr.id, customs, false, undefined, overrides);
     const { effect, effectColor } = resolvedAttribute(id, attr.id, customs);
@@ -617,13 +619,7 @@ export function exportIcls(
     ...(attr.token
       ? {
           bold: /bold|[6-9]00/.test(tokens.get(`--syn-${attr.token}-bold`) ?? ""),
-          italic:
-            (tokens.get(`--syn-${attr.token}-italic`) ??
-              (attr.token === "comment"
-                ? tokens.get("--syn-comment-style")
-                : (attr.italicOnly && attr.defaultItalic !== false) || ["doc-comment", "docstring"].includes(attr.token)
-                  ? "italic"
-                  : "normal")) === "italic",
+          italic: resolvedAttribute(id, attr.id, customs, false, undefined, overrides).italic,
         }
       : {}),
     ...(attr.fg && isHexColor(tokens.get(attr.fg)) ? { foreground: tokens.get(attr.fg) } : {}),

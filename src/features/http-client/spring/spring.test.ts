@@ -185,6 +185,20 @@ class SearchController {
     );
   });
 
+  it("skips fully qualified Spring map collectors but keeps named parameters", () => {
+    const [controller] = springControllers(`@RestController
+class SearchController {
+    @GetMapping("/search")
+    String search(@RequestParam org.springframework.util.MultiValueMap<String, String> params,
+                  @RequestHeader org.springframework.http.HttpHeaders headers,
+                  @RequestHeader org.springframework.util.LinkedMultiValueMap<String, String> values,
+                  @RequestParam("filter") org.springframework.util.MultiValueMap<String, String> filter) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost:8080" })).toBe(
+      "### SearchController.search\nGET http://localhost:8080/search?filter={{filter}}\n",
+    );
+  });
+
   it("encodes literal query parameters without escaping request variables", () => {
     const [controller] = springControllers(`@RestController
 class SearchController {
@@ -195,6 +209,16 @@ class SearchController {
     expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost:8080" })).toBe(
       "### SearchController.search\nGET http://localhost:8080/search?lang%2Bid=C%2B%2B%20%231&q={{q}}&tag=R%26D\n",
     );
+  });
+
+  it("keeps DTO properties whose names are inherited from Object.prototype", () => {
+    const file = parseSource(`record Payload(String constructor, Details details) {}
+class Details {
+  public int valueOf;
+  public boolean __proto__;
+}`);
+    const body = skeleton("Payload", (name) => file.classes.find((c) => c.name === name) ?? null);
+    expect(JSON.stringify(body)).toBe('{"constructor":"","details":{"valueOf":0,"__proto__":false}}');
   });
 
   it("renders requests with path variables, query and JSON body", () => {
@@ -595,6 +619,20 @@ server.servlet.context-path=/v1\\u0032`);
     );
   });
 
+  it("reads Spring Boot's classpath config directory before the resource root for base and profile files", async () => {
+    const dir = "/ws/api/src/main/resources";
+    const files: Record<string, string> = {
+      [`${dir}/application.properties`]: "server.port=7000\nserver.servlet.context-path=/root\n",
+      [`${dir}/config/application.properties`]: "spring.profiles.active=dev\nserver.servlet.context-path=/api\n",
+      [`${dir}/application-dev.properties`]: "server.port=8000\n",
+      [`${dir}/config/application-dev.yml`]: "server:\n  port: 9100\n",
+    };
+    const fs: SourceReader = { read: async (p) => files[p] ?? null };
+    const source = "/ws/api/src/main/java/a/A.java";
+    expect(await findHost(source, "/ws", fs)).toBe("http://localhost:9100/api");
+    expect(await findHost(source, "/ws", fs, false)).toBe("http://localhost:7000/root");
+  });
+
   it("looks in the module's src/main/resources", async () => {
     const files: Record<string, string> = {
       "/ws/api/src/main/resources/application.yml": "server:\n  port: 8001\n",
@@ -662,6 +700,14 @@ server.servlet.context-path=/v1\\u0032`);
 });
 
 describe("body types from other files", () => {
+  it("uses JSON strings for byte arrays but keeps boxed and nested arrays as lists", () => {
+    const java = parseSource("record Upload(byte[] data, Byte[] boxed, int[] counts, byte[][] parts) {}");
+    const kotlin = parseSource("data class Attachment(val bytes: ByteArray?, val counts: IntArray)");
+    const lookup = (name: string) => [...java.classes, ...kotlin.classes].find((c) => c.name === name) ?? null;
+    expect(skeleton("Upload", lookup)).toEqual({ data: "", boxed: [], counts: [], parts: [] });
+    expect(skeleton("Attachment", lookup)).toEqual({ bytes: "", counts: [] });
+  });
+
   it("follows the import to the same source root, then the controller's directory", async () => {
     const files: Record<string, string> = {
       "/p/src/main/java/com/example/demo/dto/CreateUser.java":

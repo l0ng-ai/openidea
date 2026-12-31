@@ -241,6 +241,7 @@ fn read_status(wc: &dyn Backend) -> IdeResult<(Vec<FileStatus>, BTreeSet<String>
                 unstaged: Some(ChangeKind::Deleted),
                 renamed_from: None,
                 dir: false,
+                staged_version: None,
             });
         }
     }
@@ -400,6 +401,7 @@ pub(crate) fn changes(
             old_path,
             repo: None,
             read_only: false,
+            accept: None,
         };
         if is_folder(&path) {
             // A folder copied or moved here is one row.
@@ -659,6 +661,7 @@ pub(crate) fn turn_changes(
             old_path: status.renamed_from,
             repo: None,
             read_only: false,
+            accept: None,
         });
     }
     out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));

@@ -143,6 +143,10 @@ With the caret in the reported loop, `⌥⏎` / `Alt+Enter` offers **Replace wit
 
 The check reads only the syntax tree and does not depend on jdtls.
 
+### 'long' literal ending with 'l' instead of 'L'
+
+Reports a `long` literal that ends with a lowercase `l`, such as `100l`, since the letter is easily read as the digit one. **Replace 'l' with 'L'** (Alt+Enter) writes `100L`. The check reads only the syntax tree.
+
 ### Unnecessary code block
 
 Reports a block statement written directly inside a method, constructor, initializer or lambda body, or directly after a `case` or `default` label of a `switch` statement, such as `{ int x = 1; x++; }` inside a method, since its braces can be removed: `int x = 1; x++;`. Blocks that are the body of an `if`, `else`, loop, `try`, `catch`, `finally`, `synchronized`, method, constructor, initializer, lambda or `switch` rule, labeled blocks, incomplete code, and blocks that declare a variable or local class whose name the enclosing block also declares, or uses after the block, are left alone. **Unwrap block** (Alt+Enter) replaces the block and its braces with the statements inside, keeping comments and indentation. With **Ignore branches of 'switch' statements** on, blocks directly after a `case` or `default` label are not reported. The inspection is on by default at the INFORMATION level, shown as a hint (the `none` level); the check reads only the syntax tree.
@@ -153,7 +157,7 @@ Reports a local variable declaration or field that declares more than one variab
 
 ### 'default' not last case in 'switch'
 
-Reports a `default` label in a `switch` statement when another case label comes after it. With arrow rules, **Make 'default' the last case** (Alt+Enter) moves the rule to the end of the switch. With `default:` labels the fix is offered only when the branch before the next label ends with a direct `break` or `yield` statement, the branch before `default` also does when another label precedes it, and the last branch ends with `break`, `return`, `throw`, `continue` or `yield`, so moving `default` cannot change which branch runs; the move takes the text from `default` up to the next label, comments included. Switch expressions, `when` guards, incomplete switches and switches with syntax errors are not checked. The check reads only the syntax tree.
+Reports a `default` label in a `switch` statement when another case label comes after it. With arrow rules, **Make 'default' the last case** (Alt+Enter) moves the rule to the end of the switch. With `default:` labels the fix is offered only when the branch before the next label ends with a direct `break` or `yield` statement, the branch before `default` also does when another label precedes it, and the last branch ends with `break`, `return`, `throw`, `continue` or `yield`, so moving `default` cannot change which branch runs; the move takes the text from `default` up to the next label, comments included. The fix isn't offered either when the moved `default:` branch and a later branch use the same variable name and one of them declares it for the whole switch. Switch expressions, `when` guards, incomplete switches and switches with syntax errors are not checked. The check reads only the syntax tree.
 
 ### Missorted modifiers
 
@@ -166,6 +170,10 @@ With **Check annotation order** on (the default), annotations after keyword modi
 ### Text label in 'switch' statement
 
 Reports a statement label written directly inside a `switch` statement, such as `case 1: loop: for (...) { … }` or `case 1: case2: break;`, since it is often a typo for a `case` label or an accidental jump target. Only statements that are direct children of the `switch` body are reported: a label inside a block or another nested statement, such as `case 1: { inner: ... }`, is left alone. Classic `switch` statements are checked only: arrow rules, switch expressions, `when` guards, incomplete switches and switches with syntax errors are not. A label that a nested `break label` still uses is reported too, as in JetBrains. There is no quick fix. The check reads only the syntax tree.
+
+### C-style array declaration
+
+Reports array brackets written after a variable name or a method's parameter list, such as `String args[]` or `int sizes()[]`. **Replace with Java-style array declaration** (Alt+Enter) moves them after the type: `String[] args`, `int[] sizes()`. Variables declared together share the type: `int a[], b[];` becomes `int[] a, b;`, while `int a[], b;` is split into `int[] a;` and `int b;`. Turn on **Ignore C-style declarations in variables** under **Settings › Editor › Inspections** to report only methods. Record components and varargs parameters, where such brackets don't compile, and incomplete code are left alone. While it is on, java-analyzer's own `c-style-array` check shows only in Inspect Code. The check reads only the syntax tree.
 
 ## Run and test
 
@@ -239,6 +247,8 @@ Navigation between MyBatis mapper interfaces and their XML statements is not par
 **New › Resource Bundle** in the Project tool window creates the `.properties` files of a bundle together. Enter the **Base name** (`i18n/messages` puts them in a subfolder) and the locales, for example `en, de, pt_BR`. This creates `messages.properties` for the default locale and one `messages_<locale>.properties` for each of the others. Locales that other bundles in the project use are offered below the field. **Use XML-based properties files** creates `.xml` files instead.
 
 To add locales to a bundle, enter its base name and the new locales. Files that already exist are not changed. Select the XML option for a bundle of XML files.
+
+A key that other files of the bundle do not have is highlighted in the `.properties` editor, for example `Property 'greeting' is missing translations in: de, fr`. `messages_pt_BR.properties` need not repeat a key that `messages_pt.properties` has. This is the **Property is incomplete** [inspection](/en/guide/inspections). **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Add missing translation** copies the entry to the file you choose and selects its value there, ready to be translated. In a file with sorted keys the entry goes to its place, otherwise after the last one. Bundles of XML files are not checked.
 
 ## Limitations
 

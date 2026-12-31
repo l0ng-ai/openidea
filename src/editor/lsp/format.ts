@@ -290,6 +290,50 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
   return applyFormatChanges(target, state.doc, changes, opts);
 }
 
+/**
+ * Applying tens of thousands of edits to a single long line (e.g. a minified JSON file) triggers
+ * O(E * L) line slicing inside CodeMirror's `ChangeSet.apply`. Above this many changes on one
+ * line, merge that line's changes in a single linear pass before dispatching.
+ */
+const COALESCE_LINE_EDITS_THRESHOLD = 64;
+
+function coalesceLongLineChanges(doc: Text, changes: readonly Change[]): Change[] {
+  if (changes.length <= COALESCE_LINE_EDITS_THRESHOLD) return [...changes];
+  const out: Change[] = [];
+  let i = 0;
+  while (i < changes.length) {
+    const first = changes[i]!;
+    const line = doc.lineAt(first.from);
+    if (first.to > line.to) {
+      out.push(first);
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    while (j < changes.length && changes[j]!.to <= line.to) j++;
+    const count = j - i;
+    if (count <= COALESCE_LINE_EDITS_THRESHOLD) {
+      for (let k = i; k < j; k++) out.push(changes[k]!);
+    } else {
+      const from = first.from;
+      const to = changes[j - 1]!.to;
+      const slice = doc.sliceString(from, to);
+      const parts: string[] = [];
+      let pos = from;
+      for (let k = i; k < j; k++) {
+        const c = changes[k]!;
+        if (c.from > pos) parts.push(slice.slice(pos - from, c.from - from));
+        parts.push(c.insert);
+        pos = c.to;
+      }
+      if (to > pos) parts.push(slice.slice(pos - from, to - from));
+      out.push({ from, to, insert: parts.join("") });
+    }
+    i = j;
+  }
+  return out;
+}
+
 function applyFormatChanges(
   target: EditorView | DocumentAttachment,
   doc: Text,
@@ -304,10 +348,17 @@ function applyFormatChanges(
       );
     return NOTHING;
   }
+  const appliedChanges = coalesceLongLineChanges(doc, changes);
   const annotations = [isolateHistory.of("full")];
-  if ("context" in target) target.edit(changes, "format.reformat", annotations);
-  else dispatchKeepingCaretRow(target, { changes, userEvent: "format.reformat", annotations, scrollIntoView: false });
-  return { applied: true, changes: changes.length, lines: formattedLines(doc, changes) };
+  if ("context" in target) target.edit(appliedChanges, "format.reformat", annotations);
+  else
+    dispatchKeepingCaretRow(target, {
+      changes: appliedChanges,
+      userEvent: "format.reformat",
+      annotations,
+      scrollIntoView: false,
+    });
+  return { applied: true, changes: appliedChanges.length, lines: formattedLines(doc, appliedChanges) };
 }
 
 /**

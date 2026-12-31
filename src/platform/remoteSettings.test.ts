@@ -38,7 +38,7 @@ const local = {
   appearance: { theme: "dark" },
   editor: { fontSize: 19, tabSize: 8 },
   terminal: { fontSize: 18, shellPath: "/local" },
-  agents: { fitWindowWidth: true, newTaskApprovals: "ask" },
+  agents: { conversationWidth: "wide", newTaskApprovals: "ask" },
 };
 const remote = {
   keymap: "intellij-linux",
@@ -48,7 +48,7 @@ const remote = {
   appearance: { theme: "light" },
   editor: { fontSize: 13, tabSize: 2 },
   terminal: { fontSize: 13, shellPath: "/remote" },
-  agents: { fitWindowWidth: false, newTaskApprovals: "bypass", mcpServers: { docs: { command: "npx" } } },
+  agents: { conversationWidth: "normal", newTaskApprovals: "bypass", mcpServers: { docs: { command: "npx" } } },
 };
 const served = new Set(["settings_get", "settings_set", "project_current", "project_rename", "workspace_update"]);
 let invoke: ReturnType<typeof vi.fn>;
@@ -179,6 +179,20 @@ describe("remote client settings", () => {
       expect(remoteRouting("settings_set", { scope: "global", key }, served)).toBe("remote");
     },
   );
+  it("keeps a remote window's Docker choice on the host", async () => {
+    const value = JSON.stringify({ engine: "podman", executable: "/opt/podman" });
+    await call(commands.settingsSet("global", "docker", value));
+    expect(invoke).not.toHaveBeenCalledWith("settings_set", expect.anything(), undefined);
+    expect(invoke).toHaveBeenCalledWith(
+      "remote_invoke",
+      expect.objectContaining({ cmd: "settings_set", args: JSON.stringify({ scope: "global", key: "docker", value }) }),
+      undefined,
+    );
+  });
+  it("never writes the host's SSH configurations to this computer (#15775)", async () => {
+    await call(commands.settingsSet("global", "ssh.configs", "[]"));
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "settings_set")).toEqual([]);
+  });
   it("writes the backend idle timeout only on the remote host, regardless of MCP support", async () => {
     const args = { scope: "global", key: "remoteDevelopment.idleTimeoutMinutes", value: "45" };
     await call(commands.settingsSet("global", args.key, args.value));
@@ -537,7 +551,7 @@ describe("remote client settings", () => {
       ...local,
       editor: { fontSize: 19, tabSize: 2 },
       terminal: { fontSize: 18, shellPath: "/remote" },
-      agents: { fitWindowWidth: true, newTaskApprovals: "bypass", mcpServers: { docs: { command: "npx" } } },
+      agents: { conversationWidth: "wide", newTaskApprovals: "bypass", mcpServers: { docs: { command: "npx" } } },
     });
     expect(invoke).toHaveBeenCalledWith("settings_get_global", {}, undefined);
   });

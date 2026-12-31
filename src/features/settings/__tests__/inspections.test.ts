@@ -190,6 +190,7 @@ describe("inspections tree", () => {
       "builtin:python-comparison-with-none",
       "builtin:python-list-creation",
       "builtin:python-incorrect-docstring",
+      "builtin:python-missing-docstring",
       "builtin:python-nested-decorators",
       "builtin:python-dict-creation",
       "builtin:python-shadowing-builtins",
@@ -234,9 +235,11 @@ describe("inspections tree", () => {
       "builtin:regexp-repeated-space",
       "builtin:regexp-duplicate-character-in-class",
       "builtin:regexp-suspicious-back-reference",
+      "builtin:regexp-octal-escape",
       "builtin:regexp-single-char-alternation",
       "builtin:regexp-unnecessary-non-capturing-group",
       "builtin:regexp-redundant-escape",
+      "builtin:regexp-simplifiable",
       "builtin:regexp-unexpected-anchor",
     ]);
     expect(find(tree, "group:HTML")!.children.map((n) => n.id)).toEqual([
@@ -257,11 +260,13 @@ describe("inspections tree", () => {
       JAVA_SERIAL_VERSION_INSPECTION,
       "builtin:java-unnecessary-label-on-break-statement",
       "builtin:java-for-loop-replaceable-by-while",
+      "builtin:java-long-literal-lowercase-l",
       "builtin:java-unnecessary-block-statement",
       "builtin:java-multiple-variables-in-declaration",
       "builtin:java-default-not-last-case-in-switch",
       "builtin:java-missorted-modifiers",
       "builtin:java-text-label-in-switch-statement",
+      "builtin:java-c-style-array-declaration",
     ]);
     // A server of several languages appears under each, as the same inspection.
     expect(find(tree, "JavaScript/lsp:typescript-language-server")!.description).toContain("TypeScript, JavaScript");
@@ -297,8 +302,11 @@ describe("inspections tree", () => {
     expect(checkState(o, f401)).toBe("on");
     expect(checkState(o, e501)).toBe("off");
     o = setEnabled(o, python, true, tree);
-    // The Python group has an inspection that is off by default, so turning it on records that one.
-    expect(o).toEqual({ "builtin:python-augment-assignment": { enabled: true } });
+    // The Python group has inspections that are off by default, so turning it on records them.
+    expect(o).toEqual({
+      "builtin:python-augment-assignment": { enabled: true },
+      "builtin:python-missing-docstring": { enabled: true },
+    });
     expect(checkState(o, python)).toBe("on");
   });
 

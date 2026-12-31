@@ -152,6 +152,17 @@ it("carries the unnecessary backslash inspection over", () => {
   expect(result.unmapped).toEqual([]);
 });
 
+it("carries the missing or empty docstring inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="PyMissingOrEmptyDocstringInspection" enabled="true" level="WEAK WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:python-missing-docstring": { enabled: true, severity: "weakWarning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
 it("carries the Python redundant semicolon inspection over", () => {
   const xml =
     '<profile version="1.0"><option name="myName" value="Default" />' +
@@ -313,6 +324,17 @@ it("carries the consecutive spaces inspection over", () => {
   expect(result.unmapped).toEqual([]);
 });
 
+it("carries the simplifiable regular expression inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="RegExpSimplifiable" enabled="false" level="WARNING" enabled_by_default="false" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:regexp-simplifiable": { enabled: false, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
 it("carries the suspicious back reference inspection over", () => {
   const xml =
     '<profile version="1.0"><option name="myName" value="Default" />' +
@@ -353,6 +375,17 @@ it("carries the redundant character escape inspection over", () => {
   expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
     "builtin:regexp-redundant-escape": { enabled: false, severity: "warning" },
   });
+});
+
+it("carries the octal escape inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="RegExpOctalEscape" enabled="true" level="WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:regexp-octal-escape": { enabled: true, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
 });
 
 it("carries the unexpected anchor inspection over", () => {
@@ -541,6 +574,17 @@ it("carries the division by zero inspection over", () => {
   expect(result.unmapped).toEqual([]);
 });
 
+it("carries the lowercase 'long' suffix inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="LongLiteralsEndingWithLowercaseL" enabled="false" level="WARNING" enabled_by_default="false" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toMatchObject({
+    "builtin:java-long-literal-lowercase-l": { enabled: false },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
 it("carries the unnecessary label on break statement inspection over", () => {
   const xml =
     '<profile version="1.0"><option name="myName" value="Default" />' +
@@ -549,6 +593,22 @@ it("carries the unnecessary label on break statement inspection over", () => {
   expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
     "builtin:java-unnecessary-label-on-break-statement": { enabled: true, severity: "warning" },
   });
+});
+
+it("carries the C-style array declaration inspection and its option over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="CStyleArrayDeclaration" enabled="true" level="WEAK WARNING" enabled_by_default="true">' +
+    '<option name="ignoreVariables" value="true" /></inspection_tool></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:java-c-style-array-declaration": {
+      enabled: true,
+      severity: "weakWarning",
+      options: { ignoreVariables: true },
+    },
+  });
+  expect(result.unmapped).toEqual([]);
 });
 
 it("carries the unnecessary stop statement inspection over", () => {
@@ -646,6 +706,17 @@ it("carries the trailing spaces in property inspection over", () => {
   const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
   expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
     "builtin:properties-trailing-spaces": { enabled: true, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the incomplete property inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="IncompleteProperty" enabled="false" level="ERROR" enabled_by_default="false"><suffixes>en,fr</suffixes></inspection_tool></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:properties-incomplete": { enabled: false, severity: "error" },
   });
   expect(result.unmapped).toEqual([]);
 });
@@ -763,6 +834,17 @@ it("carries the overwritten property inspection over", () => {
   const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
   expect(Object.fromEntries(result.writes)["inspections.default"]).toMatchObject({
     "builtin:css-overwritten-property": { enabled: false },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the missing generic font family inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="CssNoGenericFontName" enabled="false" level="WARNING" enabled_by_default="false" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toMatchObject({
+    "builtin:css-generic-font-family": { enabled: false },
   });
   expect(result.unmapped).toEqual([]);
 });

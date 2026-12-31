@@ -9,10 +9,13 @@ import {
   CUCUMBER_UNDEFINED_STEP_INSPECTION,
   GRADLE_CATALOG_REFERENCE_INSPECTION,
   HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION,
+  JAVA_C_STYLE_ARRAY_DECLARATION_INSPECTION,
   JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_INSPECTION,
+  JAVA_LONG_LITERAL_LOWERCASE_L_INSPECTION,
   JAVA_MISSORTED_MODIFIERS_INSPECTION,
   HTML_EXTRA_CLOSING_TAG_INSPECTION,
   HTML_REQUIRED_TITLE_ELEMENT_INSPECTION,
+  CSS_GENERIC_FONT_FAMILY_INSPECTION,
   CSS_OVERWRITTEN_PROPERTY_INSPECTION,
   CSS_REDUNDANT_UNIT_INSPECTION,
   HTML_DEPRECATED_TAG_INSPECTION,
@@ -34,6 +37,7 @@ import {
   MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION,
   MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION,
   PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION,
+  PROPERTIES_INCOMPLETE_INSPECTION,
   PROPERTIES_TRAILING_SPACES_INSPECTION,
   PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION,
   PHP_UNNECESSARY_ELSE_BRANCH_INSPECTION,
@@ -45,9 +49,11 @@ import {
   REGEXP_REPEATED_SPACE_INSPECTION,
   REGEXP_DUPLICATE_CHARACTER_INSPECTION,
   REGEXP_SUSPICIOUS_BACK_REFERENCE_INSPECTION,
+  REGEXP_OCTAL_ESCAPE_INSPECTION,
   REGEXP_SINGLE_CHAR_ALTERNATION_INSPECTION,
   REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_INSPECTION,
   REGEXP_REDUNDANT_ESCAPE_INSPECTION,
+  REGEXP_SIMPLIFIABLE_INSPECTION,
   REGEXP_UNEXPECTED_ANCHOR_INSPECTION,
   SPELLING_INSPECTION,
   YAML_RECURSIVE_ALIAS_INSPECTION,
@@ -66,10 +72,12 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["PyPackageRequirementsInspection", PYTHON_REQUIREMENTS_INSPECTION],
   ["SerializableHasSerialVersionUIDField", JAVA_SERIAL_VERSION_INSPECTION],
   ["ForLoopReplaceableByWhile", JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_INSPECTION],
+  ["LongLiteralsEndingWithLowercaseL", JAVA_LONG_LITERAL_LOWERCASE_L_INSPECTION],
   // JetBrains profiles store the shortName, while the auto-map below only generates `MissortedModifiersInspection`.
   ["MissortedModifiers", JAVA_MISSORTED_MODIFIERS_INSPECTION],
   // The short name does not end in "Inspection", so the `${suppressId}Inspection` mapping below misses it.
   ["TextLabelInSwitchStatement", JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_INSPECTION],
+  ["CStyleArrayDeclaration", JAVA_C_STYLE_ARRAY_DECLARATION_INSPECTION],
   // Its suppressId is UnnecessaryCodeBlock while the profile names the class UnnecessaryBlockStatementInspection
   // (shortName UnnecessaryBlockStatement), so the `${suppressId}Inspection` mapping below does not match it.
   ["UnnecessaryBlockStatementInspection", JAVA_UNNECESSARY_BLOCK_STATEMENT_INSPECTION],
@@ -82,9 +90,11 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["RegExpRepeatedSpace", REGEXP_REPEATED_SPACE_INSPECTION],
   ["RegExpDuplicateCharacterInClass", REGEXP_DUPLICATE_CHARACTER_INSPECTION],
   ["RegExpSuspiciousBackref", REGEXP_SUSPICIOUS_BACK_REFERENCE_INSPECTION],
+  ["RegExpOctalEscape", REGEXP_OCTAL_ESCAPE_INSPECTION],
   ["RegExpSingleCharAlternation", REGEXP_SINGLE_CHAR_ALTERNATION_INSPECTION],
   ["RegExpUnnecessaryNonCapturingGroup", REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_INSPECTION],
   ["RegExpRedundantEscape", REGEXP_REDUNDANT_ESCAPE_INSPECTION],
+  ["RegExpSimplifiable", REGEXP_SIMPLIFIABLE_INSPECTION],
   ["RegExpUnexpectedAnchor", REGEXP_UNEXPECTED_ANCHOR_INSPECTION],
   ["TomlUnresolvedReference", GRADLE_CATALOG_REFERENCE_INSPECTION],
   ["CucumberUndefinedStep", CUCUMBER_UNDEFINED_STEP_INSPECTION],
@@ -102,6 +112,7 @@ const BY_SHORT_NAME = new Map<string, string>([
   // Its short name already ends in "Inspection", which the auto-map below would double.
   ["PhpTraditionalSyntaxArrayLiteralInspection", PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION],
   ["TrailingSpacesInProperty", PROPERTIES_TRAILING_SPACES_INSPECTION],
+  ["IncompleteProperty", PROPERTIES_INCOMPLETE_INSPECTION],
   ["HtmlExtraClosingTag", HTML_EXTRA_CLOSING_TAG_INSPECTION],
   ["HtmlRequiredTitleElement", HTML_REQUIRED_TITLE_ELEMENT_INSPECTION],
   // This short name does not end in "Inspection", so the `${suppressId}Inspection` mapping below misses it.
@@ -111,6 +122,7 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["HtmlMissingClosingTag", HTML_MISSING_CLOSING_TAG_INSPECTION],
   ["CssRedundantUnit", CSS_REDUNDANT_UNIT_INSPECTION],
   ["CssOverwrittenProperties", CSS_OVERWRITTEN_PROPERTY_INSPECTION],
+  ["CssNoGenericFontName", CSS_GENERIC_FONT_FAMILY_INSPECTION],
   // The short name already ends in "Inspection": the suppressId rule below would append a second one.
   ["PhpUnnecessaryDoubleQuotesInspection", PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION],
   // Its short name already ends in "Inspection", which the `${suppressId}Inspection` mapping below would double.

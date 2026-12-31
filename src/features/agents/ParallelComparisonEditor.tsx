@@ -41,7 +41,7 @@ import { canSend, emptyDraft } from "./composerModel";
 import { AgentFontZoomIndicator } from "./AgentFontZoomIndicator";
 import { useAgentFontZoomSurface } from "./fontZoom";
 import { branchLabel, compareKey, isBusy, isInterrupted, sessionKey } from "./model";
-import { ComparisonChangesView, useChangesRefresh } from "./session/ChangesTab";
+import { acceptNotice, ComparisonChangesView, useChangesRefresh } from "./session/ChangesTab";
 import { QuestionCard, type QuestionAnswer } from "./session/QuestionForm";
 import { Stream } from "./session/Stream";
 import { SubmitButton } from "./SubmitButton";
@@ -403,21 +403,7 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
           ? await swapAcceptedChanges(acceptedTask.id, target.id, null)
           : await acceptChanges(target.id, null);
       const undo = [{ label: tx("Undo Accept"), run: () => void handleUnaccept(target) }];
-      if (outcome.skipped.length > 0) {
-        const skippedNames = outcome.skipped.map((s) => s.path).join(", ");
-        notifications().notify({
-          level: "warning",
-          title: tx("Changes accepted, some files kept"),
-          body: tx`You changed them yourself, accept them by hand: ${skippedNames}.`,
-          actions: undo,
-        });
-      } else {
-        notifications().notify({
-          level: "info",
-          title: tx("Changes accepted"),
-          actions: undo,
-        });
-      }
+      notifications().notify({ ...acceptNotice(outcome), actions: undo });
     } catch (e) {
       notifications().notify({
         level: "error",

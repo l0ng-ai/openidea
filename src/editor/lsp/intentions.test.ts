@@ -124,6 +124,38 @@ describe("⌥↵ popup timing", () => {
     expect((popup as { items: unknown[] }).items).toHaveLength(1);
   });
 
+  it("leaves out java-analyzer's fixes for C-style arrays, which the built-in inspection has too", async () => {
+    vi.useFakeTimers();
+    const view = editor("class A { int a[]; }\n", 15, "/p/A.java");
+    const problem = (code: string): Diagnostic => ({
+      range: { start: { line: 0, col: 15 }, end: { line: 0, col: 17 } },
+      severity: "hint",
+      message: code,
+      source: "java-analyzer",
+      code,
+    });
+    const fix = (title: string, code: string) => ({
+      ...resolved,
+      title,
+      kind: "quickfix",
+      edit: null,
+      diagnostics: [problem(code)],
+    });
+    lspCodeActionQuery.mockResolvedValue(
+      queryAnswer([
+        fix("Move `[]` to the type", "c-style-array"),
+        fix("Suppress `CStyleArrayDeclaration` for field", "c-style-array"),
+        fix("Remove the field", "unused-private-member"),
+        { ...resolved, edit: null },
+      ]),
+    );
+    await showIntentions(view);
+    const labels = (useLspPopup.getState().popup as { items: { label: string }[] }).items.map((i) => i.label);
+    expect(labels).toContain("Remove the field");
+    expect(labels).toContain("Introduce local variable");
+    expect(labels.filter((l) => /\[\]|CStyleArray/.test(l))).toEqual([]);
+  });
+
   it("asks the line's errors alongside the caret's actions instead of after them", async () => {
     vi.useFakeTimers();
     const view = editor("val order: Order\n", 4);

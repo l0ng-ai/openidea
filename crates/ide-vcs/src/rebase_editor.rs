@@ -72,6 +72,7 @@ pub enum RebaseTodoRow {
 }
 
 // Git removes the saved drafts when it removes its rebase state.
+const COMMENT_MARKER: &str = "rebase-merge/openidea-comments";
 const EDITOR_MARKER: &str = "rebase-merge/openidea-editor";
 const EDITOR_COMMENT: &str = "\u{1}";
 const EDITOR_COMMENT_CONFIG: &str = "core.commentChar=\u{1}";
@@ -97,6 +98,47 @@ rm -- "$dir/reply"
 "#;
 
 impl Repo {
+    /// Protect message lines starting with the repository's comment character. Git must
+    /// use the same prefix for generated conflict notes and for cleanup after Continue.
+    pub(crate) fn run_rebase<T>(&self, args: &[&str], run: impl FnOnce(&[&str]) -> IdeResult<T>) -> IdeResult<T> {
+        let marker = self.git_dir.join(COMMENT_MARKER);
+        let starting = crate::refs::rebase_dir(&self.git_dir).is_none();
+        if !starting && !marker.is_file() {
+            // External and older rebases retain their original comment convention.
+            // Rebases with an editor track it separately with their saved drafts.
+            return run(args);
+        }
+        let mut command = vec!["-c", EDITOR_COMMENT_CONFIG];
+        command.extend_from_slice(args);
+        let result = run(&command);
+        if starting && self.git_dir.join("rebase-merge").is_dir() {
+            fs::write(marker, [])?;
+        }
+        self.drop_private_notes()?;
+        result
+    }
+
+    /// Removes the comment lines Git left in the message of a stopped commit. Continue in the
+    /// IDE strips them anyway; in a terminal they would no longer be comments and get committed.
+    fn drop_private_notes(&self) -> IdeResult<()> {
+        // Continue commits the second one after a conflict.
+        for name in ["MERGE_MSG", "rebase-merge/message"] {
+            let path = self.git_dir.join(name);
+            let message = match fs::read(&path) {
+                Ok(message) => message,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let lines = message.split_inclusive(|b| *b == b'\n');
+            let kept: Vec<_> = lines.filter(|line| !line.starts_with(EDITOR_COMMENT.as_bytes())).collect();
+            let kept = kept.concat();
+            if kept.len() != message.len() {
+                fs::write(path, kept)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn rebase_editor_operation(
         &self,
         operation: RebaseEditorOperation,
@@ -250,6 +292,9 @@ impl Repo {
                 }
             }
         });
+        if private_comments {
+            self.drop_private_notes()?;
+        }
         if let Some(error) = editor_error.into_inner() {
             return Err(error);
         }

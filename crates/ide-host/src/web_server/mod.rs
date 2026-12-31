@@ -373,6 +373,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
     }));
     host.mcp.set_stdio_link(base.join("bin").join("openidea-server"));
     host.mcp_background.serve_none();
+    host.claude_ide.enable(&host);
     host.mcp.apply(&host);
 
     if let Some(root) = std::env::var_os(crate::trust::TRUSTED_ROOT_ENV)

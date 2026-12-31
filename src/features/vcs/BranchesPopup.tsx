@@ -25,6 +25,7 @@ import {
   T,
 } from "@/ui";
 import { useRowHeight } from "@/ui/density";
+import { treeRowInset } from "@/ui/TreeRowBody";
 import { isGitActionArgument, useGitBranchActions } from "@/workbench/gitActions";
 import type { PopupAnchor } from "@/ui/Popup";
 import { isSubmenuAim, type MenuPointer } from "@/ui/menuAim";
@@ -457,8 +458,9 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
     [tagTarget, repoHasTags, tags],
   );
   useEffect(() => {
-    if (live) void loadBranches().catch(() => undefined);
-  }, [root, live]);
+    // A phone reuses the list read for the same refs: it is large for its link.
+    if (live) void loadBranches(!phone).catch(() => undefined);
+  }, [root, live, phone]);
   useEffect(() => {
     if (!root || live || fallback) return;
     let active = true;
@@ -1078,8 +1080,11 @@ function MultiRepoPanel({
 }
 
 function branchIndent(depth: number) {
-  // Leave room for the row controls while keeping each deeper level indented.
-  return depth ? { paddingInlineStart: `min(${depth * INDENT}px, ${(30 * depth) / (depth + 3)}%)` } : undefined;
+  if (!depth) return;
+  // A folder's chevron hangs one column before its icon. Reserve that column
+  // for every sibling, still leaving room for the controls in a narrow popup.
+  const columns = depth + 1;
+  return { paddingInlineStart: treeRowInset(depth, INDENT, `${(30 * columns) / (columns + 3)}%`, INDENT) };
 }
 
 function RepoRowView({

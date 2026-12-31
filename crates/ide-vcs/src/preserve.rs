@@ -42,7 +42,16 @@ pub(crate) fn save(r: &Repo, message: &str) -> IdeResult<()> {
     save_locked(r, message).map(|_| ())
 }
 
+/// Whether an operation waits for its conflicts. A bisect only moves HEAD and keeps nothing in the index.
+fn stopped_operation(r: &Repo) -> IdeResult<bool> {
+    Ok(r.operation()?.is_some_and(|operation| operation != "bisect"))
+}
+
 fn save_locked(r: &Repo, message: &str) -> IdeResult<Option<Saved>> {
+    // Stashing staged conflict resolutions resets the index and can erase MERGE_HEAD.
+    if stopped_operation(r)? {
+        return Err(IdeError::invalid("Another Git operation is in progress."));
+    }
     if r.git_dir.join(MARKER).exists() {
         // Changes saved by an operation still in progress stay where they are; those of
         // one concluded outside the IDE come back first.
@@ -544,7 +553,7 @@ fn restore_saved(r: &Repo, batch: Option<&str>) -> IdeResult<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    if r.operation()?.is_some() || !unmerged_paths(r)?.is_empty() {
+    if stopped_operation(r)? || !unmerged_paths(r)?.is_empty() {
         return Ok(());
     }
     let saved = saved.trim();

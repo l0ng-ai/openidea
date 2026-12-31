@@ -251,11 +251,14 @@ function argumentsOf(call: SyntaxNode): SyntaxNode[] | null {
   return args.some((a) => a.name === "SpreadArgument" || a.name === "NamedArgument") ? null : args;
 }
 
-/** The leaf tokens of `node`, so that `$a[ 'k' ]` and `$a['k']` compare equal. */
-function tokens(node: SyntaxNode, doc: Text): string {
+/** The tokens of `node`, so that `$a[ 'k' ]` and `$a['k']` compare equal. */
+export function tokens(node: SyntaxNode, doc: Text): string {
   const out: string[] = [];
   node.cursor().iterate((ref) => {
-    if (!ref.node.firstChild) out.push(doc.sliceString(ref.from, ref.to));
+    // The tree has the variables and escapes in a string, but not the text between them.
+    const whole = ref.name === "String";
+    if (whole || !ref.node.firstChild) out.push(doc.sliceString(ref.from, ref.to));
+    return !whole;
   });
   return out.join(" ");
 }

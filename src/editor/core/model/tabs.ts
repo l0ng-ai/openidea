@@ -479,7 +479,11 @@ export function moveTab(
   const tab = src.tabs.find((t) => t.id === tabId);
   if (!tab) return s;
   const place = (tabs: Tab[], at: number): Tab[] => {
-    const moved = pin === undefined ? tab : { ...tab, pinned: pin, preview: pin ? false : tab.preview };
+    // The destination keeps its own preview; the tab moved in becomes a regular one.
+    const pinned = pin ?? tab.pinned;
+    const preview = tab.preview && !pinned && !tabs.some((t) => t.preview);
+    const moved = pin === undefined && preview === tab.preview ? tab : { ...tab, pinned, preview };
+
     const pins = tabs.filter((t) => t.pinned).length;
     const clamped = Math.max(0, Math.min(at, tabs.length));
     tabs.splice(pin === undefined ? clamped : pin ? Math.min(clamped, pins) : Math.max(clamped, pins), 0, moved);

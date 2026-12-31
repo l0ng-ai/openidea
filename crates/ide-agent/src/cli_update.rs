@@ -69,6 +69,7 @@ pub(crate) fn package(id: &str) -> Option<&'static str> {
         "auggie" => "@augmentcode/auggie",
         "qoder" => "@qoder-ai/qodercli",
         "codebuddy" => "@tencent-ai/codebuddy-code",
+        "deepcode" => "@vegamo/deepcode-cli",
         "omp" => "@oh-my-pi/pi-coding-agent",
         _ => return None,
     })

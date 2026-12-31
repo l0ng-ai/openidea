@@ -610,6 +610,46 @@ describe("Diff & Merge colors", () => {
   });
 });
 
+describe("Database colors (#11741)", () => {
+  it("lists Null data and Alternating row color, with a scheme's defaults, and sets their backgrounds", () => {
+    _setSchemeSource(readFileSync("src/styles/tokens.css", "utf8"));
+    try {
+      act(() => stage("editor.colorScheme", "global", "editor.colorScheme", "dark"));
+      schemePage("editor.colorScheme.database");
+      const tree = screen.getByRole("tree", { name: "Color scheme attributes" });
+      expect(
+        within(tree)
+          .getAllByRole("treeitem")
+          .map((item) => item.textContent),
+      ).toEqual(["Null data", "Alternating row color"]);
+
+      act(() => fireEvent.click(within(screen.getByLabelText("Color scheme preview")).getAllByText("<null>")[0]!));
+      expect(within(tree).getByRole("treeitem", { name: "Null data", selected: true })).toBeInTheDocument();
+      expect(screen.getByRole("checkbox", { name: "Italic" })).toBeChecked();
+      expect(screen.getByRole("textbox", { name: "Foreground hex" })).toHaveValue("#8c8f95");
+      expect(screen.getByRole("checkbox", { name: "Background" })).not.toBeChecked();
+      act(() => fireEvent.click(screen.getByRole("checkbox", { name: "Background" })));
+      act(() =>
+        fireEvent.change(screen.getByRole("textbox", { name: "Background hex" }), { target: { value: "#5a4a00" } }),
+      );
+      expect(value("colorOverrides")).toEqual({ dark: { dbNull: { background: "#5a4a00" } } });
+
+      act(() =>
+        fireEvent.mouseDown(within(tree).getByRole("treeitem", { name: "Alternating row color" }), { button: 0 }),
+      );
+      expect(screen.getByRole("checkbox", { name: "Foreground" })).toBeDisabled();
+      const stripe = screen.getByRole("textbox", { name: "Background hex" });
+      expect(stripe).toHaveValue("#1f2024");
+      act(() => fireEvent.change(stripe, { target: { value: "#223344" } }));
+      expect(value("colorOverrides")).toEqual({
+        dark: { dbNull: { background: "#5a4a00" }, dbRowStripe: { background: "#223344" } },
+      });
+    } finally {
+      _setSchemeSource("");
+    }
+  });
+});
+
 describe("Git colors", () => {
   it("groups inline blame and project view attributes and overrides the preview", () => {
     act(() => stage("editor.colorScheme", "global", "editor.colorScheme", "dark"));

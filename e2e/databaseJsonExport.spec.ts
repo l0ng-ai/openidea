@@ -159,6 +159,35 @@ test("the toolbar extractor copies only selected cells and Copy as leaves it sel
   await expect(extractor).toHaveText("JSON");
 });
 
+test("the drop-down and Copy as write IDEA's Python-DataFrame and Pretty", async ({ workbench: page }) => {
+  await seedResult(page);
+  await page.getByRole("button", { name: "Data extractor", exact: true }).click();
+  await page.getByRole("option", { name: "Python-DataFrame", exact: true }).click();
+  const cells = page.getByRole("gridcell");
+  await cells.nth(1).click();
+  await cells.nth(3).click({ modifiers: ["Shift"] });
+  await page.keyboard.press("Control+c");
+  await expect.poll(() => ipcCalls(page, "clipboard_write_text")).toHaveLength(1);
+  expect((await ipcCalls(page, "clipboard_write_text"))[0]!.text).toBe(
+    "import pandas as pd\n\ndata = {'amount': [1.0000000000000000002], 'note': ['9007199254740993'], 'empty': [None]}\n" +
+      "df = pd.DataFrame(data)\n",
+  );
+  await cells.nth(2).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy as", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Pretty", exact: true }).click();
+  await expect.poll(() => ipcCalls(page, "clipboard_write_text")).toHaveLength(2);
+  expect((await ipcCalls(page, "clipboard_write_text"))[1]!.text).toBe(
+    [
+      "+---------------------+----------------+-----+",
+      "|amount               |note            |empty|",
+      "+---------------------+----------------+-----+",
+      "|1.0000000000000000002|9007199254740993|null |",
+      "+---------------------+----------------+-----+",
+      "",
+    ].join("\n"),
+  );
+});
+
 test("Copy as JSON preserves exact numeric values", async ({ workbench: page }) => {
   await seedResult(page);
   await page.getByRole("button", { name: "Export Data", exact: true }).click();

@@ -4,6 +4,7 @@ import { getContext, setContext, type ContextKeys } from "@/platform/context";
 import { writeClipboardText } from "@/platform/clipboard";
 import { AGGREGATE_ROWS, aggregateText, shownAggregate, type Aggregates } from "./resultView";
 import type { CopyFormat } from "./Grid";
+import { clearGridClipboard } from "./gridClipboard";
 
 export type CellCopy = CopyFormat | "rowsTsv" | "rowsCsv";
 
@@ -35,6 +36,8 @@ export interface CellActions {
   editCell(): void;
   hasSelection(): boolean;
   copy(kind: CellCopy): void;
+  canPaste(): boolean;
+  paste(): Promise<void>;
   /** Whether Copy Reference can name the given column, or the selected cell's column when omitted. */
   canCopyReference(column?: number): boolean;
   copyReference(column?: number): void;
@@ -98,18 +101,32 @@ export function activeCellGrid(ctx: ContextKeys = getContext()): CellActions | n
   return ctx.dbCellGridFocus ? active : null;
 }
 
-const COPIES: Array<[CellCopy, string, string]> = [
-  ["tsv", "db.copyAsTsv", "Copy as TSV"],
-  ["csv", "db.copyAsCsv", "Copy as CSV"],
-  ["csvHeader", "db.copyAsCsvHeader", "Copy as CSV with header"],
-  ["json", "db.copyAsJson", "Copy as JSON"],
-  ["markdown", "db.copyAsMarkdown", "Copy as Markdown"],
-  ["html", "db.copyAsHtml", "Copy as HTML"],
-  ["onerow", "db.copyAsOneRow", "Copy as One-Row"],
-  ["tsvHeader", "db.copyWithHeader", "Copy with Header"],
-  ["rowsTsv", "db.copyRowsAsTsv", "Copy Rows as TSV"],
-  ["rowsCsv", "db.copyRowsAsCsv", "Copy Rows as CSV"],
-];
+/**
+ * The copy command of each format, in the order of the grid's Copy as menu, where `label` names it. A new
+ * format does not compile without one: users' keymaps hold the ids and the text catalogs the titles, so
+ * neither is made from the format's name.
+ */
+export const COPY_AS: Readonly<Record<CopyFormat, { id: string; title: string; label: string }>> = {
+  tsv: { id: "db.copyAsTsv", title: "Copy as TSV", label: "TSV" },
+  tsvHeader: { id: "db.copyWithHeader", title: "Copy with Header", label: "TSV with header" },
+  csv: { id: "db.copyAsCsv", title: "Copy as CSV", label: "CSV" },
+  csvHeader: { id: "db.copyAsCsvHeader", title: "Copy as CSV with header", label: "CSV with header" },
+  pipe: { id: "db.copyAsPipeSeparated", title: "Copy as Pipe-separated", label: "Pipe-separated" },
+  semicolon: { id: "db.copyAsSemicolonSeparated", title: "Copy as Semicolon-separated", label: "Semicolon-separated" },
+  json: { id: "db.copyAsJson", title: "Copy as JSON", label: "JSON" },
+  markdown: { id: "db.copyAsMarkdown", title: "Copy as Markdown", label: "Markdown" },
+  html: { id: "db.copyAsHtml", title: "Copy as HTML", label: "HTML" },
+  onerow: { id: "db.copyAsOneRow", title: "Copy as One-Row", label: "One-Row" },
+  pretty: { id: "db.copyAsPretty", title: "Copy as Pretty", label: "Pretty" },
+  python: { id: "db.copyAsPythonDataFrame", title: "Copy as Python-DataFrame", label: "Python-DataFrame" },
+  xml: { id: "db.copyAsXml", title: "Copy as XML", label: "XML" },
+};
+
+const COPIES: Readonly<Record<CellCopy, { id: string; title: string }>> = {
+  ...COPY_AS,
+  rowsTsv: { id: "db.copyRowsAsTsv", title: "Copy Rows as TSV" },
+  rowsCsv: { id: "db.copyRowsAsCsv", title: "Copy Rows as CSV" },
+};
 
 export function registerCellGrid(root: Element, actions: CellActions): () => void {
   grids.set(root, actions);
@@ -141,6 +158,8 @@ export function installCellActions(): () => void {
     setContext("dbCellGridFocus", !!active);
   };
   document.addEventListener("focusin", onFocus);
+  document.addEventListener("copy", clearGridClipboard, true);
+  document.addEventListener("cut", clearGridClipboard, true);
   const handle = ({ arg, ctx }: ActionContext) => (arg as CellActions | undefined) ?? activeCellGrid(ctx);
   const dispose = registerActions([
     {
@@ -176,6 +195,14 @@ export function installCellActions(): () => void {
       run: (c) => handle(c)?.filter(),
     },
     {
+      id: "db.pasteCells",
+      title: "Paste",
+      category: "Database",
+      keyWhen: "dbCellGridFocus",
+      enabled: (c) => handle(c)?.canPaste() ?? false,
+      run: (c) => handle(c)?.paste(),
+    },
+    {
       id: "db.editCell",
       title: "Edit Cell",
       category: "Database",
@@ -195,9 +222,9 @@ export function installCellActions(): () => void {
         if (grid?.hasSelection()) copyAggregate(grid);
       },
     },
-    ...COPIES.map(([kind, id, title]) => ({
-      id,
-      title,
+    ...(Object.keys(COPIES) as CellCopy[]).map((kind) => ({
+      id: COPIES[kind].id,
+      title: COPIES[kind].title,
       category: "Database",
       keyWhen: "dbCellGridFocus",
       enabled: (c: ActionContext) => handle(c)?.hasSelection() ?? false,
@@ -207,6 +234,9 @@ export function installCellActions(): () => void {
   return () => {
     dispose();
     document.removeEventListener("focusin", onFocus);
+    document.removeEventListener("copy", clearGridClipboard, true);
+    document.removeEventListener("cut", clearGridClipboard, true);
+    clearGridClipboard();
     active = null;
     setStatusGrid(null);
     setContext("dbCellGridFocus", false);

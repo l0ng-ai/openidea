@@ -34,5 +34,6 @@ export function sqlLiteral(v: Cell, driver: DbDriver | undefined, kind: LiteralK
   if (kind === "number" && DECIMAL.test(v) && Number.isFinite(Number(v))) return v;
   if (kind === "binary" && HEX.test(v)) return driver === "sqlServer" ? v : `X'${v.slice(2)}'`;
   const backslash = driver === "mysql" || driver === "clickhouse" || driver === "snowflake";
-  return `'${(backslash ? v.replace(/\\/g, "\\\\") : v).replace(/'/g, "''")}'`;
+  const prefix = driver === "sqlServer" && /[^\p{ASCII}]/u.test(v) ? "N" : "";
+  return `${prefix}'${(backslash ? v.replace(/\\/g, "\\\\") : v).replace(/'/g, "''")}'`;
 }

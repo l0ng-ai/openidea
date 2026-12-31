@@ -649,6 +649,62 @@ describe("Prompt Stash", () => {
     updateComposer(ID, { text: "Check the notes and links" });
   }
 
+  function stash(text: string) {
+    updateComposer(ID, { text });
+    return stashComposerDraft(ID)!;
+  }
+
+  const savedTexts = () => loadSavedStashes().map((s) => s.text);
+
+  it("keeps prompts stashed in another window and does not bring its deletions back", () => {
+    const first = stash("Check totals");
+    const otherWindow = useAgents.getState().stashes;
+    deleteStashedPrompt(first.id);
+    stash("Review invoices");
+
+    useAgents.setState({ stashes: otherWindow });
+    stash("Check rounding");
+    expect(savedTexts()).toEqual(["Check rounding", "Review invoices"]);
+  });
+
+  it("restores and deletes only the selected prompts across windows", () => {
+    const restore = stash("Restore me");
+    const remove = stash("Delete me");
+    const otherWindow = useAgents.getState().stashes;
+    stash("Keep me");
+
+    useAgents.setState({ stashes: otherWindow });
+    editWithDraft();
+    restoreStashedPrompt(ID, restore.id);
+    expect(composerDraft(ID).text).toBe("Restore me");
+    deleteStashedPrompt(remove.id);
+    expect(savedTexts()).toEqual(["Check the notes and links", "Update the checklist", "Keep me"]);
+  });
+
+  it("keeps only the 50 newest saved prompts across windows", () => {
+    for (let i = 1; i <= 50; i++) stash(String(i));
+    useAgents.setState({ stashes: [] });
+    stash("51");
+    expect(savedTexts()).toEqual(Array.from({ length: 50 }, (_, i) => String(51 - i)));
+  });
+
+  it.each(["getItem", "setItem"] as const)("retries a failed stash %s with the next change", (method) => {
+    stash("Saved elsewhere");
+    useAgents.setState({ stashes: [] });
+    const storage = vi.spyOn(Storage.prototype, method).mockImplementationOnce(() => {
+      throw new Error("Storage unavailable");
+    });
+    try {
+      stash("First");
+      expect(savedTexts()).toEqual(["Saved elsewhere"]);
+      expect(useAgents.getState().stashes[0]?.text).toBe("First");
+    } finally {
+      storage.mockRestore();
+    }
+    stash("Second");
+    expect(savedTexts()).toEqual(["Second", "First", "Saved elsewhere"]);
+  });
+
   it("puts the preserved draft back when stashing an edited queued message", () => {
     editWithDraft();
     stashComposerDraft(ID);

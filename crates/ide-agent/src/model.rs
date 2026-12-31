@@ -1487,6 +1487,23 @@ pub struct AgentChange {
     #[serde(default, skip_serializing_if = "is_false")]
     #[specta(optional)]
     pub read_only: bool,
+    /// Of a worktree task, what accepting this copies: nothing when the file is as the task found it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub accept: Option<AgentAcceptState>,
+}
+
+/// The version of a file that a row of the list shows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentAcceptState {
+    /// Digest of its bytes; empty: it is deleted.
+    pub version: String,
+    /// Whether the local checkout has that version already.
+    pub accepted: bool,
+    /// Whether the row's diff shows all that accepting it copies: no earlier commit or turn of the
+    /// task changed the file, and it had no uncommitted changes when the task started.
+    pub whole: bool,
 }
 
 /// A commit made while the task ran, with the files it changed against its first parent.

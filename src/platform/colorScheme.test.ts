@@ -30,6 +30,18 @@ import { languageDefaultsCss } from "@/test/colorScheme";
 
 describe("color schemes", () => {
   beforeAll(() => _setSchemeSource(readFileSync("src/styles/tokens.css", "utf8")));
+  it("sets and clears SQL statement preview colours independently", () => {
+    for (const [effectColor, background] of [
+      ["#123456", CLEAR_COLOR],
+      [CLEAR_COLOR, "#abcdef"],
+      [CLEAR_COLOR, CLEAR_COLOR],
+    ] as const) {
+      const css = schemeCss("dark", { dark: { sqlStatementToExecute: { effectColor, background } } });
+      expect(css).toContain(`--border-sql-statement: ${effectColor} !important;`);
+      expect(css).toContain(`--bg-sql-statement: ${background} !important;`);
+    }
+  });
+
   it("reads resolved scheme tokens from tokens.css", () => {
     expect(schemeTokens("light").get("--syn-keyword")).toBe("#0033b3");
     expect(schemeTokens("dark").get("--syn-keyword")).toBe("#cf8e6d");
@@ -47,6 +59,24 @@ describe("color schemes", () => {
     const customs = { "custom-old": { name: "Old", parent, attributes: {} } };
     for (const id of ["docCommentTag", "docCommentTagValue", "docCommentMarkup"])
       expect(resolvedAttribute("custom-old", id, customs)).toEqual(resolvedAttribute(parent, id));
+  });
+
+  it("gives a scheme saved without data grid colours the defaults (#11741)", () => {
+    const customs = {
+      "custom-old": { name: "Old", parent: "light" as const, attributes: { caretRow: { background: "#eeeeee" } } },
+    };
+    expect(resolvedAttribute("custom-old", "dbNull", customs)).toEqual({
+      foreground: "#6c707e",
+      bold: false,
+      italic: true,
+    });
+    // The stripes follow the scheme's caret row, as they did before the scheme could set them.
+    expect(resolvedAttribute("custom-old", "dbRowStripe", customs)).toEqual({ background: "#eeeeee" });
+    // So they do after the user's own change of the caret row.
+    const mine = { caretRow: { background: "#ffe0e0" } };
+    expect(resolvedAttribute("custom-old", "dbRowStripe", customs, false, undefined, mine)).toEqual({
+      background: "#ffe0e0",
+    });
   });
 
   it("gives PHP variables and function calls their own colours, as PhpStorm (#1532)", () => {
@@ -916,6 +946,40 @@ describe("color schemes", () => {
     ]);
     dispose();
     expect(root.style.getPropertyValue("--fw-code")).toBe("");
+  });
+
+  it("sets whole-pixel letter spacing on the root when enabled and removes it when disabled", () => {
+    const root = document.documentElement;
+    const previous = useProject.getState().settings;
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+      () =>
+        ({
+          font: "",
+          measureText: (text: string) => ({ width: text.length * 7.6171875 }),
+        }) as unknown as CanvasRenderingContext2D,
+    );
+    Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1.25 });
+    let dispose: (() => void) | null = null;
+    try {
+      useProject.setState({
+        settings: { editor: { fontSize: 13, wholePixelWidth: true } } as unknown as Settings,
+      });
+      dispose = installColorScheme();
+      expect(root.style.getPropertyValue("--openidea-editor-letter-spacing")).toBe(
+        "calc(round(down, 1ch + 0.01px, 1px / 1.25) - 1ch)",
+      );
+
+      useProject.setState({
+        settings: { editor: { fontSize: 13, wholePixelWidth: false } } as unknown as Settings,
+      });
+      expect(root.style.getPropertyValue("--openidea-editor-letter-spacing")).toBe("0px");
+      expect(validateEditorExtras({ wholePixelWidth: "yes" }).wholePixelWidth).toBe(false);
+    } finally {
+      dispose?.();
+      vi.restoreAllMocks();
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1 });
+      useProject.setState({ settings: previous });
+    }
   });
 
   it("validates Typography Settings weights", () => {

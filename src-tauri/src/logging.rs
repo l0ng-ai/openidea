@@ -118,7 +118,20 @@ fn filter() -> EnvFilter {
 
 pub fn init(identifier: &str) {
     let stdout = tracing_subscriber::fmt::layer().with_timer(LocalTimestamp).with_filter(filter());
-    let file = log_dir_for(identifier).and_then(|dir| {
+    let _ = tracing_subscriber::registry().with(stdout).with(file_layer(identifier)).try_init();
+}
+
+/// For a process whose stdout belongs to the program that started it: one that never reads it
+/// would block this process once the pipe is full.
+pub fn init_file_only(identifier: &str) {
+    let _ = tracing_subscriber::registry().with(file_layer(identifier)).try_init();
+}
+
+fn file_layer<S>(identifier: &str) -> Option<impl Layer<S> + use<S>>
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    log_dir_for(identifier).and_then(|dir| {
         std::fs::create_dir_all(&dir).ok()?;
         let appender = LocalDailyAppender::new(&dir).ok()?;
         // The default queue holds 128 000 lines and is filled when it is created: 4 MB of memory for a
@@ -138,8 +151,7 @@ pub fn init(identifier: &str) {
                 .with_writer(writer)
                 .with_filter(filter()),
         )
-    });
-    let _ = tracing_subscriber::registry().with(stdout).with(file).try_init();
+    })
 }
 
 /// Writes the queued lines to the file before the process exits; the exit path's own lines

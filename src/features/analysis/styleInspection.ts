@@ -1,4 +1,4 @@
-/** The editor side of the style sheet inspections: publishes what one finds as local diagnostics, with a quick fix. */
+/** The editor side of the style sheet inspections: publishes what one finds as local diagnostics, with a quick fix if there is one. */
 import { syntaxTree } from "@codemirror/language";
 import type { ChangeSpec, EditorState, Extension, Text } from "@codemirror/state";
 import { ViewPlugin, type EditorView } from "@codemirror/view";
@@ -47,9 +47,11 @@ interface StyleInspection<Finding> {
   producer: string;
   find: (state: EditorState, language: string) => Finding[];
   message: (finding: Finding) => string;
-  fixId: string;
-  fixLabel: () => string;
-  fix: (state: EditorState, finding: Finding) => ChangeSpec;
+  quickFix?: {
+    id: string;
+    label: () => string;
+    changes: (state: EditorState, finding: Finding) => ChangeSpec;
+  };
 }
 
 /** The editor extension of an inspection. */
@@ -58,9 +60,7 @@ export function styleInspection<Finding extends { from: number; to: number }>({
   producer,
   find,
   message,
-  fixId,
-  fixLabel,
-  fix,
+  quickFix,
 }: StyleInspection<Finding>): (ctx: EditorDocContext) => Extension {
   const isOn = (profile: ProfileOverrides): boolean => profile[id]?.enabled ?? enabledByDefault(id);
   const latestFindings = new WeakMap<EditorView, { doc: Text; findings: Finding[] }>();
@@ -121,6 +121,8 @@ export function styleInspection<Finding extends { from: number; to: number }>({
       };
     });
 
+    if (!quickFix) return plugin;
+
     const reports = (doc: Text, pos: number) => inspectionsAt(ctx.path, doc, pos).some((i) => i.id === id);
 
     const fixes = (view: EditorView, from: number, to: number): ContributedIntention[] => {
@@ -130,13 +132,13 @@ export function styleInspection<Finding extends { from: number; to: number }>({
       return findings
         .filter((finding) => from <= finding.to && to >= finding.from && reports(doc, finding.from))
         .map((finding) => ({
-          id: `${fixId}:${finding.from}`,
-          label: fixLabel(),
+          id: `${quickFix.id}:${finding.from}`,
+          label: quickFix.label(),
           quickFix: true,
           run: () => {
             // The document or profile may have changed while the popup was open.
             if (view.state.readOnly || view.state.doc !== doc || !isOn(inspectionProfile())) return;
-            view.dispatch({ changes: fix(view.state, finding), userEvent: "input" });
+            view.dispatch({ changes: quickFix.changes(view.state, finding), userEvent: "input" });
           },
         }));
     };

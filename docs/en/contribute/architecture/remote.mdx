@@ -69,6 +69,7 @@ JSON-RPC 2.0 with `Content-Length` framing (`ide-jsonrpc`), over the server's st
 | notification `channelEnd` | server → client | `{ id }`: the command dropped that streaming argument, or never took it; no more values follow                                                       |
 | notification `plugin`     | server → client | `{ window, event }` from code plugins of the remote project                                                                                          |
 | request `plugin_secret`   | server → client | `{ plugin, name }` → `string` or `null`: a secret from the desktop's keychain                                                                        |
+| request `host_secret`     | server → client | `{ service, key }` → `string` or `null`: a saved password, when the host has no credential store; `host_secret_write` saves or forgets one           |
 
 The protocol version is `PROTOCOL_VERSION` in `rpc.rs`; the desktop refuses a server that speaks another one. Change it when an existing command's argument or result changes shape. A binary argument is an `IpcBytes` (a base64 string in JSON, `string` in the bindings), never a `Vec<u8>`, which is an array of numbers about 3.6 times the size. Errors are `IdeError`s carried as JSON in the JSON-RPC error message, so the frontend sees the same `kind` / `message` as for a local command.
 
@@ -80,7 +81,7 @@ The frontend doesn't know whether a window is remote. Features call `commands.*`
 2. In a remote window, `src/platform/remote.ts` installs a route that sends the commands listed in the session's `commands` to `remote_invoke`, and runs everything else locally.
 3. `remote_invoke` replaces each `Channel` argument with `{ "$channel": id }`, forwards the call as an `invoke` request, and delivers `channel` notifications back to the right `Channel`, dropping it on `channelEnd`. `event` notifications are re-emitted to the window through the normal event sink.
 
-A few commands are always local even if the server knows them: `open_project` and `close_project` (opening a local folder leaves the remote one; closing drops the connection), system font listing, and client UI settings. Client settings (keymap, appearance, editor fonts and colours…) are listed in `src/platform/clientSettings.ts`; a global tooling setting is applied on both sides.
+A few commands are always local even if the server knows them: `open_project` and `close_project` (opening a local folder leaves the remote one; closing drops the connection), system font listing, and client UI settings. Client settings (keymap, appearance, editor fonts and colours…) are listed in `src/platform/clientSettings.ts`; a global tooling setting is applied on both sides, except the ones that belong to the host (`remoteRouting`). SSH configurations are never copied from one side to the other: **Settings › Tools › SSH Configurations** lists the desktop's and the host's, and saves, tests and gives passwords to each on its own machine (`SshMachine`).
 
 ### What runs where
 
@@ -90,6 +91,7 @@ A few commands are always local even if the server knows them: `open_project` an
 | Language servers, index, search                           | Client UI settings, keymaps, themes  |
 | Git, terminals, runs, debug adapters, built-in MCP server | The SSH connection and port forwards |
 | Code plugins of the project, their processes and fetches  | Plugin secrets (keychain)            |
+| Saved passwords, when it has a credential store           | Otherwise, its saved passwords       |
 
 ## Port forwarding
 
