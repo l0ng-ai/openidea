@@ -246,6 +246,7 @@ coverage_prepare                             trusted            project_host bin
 coverage_write_report                        always             project_host bindings async
 cucumber_sources                             trusted            project_host bindings async
 cucumber_sources_for                         trusted            project_host bindings async
+db_agent_queries                             trusted            project_host bindings sync
 db_apply_edits                               trusted            project_host bindings async
 db_approve_ducklake_source                   trusted            project_host bindings sync
 db_approve_external_tunnel                   trusted            desktop      bindings async
@@ -300,6 +301,7 @@ db_schemas                                   trusted            project_host bin
 db_server_objects                            trusted            project_host bindings async
 db_server_version                            trusted            desktop      bindings async
 db_session_context                           trusted            project_host bindings async
+db_set_agent_queries                         trusted            project_host bindings sync
 db_set_console_manual_commit                 trusted            project_host bindings async
 db_set_manual_commit                         trusted            project_host bindings async
 db_set_password                              trusted            project_host bindings async
@@ -322,6 +324,7 @@ db_tool_options                              trusted            desktop      bin
 db_tool_preview                              trusted            desktop      bindings sync
 db_tool_version                              trusted            desktop      bindings async
 db_trust_ssh_host                            trusted            project_host bindings async
+db_unencrypted                               trusted            project_host bindings sync
 db_workspace_join                            trusted            project_host bindings async
 debug_attachable_processes                   always             project_host bindings async
 debug_breakpoint_states                      trusted            project_host bindings sync
@@ -648,6 +651,8 @@ lsp_open_typescript_file                     trusted_file       project_host bin
 lsp_prepare_rename                           trusted_file       project_host bindings async
 lsp_references                               trusted_file       project_host bindings async
 lsp_rename                                   trusted_file       project_host bindings async
+lsp_rename_baseline                          trusted_file       project_host bindings async
+lsp_rename_check                             trusted_file       project_host bindings async
 lsp_rename_policy                            trusted_file       project_host bindings async
 lsp_resend_diagnostics                       always             project_host bindings sync
 lsp_resolve_class_file                       trusted            project_host bindings async

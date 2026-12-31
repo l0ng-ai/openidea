@@ -1334,6 +1334,18 @@ fn javac_options(
     args.extend(
         c.compiler_args.iter().filter(|a| !a.is_empty() && !is_debug_option(a) && !is_launcher_option(a)).cloned(),
     );
+    // Resources can register a processor before its class exists. Keep the output on the
+    // compile classpath, but limit implicit processor discovery to dependencies in that case.
+    if !args.iter().any(|arg| {
+        matches!(
+            arg.split('=').next().unwrap_or_default(),
+            "-processorpath" | "--processor-path" | "--processor-module-path" | "-processor" | "-proc:none"
+        )
+    }) && set.output.join("META-INF/services/javax.annotation.processing.Processor").is_file()
+    {
+        let dependencies = classpath.iter().filter(|p| **p != set.output).map(|p| p.to_string_lossy());
+        args.extend(["-processorpath".into(), dependencies.collect::<Vec<_>>().join(separator)]);
+    }
     if explicit_encoding_arg(&args).is_none()
         && let Some(encoding) = fallback_encoding.map(str::trim).filter(|e| !e.is_empty())
     {

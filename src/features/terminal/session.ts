@@ -603,8 +603,8 @@ export class TerminalSession {
       // while OSC 133 still sees one command running from launch to exit.
       this.term.parser.registerOscHandler(9, (data) => {
         if (!data.startsWith("4;")) return false;
-        const state = Number.parseInt(data.slice(2), 10);
-        if (Number.isFinite(state)) this.update({ progress: state === 0 ? "cleared" : "active" });
+        const state = /^4;([0-4])(?:;|$)/.exec(data)?.[1];
+        if (state !== undefined) this.update({ progress: state === "0" ? "cleared" : "active" });
         return true;
       }),
       this.term.registerLinkProvider({
@@ -846,9 +846,10 @@ export class TerminalSession {
 
   private isWorking(): boolean {
     const { status, commandRunning, progress } = this.snapshot;
-    if (!commandRunning || status === "exited" || status === "error") return false;
+    if (status === "exited" || status === "error") return false;
+    // Programs can report progress even when the shell sends no OSC 133 command markers.
     if (progress) return progress === "active";
-    return !this.interactive || this.activity.active(Date.now());
+    return commandRunning && (!this.interactive || this.activity.active(Date.now()));
   }
 
   /** Re-judges `working` after output, and again once the output has been quiet long enough. */

@@ -43,6 +43,7 @@ import {
 import { forwardDraftFocus, publishPreviewTop, type LiveMarkdown, useLiveMarkdown } from "../live";
 import { trackMarkdownCopy } from "../markdownCopy";
 import { MarkdownFontZoomIndicator, useMarkdownFontZoomIndicator } from "../MarkdownFontZoomIndicator";
+import { PreviewFind } from "../PreviewFind";
 import { headingLine, resolveLink } from "../render";
 import { syncBalancedTableColumns } from "../tableAutoBalance";
 import { useTableColumnResize } from "../tableColumnWidths";
@@ -137,16 +138,24 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
   const fontZoom = useLiveMarkdown((s) => s[path]?.fontZoom ?? 0);
   const fontSize = useMarkdownPreviewFontSize();
   const zoomScale = Number((Math.max(4, fontSize + fontZoom) / fontSize).toFixed(4));
+  const focusEditorSurface = useCallback(() => {
+    const editable = proseHostRef.current?.querySelector<HTMLElement>("[contenteditable='true'], .ProseMirror");
+    (editable ?? scrollRef.current)?.focus({ preventScroll: true });
+  }, []);
   const { stepZoom, indicator: zoomIndicator } = useMarkdownFontZoomIndicator(
     path,
     scrollRef,
     fontSize,
     fontZoom,
-    () => {
-      const editable = proseHostRef.current?.querySelector<HTMLElement>("[contenteditable='true']");
-      (editable ?? scrollRef.current)?.focus();
-    },
+    focusEditorSurface,
   );
+  const shortcutFocus = useRef(false);
+  const setShortcutFocus = useCallback((focused: boolean) => {
+    if (shortcutFocus.current === focused) return;
+    shortcutFocus.current = focused;
+    setContext("markdownPreviewShortcutFocus", focused);
+  }, []);
+  useLayoutEffect(() => () => setShortcutFocus(false), [shown, setShortcutFocus]);
 
   const findBackingEditor = useCallback(() => {
     if (draftView) return { view: draftView, readOnly: false };
@@ -573,12 +582,22 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
 
   return (
     <RichEditorHostContext.Provider value={hostContext}>
-      <div className={styles.root} style={surfaceStyle} data-markdown-rich-editor="">
+      <div
+        className={styles.root}
+        style={surfaceStyle}
+        data-markdown-rich-editor=""
+        onFocus={() => setShortcutFocus(true)}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setShortcutFocus(false);
+        }}
+      >
         {editor && <RichToolbar editor={editor} readOnly={readOnly} />}
+        <PreviewFind root={scrollRef} shown={shown} previewOnly onCloseFocus={focusEditorSurface} />
         <div ref={editorPaneRef} className={styles.editorPane}>
           <div
             ref={scrollRef}
             className={clsx(styles.scroll, hideNativeScrollbar)}
+            tabIndex={-1}
             onClick={handleLinkClick}
             onFocus={() => setContext("markdownPreviewFocus", true)}
             onBlur={(e) => {

@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   openPaths: vi.fn((): string[] => []),
   lastTextEditor: vi.fn((): { path: string; state: EditorState } | null => null),
   activeInput: vi.fn((): { path?: string; kind?: string } | undefined => undefined),
+  closeInput: vi.fn(async (_key: string) => true),
   execute: vi.fn(async (_id: string, _arg?: unknown): Promise<unknown> => undefined),
 }));
 vi.mock("@/platform/actions", async (original) => ({
@@ -30,9 +31,11 @@ vi.mock("@/workbench/contributions", () => ({
     openPaths: mocks.openPaths,
     lastTextEditor: mocks.lastTextEditor,
     activeInput: mocks.activeInput,
+    closeInput: mocks.closeInput,
   }),
   opensExternally: (path: string) => path.endsWith(".pdf"),
 }));
+import { answerProposedEdit, dropProposedEdit } from "@/workbench/review/proposedEdit";
 import { McpConfirmHost } from "./ConfirmDialog";
 import { answerConfirm, denyAll, dropConfirm, handleMcpRequest, useMcpConfirms } from "./requests";
 
@@ -58,6 +61,44 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   denyAll();
+});
+
+describe("edits proposed by Claude Code", () => {
+  const edit = { type: "reviewEdit", path: "/project/a.ts", oldText: "a", newText: "b" } as const;
+  const shown = () => mocks.execute.mock.calls.map(([id, arg]) => (id === "vcs.openDiff" ? arg : id));
+
+  it("shows the diff without taking the focus and sends the decision once", async () => {
+    await handleMcpRequest(31, edit);
+    // The window is asked again after a reload.
+    await handleMcpRequest(31, edit);
+    expect(shown()).toEqual([
+      expect.objectContaining({
+        path: "/project/a.ts",
+        title: "Claude Code: a.ts",
+        left: { type: "text", text: "a", label: "Current version", absent: false },
+        right: { type: "text", text: "b", label: "Proposed by Claude Code" },
+        focus: false,
+      }),
+    ]);
+    answerProposedEdit(31, true);
+    answerProposedEdit(31, false);
+    await waitFor(() => expect(mocks.respond.mock.calls).toEqual([[31, true, null]]));
+    expect(mocks.closeInput).toHaveBeenCalledWith("diff:proposed:31");
+  });
+
+  it("closes the diff without an answer when the edit is withdrawn", async () => {
+    await handleMcpRequest(32, { ...edit, oldText: null });
+    expect(shown()).toEqual([expect.objectContaining({ left: expect.objectContaining({ absent: true }) })]);
+    dropProposedEdit(32);
+    expect(mocks.closeInput).toHaveBeenCalledWith("diff:proposed:32");
+    expect(mocks.respond).not.toHaveBeenCalled();
+  });
+
+  it("reports a diff that could not open", async () => {
+    mocks.execute.mockRejectedValueOnce(new Error("no viewer"));
+    await handleMcpRequest(33, edit);
+    expect(mocks.respond).toHaveBeenCalledWith(33, false, "no viewer");
+  });
 });
 
 describe("MCP confirmations", () => {

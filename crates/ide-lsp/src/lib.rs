@@ -24,6 +24,7 @@ mod flutter_outline;
 mod go_mod;
 mod go_scope;
 mod handler;
+mod idle;
 mod injections;
 mod inspect;
 mod java_build_coordinator;
@@ -60,6 +61,7 @@ mod text;
 mod ts_ancestor_modules;
 mod ts_file_moves;
 mod ts_parameter_hints;
+mod ts_rename_check;
 mod tsserver_bridge;
 pub mod types;
 mod unity;
@@ -557,6 +559,9 @@ pub struct LspManager {
     generated_sources: Mutex<HashMap<PathBuf, HashMap<PathBuf, std::time::SystemTime>>>,
     /// `window/showMessage` texts already surfaced; servers repeat them on every restart/reconfigure.
     shown_messages: Mutex<HashSet<(String, String)>>,
+    /// Original text of renames waiting for their post-rename TypeScript check.
+    rename_baselines: Mutex<HashMap<u32, ts_rename_check::PendingBaseline>>,
+    rename_baseline_next: std::sync::atomic::AtomicU32,
     /// go.mod files whose upgrades gopls has been asked to check this session.
     go_mod_checked: Mutex<HashSet<PathBuf>>,
     go_mod_queries: Mutex<go_mod::Queries>,
@@ -999,6 +1004,8 @@ impl LspManager {
             configuration_cache: Arc::new(Mutex::new(Default::default())),
             generated_sources: Mutex::new(HashMap::new()),
             shown_messages: Mutex::new(HashSet::new()),
+            rename_baselines: Mutex::new(HashMap::new()),
+            rename_baseline_next: std::sync::atomic::AtomicU32::new(1),
             go_mod_checked: Mutex::new(HashSet::new()),
             go_mod_queries: Mutex::new(go_mod::Queries::default()),
             workspace_revision: Default::default(),
@@ -2810,6 +2817,13 @@ impl LspManager {
             self.notify_svelte_ts_or_js(&d.language, &d.canonical, None);
         }
         for a in &d.servers {
+            {
+                let mut usage = a.server.usage.lock();
+                usage.last = std::time::Instant::now();
+                if d.path.is_absolute() {
+                    usage.file = Some((d.path.clone(), d.language.clone()));
+                }
+            }
             self.forget_pulled(&a.server, &d.path, a.server.running().as_ref());
             let Some(run) = a.server.running() else { continue };
             if a.opened_gen == Some(run.generation)
@@ -2997,6 +3011,7 @@ impl LspManager {
             cancel.cloned()
         };
         let stamp = self.injected_request_stamp(&params);
+        t.server.usage.lock().last = std::time::Instant::now();
         let fut = async {
             let mut value = t.run.peer.request::<Value, Value>(method, params, cancel).await?;
             virtual_doc::normalize_uris(&mut value);
@@ -4823,13 +4838,15 @@ impl LspManager {
         query: &str,
         cancel: CancellationToken,
     ) -> IdeResult<Vec<WorkspaceSymbol>> {
+        let resumed = self.resume_for_symbols(&servers, &cancel).await;
+        let timeout = if resumed { idle::RESUMED_TIMEOUT } else { DEFAULT_TIMEOUT };
         let targets = self.ready_targets(&servers, |c| c.has("workspaceSymbolProvider")).await;
         if targets.is_empty() {
             return Err(unsupported(&servers, "workspace symbols"));
         }
         let requests = targets.iter().map(|t| {
             let cancel = &cancel;
-            async move { (t, self.target_symbols(t, query, cancel, DEFAULT_TIMEOUT).await) }
+            async move { (t, self.target_symbols(t, query, cancel, timeout).await) }
         });
         let mut out = Outcome::new();
         for (t, r) in join_all(requests).await {
@@ -5879,6 +5896,9 @@ impl LspManager {
             self.configuration_cache.lock().invalidate_paths();
         }
         let servers: Vec<Arc<Server>> = self.servers.lock().clone();
+        for server in &servers {
+            server.idle_files_changed(self.sink(), modified.iter().chain(removed));
+        }
         let reload = if servers.iter().any(|s| s.name == roslyn::NAME) {
             roslyn::projects_under_new_editorconfigs(created)
         } else {
