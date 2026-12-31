@@ -4170,6 +4170,7 @@ export const commands = {
 	branch: string | null,
 	commit: string,
 } | null) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_restore_head", { repo, before, after, branch, checkout })),
+	vcsRestoreRevision: (paths: string[], rev: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_restore_revision", { paths, rev })),
 	/**  "Restore" of the tag-deleted notification. */
 	vcsRestoreTag: (repo: string | null, deleted: DeletedTag) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_restore_tag", { repo, deleted })),
 	vcsRestoreUnstaged: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_restore_unstaged", { paths })),

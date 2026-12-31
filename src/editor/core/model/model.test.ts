@@ -181,6 +181,21 @@ describe("tab model", () => {
     expect(s.layout).toEqual({ kind: "pane", paneId: split.paneId });
   });
 
+  it("promotes a moved preview when the destination already has a preview", () => {
+    const initial = open(initialTabsState(), "a");
+    const left = initial.activePane;
+    const right = splitPane(initial, left, "row");
+    const { state, tabId } = openTab(right.state, left, file("p1"), { preview: true });
+    expect(labels(moveTab(state, left, tabId, right.paneId, 1))).toEqual(["a", "p1*"]);
+    expect(labels(moveTab(state, left, tabId, right.paneId, 1, true))).toEqual(["p1^", "a"]);
+
+    const withPreview = openTab(state, right.paneId, file("p2"), { preview: true }).state;
+    const moved = moveTab(withPreview, left, tabId, right.paneId, 2);
+    expect(labels(moved)).toEqual(["a", "p2*", "p1"]);
+    expect(active(moved)).toBe("p1");
+    expect(labels(open(moved, "p3", { preview: true }))).toEqual(["a", "p3*", "p1"]);
+  });
+
   it("flips the orientation of a split and unsplits everything", () => {
     let s = open(initialTabsState(), "a");
     const first = s.activePane;

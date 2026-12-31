@@ -1025,8 +1025,12 @@ impl DbManager {
 
     /// The project's data sources, then the global ones (a project one wins on the same id).
     pub fn sources(&self) -> IdeResult<Vec<DataSource>> {
+        self.sources_with(self.global_sources())
+    }
+
+    fn sources_with(&self, global: Vec<DataSource>) -> IdeResult<Vec<DataSource>> {
         let mut all = source::load(&self.root)?;
-        let global: Vec<_> = self.global_sources().into_iter().filter(|g| all.iter().all(|s| s.id != g.id)).collect();
+        let global: Vec<_> = global.into_iter().filter(|g| all.iter().all(|s| s.id != g.id)).collect();
         all.extend(global);
         Ok(all)
     }
@@ -1050,9 +1054,13 @@ impl DbManager {
         all
     }
 
+    fn load_global_sources(&self) -> IdeResult<Vec<DataSource>> {
+        let Some((dir, _)) = &self.global else { return Ok(Vec::new()) };
+        source::load_global(dir)
+    }
+
     fn global_sources(&self) -> Vec<DataSource> {
-        let Some((dir, _)) = &self.global else { return Vec::new() };
-        source::load_global(dir).unwrap_or_else(|e| {
+        self.load_global_sources().unwrap_or_else(|e| {
             tracing::warn!("global data sources: {}", e.message);
             Vec::new()
         })
@@ -1127,7 +1135,8 @@ impl DbManager {
         }
         let old = {
             let _guard = plugin::EDIT.lock();
-            let old = self.sources().unwrap_or_default();
+            // Validate both files before replacing either list or cleaning up folder membership.
+            let old = self.sources_with(self.load_global_sources()?)?;
             for source in sources.iter_mut().filter(|s| s.driver == DbDriver::Jdbc && s.duck_lake.is_none()) {
                 // Retain the credential scope even when URL-only settings supplied the old authenticator.
                 if let Some(settings) = old.iter().find(|s| s.id == source.id).and_then(Self::non_password_snowflake) {
@@ -3765,6 +3774,29 @@ mod tests {
         assert_eq!(files_containing(tmp.path(), "other-pw"), Vec::<PathBuf>::new());
         let other = SecretStore::new(tmp.path().join("data/db-passwords.json"), Path::new("/other"));
         assert_eq!(other.get("s2").as_deref(), Some("other-pw"));
+    }
+
+    #[tokio::test]
+    async fn invalid_data_source_file_blocks_saves_in_both_scopes() -> IdeResult<()> {
+        let tmp = tempfile::tempdir()?;
+        let app = tmp.path().join("app");
+        let db = manager(tmp.path()).with_global_sources(app.clone());
+        let local = db.root.join(".openidea").join(source::FILE);
+        let global = app.join(source::FILE);
+        let new_source = DataSource { id: "new".into(), name: "New".into(), global: true, ..Default::default() };
+        std::fs::create_dir_all(local.parent().unwrap())?;
+        std::fs::create_dir_all(&app)?;
+        let valid = "[[data-source]]\nid = 'old'\nname = 'Old'\ndriver = 'postgres'\n";
+        let broken = "<<<<<<< HEAD\n";
+        for (project_text, global_text) in [(broken, valid), (valid, broken)] {
+            std::fs::write(&local, project_text)?;
+            std::fs::write(&global, global_text)?;
+            let result = db.save_sources(vec![new_source.clone()]).await;
+            assert_eq!(std::fs::read_to_string(&local)?, project_text);
+            assert_eq!(std::fs::read_to_string(&global)?, global_text);
+            assert!(result.unwrap_err().message.contains(source::FILE));
+        }
+        Ok(())
     }
 
     #[tokio::test]

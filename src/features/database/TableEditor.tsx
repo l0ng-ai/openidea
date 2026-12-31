@@ -73,7 +73,7 @@ import { relatedRows, type RelatedRows } from "./relatedRows";
 import { declaredKeys, relationModel, virtualKeysOf } from "./virtualKeys";
 import styles from "./Database.module.css";
 import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from "./tableEditorFocus";
-import { tx } from "@/platform/i18n";
+import { tx, txNumber } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { ALL_ROWS, ALL_ROWS_CHUNK, pageWindow, supportsAllRows } from "./resultView";
 import { discardingEdits } from "./unsubmittedEdits";
@@ -1029,9 +1029,9 @@ export function TableEditor({ input }: { input: EditorInput }) {
                     />
                     <span className={styles.resultPagerRange}>
                       {all && hasMore
-                        ? tx`1-${last} loaded`
+                        ? tx`1-${txNumber(last)} loaded`
                         : loaded
-                          ? tx`${first}-${last} of ${total ?? `${last + 1}+`}`
+                          ? tx`${txNumber(first)}-${txNumber(last)} of ${total === null ? `${txNumber(last + 1)}+` : txNumber(total)}`
                           : tx`${loaded} rows`}
                     </span>
                     <IconButton
@@ -1049,14 +1049,14 @@ export function TableEditor({ input }: { input: EditorInput }) {
                   aria-label="Page size"
                   value={String(limit)}
                   options={[
-                    ...PAGE_SIZES.map((v) => ({ value: v, label: v })),
+                    ...PAGE_SIZES.map((v) => ({ value: v, label: txNumber(Number(v)), keywords: v })),
                     {
                       value: String(ALL_ROWS),
                       label: tx`All`,
                       disabled: ref.catalog !== undefined || !supportsAllRows(driver),
                     },
                   ]}
-                  renderValue={singlePage ? () => tx`${loaded} rows` : undefined}
+                  renderValue={singlePage ? () => tx`${txNumber(loaded)} rows` : undefined}
                   onChange={(v) => Number(v) !== limit && showRows({ offset: 0, limit: Number(v) })}
                 />
               </Toolbar>

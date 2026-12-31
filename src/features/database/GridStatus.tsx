@@ -1,7 +1,7 @@
 /** Status bar items of the data grid with the focus (IDEA's Aggregator and Grid Position widgets). */
 import { useEffect, useRef, useState } from "react";
 import { BarButton, Menu, type MenuItem } from "@/ui";
-import { tx, useTx } from "@/platform/i18n";
+import { tx, txNumber, useTx } from "@/platform/i18n";
 import {
   copyAggregate,
   setStatusAggregate,
@@ -22,7 +22,7 @@ const MAX_VALUE_LENGTH = 50;
 export function selectionText({ cells, rows, row, column }: GridSelection): string {
   const position = `${row}:${column}`;
   if (cells === 1) return position;
-  const size = rows === 1 ? tx`${cells} cells, 1 row` : tx`${cells} cells, ${rows} rows`;
+  const size = rows === 1 ? tx`${txNumber(cells)} cells, 1 row` : tx`${txNumber(cells)} cells, ${txNumber(rows)} rows`;
   return `${size}  ${position}`;
 }
 

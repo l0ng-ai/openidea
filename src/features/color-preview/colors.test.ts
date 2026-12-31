@@ -272,6 +272,13 @@ describe("formatColor", () => {
     expect(formatColor([18, 52, 86, 1], match("0xfffbe7c", "int"))).toBe("0xf123456");
   });
 
+  it("preserves the picker's alpha byte when writing CSS functions", () => {
+    const rgb = match("rgba(0, 0, 0, 1)", "rgb");
+    const hsl = match("hsl(0 0% 0%)", "hsl");
+    expect(formatColor(fromHex("#ff000001")!, rgb)).toBe("rgba(255, 0, 0, 0.004)");
+    expect(formatColor(fromHex("#ff0000fe")!, hsl)).toBe("hsl(0 100% 50% / 0.996)");
+  });
+
   it("keeps a function's name and separators", () => {
     expect(formatColor([1, 2, 3, 1], match("rgb(0, 0, 0)", "rgb"))).toBe("rgb(1, 2, 3)");
     expect(formatColor([1, 2, 3, 0.5], match("rgba(0, 0, 0, .5)", "rgb"))).toBe("rgba(1, 2, 3, 0.5)");

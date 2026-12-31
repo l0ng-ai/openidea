@@ -659,6 +659,27 @@ describe("pasting Copy as INSERT into a new row", () => {
     });
   };
 
+  it("fills the selected cells of a new row before submission", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells.at(-2)!, { button: 0 });
+    fireEvent.mouseEnter(cells.at(-1)!);
+    fireEvent.mouseUp(window);
+    paste("same");
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+    await submit();
+    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
+      {
+        kind: "insert",
+        values: [
+          { column: "name", value: "same" },
+          { column: "note", value: "same" },
+        ],
+      },
+    ]);
+  });
+
   it("stages overflow from a multi-row paste in the table editor", async () => {
     await open();
     fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
@@ -1787,6 +1808,13 @@ describe("All rows", () => {
     });
     await screen.findByRole("gridcell", { name: "Ann" });
     fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "100",
+      "500",
+      "1,000",
+      "5,000",
+      "All",
+    ]);
     await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
     expect(await screen.findByRole("gridcell", { name: "Cat" })).toBeVisible();
     const allCalls = backend.page.mock.calls.map((call) => [call[6], call[7], call[8]]);
