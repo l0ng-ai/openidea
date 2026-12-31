@@ -17327,5 +17327,7 @@
   "Generated Objects": "生成的对象",
   "Show Generated Oracle Tables": "显示 Oracle 生成的表",
   "Preview Pending Changes": "预览待提交的更改",
-  "Cannot preview the changes": "无法预览更改"
+  "Cannot preview the changes": "无法预览更改",
+  "Group tabs by module": "按模块对标签页分组",
+  "Applies to tabs placed left or right.": "适用于放在左侧或右侧的标签页。"
 }
