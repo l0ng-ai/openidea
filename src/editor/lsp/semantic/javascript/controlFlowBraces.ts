@@ -164,7 +164,7 @@ function absorbsElse(node: SyntaxNode): boolean {
     const elseKeyword = node.getChild("else");
     if (!elseKeyword) return true;
     const alternative = nextNonComment(elseKeyword);
-    return !!alternative && alternative.name === "IfStatement" && absorbsElse(alternative);
+    return !!alternative && absorbsElse(alternative);
   }
   if (CHAINING.has(node.name)) {
     const body = lastNonComment(node);
@@ -174,7 +174,7 @@ function absorbsElse(node: SyntaxNode): boolean {
 }
 
 /** Whether unwrapping `block` would let an `else` outside it bind to `single`. */
-function wouldRebindElse(block: SyntaxNode, single: SyntaxNode): boolean {
+export function wouldRebindElse(block: SyntaxNode, single: SyntaxNode): boolean {
   if (!absorbsElse(single)) return false;
   let child = block;
   let parent = child.parent;
@@ -217,7 +217,7 @@ function endsSafely(statement: SyntaxNode, source: Source): boolean {
 }
 
 /** Whether a removed statement needs a `;` to keep its end and `after` separate. */
-function needsSemicolon(statement: SyntaxNode, source: Source, after: string): boolean {
+export function needsSemicolon(statement: SyntaxNode, source: Source, after: string): boolean {
   return !endsSafely(tailStatement(statement), source) && !endsStatement(after);
 }
 

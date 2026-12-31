@@ -1,17 +1,29 @@
 import { CompletionContext, type Completion } from "@codemirror/autocomplete";
-import { indentUnit } from "@codemirror/language";
+import { ensureSyntaxTree, indentUnit, syntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { languages } from "@codemirror/language-data";
 import type { PythonDocFormat } from "@/editor/core/cm/docComment";
 import { useProject } from "@/platform/project";
 import { completedSyntaxState } from "@/test/syntax";
 import { pythonDocstringCompletion, pythonDocstringCompletionExtension } from "./docstringCompletion";
 
+vi.mock("@codemirror/language", async (original) => {
+  const actual = await original<typeof import("@codemirror/language")>();
+  return {
+    ...actual,
+    ensureSyntaxTree: vi.fn(actual.ensureSyntaxTree),
+  };
+});
+
 const python = (await languages.find((mode) => mode.name === "Python")!.load()).language;
 const initialSettings = useProject.getState().settings;
 const views: EditorView[] = [];
+
+beforeEach(() => {
+  vi.mocked(ensureSyntaxTree).mockClear();
+});
 
 afterEach(() => {
   for (const view of views.splice(0)) view.destroy();
@@ -41,6 +53,28 @@ function complete(doc: string, format: PythonDocFormat, unit = "    ", explicit 
   const { state, pos } = stateAt(doc, unit);
   return { result: pythonDocstringCompletion(new CompletionContext(state, pos, explicit)), state, pos };
 }
+
+/** A state without completedSyntaxState: only the initial language parse (first 3000 characters) is available. */
+function plainStateAt(doc: string, unit = "    "): { state: EditorState; pos: number } {
+  const pos = doc.indexOf("|");
+  expect(pos).toBeGreaterThanOrEqual(0);
+  const text = doc.replace("|", "");
+  const state = EditorState.create({
+    doc: text,
+    selection: { anchor: pos },
+    extensions: [python, indentUnit.of(unit)],
+  });
+  return { state, pos };
+}
+
+function completePlain(doc: string, format: PythonDocFormat, unit = "    ", explicit = false) {
+  setFormat(format);
+  const { state, pos } = plainStateAt(doc, unit);
+  return { result: pythonDocstringCompletion(new CompletionContext(state, pos, explicit)), state, pos };
+}
+
+/** Filler lines that push a docstring past the initial 3000-character parse window. */
+const FILLER = "# filler line for a large module\n";
 
 function applyOption(doc: string, format: PythonDocFormat, label: string, unit = "    "): string {
   setFormat(format);
@@ -212,5 +246,57 @@ describe("where docstrings are recognised", () => {
       extensions: [python, pythonDocstringCompletionExtension()],
     });
     expect(state.languageDataAt("openideaCompletion", state.doc.length)).toContain(pythonDocstringCompletion);
+  });
+});
+
+describe("bounded parse for docstring completion", () => {
+  it("completes reST, Google and NumPy entries in a plain state", () => {
+    expect(completePlain('def f():\n    """\n    :p|\n    """\n', "rest").result?.options.map((o) => o.label)).toEqual([
+      ":param",
+    ]);
+    expect(
+      completePlain('def f():\n    """\n    Args|\n    """\n', "google").result?.options.map((o) => o.label),
+    ).toEqual(["Args:"]);
+    expect(
+      completePlain('def f():\n    """\n    Param|\n    """\n', "numpy").result?.options.map((o) => o.label),
+    ).toEqual(["Parameters"]);
+  });
+
+  it("completes in a multi-line docstring whose closing quotes are after the caret line", () => {
+    const doc = `${FILLER.repeat(150)}def f():\n    """\n    :p|\n    more text\n    """\n${FILLER.repeat(150)}`;
+    expect(completePlain(doc, "rest").result?.options.map((o) => o.label)).toEqual([":param"]);
+  });
+
+  it("rejects the closing quotes line in a plain state", () => {
+    const doc = `${FILLER.repeat(150)}def f():\n    """\n    Args:\n    |"""\n${FILLER.repeat(150)}`;
+    expect(completePlain(doc, "google", "    ", true).result).toBeNull();
+  });
+
+  it("completes in an unfinished triple-quoted docstring in a plain state", () => {
+    expect(completePlain('def f():\n    """\n    :p|', "rest").result?.options.map((o) => o.label)).toEqual([":param"]);
+  });
+
+  it("bounds the parse to the caret line in a large document", () => {
+    const doc = `${FILLER.repeat(150)}def f():\n    """\n    :p|\n    """\n${FILLER.repeat(150)}`;
+    const { state, pos } = plainStateAt(doc);
+    const target = state.doc.lineAt(pos).to + 1;
+    expect(target).toBeLessThan(state.doc.length);
+    expect(syntaxTree(state).length).toBeLessThan(target);
+    vi.mocked(ensureSyntaxTree).mockClear();
+    setFormat("rest");
+    const result = pythonDocstringCompletion(new CompletionContext(state, pos, false));
+    expect(result?.options.map((o) => o.label)).toEqual([":param"]);
+    expect(ensureSyntaxTree).toHaveBeenCalledWith(state, target, 50);
+    const calls = vi.mocked(ensureSyntaxTree).mock.calls;
+    expect(calls.some(([, upto]) => upto === target)).toBe(true);
+    expect(calls.some(([, upto]) => upto === state.doc.length)).toBe(false);
+  });
+
+  it("does not treat a parenthesized string with a later f-string part as a docstring", () => {
+    const code = 'def f():\n    ("""\n    :p|\n    """ f"{x}")\n';
+    expect(complete(code, "rest").result).toBeNull();
+    const plain = completePlain(`${FILLER.repeat(150)}${code}`, "rest");
+    expect(plain.result).toBeNull();
+    expect(ensureSyntaxTree).toHaveBeenCalledWith(plain.state, plain.state.doc.lineAt(plain.pos).to + 1, 50);
   });
 });

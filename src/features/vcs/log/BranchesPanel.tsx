@@ -1,6 +1,7 @@
 import clsx from "clsx";
 import type { Branch } from "@/bindings";
 import { executeAction } from "@/platform/actions";
+import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { hasPrimaryModifier } from "@/platform/keymap";
 import { IconButton, SearchField, T, Tree, copyText, showContextMenu, type MenuItem } from "@/ui";
@@ -582,6 +583,8 @@ export function BranchesPanel() {
     }
     setExpanded(keep);
   };
+  // The pane can go away while its tree has focus.
+  useEffect(() => () => setContext("vcsLogBranchesFocus", false), []);
   const onKeyDownCapture = (e: KeyboardEvent<HTMLDivElement>) => {
     // Expand All / Collapse All while the branch tree has focus: ⌘+ / ⌘-, and on Windows and
     // Linux also Ctrl+= and the numeric keypad, as IDEA binds them. Not while typing a filter.
@@ -689,7 +692,11 @@ export function BranchesPanel() {
         <IconButton icon="expand-all" title="Expand All" size="small" onClick={expandAll} />
         <IconButton icon="collapse-all" title="Collapse All" size="small" onClick={collapseAll} />
       </div>
-      <div className={styles.branchesMain}>
+      <div
+        className={styles.branchesMain}
+        onFocusCapture={(event) => setContext("vcsLogBranchesFocus", event.target.matches('[role="tree"]'))}
+        onBlurCapture={() => setContext("vcsLogBranchesFocus", false)}
+      >
         <div className={styles.branchesBar}>
           <SearchField
             className={styles.branchSearch}

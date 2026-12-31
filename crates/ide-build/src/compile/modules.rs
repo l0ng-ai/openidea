@@ -21,6 +21,9 @@ use std::time::SystemTime;
 struct ReactorRecord {
     /// Module directory (project-relative, `/`-separated) → its record.
     modules: BTreeMap<String, ModuleRecord>,
+    /// Maven built it because the IDE's Java build couldn't, see [`Narrowing::left_only`].
+    #[serde(default)]
+    left: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -113,7 +116,8 @@ pub(super) fn narrowed_maven_steps(
     };
     for top in m.projects.iter().filter(|p| !p.aggregated) {
         let record = load_record(narrowing.cache, &top.reactor_cache_key());
-        let Some(record) = record.filter(|_| !super::reactor_used_open_parent(m, top)) else {
+        let usable = |r: &ReactorRecord| (r.left || !narrowing.left_only) && !super::reactor_used_open_parent(m, top);
+        let Some(record) = record.filter(usable) else {
             steps.push(step(top, &[])?);
             continue;
         };
@@ -166,7 +170,8 @@ pub(super) fn narrowed_maven_steps(
             if pl.is_empty() {
                 steps.push(step(top, &[])?);
             } else {
-                steps.push(step(top, &["-pl".into(), pl, "-am".into()])?);
+                let narrowed = ["-pl".into(), pl, "-am".into()];
+                steps.push(BuildStep { narrowed: narrowed.to_vec(), ..step(top, &narrowed)? });
             }
         }
     }
@@ -183,6 +188,28 @@ pub fn record_module_build(
     root: &Path,
     model: &BuildModel,
     started: SystemTime,
+    cancel: &CancellationToken,
+) {
+    record_reactors(cache, root, model, started, false, cancel);
+}
+
+/// [`record_module_build`] of the reactors Maven built because the IDE's Java build couldn't.
+pub fn record_left_builds(
+    cache: &Path,
+    root: &Path,
+    model: &BuildModel,
+    started: SystemTime,
+    cancel: &CancellationToken,
+) {
+    record_reactors(cache, root, model, started, true, cancel);
+}
+
+fn record_reactors(
+    cache: &Path,
+    root: &Path,
+    model: &BuildModel,
+    started: SystemTime,
+    left: bool,
     cancel: &CancellationToken,
 ) {
     let Some(m) = &model.maven else { return };
@@ -205,8 +232,43 @@ pub fn record_module_build(
         if path.parent().is_some_and(|p| fs::create_dir_all(p).is_err()) {
             continue;
         }
-        let Ok(bytes) = serde_json::to_vec(&ReactorRecord { modules }) else { continue };
+        let Ok(bytes) = serde_json::to_vec(&ReactorRecord { modules, left }) else { continue };
         let _ = fs::write(&path, bytes);
+    }
+}
+
+/// Drops what is recorded of Maven's last build of a reactor, before the IDE's Java build touches its
+/// output folders: from then on the records say nothing about what is in them.
+pub(crate) fn forget_maven_build(cache: &Path, key: &str) -> IdeResult<()> {
+    forget_reactor(cache, key)?;
+    gone(fs::remove_dir_all(cache.join("menu-build").join("records")))
+}
+
+/// [`forget_maven_build`] without the record that nothing in the folder changed.
+pub(crate) fn forget_reactor(cache: &Path, key: &str) -> IdeResult<()> {
+    gone(fs::remove_file(record_path(cache, key)))
+}
+
+/// [`forget_reactor`] of the modules in `dirs` only: the next build runs Maven for these.
+pub(crate) fn forget_maven_modules(cache: &Path, root: &Path, key: &str, dirs: &HashSet<&Path>) -> IdeResult<()> {
+    let bytes = match fs::read(record_path(cache, key)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        read => read?,
+    };
+    // One that can't be parsed says nothing to the next build either.
+    let Ok(mut record) = serde_json::from_slice::<ReactorRecord>(&bytes) else { return Ok(()) };
+    let modules = record.modules.len();
+    record.modules.retain(|module, _| !dirs.contains(normalize(&root.join(module)).as_path()));
+    if record.modules.len() < modules {
+        fs::write(record_path(cache, key), serde_json::to_vec(&record).map_err(std::io::Error::other)?)?;
+    }
+    Ok(())
+}
+
+fn gone(removed: std::io::Result<()>) -> IdeResult<()> {
+    match removed {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
     }
 }
 
@@ -258,7 +320,7 @@ mod tests {
     }
 
     fn steps(cache: &Path, root: &Path, model: &BuildModel) -> Option<Vec<BuildStep>> {
-        narrow(&mut Narrowing { cache, unchanged: HashSet::new() }, root, model)
+        narrow(&mut Narrowing { cache, unchanged: HashSet::new(), left_only: false }, root, model)
     }
 
     fn narrow(narrowing: &mut Narrowing, root: &Path, model: &BuildModel) -> Option<Vec<BuildStep>> {
@@ -465,7 +527,7 @@ mod tests {
         let model = two_reactors(root);
         let cache = root.join("cache");
         let unchanged = || {
-            let mut narrowing = Narrowing { cache: &cache, unchanged: HashSet::new() };
+            let mut narrowing = Narrowing { cache: &cache, unchanged: HashSet::new(), left_only: false };
             narrow(&mut narrowing, root, &model).unwrap();
             let sources =
                 ["chain/lib/src/main/java/t/L.java", "chain/app/src/main/java/t/A.java", "solo/src/main/java/t/S.java"];
@@ -495,7 +557,7 @@ mod tests {
         let cache = root.join("cache");
         record_module_build(&cache, root, &model(), SystemTime::now(), &CancellationToken::new());
         write(root, "b/pom.xml", &pom("b", ""));
-        let mut narrowing = Narrowing { cache: &cache, unchanged: HashSet::new() };
+        let mut narrowing = Narrowing { cache: &cache, unchanged: HashSet::new(), left_only: false };
         assert_eq!(narrow(&mut narrowing, root, &model()).unwrap().len(), 1);
         assert!(narrowing.unchanged.contains(&root.join("a/pom.xml")), "{:?}", narrowing.unchanged);
         assert!(!narrowing.unchanged.contains(&root.join(shared)));
@@ -511,7 +573,7 @@ mod tests {
         let model = BuildModel { maven: Some(maven::load(root)), ..Default::default() };
         let cache = root.join("cache");
         record_module_build(&cache, root, &model, SystemTime::now(), &CancellationToken::new());
-        let mut narrowing = Narrowing { cache: &cache, unchanged: HashSet::new() };
+        let mut narrowing = Narrowing { cache: &cache, unchanged: HashSet::new(), left_only: false };
         assert!(narrow(&mut narrowing, root, &model).unwrap().is_empty());
         assert!(narrowing.unchanged.contains(&root.join("shared/t/A.java")), "{:?}", narrowing.unchanged);
     }

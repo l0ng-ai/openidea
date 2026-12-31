@@ -251,3 +251,15 @@
   font-variant-numeric: tabular-nums;
   color: var(--fg-secondary);
 }
+.diff {
+  width: 110px;
+  font-size: inherit;
+  font-variant-numeric: tabular-nums;
+}
+/* The five columns scroll sideways rather than squeeze the method names out. */
+.withDiff {
+  min-width: 700px;
+}
+.compare {
+  max-width: 240px;
+}

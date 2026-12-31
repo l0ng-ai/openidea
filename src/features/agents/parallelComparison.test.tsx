@@ -1,6 +1,6 @@
 import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type {
   AgentBatchCreated,
   AgentConfigOption,
@@ -370,6 +370,94 @@ describe("parallel model comparison", () => {
       }),
       expect.objectContaining({ focus: true }),
     );
+  });
+
+  it("keeps per-attempt effort and service_tier isolated from single-model draft and sends each slot's choice", async () => {
+    const fastOpt = {
+      ...effortOption(["false", "true"], "false"),
+      id: "service_tier",
+      category: "model_config",
+      name: "Fast",
+    };
+    const claude = ipcMocks.providers[0]!;
+    claude.thoughtLevels = {
+      ...claude.thoughtLevels,
+      "opus-4.6": [...(claude.thoughtLevels?.["opus-4.6"] ?? []), fastOpt],
+    };
+    ipcMocks.createBatch.mockResolvedValue(
+      ok({
+        batchId: "b-eff",
+        tasks: [makeBatchTask("e1", "b-eff", 0, 2, "c1"), makeBatchTask("e2", "b-eff", 1, 2, "c2")],
+        failures: [],
+      } satisfies AgentBatchCreated),
+    );
+    const slotEffortBtn = (i: number) =>
+      within(screen.getByTestId(`compare-slot-${i}`)).getByRole("button", { name: "Effort Level" });
+    const chooseSlotEffort = (i: number, value: string) => {
+      fireEvent.click(slotEffortBtn(i));
+      fireEvent.click(within(screen.getByRole("listbox")).getByRole("option", { name: value }));
+    };
+
+    render(<HomeEditor />);
+    act(() => updateComposer(HOME, { text: "Compare reasoning levels" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Model settings:/ }));
+    fireEvent.click(screen.getByRole("switch", { name: "Fast" }));
+    fireEvent.click(
+      within(screen.getByRole("listbox", { name: "Effort Level" })).getByRole("option", { name: "high" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Compare Models…" }));
+    expect(await screen.findByTestId("compare-slot-0")).toBeTruthy();
+
+    expect(slotEffortBtn(0)).toHaveTextContent("high");
+    fireEvent.click(screen.getByRole("button", { name: "Add another attempt" }));
+    expect(slotEffortBtn(1)).toHaveTextContent("medium");
+
+    chooseSlotEffort(0, "low");
+    chooseSlotEffort(1, "high");
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: /Run 2 Attempts/i }));
+
+    await waitFor(() => expect(ipcMocks.createBatch).toHaveBeenCalledTimes(1));
+    expect((ipcMocks.createBatch.mock.calls[0]![0] as NewAgentBatch).targets.map((t) => t.config)).toEqual([
+      [
+        { id: "model", value: "opus-4.6" },
+        { id: "effort", value: "low" },
+        { id: "service_tier", value: "true" },
+      ],
+      [
+        { id: "model", value: "opus-4.6" },
+        { id: "effort", value: "high" },
+      ],
+    ]);
+  });
+
+  it("isolates per-model keys on single-slot close, ignores legacy draft effort, and falls back on stale slot effort", async () => {
+    const slotEffortBtn = () =>
+      within(screen.getByTestId("compare-slot-0")).getByRole("button", { name: "Effort Level" });
+    updateDraft({ provider: "claude", config: {}, thoughtLevels: { "opus-4.6": { effort: "high" } } });
+    render(<HomeEditor />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Compare Models…" }));
+    expect(await screen.findByTestId("compare-slot-0")).toBeTruthy();
+    fireEvent.click(slotEffortBtn());
+    fireEvent.click(within(screen.getByRole("listbox")).getByRole("option", { name: "low" }));
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(useAgents.getState().draft.config.effort).toBeUndefined();
+    expect(useAgents.getState().draft.thoughtLevels?.["opus-4.6"]?.effort).toBe("low");
+
+    act(() => updateDraft({ config: { model: "sonnet-4.6", effort: "high" } }));
+    fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Compare Models…" }));
+    expect(slotEffortBtn()).toHaveTextContent("medium");
+
+    act(() =>
+      updateDraft({
+        compareTargets: [{ id: "stale", provider: "claude", config: { model: "opus-4.6", effort: "removed" } }],
+      }),
+    );
+    expect(slotEffortBtn()).toHaveTextContent("medium");
   });
 
   it("renders side-by-side grid, judge scorecard, broadcast follow-ups, and swap/undo accept in ParallelComparisonEditor", async () => {

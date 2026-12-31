@@ -858,4 +858,47 @@ describe("Invert Boolean command", () => {
       "Cannot perform refactoring. A decorator target may refer to this boolean",
     );
   });
+
+  /** A file the parser does not finish in one go, with a use of `flag` at its end. */
+  function longFile(selection = { anchor: 0, head: 0 }) {
+    const body = "def f(a, b):\n    return a[b] + 'abc' * 3\n".repeat(20_000);
+    const doc = `flag = True\n${body}if flag:\n    run()\n`;
+    const view = new EditorView({
+      state: EditorState.create({ doc, selection, extensions: [python, lspDoc.of(ctx)] }),
+    });
+    views.push(view);
+    return { view, body };
+  }
+
+  it("negates uses at the end of a long file that is not parsed yet", async () => {
+    const { view, body } = longFile();
+    await invertBoolean(view);
+    expect(view.state.doc.toString().replace(body, "")).toBe("flag = False\nif not flag:\n    run()\n");
+  });
+
+  it("inverts what was selected when the caret moves while a long file is parsed", async () => {
+    const { view, body } = longFile({ anchor: 0, head: 4 });
+    const done = invertBoolean(view);
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    await done;
+    expect(view.state.doc.toString().replace(body, "")).toBe("flag = False\nif not flag:\n    run()\n");
+  });
+
+  it("changes nothing when the text changes while a long file is parsed", async () => {
+    const { view, body } = longFile();
+    const done = invertBoolean(view);
+    view.dispatch({ changes: { from: 0, insert: "\n" } });
+    await done;
+    expect(view.state.doc.toString().replace(body, "")).toBe("\nflag = True\nif flag:\n    run()\n");
+    expect(showHint).toHaveBeenCalledWith(view, "Cannot perform refactoring. The file changed meanwhile");
+  });
+
+  it("changes nothing when the text changes right after a short file is parsed", async () => {
+    const view = mount("|flag = True\nif flag:\n    run()\n");
+    const done = invertBoolean(view);
+    view.dispatch({ changes: { from: 0, insert: "\n" } });
+    await done;
+    expect(view.state.doc.toString()).toBe("\nflag = True\nif flag:\n    run()\n");
+    expect(showHint).toHaveBeenCalledWith(view, "Cannot perform refactoring. The file changed meanwhile");
+  });
 });

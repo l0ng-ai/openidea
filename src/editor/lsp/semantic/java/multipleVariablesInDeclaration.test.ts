@@ -397,6 +397,71 @@ describe("Split into separate declarations", () => {
     );
   });
 
+  it.each([
+    ["calls", "int i = next(), n = next();", "int i = next();\nfor (int n = next();"],
+    ["a call after a read", "int i = pos, n = next();", "int i = pos;\nfor (int n = next();"],
+    ["a read after a call", "int i = next(), n = pos;", "int i = next();\nfor (int n = pos;"],
+    ["an update", "int i = p++, n = p;", "int i = p++;\nfor (int n = p;"],
+    ["an assignment", "int i = this.p, n = (p = 3);", "int i = this.p;\nfor (int n = (p = 3);"],
+    ["a constructor", "A a = new A(), b = new A();", "A a = new A();\nfor (A b = new A();"],
+    ["a field with the name of a later variable", "int i = n, n = 5;", "int i = n;\nfor (int n = 5;"],
+  ])("keeps the order of for initializers: %s", (_, init, expected) => {
+    expect(split(`for (${init} i < n; i++) {}`)).toBe(`${expected} i < n; i++) {}`);
+  });
+
+  it.each([
+    ["a call after a literal", "int i = 0, n = size();", "int n = size();\nfor (int i = 0;"],
+    ["a literal after a call", "int i = size(), n = 0;", "int n = 0;\nfor (int i = size();"],
+    ["reads alone", "int i = start, n = end;", "int n = end;\nfor (int i = start;"],
+  ])("keeps the first for variable in the header when the order makes no difference: %s", (_, init, expected) => {
+    expect(split(`for (${init} i < n; i++) {}`)).toBe(`${expected} i < n; i++) {}`);
+  });
+
+  it.each([
+    ["another loop", "for (int n = 6; n > 0; n--) g(n);"],
+    ["a later declaration", "int n = 6;"],
+    ["a field", "g(n);"],
+    ["the parameter of a lambda", "run(n -> g(1));"],
+    ["a method reference", "run(n::g);"],
+    ["a type pattern", "switch (x) { case String n -> f(1); default -> g(1); }"],
+    ["a type pattern with a colon", "switch (x) { case String n: f(1); }"],
+    ["a record pattern", "switch (x) { case P(int n) -> f(1); default -> g(1); }"],
+    ["a pattern in a switch expression", "return switch (x) { case String n -> 1; default -> 2; };"],
+  ])("puts braces around a for loop followed by the name of a moved variable: %s", (_, after) => {
+    expect(split(`for (int i = 0, n = 5; i < n; i++) f(i);\n${after}`)).toBe(
+      `{\n    int n = 5;\n    for (int i = 0; i < n; i++) f(i);\n}\n${after}`,
+    );
+  });
+
+  it("puts braces around a for loop when the code after it is not parsed yet", () => {
+    const loop = "for (int i = 0, n = 5; i < n; i++) f(i);";
+    const state = EditorState.create({ doc: `${loop}\ng(1);\nint n = 6;`, extensions: [indentUnit.of("    ")] });
+    const tree = javaWithInjections().language.parser.parse(`${loop}\ng(1);`);
+    const change = multipleVariablesInDeclarations(state, tree)[0]!.change!;
+    expect(state.update({ changes: change }).state.doc.toString()).toBe(
+      "{\n    int n = 5;\n    for (int i = 0; i < n; i++) f(i);\n}\ng(1);\nint n = 6;",
+    );
+  });
+
+  it("puts braces around a for loop in a switch branch when a later branch declares the name", () => {
+    expect(
+      split(
+        "switch (x) {\n    case 1:\n        for (int i = 0, n = 5; i < n; i++) f(i);\n        break;\n    default:\n        int n = 1;\n}",
+      ),
+    ).toBe(
+      "switch (x) {\n    case 1:\n        {\n            int n = 5;\n            for (int i = 0; i < n; i++) f(i);\n        }\n        break;\n    default:\n        int n = 1;\n}",
+    );
+  });
+
+  it.each(["n();", "a.n = 1;", "this.n = 1;", "int i = 1;", '// n\ng("n");'])(
+    "adds no braces to a for loop followed by %s",
+    (after) => {
+      expect(split(`for (int i = 0, n = 5; i < n; i++) f(i);\n${after}`)).toBe(
+        `int n = 5;\nfor (int i = 0; i < n; i++) f(i);\n${after}`,
+      );
+    },
+  );
+
   it("moves declarations before a for in a block without wrapping it", () => {
     expect(split("for (int i = 0, j = 1; i < 2; i++) {}")).toBe("int j = 1;\nfor (int i = 0; i < 2; i++) {}");
     const code = "class A {\n" + "    A() {\n" + "        for (int i = 0, j = 1; i < 2; i++) {}\n" + "    }\n" + "}\n";

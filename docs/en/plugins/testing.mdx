@@ -31,7 +31,7 @@ mod tests {
 - keeps a versioned editor document: `type_in_editor` makes the plugin's next edit stale, so you can test `Error::Stale` handling;
 - holds project files (`set_project_root`, `add_file`, `add_dir`), settings (`set_setting`), the UI language (`set_locale`), VCS state, symbols and more;
 - records what the plugin did: `notifications()`, `status_items()`, `storage()`, `subscriptions()`, `tasks()`, `fetches()`, `logs()`, `diagnostics()`, opened locations, terminals, run targets;
-- lets you script answers: `answer_next_prompt` for pickers and input boxes, `on_fetch` for HTTP responses, `on_process` for program output.
+- lets you script answers: `answer_next_prompt` for pickers, input boxes and `read_key`, `on_fetch` for HTTP responses, `on_process` for program output.
 
 The full list is in `cargo doc` for the SDK ([`src/mock.rs`](https://github.com/l0ng-ai/openidea/blob/main/sdk/rust/openidea-plugin/src/mock.rs)). Several test fixtures in `crates/ide-plugin/tests/fixtures/` (`hello`, `checkstyle`, `csv-editor`) have native tests to copy from.
 

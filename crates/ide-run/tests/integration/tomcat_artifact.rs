@@ -7,6 +7,16 @@ fn write(root: &Path, path: &str, text: &str) {
     fs::write(path, text).unwrap();
 }
 
+/// A successful sync of `reload` that wrote the given class files.
+fn synced(reload: bool, classes: &[&Path]) -> ide_run::tomcat::TomcatSyncResult {
+    let normalized = |path: &Path| path.to_string_lossy().replace('\\', "/");
+    ide_run::tomcat::TomcatSyncResult {
+        synced: true,
+        reload,
+        changed_classes: classes.iter().map(|path| normalized(path)).collect(),
+    }
+}
+
 fn build_and_deploy(root: &Path, id: &str, expected: &Path) {
     let cache = root.join("工作 cache");
     let model = ide_build::load(root, &cache, None);
@@ -335,8 +345,8 @@ fn tomcat_sync_uses_the_war_modules_cached_output_only() {
         w.finish().unwrap();
     }
     let libs = [ide_run::tomcat::LibModule { output: dependency.clone(), jar: "WEB-INF/lib/demo-core-1.0.jar".into() }];
-    let synced = ide_run::tomcat::sync_outputs(&base, &module, &paths, cached.as_deref(), false, &libs).unwrap();
-    assert_eq!(synced, ide_run::tomcat::TomcatSyncResult { synced: true, reload: false });
+    let result = ide_run::tomcat::sync_outputs(&base, &module, &paths, cached.as_deref(), false, &libs).unwrap();
+    assert_eq!(result, synced(false, &[&dependency.join("Core.class")]));
     assert_eq!(read_jar_entry_in_dir(&deployment, "demo-core-1.0.jar", "Core.class"), "changed");
 }
 
@@ -415,7 +425,7 @@ fn maven_fixture_tomcat_multimodule_patches_dependency_archives() {
 
     // Nothing changed since the WAR was deployed.
     let idle = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, false, &libs).unwrap();
-    assert_eq!(idle, ide_run::tomcat::TomcatSyncResult { synced: true, reload: false });
+    assert_eq!(idle, synced(false, &[]));
 
     // Edit a class in `common` and compile it, as the IDE build does.
     let greeting = root.join("common/src/main/java/com/example/common/Greeting.java");
@@ -428,8 +438,8 @@ fn maven_fixture_tomcat_multimodule_patches_dependency_archives() {
         .unwrap();
     assert!(javac.status.success(), "{}", String::from_utf8_lossy(&javac.stderr));
     let compiled = fs::read(common.join("com/example/common/Greeting.class")).unwrap();
-    let synced = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, false, &libs).unwrap();
-    assert_eq!(synced, ide_run::tomcat::TomcatSyncResult { synced: true, reload: false });
+    let result = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, false, &libs).unwrap();
+    assert_eq!(result, synced(false, &[&common.join("com/example/common/Greeting.class")]));
     // The WAR is untouched and only the changed module's archive entry was patched.
     assert_eq!(fs::metadata(&war).unwrap().modified().unwrap(), war_mtime);
     assert_eq!(jar_entry(&deployed, "tomcat-common-0.1.0.jar", "com/example/common/Greeting.class"), Some(compiled));
@@ -455,8 +465,8 @@ fn maven_fixture_tomcat_multimodule_patches_dependency_archives() {
         .unwrap();
     assert!(javac.status.success(), "{}", String::from_utf8_lossy(&javac.stderr));
     let compiled = fs::read(service.join("com/example/service/GreetingService.class")).unwrap();
-    let synced = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, false, &libs).unwrap();
-    assert_eq!(synced, ide_run::tomcat::TomcatSyncResult { synced: true, reload: false });
+    let result = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, false, &libs).unwrap();
+    assert_eq!(result, synced(false, &[&service.join("com/example/service/GreetingService.class")]));
     assert_eq!(fs::metadata(&war).unwrap().modified().unwrap(), war_mtime);
     assert_eq!(
         jar_entry(&deployed, "tomcat-service-0.1.0.jar", "com/example/service/GreetingService.class"),
@@ -533,7 +543,7 @@ fn maven_fixture_tomcat_chis_variant_patches_dependency_archives() {
 
     // Nothing changed since the WAR was deployed.
     let idle = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, false, &libs).unwrap();
-    assert_eq!(idle, ide_run::tomcat::TomcatSyncResult { synced: true, reload: false });
+    assert_eq!(idle, synced(false, &[]));
 
     // Edit a class in `chis-common`, a transitive dependency of the WAR.
     let greeting = root.join("chis-common/src/main/java/com/example/common/Greeting.java");
@@ -546,8 +556,8 @@ fn maven_fixture_tomcat_chis_variant_patches_dependency_archives() {
         .unwrap();
     assert!(javac.status.success(), "{}", String::from_utf8_lossy(&javac.stderr));
     let compiled = fs::read(common.join("com/example/common/Greeting.class")).unwrap();
-    let synced = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, false, &libs).unwrap();
-    assert_eq!(synced, ide_run::tomcat::TomcatSyncResult { synced: true, reload: false });
+    let result = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, false, &libs).unwrap();
+    assert_eq!(result, synced(false, &[&common.join("com/example/common/Greeting.class")]));
     assert_eq!(fs::metadata(&war).unwrap().modified().unwrap(), war_mtime);
     assert_eq!(jar_entry(&deployed, "chis-common-0.1.0.jar", "com/example/common/Greeting.class"), Some(compiled));
     assert!(jar_entry(&deployed, "chis-common-0.1.0.jar", "META-INF/MANIFEST.MF").is_some());
@@ -569,8 +579,8 @@ fn maven_fixture_tomcat_chis_variant_patches_dependency_archives() {
         .unwrap();
     assert!(javac.status.success(), "{}", String::from_utf8_lossy(&javac.stderr));
     let compiled = fs::read(ehr.join("com/example/ehr/EhrService.class")).unwrap();
-    let synced = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, false, &libs).unwrap();
-    assert_eq!(synced, ide_run::tomcat::TomcatSyncResult { synced: true, reload: false });
+    let result = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, false, &libs).unwrap();
+    assert_eq!(result, synced(false, &[&ehr.join("com/example/ehr/EhrService.class")]));
     assert_eq!(fs::metadata(&war).unwrap().modified().unwrap(), war_mtime);
     assert_eq!(jar_entry(&deployed, "chis-ehr-0.1.0.jar", "com/example/ehr/EhrService.class"), Some(compiled));
     assert_eq!(fs::metadata(&her_jar).unwrap().modified().unwrap(), her_mtime);
@@ -579,8 +589,8 @@ fn maven_fixture_tomcat_chis_variant_patches_dependency_archives() {
 
     // Edit web content under the custom `web/` directory: resources-only sync updates it.
     write(root, "chis-boot/web/index.html", "<h1>updated from web/</h1>");
-    let synced = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, true, &libs).unwrap();
-    assert_eq!(synced, ide_run::tomcat::TomcatSyncResult { synced: true, reload: false });
+    let result = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, true, &libs).unwrap();
+    assert_eq!(result, synced(false, &[]));
     assert_eq!(fs::read_to_string(deployed.join("index.html")).unwrap(), "<h1>updated from web/</h1>");
     assert_eq!(fs::metadata(&ehr_jar).unwrap().modified().unwrap(), ehr_mtime_after);
 
@@ -594,8 +604,8 @@ fn maven_fixture_tomcat_chis_variant_patches_dependency_archives() {
     let javac =
         Command::new("javac").args(["-source", "1.8", "-target", "1.8", "-d"]).arg(&her).arg(&extra).output().unwrap();
     assert!(javac.status.success(), "{}", String::from_utf8_lossy(&javac.stderr));
-    let synced = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, false, &libs).unwrap();
-    assert_eq!(synced, ide_run::tomcat::TomcatSyncResult { synced: true, reload: true });
+    let result = ide_run::tomcat::sync_outputs(&state, &module, &paths, None, false, &libs).unwrap();
+    assert_eq!(result, synced(true, &[&her.join("com/example/her/Extra.class")]));
     assert_eq!(fs::metadata(&war).unwrap().modified().unwrap(), war_mtime);
     assert!(jar_entry(&deployed, "chis-her-0.1.0.jar", "com/example/her/Extra.class").is_some());
 }

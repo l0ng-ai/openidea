@@ -221,6 +221,45 @@ describe("composerModel markdown & code-block ergonomics", () => {
 });
 
 describe("composer draft persistence", () => {
+  it("keeps another window's saved draft when typing in a different task", () => {
+    const olderWindow = useAgents.getState().composers;
+    updateComposer("one", { text: "Check the migration" });
+    flushComposerDrafts();
+
+    useAgents.setState({ composers: olderWindow });
+    updateComposer("two", { text: "Explain the build failure" });
+    flushComposerDrafts();
+    const saved = loadSavedComposerDrafts();
+    expect(saved.get("one")?.text).toBe("Check the migration");
+    expect(saved.get("two")?.text).toBe("Explain the build failure");
+  });
+
+  it("does not bring back a draft cleared in another window when clearing a different task", () => {
+    updateComposer("one", { text: "Already sent" });
+    updateComposer("two", { text: "Discard this" });
+    flushComposerDrafts();
+    const olderWindow = loadSavedComposerDrafts();
+    updateComposer("one", emptyDraft());
+
+    useAgents.setState({ composers: olderWindow });
+    updateComposer("two", emptyDraft());
+    expect(loadSavedComposerDrafts().size).toBe(0);
+  });
+
+  it("saves a draft that didn't fit once another one makes room", () => {
+    updateComposer("two", { text: "Discard this" });
+    flushComposerDrafts();
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    updateComposer("one", { text: "Check the migration" });
+    flushComposerDrafts();
+    full.mockRestore();
+
+    updateComposer("two", emptyDraft());
+    expect(loadSavedComposerDrafts().get("one")?.text).toBe("Check the migration");
+  });
+
   it("debounces keystroke persistence, flushes on demand/clear, and omits images", () => {
     vi.useFakeTimers();
     const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
@@ -291,6 +330,55 @@ describe("Composer expand, raw paste, markdown editing, and selection lines", ()
     fireEvent.keyDown(box, { key: "Escape" });
     expect(screen.getByRole("button", { name: "Expand editor" })).toHaveAttribute("aria-pressed", "false");
     expect(textOf(box)).toBe("line 1\nline 2");
+  });
+
+  it("resizes the message box from its top grip and clamps the height", () => {
+    const originalInnerHeight = window.innerHeight;
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 1000 });
+    try {
+      renderBox();
+      const handle = screen.getByRole("separator", { name: "Resize input" });
+      const shell = handle.closest("[data-agent-composer]") as HTMLElement;
+
+      fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientY: 300 });
+      fireEvent.pointerMove(handle, { pointerId: 1, clientY: 200 });
+      expect(shell.style.getPropertyValue("--composer-user-height")).toBe("144px");
+      fireEvent.pointerUp(handle, { pointerId: 1, clientY: 200 });
+      expect(shell.style.getPropertyValue("--composer-user-height")).toBe("144px");
+      expect(shell).toHaveAttribute("data-resized");
+
+      // Dragging far up stops at the expanded editor's cap (560px).
+      fireEvent.pointerDown(handle, { button: 0, pointerId: 2, clientY: 300 });
+      fireEvent.pointerMove(handle, { pointerId: 2, clientY: -1000 });
+      expect(shell.style.getPropertyValue("--composer-user-height")).toBe("560px");
+      fireEvent.pointerUp(handle, { pointerId: 2, clientY: -1000 });
+
+      // Dragging far down stops at the field's auto-height minimum (44px).
+      fireEvent.pointerDown(handle, { button: 0, pointerId: 3, clientY: 300 });
+      fireEvent.pointerMove(handle, { pointerId: 3, clientY: 2000 });
+      expect(shell.style.getPropertyValue("--composer-user-height")).toBe("44px");
+      fireEvent.pointerUp(handle, { pointerId: 3, clientY: 2000 });
+      expect(shell.style.getPropertyValue("--composer-user-height")).toBe("44px");
+    } finally {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: originalInnerHeight });
+    }
+  });
+
+  it("adjusts the message box height from the grip keyboard and resets on double-click", () => {
+    renderBox();
+    const handle = screen.getByRole("separator", { name: "Resize input" });
+    const shell = handle.closest("[data-agent-composer]") as HTMLElement;
+
+    fireEvent.keyDown(handle, { key: "ArrowUp" });
+    expect(shell.style.getPropertyValue("--composer-user-height")).toBe("60px");
+    fireEvent.keyDown(handle, { key: "ArrowDown", shiftKey: true });
+    expect(shell.style.getPropertyValue("--composer-user-height")).toBe("44px");
+    fireEvent.keyDown(handle, { key: "ArrowUp", shiftKey: true });
+    expect(shell.style.getPropertyValue("--composer-user-height")).toBe("108px");
+
+    fireEvent.doubleClick(handle);
+    expect(shell.style.getPropertyValue("--composer-user-height")).toBe("");
+    expect(shell).not.toHaveAttribute("data-resized");
   });
 
   it("bypasses smart paste transformations after Cmd/Ctrl+Shift+V", () => {
@@ -554,6 +642,31 @@ describe("ACP prompt suggestions ghost text", () => {
 });
 
 describe("Prompt Stash", () => {
+  function editWithDraft() {
+    const original = { id: "queued", prompt: { text: "Check the notes", files: [], images: [] } };
+    const stashed = { ...emptyDraft(), text: "Update the checklist", targetProvider: "claude" };
+    useAgents.setState({ queuedEdits: new Map([[ID, { original, stashed }]]) });
+    updateComposer(ID, { text: "Check the notes and links" });
+  }
+
+  it("puts the preserved draft back when stashing an edited queued message", () => {
+    editWithDraft();
+    stashComposerDraft(ID);
+    expect(composerDraft(ID)).toMatchObject({ text: "Update the checklist", targetProvider: "claude" });
+    expect(loadSavedStashes().map((s) => s.text)).toEqual(["Check the notes and links"]);
+    expect(useAgents.getState().queuedEdits.has(ID)).toBe(false);
+  });
+
+  it("keeps the edit and the preserved draft when restoring a different prompt", () => {
+    updateComposer(ID, { text: "Read the setup instructions" });
+    const saved = stashComposerDraft(ID)!;
+    editWithDraft();
+    restoreStashedPrompt(ID, saved.id);
+    expect(composerDraft(ID).text).toBe("Read the setup instructions");
+    expect(loadSavedStashes().map((s) => s.text)).toEqual(["Check the notes and links", "Update the checklist"]);
+    expect(useAgents.getState().queuedEdits.has(ID)).toBe(false);
+  });
+
   it("stashes, swaps on restore without losing current draft or images, persists, and deletes stashes", () => {
     const img = { mimeType: "image/png", data: "AAA", name: "shot.png" };
     updateComposer(ID, { text: "first draft", files: [{ path: "/p/a.ts", rel: "a.ts" }], images: [img] });

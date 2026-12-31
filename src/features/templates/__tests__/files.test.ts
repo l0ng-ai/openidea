@@ -439,6 +439,15 @@ describe("rendering", () => {
     const r = renderFileTemplate("a$$b $YEAR$", { name: "", fileName: "", now: new Date(2030, 1, 1) });
     expect(r).toEqual({ text: "a$b 2030", caret: 8 });
   });
+
+  it("knows the parts of the date, in both spellings", () => {
+    const now = new Date(2030, 1, 3, 4, 5, 6);
+    const body = "${YEAR}-${MONTH}-${DAY} ${HOUR}:${MINUTE}:$SECOND$ $MONTH_NAME_FULL$ ${DAY_NAME_SHORT}";
+    const name = (options: Intl.DateTimeFormatOptions) => now.toLocaleDateString(undefined, options);
+    expect(renderFileTemplate(body, { name: "", fileName: "", now }).text).toBe(
+      `2030-02-03 04:05:06 ${name({ month: "long" })} ${name({ weekday: "short" })}`,
+    );
+  });
 });
 
 describe("includes", () => {

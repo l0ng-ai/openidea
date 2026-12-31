@@ -9,10 +9,10 @@
  * before they stick: the browser holds them, and pushes them out at the end of the scope.
  * With rainbow brackets on, its brackets keep their colours from the editor.
  */
-import { EditorSelection, Facet, type EditorState, type Extension } from "@codemirror/state";
+import { EditorSelection, Facet, type EditorState, type Extension, type Text as DocText } from "@codemirror/state";
 import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { foldNodeProp, syntaxTree } from "@codemirror/language";
-import { backendFolds } from "./folding";
+import { backendFolds, type BackendFold } from "./folding";
 import { LINE_INSET } from "./lineInset";
 import { bracketScanner } from "./rainbowBrackets";
 import {
@@ -21,7 +21,7 @@ import {
   renderLineContent,
   samePreviewHighlightSets,
 } from "./renderLineContent";
-import { editorLineNumber } from "./relativeLineNumbers";
+import { editorLineNumber, relativeLineNumberMode } from "./relativeLineNumbers";
 
 const MAX_STICKY_LINES = 20;
 
@@ -175,10 +175,113 @@ interface Scope {
   last: number;
 }
 
+/** Header lines looked up per document and syntax tree, reused across calls on the same state. */
+const headersByState = new WeakMap<DocText, WeakMap<object, Map<string, number>>>();
+
+function headersFor(state: EditorState): Map<string, number> {
+  const doc = state.doc;
+  let byTree = headersByState.get(doc);
+  if (!byTree) {
+    byTree = new WeakMap<object, Map<string, number>>();
+    headersByState.set(doc, byTree);
+  }
+  const tree = syntaxTree(state);
+  let headers = byTree.get(tree);
+  if (!headers) {
+    headers = new Map<string, number>();
+    byTree.set(tree, headers);
+  }
+  return headers;
+}
+
+function headerLine(state: EditorState, headers: Map<string, number>, pos: number, custom = false): number {
+  const key = `${custom ? 1 : 0}:${pos}`;
+  let header = headers.get(key);
+  if (header === undefined) {
+    header = stickyHeaderLine(state, pos, custom);
+    headers.set(key, header);
+  }
+  return header;
+}
+
+/** Region folds sorted by start, with a segment tree of their greatest end for containment queries. */
+interface RegionIndex {
+  folds: BackendFold[];
+  from: number[];
+  size: number;
+  maxTo: Float64Array;
+}
+
+const regionIndexes = new WeakMap<BackendFold[], RegionIndex | null>();
+
+/** Index of `folds`' region folds, or null when the array is unsorted or holds invalid offsets. */
+function regionIndexOf(folds: BackendFold[]): RegionIndex | null {
+  let index = regionIndexes.get(folds);
+  if (index !== undefined) return index;
+  const regions: BackendFold[] = [];
+  let prevFrom = -Infinity;
+  for (const f of folds) {
+    if (!Number.isFinite(f.from) || f.from < prevFrom || f.from < 0 || !Number.isFinite(f.to) || f.to < 0) {
+      regionIndexes.set(folds, null);
+      return null;
+    }
+    prevFrom = f.from;
+    if (f.kind === "region") regions.push(f);
+  }
+  regions.sort((a, b) => a.from - b.from || a.to - b.to);
+  let size = 1;
+  while (size < regions.length) size <<= 1;
+  const maxTo = new Float64Array(size * 2).fill(-Infinity);
+  for (let i = 0; i < regions.length; i++) maxTo[size + i] = regions[i]!.to;
+  for (let i = size - 1; i > 0; i--) maxTo[i] = Math.max(maxTo[i * 2]!, maxTo[i * 2 + 1]!);
+  index = { folds: regions, from: regions.map((f) => f.from), size, maxTo };
+  regionIndexes.set(folds, index);
+  return index;
+}
+
+/** Region folds containing `linePos` (start before it, end at or after it). */
+function regionsContaining(index: RegionIndex, linePos: number): BackendFold[] {
+  const { folds, from, size, maxTo } = index;
+  let lo = 0;
+  let hi = from.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (from[mid]! < linePos) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo === 0) return [];
+  const out: BackendFold[] = [];
+  const stack: number[] = [];
+  for (let l = size, r = size + lo; l < r; l >>= 1, r >>= 1) {
+    if (l & 1) {
+      if (maxTo[l]! >= linePos) stack.push(l);
+      l++;
+    }
+    if (r & 1) {
+      r--;
+      if (maxTo[r]! >= linePos) stack.push(r);
+    }
+  }
+  while (stack.length) {
+    const node = stack.pop()!;
+    if (node >= size) {
+      const fold = folds[node - size];
+      if (fold) out.push(fold);
+      continue;
+    }
+    const left = node * 2;
+    const right = left + 1;
+    if (maxTo[left]! >= linePos) stack.push(left);
+    if (maxTo[right]! >= linePos) stack.push(right);
+  }
+  return out;
+}
+
 /** Scopes that contain `lineNo` and start above it, outermost first. */
-function enclosingScopes(state: EditorState, lineNo: number): Scope[] {
+function enclosingScopes(state: EditorState, lineNo: number, headers?: Map<string, number>): Scope[] {
   const doc = state.doc;
   if (lineNo < 1 || lineNo > doc.lines) return [];
+  const memo = headers ?? headersFor(state);
   const linePos = doc.line(lineNo).from;
   const scopes = new Map<number, number>();
   const add = (header: number, last: number) => {
@@ -186,12 +289,20 @@ function enclosingScopes(state: EditorState, lineNo: number): Scope[] {
   };
   const folds = state.field(backendFolds, false);
   if (folds?.length) {
-    for (const f of folds) {
-      if (f.from >= linePos) break;
-      if (f.kind !== "region") continue;
-      if (f.to >= linePos) {
+    const index = regionIndexOf(folds);
+    if (index) {
+      for (const f of regionsContaining(index, linePos)) {
         const last = doc.lineAt(Math.min(f.to, doc.length)).number;
-        add(stickyHeaderLine(state, f.from, Boolean(f.custom)), last);
+        add(headerLine(state, memo, f.from, Boolean(f.custom)), last);
+      }
+    } else {
+      for (const f of folds) {
+        if (f.from >= linePos) break;
+        if (f.kind !== "region") continue;
+        if (f.to >= linePos) {
+          const last = doc.lineAt(Math.min(f.to, doc.length)).number;
+          add(headerLine(state, memo, f.from, Boolean(f.custom)), last);
+        }
       }
     }
   } else {
@@ -199,7 +310,7 @@ function enclosingScopes(state: EditorState, lineNo: number): Scope[] {
     for (let node: SyntaxNode | null = tree.resolveInner(linePos, 1); node; node = node.parent) {
       if (!node.type.prop(foldNodeProp) && !BODY_NODE_RE.test(node.type.name)) continue;
       const end = doc.lineAt(node.to).number;
-      if (end > lineNo) add(stickyHeaderLine(state, node.from), end - 1);
+      if (end > lineNo) add(headerLine(state, memo, node.from), end - 1);
     }
   }
   return [...scopes]
@@ -382,18 +493,23 @@ class StickyScroll {
 
   update(u: ViewUpdate) {
     if (u.docChanged || u.selectionSet || u.geometryChanged) this.selectionDirty = true;
-    if (
+    const full =
       u.docChanged ||
-      u.selectionSet ||
       u.focusChanged ||
       u.viewportChanged ||
       u.geometryChanged ||
-      u.transactions.some((tr) => tr.reconfigured) ||
+      u.transactions.some((tr) => tr.reconfigured || tr.scrollIntoView || tr.effects.length > 0) ||
       syntaxTree(u.startState) !== syntaxTree(u.state) ||
       u.startState.field(backendFolds, false) !== u.state.field(backendFolds, false) ||
-      !samePreviewHighlightSets(previewHighlightSets(u.startState), previewHighlightSets(u.state))
-    )
-      this.schedule();
+      !samePreviewHighlightSets(previewHighlightSets(u.startState), previewHighlightSets(u.state));
+    if (full) return this.schedule();
+    if (!u.selectionSet) return;
+    // Row numbers show the distance from the caret in relative and hybrid modes.
+    if (relativeLineNumberMode(u.state) !== null) return this.schedule();
+    // A pending read/write paints the selection marked dirty.
+    if (this.scheduled) return;
+    this.selectionDirty = false;
+    this.paintSelection();
   }
 
   private onScroll = () => {
@@ -428,10 +544,11 @@ class StickyScroll {
         if (top <= 0 && this.ahead <= 0) return { lines: [], rows: [], layout, width, scrollLeft: 0, scrollTop };
         const lh = view.defaultLineHeight;
         const scopes = new Map<number, (Scope & { bottom: number })[]>();
+        const headers = headersFor(view.state);
         const scopesOf = (lineNo: number) => {
           let found = scopes.get(lineNo);
           if (!found) {
-            found = enclosingScopes(view.state, lineNo).map((scope) => ({
+            found = enclosingScopes(view.state, lineNo, headers).map((scope) => ({
               ...scope,
               bottom: view.lineBlockAt(view.state.doc.line(scope.last).from).bottom,
             }));

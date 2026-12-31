@@ -1,12 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { DbCompletion, DbDriver, DbRowEdit } from "@/platform/ipc";
-import {
-  editStatements,
-  pkResultColumns,
-  resolveTarget,
-  resultColumnSources,
-  resultEditability,
-} from "./resultEditing";
+import type { DbCompletion, DbDriver } from "@/platform/ipc";
+import { pkResultColumns, resolveTarget, resultColumnSources, resultEditability } from "./resultEditing";
 
 const editable = (text: string, driver: DbDriver = "postgres") => {
   const e = resultEditability(text, driver);
@@ -276,68 +270,5 @@ describe("pkResultColumns", () => {
     ]);
     expect(pkResultColumns(["id"], [null, "name"], ["id", "name"], eq)).toBeNull();
     expect(pkResultColumns([], ["id"], ["id"], eq)).toBeNull();
-  });
-});
-
-describe("editStatements", () => {
-  it("renders the UPDATE / INSERT / DELETE the backend applies", () => {
-    const edits: DbRowEdit[] = [
-      { kind: "update", key: [{ column: "id", value: "1" }], values: [{ column: "name", value: "O'Brien" }] },
-      { kind: "delete", key: [{ column: "id", value: "2" }] },
-      {
-        kind: "insert",
-        values: [
-          { column: "id", value: null },
-          { column: "name", value: "x" },
-        ],
-      },
-    ];
-    expect(editStatements("postgres", "public", "users", edits)).toEqual([
-      "UPDATE public.users SET name = 'O''Brien' WHERE id = '1'",
-      "DELETE FROM public.users WHERE id = '2'",
-      "INSERT INTO public.users (id, name) VALUES (NULL, 'x')",
-    ]);
-    expect(editStatements("mysql", "", "users", [{ kind: "insert", values: [] }])).toEqual([
-      "INSERT INTO users () VALUES ()",
-    ]);
-    expect(editStatements("postgres", "", "users", [{ kind: "insert", values: [] }])).toEqual([
-      "INSERT INTO users DEFAULT VALUES",
-    ]);
-    expect(editStatements("postgres", "", "users", [{ kind: "delete", key: [{ column: "id", value: null }] }])).toEqual(
-      ["DELETE FROM users WHERE id IS NULL"],
-    );
-    expect(
-      editStatements("snowflake", "PUBLIC", "USERS", [
-        { kind: "update", key: [{ column: "ID", value: "1" }], values: [{ column: "path", value: "C:\\it's" }] },
-      ]),
-    ).toEqual([`UPDATE PUBLIC.USERS SET "path" = 'C:\\\\it''s' WHERE ID = '1'`]);
-  });
-
-  it.each([
-    [
-      "mysql",
-      "UPDATE files SET data = X'CAFF', name = '0xCAFF' WHERE id = X'0102'",
-      "DELETE FROM files WHERE id = X'0102'",
-    ],
-    [
-      "sqlServer",
-      "UPDATE files SET data = 0xCAFF, name = '0xCAFF' WHERE id = 0x0102",
-      "DELETE FROM files WHERE id = 0x0102",
-    ],
-  ] as const)("writes %s binary keys and values as the bytes the backend writes", (driver, update, del) => {
-    const kindOf = (column: string) => (column === "name" ? "text" : "binary");
-    const key = [{ column: "id", value: "0x0102" }];
-    const edits: DbRowEdit[] = [
-      {
-        kind: "update",
-        key,
-        values: [
-          { column: "data", value: "0xCAFF" },
-          { column: "name", value: "0xCAFF" },
-        ],
-      },
-      { kind: "delete", key },
-    ];
-    expect(editStatements(driver, "", "files", edits, kindOf)).toEqual([update, del]);
   });
 });

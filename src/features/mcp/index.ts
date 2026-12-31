@@ -7,6 +7,7 @@ import { useRemote } from "@/platform/remote";
 import { editorService, registerOverlay, registerStatusItem } from "@/workbench/contributions";
 import { BackgroundStatus } from "./BackgroundStatus";
 import { McpConfirmHost } from "./ConfirmDialog";
+import { dropProposedEdit } from "@/workbench/review/proposedEdit";
 import { denyAll, dropConfirm, handleMcpRequest } from "./requests";
 
 export function activate(): () => void {
@@ -20,7 +21,10 @@ export function activate(): () => void {
     lightEdit: true,
   });
   const offRequests = onIdeEvent("mcpRequest", (e) => void handleMcpRequest(e.id, e.request));
-  const offClosed = onIdeEvent("mcpRequestClosed", (e) => dropConfirm(e.id));
+  const offClosed = onIdeEvent("mcpRequestClosed", (e) => {
+    dropConfirm(e.id);
+    dropProposedEdit(e.id);
+  });
   const ready = () => {
     if (!isTauri()) return;
     const project = useProject.getState().project;

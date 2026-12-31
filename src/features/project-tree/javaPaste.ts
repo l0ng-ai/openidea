@@ -2,8 +2,6 @@
 // `<Class>.java`, declaring the folder's package.
 import { javaLanguage } from "@codemirror/lang-java";
 import type { SyntaxNode } from "@lezer/common";
-import { rootFor, type RootFolder } from "@/platform/languageSettings";
-import { isJvmSourcePackage } from "@/ui/folderPresentation";
 
 const TYPE_DECLARATIONS = new Set([
   "ClassDeclaration",
@@ -39,17 +37,6 @@ export function pastedJavaClass(text: string): string | null {
     first ??= name;
   }
   return first;
-}
-
-/**
- * The package of the project-relative folder `rel`: its path below the Java source or test root
- * it is in; null outside one, where a pasted file keeps the package it declares.
- */
-export function javaPackageAt(rel: string, roots: readonly RootFolder[]): string | null {
-  if (!isJvmSourcePackage(rel, roots)) return null;
-  const root = rootFor(roots, rel)!;
-  const below = root.path ? rel.slice(root.path.length).replace(/^\/+/, "") : rel;
-  return below.split("/").filter(Boolean).join(".");
 }
 
 /**

@@ -48,6 +48,24 @@ const banner = (path: string) => {
   return renderHook(() => useBanner(path)).result;
 };
 
+it("updates the load offer when run configuration detection changes", async () => {
+  const shown = banner(WEBAPP);
+  await waitFor(() => expect(shown.current).not.toBeNull());
+  const settings = (run: unknown) =>
+    act(() => {
+      useProject.setState({ settings: { run } as never });
+    });
+  settings({ autoDetectConfigurations: false });
+  expect(shown.current).toBeNull();
+  mocks.read.mockResolvedValue([]);
+  settings({ excludedConfigurationTypes: ["npm"] });
+  await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(2));
+  expect(shown.current).toBeNull();
+  mocks.read.mockResolvedValue(["npm:src/main/resources/webapp:start"]);
+  settings({});
+  await waitFor(() => expect(shown.current).not.toBeNull());
+});
+
 it("offers to load a project detection did not reach", async () => {
   const shown = banner(WEBAPP);
   await waitFor(() => expect(shown.current?.text).toBe("This project is not loaded"));

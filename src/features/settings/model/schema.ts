@@ -194,6 +194,7 @@ export interface ValidSettings extends WorkflowSettings {
   toolDownloads: {
     githubMirror: string;
     configuredRegistriesOnly: boolean;
+    preferManagedNode: boolean;
     vueLanguageServerVersion: string;
     autoCheckUpdates: boolean;
     autoDownloadUpdates: boolean;
@@ -219,6 +220,8 @@ export interface ValidSettings extends WorkflowSettings {
   /** Agents › IDE MCP Server (global). */
   mcpServer: {
     enabled: boolean;
+    /** `claude` in a terminal connects to the project window. Independent of `enabled`. */
+    claudeCodeIde: boolean;
     runWithoutConfirmation: boolean;
     agentTabLimit: number;
     agentArchiveLimit: number;
@@ -336,7 +339,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     exclude: ["**/.git", "**/node_modules", "**/target"],
     ignoredNames: [...DEFAULT_IGNORED_NAMES],
     trimTrailingWhitespace: true,
-    ensureFinalNewline: true,
+    ensureFinalNewline: false,
     localHistoryDays: 5,
     localHistoryMaxMb: 512,
     fileTypes: {},
@@ -353,6 +356,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   toolDownloads: {
     githubMirror: "",
     configuredRegistriesOnly: false,
+    preferManagedNode: false,
     vueLanguageServerVersion: "",
     autoCheckUpdates: true,
     autoDownloadUpdates: false,
@@ -370,6 +374,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   agents: DEFAULT_AGENT_SETTINGS,
   mcpServer: {
     enabled: false,
+    claudeCodeIde: true,
     runWithoutConfirmation: false,
     agentTabLimit: DEFAULT_AGENT_RUNS.tabLimit,
     agentArchiveLimit: DEFAULT_AGENT_RUNS.archiveLimit,
@@ -683,6 +688,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
           ? String(obj(root.toolDownloads).githubMirror).trim()
           : "",
       configuredRegistriesOnly: obj(root.toolDownloads).configuredRegistriesOnly === true,
+      preferManagedNode: obj(root.toolDownloads).preferManagedNode === true,
       vueLanguageServerVersion:
         typeof obj(root.toolDownloads).vueLanguageServerVersion === "string"
           ? String(obj(root.toolDownloads).vueLanguageServerVersion).trim()
@@ -775,6 +781,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
     },
     mcpServer: {
       enabled: bool(obj(root.mcpServer).enabled, d.mcpServer.enabled),
+      claudeCodeIde: bool(obj(root.mcpServer).claudeCodeIde, d.mcpServer.claudeCodeIde),
       runWithoutConfirmation: bool(obj(root.mcpServer).runWithoutConfirmation, d.mcpServer.runWithoutConfirmation),
       agentTabLimit: validateAgentRuns(root.mcpServer).tabLimit,
       agentArchiveLimit: validateAgentRuns(root.mcpServer).archiveLimit,

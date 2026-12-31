@@ -92,6 +92,36 @@ This example uses `serde_json`, so add it to `Cargo.toml`.
 - The WIT export is `mcp-provider.call(tool, arguments, ctx)`; the world `plugin-mcp`
   includes the base plugin world, and the export-only `mcp-tools` world composes with it.
 
+## Control tool visibility (API 1.28)
+
+Set `engines.openidea = "^1.28"` and register both exports with
+`register_plugin!(Notes, mcp, mcp_visibility)`. Keep the existing `McpProvider` implementation.
+This example uses a boolean plugin setting named `search`.
+
+```rust
+use openidea_plugin::{McpToolVisibility, ToolVisibility, host};
+
+impl McpToolVisibility for Notes {
+    fn exposed_tools(&mut self, _: &Invocation) -> Result<Vec<ToolVisibility>, Error> {
+        Ok(vec![ToolVisibility {
+            name: "find_notes".into(),
+            exposed: host::setting_bool("search").unwrap_or(true),
+            description: None,
+        }])
+    }
+}
+```
+
+Use local tool names. A nonempty answer overrides only the listed tools. An empty list
+hides all tools. An error logs a warning and restores the manifest defaults. Without
+this export, discovery keeps the original list. A direct call to a hidden tool fails
+with `tool-not-exposed`. The host still checks trust, permissions and confirmations.
+
+The host caches each answer per project window. Plugin settings changes invalidate it
+automatically. Call `host::mcp_tools_changed()` after other runtime changes, outside the
+query. Connected clients can refresh with `tools/list` on `notifications/tools/list_changed`.
+HTTP clients use an authenticated GET event stream. The stdio bridge subscribes automatically.
+
 ## How calls run
 
 - Enabled tools are listed on every request, so disabling or uninstalling the plugin

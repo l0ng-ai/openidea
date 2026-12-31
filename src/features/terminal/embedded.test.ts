@@ -13,6 +13,7 @@ const terminal = vi.hoisted(() => ({
   input: vi.fn(),
   written: [] as string[],
   options: {} as ITerminalOptions,
+  osc: new Map<number, (data: string) => boolean>(),
 }));
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
@@ -20,6 +21,12 @@ vi.mock("@xterm/xterm", () => ({
     cols = 80;
     rows = 24;
     options = {};
+    parser = {
+      registerOscHandler: (id: number, handler: (data: string) => boolean) => {
+        terminal.osc.set(id, handler);
+        return { dispose() {} };
+      },
+    };
     constructor(options: ITerminalOptions) {
       terminal.options = options;
     }
@@ -134,6 +141,15 @@ it("paces Run console output by Max FPS (#5897)", () => {
     useProject.setState({ settings: {} as never });
     vi.useRealTimers();
   }
+});
+
+it("lets a program in an embedded terminal copy, such as a sign-in link", () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const term = createEmbeddedTerminal(document.createElement("div"), { onData() {}, onResize() {} });
+  terminal.osc.get(52)!(`c;${btoa("https://a.dev/login")}`);
+  expect(writeText).toHaveBeenCalledWith("https://a.dev/login");
+  term.dispose();
 });
 
 it("copies embedded Run terminal selections before xterm can send Ctrl+C", () => {

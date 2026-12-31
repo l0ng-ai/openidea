@@ -72,7 +72,9 @@ export interface DeploymentSettingsValid {
   servers: DeploymentServerValid[];
   groups: DeploymentGroupValid[];
   defaultServer: string;
+  defaultScope?: "project" | "global" | null;
   autoUpload: AutoUploadValid;
+  warnOnOverwrite: boolean;
   deleteRemote: boolean;
   preserveTimestamps: boolean;
   exclude: string[];
@@ -140,6 +142,7 @@ export const DEFAULT_DEPLOYMENT: DeploymentSettingsValid = {
   groups: [],
   defaultServer: "",
   autoUpload: "never",
+  warnOnOverwrite: false,
   deleteRemote: false,
   preserveTimestamps: true,
   exclude: [".git", ".svn", ".hg", ".idea", ".openidea", ".DS_Store", "*.pyc", "__pycache__"],
@@ -261,7 +264,9 @@ export function validateDeployment(raw: unknown): DeploymentSettingsValid {
     servers,
     groups,
     defaultServer: text(o.defaultServer, d.defaultServer),
+    ...(o.defaultScope === "global" || o.defaultScope === "project" ? { defaultScope: o.defaultScope } : {}),
     autoUpload: oneOf(o.autoUpload, ["never", "onExplicitSave", "always"] as const, d.autoUpload),
+    warnOnOverwrite: bool(o.warnOnOverwrite, d.warnOnOverwrite),
     deleteRemote: bool(o.deleteRemote, d.deleteRemote),
     preserveTimestamps: bool(o.preserveTimestamps, d.preserveTimestamps),
     exclude: strings(o.exclude, d.exclude),

@@ -15,7 +15,8 @@ import { DEFAULT_FIND_OPTIONS, type FindOptions } from "@/ui/consoleFind";
 import {
   PREVIEW_FIND_HIGHLIGHT,
   PREVIEW_FIND_CURRENT_HIGHLIGHT,
-  findMatchesInNode,
+  findIndexedMatches,
+  invalidatePreviewIndex,
   openDetailsContaining,
   previewSelectionOf,
   revealPreviewRange,
@@ -41,7 +42,7 @@ export function PreviewFind({
   const bar = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const focusedSeq = useRef(0);
-  const ranges = useRef<Range[]>([]);
+  const ranges = useRef<AbstractRange[]>([]);
   const index = useRef(0);
   const applied = useRef<{ pane: HTMLElement; search: string; options: FindOptions } | null>(null);
   const needsReveal = useRef(false);
@@ -168,7 +169,7 @@ export function PreviewFind({
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         ranges.current = search
-          ? findMatchesInNode(pane, {
+          ? findIndexedMatches(pane, {
               search,
               caseSensitive: options.caseSensitive,
               wholeWord: options.wholeWord,
@@ -182,7 +183,10 @@ export function PreviewFind({
       });
     };
     update();
-    const observer = new MutationObserver(update);
+    const observer = new MutationObserver(() => {
+      invalidatePreviewIndex(pane);
+      update();
+    });
     observer.observe(pane, { subtree: true, childList: true, characterData: true });
     const scrollGestures = ["wheel", "pointerdown", "touchstart", "keydown"] as const;
     for (const event of scrollGestures) pane.addEventListener(event, cancelReveal, { capture: true, passive: true });

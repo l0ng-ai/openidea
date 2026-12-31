@@ -30,8 +30,10 @@ import {
   javaConstructedType,
   javaTypeFromHover,
   literalType,
+  namesParameters,
   replacesBareStatement,
   trailingName,
+  typedByUse,
   variableDeclaration,
   type DeclContext,
   type DeclResult,
@@ -40,6 +42,7 @@ import {
 import { tx } from "@/platform/i18n";
 import { showExpressionChooser } from "./expressionChooser";
 import { pythonFieldPlan } from "./pythonField";
+import { wholeTree } from "./wholeTree";
 
 /** Why the language server could not do it (see `withFallback`). */
 /** `otherKind`: the server offers another extraction there (gopls: only Extract constant), not this one. */
@@ -265,7 +268,7 @@ async function perform(p: Prepared, expr: SyntaxNode): Promise<void> {
 
 /** `text` with string literals and comments blanked out, so their contents aren't read as code. */
 const codeOnly = (text: string) =>
-  text.replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ");
+  text.replace(/"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ");
 
 /** `right` is the operand of `a && right` (`||`, `??`, `?:`, `and`, `or`): evaluated only sometimes. */
 function shortCircuits(doc: Text, parent: SyntaxNode, right: SyntaxNode): boolean {
@@ -302,8 +305,141 @@ function runsEarlier(doc: Text, stmtFrom: number, from: number, to: number): boo
   return changes && /[,+\-*/%<>&|^!?:~[]/.test(text.slice(rhs));
 }
 
+/** Languages where `x = 1` is an expression; elsewhere `f(x = 1)` names an argument. */
+const ASSIGNS_IN_EXPRESSION = /^(java|c|cpp|csharp|dart|groovy|php|(type|java)script(react)?)$/;
+/** Languages with `++` / `--` as expressions (`--` is two minus signs, or a comment, elsewhere). */
+const INCREMENTS = /^(java|c|cpp|csharp|dart|groovy|php|kotlin|(type|java)script(react)?)$/;
+/** Languages where `a, b = f(a), g(b)` is one assignment. */
+const SEVERAL_VALUES = /^(go|python|ruby|lua)$/;
+/** `x`, `p.x`, `p->x`. */
+const PATH = String.raw`([\w$]+(?:(?:\.|->)[\w$]+)*)`;
+/** `[i]`, `[a[i]]`. */
+const INDEXES = String.raw`(?:\[(?:[^[\]]|\[[^\]]*\])*\])*`;
+
+/** A path can start at `at`: not inside a word or after a member access (`...` is a spread). */
+const pathStart = (code: string, at: number) => !/([\w$]|(^|[^.])\.|->|::)$/.test(code.slice(Math.max(0, at - 2), at));
+
+/** A function in `code`, whose body may run later or never (one in braces is skipped by `writesIn`). */
+function hasClosure(language: string, code: string): boolean {
+  if (language === "php") return /\b(fn|function)\b/.test(code);
+  // `->` is a member access in C and C++.
+  return (language === "c" || language === "cpp" ? /=>/ : /=>|->|\bfunction\b/).test(code);
+}
+
+/** `code`, read from the start of a value, goes past its end. */
+function endsValue(code: string): boolean {
+  let depth = 0;
+  // Type arguments: the comma in `new HashMap<K, V>(m)` ends nothing.
+  for (const c of code.replace(/<[\w$.,:|*&\s?<>[\]]*>\s*(?=[([{.]|::)/g, "")) {
+    if ("([{".includes(c)) depth++;
+    else if (")]}".includes(c) && --depth < 0) return true;
+    else if (depth === 0 && (c === "," || c === ";")) return true;
+  }
+  return false;
+}
+
+/**
+ * Variables and members that `code` certainly writes, and whether the write is over where `code`
+ * ends (the value of `x = <expression>` is computed before x is written). Nothing in braces
+ * counts: a function body runs later, and `new P { X = 1 }` (C#) sets a member of a new value.
+ */
+function writesIn(language: string, code: string): { path: string; done: boolean }[] {
+  if (hasClosure(language, code)) return [];
+  const out: { path: string; done: boolean }[] = [];
+  const collect = (source: string, assigns: boolean) => {
+    for (const m of code.matchAll(new RegExp(source, "g"))) {
+      const at = m.index + m[0].indexOf(m[1]!);
+      const head = code.slice(0, at);
+      if (!pathStart(code, at) || head.split("{").length > head.split("}").length) continue;
+      out.push({ path: m[1]!, done: !assigns || endsValue(code.slice(m.index + m[0].length)) });
+    }
+  };
+  if (INCREMENTS.test(language)) {
+    collect(String.raw`${PATH}${INDEXES}\s*(?:\+\+|--)`, false);
+    collect(String.raw`(?:\+\+|--)\s*${PATH}`, false);
+  }
+  if (ASSIGNS_IN_EXPRESSION.test(language)) {
+    // `<a title={x}>` is an attribute; a formatted assignment has the space.
+    const space = /script/.test(language) ? String.raw`\s+` : String.raw`\s*`;
+    const operator = String.raw`(?:[-+*/%&|^.]|\*\*|<<|>>>?|&&|\|\||\?\?)?=(?![=>~])`;
+    collect(`${PATH}${INDEXES}${space}${operator}`, true);
+  } else if (language === "python") {
+    collect(String.raw`${PATH}\s*:=`, true);
+  }
+  return out;
+}
+
+function mentions(code: string, path: string): boolean {
+  for (let at = code.indexOf(path); at >= 0; at = code.indexOf(path, at + 1)) {
+    if (pathStart(code, at) && !/^[\w$]/.test(code.slice(at + path.length))) return true;
+  }
+  return false;
+}
+
+/**
+ * Why the expression can't move above its statement because of the names in it, or null: the
+ * statement writes one of them first (`sink(i++, a[i])`) or declares it (`if v := f(); v > 0`),
+ * or the expression writes one that is read before it (`sink(i, i++)`). Only what is certain:
+ * unlike for `runsEarlier`, a call before the expression is no reason.
+ */
+async function nameBlocker(
+  p: Prepared,
+  resolve: (offset: number) => Promise<string>,
+  stmtFrom: number,
+  from: number,
+  to: number,
+): Promise<string | null> {
+  const { doc } = p;
+  const { language } = p.ctx;
+  // A quote left after `codeOnly` opens the string the expression is in (`"n = ${n * 2}"`).
+  const code = (a: number, b: number) =>
+    codeOnly(doc.sliceString(a, b).replace(/`(?:\\.|[^`\\])*`/g, " ")).replace(/["'`][\s\S]*$/, " ");
+  const before = code(stmtFrom, from);
+  const expr = code(from, to);
+  if (
+    writesIn(language, before).some((w) => w.done && mentions(expr, w.path)) ||
+    writesIn(language, expr).some((w) => mentions(before, w.path))
+  ) {
+    return "its statement changes a variable the expression uses";
+  }
+  if (hasClosure(language, expr)) return null;
+  const earlier = new Set(expressionWords(before).map((w) => w.word));
+  const shared = expressionWords(doc.sliceString(from, to)).filter((w) => earlier.has(w.word));
+  const definitions = await Promise.all(shared.map((w) => resolve(from + w.offset)));
+  for (const d of definitions) {
+    const at = /^local:(\d+):(\d+)$/.exec(d);
+    if (!at) continue;
+    const declared = doc.line(Number(at[1]) + 1).from + Number(at[2]);
+    if (declared < stmtFrom || declared >= from) continue;
+    // In its own initializer (`path, err := abs(clean(path))`) the name is still the outer one.
+    const between = code(declared, from);
+    const assigned = [...between].findIndex((_, i) => isAssignment(between, i));
+    const value = between.slice(assigned + 1);
+    if (assigned >= 0 && endsValue(SEVERAL_VALUES.test(language) ? value.replaceAll(",", " ") : value)) {
+      return "the expression uses a variable its own statement declares";
+    }
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Variable
+
+const IN_LAMBDA = "the expression is in a lambda with an expression body; convert it to a block body first";
+
+/** Whether `expr` is in a lambda without a block; in Scala's `xs.map { x => f(x) }` that lambda is the statement. */
+function inLambdaExpression(at: ExpressionAt, expr: SyntaxNode): boolean {
+  if (at.functionBoundary) return true;
+  return at.statement?.kind === "lambda_expression" && !sameRange(at.statement.range, expr.range);
+}
+
+/** The lambda after the parentheses of a Kotlin or Swift call: `list.map { … }`. */
+function isTrailingLambda(chain: SyntaxNode[], self: number): boolean {
+  return (
+    chain[self]!.kind === "lambda_literal" &&
+    /^(annotated_lambda|(call|constructor)_suffix)$/.test(chain[self + 1]?.kind ?? "")
+  );
+}
 
 /** Why declaring the expression before `statement` would change how often / whether it runs, or null. */
 function hoistBlocker(doc: Text, chain: SyntaxNode[], self: number, statement: SyntaxNode): string | null {
@@ -341,8 +477,7 @@ export async function hoistRefusal(view: EditorView, from: number, to: number): 
   // `assert` evaluates its expressions only when assertions are enabled.
   if (/assert/.test(at.statement.kind))
     return "the expression is evaluated conditionally or repeatedly by its statement";
-  if (at.functionBoundary)
-    return "the expression is in a lambda with an expression body; convert it to a block body first";
+  if (inLambdaExpression(at, at.expression)) return IN_LAMBDA;
   const c = chainOf(await structure.nodeAt(ctx.doc, at.expression.range), at.expression.range, at.expression.kind);
   const blocked = c && hoistBlocker(doc, c.chain, c.self, at.statement);
   if (blocked) return blocked;
@@ -352,19 +487,77 @@ export async function hoistRefusal(view: EditorView, from: number, to: number): 
     : null;
 }
 
+/** Kotlin functions whose lambda has no `it`: the `it` in `{ run { it } }` belongs to the lambda around. */
+const NO_IT =
+  /\b(?:run|apply|with|build[A-Z]\w*|runCatching|synchronized|launch|async|runBlocking|withContext|lazy|remember)\s*(?:\([^{}]*\)\s*)?$/;
+
+/** Whether a Kotlin or Swift lambda reads its `it` / `$0`, not the one of a lambda inside it. */
+async function readsImplicitParameter(p: Prepared, lambda: SyntaxNode): Promise<boolean> {
+  const { doc, ctx } = p;
+  const { from, to } = rangeToOffsets(doc, lambda.range);
+  const text = doc.sliceString(from, to);
+  if (namesParameters(ctx.language, codeOnly(text))) return false;
+  const name = ctx.language === "swift" ? /(^|[^\w.]|\.\.)(\$\d+)/g : /(^|[^\w.]|\.\.)(it)\b/g;
+  const textBefore = (node: SyntaxNode) => doc.sliceString(from, rangeToOffsets(doc, node.range).from);
+  const owned = await Promise.all(
+    [...text.matchAll(name)].map(async (m) => {
+      const at = from + m.index + m[1]!.length;
+      const found = await structure.nodeAt(ctx.doc, offsetsToRange(doc, at, at + m[2]!.length));
+      if (!found) return false;
+      // The tree has no node for the name in Kotlin's `"$it"`.
+      if (/comment|string|str_text|raw_str/.test(found.node.kind) && m[1] !== "$") return false;
+      const owner = found.ancestors.find(
+        (n) =>
+          n.kind === "lambda_literal" &&
+          !namesParameters(ctx.language, codeOnly(nodeText(doc, n))) &&
+          (sameRange(n.range, lambda.range) || ctx.language !== "kotlin" || !NO_IT.test(textBefore(n))),
+      );
+      return !!owner && sameRange(owner.range, lambda.range);
+    }),
+  );
+  return owned.includes(true);
+}
+
+/** `typedByUse` of the expression inside any parentheses. */
+async function hasNoOwnType(p: Prepared, expr: SyntaxNode): Promise<boolean> {
+  const { doc, ctx } = p;
+  let node = expr;
+  while (node.kind === "parenthesized_expression") {
+    const { from, to } = rangeToOffsets(doc, node.range);
+    const inner = doc.sliceString(from + 1, to - 1);
+    const start = from + 1 + inner.length - inner.trimStart().length;
+    // oxlint-disable-next-line no-await-in-loop -- each level is found from the one around it
+    const found = await structure.nodeAt(ctx.doc, offsetsToRange(doc, start, start + inner.trim().length));
+    // A comment next to the expression makes this the same node again.
+    if (!found || sameRange(found.node.range, node.range)) return false;
+    node = found.node;
+  }
+  if (typedByUse(ctx.language, node.kind, codeOnly(nodeText(doc, node)))) return true;
+  return node.kind === "lambda_literal" && readsImplicitParameter(p, node);
+}
+
 async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNode[], self: number) {
   const { doc, ctx, at } = p;
   const statement = at.statement;
   if (!statement || !at.block) return void refuse(p, "no statement to put the declaration before");
-  if (at.functionBoundary) {
-    return void refuse(p, "the expression is in a lambda with an expression body; convert it to a block body first");
-  }
+  if (inLambdaExpression(at, expr)) return void refuse(p, IN_LAMBDA);
   const blocked = hoistBlocker(doc, chain, self, statement);
   if (blocked) return void refuse(p, blocked);
+  if (await hasNoOwnType(p, expr)) {
+    return void refuse(p, "the expression has no type of its own, only the one its place expects");
+  }
+
+  if (isTrailingLambda(chain, self)) {
+    return void refuse(p, "a name can't replace a lambda outside the parentheses of its call");
+  }
 
   const exprText = nodeText(doc, expr);
   const { from: exprFrom, to: exprTo } = rangeToOffsets(doc, expr.range);
   const { from: stmtFrom, to: stmtTo } = rangeToOffsets(doc, statement.range);
+  const resolution = resolutionOf(p);
+  const reordered = await nameBlocker(p, resolution, stmtFrom, exprFrom, exprTo);
+  if (reordered) return void refuse(p, reordered);
+
   // `foo();` / `foo()` alone (a missing `;` may make the parser swallow the next line into the statement).
   const rest = doc.sliceString(exprTo, stmtTo);
   const bare =
@@ -379,13 +572,13 @@ async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNod
 
   const blockRange = rangeToOffsets(doc, at.block.range);
   const block = at.block;
-  const resolution = resolutionOf(p);
   const others = await verifiedOccurrences(p, expr, exprText, stmtFrom, blockRange.to, async (o, s) => {
     // In the same block, not inside a nested function / lambda.
     const above = s.chain.slice(s.self + 1);
     const blockAt = above.findIndex((n) => sameRange(n.range, block.range));
     if (blockAt < 0 || above.slice(0, blockAt).some((n) => functionLike(ctx.language, n.kind))) return false;
     if (isWritten(s.chain, s.self) || isBareStatement(s.chain, s.self, doc)) return false;
+    if (isTrailingLambda(s.chain, s.self)) return false;
     return sameResolution(p, resolution, { from: exprFrom, to: exprTo }, o);
   });
 
@@ -417,11 +610,14 @@ async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNod
 
 async function introduceField(p: Prepared, expr: SyntaxNode, chain: SyntaxNode[], self: number) {
   const { view, doc, at } = p;
-  if (at.functionBoundary) {
-    return void refuse(p, "the expression is in a lambda with an expression body; convert it to a block body first");
-  }
+  if (at.functionBoundary) return void refuse(p, IN_LAMBDA);
   const exprRange = rangeToOffsets(doc, expr.range);
-  const outcome = pythonFieldPlan(view.state, exprRange.from, exprRange.to);
+  const tree = await wholeTree(view);
+  if (!tree || view.state.doc !== doc) {
+    showHint(view, "The document changed; invoke the refactoring again");
+    return;
+  }
+  const outcome = pythonFieldPlan(view.state, tree, exprRange.from, exprRange.to);
   if (!outcome.ok) return void refuse(p, outcome.reason);
   const plan = outcome.plan;
   if (plan.exprFrom !== exprRange.from || plan.exprTo !== exprRange.to) {
@@ -444,7 +640,7 @@ async function introduceField(p: Prepared, expr: SyntaxNode, chain: SyntaxNode[]
   });
   const names = await nameSuggestions(p, expr, text, (name) => plan.taken.has(name));
   const planField = (all: boolean) => (name: string, state: EditorState) => {
-    const decl = fieldDeclaration(plan.receiver, name, text);
+    const decl = fieldDeclaration(plan.receiver, name, plan.valueText);
     const specs: ChangeSpec[] = [
       { from: plan.insertAt, insert: plan.prefix + decl.text + plan.suffix },
       { from: plan.exprFrom, to: plan.exprTo, insert: decl.reference },

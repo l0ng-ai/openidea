@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { declaredNames, importedNames, narrowByImports, packageOf } from "./jvmImports";
+import { declaredNames, importedNames, narrowByImports, packageOf, receiverTypes } from "./jvmImports";
 
 const classes = ["com.example.a.User", "com.example.b.User", "com.example.User"];
 const narrow = (text: string, language = "java", candidates = classes) =>
@@ -108,5 +108,38 @@ describe("narrowByImports", () => {
   it("reads the package declaration", () => {
     expect(packageOf("// header\npackage com.example.a;\n\nclass X {}")).toBe("com.example.a");
     expect(packageOf("class X {}")).toBe("");
+  });
+});
+
+describe("receiverTypes", () => {
+  const types = (marked: string, language = "java") =>
+    receiverTypes(language, marked.replace("|", ""), marked.indexOf("|"));
+
+  it("reads the declared types of the variable before the dot", () => {
+    expect(types("class C { @Autowired private LineService service; void f() { service.|run(); } }")).toEqual([
+      "LineService",
+    ]);
+    expect(types("class C { LineService service; void f() { return this.service\n  .|run(); } }")).toEqual([
+      "LineService",
+    ]);
+    expect(types("void f(final a.b.Repo<User, Long> repo) { repo.|find(); }")).toEqual(["Repo"]);
+    expect(types("for (Order o : orders) o.|pay();")).toEqual(["Order"]);
+    expect(types("class C(private val service: LineService) { fun f() = service?.|run() }", "kotlin")).toEqual([
+      "LineService",
+    ]);
+    expect(types("void f() { LineService.|run(); }")).toEqual(["LineService"]);
+  });
+
+  it("keeps every type a name is declared with", () => {
+    expect(types("class C { A x; void f(B x) {} void g() { x.|run(); } }")).toEqual(["A", "B"]);
+  });
+
+  it("gives up when the file doesn't tell", () => {
+    expect(types("var service = find(); service.|run();")).toBeNull();
+    expect(types("A x; void f() { var x = find(); x.|run(); }")).toBeNull();
+    expect(types("// LineService service;\nreturn service; service.|run();")).toBeNull();
+    expect(types("LineService service; other().service.|run();")).toBeNull();
+    expect(types("this.|run();")).toBeNull();
+    expect(types("find().|run();")).toBeNull();
   });
 });

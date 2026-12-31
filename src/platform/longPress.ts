@@ -37,7 +37,16 @@ interface Press {
   opened: "ours" | "native" | null;
 }
 
-const fingerLike = (e: PointerEvent) => e.pointerType === "touch" || e.pointerType === "pen";
+const fingerLike = (e: MouseEvent) => "pointerType" in e && (e.pointerType === "touch" || e.pointerType === "pen");
+
+// Reading surfaces can leave text to the system while retaining their link and control menus.
+function nativeSelection(target: EventTarget | null) {
+  return (
+    target instanceof Element &&
+    target.closest("[data-native-selection]") !== null &&
+    !target.closest("a[href], button, summary, [role='button'], img, input, textarea, select, [contenteditable]")
+  );
+}
 
 export function installLongPressContextMenu({
   win = window,
@@ -86,7 +95,12 @@ export function installLongPressContextMenu({
     swallowClick = false;
     if (!fingerLike(e) || !e.isPrimary || !isNative(e)) return;
     const target = e.target instanceof Element ? e.target : null;
-    if (!target || e.composedPath().some((node) => node instanceof Element && node.matches(EDITABLE))) return;
+    if (
+      !target ||
+      nativeSelection(target) ||
+      e.composedPath().some((node) => node instanceof Element && node.matches(EDITABLE))
+    )
+      return;
     press = {
       pointerId: e.pointerId,
       target,
@@ -115,7 +129,13 @@ export function installLongPressContextMenu({
     if (press && !press.opened) end();
   };
   const onContextMenu = (e: MouseEvent) => {
-    if (!isNative(e) || !press) return;
+    if (!isNative(e)) return;
+    // Android sends a real contextmenu. Keep its default selection action out of app menus.
+    if (fingerLike(e) && nativeSelection(e.target)) {
+      e.stopPropagation();
+      return;
+    }
+    if (!press) return;
     if (press.opened === "ours") {
       e.preventDefault();
       e.stopImmediatePropagation();

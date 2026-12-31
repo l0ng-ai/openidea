@@ -116,6 +116,15 @@ describe("validateWorkflow", () => {
     expect(details("yes")).toBe(false);
   });
 
+  it("counts untracked files in the Project view unless switched off", () => {
+    const include = (includeUntrackedInProjectView: unknown) =>
+      validateWorkflow({ vcs: { git: { includeUntrackedInProjectView } } }).vcs.git.includeUntrackedInProjectView;
+    expect(DEFAULT_WORKFLOW.vcs.git.includeUntrackedInProjectView).toBe(true);
+    expect(include(undefined)).toBe(true);
+    expect(include(false)).toBe(false);
+    expect(include("off")).toBe(true);
+  });
+
   it("records the cherry-pick origin unless explicitly turned off", () => {
     const origin = (addCherryPickOrigin: unknown) =>
       validateWorkflow({ vcs: { git: { addCherryPickOrigin } } }).vcs.git.addCherryPickOrigin;
@@ -233,6 +242,20 @@ describe("validateWorkflow", () => {
     );
     expect(validateWorkflow({ debugger: { hotSwapAfterCompile: "never" } }).debugger.hotSwapAfterCompile).toBe("never");
     expect(validateWorkflow({ debugger: { hotSwapAfterCompile: "invalid" } }).debugger.hotSwapAfterCompile).toBe("ask");
+  });
+
+  it("defaults Python showReturnValues to off and accepts only booleans", () => {
+    expect(DEFAULT_WORKFLOW.debugger.python.showReturnValues).toBe(false);
+    expect(validateWorkflow({}).debugger.python).toEqual({
+      attachSubprocess: true,
+      gevent: false,
+      showReturnValues: false,
+    });
+    const show = (showReturnValues: unknown) =>
+      validateWorkflow({ debugger: { python: { showReturnValues } } }).debugger.python.showReturnValues;
+    expect(show(true)).toBe(true);
+    expect(show(false)).toBe(false);
+    for (const value of [undefined, null, "true", 1]) expect(show(value)).toBe(false);
   });
 
   it("defaults debugger builtInServerPort to 63342 and clamps to valid unprivileged ports", () => {

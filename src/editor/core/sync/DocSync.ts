@@ -51,20 +51,26 @@ export interface SyncHost {
 export type Scheduler = (fn: () => void) => void;
 
 /** Next animation frame, or a short timeout when frames are paused (window hidden or occluded). */
-export const frameScheduler: Scheduler = (fn) => {
-  if (typeof requestAnimationFrame !== "function") {
-    setTimeout(fn, 0);
-    return;
-  }
+export function frameScheduler(fn: () => void, delay = 50): () => void {
   let done = false;
-  const once = () => {
+  let frame: number | undefined;
+  const cancel = () => {
     if (done) return;
     done = true;
+    clearTimeout(timer);
+    if (frame !== undefined) cancelAnimationFrame(frame);
+  };
+  const once = () => {
+    if (done) return;
+    // A paused frame can keep the document alive long after the timeout has flushed it.
+    cancel();
     fn();
   };
-  requestAnimationFrame(once);
-  setTimeout(once, 50);
-};
+  const hasFrames = typeof requestAnimationFrame === "function";
+  const timer = setTimeout(once, hasFrames ? delay : 0);
+  if (hasFrames) frame = requestAnimationFrame(once);
+  return cancel;
+}
 
 export function toTextChanges(cs: ChangeSet): TextChange[] {
   const out: TextChange[] = [];
@@ -72,6 +78,24 @@ export function toTextChanges(cs: ChangeSet): TextChange[] {
     out.push({ from: fromA, to: toA, insert: inserted.toString() });
   });
   return out;
+}
+
+/** UTF-8 byte length: surrogate pair 4 bytes, lone surrogate 3, 2-byte range 2, ASCII 1. */
+export function utf8Length(s: string): number {
+  let bytes = 0;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < s.length) {
+      const next = s.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else bytes += 3;
+    } else bytes += 3;
+  }
+  return bytes;
 }
 
 interface RemotePatch {
@@ -89,6 +113,8 @@ export class DocSync {
   serverVersion: number;
   confirmed: Text;
   localText: Text;
+  /** Exact UTF-8 byte length of `localText`. */
+  utf8Bytes: number;
   inflight: ChangeSet | null = null;
   buffer: ChangeSet | null = null;
   /** Number of local edit requests acked; `saveAndHandOff` compares it to find edits made during a save. */
@@ -122,6 +148,7 @@ export class DocSync {
     this.serverVersion = version;
     this.confirmed = typeof text === "string" ? Text.of(text.split("\n")) : text;
     this.localText = this.confirmed;
+    this.utf8Bytes = utf8Length(typeof text === "string" ? text : text.toString());
   }
 
   get idle(): boolean {
@@ -133,11 +160,37 @@ export class DocSync {
     return this.inflight || this.buffer ? null : this.serverVersion;
   }
 
+  /** Byte delta of `changes` taking `old` to `next`; null when a change boundary splits a surrogate pair. */
+  private byteDelta(old: Text, next: Text, changes: ChangeSet): number | null {
+    let delta = 0;
+    let split = false;
+    const splits = (text: Text, pos: number) => {
+      if (pos <= 0 || pos >= text.length) return false;
+      const pair = text.sliceString(pos - 1, pos + 1);
+      const a = pair.charCodeAt(0);
+      const b = pair.charCodeAt(1);
+      return a >= 0xd800 && a <= 0xdbff && b >= 0xdc00 && b <= 0xdfff;
+    };
+    changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+      if (split) return;
+      if (splits(old, fromA) || splits(old, toA) || splits(next, fromB) || splits(next, toB)) {
+        split = true;
+        return;
+      }
+      delta += utf8Length(inserted.toString()) - utf8Length(old.sliceString(fromA, toA));
+    });
+    return split ? null : delta;
+  }
+
   /** Records a local change (CodeMirror coordinates of the current local text). */
   local(changes: ChangeSet) {
     if (this.disposed || changes.empty) return;
     this.changedFrom = this.textVersion;
-    this.localText = changes.apply(this.localText);
+    const old = this.localText;
+    const next = changes.apply(old);
+    const delta = this.byteDelta(old, next, changes);
+    this.utf8Bytes = delta === null ? utf8Length(next.toString()) : this.utf8Bytes + delta;
+    this.localText = next;
     this.buffer = this.buffer ? this.buffer.compose(changes) : changes;
     if (!this.flushScheduled) {
       this.flushScheduled = true;
@@ -381,7 +434,11 @@ export class DocSync {
       this.buffer = buffer;
     }
     if (p.empty) return;
-    this.localText = p.apply(this.localText);
+    const old = this.localText;
+    const next = p.apply(old);
+    const delta = this.byteDelta(old, next, p);
+    this.utf8Bytes = delta === null ? utf8Length(next.toString()) : this.utf8Bytes + delta;
+    this.localText = next;
     this.host.applyRemote(p, patch.workspaceEdit);
   }
 
@@ -427,6 +484,7 @@ export class DocSync {
     this.rebases = 0;
     this.pendingRemote = this.pendingRemote.filter((p) => p.version > snap.version);
     this.confirmed = Text.of(snap.text.split("\n"));
+    this.utf8Bytes = utf8Length(snap.text);
     this.serverVersion = snap.version;
     const changes = minimalChanges(local, snap.text);
     if (changes.length) {

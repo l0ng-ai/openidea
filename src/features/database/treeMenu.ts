@@ -26,6 +26,7 @@ import {
   connectedTargets,
   createsDatabases,
   databaseDropTarget,
+  isGenerated,
   moveSourcesToFolder,
   newSchemaTarget,
   openDialog,
@@ -92,7 +93,7 @@ function dataSourceItems(): MenuItem[] {
       ],
     },
     { label: "Data Source from File…", icon: "folder", run: () => void sourceFromFile() },
-    { label: "Data Source from URL…", icon: "external-link", run: () => openDialog({ kind: "sourceUrl" }) },
+    { label: "Data Source from URL…", icon: "web", run: () => openDialog({ kind: "sourceUrl" }) },
     { label: "Import from Clipboard", icon: "paste", run: () => void sourceFromClipboard() },
   ];
 }
@@ -218,6 +219,8 @@ function batchTableDropLabel(objects: readonly DbObjectRef[]): string | undefine
   switch (objects[0]?.kind) {
     case "table":
       return tx`Drop ${count} Tables…`;
+    case "foreignTable":
+      return tx`Drop ${count} Foreign Tables…`;
     case "view":
       return tx`Drop ${count} Views…`;
     case "materializedView":
@@ -330,13 +333,26 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
   const t = tableOf(n);
   const newConsole = act("db.newConsole", n, { label: "Query Console", icon: "db-console" });
   const refresh = act("db.refresh", n);
+  // Nothing in the database stands behind these rows.
+  if (n.kind === "namespaces" || n.kind === "prefixGroup" || n.kind === "elementFolder" || n.kind === "queryFiles")
+    return [refresh];
+  if (n.kind === "serverObjects" || n.kind === "serverFolder") return [refresh];
+  if (n.kind === "serverObject") return [act("db.copyReference", n, { label: "Copy Name" }), refresh];
+  if (n.kind === "queryFile") {
+    const paths = selection.flatMap((node) => (node.kind === "queryFile" ? [node.path] : []));
+    return [
+      { kind: "action", action: "project.copyPath", label: "Copy Path", arg: { kind: "absolute", paths } },
+      refresh,
+    ];
+  }
   const quickDoc = act("db.quickDoc", n);
+  const fixed = isGenerated(n);
   const rename = act("db.rename", n, {
-    disabled: !(n.kind === "source" || (o && canRename(driver, o, sourceById(id)?.user))),
+    disabled: !(n.kind === "source" || (o && !fixed && canRename(driver, o, sourceById(id)?.user))),
   });
   const copyRef = act("db.copyReference", n);
   const readOnly = !!sourceById(id)?.readOnly;
-  const drop = act("db.drop", n, { disabled: !o || !canDrop(driver, o) || readOnly });
+  const drop = act("db.drop", n, { disabled: !o || fixed || !canDrop(driver, o) || readOnly });
   const newSchema = newSchemaTarget(n) ? [act("db.newSchema", n, { disabled: readOnly })] : [];
   const navigation = (extra: MenuItem[] = []): MenuItem => ({
     label: "Navigation",
@@ -451,7 +467,9 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
         sqlScripts(n, false),
         ...(n.kind === "schema" ? [act("db.compareSchemas", n)] : []),
         ...importExport(dumpItems(n, true)),
-        ...(n.kind === "schema" || ["tables", "views", "materializedViews"].includes(n.folder) ? [diagrams(n)] : []),
+        ...(n.kind === "schema" || ["tables", "foreignTables", "views", "materializedViews"].includes(n.folder)
+          ? [diagrams(n)]
+          : []),
         ...(n.kind === "schema" ? [sep, drop] : []),
       ];
     case "table":
@@ -465,13 +483,13 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
           submenu: [
             newConsole,
             sep,
-            act("db.newColumn", n, { disabled: view || !canModifyTable(driver) }),
+            act("db.newColumn", n, { disabled: view || fixed || !canModifyTable(driver) }),
             act("db.newTable", n),
           ],
         },
         act("db.modifyTable", n, {
           label: column ? "Modify Column…" : "Modify Table…",
-          disabled: view || !canModifyTable(driver),
+          disabled: view || fixed || !canModifyTable(driver),
         }),
         { label: "Copy/Paste", submenu: [copyRef] },
         act("db.editData", n),
@@ -511,8 +529,11 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
         sep,
         drop,
       ];
-    case "foreignKey":
-      return [refresh, sep, { label: "Navigation", submenu: [act("db.goToReferencedTable", n), act("db.goToDdl", n)] }];
+    case "foreignKey": {
+      // The table's DDL does not name a virtual key.
+      const ddl = n.virtual ? [] : [act("db.goToDdl", n)];
+      return [refresh, sep, { label: "Navigation", submenu: [act("db.goToReferencedTable", n), ...ddl] }];
+    }
     case "routine":
     case "package":
     case "sequence":
@@ -532,7 +553,13 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
     case "check":
       return [
         ...(n.kind === "group" && n.group === "columns"
-          ? [{ label: "New", icon: "plus", submenu: [act("db.newColumn", n, { disabled: !canModifyTable(driver) })] }]
+          ? [
+              {
+                label: "New",
+                icon: "plus",
+                submenu: [act("db.newColumn", n, { disabled: fixed || !canModifyTable(driver) })],
+              },
+            ]
           : []),
         refresh,
         sep,

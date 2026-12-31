@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { Text } from "@codemirror/state";
 import type { ClassInheritance, HierarchyItem, OutlineItem, Pos } from "@/platform/ipc";
 import { pythonHierarchy, pythonSupertypeItems } from "@/editor/navigation/pythonHierarchy";
-import { inheritedMembers, javaRecordComponents, typeKey, typesIn } from "../structure/inherited";
+import { inheritedMembers, typeKey, typesIn } from "../structure/inherited";
+import { javaRecordComponents } from "../structure/javaRecords";
 import { groupByDefiningType, keyOutline, symbolPathAt, withInherited } from "../structure/outline";
 
 const item = (

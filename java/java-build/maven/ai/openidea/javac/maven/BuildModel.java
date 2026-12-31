@@ -569,6 +569,14 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant
     }
 
     @Override public void afterSessionEnd(MavenSession session) throws MavenExecutionException {
+        String artifacts = session.getUserProperties().getProperty("openidea.launch.record");
+        if (artifacts != null && !session.getResult().hasExceptions()) {
+            try {
+                LinkedWorkspace.record(new File(artifacts), session.getProjects());
+            } catch (IOException e) {
+                throw new MavenExecutionException("Cannot record the workspace artifacts: " + e.getMessage(), e);
+            }
+        }
         String destination = session.getUserProperties().getProperty("openidea.build.model");
         if (destination == null) return;
         StringBuilder json = new StringBuilder("{\"version\":1,\"projects\":[");

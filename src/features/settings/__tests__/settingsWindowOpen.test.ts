@@ -108,6 +108,7 @@ describe("the native Settings window", () => {
     expect(useSettingsDialog.getState().base.appearance.theme).toBe("dark");
     expect(useSettingsDialog.getState().globalBase.editor.tabSize).toBe(4);
     expect(settingsGetGlobal).not.toHaveBeenCalled();
+    expect(useSettingsDialog.getState().globalLoad).toBe("pending");
 
     // Even if the user stages an edit before SSH returns, remote `base` updates while `staged` stays intact.
     stage("editor.codeStyle.other", "project", "editor.tabSize", 8);
@@ -121,6 +122,7 @@ describe("the native Settings window", () => {
     });
     await vi.waitFor(() => expect(useSettingsDialog.getState().base.editor.tabSize).toBe(6));
     expect(useProject.getState().project?.root).toBe("/home/dev/repo");
+    expect(useSettingsDialog.getState().globalLoad).toBe("failed");
     expect(useSettingsDialog.getState().staged["project|editor.tabSize"]?.value).toBe(8);
 
     disableRemote();
@@ -181,6 +183,7 @@ describe("the native Settings window", () => {
     await vi.waitFor(() => expect(useSettingsDialog.getState().pagesLoading).toBe(false));
     await vi.waitFor(() => expect(useSettingsDialog.getState().globalBase.mcpServer.enabled).toBe(false));
     expect(useSettingsDialog.getState().base.mcpServer.enabled).toBe(false);
+    expect(useSettingsDialog.getState().globalLoad).toBeUndefined();
 
     disableRemote();
     useProject.setState({ project: null, settings: null });

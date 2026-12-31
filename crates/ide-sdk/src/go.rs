@@ -310,7 +310,7 @@ pub fn apply_to_debug(
             if extra["mode"] == "test" {
                 if let Some(file) = files.first().and_then(Value::as_str).map(std::path::Path::new) {
                     let mut command = std::process::Command::new("go");
-                    ide_core::process::host_env(&mut command);
+                    ide_core::process::host_env_with(&mut command, env.keys());
                     command.envs(env.iter());
                     let exclusions = ide_run::go::file_test_exclusions(command, file, &args)?;
                     *program = file
