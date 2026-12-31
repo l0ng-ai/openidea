@@ -20,6 +20,7 @@ export type Node =
       /** Column of `text` in the real line. */
       textCol: number;
       ranges: Array<[number, number]>;
+      library?: boolean;
       starts: Array<{ line: number; col: number }>;
     };
 
@@ -34,6 +35,7 @@ function fileNode(f: FileMatches): FileNode {
       kind: "match",
       key: `m:${f.path}:${m.line}:${first[0] + m.textOffset}`,
       path: f.path,
+      ...(f.library ? { library: true } : {}),
       line: m.line,
       col: first[0] + m.textOffset,
       endCol: first[1] + m.textOffset,
@@ -188,7 +190,8 @@ export function buildFindTree(files: readonly FileMatches[], groupByDirectory = 
 
 /** The usages under a node (itself for a match). */
 export function nodeGroups(node: Node): UsageGroup[] {
-  if (node.kind === "match") return [{ key: node.key, path: node.path, starts: node.starts }];
+  if (node.kind === "match")
+    return [{ key: node.key, path: node.path, starts: node.starts, ...(node.library ? { library: true } : {}) }];
   return node.children.flatMap(nodeGroups);
 }
 

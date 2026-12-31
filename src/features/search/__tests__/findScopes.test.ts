@@ -8,6 +8,7 @@ import {
   findHistory,
   rememberFindString,
   resolveFindScope,
+  showFindPopup,
   useFindPopup,
   type NamedScope,
 } from "../find/store";
@@ -59,6 +60,10 @@ describe("Find in Files module and custom scopes", () => {
   it("named scopes resolve to file sets, files and custom patterns", () => {
     useCustomScopes.setState({ root: null, scopes: [{ name: "No tests", pattern: "!file:*test*" }] });
     const scope = (namedScope: NamedScope) => resolveFindScope({ ...base, scopeTab: "scope", namedScope }, inputs);
+    expect(scope("projectAndLibraries")).toEqual({ kind: "projectAndLibraries" });
+    expect(describeQuery(buildQuery({ ...base, pattern: "x" }, scope("projectAndLibraries")!, 0), "/p")).toBe(
+      "'x' in Project and Libraries",
+    );
     expect(scope("productionFiles")).toEqual({ kind: "fileSet", set: "production" });
     expect(scope("openFiles")).toEqual({ kind: "files", paths: ["/p/a.ts"] });
     expect(scope(customScopeValue("No tests"))).toEqual({ kind: "pattern", pattern: "!file:*test*" });
@@ -66,6 +71,21 @@ describe("Find in Files module and custom scopes", () => {
     const q = buildQuery({ ...base, pattern: "x" }, scope(customScopeValue("No tests"))!, 0);
     expect(describeQuery(q, "/p")).toBe("'x' in Scope 'No tests'");
     useCustomScopes.setState({ root: null, scopes: [] });
+  });
+
+  it("keeps an explicit Text scope transfer but never enters Replace with a library scope", () => {
+    const before = useFindPopup.getState();
+    try {
+      showFindPopup(false, { query: "needle", projectAndLibraries: true });
+      expect(useFindPopup.getState()).toMatchObject({ scopeTab: "scope", namedScope: "projectAndLibraries" });
+      showFindPopup(true, { query: "needle" });
+      expect(useFindPopup.getState()).toMatchObject({ scopeTab: "scope", namedScope: "projectFiles" });
+      showFindPopup(false, { query: "needle", projectAndLibraries: true });
+      showFindPopup(false, { query: "needle", projectAndLibraries: false });
+      expect(useFindPopup.getState().namedScope).toBe("projectFiles");
+    } finally {
+      useFindPopup.setState(before);
+    }
   });
 
   it("the scope editor needs unique names and a pattern", () => {

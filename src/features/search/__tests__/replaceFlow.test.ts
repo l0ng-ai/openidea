@@ -142,6 +142,19 @@ describe("replace flow model", () => {
     ]);
   });
 
+  it("never offers archive or marked library results as Replace targets", () => {
+    const library = { ...files[0]!, path: "/cache/dep.jar!/a.ts", library: true };
+    const folder = { ...files[1]!, path: "/cache/src/b.ts", library: true };
+    const results = [...files, library, folder];
+    const editable = pendingUsages(matchRows(results), NO_MARKS);
+    expect(editable.every((u) => u.path.startsWith("/p/"))).toBe(true);
+    const forged = [
+      { path: library.path, line: 0, col: 0 },
+      { path: folder.path, line: 1, col: 10 },
+    ];
+    expect(replaceTargets(forged, (path) => results.find((f) => f.path === path))).toEqual([]);
+  });
+
   it("builds one target per file with explicit positions", () => {
     const usages = pendingUsages(rows, NO_MARKS);
     expect(countUsages(usages)).toEqual({ usages: 4, files: 2 });

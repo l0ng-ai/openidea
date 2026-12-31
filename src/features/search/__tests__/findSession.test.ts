@@ -328,6 +328,22 @@ describe("MatchRowBuilder", () => {
     expect(builder.sync(files)).toBe(rows);
   });
 
+  it("preserves the read-only library marker in both incremental and rebuilt rows", () => {
+    const builder = new MatchRowBuilder();
+    const project = file("project.ts", [1]);
+    const library = { ...file("lib.ts", [2]), library: true };
+    const before = builder.sync([project]);
+    expect(before[0]!.library).toBeUndefined();
+
+    const appended = builder.sync([project, library]);
+    expect(appended[1]!.library).toBe(true);
+    expect(appended).toEqual(matchRows([project, library]));
+
+    const rebuilt = builder.sync([library]);
+    expect(rebuilt[0]!.library).toBe(true);
+    expect(rebuilt).toEqual(matchRows([library]));
+  });
+
   it("returns a new rows array only when files were appended", () => {
     const builder = new MatchRowBuilder();
     const list = files.slice(0, 3);

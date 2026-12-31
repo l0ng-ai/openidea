@@ -171,7 +171,7 @@ describe("Search Everywhere dialog", () => {
     await tick();
     fireEvent.keyDown(screen.getByLabelText("Search query"), { key: "Enter", metaKey: true, ctrlKey: true });
     await tick();
-    expect(run.mock.calls[0]![0].arg).toEqual({ query: "http://localhost:8080" });
+    expect(run.mock.calls[0]![0].arg).toEqual({ query: "http://localhost:8080", projectAndLibraries: false });
     dispose();
   });
 
@@ -183,6 +183,20 @@ describe("Search Everywhere dialog", () => {
     expect(loadTextSearchOptions()).toEqual({ caseSensitive: true, wholeWord: false, isRegex: false });
     localStorage.setItem(TEXT_SEARCH_OPTIONS_KEY, "not json");
     expect(loadTextSearchOptions()).toEqual({ caseSensitive: false, wholeWord: false, isRegex: false });
+  });
+
+  it("does not auto-widen Text on no project hits and requires explicit Project and Libraries", async () => {
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("text", { query: "library-only-needle" }));
+    await tick();
+    const dialog = screen.getByRole("dialog", { name: "Search Everywhere" });
+    expect(useSearchEverywhere.getState().includeNonProject).toBe(false);
+    expect(textSearch.mock.calls.every(([, q]) => q.scope.kind === "project")).toBe(true);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Search scope" }));
+    fireEvent.click(screen.getByRole("option", { name: "Project and Libraries" }));
+    await tick();
+    expect(useSearchEverywhere.getState().includeNonProject).toBe(true);
+    expect(textSearch.mock.calls.at(-1)![1].scope).toEqual({ kind: "projectAndLibraries" });
   });
 
   it("shares Text match buttons, Alt mnemonics and persistence with Find in Files", async () => {

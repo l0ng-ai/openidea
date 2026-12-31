@@ -5,7 +5,8 @@
  * the backend off the command thread, cancellable, one undoable step per file.
  */
 import { Channel } from "@tauri-apps/api/core";
-import { editorsFor, whenAllSynced, whenSynced } from "@/editor/api";
+import { editorsFor, isLibraryPath, whenAllSynced, whenSynced } from "@/editor/api";
+import { isArchiveEntryPath, isArchiveFilePath } from "@/platform/paths";
 import { comparePos } from "@/editor/lsp/positions";
 import { currentLine, currentRange, type ResultRange } from "@/editor/resultPositions";
 import { tx, txTemplate } from "@/platform/i18n";
@@ -40,6 +41,7 @@ export interface UsageGroup {
   key: string;
   path: string;
   starts: ReadonlyArray<{ line: number; col: number }>;
+  library?: boolean;
 }
 
 /** Usages excluded by the user (⌫) or already replaced in this session. */
@@ -57,13 +59,15 @@ function usageFromKey(key: string): Usage {
   return { path: key.slice(0, line), line: Number(key.slice(line + 1, col)), col: Number(key.slice(col + 1)) };
 }
 
+const readOnlyLibrary = (path: string) => isArchiveEntryPath(path) || isArchiveFilePath(path) || isLibraryPath(path);
+
 function usagesOf(groups: readonly UsageGroup[]): Usage[] {
   return groups.flatMap((g) => g.starts.map((s) => ({ path: g.path, line: s.line, col: s.col })));
 }
 
 /** Usages still to replace among `groups` (not excluded, not yet replaced). */
 export function pendingUsages(groups: readonly UsageGroup[], marks: ReplaceMarks): Usage[] {
-  return usagesOf(groups).filter((u) => {
+  return usagesOf(groups.filter((g) => !g.library && !readOnlyLibrary(g.path))).filter((u) => {
     const k = usageKey(u);
     return !marks.excluded.has(k) && !marks.done.has(k);
   });
@@ -108,21 +112,23 @@ export function replaceTargets(
   resultsOf: ResultsOf,
   changed?: ReadonlySet<string>,
 ): ReplaceTarget[] {
-  return [...positionsByFile(usages)].map(([path, positions]) => {
-    const file = resultsOf(path);
-    const found = new Map<LineMatch, LineMatch>();
-    const only = positions.map((pos) => {
-      const result = file && startsOf(file).get(startKey(pos));
-      if (!result) return pos;
-      const { match, place } = result;
-      const line = currentLine(place);
-      // The line is gone: without ranges nothing there is the match, also a line that reads the same.
-      if (line === null) found.set(match, { ...match, ranges: [] });
-      else if (!changed?.has(`${path}:${match.line}`)) found.set(match, { ...match, line });
-      return line === null ? pos : { ...pos, line };
+  return [...positionsByFile(usages)]
+    .filter(([path]) => !readOnlyLibrary(path) && !resultsOf(path)?.library)
+    .map(([path, positions]) => {
+      const file = resultsOf(path);
+      const found = new Map<LineMatch, LineMatch>();
+      const only = positions.map((pos) => {
+        const result = file && startsOf(file).get(startKey(pos));
+        if (!result) return pos;
+        const { match, place } = result;
+        const line = currentLine(place);
+        // The line is gone: without ranges nothing there is the match, also a line that reads the same.
+        if (line === null) found.set(match, { ...match, ranges: [] });
+        else if (!changed?.has(`${path}:${match.line}`)) found.set(match, { ...match, line });
+        return line === null ? pos : { ...pos, line };
+      });
+      return { path, only, found: file && [...found.values()] };
     });
-    return { path, only, found: file && [...found.values()] };
-  });
 }
 
 /**
@@ -145,6 +151,7 @@ function startsNow(key: string, file: FileMatches | undefined): Pos[] {
 export function skipTargets(marks: ReplaceMarks, resultsOf: ResultsOf = () => undefined): ReplaceTarget[] {
   const kept = [...new Set([...marks.excluded, ...marks.done])].flatMap((key) => {
     const { path } = usageFromKey(key);
+    if (readOnlyLibrary(path) || resultsOf(path)?.library) return [];
     return startsNow(key, resultsOf(path)).map((pos) => ({ path, ...pos }));
   });
   return [...positionsByFile(kept)].map(([path, skip]) => ({ path, skip }));

@@ -269,6 +269,7 @@ function FindTabView({ tab }: { tab: FindTab }) {
       groups.filter((g) => g.path === path),
       marks,
     );
+    if (!usages.length) return;
     try {
       const p = await loadReplacePreview(tab.query, tab.replacement, !!tab.preserveCase, path, usages, resultsOf);
       await executeAction("diff.compareTexts", {
@@ -328,7 +329,11 @@ function FindTabView({ tab }: { tab: FindTab }) {
                 : t(st.summary?.limitHit ? "search.find.matchesIncomplete" : "search.find.matches", {
                     matches: st.matchCount,
                     files: st.files.length,
-                  }) + (marks.excluded.size ? ` · ${tx`${marks.excluded.size} excluded`}` : "")}
+                  }) +
+                  (marks.excluded.size ? ` · ${tx`${marks.excluded.size} excluded`}` : "") +
+                  (st.summary?.libraryLimitHit
+                    ? ` · ${tx("Library search incomplete. Narrow the file mask or try again.")}`
+                    : "")}
           </span>
         </div>
         <SplitGroup
