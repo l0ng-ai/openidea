@@ -248,6 +248,8 @@ Navigation between MyBatis mapper interfaces and their XML statements is not par
 
 To add locales to a bundle, enter its base name and the new locales. Files that already exist are not changed. Select the XML option for a bundle of XML files.
 
+A key that other files of the bundle do not have is highlighted in the `.properties` editor, for example `Property 'greeting' is missing translations in: de, fr`. `messages_pt_BR.properties` need not repeat a key that `messages_pt.properties` has. This is the **Property is incomplete** [inspection](/en/guide/inspections). **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Add missing translation** copies the entry to the file you choose and selects its value there, ready to be translated. In a file with sorted keys the entry goes to its place, otherwise after the last one. Bundles of XML files are not checked.
+
 ## Limitations
 
 - One jdtls runs per project window. With several large projects open at once, memory adds up. Lower `-Xmx` in **JVM options** or close windows you are not using. **Share JDT LS across builds** helps only within one window.

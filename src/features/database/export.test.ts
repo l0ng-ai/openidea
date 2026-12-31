@@ -405,3 +405,360 @@ describe("SQL statements of rows (#6143)", () => {
     );
   });
 });
+
+/**
+ * Expected texts are worked out from IDEA's bundled extractor scripts and its predefined delimited formats,
+ * but for the line break that Python-DataFrame escapes here.
+ */
+describe("IDEA's extractors", () => {
+  const orders: ExportData = {
+    columns: [
+      { name: "id", type: "integer", primaryKey: true },
+      { name: "note", type: "text" },
+      { name: "total", type: "numeric(10,2)" },
+      { name: "paid", type: "boolean" },
+    ],
+    rows: [
+      ["1", null, "19.90", "t"],
+      ["2", "it's new", "5", "f"],
+      ["3", 'C:\\new "hi"', "0.50", "t"],
+      ["4", "a|b;c", "100", "f"],
+      ["5", "line one\nline two", "7.25", null],
+      ["6", "Größe 東京", "12", "f"],
+      ["7", "", null, "t"],
+    ],
+    table: "orders",
+    target: "public.orders",
+    driver: "postgres",
+  };
+
+  it("writes Pretty", () => {
+    expect(exportData("pretty", orders)).toBe(
+      [
+        "+--+-----------+-----+-----+",
+        "|id|note       |total|paid |",
+        "+--+-----------+-----+-----+",
+        "|1 |null       |19.90|true |",
+        "|2 |it's new   |5    |false|",
+        '|3 |C:\\new "hi"|0.50 |true |',
+        "|4 |a|b;c      |100  |false|",
+        "|5 |line one   |7.25 |null |",
+        "|  |line two   |     |     |",
+        "|6 |Größe 東京   |12   |false|",
+        "|7 |           |null |true |",
+        "+--+-----------+-----+-----+",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  const transposed = { columnHeader: true, rowHeader: false, transpose: true };
+  const three = { ...orders, rows: orders.rows.slice(3, 6) };
+
+  it("writes Pretty transposed, a record per column", () => {
+    expect(exportData("pretty", three, transposed)).toBe(
+      [
+        "+-----+-----------------------+",
+        "|id   |4    |5       |6       |",
+        "+-----+-----------------------+",
+        "|note |a|b;c|line one|Größe 東京|",
+        "|     |     |line two|        |",
+        "+-----+-----------------------+",
+        "|total|100  |7.25    |12      |",
+        "+-----+-----------------------+",
+        "|paid |false|null    |false   |",
+        "+-----+-----------------------+",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("writes Pretty of no rows, and no spaces or empty last lines around a value's line breaks", () => {
+    expect(exportData("pretty", { ...orders, rows: [] })).toBe(
+      ["+--+----+-----+----+", "|id|note|total|paid|", "+--+----+-----+----+", ""].join("\n"),
+    );
+    const note = { ...data("first  \r\n\n  second \n", "TEXT"), columns: [{ name: "note", type: "TEXT" }] };
+    expect(exportData("pretty", note)).toBe(
+      ["+------+", "|note  |", "+------+", "|first |", "|second|", "+------+", ""].join("\n"),
+    );
+  });
+
+  it("writes Python-DataFrame", () => {
+    expect(exportData("python", orders)).toBe(
+      [
+        "import pandas as pd",
+        "",
+        "data = {'id': [1, 2, 3, 4, 5, 6, 7], " +
+          "'note': [None, 'it\\'s new', 'C:\\\\new \"hi\"', 'a|b;c', 'line one\\nline two', 'Größe 東京', ''], " +
+          "'total': [19.90, 5, 0.50, 100, 7.25, 12, None], " +
+          "'paid': [True, False, True, False, None, False, True]}",
+        "df = pd.DataFrame(data)",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("quotes a number Python cannot read, in columns with and without a type", () => {
+    const codes: ExportData = {
+      columns: [
+        { name: "zip", type: "" },
+        { name: "code", type: "int(5) unsigned zerofill" },
+      ],
+      rows: [
+        ["02134", "00042"],
+        ["0", "0"],
+        ["0.5", "12345"],
+        ["-12", null],
+        ["1e5", "00000"],
+      ],
+      table: "customers",
+      driver: "mysql",
+    };
+    expect(exportData("python", codes)).toBe(
+      "import pandas as pd\n\n" +
+        "data = {'zip': ['02134', 0, 0.5, -12, 1e5], 'code': ['00042', 0, 12345, None, '00000']}\n" +
+        "df = pd.DataFrame(data)\n",
+    );
+  });
+
+  it("writes SQL-Insert-Multirow", () => {
+    expect(exportData("sqlMultirow", orders)).toBe(
+      [
+        "INSERT INTO public.orders (id, note, total, paid)",
+        "VALUES  (1, NULL, 19.90, true),",
+        "        (2, 'it''s new', 5, false),",
+        "        (3, 'C:\\new \"hi\"', 0.50, true),",
+        "        (4, 'a|b;c', 100, false),",
+        "        (5, 'line one",
+        "line two', 7.25, NULL),",
+        "        (6, 'Größe 東京', 12, false),",
+        "        (7, '', NULL, true);",
+      ].join("\n"),
+    );
+    expect(exportData("sqlMultirow", { ...orders, rows: [] })).toBe(";");
+  });
+
+  it("writes XML", () => {
+    const row = (id: string, note: string, total: string, paid: string) => [
+      "<row>",
+      `  <id>${id}</id>`,
+      `  <note>${note}</note>`,
+      `  <total>${total}</total>`,
+      `  <paid>${paid}</paid>`,
+      "</row>",
+    ];
+    expect(exportData("xml", orders)).toBe(
+      [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        "<data>",
+        ...row("1", "null", "19.90", "true"),
+        ...row("2", "it&#39;s new", "5", "false"),
+        ...row("3", "C:\\new &quot;hi&quot;", "0.50", "true"),
+        ...row("4", "a|b;c", "100", "false"),
+        ...row("5", "line one\nline two", "7.25", "null"),
+        ...row("6", "Größe 東京", "12", "false"),
+        ...row("7", "", "null", "true"),
+        "</data>",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("writes XML transposed, an element per column", () => {
+    const column = (tag: string, ...values: string[]) => [
+      `<${tag}>`,
+      ...values.map((value, i) => `  <row${i + 1}>${value}</row${i + 1}>`),
+      `</${tag}>`,
+    ];
+    expect(exportData("xml", three, transposed)).toBe(
+      [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        "<data>",
+        ...column("id", "4", "5", "6"),
+        ...column("note", "a|b;c", "line one\nline two", "Größe 東京"),
+        ...column("total", "100", "7.25", "12"),
+        ...column("paid", "false", "null", "false"),
+        "</data>",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("writes Pipe-separated, with no header unless asked for", () => {
+    const records = [
+      "1||19.90|true",
+      "2|it's new|5|false",
+      '3|"C:\\new ""hi"""|0.50|true',
+      '4|"a|b;c"|100|false',
+      '5|"line one',
+      'line two"|7.25|',
+      "6|Größe 東京|12|false",
+      '7|""||true',
+      "",
+    ].join("\n");
+    expect(exportData("pipe", orders)).toBe(records);
+    expect(exportData("pipe", orders, { columnHeader: true, rowHeader: false, transpose: false })).toBe(
+      `id|note|total|paid\n${records}`,
+    );
+  });
+
+  it("writes Semicolon-separated", () => {
+    expect(exportData("semicolon", orders)).toBe(
+      [
+        "1;;19.90;true",
+        "2;it's new;5;false",
+        '3;"C:\\new ""hi""";0.50;true',
+        '4;"a|b;c";100;false',
+        '5;"line one',
+        'line two";7.25;',
+        "6;Größe 東京;12;false",
+        '7;"";;true',
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("makes XML tags of column names and keeps values that are XML already", () => {
+    const d = {
+      ...data("<a>1</a>", "TEXT"),
+      columns: [{ name: "2nd price (€)", type: "TEXT" }],
+      rows: [["<a>1</a>"], ["<&>"]],
+    };
+    expect(exportData("xml", d)).toBe(
+      [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        "<data>",
+        "<row>",
+        "  <_2nd_price____><a>1</a></_2nd_price____>",
+        "</row>",
+        "<row>",
+        "  <_2nd_price____>&lt;&amp;&gt;</_2nd_price____>",
+        "</row>",
+        "</data>",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("marks SQL Server texts as Unicode and keeps its bits texts", () => {
+    const d: ExportData = {
+      columns: [
+        { name: "name", type: "varchar(20)" },
+        { name: "paid", type: "bit" },
+      ],
+      rows: [["O'Hara", "true"]],
+      table: "customers",
+      driver: "sqlServer",
+    };
+    expect(exportData("sqlMultirow", d)).toBe("INSERT INTO customers (name, paid)\nVALUES  (N'O''Hara', 'true');");
+  });
+});
+
+describe("every column and record of a result is written", () => {
+  /** A join's result: two columns with the given names. */
+  const joined = (first: string, second: string, driver: DbDriver = "sqlite"): ExportData => ({
+    columns: [
+      { name: first, type: "TEXT" },
+      { name: second, type: "TEXT" },
+    ],
+    rows: [["left", "right"]],
+    table: "customers",
+    driver,
+  });
+  const texts = (...cells: string[]): ExportData => ({ ...data("", "TEXT"), rows: cells.map((cell) => [cell]) });
+
+  it.each(["sql", "sqlMultirow"] as const)("%s refuses two columns that are one to the database", (format) => {
+    const reason = (name: string) =>
+      `More than one column is named '${name}', and an INSERT sets a column only once. ` +
+      "Rename them in the query with AS.";
+    expect(() => exportData(format, joined("name", "name"))).toThrow(reason("name"));
+    expect(() => exportData(format, joined("name", "Name"))).toThrow(reason("Name"));
+  });
+
+  it("writes an INSERT for names PostgreSQL tells apart by case", () => {
+    const cased = joined("name", "Name", "postgres");
+    expect(exportData("sql", cased)).toBe(`INSERT INTO customers (name, "Name") VALUES ('left', 'right');`);
+    expect(exportData("sqlMultirow", cased)).toBe(`INSERT INTO customers (name, "Name")\nVALUES  ('left', 'right');`);
+  });
+
+  it("writes an INSERT for names SQLite tells apart, as it folds only ASCII letters", () => {
+    const umlauts = joined("Ä", "ä");
+    expect(exportData("sql", umlauts)).toBe(`INSERT INTO customers ("Ä", "ä") VALUES ('left', 'right');`);
+    expect(exportData("sqlMultirow", umlauts)).toBe(`INSERT INTO customers ("Ä", "ä")\nVALUES  ('left', 'right');`);
+  });
+
+  it("writes Python-DataFrame as rows when a column name repeats", () => {
+    expect(exportData("python", joined("name", "name"))).toBe(
+      [
+        "import pandas as pd",
+        "",
+        "data = [['left', 'right']]",
+        "df = pd.DataFrame(data, columns=['name', 'name'])",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("escapes line breaks in Python-DataFrame", () => {
+    const d = { ...texts("one\ntwo", "one\r\ntwo"), columns: [{ name: "first\nlast", type: "TEXT" }] };
+    expect(exportData("python", d)).toBe(
+      [
+        "import pandas as pd",
+        "",
+        "data = {'first\\nlast': ['one\\ntwo', 'one\\r\\ntwo']}",
+        "df = pd.DataFrame(data)",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("escapes a NUL character in Python-DataFrame, as Python reads no source file with one", () => {
+    const d = { ...texts("a\u0000b", "C:\\\u0000"), columns: [{ name: "x\u0000y", type: "TEXT" }] };
+    expect(exportData("python", d)).toBe(
+      ["import pandas as pd", "", "data = {'x\\x00y': ['a\\x00b', 'C:\\\\\\x00']}", "df = pd.DataFrame(data)", ""].join(
+        "\n",
+      ),
+    );
+  });
+
+  it("keeps carriage returns and every other character XML allows", () => {
+    const cells = ["a\rb", "a\r\nb", "\t\n \uD7FF\uE000\uFFFD\u{10000}\u{10FFFF}"];
+    const doc = new DOMParser().parseFromString(exportData("xml", texts(...cells)), "application/xml");
+    expect([...doc.querySelectorAll("row > value")].map((cell) => cell.textContent)).toEqual(cells);
+  });
+
+  it.each([
+    ["a\u0001b", "U+0001"],
+    ["<b>a\u000Bb</b>", "U+000B"],
+    ["a\uFFFEb", "U+FFFE"],
+    ["a\uD800b", "U+D800"],
+  ])("refuses XML for %j and names the cell", (cell, code) => {
+    const d = texts("one", "two", cell);
+    const reason = `Row 3, column 'value' holds a character that XML cannot contain (${code}).`;
+    expect(() => exportData("xml", d)).toThrow(reason);
+    expect(() => exportData("xml", d, { columnHeader: true, rowHeader: false, transpose: true })).toThrow(reason);
+  });
+
+  it("escapes an XML value that would add a record or break the document", () => {
+    const rowsOf = (...cells: string[]) => {
+      const doc = new DOMParser().parseFromString(exportData("xml", texts(...cells)), "application/xml");
+      return [...doc.querySelectorAll("data > row")].map((row) => row.firstElementChild!.innerHTML);
+    };
+    expect(rowsOf("</value></row><row><value/> <value>")).toEqual([
+      "&lt;/value&gt;&lt;/row&gt;&lt;row&gt;&lt;value/&gt; &lt;value&gt;",
+    ]);
+    expect(rowsOf("<a></b>", "<b>x</b>")).toEqual(["&lt;a&gt;&lt;/b&gt;", "<b>x</b>"]);
+  });
+
+  it("gives a Pretty value that is only a line break a line of its own", () => {
+    const breaks = texts("a", "\n", "b");
+    expect(exportData("pretty", breaks)).toBe(
+      ["+-----+", "|value|", "+-----+", "|a    |", "|     |", "|b    |", "+-----+", ""].join("\n"),
+    );
+    // Transposed, the record is a column's name and its values.
+    const unnamed = { ...texts("\n"), columns: [{ name: "\n", type: "TEXT" }] };
+    expect(exportData("pretty", unnamed, { columnHeader: true, rowHeader: false, transpose: true })).toBe(
+      ["+++", "|||", "+++", ""].join("\n"),
+    );
+  });
+});

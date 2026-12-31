@@ -7,11 +7,14 @@ import styles from "./Database.module.css";
 export function CodePreview({
   text,
   sql = false,
+  focusable = false,
   className,
   "aria-label": ariaLabel,
 }: {
   text: string;
   sql?: boolean;
+  /** Takes the focus, so the keys scroll a text longer than its box. */
+  focusable?: boolean;
   className?: string;
   "aria-label"?: string;
 }) {
@@ -24,7 +27,7 @@ export function CodePreview({
   }, [text, sql]);
   const lines = text.split("\n").length;
   return (
-    <div className={clsx(styles.codePreview, className)}>
+    <div className={clsx(styles.codePreview, className)} tabIndex={focusable ? 0 : undefined}>
       <div className={styles.codeGutter} aria-hidden>
         {Array.from({ length: lines }, (_, i) => (
           <div key={i}>{i + 1}</div>

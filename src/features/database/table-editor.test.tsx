@@ -257,6 +257,8 @@ describe("table editor capabilities", () => {
       render(<TableEditor input={tableInput("source", "public", "users")} />);
     });
     const button = await screen.findByRole("button", { name: "DDL" });
+    // SQL, the statement behind the rows, is only for query results.
+    expect(screen.queryByRole("button", { name: "SQL" })).toBeNull();
     fireEvent.click(button);
     expect(backend.openDdl).toHaveBeenCalledWith("source", "public", "users", undefined);
   });

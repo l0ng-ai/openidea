@@ -629,6 +629,10 @@ export const PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION = "builtin:php-traditional
 export const PROPERTIES_TRAILING_SPACES_PRODUCER = "properties-trailing-spaces";
 export const PROPERTIES_TRAILING_SPACES_INSPECTION = "builtin:properties-trailing-spaces";
 
+/** JetBrains' "Property is incomplete" inspection (`features/analysis/propertiesIncomplete.ts`). */
+export const PROPERTIES_INCOMPLETE_PRODUCER = "properties-incomplete";
+export const PROPERTIES_INCOMPLETE_INSPECTION = "builtin:properties-incomplete";
+
 /** JetBrains' "Redundant closing tag" inspection (`features/analysis/htmlExtraClosingTag.ts`). */
 export const HTML_EXTRA_CLOSING_TAG_PRODUCER = "html-extra-closing-tag";
 export const HTML_EXTRA_CLOSING_TAG_INSPECTION = "builtin:html-extra-closing-tag";
@@ -1771,6 +1775,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Properties files",
     description:
       "Reports trailing whitespace at the end of a property key or value, including escaped whitespace: a backslash before a space, or \\t, \\n, \\r, \\f or \\uXXXX for a whitespace character. In a key, whitespace must be escaped to be part of the key, so the spaces and tabs between a key and its separator are not reported; comments and blank lines are skipped. Alt+Enter removes the reported whitespace. The check reads only the text. JetBrains' 'Ignore visible whitespaces' option is not exposed, as JetBrains stores it as an attribute of the inspection in its profile XML rather than as an option, so imported profiles cannot carry it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PROPERTIES_INCOMPLETE_INSPECTION,
+    suppressId: "IncompleteProperty",
+    producer: PROPERTIES_INCOMPLETE_PRODUCER,
+    name: "Property is incomplete",
+    group: "Properties files",
+    description:
+      "Reports a key of a .properties file that other files of the same resource bundle do not have: messages.properties, messages_fr.properties and messages_pt_BR.properties in one folder are a bundle. A program that asks for a missing key gets the text of a more general locale or an error; messages_pt_BR.properties is not expected to repeat a key of messages_pt.properties. Alt+Enter adds the entry to the file you choose, to be translated there. JetBrains' list of ignored locales is not supported and is not read from imported profiles.",
     defaultLevel: "warning",
   },
   {

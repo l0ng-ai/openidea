@@ -1342,14 +1342,48 @@ describe("inline semantic entities", () => {
     expect(link!.querySelector("code")?.textContent).toBe("https://github.com/l0ng-ai/openidea/pull/5359");
   });
 
-  it("renders commit SHAs as clickable chips with a commit icon", () => {
-    const { container } = render(
-      <Markdown text={"Latest commit: `961301da6` (not `1234567` or `deadbeef`)."} cwd="/repo" />,
-    );
-    const chips = [...container.querySelectorAll<HTMLElement>("code[data-commit-sha]")];
-    expect(chips).toHaveLength(1);
-    expect(chips[0]!.dataset.commitSha).toBe("961301da6");
-    expect(chips[0]!.querySelector("svg")).not.toBeNull();
+  it("links only commits resolved in the owning project and opens the full revision there", async () => {
+    const id = "961301da6".padEnd(40, "0");
+    mockIPC((cmd, args) => {
+      if (cmd !== "vcs_log") return null;
+      const { repo, query } = args as { repo: string; query: { branch: string } };
+      if (repo !== "/repo" || query.branch === "bad1234") throw new Error("unknown revision");
+      return [{ id }];
+    });
+    const run = vi.fn();
+    const dispose = registerAction({ id: "vcs.showCommit", title: "Show Commit in Git Log", run });
+    try {
+      const { container } = render(
+        <Markdown
+          text="Commit: `961301da6` (not `bad1234`, `abcd123`, `1234567` or `deadbeef`)."
+          cwd="/removed"
+          projectRoot="/repo"
+        />,
+      );
+      await waitFor(() => expect(container.querySelectorAll("code[data-commit-sha]")).toHaveLength(1));
+      const chip = screen.getByText("961301da6");
+      expect(chip.querySelector("svg")).not.toBeNull();
+      fireEvent.click(chip);
+      expect(run).toHaveBeenCalledWith(expect.objectContaining({ arg: { id, repo: "/repo" } }));
+    } finally {
+      dispose();
+    }
+  });
+
+  it("looks a commit up once while the reply around it streams", async () => {
+    const id = "87a608d25".padEnd(40, "0");
+    const log = vi.fn(() => [{ id }]);
+    mockIPC((cmd) => (cmd === "vcs_log" ? log() : null));
+    const reply = (text: string) => <Markdown text={text} cwd="/streamed" projectRoot="/streamed" />;
+    const { container, rerender } = render(reply("Fixed in `87a608d25`"));
+    const chips = () => container.querySelectorAll("code[data-commit-sha]");
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    rerender(reply("Fixed in `87a608d25`, see"));
+    // The link is there again in the same frame.
+    expect(chips()).toHaveLength(1);
+    rerender(reply("Fixed in `87a608d25`, see the log."));
+    expect(chips()).toHaveLength(1);
+    expect(log).toHaveBeenCalledTimes(1);
   });
 
   it("opens same-repo canonical PR/Issue links natively and falls back to exact URLs for deep links", async () => {
