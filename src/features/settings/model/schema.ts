@@ -737,7 +737,11 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       showCost: bool(agents.showCost, d.agents.showCost),
       showClaudeStatusLine: bool(agents.showClaudeStatusLine, d.agents.showClaudeStatusLine),
       smoothText: bool(agents.smoothText, d.agents.smoothText),
-      fitWindowWidth: bool(agents.fitWindowWidth, d.agents.fitWindowWidth),
+      conversationWidth: oneOf(
+        agents.conversationWidth,
+        ["normal", "wide", "full"] as const,
+        d.agents.conversationWidth,
+      ),
       optimizePromptButton: bool(agents.optimizePromptButton, d.agents.optimizePromptButton),
       dictationButton: bool(agents.dictationButton, d.agents.dictationButton),
       readAloudVoice: str(agents.readAloudVoice, d.agents.readAloudVoice),

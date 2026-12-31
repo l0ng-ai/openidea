@@ -76,8 +76,9 @@ manifest fields are described in [`plugins/README.md`](README.md).
   so that compact mode and the user's font settings keep working.
 - The conversation's layout is themeable through `--agent-conversation-width`
   and the `--agent-chat-*` variables of the `:root` block in `tokens.css`:
-  `--agent-conversation-width` sets the message column width (ignored while the
-  **Fit conversation to the window width** setting is on),
+  `--agent-conversation-width` and `--agent-conversation-width-wide` set the
+  message column while the **Conversation width** setting is Normal and Wide
+  (Wide is never narrower than Normal; Full ignores both),
   `--agent-chat-line-height` and `--agent-chat-line-height-phone` set the line
   height of message text, and `--agent-chat-row-gap`, `--agent-chat-process-gap`,
   `--agent-chat-block-gap`, `--agent-chat-list-gap`, `--agent-chat-head-gap`,

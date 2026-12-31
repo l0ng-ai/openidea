@@ -3500,7 +3500,7 @@ describe("meters in the task header", () => {
     expect(screen.queryByRole("dialog", { name: "Session Info" })).toBeNull();
   });
 
-  it("toggles fitWidth on the session root and remeasures off-screen rows from settings.agents.fitWindowWidth", async () => {
+  it("applies settings.agents.conversationWidth to the session and remeasures off-screen rows", async () => {
     const frames: FrameRequestCallback[] = [];
     const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
       frames.push(cb);
@@ -3517,37 +3517,17 @@ describe("meters in the task header", () => {
       const root = container.querySelector(`.${styles.session}`)!;
       const row = container.querySelector(`.${styles.conversationRow}`)!;
       act(flushFrames);
-      expect(root).not.toHaveClass(styles.fitWidth!);
+      expect(root).not.toHaveClass(styles.wideWidth!, styles.fitWidth!);
       expect(row).toHaveAttribute("data-measured");
-
-      act(() =>
-        useProject.setState({
-          settings: {
-            agents: {
-              fitWindowWidth: true,
-            },
-          } as never,
-        }),
-      );
-      expect(root).toHaveClass(styles.fitWidth!);
-      // Cleared synchronously before paint so content-visibility doesn't keep the 900px intrinsic height.
-      expect(row).not.toHaveAttribute("data-measured");
-      act(flushFrames);
-      expect(row).toHaveAttribute("data-measured");
-
-      act(() =>
-        useProject.setState({
-          settings: {
-            agents: {
-              fitWindowWidth: false,
-            },
-          } as never,
-        }),
-      );
-      expect(root).not.toHaveClass(styles.fitWidth!);
-      expect(row).not.toHaveAttribute("data-measured");
-      act(flushFrames);
-      expect(row).toHaveAttribute("data-measured");
+      for (const conversationWidth of ["wide", "full", "normal"]) {
+        act(() => useProject.setState({ settings: { agents: { conversationWidth } } as never }));
+        expect(root.classList.contains(styles.wideWidth!)).toBe(conversationWidth === "wide");
+        expect(root.classList.contains(styles.fitWidth!)).toBe(conversationWidth === "full");
+        // Cleared synchronously before paint so content-visibility doesn't keep the previous intrinsic height.
+        expect(row).not.toHaveAttribute("data-measured");
+        act(flushFrames);
+        expect(row).toHaveAttribute("data-measured");
+      }
     } finally {
       raf.mockRestore();
     }
