@@ -223,7 +223,7 @@ function AttemptTile({
           {busy && <IconButton size="small" icon="stop" title="Stop" onClick={() => void cancelTask(task.id)} />}
           <IconButton
             size="small"
-            icon="external-link"
+            icon="toolwindow-agents"
             title="Open Attempt"
             onClick={(e) => {
               if (e.altKey || e.metaKey || e.ctrlKey) {

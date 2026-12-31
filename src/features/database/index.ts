@@ -49,6 +49,7 @@ import { registerResultTabActions } from "./resultTabActions";
 import { colorVar, supportsExplain } from "./model";
 import { parseJetbrainsDataSources } from "./jetbrainsDataSources";
 import { offerProjectDataSources } from "./projectDataSources";
+import { watchQueryFiles } from "./queryFiles";
 import { DB_CONSOLES_ROOT, SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, tableLoadCancel, tableTitle, type TableRef } from "./tableInput";
 import { installTableNavigation } from "./tableNavigation";
@@ -441,6 +442,8 @@ export function activate(): () => void {
         tables: {},
         ddlFiles: {},
         tableSizes: {},
+        elements: {},
+        serverObjects: {},
         details: {},
         objects: {},
         completion: {},
@@ -462,6 +465,7 @@ export function activate(): () => void {
         executions: {},
         dialog: null,
         newMenuOpen: false,
+        viewMenuOpen: false,
         workspaceSettingsRequest: null,
       });
     }),
@@ -493,6 +497,7 @@ export function activate(): () => void {
     ),
     watchConsoleSessions(),
     watchIdleConnections(),
+    watchQueryFiles(),
     installTableEditorFocus(),
     installTableNavigation(),
     installValueEditorActions(),
@@ -741,6 +746,15 @@ export function activate(): () => void {
         keywords: ["table editor", "discard changes", "undo"],
         when: "dbTableEditorFocus && dbTableEditorChanges",
         run: () => activeTableEditor()?.revert(),
+      },
+      {
+        id: "db.previewChanges",
+        title: "Preview Pending Changes",
+        category: "Tools",
+        icon: "db-preview-changes",
+        keywords: ["table editor", "sql", "dml", "statements", "submit"],
+        when: "dbTableEditorFocus && dbTableEditorChanges",
+        run: () => activeTableEditor()?.preview(),
       },
       ...TABLE_COMMANDS.map(([command, id, title, keywords]) => ({
         id,

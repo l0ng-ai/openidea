@@ -6,6 +6,7 @@
  */
 import { registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
+import { hostSupports } from "@/platform/hostCommands";
 import { call, commands, isErrorKind } from "@/platform/ipc";
 import {
   activeEditor,
@@ -18,6 +19,7 @@ import {
 import { registerLanguageSemantics } from "@/editor/lsp/semantic/languages";
 import { openWithSystemApp } from "@/platform/fileManager";
 import { onFileTypesChange } from "@/platform/fileTypes";
+import { isArchivePath } from "@/platform/paths";
 import { basename, useProject } from "@/platform/project";
 import { fileIconName, lazyComponent } from "@/ui";
 import {
@@ -52,12 +54,15 @@ import {
 import { ImageViewer, toggleChessboard, toggleGrid, useImageViewers } from "./ImageViewer";
 import { HexViewer } from "./HexViewer";
 import { MediaViewer } from "./MediaViewer";
+import { jsonTextKind, showJsonText } from "./jsonText";
 import { isMediaPath, MAX_MEDIA_SIZE } from "./previewMedia";
 import { markdownAnchorLine } from "./markdown/anchors";
 import { markdownGenerateEntries } from "./markdown/generate";
 import { headerSpaceInspection } from "./markdown/headerSpace";
 import { linkDefinitionInspections } from "./markdown/linkDefinitionInspections";
+import { linkSpacesInspection } from "./markdown/linkSpaces";
 import { registerMarkdownLiveSource } from "./markdown/live";
+import { pipeInCodeSpanInspection } from "./markdown/pipeInCodeSpan";
 import { setMarkdownMode, useMarkdownModes, useMarkdownSourceHidden } from "./markdown/modes";
 import { omitHeadingIntentions } from "./markdown/omitHeading";
 import { outdatedTableInspection } from "./markdown/outdatedTable";
@@ -131,6 +136,20 @@ function imageActions(): Action[] {
       toggled: () => useImageViewers.getState().grid,
     }),
   ];
+}
+
+const CONVERT_SVG = "image.convertSvgToPng";
+
+/** The SVG file a PNG can be written next to: the one the Project view's menu is for, else the editor's. */
+function svgToConvert(arg: unknown): string | null {
+  const editor = activeEditor();
+  const path =
+    typeof arg === "string"
+      ? arg
+      : editor?.ctx.virtual || editor?.ctx.readOnly
+        ? null
+        : (editor?.tabPath ?? editor?.ctx.path);
+  return path && isSvgPath(path) && !isArchivePath(path) && hostSupports("fs_replace_file_bytes") ? path : null;
 }
 
 function activeWrapperId(path: string, virtual = false): string | undefined {
@@ -269,6 +288,7 @@ export function activate(): () => void {
         associatedApplication(path, useProject.getState().settings?.files?.associatedApplications ?? []),
       open: openWithSystemApp,
     }),
+    registerEditorKind(jsonTextKind),
     registerEditorKind({
       kind: IMAGE_KIND,
       restorable: true,
@@ -355,6 +375,14 @@ export function activate(): () => void {
       extensions: (doc) => (doc.language === "markdown" ? headerSpaceInspection(doc) : []),
     }),
     registerEditorContribution({
+      id: "markdown.pipeInCodeSpan",
+      extensions: (doc) => (doc.language === "markdown" ? pipeInCodeSpanInspection(doc) : []),
+    }),
+    registerEditorContribution({
+      id: "markdown.linkSpaces",
+      extensions: (doc) => (doc.language === "markdown" ? linkSpacesInspection(doc) : []),
+    }),
+    registerEditorContribution({
       id: "markdown.linkDefinitions",
       extensions: (doc) => (doc.language === "markdown" ? linkDefinitionInspections(doc) : []),
     }),
@@ -398,8 +426,28 @@ export function activate(): () => void {
       items: (_menu, { paths: [path] }) =>
         path === activeEditor()?.ctx.path && canExtractImages() ? [{ kind: "action", action: EXTRACT_IMAGES }] : [],
     }),
+    registerMenuGroup({
+      id: CONVERT_SVG,
+      menus: ["projectView"],
+      items: (_menu, { paths, dirs }) =>
+        paths.length === 1 && !dirs?.[0] && svgToConvert(paths[0])
+          ? [{ kind: "action", action: CONVERT_SVG, arg: paths[0] }]
+          : [],
+    }),
     registerActions([
+      showJsonText,
       ...imageActions(),
+      {
+        id: CONVERT_SVG,
+        title: "Convert to PNG",
+        category: "Image",
+        keywords: ["svg", "export", "raster"],
+        enabled: ({ arg }) => !!svgToConvert(arg),
+        run: async ({ arg }) => {
+          const path = svgToConvert(arg);
+          if (path) await import("./svg/convertToPng").then((m) => m.convertSvgToPng(path));
+        },
+      },
       ...markdownActions(),
       ...markdownPreviewFontActions(),
       {

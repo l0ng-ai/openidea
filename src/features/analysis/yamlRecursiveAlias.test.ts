@@ -26,6 +26,8 @@ describe("recursiveAliasFindings", () => {
     ["an anchored tag", "x: &an !!map {y: *an}\n", ["*an"]],
     ["a tag before the anchor", "x: !!map &an {y: *an}\n", ["*an"]],
     ["an alias as a key", "x: &a {*a: 1}\n", ["*a"]],
+    ["a colon at the end of an alias name", "x: &a: [*a:]\n", ["*a:"]],
+    ["a key with a separate mapping colon", "x: &a: { *a: : 1 }\n", ["*a:"]],
     ["several aliases", "x: &a {y: *a, z: *a}\n", ["*a", "*a"]],
   ])("reports %s", (_name, source, expected) => {
     expect(check(source)).toEqual(expected);
@@ -36,6 +38,7 @@ describe("recursiveAliasFindings", () => {
     ["an alias outside a block anchored value", "x: &an\n  y: 1\nk: *an\n"],
     ["an unresolved alias", "k: *missing\n"],
     ["an alias before its anchor", "k: *a\nx: &a {y: 1}\n"],
+    ["a distinct name ending in a colon", "x: &a: 1\ny: &a [*a:]\n"],
     ["an anchor with no aliases", "x: &an\ny: 1\n"],
     ["a repeated anchor name without aliases", "x: &a 1\ny: &a 2\n"],
   ])("leaves %s alone", (_name, source) => {

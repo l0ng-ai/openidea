@@ -244,6 +244,7 @@ async fn a_working_copy_through_the_shared_commands() {
         "add a 中文".into(),
         commit_options(std::slice::from_ref(&a)),
         ide_core::RequestId::next(),
+        ide_host::ops::Channel::new(|_| {}),
     )
     .await
     .unwrap();
@@ -302,6 +303,7 @@ async fn a_working_copy_through_the_shared_commands() {
         "merged".into(),
         commit_options(std::slice::from_ref(&a)),
         ide_core::RequestId::next(),
+        ide_host::ops::Channel::new(|_| {}),
     )
     .await
     .unwrap();
@@ -344,6 +346,7 @@ async fn an_image_at_a_revision() {
         "pic".into(),
         commit_options(std::slice::from_ref(&png)),
         ide_core::RequestId::next(),
+        ide_host::ops::Channel::new(|_| {}),
     )
     .await
     .unwrap();
@@ -541,6 +544,7 @@ async fn svn_changelists_through_the_backend_changelist_commands() {
         "a".into(),
         commit_options(std::slice::from_ref(&a)),
         ide_core::RequestId::next(),
+        ide_host::ops::Channel::new(|_| {}),
     )
     .await
     .unwrap();
@@ -1165,10 +1169,10 @@ async fn a_working_copy_through_the_server_protocol() {
     assert_eq!(status[0]["relPath"], "notes.txt");
     assert_eq!(status[0]["unstaged"], "untracked");
     let options = json!({ "amend": false, "signOff": false, "author": null, "runHooks": true, "stage": [notes] });
-    let revision =
-        invoke("vcs_commit", json!({ "repo": null, "message": "Add notes", "options": options, "request": 1 }))
-            .await
-            .unwrap();
+    let commit = json!({
+        "repo": null, "message": "Add notes", "options": options, "request": 1, "onOutput": { "$channel": 1 },
+    });
+    let revision = invoke("vcs_commit", commit).await.unwrap();
     assert_eq!(revision, "2");
     assert_eq!(invoke("vcs_status", json!({})).await.unwrap(), json!([]));
     let query = json!({ "branch": null, "path": null, "author": null, "text": null, "skip": 0, "limit": 10 });

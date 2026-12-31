@@ -16,13 +16,25 @@ function continues(line: string): boolean {
 /** Flat `key → value` of a `.properties` file (`=`, `:` or space separated; `#` / `!` comments). */
 export function parseProperties(text: string): Map<string, string> {
   const out = new Map<string, string>();
+  let earlier: Set<string> | undefined;
   const lines = text.split(/\r?\n/);
+  const comment = (i: number) => /^[#!]/.test(lines[i]?.trimStart() ?? "");
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i]!.trimStart();
-    if (!line || line.startsWith("#") || line.startsWith("!")) continue;
+    if (!line) continue;
+    if (comment(i)) {
+      // Keep the first document defining a key, but let later entries in that document win.
+      if (/^[#!]---\s*$/.test(lines[i]!) && !comment(i - 1)) {
+        while (lines[i + 1]?.trim() === "") i++;
+        if (!comment(i + 1)) earlier = new Set(out.keys());
+      }
+      continue;
+    }
     while (continues(line) && i + 1 < lines.length) line = line.slice(0, -1) + lines[++i]!.trimStart();
     const m = /^((?:\\.|[^=:\s])+)\s*[=:\s]\s*(.*)$/.exec(line);
-    if (m && !out.has(m[1]!)) out.set(m[1]!.replace(/\\(.)/g, "$1"), m[2]!.trim());
+    if (!m) continue;
+    const key = m[1]!.replace(/\\(.)/g, "$1");
+    if (!earlier?.has(key)) out.set(key, m[2]!.trim());
   }
   return out;
 }
@@ -84,19 +96,25 @@ export function hostFromConfig(configs: Map<string, string>[]): string {
     for (const c of configs)
       for (const k of keys) {
         const v = resolveConfigValue(c.get(k));
-        if (v) return v;
+        // A profile can explicitly clear a value such as the base context path.
+        if (v !== null) return v;
       }
     return null;
   };
   const quarkusHttps = /^disabled$/i.test(get("quarkus.http.insecure-requests") ?? "");
-  // `server.ssl.enabled` defaults to true, so a key store alone turns TLS on; an explicit false turns it off.
-  const enabled = get("server.ssl.enabled") ?? "";
+  // Spring Boot enables TLS by default when the server has a key store, SSL bundle or PEM certificate.
+  const enabled = get("server.ssl.enabled")?.trim() ?? "";
   const micronautHttps = /^true$/i.test(get("micronaut.server.ssl.enabled", "micronaut.ssl.enabled") ?? "");
   const ssl =
     quarkusHttps ||
     micronautHttps ||
-    /^true$/i.test(enabled) ||
-    (!/^false$/i.test(enabled) && !!get(...springPropertyNames("server.ssl.key-store")));
+    /^(?:true|on|yes|1)$/i.test(enabled) ||
+    (!/^(?:false|off|no|0)$/i.test(enabled) &&
+      !!(
+        get(...springPropertyNames("server.ssl.key-store")) ||
+        get("server.ssl.bundle") ||
+        get("server.ssl.certificate")
+      ));
   const port = quarkusHttps
     ? (get("quarkus.http.ssl-port") ?? "8443")
     : micronautHttps

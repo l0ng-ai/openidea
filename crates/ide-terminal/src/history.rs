@@ -67,15 +67,16 @@ fn commands(shell: &str, bytes: Vec<u8>) -> Vec<String> {
             .filter_map(|line| line.strip_prefix("- cmd: "))
             .map(|command| command.replace("\\\\", "\0").replace("\\n", "\n").replace('\0', "\\"))
             .collect(),
-        "zsh" => {
+        "zsh" | "powershell" => {
+            let mark = if shell == "zsh" { '\\' } else { '`' };
             let mut continued = false;
             lines
                 .filter(|line| {
                     let part = continued;
-                    continued = line.ends_with('\\');
+                    continued = line.ends_with(mark);
                     !part && !continued
                 })
-                .map(|line| without_zsh_time(line).to_owned())
+                .map(|line| if shell == "zsh" { without_zsh_time(line) } else { line }.to_owned())
                 .collect()
         }
         // `#<time>` lines go with HISTTIMEFORMAT.
@@ -137,6 +138,8 @@ mod tests {
         assert_eq!(found("zsh", zsh, "echo"), ["echo citt\u{e0}", "echo two", "echo one"]);
         let fish = b"- cmd: echo a\\\\nb\n  when: 1\n- cmd: echo a\\nb\n  when: 2\n  paths:\n    - echo\n";
         assert_eq!(found("fish", fish, "echo"), ["echo a\\nb"]);
+        let powershell = b"echo C:\\\r\necho one `\r\necho two\r\necho three\r\n";
+        assert_eq!(found("powershell", powershell, "echo"), ["echo three", "echo C:\\"]);
     }
 
     #[test]

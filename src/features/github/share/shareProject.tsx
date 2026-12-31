@@ -4,8 +4,9 @@
  * commits, or the files of an initial commit), then creates the repository through
  * `gh api`, adds it as a remote and pushes the branch with its upstream set.
  */
+import { Channel } from "@tauri-apps/api/core";
 import { useState } from "react";
-import { runRemote } from "@/features/vcs/ops";
+import { logConsole, runRemote } from "@/features/vcs/ops";
 import { discoverRoots } from "@/features/vcs/store";
 import { tx } from "@/platform/i18n";
 import { call, commands, nextRequestId, type Commit_Serialize, type Remote } from "@/platform/ipc";
@@ -307,6 +308,7 @@ export async function shareProject(): Promise<void> {
             stage: confirmed.files,
           },
           nextRequestId(),
+          new Channel<string>((text) => logConsole("out", text)),
         ),
       );
     }

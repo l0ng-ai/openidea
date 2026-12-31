@@ -45,7 +45,8 @@ import { documentBanner } from "./view/Banner";
 import { EditorAreaView } from "./view/EditorArea";
 import { GotoLineDialog } from "./view/GotoLineDialog";
 import { PasteHistoryDialogHost, registerPasteHistoryActions } from "./view/PasteHistoryDialog";
-import { NavBarPopup } from "./view/NavBarPopup";
+import { useNavBarPopup } from "./view/navBarState";
+import { lazyWhen } from "@/ui";
 import { installClipboardTracking } from "./clipboardHistory";
 import { installEmbeddedDocumentHost } from "./embeddedDocuments";
 import {
@@ -56,6 +57,12 @@ import {
   ReadOnlyStatus,
   StatusBarBreadcrumbs,
 } from "./view/StatusItems";
+
+const NavBarPopup = lazyWhen(
+  () => useNavBarPopup((s) => s.open),
+  () => import("./view/NavBarPopup").then((m) => m.NavBarPopup),
+  { prefetch: true },
+);
 
 /** The workbench navigation bar (View › Appearance › Navigation Bar). */
 export { Breadcrumbs } from "./view/StatusItems";

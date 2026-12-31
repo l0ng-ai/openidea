@@ -906,6 +906,8 @@ pub struct ToolDownloadSettings {
     /// Maven Central, dependency version completion from Maven Central, npm, PyPI and
     /// crates.io). Off by default.
     pub configured_registries_only: bool,
+    /// Use the IDE's Node.js for its npm tools even when the system version is suitable.
+    pub prefer_managed_node: bool,
     /// The managed Vue Language Server release. Empty selects it from the project's Vue dependency.
     pub vue_language_server_version: String,
     /// System Settings › Updates: look for newer versions of the language servers and debuggers
@@ -920,6 +922,7 @@ impl Default for ToolDownloadSettings {
         Self {
             github_mirror: String::new(),
             configured_registries_only: false,
+            prefer_managed_node: false,
             vue_language_server_version: String::new(),
             auto_check_updates: true,
             auto_download_updates: false,
@@ -2158,7 +2161,7 @@ impl Default for FileSettings {
             exclude: vec!["**/.git".into(), "**/node_modules".into(), "**/target".into()],
             ignored_names: crate::ignored::DEFAULT_IGNORED_NAMES.iter().map(|s| (*s).into()).collect(),
             trim_trailing_whitespace: true,
-            ensure_final_newline: true,
+            ensure_final_newline: false,
             local_history_days: 5,
             local_history_max_mb: 512,
             file_types: BTreeMap::new(),

@@ -10,8 +10,8 @@ use std::fs;
 
 // Older records include undeclared reactor test outputs even in runtime classpaths, record
 // reactor modules a module only needs as `provided` (#9537), or lack system-scope jars of
-// upstream reactor modules.
-const CLASSPATH_CACHE_VERSION: u32 = 4;
+// upstream reactor modules, or the jar of a module that only shades its dependencies (#13612).
+const CLASSPATH_CACHE_VERSION: u32 = 5;
 const GRADLE_COMPILE_CP_INIT_SCRIPT: &str = include_str!("../gradle-compile-cp.init.gradle");
 
 pub(super) fn is_java_file(file: &Path) -> IdeResult<String> {
@@ -1526,7 +1526,7 @@ done
         fs::create_dir_all(&test_output).unwrap();
         let polluted = std::env::join_paths(std::env::split_paths(&first).chain([test_output])).unwrap();
         let mut calls = "x".to_owned();
-        for version in [None, Some(0), Some(u32::MAX)] {
+        for version in [None, Some(0), Some(4), Some(u32::MAX)] {
             let mut stale = current.clone();
             stale["classpath"] = polluted.to_string_lossy().as_ref().into();
             if let Some(version) = version {

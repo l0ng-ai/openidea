@@ -9,7 +9,7 @@ async function convert(expr: string, at = 0): Promise<Record<string, string>> {
   const support = await loadSupport(findLanguageDescription("Python", "demo.py")!);
   const source = `x = ${expr}\n`;
   const state = EditorState.create({ doc: source, extensions: [support!] });
-  const found = stringConversions(completedSyntaxTree(state), state.doc, 4 + at);
+  const found = stringConversions(state, completedSyntaxTree(state), 4 + at);
   return Object.fromEntries(found.map((c) => [c.kind, c.text]));
 }
 
@@ -120,18 +120,18 @@ describe("Python string formatting conversions", () => {
 
   it("converts + concatenation rooted at a plain string literal to an f-string", async () => {
     expect(await convert(`"a" + "b"`)).toEqual({ fString: `f"ab"` });
-    expect(await convert(`"a " + str(x) + "!"`)).toEqual({ fString: `f"a {x}!"` });
+    expect((await convert(`"a " + str(x) + "!"`)).fString).toBe(`f"a {x}!"`);
     expect(await convert(`u'a' + 'b'`)).toEqual({ fString: `f'ab'` });
     expect(await convert(`"a{b}" + "c"`)).toEqual({ fString: `f"a{{b}}c"` });
-    expect(await convert(`"a" + str(a + b)`)).toEqual({ fString: `f"a{a + b}"` });
-    expect(await convert(`"a" + str({1: 2})`)).toEqual({ fString: `f"a{ {1: 2}}"` });
+    expect((await convert(`"a" + str(a + b)`)).fString).toBe(`f"a{a + b}"`);
+    expect((await convert(`"a" + str({1: 2})`)).fString).toBe(`f"a{ {1: 2}}"`);
   });
 
   it("converts nested + chains and inlines f-string operands", async () => {
     const nested = `"a" + "b" + str(x) + "!"`;
-    expect(await convert(nested)).toEqual({ fString: `f"ab{x}!"` });
-    expect(await convert(nested, nested.indexOf(`"b"`))).toEqual({ fString: `f"ab{x}!"` });
-    expect(await convert(nested, nested.indexOf("str"))).toEqual({ fString: `f"ab{x}!"` });
+    expect((await convert(nested)).fString).toBe(`f"ab{x}!"`);
+    expect((await convert(nested, nested.indexOf(`"b"`))).fString).toBe(`f"ab{x}!"`);
+    expect((await convert(nested, nested.indexOf("str"))).fString).toBe(`f"ab{x}!"`);
     expect(await convert(`"a" + f"{x}"`)).toEqual({ fString: `f"a{x}"` });
     expect(await convert(`"a" + f"{x!r:>4}" + "b"`)).toEqual({ fString: `f"a{x!r:>4}b"` });
     expect(await convert(`"a" + f"{d['k']}"`)).toEqual({ fString: `f"a{d['k']}"` });
@@ -148,17 +148,11 @@ describe("Python string formatting conversions", () => {
       `"a" + b"b"`,
       `b"a" + b"b"`,
       `"a" + f(x)`,
-      `"a" + repr(x)`,
       `"a" + ("b")`,
       `"a" + (1 + 2)`,
       `name + "a"`,
       `f"{x}" + "a"`,
       `"a" - "b"`,
-      `"a" + str()`,
-      `"a" + str(x, y)`,
-      `"a" + str(object=x)`,
-      `"a" + str(*args)`,
-      `"a" + str(x).upper()`,
     ];
     const results = await Promise.all(exprs.map((expr) => convert(expr)));
     for (const [i, expr] of exprs.entries()) expect(results[i], expr).toEqual({});
@@ -167,7 +161,7 @@ describe("Python string formatting conversions", () => {
   it("escapes quotes and handles raw prefixes when merging literals", async () => {
     expect(await convert(`"a" + 'b"c'`)).toEqual({ fString: `f"ab\\"c"` });
     expect(await convert(`'a' + "b'c"`)).toEqual({ fString: `f'ab\\'c'` });
-    expect(await convert(`"a\\"b" + str(c)`)).toEqual({ fString: `f"a\\"b{c}"` });
+    expect((await convert(`"a\\"b" + str(c)`)).fString).toBe(`f"a\\"b{c}"`);
     expect(await convert(`"a" + f'"b" {x}'`)).toEqual({ fString: `f"a\\"b\\" {x}"` });
     expect(await convert(`r'a' + r'b'`)).toEqual({ fString: `fr'ab'` });
     expect(await convert(`r"a" + r'b"c'`)).toEqual({});
@@ -193,7 +187,184 @@ describe("Python string formatting conversions", () => {
       `"a" + f'{d["k"]}'`,
     ];
     const results = await Promise.all(exprs.map((expr) => convert(expr)));
-    for (const [i, expr] of exprs.entries()) expect(results[i], expr).toEqual({});
-    expect(await convert(`'a' + str(d["k"])`)).toEqual({ fString: `f'a{d["k"]}'` });
+    for (const [i, expr] of exprs.entries()) expect(results[i]!.fString, expr).toBeUndefined();
+    expect((await convert(`'a' + str(d["k"])`)).fString).toBe(`f'a{d["k"]}'`);
+  });
+});
+
+describe("Python + concatenation to str.format()", () => {
+  const format = async (expr: string, at = 0) => (await convert(expr, at)).format;
+
+  it("makes a field of each operand that is not a literal", async () => {
+    expect(await format(`"Hello, " + str(user.name) + "!"`)).toBe(`"Hello, {}!".format(str(user.name))`);
+    expect(await format(`str(a) + ": " + repr(b)`)).toBe(`"{}: {}".format(str(a), repr(b))`);
+    expect(await format(`"[" + ", ".join(items) + "]"`)).toBe(`"[{}]".format(", ".join(items))`);
+    expect(await format(`"a" + str(x).upper()[1:]`)).toBe(`"a{}".format(str(x).upper()[1:])`);
+    expect(await format(`"a" + "%d" % n + "-" * 10`)).toBe(`"a{}{}".format("%d" % n, "-" * 10)`);
+    expect(await format(`"item" + ("" if n == 1 else "s")`)).toBe(`"item{}".format("" if n == 1 else "s")`);
+    expect(await format(`"a" + str(x) + ("b")`)).toBe(`"a{}b".format(str(x))`);
+    expect(await format(`"a" + str(f(x)) + str(g(y))`)).toBe(`"a{}{}".format(str(f(x)), str(g(y)))`);
+  });
+
+  it("keeps braces, escapes, quotes and the raw prefix of the literals", async () => {
+    expect(await format(`"{" + str(x) + "}"`)).toBe(`"{{{}}}".format(str(x))`);
+    expect(await format(`"{}" + str(x)`)).toBe(`"{{}}{}".format(str(x))`);
+    expect(await format(`'a' + str(x) + "it's"`)).toBe(`'a{}it\\'s'.format(str(x))`);
+    expect(await format(String.raw`str(x) + r"\d"`)).toBe(String.raw`r"{}\d".format(str(x))`);
+    expect(await format(String.raw`"a" + str(x) + r"\d"`)).toBeUndefined();
+    expect(await format(`u"a" + str(x)`)).toBe(`"a{}".format(str(x))`);
+    expect(await format(`"\\1" + str(x) + "2"`)).toBe(`"\\1{}2".format(str(x))`);
+    expect(await format(`"\\x7b" + str(x)`)).toBeUndefined();
+    expect(await format(`str(x) + "\\\\\\175"`)).toBeUndefined();
+    expect(await format(`"\\\\x7b" + str(x)`)).toBe(`"\\\\x7b{}".format(str(x))`);
+    expect(await format(`"\\N{BULLET}" + str(x)`)).toBe(`"\\N{BULLET}{}".format(str(x))`);
+  });
+
+  it("is not offered when an operand may not be a str, or there is nothing to format", async () => {
+    const exprs = [
+      `"a" + "b"`,
+      `"a" + name`,
+      `"a" + str(x) + name`,
+      `"a" + user.name`,
+      `"a" + f(x)`,
+      `"a" + 1`,
+      `"a" + sep.join(y)`,
+      `"a" + ("b" if c else d)`,
+      `"a" + f"{x}"`,
+      `b"a" + str(x)`,
+      `"a" + b"b".upper()`,
+      `"a" + len("b") * 2`,
+      `str(a) + str(b)`,
+      `"a" - str(b)`,
+      `"a" + str(x) +`,
+    ];
+    const results = await Promise.all(exprs.map((expr) => format(expr)));
+    for (const [i, expr] of exprs.entries()) expect(results[i], expr).toBeUndefined();
+  });
+
+  it("keeps offering the f-string of the expression around the chain", async () => {
+    expect(await convert(`'{}'.format(repr(b) + "a")`, 12)).toEqual({
+      fString: `f'{repr(b) + "a"}'`,
+      format: `"{}a".format(repr(b))`,
+    });
+    expect(await convert(`'%s' % (repr(b) + "a")`, 9)).toEqual({
+      fString: `f'{(repr(b) + "a")}'`,
+      format: `"{}a".format(repr(b))`,
+    });
+  });
+
+  it("keeps an f-string's field valid and its printed source", async () => {
+    expect(await convert(`f"""{'a' + str(b) + "it's"}"""`, 6)).toEqual({});
+    // `{…=}` prints its own source.
+    expect(await convert(`f"""{'a' + repr(b)=}"""`, 6)).toEqual({});
+    expect(await format(`f"""{'a' + str(b)}"""`, 6)).toBe(`'a{}'.format(str(b))`);
+  });
+
+  it("takes a variable whose every binding is a str", async () => {
+    const lines = async (source: string) => {
+      const out = await applied(source, "format");
+      return out && out.slice(out.lastIndexOf("\n") + 1).trim();
+    };
+    const known = `"a{}".format(s)`;
+    expect(await lines(`def f(s: str):\n    |"a" + s`)).toBe(known);
+    expect(await lines(`def f(s: "str" = "", *, t=1):\n    |"a" + s`)).toBe(known);
+    expect(await lines(`s = "x"\ns += str(1)\n|"a" + s`)).toBe(known);
+    expect(await lines(`s = str(x)\ns = s.strip()\n|"a" + s`)).toBe(known);
+    expect(await lines(`s = "x"\nt = s + s\n|"a" + t`)).toBe(`"a{}".format(t)`);
+    expect(await lines(`s: str\n|"a" + s`)).toBe(known);
+    expect(await lines(`S = "x"\ndef f():\n    |"a" + S`)).toBe(`"a{}".format(S)`);
+    expect(await lines(`class A:\n  s = 1\n  def f(self, s: str):\n    |"a" + s`)).toBe(known);
+
+    const unknown = [
+      `def f(s):\n    |"a" + s`,
+      `def f(*s: str):\n    |"a" + s`,
+      `def f(s: str = None):\n    |"a" + s`,
+      `def f(s: str | None):\n    |"a" + s`,
+      `def f(s: list[str]):\n    |"a" + s`,
+      `s = "x"\nif c:\n    s = load()\n|"a" + s`,
+      `s = "x"\n|"a" + s\ns = 1`,
+      `s = "x"\nfor s in y:\n    |"a" + s`,
+      `s = "x"\nwith y as s:\n    |"a" + s`,
+      `s = t = "x"\n|"a" + s`,
+      `s, t = "x"\n|"a" + s`,
+      `s = s.strip()\ns = s.lower()\n|"a" + s`,
+      `s = t\nt = s\n|"a" + s`,
+      `s = "x"\ns *= y\n|"a" + s`,
+      `s = "x"\nimport s\n|"a" + s`,
+      `s = "x"\ndef g():\n    global s\n    s = 1\n|"a" + s`,
+      `class A:\n  s = "x"\n  def f(self):\n    |"a" + s`,
+      `def f(s: str):\n    pass\n|"a" + s`,
+      `s = "x"\ndef f(s):\n    |"a" + s`,
+      `def str(x):\n    return x\n|"a" + str(b)`,
+      `s = "x"\ny = len(s := f())\n|"a" + s`,
+      `s = "x"\nl = {s := 1}\n|"a" + s`,
+      `s = "x"\nl = {s := y for y in z}\n|"a" + s`,
+      `s = "x"\nmatch z:\n    case 1 if s := f():\n        pass\n|"a" + s`,
+      `s = "x"\nwith (a() as\n        s):\n    |"a" + s`,
+      `class str: pass\ndef f(s: str):\n    |"a" + s`,
+      `def f[s: str](a):\n    |"a" + s`,
+      `s = "x"\nfrom conf import *\n|"a" + s`,
+      `def f(s: str):\n    return |"a" + (s + t)\nt = s\ns = 1`,
+      `s = "x"\nwith (a() as (u, s), b() as t):\n    |"a" + s`,
+      `s = "x"\nwith y as (t, (u, s)):\n    |"a" + s`,
+      `s = 1\nclass A:\n    if c:\n        s = "x"\n    y = |"a" + s`,
+    ];
+    const results = await Promise.all(unknown.map((source) => applied(source, "format")));
+    for (const [i, source] of unknown.entries()) expect(results[i], source).toBeNull();
+  });
+});
+
+/** The line `source` becomes once the conversion of `kind` at the `|` is applied. */
+async function applied(source: string, kind: "fString" | "format" = "fString"): Promise<string | null> {
+  const support = await loadSupport(findLanguageDescription("Python", "demo.py")!);
+  const pos = source.indexOf("|");
+  const text = source.slice(0, pos) + source.slice(pos + 1);
+  const state = EditorState.create({ doc: text, extensions: [support!] });
+  const c = stringConversions(state, completedSyntaxTree(state), pos).find((found) => found.kind === kind);
+  return c ? text.slice(0, c.from) + c.text + text.slice(c.to) : null;
+}
+
+describe("Python string conversions keep the code valid", () => {
+  it("separates a new prefix from the keyword before the string", async () => {
+    expect(await applied(`return|"a" + str(b)`)).toBe(`return f"a{b}"`);
+    expect(await applied(`return|"%s" % x`)).toBe(`return f"{x}"`);
+    expect(await applied(`return|"{}".format(x)`)).toBe(`return f"{x}"`);
+    expect(await applied(`y = 1 if x else|'%s' % x`)).toBe(`y = 1 if x else f'{x}'`);
+  });
+
+  it("adds no space where nothing would run together", async () => {
+    expect(await applied(`return|"%s" % x`, "format")).toBe(`return"{}".format(x)`);
+    expect(await applied(`return |"%s" % x`)).toBe(`return f"{x}"`);
+    expect(await applied(`f(|"%s" % x)`)).toBe(`f(f"{x}")`);
+    expect(await applied(`|"%s" % x`)).toBe(`f"{x}"`);
+  });
+
+  it("skips arguments with comments between them", async () => {
+    expect(await convert(`"%s %s" % (a, b  # note\n)`)).toEqual({});
+    expect(await convert(`"%s %s" % (a,  # note\n b)`)).toEqual({});
+    expect(await convert(`"%(a)s" % {"a": b  # note\n}`)).toEqual({});
+    expect(await convert(`("%s" %  # note\n a)`, 1)).toEqual({});
+    expect(await convert(`("{}"  # note\n .format(a))`, 1)).toEqual({});
+    // Inside an argument's own brackets a comment moves with it.
+    expect(await convert(`"%s" % f(a,  # note\n b)`)).toEqual({ format: `"{}".format(f(a,  # note\n b))` });
+    expect(await convert(`"%s" % (a  # note\n)`)).toEqual({ format: `"{}".format((a  # note\n))` });
+  });
+
+  it("parenthesizes a conditional expression ending in a lambda", async () => {
+    expect((await convert(`"%s" % (a if b else lambda: 1,)`)).fString).toBe(`f"{(a if b else lambda: 1)}"`);
+    expect((await convert(`"{}".format(a if b else lambda: 1)`)).fString).toBe(`f"{(a if b else lambda: 1)}"`);
+    expect((await convert(`"a" + str(a if b else lambda: 1)`)).fString).toBe(`f"a{(a if b else lambda: 1)}"`);
+    expect((await convert(`"a" + str(a or (lambda: 1))`)).fString).toBe(`f"a{a or (lambda: 1)}"`);
+  });
+
+  it("does not let an octal escape take in the next literal's digits", async () => {
+    expect(await convert(String.raw`"\1" + "2"`)).toEqual({});
+    expect(await convert(String.raw`"\\\01" + f"7{x}"`)).toEqual({});
+    expect(await convert(String.raw`"\1" + "" + "2"`)).toEqual({});
+    expect(await convert(String.raw`"\1" + "8"`)).toEqual({ fString: String.raw`f"\18"` });
+    expect(await convert(String.raw`"\001" + "2"`)).toEqual({ fString: String.raw`f"\0012"` });
+    expect(await convert(String.raw`"\\1" + "2"`)).toEqual({ fString: String.raw`f"\\12"` });
+    expect((await convert(String.raw`"\1" + str(x)`)).fString).toBe(String.raw`f"\1{x}"`);
+    expect(await convert(String.raw`r"\1" + r"2"`)).toEqual({ fString: String.raw`fr"\12"` });
   });
 });

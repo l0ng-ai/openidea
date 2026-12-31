@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EditorSelection, EditorState } from "@codemirror/state";
+import { EditorSelection, EditorState, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { ensureSyntaxTree, syntaxTreeAvailable } from "@codemirror/language";
 import { history, redo, undo } from "@codemirror/commands";
@@ -8,7 +8,7 @@ import { copiedText } from "../clipboardHistory";
 import { dispatchPaste } from "./clipboard";
 import { findLanguageDescription, loadSupport } from "./languages";
 import { prefsExtension } from "./prefs";
-import { stringClipboard } from "./stringClipboard";
+import { sqlBackslashEscapes, stringClipboard } from "./stringClipboard";
 
 const views: EditorView[] = [];
 afterEach(() => views.splice(0).forEach((view) => view.destroy()));
@@ -676,5 +676,117 @@ describe("string clipboard", () => {
       expect(data.has("text/html")).toBe(false);
     }
     expect(view.state.doc.toString()).toBe('value = ""');
+  });
+
+  it.each([
+    ["C", "c", String.raw`"\x1b|"`, "abc", String.raw`"\x1b" "abc"`],
+    ["C++", "cpp", String.raw`"\x1b«old»[0m"`, "Fg", String.raw`"\x1b" "Fg[0m"`],
+    ["C", "c", String.raw`"\0|"`, "12", String.raw`"\00012"`],
+    ["C", "c", String.raw`"\12|"`, "7", String.raw`"\0127"`],
+    ["C#", "csharp", String.raw`"\x1|"`, "abc", String.raw`"\x0001abc"`],
+    ["C#", "csharp", String.raw`"\x01b|"`, "f", String.raw`"\x001bf"`],
+    ["Python", "python", String.raw`"\0|"`, "12", String.raw`"\00012"`],
+    ["Java", "java", String.raw`"\0|"`, "12", String.raw`"\00012"`],
+    ["Java", "java", String.raw`"\4|"`, "1", String.raw`"\0041"`],
+    ["Ruby", "ruby", String.raw`"\x1|"`, "b", String.raw`"\x01b"`],
+    ["Ruby", "ruby", String.raw`"\0|"`, "12", String.raw`"\00012"`],
+    ["JavaScript", "javascript", String.raw`"\0|"`, "12", String.raw`"\x0012"`],
+    ["TypeScript", "typescript", String.raw`"\0|"`, "9", String.raw`"\x009"`],
+    ["Rust", "rust", '"a \\\n   |b"', "  c ", '"a \\\n   \\x20 c b"'],
+  ])("%s: %s, %s keeps the escape before a paste apart from it", async (mode, language, source, text, expected) => {
+    const view = await make(mode, language, `v = ${source};`);
+    dispatchPaste(view, text);
+    expect(view.state.doc.toString()).toBe(`v = ${expected};`);
+    expect(undo(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe(`v = ${source.replace(/[|«»]/g, "")};`);
+  });
+
+  it.each([
+    ["C", "c", String.raw`"\x1b|"`, "[0m"],
+    ["C", "c", String.raw`"\0|"`, "8"],
+    ["C", "c", String.raw`"\033|"`, "1"],
+    ["C", "c", String.raw`"\\x1b|"`, "abc"],
+    ["C", "c", String.raw`"\x1b |"`, "abc"],
+    ["C#", "csharp", String.raw`"\x001b|"`, "abc"],
+    ["C#", "csharp", String.raw`"\0|"`, "12"],
+    ["Python", "python", String.raw`"\x1b|"`, "abc"],
+    ["Java", "java", String.raw`"\47|"`, "1"],
+    ["Ruby", "ruby", String.raw`"\x1b|"`, "abc"],
+    ["Ruby", "ruby", String.raw`'\0|'`, "12"],
+    ["JavaScript", "javascript", String.raw`"\0|"`, "abc"],
+    ["Go", "go", String.raw`"\x1b|"`, "abc"],
+    ["Rust", "rust", String.raw`"\0|"`, "12"],
+    ["Rust", "rust", '"a \\\n   |b"', "\u00a0c"],
+    ["C", "c", String.raw`"\x|"`, "1b"],
+    ["C#", "csharp", String.raw`"\x|"`, "1b"],
+    ["Ruby", "ruby", String.raw`"\x|"`, "1b"],
+    ["Swift", "swift", String.raw`"\0|"`, "12"],
+  ])("%s: %s, %s leaves an escape that a paste doesn't continue", async (mode, language, source, text) => {
+    const view = await make(mode, language, `v = ${source};`);
+    dispatchPaste(view, text);
+    expect(view.state.doc.toString()).toBe(`v = ${source.replace("|", text)};`);
+  });
+
+  it.each([
+    [String.raw`#include "lib\x64|"`, "bit.h"],
+    [String.raw`#include "v\1|"`, "2"],
+  ])("leaves the path in %s alone", async (source, text) => {
+    const view = await make("C++", "cpp", `${source}\nint x;\n`);
+    dispatchPaste(view, text);
+    expect(view.state.doc.line(1).text).toBe(source.replace("|", text));
+  });
+
+  it("ends the escapes at several carets and leaves the carets after the paste", async () => {
+    const view = await make("Python", "python", String.raw`v = ["\0|", "|", "\1|\2|"]`);
+    dispatchPaste(view, "7");
+    let marked = view.state.doc.toString();
+    for (const { head } of view.state.selection.ranges.toReversed())
+      marked = `${marked.slice(0, head)}|${marked.slice(head)}`;
+    expect(marked).toBe(String.raw`v = ["\0007|", "7|", "\0017|\0027|"]`);
+  });
+
+  describe("SQL", () => {
+    const sql = async (marked: string, backslashes?: boolean) => {
+      const view = await make("SQL", "sql", marked);
+      if (backslashes)
+        view.dispatch({ effects: StateEffect.appendConfig.of(sqlBackslashEscapes.of(() => backslashes)) });
+      ensureSyntaxTree(view.state, view.state.doc.length, 1000);
+      return view;
+    };
+    const pasted = async (marked: string, text: string, backslashes?: boolean) => {
+      const view = await sql(marked, backslashes);
+      dispatchPaste(view, text);
+      return view.state.doc.toString();
+    };
+
+    it("doubles the quotes of a paste into a string", async () => {
+      expect(await pasted("insert into t (id, content) values (1, '|');", "select 1 where x = '111'")).toBe(
+        "insert into t (id, content) values (1, 'select 1 where x = ''111''');",
+      );
+      expect(await pasted("select 'it''s |', 'b'", "'a'")).toBe("select 'it''s ''a''', 'b'");
+      expect(await pasted("select N'«old»'", "'a'")).toBe("select N'''a'''");
+      expect(await pasted("select '|'", "a\\b\n  'c'")).toBe("select 'a\\b\n  ''c'''");
+    });
+
+    it("doubles backslashes only in a dialect that reads them", async () => {
+      expect(await pasted("select '|'", "\\'")).toBe("select '\\'''");
+      expect(await pasted("select '|'", "\\'", true)).toBe("select '\\\\'''");
+    });
+
+    it("leaves other places alone", async () => {
+      expect(await pasted("select |", "'a'")).toBe("select 'a'");
+      expect(await pasted('select "|"', "'a'")).toBe(`select "'a'"`);
+      expect(await pasted("select 'a'|'b'", "'c'")).toBe("select 'a''c''b'");
+      expect(await pasted("select E'|'", "'c'")).toBe("select E''c''");
+      expect(await pasted("-- it's |", "'c'")).toBe("-- it's 'c'");
+    });
+
+    it("copies the value of a selected part", async () => {
+      const copied = async (marked: string, backslashes?: boolean) =>
+        copiedText((await sql(marked, backslashes)).state);
+      expect(await copied("select '«it''s \\n»'")).toBe("it's \\n");
+      expect(await copied("select '«it''s \\n\\\\»'", true)).toBe("it's \n\\");
+      expect(await copied("select «'it''s'»")).toBe("'it''s'");
+    });
   });
 });

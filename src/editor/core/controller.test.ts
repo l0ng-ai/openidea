@@ -1379,6 +1379,8 @@ describe("EditorController", () => {
     const items = resolveMenuItems(ctrl.tabMenu(pane.id, pane.tabs[0]!));
     expect(items.find((i) => i.label === "Close Tabs to the Left")?.disabled).toBe(true);
     expect(items.find((i) => i.label === "Close Tabs to the Right")?.disabled).toBe(false);
+    expect(items.find((i) => i.label === "Pin Tab")!.icon).toBeUndefined();
+    expect(items.find((i) => i.label === "Split Right")!.icon).toBe("split");
     const tabMenu = () => ctrl!.tabMenu(pane.id, pane.tabs[0]!);
     const openIn = () => resolveMenuItems(resolveMenuItems(tabMenu()).find((i) => i.label === "Open In")!.submenu!);
     const reveal = "project.revealInFinder|/p/a.ts";
@@ -1440,6 +1442,7 @@ describe("EditorController", () => {
           "vcs.showDiff",
           "vcs.compareWithBranch",
           "vcs.compareWithRevision",
+          "vcs.compareWithLatest",
           "vcs.showHistory",
           "vcs.showCurrentRevision",
           ...(menu === "editor" ? ["vcs.showHistoryForSelection"] : []),

@@ -44,7 +44,9 @@ import {
 } from "./diffReviewComments";
 import { clearDismissedAssets } from "./sessionAssetsModel";
 import { forgetHiddenEdits } from "./hiddenEdits";
-import { useSkillsCatalog, useSkillsCatalogSync } from "./skillsModel";
+import { resetMcpCatalog } from "./mcpModel";
+import { resetMemoryCatalog } from "./memoryModel";
+import { resetSkillsCatalog, useSkillsCatalog, useSkillsCatalogSync } from "./skillsModel";
 import { basename, useProject } from "@/platform/project";
 import { isRemoteWindow, projectLocation } from "@/platform/remote";
 import { defaultTaskProject } from "./project";
@@ -81,7 +83,7 @@ import { highestImageNumber, prependImagePrompt, retainedImages } from "./compos
 import { withQuote } from "./conversation";
 import { asksInCard } from "./permission";
 import { loadSwarms, onSwarmEvent, resetSwarms, stripSwarmCommand } from "./swarm";
-import { loadReview, receiveReview, resetReview, warnLeftOut } from "./review/store";
+import { forgetAnswered, loadReview, receiveReview, resetReview, warnLeftOut } from "./review/store";
 import { receiveOrganization, startOrganizationSync, stopOrganizationSync } from "./organizationSync";
 import { EMPTY_ORGANIZE, loadOrganize, pruneOrganize, saveOrganize } from "./organize";
 import {
@@ -1306,6 +1308,9 @@ export function disconnect() {
   resetAllAgentFontZoom();
   resetAgentDiffComments();
   resetSwarms();
+  resetMcpCatalog();
+  resetSkillsCatalog();
+  resetMemoryCatalog();
   useAgents.setState({
     limits: new Map(),
     limitInfo: new Map(),
@@ -1362,6 +1367,7 @@ function onEvent(e: AgentEvent) {
           isWaitingForNetwork(prev) !== isWaitingForNetwork(e.task))
       )
         notifyTabTitlesChanged();
+      if (prev && !isBusy(prev.status) && isBusy(e.task.status)) forgetAnswered();
       if (e.task.status !== "needsInput" && askedInPopup.delete(e.task.id))
         notifications().expire?.(attentionKey(e.task.id));
       if (e.task.unread && !prev?.unread) markUnread(e.task.id);
@@ -1580,6 +1586,33 @@ async function readPage(task: string, subagent: string | null, before: number | 
   const entries = await decodeSnapshot<AgentEntry[]>(page.entries);
   bindMobileImages(task, subagent, entries, page.images, page.start);
   return { entries, start: page.start, earlier: page.earlier };
+}
+
+/** One decoded page of a conversation, with the absolute index of its first entry. */
+export interface EntriesPage {
+  entries: AgentEntry[];
+  start: number;
+}
+
+/**
+ * One page of a conversation: compressed and bounded when the host supports `agent_entries_mobile`.
+ * A host without it falls back to unpaged entries with `start: 0`.
+ */
+export async function readEntriesPage(
+  task: string,
+  subagent: string | null,
+  before: number | null,
+  from: number | null,
+): Promise<EntriesPage> {
+  if (hostSupports("agent_entries_mobile") && typeof DecompressionStream !== "undefined") {
+    try {
+      return await readPage(task, subagent, before, from);
+    } catch (error) {
+      if (!isMissingRemoteCommand(error, "agent_entries_mobile")) throw error;
+    }
+  }
+  const entries = await withHistoryTimeout(readUnpagedEntries(task, subagent));
+  return { entries, start: 0 };
 }
 
 /** Over a network, pages arrive compressed and images are read as they are shown. */
@@ -2473,13 +2506,18 @@ export async function refreshSession(task: string) {
   }
 }
 
+let externalScanSeq = 0;
+
 export async function refreshExternalSessions(scope: SessionScope = useAgents.getState().externalScope) {
   const started = generation;
+  const seq = ++externalScanSeq;
   try {
     const external = await call(commands.agentExternalSessions(scope));
-    if (generation === started) useAgents.setState({ external, externalScope: scope, externalError: null });
+    if (generation === started && seq === externalScanSeq)
+      useAgents.setState({ external, externalScope: scope, externalError: null });
   } catch (e) {
-    if (generation === started) useAgents.setState({ externalError: e instanceof Error ? e.message : String(e) });
+    if (generation === started && seq === externalScanSeq)
+      useAgents.setState({ externalError: e instanceof Error ? e.message : String(e) });
   }
 }
 

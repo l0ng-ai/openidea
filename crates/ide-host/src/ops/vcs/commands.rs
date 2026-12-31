@@ -1618,6 +1618,7 @@ pub async fn vcs_rollback_submodules(
 }
 
 /// Commit hooks may run for a long time. Cancel with `cancel_request(request)`.
+/// `on_output` gets what the hooks of a successful Git commit printed.
 #[command(trust = trusted)]
 pub async fn vcs_commit(
     host: &Host,
@@ -1626,18 +1627,23 @@ pub async fn vcs_commit(
     message: String,
     options: CommitOptions,
     request: RequestId,
+    on_output: Channel<String>,
 ) -> IdeResult<String> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     let cancel = host.begin_project_request(window, request);
     let result = blocking(move || {
+        let output = |text: String| {
+            let _ = on_output.send(text);
+        };
         // Finishing a merge brings back the changes it put aside.
         let _held = project.lsp.hold_watched_files();
         project.with_backend_recorded(repo.as_deref(), None, |r| {
             let encoding = |path: &Path| project.vcs_encoding(path, None);
             match r.as_git() {
                 Some(git) => {
-                    project.agents.review_commit(git, || git.commit_with_cancel(&message, &options, &encoding, &cancel))
+                    let commit = || git.commit_with_cancel(&message, &options, &encoding, &cancel, &output);
+                    project.agents.review_commit(git, commit)
                 }
                 None if cancel.is_cancelled() => Err(ide_core::IdeError::cancelled()),
                 None => r.commit(&message, &options, &encoding),
@@ -3491,6 +3497,7 @@ pub async fn vcs_apply_patch(
     repo: Option<PathBuf>,
     patch: String,
     paths: Option<Vec<String>>,
+    overwrite: bool,
 ) -> IdeResult<ApplyOutcome> {
     host.require_trust(window)?;
     let project = host.project(window)?;
@@ -3498,6 +3505,7 @@ pub async fn vcs_apply_patch(
         // `git apply --check` and the apply itself read the same files.
         let _held = project.lsp.hold_watched_files();
         project.with_repo_recorded(repo.as_deref(), None, |r| match paths {
+            _ if overwrite => r.apply_patch_overwriting(&patch, paths.as_deref()),
             Some(paths) => r.apply_selected_patch(&patch, &paths),
             None => r.apply_patch(&patch),
         })
@@ -3555,17 +3563,19 @@ pub async fn vcs_apply_project_patch(
     base: PathBuf,
     patch: String,
     paths: Option<Vec<String>>,
+    overwrite: bool,
 ) -> IdeResult<ProjectPatchOutcome> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     blocking(move || {
         let plan = ProjectPatch::at_base(&project.repos(), &project.root, &base, &patch, paths.as_deref())?;
-        apply_patch_groups(&project, plan.groups, |group| &group.root, |group, repo| group.apply(repo))
+        apply_patch_groups(&project, plan.groups, |group| &group.root, |group, repo| group.apply(repo, overwrite))
     })
     .await
 }
 
 #[command(trust = trusted)]
+#[allow(clippy::too_many_arguments)]
 pub async fn vcs_apply_mapped_patch(
     host: &Host,
     window: &str,
@@ -3574,13 +3584,14 @@ pub async fn vcs_apply_mapped_patch(
     patch: String,
     paths: Option<Vec<String>>,
     mappings: Vec<PatchPathMapping>,
+    overwrite: bool,
 ) -> IdeResult<ProjectPatchOutcome> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     blocking(move || {
         let plan = mapped_patch(&project, repo.as_deref(), base.as_deref(), &patch, paths.as_deref(), &mappings)?;
         plan.require_destinations()?;
-        apply_patch_groups(&project, plan.groups, |group| &group.group.root, |group, repo| group.apply(repo))
+        apply_patch_groups(&project, plan.groups, |group| &group.group.root, |group, repo| group.apply(repo, overwrite))
     })
     .await
 }

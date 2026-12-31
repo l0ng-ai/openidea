@@ -17,6 +17,8 @@ import type { SyntaxNode } from "@lezer/common";
 import type { ContributedIntention } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
+import { closedCode, codeEnd, continuesAfterTag, holdsCloseTag, isStatement } from "./closeTag";
+import { elseFollows, endsInOpenIf } from "./danglingElse";
 
 interface Rewrite {
   from: number;
@@ -30,12 +32,13 @@ function childrenOf(node: SyntaxNode): SyntaxNode[] {
   return out;
 }
 
-/** Errors, or strings over several lines, which reindenting would change. */
+/** Errors, or what reindenting would change: strings over several lines and `?>⏎<?php else`. */
 function unsafe(node: SyntaxNode, state: EditorState): boolean {
   let found = false;
-  node.cursor().iterate(({ name, type, from, to }) => {
+  node.cursor().iterate(({ name, type, from, to, node: inner }) => {
     if (found) return false;
     if (type.isError) found = true;
+    else if (name === "TextInterpolation") found = continuesAfterTag(inner);
     else if (name === "String" || name === "HeredocString") {
       if (state.sliceDoc(from, to).includes("\n")) found = true;
       return false;
@@ -87,6 +90,10 @@ function mergeElseIf(state: EditorState, pos: number): Rewrite | null {
     const inner = inside[0];
     if (inside.length !== 1 || inner!.name !== "IfStatement" || isAlternative(inner!)) return null;
     if (unsafe(block, state) || isAlternative(statement)) return null;
+    // `else { if ($b) x(); ?>…<?php }`: the HTML runs in the `else`, not in the `if`.
+    if (holdsCloseTag(inner!)) return null;
+    // `if ($a) if ($b) …; else { if ($c) …; } else …;`: the last `else` would belong to the new `elseif`.
+    if (endsInOpenIf(inner!) && elseFollows(block)) return null;
     const ifKeyword = inner!.firstChild!;
     const text = state.sliceDoc(ifKeyword.to, inner!.to);
     const insert = `elseif${reindent(text, lineIndent(state, inner!.from), lineIndent(state, elseKeyword.from))}`;
@@ -106,15 +113,14 @@ function splitElseIf(state: EditorState, pos: number): Rewrite | null {
       if (keyword.name === "elseif") {
         if (!within(pos, keyword)) continue;
       } else if (!nested || (!within(pos, keyword) && !within(pos, nested.firstChild!))) continue;
-      if (unsafe(statement, state)) return null;
+      if (unsafe(statement, state) || continuesAfterTag(statement)) return null;
       // A comment between `else` and `if` would end up before the brace.
       if (nested && state.sliceDoc(keyword.to, nested.from).trim()) return null;
       const indent = lineIndent(state, keyword.from);
-      const inner = nested
-        ? state.sliceDoc(nested.from, statement.to)
-        : `if${state.sliceDoc(keyword.to, statement.to)}`;
+      const code = closedCode(state, statement);
+      const inner = nested ? code.slice(nested.from - statement.from) : `if${code.slice(keyword.to - statement.from)}`;
       const insert = `else {\n${indent}${unit}${reindent(inner, indent, indent + unit)}\n${indent}}`;
-      return { from: keyword.from, to: statement.to, insert };
+      return { from: keyword.from, to: codeEnd(statement), insert };
     }
   }
   return null;
@@ -148,6 +154,9 @@ const conditionOf = (statement: SyntaxNode) => {
   return parens && inner && inner.nextSibling?.name === ")" ? { parens, inner } : null;
 };
 
+/** Not a comment, or the `?>` of `if ($a) ?>…`, which is an empty statement. */
+const isBody = (node: SyntaxNode) => node.name === "Block" || isStatement(node);
+
 /** An `if` with just its own branch. */
 const single = (statement: SyntaxNode) =>
   !statement.getChild("elseif") && !statement.getChild("else") && !isAlternative(statement);
@@ -167,12 +176,13 @@ function splitIf(state: EditorState, pos: number): Rewrite | null {
     if (!op) return null;
     if (!single(statement) || unsafe(statement, state) || hasComment(condition.inner)) return null;
     const body = condition.parens.nextSibling!;
+    if (!isBody(body)) return null;
     const indent = lineIndent(state, statement.from);
     const left = state.sliceDoc(condition.inner.from, op.from).trimEnd();
     const right = state.sliceDoc(op.to, condition.inner.to).trimStart();
-    const inner = `if (${right}) ${state.sliceDoc(body.from, body.to)}`;
+    const inner = `if (${right}) ${closedCode(state, body)}`;
     const insert = `if (${left}) {\n${indent}${unit}${reindent(inner, indent, indent + unit)}\n${indent}}`;
-    return { from: statement.from, to: statement.to, insert };
+    return { from: statement.from, to: codeEnd(statement), insert };
   }
   return null;
 }
@@ -199,12 +209,18 @@ function joinIf(state: EditorState, pos: number): Rewrite | null {
         return looserThanAnd(node, state) ? `(${text})` : text;
       };
       const innerBody = b.parens.nextSibling!;
+      if (!isBody(innerBody)) return null;
+      if (body?.name === "Block" && holdsCloseTag(inner)) return null;
       const text = reindent(
-        state.sliceDoc(innerBody.from, innerBody.to),
+        state.sliceDoc(innerBody.from, codeEnd(innerBody)),
         lineIndent(state, inner.from),
         lineIndent(state, candidate.from),
       );
-      return { from: candidate.from, to: candidate.to, insert: `if (${operand(a)} && ${operand(b.inner)}) ${text}` };
+      return {
+        from: candidate.from,
+        to: codeEnd(candidate),
+        insert: `if (${operand(a)} && ${operand(b.inner)}) ${text}`,
+      };
     }
   }
   return null;

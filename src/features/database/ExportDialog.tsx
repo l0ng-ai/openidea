@@ -36,7 +36,7 @@ const FILE_FORMATS: ReadonlyArray<{ id: FileFormat; label: string; extension: st
   { id: "xlsx", label: "Excel", extension: "xlsx" },
 ];
 /** Formats with a tabular layout (the options apply). */
-const TABULAR: ReadonlySet<FileFormat> = new Set<FileFormat>(["csv", "tsv", "markdown", "xlsx"]);
+const TABULAR: ReadonlySet<FileFormat> = new Set<FileFormat>(["csv", "tsv", "markdown", "html", "xlsx"]);
 
 function joinPath(dir: string, name: string): string {
   return `${dir.replace(/[\\/]+$/, "")}/${name}`;

@@ -9,7 +9,8 @@ const B: ConsoleId<'static> = ConsoleId::new("main", "b.sql");
 const C: ConsoleId<'static> = ConsoleId::new("other", "a.sql");
 
 async fn run(db: &DbManager, console: ConsoleId<'_>, sql: &str, token: &CancellationToken) -> IdeResult<QueryResult> {
-    db.execute_in_console(TARGET, sql, 0, 10, token, Some("public"), Some(console)).await
+    // Boxed: a long test with every query's future inline overflows its thread's stack in debug builds.
+    Box::pin(db.execute_in_console(TARGET, sql, 0, 10, token, Some("public"), Some(console))).await
 }
 
 #[tokio::test]

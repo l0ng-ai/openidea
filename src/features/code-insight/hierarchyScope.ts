@@ -93,6 +93,12 @@ export function useHierarchyScope(customScopes: readonly NamedScope[]): Hierarch
   return resolveHierarchyScope(saved, customScopes);
 }
 
+/** The active hierarchy scope for the open project. */
+export function currentHierarchyScope(customScopes: readonly NamedScope[]): HierarchyScope {
+  const root = useProject.getState().project?.root ?? "";
+  return resolveHierarchyScope(useHierarchyScopes.getState()[root], customScopes);
+}
+
 /** Scope context adjusted for an attached project's own source/test roots when `path` lives there. */
 function contextForPath(path: string, ctx: ScopeContext): ScopeContext {
   const attached = attachedProjectOf(path);

@@ -2955,3 +2955,31 @@ fn reading_a_closed_file_opens_no_document() {
     assert!(f.rec.log.lock().is_empty(), "{:?}", f.rec.log.lock());
     assert!(f.docs.open_documents().is_empty());
 }
+
+#[test]
+fn xml_is_saved_in_the_encoding_it_declares() {
+    let f = fixture();
+    let path = f.root.join("pom.xml");
+    let text = |name: &str| format!("<?xml version=\"1.0\" encoding=\"GBK\"?>\n<name>{name}</name>\n");
+    fs::write(&path, ide_vfs::encode(&text("订单"), "gbk", false).unwrap()).unwrap();
+    let info = f.docs.open(&path).unwrap();
+    assert_eq!((info.text, info.encoding.as_str()), (text("订单"), "gbk"));
+    let at = text("").find("</name>").unwrap() as u32;
+    f.docs.edit(info.id, info.version, change(at, at, "支付")).unwrap();
+    f.docs.save(info.id).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), ide_vfs::encode(&text("支付订单"), "gbk", false).unwrap());
+    f.docs.close(info.id);
+
+    // Plain ASCII that declares UTF-8 does not take the project's encoding.
+    let mut defaults = (*f.docs.file_defaults()).clone();
+    defaults.project_fallback = "gbk".into();
+    f.docs.set_file_defaults(defaults);
+    let utf8 = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<a/>\n";
+    fs::write(&path, utf8).unwrap();
+    let info = f.docs.open(&path).unwrap();
+    assert_eq!(info.encoding, "utf-8");
+    let end = utf8.len() as u32;
+    f.docs.edit(info.id, info.version, change(end, end, "<!-- 订单 -->")).unwrap();
+    f.docs.save(info.id).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), format!("{utf8}<!-- 订单 -->"));
+}

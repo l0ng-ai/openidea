@@ -2,7 +2,7 @@
  * Compact session header at the top of a conversation: agent identity, workspace/branch/worktree,
  * PR & Resources popovers, and terminal shortcut. Keeps environment metadata out of the composer.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentEntry, AgentTask, Branch } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
@@ -28,6 +28,7 @@ export function SessionHeader({
   entriesRevision,
   head,
   onFocusComposer,
+  selectionAction,
 }: {
   task: AgentTask;
   entries: readonly AgentEntry[] | null;
@@ -35,6 +36,7 @@ export function SessionHeader({
   entriesRevision?: number;
   head: string | null;
   onFocusComposer: () => void;
+  selectionAction?: ReactNode;
 }) {
   const usageSummary = useMemo(() => summarizeEntriesUsage(entries), [entries]);
   const tx = useTx();
@@ -167,6 +169,7 @@ export function SessionHeader({
       </div>
 
       <div className={styles.sessionHeaderRight}>
+        {selectionAction}
         {task.swarm?.member === "coordinator" && (
           <IconButton
             size="small"

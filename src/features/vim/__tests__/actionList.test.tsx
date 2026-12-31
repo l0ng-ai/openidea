@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { registerActions, type Action } from "@/platform/actions";
-import { closeVimActionList, showVimActionList, vimActionEntries, VimActionListOverlay } from "../ActionList";
+import { vimActionEntries, VimActionListOverlay } from "../ActionList";
+import { closeVimActionList, showVimActionList } from "../actionListState";
 
 const writeClipboard = vi.fn(async (_text: string) => {});
 

@@ -87,6 +87,33 @@ describe("typedWord", () => {
   });
 });
 
+describe("typedWord in cmd", () => {
+  it.each([
+    ["di", "di", "di", "command"],
+    ["type src\\m", "src\\m", "src/m", "path"],
+    ["CD /d C:\\Us", "C:\\Us", "C:/Us", "folder"],
+    ['type "My Docs\\a', '"My Docs\\a', "My Docs/a", "path"],
+    ["type a^&b", "a^&b", "a&b", "path"],
+    ["type it's", "it's", "it's", "path"],
+    ["type $a[1]#", "$a[1]#", "$a[1]#", "path"],
+    ["dir & call bu", "bu", "bu", "command"],
+    ["sort < in", "in", "in", "path"],
+    ["tool --out=src\\m", "src\\m", "src/m", "path"],
+  ])("reads %j", (line, raw, value, kind) => {
+    const w = typedWord(line, "cmd");
+    expect(w && [w.raw, w.value, w.command ? "command" : w.directoriesOnly ? "folder" : "path"]).toEqual([
+      raw,
+      value,
+      kind,
+    ]);
+  });
+
+  it.each(["dir /s", "dir -s", "type %TEMP%", 'type "%TEMP%\\a', "del *.t", "type a^", "type ~a"])(
+    "leaves %j to cmd",
+    (line) => expect(typedWord(line, "cmd")).toBeNull(),
+  );
+});
+
 describe("completionInput", () => {
   const input = (
     line: string,
@@ -108,6 +135,17 @@ describe("completionInput", () => {
     expect(input("cat My", "My Docs", "directory")).toBe(`${backspaces(2)}'My Docs/'`);
     expect(input("cat ~/My", "My Docs", "directory")).toBe(`${backspaces(4)}~/'My Docs/'`);
     expect(input("cat 'My Docs/'a", "a.txt")).toBe(`${backspaces(11)}'My Docs/a.txt'`);
+  });
+
+  it("types backslashes and double quotes in cmd", () => {
+    expect(input("cd sr", "src", "directory", "cmd")).toBe("c\\");
+    expect(input("type src/m", "main.rs", "file", "cmd")).toBe(`${backspaces(5)}src\\main.rs`);
+    // No `\\"`, which programs read as a quote.
+    expect(input("cd My", "My Docs", "directory", "cmd")).toBe(`${backspaces(2)}"My Docs"`);
+    expect(input('type "My Docs"\\a', "a.txt", "file", "cmd")).toBe(`${backspaces(11)}"My Docs\\a.txt"`);
+    expect(input("type a", "a&calc", "file", "cmd")).toBe(`${backspaces(1)}"a&calc"`);
+    expect(input("del ", "-rf", "file", "cmd")).toBe(".\\-rf");
+    expect(input("type a", "a%PATH%", "file", "cmd")).toBeNull();
   });
 
   it("quotes names a shell would run or read as something else", () => {

@@ -42,10 +42,17 @@ import { SearchCursor } from "@codemirror/search";
 import { lineContinuation } from "./lineContinuation";
 import { newlineAndIndent } from "./newline";
 import { humpLeft, humpRight, wordStartLeft, type WordEdges } from "../model/camelHumps";
-import { cycleIdentifierCase, wordSpan, type IdentifierCase } from "../model/identifierCase";
+import {
+  cycleIdentifierCase,
+  nextIdentifierCase,
+  toIdentifierCase,
+  wordSpan,
+  type IdentifierCase,
+} from "../model/identifierCase";
 import { restartSticky } from "./stickySelection";
 import { documentLanguage } from "./renderedDocs";
 import { stringSeam } from "./joinStrings";
+import { regExpEscapes, textEscapes } from "./textEscapes";
 import { isYamlEntry, planYamlMove } from "./yamlMove";
 import { charAround } from "@/platform/codePoints";
 import type { WordMoveStops } from "@/platform/editorSettings";
@@ -1893,27 +1900,40 @@ export const joinLines: Command = (view) => {
   return true;
 };
 
-/** Escape sequences keep their case: `\n` must not become `\N`. */
-function caseOf(state: EditorState, from: number, to: number, lower: boolean): string {
-  const text = state.sliceDoc(from, to);
-  const conv = (t: string) => (lower ? t.toLowerCase() : t.toUpperCase());
-  const keep: Array<[number, number]> = [];
+/** The parts of `from..to` between its escape sequences; one without letters (`\_`) does not divide it. */
+function besidesEscapes(state: EditorState, from: number, to: number): Array<{ from: number; to: number }> {
+  const escapes = [...textEscapes(state, from, to), ...regExpEscapes(state, from, to)];
   syntaxTree(state).iterate({
     from,
     to,
     enter: (n) => {
-      if (/Escape/.test(n.type.name)) keep.push([Math.max(n.from, from) - from, Math.min(n.to, to) - from]);
+      // JSX's `{…}`, Less's `~"…"` and Jinja's `{% autoescape %}` have such names too.
+      if (/escape/i.test(n.type.name) && state.sliceDoc(n.from, n.from + 1) === "\\")
+        escapes.push({ from: n.from, to: n.to });
     },
   });
-  if (!keep.length) return conv(text);
-  let out = "";
-  let pos = 0;
-  for (const [a, b] of keep) {
-    if (a < pos) continue;
-    out += conv(text.slice(pos, a)) + text.slice(a, b);
-    pos = b;
+  escapes.sort((a, b) => a.from - b.from);
+  const parts: Array<{ from: number; to: number }> = [];
+  let at = from;
+  for (const e of escapes) {
+    if (!/[\p{L}\p{N}]/u.test(state.sliceDoc(e.from, e.to))) continue;
+    if (e.from > at) parts.push({ from: at, to: e.from });
+    at = Math.max(at, e.to);
   }
-  return out + conv(text.slice(pos));
+  if (at < to) parts.push({ from: at, to });
+  return parts;
+}
+
+/** Escape sequences keep their case: `\n` must not become `\N`. */
+function caseOf(state: EditorState, from: number, to: number, lower: boolean): string {
+  let out = "";
+  let pos = from;
+  for (const part of besidesEscapes(state, from, to)) {
+    const text = state.sliceDoc(part.from, part.to);
+    out += state.sliceDoc(pos, part.from) + (lower ? text.toLowerCase() : text.toUpperCase());
+    pos = part.to;
+  }
+  return out + state.sliceDoc(pos, to);
 }
 
 interface CaseEdit {
@@ -1928,17 +1948,8 @@ function caseTargets(state: EditorState, expand: (pos: number) => SelectionRange
   return EditorSelection.create(ranges, state.selection.mainIndex);
 }
 
-function changeCase(
-  view: EditorView,
-  targets: EditorSelection,
-  edit: (range: SelectionRange) => CaseEdit | null,
-): boolean {
-  const edits: CaseEdit[] = [];
-  for (const range of targets.ranges) {
-    if (range.empty) continue;
-    const change = edit(range);
-    if (change) edits.push(change);
-  }
+function changeCase(view: EditorView, targets: EditorSelection, edit: (range: SelectionRange) => CaseEdit[]): boolean {
+  const edits = targets.ranges.flatMap((range) => (range.empty ? [] : edit(range)));
   if (!edits.length) return false;
   const changes = view.state.changes(edits);
   const selection = targets.map(changes);
@@ -1956,7 +1967,7 @@ export const toggleCase: Command = (view) => {
   const targets = caseTargets(state, (pos) => state.wordAt(pos));
   // Escapes keep their spelling (`\u00AF`), so only the letters lower-casing would change count.
   const lower = targets.ranges.some((t) => caseOf(state, t.from, t.to, true) !== state.sliceDoc(t.from, t.to));
-  return changeCase(view, targets, ({ from, to }) => ({ from, to, insert: caseOf(state, from, to, lower) }));
+  return changeCase(view, targets, ({ from, to }) => [{ from, to, insert: caseOf(state, from, to, lower) }]);
 };
 
 /** Toggle Case of plain text, as in a text field: lower case when it has an upper-case letter, else upper. */
@@ -1993,7 +2004,7 @@ export const cycleCase = (
 ): boolean => {
   const { state } = view;
   if (state.readOnly) return false;
-  /** The `-`-joined name at or right before `pos`. */
+  /** The `-`-joined name at or right before `pos`, without the letters of an escape sequence next to it. */
   const nameAt = (pos: number): { from: number; to: number } | null => {
     const char = (at: number) => {
       if (at < 0 || at >= state.doc.length) return false;
@@ -2005,20 +2016,25 @@ export const cycleCase = (
     let to = pos;
     while (char(from - 1)) from--;
     while (char(to)) to++;
-    return { from, to };
+    return besidesEscapes(state, from, to).find((part) => part.from <= pos && pos <= part.to) ?? null;
   };
-  const edit = (name: { from: number; to: number }) => {
-    const span = wordSpan(state.sliceDoc(name.from, name.to));
-    if (!span) return null;
-    const from = name.from + span.from;
-    const to = name.from + span.to;
-    const insert = cycleIdentifierCase(state.sliceDoc(from, to), enabled);
-    return insert === null ? null : { from, to, insert };
+  /** The names between the escape sequences of `range`, all in the style that comes next for the first one. */
+  const edit = (range: { from: number; to: number }): CaseEdit[] => {
+    let style: IdentifierCase | null = null;
+    return besidesEscapes(state, range.from, range.to).flatMap((part) => {
+      const span = wordSpan(state.sliceDoc(part.from, part.to));
+      if (!span) return [];
+      const from = part.from + span.from;
+      const to = part.from + span.to;
+      const text = state.sliceDoc(from, to);
+      style ??= nextIdentifierCase(text, enabled);
+      return style ? [{ from, to, insert: toIdentifierCase(text, style) }] : [];
+    });
   };
   const targets = caseTargets(state, (pos) => {
     const name = nameAt(pos);
-    const change = name && edit(name);
-    return change && EditorSelection.range(change.from, change.to);
+    const change = name && edit(name)[0];
+    return change ? EditorSelection.range(change.from, change.to) : null;
   });
   return changeCase(view, targets, edit);
 };

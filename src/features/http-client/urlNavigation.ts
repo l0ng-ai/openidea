@@ -9,8 +9,7 @@ import { docOf } from "@/editor/lsp/lsp";
 import { useProject } from "@/platform/project";
 import { searchEndpoints, type EndpointEntry } from "@/workbench/contributions";
 import { HTTP_LANGUAGE } from "./editor";
-import { METHODS } from "./language";
-import { INLINE_SCRIPT, scriptEnd } from "./scriptScan";
+import { INLINE_SCRIPT, METHODS, scriptEnd } from "./scriptScan";
 
 const STANDARD_METHODS = new Set<string>(METHODS);
 const PRIOR_REQUEST = new RegExp(

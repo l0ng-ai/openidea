@@ -587,6 +587,8 @@ fn python_configurations_run_on_the_interpreters_target() {
 pub(crate) fn folder_without_maven_options() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
     ide_core::project_env::set(tmp.path(), vec![("MAVEN_OPTS".into(), None), ("MAVEN_ARGS".into(), None)]);
+    // With a wrapper the settings of this machine's `mvn` don't count.
+    std::fs::write(tmp.path().join("mvnw"), "").unwrap();
     tmp
 }
 
@@ -1020,6 +1022,49 @@ fn jdtls_m2e_reads_the_global_settings_of_the_maven_home() {
     std::fs::write(&conf, "<settings><mirrors/></settings>").unwrap();
     let expected = ide_core::canonicalize(&conf).unwrap();
     assert_eq!(configured(&s).map(std::path::PathBuf::from), Some(expected));
+}
+
+#[test]
+fn the_repository_of_the_maven_installation_reaches_libraries_and_java_servers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    ide_core::project_env::set(&root, vec![("MAVEN_OPTS".into(), None), ("MAVEN_ARGS".into(), None)]);
+    std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+    let home = tmp.path().join("apache-maven-3.9.9");
+    let mvn = home.join("bin").join(if cfg!(windows) { "mvn.cmd" } else { "mvn" });
+    std::fs::create_dir_all(mvn.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(home.join("conf")).unwrap();
+    std::fs::write(&mvn, "").unwrap();
+    let repo = tmp.path().join("installed-repo");
+    let named = |repo: &std::path::Path| {
+        format!("<settings><localRepository>{}</localRepository></settings>", repo.to_string_lossy())
+    };
+    std::fs::write(home.join("conf/settings.xml"), named(&repo)).unwrap();
+    let mut s = Settings::default();
+    s.languages.java.maven.home = home.to_string_lossy().into_owned();
+    let user_home = tmp.path().join("home");
+    let repository = |s: &Settings| crate::apply::settings_repository(&root, &root, s, &user_home);
+
+    // No user settings: Maven reads the installation's.
+    assert_eq!(repository(&s), Some(repo.clone()));
+    // User settings that name no repository leave it to the installation too.
+    let mut own = s.clone();
+    own.languages.java.maven.user_settings = root.join("mine.xml").to_string_lossy().into_owned();
+    std::fs::write(root.join("mine.xml"), "<settings/>").unwrap();
+    assert_eq!(repository(&own), Some(repo));
+    // The ones that name one win: configured, or `~/.m2/settings.xml` (`None`: the default the callers read).
+    let mine = tmp.path().join("my-repo");
+    std::fs::write(root.join("mine.xml"), named(&mine)).unwrap();
+    assert_eq!(repository(&own), Some(mine.clone()));
+    std::fs::create_dir_all(user_home.join(".m2")).unwrap();
+    std::fs::write(user_home.join(".m2/settings.xml"), named(&mine)).unwrap();
+    assert_eq!(repository(&s), None);
+    std::fs::remove_file(user_home.join(".m2/settings.xml")).unwrap();
+    // Gradle doesn't run this Maven.
+    std::fs::rename(root.join("pom.xml"), root.join("build.gradle")).unwrap();
+    assert_eq!(repository(&s), None);
+    ide_core::project_env::remove(&root);
 }
 
 #[test]
@@ -1824,6 +1869,8 @@ fn maven_launch_refreshes_legacy_defaults_but_keeps_user_overrides() {
     for args in [
         vec!["-s", "own-settings.xml", "-Dmaven.repo.local=own-repo", "test"],
         vec!["--settings=own-settings.xml", "-D", "maven.repo.local=own-repo", "test"],
+        vec!["--settings=own-settings.xml", "--define", "maven.repo.local=own-repo", "test"],
+        vec!["--settings=own-settings.xml", "--define=maven.repo.local=own-repo", "test"],
     ] {
         let mut config = run("maven", "mvn", &args);
         config.detected = false;
@@ -1895,6 +1942,44 @@ fn persisting_a_maven_goal_keeps_explicit_options_equal_to_the_defaults() {
         let kept = without_derived(&config, tmp.path(), &s);
         assert_eq!(kept.args, goals);
     }
+}
+
+#[test]
+fn web_ls_follows_the_primary_and_respects_existing_settings() {
+    use crate::apply::{language_servers, with_custom_servers};
+    let mut langs = ide_language::LanguageRegistry::load(None).unwrap().all();
+    let mut settings = Settings::default();
+    for lang in &langs {
+        let id = lang.id.as_str();
+        let primary = match id {
+            "typescript" | "typescriptreact" | "javascript" | "javascriptreact" => "vtsls",
+            "html" => "vscode-html-language-server",
+            "css" | "scss" | "less" => "vscode-css-language-server",
+            "vue" => "vue-language-server",
+            "svelte" => "svelte-language-server",
+            "astro" => "astro-ls",
+            _ => continue,
+        };
+        let servers = language_servers(id, &lang.language_servers, &settings);
+        let i = servers.iter().position(|s| s.name == primary).unwrap();
+        let web = &servers[i + 1];
+        assert_eq!(web.name, "web-ls", "{id}");
+        assert!(web.fallback && !servers[i].fallback, "{id}");
+        assert_eq!(web.args, ["--stdio"]);
+        assert!(servers.iter().any(|s| matches!(s.name.as_str(), "eslint" | "stylelint")), "{id}");
+    }
+    let web = settings.language_servers.entry("web-ls".into()).or_default();
+    web.command = "web-ls".into();
+    web.languages = vec!["vue".into()];
+    with_custom_servers(&mut langs, &settings);
+    let names = |id: &str, settings: &Settings| {
+        let lang = langs.iter().find(|l| l.id.as_str() == id).unwrap();
+        language_servers(id, &lang.language_servers, settings).into_iter().map(|s| s.name).collect::<Vec<_>>()
+    };
+    assert!(!names("typescript", &settings).iter().any(|n| n == "web-ls"));
+    assert_eq!(names("vue", &settings).iter().filter(|n| *n == "web-ls").count(), 1);
+    settings.language_servers.get_mut("web-ls").unwrap().enabled = false;
+    assert!(!names("vue", &settings).iter().any(|n| n == "web-ls"));
 }
 
 #[test]

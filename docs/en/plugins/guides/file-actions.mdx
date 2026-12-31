@@ -169,6 +169,38 @@ fs::write_file("~/.config/mytool/state.json", "{}")?;
   is missing, the text can't be encoded, or an editor holds unsaved changes for the file.
 - Both are high-risk capabilities: the install page tells the user so.
 
+### Rewriting large files (API 1.28)
+
+Read the disk in chunks with `fs::read_range` (at most 16 MiB per call). Capture
+`fs::source_version_of(source)?` before scanning. Recheck its `revision` before
+showing a preview and pass that same revision when saving. File identity, size
+and modification time detect rotation, truncation and appends, but not a same-size
+in-place edit that restores the timestamp.
+
+```rust
+// Replace bytes [start, end) from the preview. Offsets are in the original file.
+let session = fs::begin_write(source, &version.revision, target)?;
+session.copy_range(0, start)?;
+session.append(replacement)?;
+session.copy_range(end, version.size - end)?;
+fs::commit(session)?;
+```
+
+Use the source path as the target to replace it, or get a Save As path with
+`pick_file` first. The source needs `fs.read` and the target `fs.write`, with
+the usual private directory exception. Only new bytes cross into the host
+(up to 16 MiB per `append`). Leave space beside the target for the complete
+output. Commit checks both files again: on `Error::Stale`, discard the preview
+and rescan. Unsaved target edits return `Error::Invalid`. The most recent writable
+Save As choice in this plugin instance is also checked when the session starts.
+The host syncs and verifies staged bytes in chunks, then checks the published file
+against the original digest. Dropping the session, cancelling, or stopping the
+plugin discards pending output before replacement starts. After a verified
+overwrite, the host silently removes the backup if it still matches the expected
+old file. If it changed or cleanup fails, the host reports its path. On failure,
+check the recovery paths before retrying. Recovery never overwrites an occupied path. Regular saves
+and streaming commits serialize by target within the host, not across external writers.
+
 ### The private directory
 
 `host::fs::plugin_dir()` returns a directory that belongs only to this plugin, separate

@@ -37,7 +37,13 @@ Scratch files are saved in a `scratches` folder in OpenIDEA's application data d
 
 They are listed under **Scratches** in the Project view, where you can open, rename and delete them like other files. To hide that node, turn off **Show Scratches and Consoles** in the Project view's **Options › Appearance** menu; the **Scratches and Consoles** view still lists them.
 
+Run **Show Scratch Files** from **Find Action** (`⇧⌘A` / `Ctrl+Shift+A`) to pick one from a list, without opening the Project view. The last changed file comes first; type to filter, and press `↵` / `Enter` to open. The action has no default shortcut.
+
 Because a scratch file is outside every project, some language servers give it only syntax checks; completion and navigation may be limited. A banner at the top of the editor says so when the server reports it.
+
+### Change the language of a scratch
+
+Right-click the scratch in the Project view, or its editor tab, and choose **Change Language**. Type to filter the list and press `↵` / `Enter`. A scratch whose extension matches its language is renamed: `scratch.txt` becomes `scratch.py`, or `scratch_1.py` when that name is taken. **Undo** in the notification renames it back. The name stays, and the file opens as the chosen language as with **Override File Type**, when the extension doesn't match the current language, or when the new name would not open as the chosen one.
 
 ### Scratch buffers
 

@@ -7,8 +7,7 @@
 import type { DbCompletion, DbDriver } from "@/platform/ipc";
 import { jsonNumber } from "@/platform/losslessJson";
 import { displayedBoolean } from "./cellEditors";
-import { isNumericColumn } from "./Grid";
-import { toCsv, toOneRow, toTsv, type Cell } from "./model";
+import { isNumericColumn, toCsv, toOneRow, toTsv, type Cell } from "./model";
 import { analyze } from "./sql/analyze";
 import { quoteIdent } from "./sql/complete";
 import { lex } from "./sql/lexer";
@@ -18,6 +17,7 @@ import { literalKind, sqlLiteral } from "./sqlLiteral";
 export type ExportFormat =
   | "csv"
   | "tsv"
+  | "html"
   | "json"
   | "sql"
   | "sqlUpdates"
@@ -32,6 +32,7 @@ export const SQL_FORMATS: ReadonlySet<ExportFormat> = new Set(["sql", "sqlUpdate
 export const EXPORT_FORMATS: ReadonlyArray<{ id: ExportFormat; label: string; extension: string }> = [
   { id: "csv", label: "CSV", extension: "csv" },
   { id: "tsv", label: "TSV", extension: "tsv" },
+  { id: "html", label: "HTML", extension: "html" },
   { id: "json", label: "JSON", extension: "json" },
   { id: "sql", label: "SQL Inserts", extension: "sql" },
   { id: "sqlUpdates", label: "SQL Updates", extension: "sql" },
@@ -156,6 +157,22 @@ export function exportData(
     case "sqlDeletes":
     case "where":
       return sqlStatements(format, d, numeric);
+    case "html": {
+      const { head, rows } = laidOut(d, options);
+      // Escape values and column names so browsers render query results as text.
+      const rowHtml = (row: readonly Cell[], tag: "th" | "td") => {
+        const cells = row.map((value) => {
+          const text = (value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+          return `<${tag}>${text}</${tag}>`;
+        });
+        return `<tr>${cells.join("")}</tr>`;
+      };
+      const lines = ["<table>"];
+      if (head) lines.push(`<thead>${rowHtml(head, "th")}</thead>`);
+      lines.push("<tbody>");
+      for (const row of rows) lines.push(rowHtml(row, "td"));
+      return [...lines, "</tbody>", "</table>"].join("\n");
+    }
     case "markdown": {
       const cell = (v: Cell) => (v ?? "").replace(/\|/g, "\\|").replace(/\r\n?|\n/g, " ");
       const t = laidOut(d, options);

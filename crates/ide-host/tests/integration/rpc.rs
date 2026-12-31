@@ -501,6 +501,7 @@ async fn local_deployment_runs_on_the_project_host() {
         "db_execute",
         "db_table_page",
         "db_apply_edits",
+        "db_edit_statements",
         "db_console_path",
         "db_consoles_dir",
         "db_consoles",
