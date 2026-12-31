@@ -1017,6 +1017,35 @@ describe("SQL copied from a result", () => {
   });
 });
 
+it("names the row as its page numbers it when a cell to export cannot be written as XML", async () => {
+  const writeText = vi.fn();
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const notify = vi.fn();
+  const notifications = vi.spyOn(contributions, "notifications").mockReturnValue({ notify });
+  show("SELECT note FROM users", [{ name: "note" }], [["one"], ["a\u0001b"]]).page = 1;
+  await act(async () =>
+    render(
+      <>
+        <ResultsView />
+        <ContextMenuHost />
+      </>,
+    ),
+  );
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Export Data" })));
+  await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Copy as XML" })));
+  expect(notify.mock.calls).toEqual([
+    [
+      {
+        level: "error",
+        title: "Cannot export data",
+        body: "Row 502, column 'note' holds a character that XML cannot contain (U+0001).",
+      },
+    ],
+  ]);
+  expect(writeText).not.toHaveBeenCalled();
+  notifications.mockRestore();
+});
+
 describe("unsubmitted edits of a result", () => {
   const button = (name: string) => screen.getByRole("button", { name });
   const command = (name: TableCommand) => activeTableEditor()!.commands![name]!.run([]);

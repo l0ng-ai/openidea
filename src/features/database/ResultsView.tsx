@@ -567,6 +567,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     }
   };
 
+  const firstRowNumber = (tab.page ?? 0) * (tab.pageSize ?? 0) + 1;
   /** The result to export or copy: the whole values, not the starts the page carries. */
   const exportSource = async (): Promise<ExportData | null> => {
     if (!r) return null;
@@ -587,6 +588,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
       columns: displayColumns.map((c) => ({ name: c.name, type: c.type, primaryKey: c.primaryKey })),
       rows: order ? rowsOf(r).map((row) => order.map((i) => row[i]!)) : rowsOf(r),
       driver,
+      rowNumber: (row) => firstRowNumber + row,
       ...queryExport,
     };
   };
@@ -778,7 +780,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
               extractor={{ value: extractor, onChange: setExtractor, table: exportSource }}
               searchOpen={searchOpen}
               onSearchOpenChange={setSearchOpen}
-              firstRowNumber={(tab.page ?? 0) * (tab.pageSize ?? 0) + 1}
+              firstRowNumber={firstRowNumber}
               pager={<Pager tab={tab} disabled={busy} />}
               aria-label={tab.title}
               rowState={(row) => (row >= loaded ? "inserted" : edits.deletes.has(row) ? "deleted" : null)}

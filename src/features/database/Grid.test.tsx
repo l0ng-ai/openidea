@@ -2336,6 +2336,40 @@ describe("the data view's context menu (DataGrip)", () => {
     provideNotificationService(previousNotifications);
   });
 
+  it("names the grid's row when a cell to copy cannot be written as XML", async () => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const previousNotifications = notifications();
+    const notify = vi.fn();
+    provideNotificationService({ notify });
+    const notes = ["one", "a\u0001b"];
+    render(
+      <DataView
+        columns={[{ name: "note", type: "text" }]}
+        rowCount={2}
+        value={(row) => notes[row]!}
+        firstRowNumber={501}
+        panel={null}
+        onPanelChange={() => {}}
+        extractor={{ value: "xml", onChange: () => {}, table: () => null }}
+      />,
+    );
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[1]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    await act(async () => fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true }));
+    expect(notify.mock.calls).toEqual([
+      [
+        {
+          level: "error",
+          title: "Cannot export data",
+          body: "Row 502, column 'note' holds a character that XML cannot contain (U+0001).",
+        },
+      ],
+    ]);
+    expect(writeText).not.toHaveBeenCalled();
+    provideNotificationService(previousNotifications);
+  });
+
   it("keeps non-SQL extractors working from the context menu Copy item", async () => {
     const writeText = vi.fn((_text: string) => Promise.resolve());
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });

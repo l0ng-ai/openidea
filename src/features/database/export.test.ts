@@ -681,6 +681,12 @@ describe("every column and record of a result is written", () => {
     expect(exportData("sqlMultirow", cased)).toBe(`INSERT INTO customers (name, "Name")\nVALUES  ('left', 'right');`);
   });
 
+  it("writes an INSERT for names SQLite tells apart, as it folds only ASCII letters", () => {
+    const umlauts = joined("Ä", "ä");
+    expect(exportData("sql", umlauts)).toBe(`INSERT INTO customers ("Ä", "ä") VALUES ('left', 'right');`);
+    expect(exportData("sqlMultirow", umlauts)).toBe(`INSERT INTO customers ("Ä", "ä")\nVALUES  ('left', 'right');`);
+  });
+
   it("writes Python-DataFrame as rows when a column name repeats", () => {
     expect(exportData("python", joined("name", "name"))).toBe(
       [
@@ -704,6 +710,33 @@ describe("every column and record of a result is written", () => {
         "",
       ].join("\n"),
     );
+  });
+
+  it("escapes a NUL character in Python-DataFrame, as Python reads no source file with one", () => {
+    const d = { ...texts("a\u0000b", "C:\\\u0000"), columns: [{ name: "x\u0000y", type: "TEXT" }] };
+    expect(exportData("python", d)).toBe(
+      ["import pandas as pd", "", "data = {'x\\x00y': ['a\\x00b', 'C:\\\\\\x00']}", "df = pd.DataFrame(data)", ""].join(
+        "\n",
+      ),
+    );
+  });
+
+  it("keeps carriage returns and every other character XML allows", () => {
+    const cells = ["a\rb", "a\r\nb", "\t\n \uD7FF\uE000\uFFFD\u{10000}\u{10FFFF}"];
+    const doc = new DOMParser().parseFromString(exportData("xml", texts(...cells)), "application/xml");
+    expect([...doc.querySelectorAll("row > value")].map((cell) => cell.textContent)).toEqual(cells);
+  });
+
+  it.each([
+    ["a\u0001b", "U+0001"],
+    ["<b>a\u000Bb</b>", "U+000B"],
+    ["a\uFFFEb", "U+FFFE"],
+    ["a\uD800b", "U+D800"],
+  ])("refuses XML for %j and names the cell", (cell, code) => {
+    const d = texts("one", "two", cell);
+    const reason = `Row 3, column 'value' holds a character that XML cannot contain (${code}).`;
+    expect(() => exportData("xml", d)).toThrow(reason);
+    expect(() => exportData("xml", d, { columnHeader: true, rowHeader: false, transpose: true })).toThrow(reason);
   });
 
   it("escapes an XML value that would add a record or break the document", () => {

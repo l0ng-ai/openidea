@@ -2298,6 +2298,7 @@
   "An Excel sheet holds at most {limit} rows": "An Excel sheet holds at most {limit} rows",
   "An Excel sheet holds at most {limit} columns": "An Excel sheet holds at most {limit} columns",
   "More than one column is named '{name}', and an INSERT sets a column only once. Rename them in the query with AS.": "More than one column is named '{name}', and an INSERT sets a column only once. Rename them in the query with AS.",
+  "Row {row}, column '{column}' holds a character that XML cannot contain (U+{code}).": "Row {row}, column '{column}' holds a character that XML cannot contain (U+{code}).",
   "Data compression": "Data compression",
   "Data only": "Data only",
   "Data source type:": "Data source type:",

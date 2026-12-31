@@ -104,6 +104,8 @@ export interface ExportData {
   /** The table as SQL statements name it, qualified and quoted; `table` quoted by default. */
   target?: string;
   driver: DbDriver;
+  /** The number the grid shows for a row, for a message about it; counted from 1 by default. */
+  rowNumber?: (row: number) => number;
 }
 
 const isMain = (driver: DbDriver, schema: string) => driver === "sqlite" && schema === "main";
@@ -225,13 +227,14 @@ function prettyTable(names: readonly string[], rows: ReadonlyArray<readonly Cell
 const PYTHON_NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?(e[+-]?\d+)?$/i;
 
 /**
- * IDEA's Python-DataFrame, but for two things that lose data there. Line breaks are escaped, as Python ends a
- * text at one. When a column name repeats, the data is a list of rows, as a dictionary keeps one column per name.
+ * IDEA's Python-DataFrame, but for two things that lose data there. Line breaks and NUL are escaped, as Python ends
+ * a text at the first and reads no file with the second. When a column name repeats, the data is a list of rows, as
+ * a dictionary keeps one column per name.
  */
 function pythonDataFrame(d: ExportData, numeric: readonly boolean[]): string {
   const text = (s: string) => {
-    const escaped = s.replaceAll("\\", "\\\\").replaceAll("'", "\\'").replaceAll("\n", "\\n").replaceAll("\r", "\\r");
-    return `'${escaped}'`;
+    const quoted = s.replaceAll("\\", "\\\\").replaceAll("'", "\\'");
+    return `'${quoted.replaceAll("\n", "\\n").replaceAll("\r", "\\r").replaceAll("\0", "\\x00")}'`;
   };
   const list = (items: readonly string[]) => `[${items.join(", ")}]`;
   const booleans = d.columns.map((c) => isBooleanType(c.type, d.driver));
@@ -253,19 +256,34 @@ function pythonDataFrame(d: ExportData, numeric: readonly boolean[]): string {
 const isXmlContent = (text: string) =>
   !new DOMParser().parseFromString(`<value>${text}</value>`, "application/xml").querySelector("parsererror");
 
+/** What XML 1.0 has no way to write, not even as a character reference; a lone surrogate is one of them. */
+const NOT_XML = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
+
 /**
  * IDEA's XML: NULL is the text `null`, and a value that is well-formed XML already goes in as it is (IDEA does
  * not check that it is). Transposed, an element per column holds its value of every row.
  */
-function xmlDocument(names: readonly string[], rows: ReadonlyArray<readonly Cell[]>, transpose: boolean): string {
-  const tags = names.map((name) => {
+function xmlDocument(d: ExportData, transpose: boolean): string {
+  const rows = shownRows(d);
+  for (const [i, r] of rows.entries())
+    for (const [col, v] of r.entries()) {
+      const code = NOT_XML.exec(v ?? "")?.[0].charCodeAt(0);
+      if (code === undefined) continue;
+      const row = d.rowNumber?.(i) ?? i + 1;
+      const hex = code.toString(16).toUpperCase().padStart(4, "0");
+      throw new Error(
+        tx`Row ${row}, column '${d.columns[col]!.name}' holds a character that XML cannot contain (U+${hex}).`,
+      );
+    }
+  const tags = d.columns.map(({ name }) => {
     const tag = name.replace(/\W/gu, "_");
     return /^[a-z]/i.test(tag) ? tag : `_${tag}`;
   });
+  // A parser reads a carriage return as a line feed, unless it is written as a reference.
   const content = (v: string) =>
     v.startsWith("<") && v.endsWith(">") && (v.includes("</") || v.includes("/>")) && isXmlContent(v)
       ? v
-      : escapeTags(v).replaceAll("'", "&#39;").replaceAll('"', "&quot;");
+      : escapeTags(v).replaceAll("'", "&#39;").replaceAll('"', "&quot;").replaceAll("\r", "&#13;");
   const element = (tag: string, children: readonly string[], values: readonly Cell[]) => [
     `<${tag}>`,
     ...children.map((child, i) => `  <${child}>${content(values[i] ?? "null")}</${child}>`),
@@ -357,7 +375,7 @@ export function exportData(
     case "python":
       return pythonDataFrame(d, numeric);
     case "xml":
-      return xmlDocument(names, shownRows(d), options.transpose);
+      return xmlDocument(d, options.transpose);
     default: {
       // Delimited text with its own separator. The type check asks for a case for any other format.
       const t = laidOut(d, options);

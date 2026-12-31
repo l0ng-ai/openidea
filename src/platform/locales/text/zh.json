@@ -4886,6 +4886,7 @@
   "An Excel sheet holds at most {limit} rows": "Excel 工作表最多容纳 {limit} 行",
   "An Excel sheet holds at most {limit} columns": "Excel 工作表最多容纳 {limit} 列",
   "More than one column is named '{name}', and an INSERT sets a column only once. Rename them in the query with AS.": "有多个列名为“{name}”，而 INSERT 语句只能给每一列赋值一次。请在查询中用 AS 重命名。",
+  "Row {row}, column '{column}' holds a character that XML cannot contain (U+{code}).": "第 {row} 行的“{column}”列包含 XML 无法表示的字符（U+{code}）。",
   "Export schema without data": "仅导出结构，不含数据",
   "Export to File": "导出到文件",
   "Export to Image…": "导出为图片…",

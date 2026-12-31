@@ -689,6 +689,7 @@ export function Grid(props: GridProps) {
         rows,
         table: "",
         driver: props.driver ?? "sqlite",
+        rowNumber: (i) => shownRowNumber(picked[i]!),
       });
       await write(text);
       return;
