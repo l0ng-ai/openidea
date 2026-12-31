@@ -287,7 +287,12 @@ const FONT_SECTIONS: EditorSection[] = [
       { t: "custom", label: "Font", keywords: ["font family", "Show only monospaced fonts"], component: FontRow },
       { t: "custom", label: "Size", keywords: ["Line height"], component: SizeRow },
       { t: "check", key: "editor.ligatures", label: "Enable ligatures" },
-      { t: "check", key: "editor.wholePixelWidth", label: "Round character width to whole pixels" },
+      {
+        t: "check",
+        key: "editor.wholePixelWidth",
+        label: "Round character width to whole pixels",
+        hint: "Ligatures are not shown, and full-width characters may not line up with two columns.",
+      },
     ],
   },
   {
