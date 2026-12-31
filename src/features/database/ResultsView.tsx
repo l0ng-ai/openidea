@@ -325,10 +325,10 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   const text = tab.outcome.statement.text;
   const editability = useMemo(() => resultEditability(text, driver), [text, driver]);
   const model = useDatabase((s) => s.completion[tab.sourceId]) ?? null;
-  const target = useMemo(
-    () => (editability.kind === "editable" ? resolveTarget(editability, model, tab.schema) : null),
-    [editability, model, tab.schema],
-  );
+  const target = useMemo(() => {
+    if (editability.kind !== "editable" || tab.sessionTables === "all") return null;
+    return resolveTarget(editability, model, tab.sessionTables === "unqualified" ? "" : tab.schema);
+  }, [editability, model, tab.schema, tab.sessionTables]);
   const queryExport = useMemo(() => {
     const exported = queryTable(text, driver, tab.schema, model);
     return { ...exported, target: exported.target ?? quoteIdent(exported.table, driver) };
