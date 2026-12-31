@@ -3,8 +3,12 @@
 
 use crate::adapter::AdapterSpec;
 use crate::connection::{Connection, DapError, Incoming};
+use crate::exception_classes::Unsupported;
 use crate::kotlin_lsp;
-use crate::{Breakpoint, BreakpointState, DataBreakpoint, DebugManager, FunctionBreakpoint, SessionOwner};
+use crate::{
+    Breakpoint, BreakpointState, DataBreakpoint, DebugManager, ExceptionClassBreakpoint, FunctionBreakpoint,
+    SessionOwner,
+};
 use ide_core::event::DebugEvent;
 #[cfg(unix)]
 use ide_core::process::process_tree;
@@ -150,6 +154,10 @@ pub(crate) struct Session {
     /// Held from `setExceptionBreakpoints`, which drops the class breakpoints, until they are
     /// armed again, so that the last list armed is the manager's.
     pub(crate) exception_turn: tokio::sync::Mutex<()>,
+    /// The startup's exception breakpoints are out: a later list needs a request of its own.
+    pub(crate) exceptions_sent: AtomicBool,
+    /// What the Debug console has said about exception breakpoints on a class.
+    pub(crate) exception_notes: Mutex<Vec<(Unsupported, ExceptionClassBreakpoint)>>,
     pub(crate) stream_trace: parking_lot::Mutex<Option<crate::stream_trace::ActiveTrace>>,
     /// The last trace that finished, until the stop its records were read in ends.
     pub(crate) stream_trace_done: parking_lot::Mutex<Option<crate::stream_trace::DoneTrace>>,
@@ -415,6 +423,8 @@ impl Session {
             exception_classes: None,
             notebook_cells: None,
             exception_turn: tokio::sync::Mutex::default(),
+            exceptions_sent: AtomicBool::new(false),
+            exception_notes: Mutex::default(),
             stream_trace: parking_lot::Mutex::new(None),
             stream_trace_done: parking_lot::Mutex::new(None),
             quirks: kotlin_lsp::Quirks::default(),

@@ -1,0 +1,9 @@
+id = "jsonl"
+name = "JSON Lines"
+# JSON Lines / NDJSON is a sequence of independent JSON values, one per line. The strict JSON
+# language server reports "End of file expected." from line 2 on, so this language is
+# highlighting-only, following the same pattern as unity-yaml.
+extensions = ["jsonl", "ndjson"]
+indent = { tab-size = 2, insert-spaces = true }
+ui-mode = "JSON"
+tree-sitter = "json"

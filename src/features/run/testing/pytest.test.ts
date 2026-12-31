@@ -538,6 +538,57 @@ setup.py -
     expect(r.roots.map((n) => n.name)).toEqual(["test_a.py"]);
   });
 
+  it("reads a pytest banner and result lines a test printed inside a failure section", () => {
+    const r = results(`test_a.py::test_x FAILED                                                 [100%]
+
+=================================== FAILURES ===================================
+____________________________________ test_x ____________________________________
+=================================== FAILURES ===================================
+____________________________________ test_y ____________________________________
+test_a.py::test_y FAILED
+============================== 2 failed in 0.01s ===============================
+`);
+    expect(at(r, "test_a.py", "test_x")?.own).toBe("failed");
+    expect(at(r, "test_a.py", "test_y")?.own).toBe("failed");
+    expect(r.counts()).toMatchObject({ passed: 0, failed: 2, total: 2 });
+  });
+
+  it("reads a short summary line a test printed inside a failure section", () => {
+    const r = results(`test_a.py::test_x FAILED                                                 [100%]
+
+=================================== FAILURES ===================================
+____________________________________ test_x ____________________________________
+FAILED test_a.py::test_x - boom
+============================== 1 failed in 0.01s ===============================
+`);
+    expect(at(r, "test_a.py", "test_x")?.own).toBe("failed");
+    expect(r.roots.map((n) => n.name)).toEqual(["test_a.py"]);
+    expect(r.counts()).toMatchObject({ passed: 0, failed: 1, total: 1 });
+  });
+
+  it("keeps captured lines that lack a result prefix as failure output", () => {
+    const long = `${"A".repeat(4096)} tests/other.py ${"B".repeat(4096)}`;
+    const r = results(`test_a.py::test_x FAILED                                                 [100%]
+
+=================================== FAILURES ===================================
+____________________________________ test_x ____________________________________
+${long}
+note: test_a.py::test_y PASSED
+ERROR tests/other.py
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+= not a summary
+============================== 1 failed in 0.01s ===============================
+`);
+    const out = output(r, "test_a.py", "test_x");
+    expect(out).toContain(long);
+    expect(out).toContain("note: test_a.py::test_y PASSED");
+    expect(out).toContain("ERROR tests/other.py");
+    expect(out).toContain("_ _ _ _");
+    expect(out).toContain("= not a summary");
+    expect(at(r, "test_a.py")!.children.map((n) => n.name)).toEqual(["test_x"]);
+    expect(r.counts()).toMatchObject({ passed: 0, failed: 1, total: 1 });
+  });
+
   it("a passing test opens at its def whatever file its output names (-rA)", () => {
     const r = results(`test_a.py::test_ok PASSED                                                [100%]
 

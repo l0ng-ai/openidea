@@ -65,7 +65,7 @@ const {
   withInspectionControls,
 } = await import("./intentions");
 const { useLspPopup, closePopup } = await import("./popupStore");
-const { asyncIntentionProviders, inspectionControlProviders } = await import("@/editor/api");
+const { asyncIntentionProviders, inspectionControlProviders, intentionProviders } = await import("@/editor/api");
 const { setFileDiagnostics, toLintDiagnostics } = await import("./diagnostics");
 const { lspDoc } = await import("./lsp");
 const { inForeground } = await import("./foreground");
@@ -209,6 +209,36 @@ describe("⌥↵ popup timing", () => {
   });
 });
 
+describe("actions of the caret line's gutter mark", () => {
+  it("are not listed, so not selected, until the server's fixes are there", async () => {
+    vi.useFakeTimers();
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "f(1);\n",
+        extensions: [
+          lspDoc.of({ doc: 1, path: "/p/a.ts", language: "typescript", uiMode: null, readOnly: false }),
+          intentionProviders.of(() => [
+            { id: "remove", label: "Remove Breakpoint", gutter: true, run: () => {} },
+            { id: "split", label: "Split", run: () => {} },
+          ]),
+        ],
+      }),
+    });
+    views.push(view);
+    const popup = () => useLspPopup.getState().popup as { busy: boolean; items: { label: string }[] };
+    const labels = () => popup().items.map((i) => i.label);
+    let resolve!: (v: unknown) => void;
+    lspCodeActionQuery.mockImplementation(() => new Promise((r) => (resolve = r)));
+    const shown = showIntentions(view);
+    await vi.advanceTimersByTimeAsync(INTENTIONS_POPUP_DELAY_MS);
+    expect(popup().busy).toBe(true);
+    expect(labels()).toEqual(["Split"]);
+    resolve(queryAnswer([{ ...resolved, title: "Fix it", kind: "quickfix", edit: null }]));
+    await shown;
+    expect(labels()).toEqual(["Fix it", "Split", "Remove Breakpoint"]);
+  });
+});
+
 describe("context actions a feature finds through the language server", () => {
   const editor = (...providers: Parameters<typeof asyncIntentionProviders.of>[0][]) => {
     const view = new EditorView({
@@ -329,6 +359,16 @@ describe("inspection controls in ⌥↵ (issue #42)", () => {
     expect(withInspectionControls(view, [])).toEqual([]);
   });
 
+  it("puts the options row before the actions of a gutter mark", () => {
+    setFileDiagnostics("/p/gutter-options.py", "ruff", [unused]);
+    const items = withInspectionControls(editorAt("/p/gutter-options.py"), [
+      { id: "refactor", label: "Extract method", run: vi.fn() },
+      { id: "remove", label: "Remove Breakpoint", gutter: true, run: vi.fn() },
+    ]);
+    expect(labels(items)).toEqual(["Extract method", "Inspection 'ruff F401' options", "Remove Breakpoint"]);
+    setFileDiagnostics("/p/gutter-options.py", "ruff", []);
+  });
+
   it("adds the rows features contribute for the inspection", () => {
     setFileDiagnostics("/p/three.py", "ruff", [unused]);
     const suppress = vi.fn();
@@ -369,6 +409,23 @@ describe("inspection controls in ⌥↵ (issue #42)", () => {
       setFileDiagnostics(path, "ruff", []);
     },
   );
+
+  it("lists the actions of a gutter mark after the others, in their own section", () => {
+    const items = listedIntentions(editorAt("/p/gutter.py"), [
+      { id: "remove", label: "Remove Breakpoint", gutter: true, run: vi.fn() },
+      { id: "edit", label: "Edit Breakpoint", gutter: true, run: vi.fn() },
+      { id: "refactor", label: "Extract method", run: vi.fn() },
+      { id: "fix", label: "Local fix", quickFix: true, run: vi.fn() },
+      { id: "off", label: "Unavailable", disabled: "No", run: vi.fn() },
+    ]);
+    expect(items.map((i) => [i.id, i.section?.id])).toEqual([
+      ["fix", "quick-fixes"],
+      ["refactor", "intentions"],
+      ["remove", "gutter"],
+      ["edit", "gutter"],
+      ["off", "unavailable"],
+    ]);
+  });
 
   it("gives the red bulb only to the fixes of an error, not to every fix of its line", () => {
     const path = "/p/error-and-typo.py";
@@ -895,5 +952,75 @@ describe("code actions the user waits for go before background requests", () => 
     expect(inForeground()).toBe(false);
     release();
     await running;
+  });
+});
+
+describe("lightbulb red state", () => {
+  const warning: Diagnostic = {
+    range: { start: { line: 0, col: 7 }, end: { line: 0, col: 9 } },
+    severity: "warning",
+    message: "`os` imported but unused",
+    source: "ruff",
+    code: "F401",
+  };
+  const info: Diagnostic = { ...warning, severity: "info", message: "outdated import", source: "upgrade" };
+  const error: Diagnostic = { ...warning, severity: "error", message: "unresolved reference", source: "pyright" };
+  const fix = (title: string, diagnostics?: Diagnostic[]): CodeAction => ({
+    ...resolved,
+    title,
+    kind: "quickfix",
+    diagnostics,
+  });
+  const mount = async (problems: Diagnostic[], actions: CodeAction[]) => {
+    vi.useFakeTimers();
+    const view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc: "import os\n",
+        selection: { anchor: 8 },
+        extensions: [
+          lspDoc.of({ doc: 1, path: "/p/a.py", language: "python", uiMode: null, readOnly: false }),
+          intentionsExtension(),
+        ],
+      }),
+    });
+    views.push(view);
+    view.dispatch(setDiagnostics(view.state, toLintDiagnostics(view.state.doc, problems)));
+    lspCodeActionQuery.mockResolvedValue(queryAnswer(actions));
+    view.focus();
+    if (!view.hasFocus) throw new Error("the jsdom view did not take focus");
+    await vi.advanceTimersByTimeAsync(600);
+    for (let i = 0; i < 20; i++) {
+      // oxlint-disable-next-line no-await-in-loop -- drain the lookup's promise chain before reading the bulb
+      await Promise.resolve();
+    }
+    return view;
+  };
+  const redBulb = (view: EditorView) => view.dom.querySelector(".cm-lsp-bulb")!.classList.contains("cm-lsp-bulb-fix");
+
+  it("keeps the bulb ordinary when quick fixes match only warning and info diagnostics", async () => {
+    const view = await mount(
+      [warning, info, error],
+      [fix("Remove unused import", [warning]), fix("Upgrade import", [info])],
+    );
+    expect(redBulb(view)).toBe(false);
+  });
+
+  it("lights the red bulb when one of several quick fixes matches an error diagnostic", async () => {
+    const view = await mount(
+      [warning, info, error],
+      [fix("Remove unused import", [warning]), fix("Upgrade import", [info]), fix("Fix reference", [error])],
+    );
+    expect(redBulb(view)).toBe(true);
+  });
+
+  it("keeps the bulb ordinary when a quick fix declares no diagnostics and the line has no error", async () => {
+    const view = await mount([warning], [fix("Local fix")]);
+    expect(redBulb(view)).toBe(false);
+  });
+
+  it("falls back to an error on the caret line when a quick fix declares no diagnostics", async () => {
+    const view = await mount([error], [fix("Local fix")]);
+    expect(redBulb(view)).toBe(true);
   });
 });

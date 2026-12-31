@@ -667,7 +667,7 @@ export function joinPath(dir: string, rel: string): string {
 }
 
 /** `decodeURIComponent`, or `s` as written when it isn't valid percent-encoding (docutils and raw HTML keep `50%off.png`). */
-function decodeLenient(s: string): string {
+export function decodeLenient(s: string): string {
   try {
     return decodeURIComponent(s);
   } catch {

@@ -50,6 +50,7 @@ const debug = (c: RunConfig, startedAt = 2): DebugRunSession => ({
   rerun: vi.fn(),
   stop: vi.fn(),
   resume: vi.fn(),
+  show: vi.fn(),
 });
 let dispose: () => void;
 beforeEach(() => {

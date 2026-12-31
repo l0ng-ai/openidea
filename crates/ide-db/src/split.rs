@@ -1974,7 +1974,7 @@ fn skip_same_line_ws(text: &str, mut i: usize) -> usize {
     i
 }
 
-fn skip_ws_and_comments(text: &str, mut i: usize, driver: DbDriver) -> usize {
+pub(crate) fn skip_ws_and_comments(text: &str, mut i: usize, driver: DbDriver) -> usize {
     let mysql = driver == DbDriver::Mysql;
     let clickhouse = driver == DbDriver::Clickhouse;
     let snowflake = driver == DbDriver::Snowflake;

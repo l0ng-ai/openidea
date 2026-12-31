@@ -142,7 +142,7 @@ impl DbManager {
             .find(|s| owned(s, plugin, id))
             .ok_or_else(|| IdeError::not_found("no owned data source with this id"))
     }
-    /// Replaces only an owned source and disconnects its old pools.
+    /// Replaces only an owned source and disconnects its old pools. The user's virtual foreign keys stay.
     pub async fn upsert_plugin_source(&self, plugin: &str, id: &str, mut source: DataSource) -> IdeResult<()> {
         source.id = source_id(plugin, id);
         source.plugin_owner = Some(plugin.into());
@@ -156,6 +156,9 @@ impl DbManager {
             }
             if !all.iter().any(|s| owned(s, plugin, id)) && self.plugin_sources(plugin)?.len() >= 64 {
                 return Err(IdeError::invalid("at most 64 sources per plugin and project"));
+            }
+            if let Some(old) = all.into_iter().find(|s| owned(s, plugin, id)) {
+                source.virtual_foreign_keys = old.virtual_foreign_keys;
             }
             update(&self.root, |s| owned(s, plugin, id), Some(&source))?;
         }
@@ -215,7 +218,13 @@ mod tests {
         db.set_password(&source.id, Some("top-secret".into()), true).await.unwrap();
         let store = SecretStore::new(secrets, &root);
         assert_eq!(store.get(&source.id).as_deref(), Some("top-secret"));
+        let mut declared = db.sources().unwrap();
+        let key = crate::DbVirtualForeignKey { table: "audit".into(), ..Default::default() };
+        declared.iter_mut().find(|s| s.id == source.id).unwrap().virtual_foreign_keys = vec![key.clone()];
+        update(&root, |s| s.id == source.id, declared.iter().find(|s| s.id == source.id)).unwrap();
         db.upsert_plugin_source("a", "local", DataSource { name: "Updated".into(), ..settings }).await.unwrap();
+        let updated = db.plugin_source("a", "local").unwrap();
+        assert_eq!((updated.name.as_str(), updated.virtual_foreign_keys), ("Updated", vec![key]));
         assert_eq!(store.get(&source.id).as_deref(), Some("top-secret"));
         db.remove_plugin_source("a", "local").await.unwrap();
         assert!(store.get(&source.id).is_none());

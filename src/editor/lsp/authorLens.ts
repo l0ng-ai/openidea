@@ -92,6 +92,7 @@ export function authorTooltip(s: AuthorSummary): string {
 interface Entry {
   text: Text | null;
   lines: Promise<BlameLine[] | null>;
+  resolved?: BlameLine[] | null;
 }
 
 const cache = new Map<string, Entry>();
@@ -117,6 +118,12 @@ export function onBlameInvalidated(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
+/** Synchronous peek of already-resolved blame for `path` and `text`; `undefined` while still loading or uncached. */
+export function cachedBlameFor(path: string, text: Text): BlameLine[] | null | undefined {
+  const hit = cache.get(path);
+  return hit && (hit.text === text || hit.text === null) ? hit.resolved : undefined;
+}
+
 /**
  * Blame of `path` for the document `text`; null when the file isn't under
  * version control (remembered until the next VCS change).
@@ -131,9 +138,13 @@ export function blameFor(path: string, text: Text): Promise<BlameLine[] | null> 
   }
   const entry: Entry = { text, lines: Promise.resolve(null) };
   entry.lines = call(commands.vcsBlame(path, null, null)).then(
-    (lines) => lines,
+    (lines) => {
+      entry.resolved = lines;
+      return lines;
+    },
     () => {
       entry.text = null;
+      entry.resolved = null;
       return null;
     },
   );

@@ -207,3 +207,17 @@
   flex-direction: column;
   gap: var(--space-1);
 }
+
+/* Popup of a gutter stripe */
+.linePopup {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+}
+.lineTitle {
+  padding-inline: var(--space-1);
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}

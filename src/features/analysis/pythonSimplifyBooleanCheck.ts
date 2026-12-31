@@ -26,6 +26,7 @@ import {
   type ProfileOverrides,
 } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { nodesNamed } from "./pythonNodes";
 import { isSuppressed, suppressControls } from "./pythonSuppression";
 import {
   latestSyntaxFacts,
@@ -40,6 +41,7 @@ const PYTHON_SOURCE = "Python";
 export interface SimplifyBooleanCheckFinding {
   from: number;
   to: number;
+  /** With a space where the operand would touch a word: `if(x)==False` becomes `if not (x)`. */
   replacement: string;
 }
 
@@ -96,8 +98,10 @@ function visitExpression(
   if (node.name !== "BinaryExpression") return;
   // Comments inside a parenthesized expression are siblings of the operands.
   const children: SyntaxNode[] = [];
+  let comment = false;
   for (let child = node.firstChild; child; child = child.nextSibling)
-    if (child.name !== "Comment") children.push(child);
+    if (child.name === "Comment") comment = true;
+    else children.push(child);
   if (children.length < 3 || children.some((child) => child.type.isError)) return;
   const left = children[0]!;
   const right = children[children.length - 1]!;
@@ -112,7 +116,8 @@ function visitExpression(
     visitExpression(state, right, ignoreComparisonToZero, out);
     return;
   }
-  if (middle.length !== 1 || middle[0]!.name !== "CompareOp") return;
+  // Dropping an operand would drop a comment next to it.
+  if (comment || middle.length !== 1 || middle[0]!.name !== "CompareOp") return;
   const op = state.sliceDoc(middle[0]!.from, middle[0]!.to);
   if (op !== "==" && op !== "!=") return;
   // A chained comparison (`a < b == True`) has another comparison as a direct operand.
@@ -124,8 +129,11 @@ function visitExpression(
   // A comparison between two literals is constant, and without a literal there is nothing to drop.
   if ((leftLiteral === null && rightLiteral === null) || (leftLiteral !== null && rightLiteral !== null)) return;
   const positive = (op === "==") !== (leftLiteral === "falsey" || rightLiteral === "falsey");
-  const result = leftLiteral !== null ? rightText : leftText;
-  out.push({ from: node.from, to: node.to, replacement: `${positive ? "" : "not "}${result}` });
+  const result = `${positive ? "" : "not "}${leftLiteral !== null ? rightText : leftText}`;
+  const touches = (before: string, after: string) => /[\p{L}\p{N}_]$/u.test(before) && /^[\p{L}\p{N}_]/u.test(after);
+  const before = touches(state.sliceDoc(Math.max(0, node.from - 2), node.from), result) ? " " : "";
+  const after = touches(result, state.sliceDoc(node.to, node.to + 2)) ? " " : "";
+  out.push({ from: node.from, to: node.to, replacement: before + result + after });
 }
 
 function scanStatement(
@@ -154,12 +162,9 @@ export function simplifyBooleanCheckFindings(
 ): SimplifyBooleanCheckFinding[] {
   tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const out: SimplifyBooleanCheckFinding[] = [];
-  tree.iterate({
-    enter: (ref) => {
-      if (ref.name === "IfStatement" || ref.name === "WhileStatement")
-        scanStatement(state, ref.node, ignoreComparisonToZero, out);
-    },
-  });
+  for (const name of ["IfStatement", "WhileStatement"]) {
+    for (const node of nodesNamed(tree, name)) scanStatement(state, node, ignoreComparisonToZero, out);
+  }
   return out.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 
@@ -215,7 +220,7 @@ export const pythonSimplifyBooleanCheckInspection = pythonSyntaxInspection<Simpl
         if (!reports(doc, pos)) continue;
         out.push({
           id: `python.simplifyBooleanCheck:${finding.from}:${finding.to}`,
-          label: tx`Replace boolean expression with '${finding.replacement}'`,
+          label: tx`Replace boolean expression with '${finding.replacement.trim()}'`,
           quickFix: true,
           run: () => {
             // The document or profile may have changed while the popup was open.

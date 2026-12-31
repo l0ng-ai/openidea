@@ -112,6 +112,11 @@ const SSH_AUTH: Array<SelectOption<SshAuth>> = [
   { value: "keyPair", label: "Key pair" },
 ];
 
+const POSTGRES_AUTH: Array<SelectOption<DbAuth>> = [
+  { value: "userPassword", label: "User & Password" },
+  { value: "pgpass", label: "PostgreSQL password file" },
+];
+
 const SQL_SERVER_AUTH: Array<SelectOption<DbAuth>> = [
   { value: "userPassword", label: "User & Password" },
   { value: "windows", label: "Windows credentials" },
@@ -519,6 +524,117 @@ function externalReviewKey(source: DataSource): string | null {
   ]);
 }
 
+/**
+ * Whether agents may query a database without a read-only session the IDE can verify. The backend keeps
+ * it on this machine for the server `source` names, apart from the data source.
+ */
+function useAgentQueries(source: DataSource) {
+  const applies = source.driver === "sqlServer" || source.driver === "mysql";
+  // An older server of a remote window has no such permission.
+  const [saved, setSaved] = useState<boolean | null>(null);
+  const [allowed, setAllowed] = useState(false);
+  const first = useRef(source);
+  useEffect(() => {
+    if (!applies) return;
+    let active = true;
+    void call(commands.dbAgentQueries(first.current)).then(
+      (allow) => {
+        if (!active) return;
+        setSaved(allow === true);
+        setAllowed(allow === true);
+      },
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, [applies]);
+  return {
+    offered: applies && saved !== null,
+    allowed,
+    setAllowed,
+    save: async (next: DataSource) => {
+      if (applies && saved !== null && (allowed || saved)) await call(commands.dbSetAgentQueries(next, allowed));
+    },
+  };
+}
+
+/** Only the desktop can resolve the actual SSH host or attest to a previous approval. */
+function usePgpassReview(source: DataSource | null, ssh: DbSsh) {
+  const request =
+    source &&
+    JSON.stringify({
+      id: source.id,
+      global: source.global,
+      driver: source.driver,
+      auth: source.auth,
+      host: source.host,
+      port: source.port,
+      database: source.database,
+      user: source.user,
+      ssh: source.ssh,
+      sslCaFile: source.sslCaFile,
+      sslCertFile: source.sslCertFile,
+      sslKeyFile: source.sslKeyFile,
+    });
+  const [status, setStatus] = useState<{
+    request: string;
+    host?: string | null;
+    approved?: boolean;
+    files?: boolean;
+    error?: string;
+  }>();
+  const [allowed, setAllowed] = useState<string | null>(null);
+  const [allowedFiles, setAllowedFiles] = useState<string | null>(null);
+  useEffect(() => {
+    if (!request) return;
+    let active = true;
+    void call(commands.dbPgpassReview(JSON.parse(request) as DataSource)).then(
+      ([host, approved, files]) => {
+        if (active) setStatus({ request, host, approved, files });
+      },
+      (error: unknown) => {
+        if (active) setStatus({ request, error: error instanceof Error ? error.message : String(error) });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [request, ssh.host, ssh.user, ssh.port, ssh.auth]);
+  const current = request && status?.request === request ? status : undefined;
+  const host = current?.host ?? null;
+  const ready = !!current && !current.error && !!host === !!ssh.enabled;
+  const key = JSON.stringify([
+    source?.id,
+    source?.global,
+    source?.host,
+    source?.port ?? 5432,
+    source?.database,
+    source?.user,
+    host,
+  ]);
+  const paths = [
+    { label: "CA file:", path: source?.sslCaFile },
+    { label: "Client certificate file:", path: source?.sslCertFile },
+    { label: "Client key file:", path: source?.sslKeyFile },
+    { label: "Private key:", path: ssh.enabled && !ssh.config?.trim() && ssh.auth === "keyPair" ? ssh.keyFile : null },
+  ].filter((entry) => entry.path?.trim());
+  const fileKey = JSON.stringify(paths);
+  return {
+    ready,
+    host,
+    error: current?.error,
+    paths,
+    approved: !!current?.approved,
+    filesApproved: !!current?.files,
+    changed: !current?.approved || !current.files,
+    destination: ready && (!!current.approved || allowed === key),
+    files: ready && (!!current.files || allowedFiles === fileKey),
+    setDestination: (checked: boolean) => setAllowed(checked ? key : null),
+    setFiles: (checked: boolean) => setAllowedFiles(checked ? fileKey : null),
+  };
+}
+
 export function SourceDialog({
   initial,
   preset,
@@ -686,6 +802,7 @@ export function SourceDialog({
   const browserSignIn = snowflake && snowflakeAuth === "browser";
   // SQL Server integrated security runs where the connection is made: offered on a Windows host.
   const sqlServerAuth = s.driver === "sqlServer" && (hostOs() === "windows" || s.auth === "windows");
+  const pgpass = postgres && s.auth === "pgpass";
   const windowsAuth = sqlServerAuth && s.auth === "windows";
   const urlValid = !!parsedUrl && parsedUrl.source.driver === s.driver;
   const host = urlOnly ? (parsedUrl?.source.host ?? "") : (s.host ?? "");
@@ -832,7 +949,22 @@ export function SourceDialog({
         !jdbcUrlPlaceholder.test(jdbcUrl) &&
         (!duckdb || jdbcUrl.startsWith(DUCKDB_JDBC_PREFIX));
   const lakeDriver = jdbcProfile?.className === "org.duckdb.DuckDBDriver";
+  const pgpassAvailable = externalAvailable && hostOs() !== "windows" && !externalTunnel && !urlOnly;
+  const agentQueries = useAgentQueries(s);
+  const review = usePgpassReview(
+    pgpass &&
+      pgpassAvailable &&
+      !!s.user?.trim() &&
+      !!host.trim() &&
+      !!database.trim() &&
+      sshTunnelReady(ssh, sshConfigs)
+      ? { ...s, port: s.port ?? (s.vendor ? vendor.port : null), savePassword: false, url: "" }
+      : null,
+    sshUsed,
+  );
+  const reviewedPgpass = review.destination && review.files;
   const valid =
+    (!pgpass || reviewedPgpass) &&
     (!externalTunnel ||
       (!externalError &&
         !!externalTunnel.executable.trim() &&
@@ -857,10 +989,15 @@ export function SourceDialog({
   /** What is saved / tested: a preset's port when the field was left empty. */
   const effective = (): DataSource => ({
     ...s,
-    ...(windowsAuth ? { user: "", savePassword: false } : { auth: undefined }),
+    ...(windowsAuth
+      ? { user: "", savePassword: false }
+      : pgpass
+        ? { savePassword: false, url: "" }
+        : { auth: undefined }),
     name,
     port: s.port ?? (s.vendor ? vendor.port : null),
     ...(externalTunnel ? { ssh: null } : {}),
+    ...(pgpass ? { options: { ...options, singleDatabase: true } } : {}),
     ...(jdbc
       ? {
           jdbcDriver: jdbcProfile?.id ?? "",
@@ -953,6 +1090,7 @@ export function SourceDialog({
       return {
         ...x,
         driver: v.driver,
+        auth: v.driver === x.driver ? x.auth : undefined,
         vendor: v.id === v.driver ? "" : v.id,
         port,
         database,
@@ -1034,7 +1172,7 @@ export function SourceDialog({
 
   /** Test Connection, or with `tunnel` the SSH/SSL tab's Test SSH Tunnel (no database login). */
   const runTest = async (tunnel = false) => {
-    if (busy || (!tunnel && (!valid || !externalReviewed()))) return;
+    if (busy || (pgpass && !valid) || (!tunnel && (!valid || !externalReviewed()))) return;
     const source = effective();
     const request = !tunnel && source.externalTunnel ? nextRequestId() : null;
     if (request !== null) externalRequest.current = request;
@@ -1042,6 +1180,7 @@ export function SourceDialog({
     setBusy(request === null ? "connecting" : "external");
     setTest(null);
     try {
+      if (pgpass && review.changed) await call(commands.dbApprovePgpass(source, review.host));
       const secret = sshOn ? (sshSecret ?? null) : null;
       if (tunnel) {
         const route = await call(commands.dbTestTunnel(source, secret));
@@ -1049,7 +1188,7 @@ export function SourceDialog({
       } else {
         const v = await call(
           request === null
-            ? commands.dbTest(source, lakeMode || windowsAuth ? null : (secretToUse ?? null), secret)
+            ? commands.dbTest(source, lakeMode || windowsAuth || pgpass ? null : (secretToUse ?? null), secret)
             : commands.dbTestExternalTunnel(request, source, windowsAuth ? null : (password ?? null)),
         );
         if (stillTesting()) setTest({ ok: true, text: tx`Succeeded: ${v}` });
@@ -1087,12 +1226,18 @@ export function SourceDialog({
       // An older host can discard DuckLake settings when saving a regular source.
       if (source.duckLake && !hostSupports("db_approve_ducklake_source"))
         throw new Error(tx("Update the remote OpenIDEA server to save DuckLake data sources."));
+      if (pgpass && review.changed) await call(commands.dbApprovePgpass(source, review.host));
       if (source.duckLake) await call(commands.dbApproveDucklakeSource(source));
       else if (jdbc && !source.global) await call(commands.dbApproveJdbcSource(source));
       if (source.externalTunnel) await call(commands.dbApproveExternalTunnel(source));
+      await agentQueries.save(source);
       await saveSource(
         source,
-        lakeMode || windowsAuth ? null : sqlite || secretToUse === undefined ? undefined : secretToUse || null,
+        lakeMode || windowsAuth || pgpass
+          ? null
+          : sqlite || secretToUse === undefined
+            ? undefined
+            : secretToUse || null,
         !sshOn || sshSecret === undefined || sshUsed.auth === "openSsh" ? undefined : sshSecret || null,
       );
       if (useDatabase.getState().dialog === dialog) closeDialog();
@@ -1482,7 +1627,7 @@ export function SourceDialog({
                 <button
                   type="button"
                   aria-pressed={urlOnly}
-                  disabled={!!externalTunnel}
+                  disabled={!!externalTunnel || pgpass}
                   onClick={() => setUrlOnly(true)}
                 >
                   <T>URL only</T>
@@ -1521,6 +1666,24 @@ export function SourceDialog({
             <>
               <span />
               <span className={styles.formHint}>{tx`Reached from the SSH host ${sshLabel({ ssh: sshUsed })}.`}</span>
+            </>
+          )}
+          {postgres && (pgpassAvailable || pgpass) && (
+            <>
+              <span className={styles.formLabel}>
+                <T>Authentication:</T>
+              </span>
+              <Select
+                aria-label="PostgreSQL authentication"
+                value={s.auth ?? "userPassword"}
+                options={POSTGRES_AUTH}
+                onChange={(auth) => {
+                  set({ auth, savePassword: false, url: "" });
+                  setPassword(undefined);
+                  setUrlDraft(null);
+                  setTest(null);
+                }}
+              />
             </>
           )}
           {sqlServerAuth && (
@@ -1580,10 +1743,10 @@ export function SourceDialog({
               </span>
             </>
           )}
-          <label className={styles.formLabel} htmlFor="db-password" hidden={browserSignIn || windowsAuth}>
+          <label className={styles.formLabel} htmlFor="db-password" hidden={browserSignIn || windowsAuth || pgpass}>
             {tx(snowflake ? snowflakeSecretLabel(snowflakeAuth) : "Password:")}
           </label>
-          <div className={styles.formRow} hidden={browserSignIn || windowsAuth}>
+          <div className={styles.formRow} hidden={browserSignIn || windowsAuth || pgpass}>
             <Input
               id="db-password"
               className={styles.fill}
@@ -1653,38 +1816,83 @@ export function SourceDialog({
               )}
             </>
           )}
-          <label className={styles.formLabel} htmlFor="db-url">
-            <T>URL:</T>
-          </label>
-          <Input
-            id="db-url"
-            mono
-            value={jdbc ? jdbcUrl : urlOnly ? (s.url ?? "") : (urlDraft ?? sourceUrl(s))}
-            invalid={
-              jdbc
-                ? !!s.url && !jdbcUrlValid
-                : urlOnly
-                  ? !urlValid
-                  : urlDraft !== null && parseSourceUrl(urlDraft)?.source.driver !== s.driver
-            }
-            placeholder={jdbc ? jdbcProfile?.urlTemplate : sourceUrl(s)}
-            onChange={(e) => (jdbc || urlOnly ? setConnectionUrl(e.target.value, true) : typeUrl(e.target.value))}
-            onBlur={() => setUrlDraft(null)}
-          />
-          <span />
-          <span className={styles.formHint}>
-            {jdbc
-              ? tx(
-                  "The URL and Advanced properties are saved with the data source. Enter passwords in the Password field.",
-                )
-              : txTemplate(
-                  urlOnly
-                    ? urlValid || !s.url?.trim()
-                      ? "Connects with the URL alone: host, port, database, SSL and parameters come from it."
-                      : `Not a ${vendor.label} URL`
-                    : "Editing the URL fills in the settings above.",
+          {pgpass && (
+            <>
+              <span />
+              <span className={styles.formHint}>
+                <T>Uses PGPASSFILE or ~/.pgpass at each login. Enter a user and database.</T>
+              </span>
+              <span />
+              <div>
+                <div>
+                  <code>
+                    {visibleArgument(s.user ?? "")}@{visibleArgument(host)}:{s.port ?? vendor.port ?? 5432}/
+                    {visibleArgument(database)} · TLS{" "}
+                    {tx(SSL.find((mode) => mode.value === (s.ssl ?? "prefer"))!.label)}
+                    {review.host && <> → SSH {visibleArgument(review.host)}</>}
+                  </code>
+                </div>
+                {review.error && <div className={styles.bad}>{review.error}</div>}
+                <Checkbox
+                  label="Allow password file access for this destination on Test or OK"
+                  checked={review.destination}
+                  disabled={busy || !review.ready || review.approved}
+                  onChange={review.setDestination}
+                />
+                {review.paths.length > 0 && (
+                  <>
+                    {review.paths.map(({ label, path }) => (
+                      <div key={label}>
+                        <T>{label}</T> <code>{visibleArgument(path ?? "")}</code>
+                      </div>
+                    ))}
+                    <Checkbox
+                      label="Allow these SSH key and TLS file paths"
+                      checked={review.files}
+                      disabled={busy || !review.ready || review.filesApproved}
+                      onChange={review.setFiles}
+                    />
+                  </>
                 )}
-          </span>
+              </div>
+            </>
+          )}
+          {!pgpass && (
+            <>
+              <label className={styles.formLabel} htmlFor="db-url">
+                <T>URL:</T>
+              </label>
+              <Input
+                id="db-url"
+                mono
+                value={jdbc ? jdbcUrl : urlOnly ? (s.url ?? "") : (urlDraft ?? sourceUrl(s))}
+                invalid={
+                  jdbc
+                    ? !!s.url && !jdbcUrlValid
+                    : urlOnly
+                      ? !urlValid
+                      : urlDraft !== null && parseSourceUrl(urlDraft)?.source.driver !== s.driver
+                }
+                placeholder={jdbc ? jdbcProfile?.urlTemplate : sourceUrl(s)}
+                onChange={(e) => (jdbc || urlOnly ? setConnectionUrl(e.target.value, true) : typeUrl(e.target.value))}
+                onBlur={() => setUrlDraft(null)}
+              />
+              <span />
+              <span className={styles.formHint}>
+                {jdbc
+                  ? tx(
+                      "The URL and Advanced properties are saved with the data source. Enter passwords in the Password field.",
+                    )
+                  : txTemplate(
+                      urlOnly
+                        ? urlValid || !s.url?.trim()
+                          ? "Connects with the URL alone: host, port, database, SSL and parameters come from it."
+                          : `Not a ${vendor.label} URL`
+                        : "Editing the URL fills in the settings above.",
+                    )}
+              </span>
+            </>
+          )}
         </>
       )}
       {(reviewJdbcSecurity || reviewBuiltinSecurity) && (
@@ -1750,6 +1958,24 @@ export function SourceDialog({
         onChange={(readOnly) => set({ readOnly })}
         label="Read-only"
       />
+      {agentQueries.offered && (
+        <>
+          <span />
+          <Checkbox
+            checked={agentQueries.allowed}
+            onChange={agentQueries.setAllowed}
+            label="Let agents run queries without a verified read-only session"
+          />
+          <span className={styles.formWide}>
+            <span className={styles.formHint}>
+              <T>
+                For the MCP server's execute_sql_query tool. Each query asks for your confirmation. Use an account that
+                can only read: the IDE can't verify that nothing is changed.
+              </T>
+            </span>
+          </span>
+        </>
+      )}
       {duckDbMemory ? (
         <span className={styles.formWide}>
           <T>In-memory DuckDB databases require write access.</T>
@@ -1835,7 +2061,8 @@ export function SourceDialog({
         <>
           <span />
           <Checkbox
-            checked={!!options.singleDatabase}
+            checked={pgpass || !!options.singleDatabase}
+            disabled={pgpass}
             onChange={(singleDatabase) => setOptions({ singleDatabase })}
             label="Single database mode (show only the configured database)"
           />
@@ -2021,7 +2248,7 @@ export function SourceDialog({
         <Button
           size="small"
           onClick={() => void runTest(true)}
-          disabled={busy || !sshOn || !(sshConfigId || ssh.host?.trim())}
+          disabled={busy || (pgpass && !valid) || !sshOn || !(sshConfigId || ssh.host?.trim())}
         >
           <T>Test SSH Tunnel</T>
         </Button>
@@ -2383,7 +2610,7 @@ export function SourceDialog({
     schemas: schemasTab,
     advanced: advancedTab,
   };
-  const shownTest = externalTunnel && !reviewedTunnel ? null : test;
+  const shownTest = (externalTunnel && !reviewedTunnel) || (pgpass && !reviewedPgpass) ? null : test;
 
   return (
     <Dialog

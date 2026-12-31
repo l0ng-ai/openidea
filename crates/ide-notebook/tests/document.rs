@@ -1,7 +1,7 @@
 use std::{collections::HashSet, path::PathBuf};
 
 use ide_core::error::ErrorKind;
-use ide_notebook::{NotebookDocument, NotebookEdit, kernel::KernelOutput};
+use ide_notebook::{NotebookCell, NotebookDocument, NotebookEdit, kernel::KernelOutput};
 use serde_json::{Value, json};
 
 const ORIGINAL: &str = r##"{
@@ -739,4 +739,91 @@ fn cells_that_cannot_be_split_or_merged_are_left_alone() {
         assert!(doc.edit(doc.version(), edit).is_err());
     }
     assert_eq!((doc.to_text().as_str(), doc.version()), (ORIGINAL, 1));
+}
+
+fn paste(after: Option<&str>, copy: NotebookCell) -> NotebookEdit {
+    NotebookEdit::PasteCell { after: after.map(Into::into), copy }
+}
+
+#[test]
+fn a_pasted_code_cell_keeps_its_run_and_is_one_undo_step() {
+    let mut doc = two_code_cells();
+    emit(&mut doc, "a", "execute_input", json!({"execution_count": 7}));
+    emit(&mut doc, "a", "stream", json!({"name": "stdout", "text": "out"}));
+    timing(&mut doc, "a", "iopub.status.busy", "2026-01-01T00:00:00.000Z");
+    let ran = doc.to_text();
+    let mut copy = doc.snapshot().cells[0].clone();
+    copy.source = "a()\n\nπ".into();
+
+    apply(&mut doc, paste(Some("a"), copy.clone()));
+    let cells = doc.snapshot().cells;
+    assert_eq!(cells.iter().map(|c| c.source.as_str()).collect::<Vec<_>>(), ["a()", "a()\n\nπ", "b()"]);
+    let pasted = &cells[1];
+    assert_ne!(pasted.id, "a");
+    assert_eq!((&pasted.outputs, pasted.execution_count), (&copy.outputs, Some(7)));
+    assert_eq!(pasted.metadata, copy.metadata);
+    let text = doc.to_text();
+    let saved: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(saved["cells"][1]["id"], pasted.id);
+    assert_eq!(saved["cells"][1]["source"], json!(["a()\n", "\n", "π"]));
+    assert!(saved["cells"][1].get("attachments").is_none());
+    NotebookDocument::from_text(PathBuf::from("saved.ipynb"), text.clone()).unwrap();
+
+    doc.undo().unwrap();
+    assert_eq!(doc.to_text(), ran);
+    doc.redo().unwrap();
+    assert_eq!(doc.to_text(), text);
+}
+
+#[test]
+fn output_of_a_pasted_cell_and_of_its_original_do_not_mix() {
+    let mut doc = two_code_cells();
+    let display = json!({"data": {"text/plain": "1"}, "metadata": {}, "transient": {"display_id": "x"}});
+    emit(&mut doc, "a", "display_data", display);
+    let copy = doc.snapshot().cells[0].clone();
+    apply(&mut doc, paste(Some("a"), copy));
+    let pasted = doc.snapshot().cells[1].id.clone();
+
+    let update = json!({"data": {"text/plain": "2"}, "metadata": {}, "transient": {"display_id": "x"}});
+    assert_eq!(emit(&mut doc, "a", "update_display_data", update), ["a"]);
+    emit(&mut doc, &pasted, "stream", json!({"name": "stdout", "text": "more"}));
+    let cells = doc.snapshot().cells;
+    assert_eq!(cells[0].outputs.len(), 1);
+    assert_eq!(cells[0].outputs[0]["data"]["text/plain"], "2");
+    assert_eq!(cells[1].outputs[0]["data"]["text/plain"], "1");
+    assert_eq!(cells[1].outputs.len(), 2);
+}
+
+#[test]
+fn a_markdown_cell_is_pasted_with_its_images_into_an_empty_old_notebook() {
+    let copy = document(ORIGINAL).snapshot().cells[1].clone();
+    let mut doc = document(&json!({"nbformat": 4, "nbformat_minor": 4, "metadata": {}, "cells": []}).to_string());
+    apply(&mut doc, paste(None, copy));
+    let saved: Value = serde_json::from_str(&doc.to_text()).unwrap();
+    assert_eq!(
+        saved["cells"],
+        json!([{
+            "cell_type": "markdown", "metadata": {"custom": 3}, "source": ["# title"],
+            "attachments": {"pic.png": {"image/png": "aW1hZ2U="}},
+        }])
+    );
+}
+
+#[test]
+fn a_cell_the_notebook_cannot_hold_is_not_pasted() {
+    let mut doc = document(ORIGINAL);
+    let cells = doc.snapshot().cells;
+    let code = &cells[0];
+    let broken = [
+        cells[2].clone(),
+        NotebookCell { metadata: json!([]), ..code.clone() },
+        NotebookCell { attachments: json!("x"), ..code.clone() },
+        NotebookCell { outputs: vec![json!({"data": {}})], ..code.clone() },
+    ];
+    for copy in broken {
+        assert!(doc.edit(doc.version(), paste(Some("first"), copy)).is_err());
+    }
+    assert!(doc.edit(doc.version(), paste(Some("gone"), code.clone())).is_err());
+    assert_eq!(doc.to_text(), ORIGINAL);
+    assert!(!doc.snapshot().can_undo);
 }

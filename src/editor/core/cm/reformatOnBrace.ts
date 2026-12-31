@@ -184,7 +184,8 @@ export function findClosingBlock(state: EditorState, head: number, language?: st
   const page = tree.topNode.getChild("Template") ?? tree.topNode;
   const open = page.childAfter(match.end.from);
   const crossesTags = open?.from !== page.childAfter(bracePos)?.from;
-  if (crossesTags && (language === "gsp" || (language === "jsp" && open?.name === "Scriptlet"))) return null;
+  if (crossesTags && (language === "gsp" || ((language === "jsp" || language === "ejs") && open?.name === "Scriptlet")))
+    return null;
 
   const openLine = state.doc.lineAt(match.end.from);
   const closeLine = state.doc.lineAt(bracePos);

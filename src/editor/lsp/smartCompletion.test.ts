@@ -167,6 +167,23 @@ describe("smartItems", () => {
     expect(asked).toEqual(["due"]);
   });
 
+  it("does not scan mentioned names for member lookups or Any / object", async () => {
+    const mentioned = vi.fn(() => opts.mentioned);
+    const attrs = [item("due", "field", "due: date")];
+    const member = await smartItems(attrs, "date", resolve, { ...opts, member: true, mentioned });
+    expect(member.items.map((i) => i.label)).toEqual(["due"]);
+    expect((await smartItems(items, "Any", resolve, { ...opts, mentioned })).items).toHaveLength(items.length);
+    expect((await smartItems(items, "object", resolve, { ...opts, mentioned })).items).toHaveLength(items.length);
+    expect(mentioned).not.toHaveBeenCalled();
+  });
+
+  it("scans mentioned names on demand for plain lookups", async () => {
+    const mentioned = vi.fn(() => new Set(["today"]));
+    const kept = await smartItems(items, "date | None", resolve, { ...opts, mentioned });
+    expect(mentioned).toHaveBeenCalledTimes(1);
+    expect(kept.items.map((i) => i.label)).toEqual(["today", "date", "None"]);
+  });
+
   it("sends a few resolves at a time and stops once aborted", async () => {
     const many = Array.from({ length: 40 }, (_, n) => item(`v${n}`, "variable", `v${n}: int`));
     let open = 0;

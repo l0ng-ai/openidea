@@ -303,6 +303,10 @@ mod imp {
         wit::ui::input_multiline(prompt, value).map_err(error)
     }
 
+    pub fn read_key() -> Result<Option<String>, Error> {
+        wit::ui::read_key().map_err(error)
+    }
+
     pub fn confirm(title: &str, body: &str) -> Result<bool, Error> {
         wit::ui::confirm(title, body).map_err(error)
     }
@@ -318,6 +322,10 @@ mod imp {
 
     pub fn reveal_view(view: &str) -> Result<(), Error> {
         wit::views::reveal(view).map_err(error)
+    }
+
+    pub fn reveal_view_at(view: &str, path: &str, range: Range) -> Result<(), Error> {
+        wit::views::reveal_at(view, path, range_out(range)).map_err(error)
     }
 
     pub fn set_view_badge(view: &str, badge: Option<&str>) -> Result<(), Error> {
@@ -972,6 +980,29 @@ mod imp {
     pub fn fs_read_range(path: &str, offset: u64, max: u32) -> Result<super::fs::ByteRange, Error> {
         let range = wit::fs::read_range(path, offset, max).map_err(error)?;
         Ok(super::fs::ByteRange { offset: range.offset, data: range.data, size: range.size })
+    }
+
+    pub fn fs_source_version_of(path: &str) -> Result<super::fs::SourceVersion, Error> {
+        let v = wit::fs::source_version_of(path).map_err(error)?;
+        Ok(super::fs::SourceVersion { size: v.size, revision: v.revision })
+    }
+
+    pub type WriteSessionRes = wit::fs::WriteSession;
+
+    pub fn fs_begin_write(source: &str, expected_revision: &str, target: &str) -> Result<WriteSessionRes, Error> {
+        wit::fs::begin_write(source, expected_revision, target).map_err(error)
+    }
+
+    pub fn fs_copy_range(session: &WriteSessionRes, offset: u64, length: u64) -> Result<(), Error> {
+        session.copy_range(offset, length).map_err(error)
+    }
+
+    pub fn fs_append(session: &WriteSessionRes, data: &[u8]) -> Result<(), Error> {
+        session.append(data).map_err(error)
+    }
+
+    pub fn fs_commit(session: WriteSessionRes) -> Result<(), Error> {
+        wit::fs::commit(session).map_err(error)
     }
 
     pub fn fs_stat(path: &str) -> Result<FileStat, Error> {
@@ -1635,6 +1666,10 @@ mod imp {
         })
         .map_err(error)
     }
+    pub fn mcp_tools_changed() {
+        wit::mcp::tools_changed()
+    }
+
     pub fn mcp_stdio_command() -> Option<Vec<String>> {
         wit::mcp::stdio_command()
     }
@@ -3167,6 +3202,16 @@ pub fn input_multiline(prompt: &str, value: Option<&str>) -> Result<Option<Strin
     imp::input_multiline(prompt, value)
 }
 
+/// Reads the next key pressed in the calling window's focused editor (API 1.28)
+/// as its DOM `KeyboardEvent.key` string (`"a"`, `"Escape"`, `"ArrowUp"`, …),
+/// or `None` when the editor loses focus, the prompt closes or the call is
+/// cancelled. Auto-repeat, IME composition and a bare modifier key are ignored;
+/// the editor does not handle the returned key. Requires `events.input`. Same
+/// window rules as [`pick`], and waiting doesn't count against the call's budget.
+pub fn read_key() -> Result<Option<String>, Error> {
+    imp::read_key()
+}
+
 /// Asks for confirmation: `true` on OK, `false` on Cancel or Escape.
 /// Same rules as [`pick`].
 pub fn confirm(title: &str, body: &str) -> Result<bool, Error> {
@@ -3184,6 +3229,14 @@ pub fn message(kind: NotificationLevel, title: &str, body: &str) -> Result<(), E
 /// current command or event came from.
 pub fn reveal_view(view: &str) -> Result<(), Error> {
     imp::reveal_view(view)
+}
+
+/// Opens a declared `popup = true` dialog anchored to `range` in `path` when
+/// that file's editor is visible in the invoking window, or moves it there if
+/// already open (API 1.28). Falls back to the default centred popup when no
+/// visible editor shows `path` or `range` is out of bounds.
+pub fn reveal_view_at(view: &str, path: &str, range: Range) -> Result<(), Error> {
+    imp::reveal_view_at(view, path, range)
 }
 
 /// Sets (`Some`) or clears (`None`) the stripe badge of this plugin's view
@@ -3354,6 +3407,53 @@ pub mod fs {
     /// At or beyond EOF, returns no bytes and clamps the offset to the size.
     pub fn read_range(path: &str, offset: u64, max: u32) -> Result<ByteRange, Error> {
         imp::fs_read_range(path, offset, max)
+    }
+
+    /// A file's size in bytes and opaque revision on disk (API 1.28).
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct SourceVersion {
+        pub size: u64,
+        pub revision: String,
+    }
+
+    /// Capture before scanning with [`read_range`] and recheck before showing a preview.
+    /// The revision detects replacement, truncation and appends, but not an in-place
+    /// edit that preserves both the size and the modification time.
+    pub fn source_version_of(path: &str) -> Result<SourceVersion, Error> {
+        imp::fs_source_version_of(path)
+    }
+
+    /// Starts an atomic rewrite (API 1.28). Pass the same path twice for an in-place
+    /// save. Needs read access to `source` and write access to `target`. Returns
+    /// [`Error::Stale`] if `source` no longer matches the revision from [`source_version_of`].
+    pub fn begin_write(source: &str, expected_revision: &str, target: &str) -> Result<WriteSession, Error> {
+        imp::fs_begin_write(source, expected_revision, target).map(|inner| WriteSession { inner })
+    }
+
+    /// Builds the target in call order. A failed operation invalidates the session;
+    /// dropping it without [`commit`] discards all output.
+    pub struct WriteSession {
+        inner: imp::WriteSessionRes,
+    }
+
+    impl WriteSession {
+        /// Appends exactly `length` bytes from absolute byte `offset` in the original
+        /// source, without transferring them to the plugin. The range must fit in the file.
+        pub fn copy_range(&self, offset: u64, length: u64) -> Result<(), Error> {
+            imp::fs_copy_range(&self.inner, offset, length)
+        }
+
+        /// Appends new bytes, at most 16 MiB per call.
+        pub fn append(&self, data: &[u8]) -> Result<(), Error> {
+            imp::fs_append(&self.inner, data)
+        }
+    }
+
+    /// Publishes exactly the assembled bytes, with no implicit suffix. Returns
+    /// [`Error::Stale`] if the source or target changed, or [`Error::Invalid`]
+    /// if the target has unsaved editor changes.
+    pub fn commit(session: WriteSession) -> Result<(), Error> {
+        imp::fs_commit(session.inner)
     }
 
     /// Metadata of an existing path; a missing path is [`Error::NotFound`].
@@ -3808,6 +3908,11 @@ pub fn register_run_target_with_overrides(
 /// Withdraws a target owned by this plugin.
 pub fn unregister_run_target(project: &Project, id: &str) {
     imp::unregister_run_target(&project.inner, id);
+}
+
+/// Notify MCP clients after a runtime change to tool visibility. Settings invalidate automatically.
+pub fn mcp_tools_changed() {
+    imp::mcp_tools_changed()
 }
 
 /// Stdio bridge argv for the invoking project, none while the built-in MCP server is off.

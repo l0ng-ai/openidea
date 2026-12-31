@@ -49,6 +49,9 @@ pub(super) struct State {
     refreshed: Mutex<HashMap<DocId, u32>>,
     refresh: tokio::sync::Mutex<()>,
     generation: AtomicU64,
+    /// Blocking `set_injections_at` passes, counted to check the no-op refresh path in tests.
+    #[cfg(test)]
+    set_passes: AtomicU64,
 }
 
 fn reserved(path: &Path) -> bool {
@@ -139,7 +142,21 @@ impl LspManager {
         } else {
             Vec::new()
         };
-        if let Some(me) = self.me.upgrade() {
+        // Nothing to attach and no injected documents to close: record the version without a
+        // blocking pass, under the same gate and checks as `set_injections_at`. A pass that holds the
+        // gate may take long: wait for it on the blocking pool as well.
+        let gate = ranges.is_empty().then(|| self.injections.gate.try_lock()).flatten();
+        let nothing = gate.is_some_and(|_gate| {
+            let nothing = !self.injections.documents.read().values().any(|d| d.host == doc);
+            if nothing
+                && generation == self.injection_generation()
+                && self.snapshot(doc).is_ok_and(|s| s.version == snap.version)
+            {
+                self.injections.refreshed.lock().insert(doc, snap.version as u32);
+            }
+            nothing
+        });
+        if !nothing && let Some(me) = self.me.upgrade() {
             tokio::task::spawn_blocking(move || me.set_injections_at(doc, snap.version as u32, ranges, generation))
                 .await
                 .map_err(|e| IdeError::unavailable(e.to_string()))?;
@@ -160,6 +177,8 @@ impl LspManager {
     }
 
     pub fn set_injections_at(&self, host: DocId, version: u32, mut ranges: Vec<InjectedRange>, generation: u64) {
+        #[cfg(test)]
+        self.injections.set_passes.fetch_add(1, Ordering::Relaxed);
         let _gate = self.injections.gate.lock();
         if generation != self.injection_generation() {
             return;
@@ -768,5 +787,43 @@ mod tests {
         assert_eq!(clip(r, Range::new(Pos::new(0, 0), Pos::new(3, 0))), Some(r));
         assert_eq!(clip(r, Range::point(r.end)), None);
         assert_eq!(clip(r, Range::new(Pos::new(0, 0), r.start)), None);
+    }
+
+    #[tokio::test]
+    async fn no_op_injection_refresh_skips_blocking_pass() {
+        let (mgr, root, _) = manager();
+        let host = DocId::next();
+        let path = root.path().join("a.java");
+        mgr.did_open(host, &path, &LanguageId::plain_text(), 1, "plain");
+        mgr.refresh_injections(host).await.unwrap();
+        assert_eq!(mgr.injections.refreshed.lock().get(&host), Some(&1));
+        assert_eq!(mgr.injections.set_passes.load(Ordering::Relaxed), 0);
+        assert_eq!(mgr.injected_document(host, Pos::new(0, 1)), host);
+
+        let calls = Arc::new(AtomicU64::new(0));
+        let counted = calls.clone();
+        mgr.set_injection_provider(Arc::new(move |_, _, _, _| {
+            counted.fetch_add(1, Ordering::Relaxed);
+            Vec::new()
+        }));
+        mgr.did_change(host, 2, &[], &|| "plain".into());
+        mgr.refresh_injections(host).await.unwrap();
+        assert_eq!(mgr.injections.refreshed.lock().get(&host), Some(&2));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(mgr.injections.set_passes.load(Ordering::Relaxed), 0);
+
+        mgr.set_injection_provider(Arc::new(|_, _, _, _| vec![injection(0, 3)]));
+        mgr.did_change(host, 3, &[], &|| "plain".into());
+        mgr.refresh_injections(host).await.unwrap();
+        assert_eq!(mgr.injections.refreshed.lock().get(&host), Some(&3));
+        assert_eq!(mgr.injections.set_passes.load(Ordering::Relaxed), 1);
+        assert_ne!(mgr.injected_document(host, Pos::new(0, 1)), host);
+
+        mgr.set_injection_provider(Arc::new(|_, _, _, _| Vec::new()));
+        mgr.did_change(host, 4, &[], &|| "plain".into());
+        mgr.refresh_injections(host).await.unwrap();
+        assert_eq!(mgr.injections.refreshed.lock().get(&host), Some(&4));
+        assert_eq!(mgr.injections.set_passes.load(Ordering::Relaxed), 2);
+        assert_eq!(mgr.injected_document(host, Pos::new(0, 1)), host);
     }
 }

@@ -30,7 +30,7 @@ import {
   sessionStatus,
 } from "./services";
 import { KIND_OPTIONS, categoryOf } from "./configs";
-import { startedServer } from "@/platform/serverPort";
+import { springBootStartupEvent, startedServer } from "@/platform/serverPort";
 import {
   notifications,
   provideNotificationService,
@@ -268,8 +268,88 @@ describe("run configurations in Services", () => {
   it("describes session states", () => {
     expect(sessionStatus(undefined)).toBeUndefined();
     expect(sessionStatus(session("a", build, "starting", 0))).toBe("Starting");
+    expect(sessionStatus(session("a", build, "running", 0, { startupState: "starting" }))).toBe("Starting");
+    expect(sessionStatus(session("a", build, "running", 0, { startupState: "ready" }))).toBe("Running");
+    expect(sessionStatus(session("a", build, "running", 0, { startupState: "failed" }))).toBe("Failed");
     expect(sessionStatus(session("a", build, "failed", 0, { stopped: true }))).toBe("Stopped");
+    expect(sessionStatus(session("a", build, "finished", 0, { exitCode: 1 }))).toBe("Failed (exit 1)");
+    expect(sessionStatus(session("a", build, "finished", 0, { exitCode: 1, stopped: true }))).toBe("Stopped");
     expect(sessionStatus(session("a", build, "finished", 0))).toBe("Finished");
+  });
+
+  it("shows loading spinner while starting and error icon/status on startup or exit failure", () => {
+    const app = config("spring:app", "spring-boot");
+    // While starting (before readiness), show loading spinner instead of green run arrow.
+    const starting = runServiceItems(
+      [app],
+      [session("s1", app, "running", 1, { startupState: "starting" })],
+      ["spring-boot"],
+    )[0]!.children![0]!;
+    expect(starting).toMatchObject({ detail: "Starting", loading: true, dim: false });
+
+    // Once ready, stop spinning and show the green run arrow (with port if known).
+    const ready = runServiceItems(
+      [app],
+      [session("s1", app, "running", 1, { startupState: "ready", httpPort: 8080, httpPath: "/api" })],
+      ["spring-boot"],
+    )[0]!.children![0]!;
+    expect(ready).toMatchObject({ icon: "run", detail: ":8080/api/", dim: false });
+    expect(ready.loading).toBeUndefined();
+
+    // Spring Boot startup failure while lingering non-daemon threads keep the JVM alive.
+    const failedLive = runServiceItems(
+      [app],
+      [session("s1", app, "running", 1, { startupState: "failed", httpPort: 8080 })],
+      ["spring-boot"],
+    )[0]!.children![0]!;
+    expect(failedLive).toMatchObject({ icon: "error", detail: "Failed", dim: false });
+    expect(failedLive.loading).toBeUndefined();
+
+    // Process exited with non-zero code (not stopped by user): red error icon + exit code.
+    const failedExit = runServiceItems([app], [session("s1", app, "finished", 1, { exitCode: 1 })], ["spring-boot"])[0]!
+      .children![0]!;
+    expect(failedExit).toMatchObject({ icon: "error", detail: "Failed (exit 1)", dim: true });
+    expect(failedExit.loading).toBeUndefined();
+
+    // User-stopped process with non-zero exit code never shows the error icon.
+    const stopped = runServiceItems(
+      [app],
+      [session("s1", app, "finished", 1, { exitCode: 143, stopped: true })],
+      ["spring-boot"],
+    )[0]!.children![0]!;
+    expect(stopped).toMatchObject({ icon: "spring-boot", detail: "Stopped", dim: true });
+  });
+
+  it("shows loading spinner and error states for debug sessions in Services", () => {
+    const app = config("spring:dbg", "spring-boot");
+    const base: DebugServiceSession = {
+      id: 1,
+      config: app,
+      status: "running",
+      processId: null,
+      startedAt: 2,
+      stop: async () => {},
+      rerun: null,
+      show: () => {},
+    };
+    const starting = runServiceItems([app], [], ["spring-boot"], {}, [{ ...base, startupState: "starting" }])[0]!
+      .children![0]!;
+    expect(starting).toMatchObject({ detail: "Starting", loading: true, dim: false });
+
+    const failedLive = runServiceItems([app], [], ["spring-boot"], {}, [{ ...base, startupState: "failed" }])[0]!
+      .children![0]!;
+    expect(failedLive).toMatchObject({ icon: "error", detail: "Failed", dim: false });
+    expect(failedLive.loading).toBeUndefined();
+
+    const failedTerminated = runServiceItems([app], [], ["spring-boot"], {}, [
+      { ...base, status: "terminated", exitCode: 1 },
+    ])[0]!.children![0]!;
+    expect(failedTerminated).toMatchObject({ icon: "error", detail: "Failed (exit 1)", dim: true });
+
+    const stoppedTerminated = runServiceItems([app], [], ["spring-boot"], {}, [
+      { ...base, status: "terminated", exitCode: 1, stopped: true },
+    ])[0]!.children![0]!;
+    expect(stoppedTerminated).toMatchObject({ icon: "spring-boot", detail: "Stopped", dim: true });
   });
 
   it("shows nothing for a type that was never added", () => {
@@ -366,6 +446,17 @@ describe("embedded web server port", () => {
     expect(started("Tomcat started on port(s): 8081 (http) with context path ''")).toBe("");
     expect(started("Netty started on port 9090")).toBe("");
     expect(startedServer("Tomcat started on port 99999")).toBeNull();
+  });
+
+  it("detects Spring Boot startup lifecycle transitions", () => {
+    expect(springBootStartupEvent("Starting DemoApplication using Java 17 on host with PID 1234")).toBe("starting");
+    expect(springBootStartupEvent("Starting DemoApplication on host with PID 1234")).toBe("starting");
+    expect(springBootStartupEvent("Starting service [Tomcat]")).toBeNull();
+    expect(springBootStartupEvent("Tomcat initialized with port(s): 8989 (http)")).toBeNull();
+    expect(springBootStartupEvent("Started DemoApplication in 2.341 seconds (JVM running for 2.8)")).toBe("ready");
+    expect(springBootStartupEvent("Tomcat started on port(s): 8080 (http) with context path '/app'")).toBe("ready");
+    expect(springBootStartupEvent("o.s.boot.SpringApplication : Application run failed")).toBe("failed");
+    expect(springBootStartupEvent("\x1b[31mAPPLICATION FAILED TO START\x1b[0m")).toBe("failed");
   });
 });
 

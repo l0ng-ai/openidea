@@ -6,11 +6,14 @@
 //! `session_message`s carry what it was asked and what it answered. The parent's
 //! timeline shows a card per subagent; each subagent keeps its own timeline.
 
-use crate::model::{AgentEntry, AgentSubagentStatus, AgentToolStatus};
+use crate::model::{AgentEntry, AgentSubagentStatus, AgentSubagentSummary, AgentToolStatus};
 use crate::timeline::{Timeline, blocks_text, content_text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+
+/// More than this many subagents in one task is a runaway coordinator, not a list to render.
+pub(crate) const MAX_SUBAGENT_SUMMARIES: usize = 200;
 
 /// Where an entry lives: the task's own conversation (`None`) or a subagent's session.
 pub(crate) type Session = Option<String>;
@@ -302,6 +305,51 @@ impl Conversation {
         Some(changed)
     }
 
+    /// One row per subagent, as the task tree lists them, oldest first. Built from the cards the
+    /// parent timelines show, so it costs a lookup per subagent and no scan of the entries.
+    pub fn subagent_summaries(&self) -> Vec<AgentSubagentSummary> {
+        let visible = self.reachable_subagents(self.main.entries.len());
+        let mut out: Vec<AgentSubagentSummary> = self
+            .subagents
+            .iter()
+            .filter(|sub| visible.contains(&sub.id))
+            .filter_map(|sub| {
+                let AgentEntry::Subagent {
+                    title,
+                    description,
+                    status,
+                    error,
+                    activity,
+                    model,
+                    started_ms,
+                    ended_ms,
+                    cancellable,
+                    ..
+                } = self.timeline(&sub.parent)?.subagent_card(&sub.id)?
+                else {
+                    return None;
+                };
+                Some(AgentSubagentSummary {
+                    id: sub.id.clone(),
+                    parent: sub.parent.clone(),
+                    title: title.clone(),
+                    description: description.clone(),
+                    status: *status,
+                    error: error.clone(),
+                    activity: activity.clone(),
+                    model: model.clone(),
+                    started_ms: *started_ms,
+                    ended_ms: *ended_ms,
+                    cancellable: *cancellable,
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| a.started_ms.total_cmp(&b.started_ms));
+        // Keep the latest: those are the ones that may still be working.
+        out.drain(..out.len().saturating_sub(MAX_SUBAGENT_SUMMARIES));
+        out
+    }
+
     pub fn saved_subagents(&self) -> Vec<SavedSubagent> {
         self.subagents
             .iter()
@@ -319,28 +367,39 @@ impl Conversation {
     /// Links for restoring the driver's subagents. A fork or rollback keeps only the first
     /// `len` main entries, so children of discarded cards have no session to return to.
     pub fn agent_links(&self, len: usize) -> Vec<Value> {
-        let mut visible: HashSet<&str> = self
-            .main
-            .entries
-            .iter()
-            .take(len)
-            .filter_map(|entry| match entry {
-                AgentEntry::Subagent { id, .. } => Some(id.as_str()),
-                _ => None,
-            })
-            .collect();
+        let visible = self.reachable_subagents(len);
         let mut links = Vec::new();
         // Parents precede their children, including parents that have no agent id.
         for sub in &self.subagents {
-            if !visible.contains(sub.parent.as_deref().unwrap_or(&sub.id)) {
+            if !visible.contains(&sub.id) {
                 continue;
             }
-            visible.insert(&sub.id);
             if let Some(agent) = &sub.agent_id {
                 links.push(serde_json::json!({"sessionId": sub.id, "agentId": agent, "parent": sub.parent}));
             }
         }
         links
+    }
+
+    /// The subagents still reachable from the first `len` entries of the task's own timeline: a
+    /// subagent of a dropped card is dropped too, however deep it sits.
+    fn reachable_subagents(&self, len: usize) -> HashSet<String> {
+        let mut visible: HashSet<String> = self
+            .main
+            .entries
+            .iter()
+            .take(len)
+            .filter_map(|entry| match entry {
+                AgentEntry::Subagent { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        for sub in &self.subagents {
+            if visible.contains(sub.parent.as_deref().unwrap_or(&sub.id)) {
+                visible.insert(sub.id.clone());
+            }
+        }
+        visible
     }
 
     /// Subagent cards, with the session whose timeline holds each one.
@@ -751,6 +810,47 @@ mod tests {
         assert_eq!(c.agent_links(1), [first]);
         c.archive_session();
         assert!(c.agent_links(1).is_empty());
+    }
+
+    #[test]
+    fn subagent_summaries_follow_the_cards() {
+        let mut c = Conversation::default();
+        c.apply(None, &json!({"sessionUpdate": "subagent_update", "sessionId": "outer", "title": "Explore"}), 1.0);
+        c.apply(
+            Some("outer"),
+            &json!({"sessionUpdate": "subagent_update", "sessionId": "inner", "description": "nested work"}),
+            2.0,
+        );
+        c.apply(
+            None,
+            &json!({"sessionUpdate": "subagent_update", "sessionId": "outer", "state": {"state": "idle"}}),
+            3.0,
+        );
+        let summaries = c.subagent_summaries();
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries[0].id, "outer");
+        assert_eq!(summaries[0].title.as_deref(), Some("Explore"));
+        assert_eq!(summaries[0].parent, None);
+        assert_eq!(summaries[0].started_ms, 1.0);
+        assert_eq!(summaries[1].id, "inner");
+        assert_eq!(summaries[1].parent.as_deref(), Some("outer"));
+        assert_eq!(summaries[1].description.as_deref(), Some("nested work"));
+        // Dropping the card drops its row, and the row of everything it started.
+        c.truncate(0);
+        assert!(c.subagent_summaries().is_empty());
+    }
+
+    #[test]
+    fn a_long_subagent_list_keeps_the_latest() {
+        let mut c = Conversation::default();
+        for i in 0..MAX_SUBAGENT_SUMMARIES + 5 {
+            let update = json!({"sessionUpdate": "subagent_update", "sessionId": format!("s{i}"), "title": "Explore"});
+            c.apply(None, &update, i as f64);
+        }
+        let summaries = c.subagent_summaries();
+        assert_eq!(summaries.len(), MAX_SUBAGENT_SUMMARIES);
+        assert_eq!(summaries[0].id, "s5");
+        assert_eq!(summaries.last().unwrap().id, format!("s{}", MAX_SUBAGENT_SUMMARIES + 4));
     }
 
     #[test]

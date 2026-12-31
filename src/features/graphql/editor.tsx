@@ -138,7 +138,7 @@ function Toolbar({ path, view }: { path: string; view: EditorView }) {
         onClick={() => void rerunIntrospection(path)}
       />
       <IconButton
-        icon="external-link"
+        icon="edit-source"
         title="Open Introspection Schema"
         disabled={!schema}
         onClick={() => void openIntrospectionSchema(path)}

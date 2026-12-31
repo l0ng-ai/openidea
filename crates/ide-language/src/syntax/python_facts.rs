@@ -113,19 +113,23 @@ impl Syntax {
     }
 }
 
-fn extract(tree: &Tree, text: &str) -> PythonFacts {
+pub(super) fn extract(tree: &Tree, text: &str) -> PythonFacts {
     let idx = LineIndex::new(text);
-    let imports = ImportBindings::collect(tree, text);
-    let mut classes = Vec::new();
+    let mut bindings = Vec::new();
+    let mut class_nodes: Vec<Node<'_>> = Vec::new();
     let mut cursor = tree.walk();
-    visit(&mut cursor, &mut |node| {
-        if node.kind() != "class_definition" {
-            return;
-        }
-        let Some(name_node) = node.child_by_field_name("name") else { return };
+    visit(&mut cursor, &mut |node| match node.kind() {
+        "import_from_statement" => ImportBindings::collect_bindings(node, text, &mut bindings),
+        "class_definition" => class_nodes.push(node),
+        _ => {}
+    });
+    let imports = ImportBindings { bindings };
+    let mut classes = Vec::new();
+    for node in class_nodes {
+        let Some(name_node) = node.child_by_field_name("name") else { continue };
         let name = text_of(name_node, text);
         if name.is_empty() {
-            return;
+            continue;
         }
         classes.push(PythonClassFacts {
             name,
@@ -135,7 +139,7 @@ fn extract(tree: &Tree, text: &str) -> PythonFacts {
             methods: methods_of(node, text, &idx, &imports),
             attributes: attributes_of(node, text, &idx).into_iter().map(|attribute| attribute.name).collect(),
         });
-    });
+    }
     PythonFacts {
         classes,
         suppressions: suppressions(tree, text, &idx),
@@ -160,6 +164,9 @@ fn noinspection_ids(comment: &str) -> Option<Vec<String>> {
 }
 
 fn suppressions(tree: &Tree, text: &str, idx: &LineIndex) -> Vec<PythonSuppression> {
+    if !text.contains("noinspection") {
+        return Vec::new();
+    }
     let root = tree.root_node();
     let lines: Vec<&str> = text.split('\n').collect();
     let starts: Vec<usize> =
@@ -364,11 +371,10 @@ fn unused_receiver(function: Node, text: &str) -> Option<(usize, usize)> {
     if next.is_some_and(|n| matches!(n.kind(), "positional_separator" | "keyword_separator")) {
         return None;
     }
-    let mut used = false;
     let mut cursor = body.walk();
-    visit(&mut cursor, &mut |node| {
-        used |= node.kind() == "identifier"
-            && matches!(&text[node.byte_range()], n if n == name || n == "super" || n == "__class__");
+    let used = visit_until(&mut cursor, &mut |node| {
+        node.kind() == "identifier"
+            && matches!(&text[node.byte_range()], n if n == name || n == "super" || n == "__class__")
     });
     if used {
         return None;
@@ -1090,33 +1096,25 @@ struct ImportBindings {
 }
 
 impl ImportBindings {
-    fn collect(tree: &Tree, text: &str) -> Self {
-        let mut bindings = Vec::new();
-        let mut cursor = tree.walk();
-        visit(&mut cursor, &mut |node| {
-            if node.kind() != "import_from_statement" {
-                return;
-            }
-            let Some(module) = node.child_by_field_name("module_name") else { return };
-            let module = text_of(module, text);
-            let mut names = node.walk();
-            for name in node.children_by_field_name("name", &mut names) {
-                let (local, exported) = match name.kind() {
-                    "aliased_import" => (
-                        name.child_by_field_name("alias").map(|n| text_of(n, text)),
-                        name.child_by_field_name("name").map(|n| text_of(n, text)),
-                    ),
-                    _ => {
-                        let written = text_of(name, text);
-                        (Some(written.clone()), Some(written))
-                    }
-                };
-                if let (Some(local), Some(exported)) = (local, exported) {
-                    bindings.push((local, module.clone(), exported));
+    fn collect_bindings(node: Node<'_>, text: &str, bindings: &mut Vec<(String, String, String)>) {
+        let Some(module) = node.child_by_field_name("module_name") else { return };
+        let module = text_of(module, text);
+        let mut names = node.walk();
+        for name in node.children_by_field_name("name", &mut names) {
+            let (local, exported) = match name.kind() {
+                "aliased_import" => (
+                    name.child_by_field_name("alias").map(|n| text_of(n, text)),
+                    name.child_by_field_name("name").map(|n| text_of(n, text)),
+                ),
+                _ => {
+                    let written = text_of(name, text);
+                    (Some(written.clone()), Some(written))
                 }
+            };
+            if let (Some(local), Some(exported)) = (local, exported) {
+                bindings.push((local, module.clone(), exported));
             }
-        });
-        Self { bindings }
+        }
     }
 
     /// Whether `decorator` names `override` from `typing` / `typing_extensions`.
@@ -1144,8 +1142,9 @@ impl ImportBindings {
     }
 }
 
-/// Depth-first pre-order traversal of all descendants of `cursor`'s node.
-fn visit(cursor: &mut tree_sitter::TreeCursor, f: &mut impl FnMut(Node)) {
+/// Depth-first pre-order traversal of `cursor`'s node and its descendants. The visited nodes
+/// keep the cursor's tree lifetime, so `f` may collect them.
+fn visit<'tree>(cursor: &mut tree_sitter::TreeCursor<'tree>, f: &mut impl FnMut(Node<'tree>)) {
     loop {
         f(cursor.node());
         if cursor.goto_first_child() {
@@ -1157,6 +1156,27 @@ fn visit(cursor: &mut tree_sitter::TreeCursor, f: &mut impl FnMut(Node)) {
             }
             if !cursor.goto_parent() {
                 return;
+            }
+        }
+    }
+}
+
+/// Depth-first pre-order traversal of `cursor`'s node and its descendants, stopping at the
+/// first node `f` returns `true` for. Returns whether it stopped.
+fn visit_until(cursor: &mut tree_sitter::TreeCursor, f: &mut impl FnMut(Node) -> bool) -> bool {
+    loop {
+        if f(cursor.node()) {
+            return true;
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        loop {
+            if cursor.goto_next_sibling() {
+                break;
+            }
+            if !cursor.goto_parent() {
+                return false;
             }
         }
     }
@@ -1332,6 +1352,33 @@ mod tests {
         for name in ["uses", "nested", "sup", "stub", "empty", "prop", "__repr__", "positional"] {
             assert_eq!(deleted(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn imports_after_a_class_still_resolve_its_decorators() {
+        let f = facts("class C:\n    @ov\n    def a(self):\n        pass\n\nfrom typing import override as ov\n");
+        assert!(method(&f, "C", "a").override_decorated);
+        let f = facts("class C:\n    @override\n    def a(self):\n        pass\n\nfrom mylib import override\n");
+        assert!(!method(&f, "C", "a").override_decorated);
+    }
+
+    #[test]
+    fn unused_receiver_stops_at_the_first_use() {
+        let filler = "        y += 1\n".repeat(100);
+        let mut src = String::from("class C:\n    def first(self):\n        self.a = 1\n");
+        src.push_str(&filler);
+        src.push_str("\n    def late(self):\n");
+        src.push_str(&filler);
+        src.push_str("        return super().late()\n\n    def class_late(self):\n");
+        src.push_str(&filler);
+        src.push_str("        return __class__\n\n    def unused(self):\n");
+        src.push_str(&filler);
+        src.push_str("        return 2\n");
+        let f = facts(&src);
+        assert_eq!(method(&f, "C", "first").unused_receiver, None);
+        assert_eq!(method(&f, "C", "late").unused_receiver, None);
+        assert_eq!(method(&f, "C", "class_late").unused_receiver, None);
+        assert!(method(&f, "C", "unused").unused_receiver.is_some());
     }
 
     fn shadowed(f: &PythonFacts) -> Vec<(String, u32, u32)> {

@@ -115,15 +115,36 @@ pub enum AutoUpload {
     Always,
 }
 
+/// Which settings file owns a deployment default chosen in a project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DeploymentScope {
+    Global,
+    Project,
+}
+
+/// Editing boundary of an effective list. Never loaded from or written to settings.toml.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentProject {
+    pub server_count: u32,
+    pub groups: Vec<DeploymentGroup>,
+    pub default_server: Option<String>,
+}
+
 /// Build, Execution, Deployment › Deployment (and its Options page).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DeploymentSettings {
     pub servers: Vec<DeploymentServer>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub project: Option<DeploymentProject>,
     /// Server groups: Upload to… on a group uploads to each of its servers.
     pub groups: Vec<DeploymentGroup>,
     /// Server used by Upload / Download / Sync and automatic upload; empty = none.
     pub default_server: String,
+    /// Absent in older files: use only targets the old whole-list merge could reach.
+    pub default_scope: Option<DeploymentScope>,
     pub auto_upload: AutoUpload,
     /// Stop uploads when the deployed content changed since the last transfer.
     pub warn_on_overwrite: bool,
@@ -139,6 +160,8 @@ impl Default for DeploymentSettings {
     fn default() -> Self {
         Self {
             servers: Vec::new(),
+            project: None,
+            default_scope: None,
             groups: Vec::new(),
             default_server: String::new(),
             auto_upload: AutoUpload::Never,

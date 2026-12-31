@@ -367,6 +367,62 @@ async fn refuses_shadowed_names_and_shadowed_destinations() {
     assert_eq!(p.text("a.py").await, source);
 }
 
+/// Names inside the moved code and the destination that mean something else after the move.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs pylsp on PATH"]
+async fn the_moved_code_keeps_what_its_names_mean() {
+    let p = Project::new(&[
+        ("pkg/__init__.py", ""),
+        ("pkg/a/__init__.py", "ZERO = 0\n"),
+        ("pkg/a/util.py", "ONE = 1\n"),
+        (
+            "pkg/a/src.py",
+            "from ..b.dst import helper as h\n\ndata = 5\n\n\ndef f(start=h()):\n    from . import ZERO\n    from .util import ONE\n    data = [h() for data in range(2)]\n    return start, ZERO, ONE, data, (lambda h: h)(9)\n",
+        ),
+        ("pkg/b/__init__.py", ""),
+        ("pkg/b/dst.py", "data = 7\n\n\ndef helper():\n    return 3\n"),
+        ("main.py", "from pkg.a.src import f\nfrom pkg.b import dst\n\nprint(f(), dst.data)\n"),
+    ])
+    .await;
+    let before = p.output().await;
+    p.try_move("pkg/a/src.py", &["f"], "pkg/b/dst.py").await.unwrap();
+    let dst = p.text("pkg/b/dst.py").await;
+    assert!(
+        dst.contains("def f(start=helper()):\n    from pkg.a import ZERO\n    from pkg.a.util import ONE\n"),
+        "{dst}"
+    );
+    assert!(dst.contains("(lambda h: h)(9)") && !dst.contains("import data"), "{dst}");
+    assert_eq!(p.output().await, before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs pylsp on PATH"]
+async fn refuses_a_move_that_a_local_name_would_capture() {
+    let source =
+        "from use import helper as h\n\n\ndef f():\n    return 1\n\n\ndef g(helper):\n    return h() + helper\n";
+    let p = Project::new(&[
+        ("a.py", source),
+        ("use.py", "import a\n\n\ndef helper():\n    f = a.f()\n    return f\n"),
+        ("param.py", "import a\n\n\ndef outer(f):\n    return lambda: a.f() + f\n"),
+        ("held.py", "import a\n\n\nclass K:\n    f = a.f()\n    again = a.f()\n"),
+        ("fine.py", "import a\n\n\nclass K:\n    f = a.f()\n\n    def m(self):\n        return a.f()\n"),
+    ])
+    .await;
+    for (name, dest, reason) in [
+        ("f", "use.py", "use.py:5: 'f' is a local name here"),
+        ("f", "param.py", "param.py:5: 'f' is a local name here"),
+        ("f", "held.py", "held.py:6: 'f' is a local name here"),
+        ("g", "use.py", "'helper' of use.py as 'h'"),
+    ] {
+        let error = p.try_move("a.py", &[name], dest).await.unwrap_err();
+        assert!(error.contains(reason), "{name} -> {dest}: {error}");
+    }
+    assert_eq!(p.text("a.py").await, source);
+    p.try_move("a.py", &["f"], "fine.py").await.unwrap();
+    let fine = p.text("fine.py").await;
+    assert!(fine.contains("    f = f()\n\n    def m(self):\n        return f()\n"), "{fine}");
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs pylsp on PATH"]

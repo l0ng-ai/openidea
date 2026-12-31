@@ -46,6 +46,14 @@ pub struct PickAtCall {
     pub keys: Vec<String>,
 }
 
+/// An anchored `reveal-at` call recorded by the mock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevealViewAtCall {
+    pub view: String,
+    pub path: String,
+    pub range: Range,
+}
+
 /// A task the plugin began.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MockTask {
@@ -138,6 +146,23 @@ enum StartedFetch {
     Gone(Error),
 }
 
+struct ExternalFile {
+    bytes: Vec<u8>,
+    revision: u64,
+}
+
+impl State {
+    fn put_external(&mut self, path: String, bytes: Vec<u8>) {
+        self.next_revision += 1;
+        self.external.insert(path, Rc::new(ExternalFile { bytes, revision: self.next_revision }));
+    }
+
+    fn external_text(&self, path: &str) -> Result<String, Error> {
+        let file = self.external.get(path).ok_or_else(|| Error::NotFound(path.into()))?;
+        String::from_utf8(file.bytes.clone()).map_err(|_| Error::Invalid(format!("{path}: not valid UTF-8 text")))
+    }
+}
+
 #[derive(Default)]
 struct State {
     input_method: Option<InputMethodSnapshot>,
@@ -150,9 +175,8 @@ struct State {
     file_bytes: BTreeMap<String, Vec<u8>>,
 
     /// Files outside every project, for `fs.read` (absolute paths).
-    external: BTreeMap<String, String>,
-    /// The same, for what `fs::write_bytes` put there.
-    external_bytes: BTreeMap<String, Vec<u8>>,
+    external: BTreeMap<String, Rc<ExternalFile>>,
+    next_revision: u64,
     dirs: BTreeSet<String>,
     editor: Option<Editor>,
     selected_paths: Vec<String>,
@@ -162,6 +186,7 @@ struct State {
     action_notifications: Vec<ActionNotification>,
     project_notifications: Vec<(String, ActionNotification)>,
     pick_at_calls: Vec<PickAtCall>,
+    reveal_view_at_calls: Vec<RevealViewAtCall>,
     message_calls: Vec<MessageCall>,
     logs: Vec<(LogLevel, String)>,
     status: BTreeMap<String, StatusItem>,
@@ -306,6 +331,7 @@ struct State {
     lsp_references: BTreeMap<(String, String, u32, u32), Vec<Location>>,
     lsp_hovers: BTreeMap<(String, String, u32, u32), String>,
     lsp_document_symbols: BTreeMap<(String, String), Vec<SymbolInfo>>,
+    mcp_tools_changes: usize,
     mcp_stdio: Option<Vec<String>>,
     extension_points: BTreeMap<String, Vec<crate::Contribution>>,
     plugin_apis: BTreeMap<(String, String), Result<String, Error>>,
@@ -673,7 +699,7 @@ impl MockHost {
     /// once an `fs.read:<a directory above it>` capability is granted, writable
     /// with `fs.write:`. Directories are inferred from the paths it holds.
     pub fn add_external_file(&self, path: &str, text: &str) {
-        self.state.borrow_mut().external.insert(path.to_owned(), text.to_owned());
+        self.state.borrow_mut().put_external(path.into(), text.as_bytes().to_vec());
     }
 
     /// Focuses an editor on `text` with selections `(line, col, line, col)`.
@@ -931,8 +957,9 @@ impl MockHost {
     }
 
     /// The answer the next [`crate::host::pick`], [`crate::host::input`],
-    /// [`crate::host::confirm`] or [`crate::host::message`] gets: the chosen keys,
-    /// the text (one element), anything for OK, or `None` for dismissed.
+    /// [`crate::host::confirm`], [`crate::host::message`] or
+    /// [`crate::host::read_key`] gets: the chosen keys, the text (one element),
+    /// the pressed key (one element), anything for OK, or `None` for dismissed.
     /// Unscripted prompts are dismissed.
     pub fn answer_next_prompt(&self, answer: Option<&[&str]>) {
         let answer = answer.map(|a| a.iter().map(|&s| s.to_owned()).collect());
@@ -947,6 +974,11 @@ impl MockHost {
     /// Views brought forward with [`crate::host::reveal_view`], in order.
     pub fn revealed_views(&self) -> Vec<String> {
         self.state.borrow().revealed_views.clone()
+    }
+
+    /// Anchored `reveal-at` calls recorded by [`crate::host::reveal_view_at`], in order.
+    pub fn reveal_view_at_calls(&self) -> Vec<RevealViewAtCall> {
+        self.state.borrow().reveal_view_at_calls.clone()
     }
 
     /// Active stripe badges set with [`crate::host::set_view_badge`], by view id.
@@ -1268,6 +1300,11 @@ impl MockHost {
     pub fn project(&self) -> crate::Project {
         self.invocation().project().expect("the mock has a project")
     }
+    /// Number of runtime tool list changes sent to the host.
+    pub fn mcp_tools_changes(&self) -> usize {
+        self.state.borrow().mcp_tools_changes
+    }
+
     /// Configures only argv discovery; the mock has no token or URL.
     pub fn set_mcp_stdio_command(&self, command: Option<Vec<String>>) {
         self.state.borrow_mut().mcp_stdio = command;
@@ -1596,7 +1633,7 @@ pub mod current {
     fn has_children(s: &State, dir: &str) -> bool {
         let under =
             |p: &String| matches!(p.strip_prefix(dir), Some(rest) if rest.starts_with('/') || rest.starts_with('\\'));
-        s.external.keys().any(under) || s.external_bytes.keys().any(under)
+        s.external.keys().any(under)
     }
 
     /// The mock holds no file system, so a directory exists when a grant names
@@ -1619,8 +1656,11 @@ pub mod current {
     /// directory, and a parent directory that exists.
     fn check_writable(s: &State, path: &str) -> Result<(), Error> {
         check_external(s, "fs.write", path)?;
-        if has_children(s, path) {
+        if path == PLUGIN_DIR || has_children(s, path) {
             return Err(Error::Invalid(format!("{path}: is a directory")));
+        }
+        if s.editor.as_ref().is_some_and(|e| e.path == path && e.version > 1) {
+            return Err(Error::Invalid(format!("{path}: unsaved changes")));
         }
         match parent_dir(path) {
             Some(dir) if dir_exists(s, dir) => Ok(()),
@@ -1962,6 +2002,11 @@ pub mod current {
         Ok(with(|s| s.answers.pop_front().flatten()).and_then(|a| a.into_iter().next()))
     }
 
+    pub fn read_key() -> Result<Option<String>, Error> {
+        with(|s| require(s, "events.input"))?;
+        Ok(with(|s| s.answers.pop_front().flatten()).and_then(|a| a.into_iter().next()))
+    }
+
     pub fn confirm(_title: &str, _body: &str) -> Result<bool, Error> {
         Ok(with(|s| s.answers.pop_front().flatten()).is_some())
     }
@@ -1976,6 +2021,22 @@ pub mod current {
 
     pub fn reveal_view(view: &str) -> Result<(), Error> {
         with(|s| s.revealed_views.push(view.to_owned()));
+        Ok(())
+    }
+
+    pub fn reveal_view_at(view: &str, path: &str, range: Range) -> Result<(), Error> {
+        let b = path.as_bytes();
+        let absolute = path.starts_with('/')
+            || path.starts_with("\\\\")
+            || (b.first().is_some_and(u8::is_ascii_alphabetic)
+                && b.get(1) == Some(&b':')
+                && matches!(b.get(2), Some(b'/' | b'\\')));
+        if !absolute || path.len() > 8192 || path.chars().any(char::is_control) {
+            return Err(Error::Invalid("expected an absolute UI path of at most 8192 bytes".into()));
+        }
+        with(|s| {
+            s.reveal_view_at_calls.push(RevealViewAtCall { view: view.to_owned(), path: path.to_owned(), range });
+        });
         Ok(())
     }
 
@@ -2255,40 +2316,31 @@ pub mod current {
             if let Some(e) = s.editor.as_ref().filter(|e| e.path == path) {
                 return Ok(e.text.clone());
             }
-            if let Some(text) = s.external.get(path) {
-                return Ok(text.clone());
-            }
-            match s.external_bytes.get(path) {
-                Some(bytes) => String::from_utf8(bytes.clone())
-                    .map_err(|_| Error::Invalid(format!("{path}: not valid UTF-8 text"))),
-                None => Err(Error::NotFound(path.into())),
-            }
+            s.external_text(path)
         })
     }
 
     pub fn fs_read_bytes(path: &str) -> Result<Vec<u8>, Error> {
         with(|s| {
             check_external(s, "fs.read", path)?;
-            if let Some(bytes) = s.external_bytes.get(path) {
-                return Ok(bytes.clone());
+            s.external.get(path).map(|file| file.bytes.clone()).ok_or_else(|| Error::NotFound(path.into()))
+        })
+    }
+
+    fn source_file<'a>(s: &'a State, path: &str) -> Result<&'a Rc<ExternalFile>, Error> {
+        check_external(s, "fs.read", path)?;
+        s.external.get(path).ok_or_else(|| {
+            if path == PLUGIN_DIR || has_children(s, path) {
+                Error::Invalid(format!("{path}: not a file"))
+            } else {
+                Error::NotFound(path.into())
             }
-            let text = s.external.get(path).ok_or_else(|| Error::NotFound(path.into()))?;
-            Ok(text.clone().into_bytes())
         })
     }
 
     pub fn fs_read_range(path: &str, offset: u64, max: u32) -> Result<crate::host::fs::ByteRange, Error> {
         with(|s| {
-            check_external(s, "fs.read", path)?;
-            let bytes =
-                s.external_bytes.get(path).map(Vec::as_slice).or_else(|| s.external.get(path).map(String::as_bytes));
-            let Some(bytes) = bytes else {
-                return if path == PLUGIN_DIR || has_children(s, path) {
-                    Err(Error::Invalid(format!("{path}: not a file")))
-                } else {
-                    Err(Error::NotFound(path.into()))
-                };
-            };
+            let bytes = &source_file(s, path)?.bytes;
             let size = bytes.len() as u64;
             let offset = offset.min(size);
             let len = u64::from(max).min(16 << 20).min(size - offset);
@@ -2297,14 +2349,87 @@ pub mod current {
         })
     }
 
+    pub fn fs_source_version_of(path: &str) -> Result<crate::host::fs::SourceVersion, Error> {
+        with(|s| {
+            let file = source_file(s, path)?;
+            Ok(crate::host::fs::SourceVersion { size: file.bytes.len() as u64, revision: file.revision.to_string() })
+        })
+    }
+
+    pub struct WriteSessionRes {
+        owner: Rc<RefCell<State>>,
+        source: String,
+        original: Rc<ExternalFile>,
+        target: String,
+        target_revision: Option<u64>,
+        output: RefCell<Option<Vec<u8>>>,
+    }
+
+    pub fn fs_begin_write(source: &str, expected_revision: &str, target: &str) -> Result<WriteSessionRes, Error> {
+        with(|s| {
+            let original = source_file(s, source)?;
+            check_writable(s, target)?;
+            if original.revision.to_string() != expected_revision {
+                return Err(Error::Stale);
+            }
+            Ok(WriteSessionRes {
+                owner: CURRENT.with(|c| c.borrow().as_ref().unwrap().clone()),
+                source: source.into(),
+                original: original.clone(),
+                target: target.into(),
+                target_revision: s.external.get(target).map(|file| file.revision),
+                output: RefCell::new(Some(Vec::new())),
+            })
+        })
+    }
+
+    impl WriteSessionRes {
+        fn take_output(&self) -> Result<Vec<u8>, Error> {
+            self.output.take().ok_or_else(|| Error::Invalid("write session has failed".into()))
+        }
+    }
+
+    pub fn fs_copy_range(session: &WriteSessionRes, offset: u64, length: u64) -> Result<(), Error> {
+        let mut output = session.take_output()?;
+        let bytes = &session.original.bytes;
+        let end = offset
+            .checked_add(length)
+            .filter(|&end| end <= bytes.len() as u64)
+            .ok_or_else(|| Error::Invalid("range outside the source file".into()))?;
+        output.extend_from_slice(&bytes[offset as usize..end as usize]);
+        session.output.replace(Some(output));
+        Ok(())
+    }
+
+    pub fn fs_append(session: &WriteSessionRes, data: &[u8]) -> Result<(), Error> {
+        let mut output = session.take_output()?;
+        if data.len() > 16 << 20 {
+            return Err(Error::Invalid("append exceeds 16 MiB".into()));
+        }
+        output.extend_from_slice(data);
+        session.output.replace(Some(output));
+        Ok(())
+    }
+
+    pub fn fs_commit(session: WriteSessionRes) -> Result<(), Error> {
+        let output = session.take_output()?;
+        let mut s = session.owner.borrow_mut();
+        check_external(&s, "fs.read", &session.source)?;
+        check_writable(&s, &session.target)?;
+        if s.external.get(&session.source).map(|file| file.revision) != Some(session.original.revision)
+            || s.external.get(&session.target).map(|file| file.revision) != session.target_revision
+        {
+            return Err(Error::Stale);
+        }
+        s.put_external(session.target, output);
+        Ok(())
+    }
+
     pub fn fs_stat(path: &str) -> Result<FileStat, Error> {
         with(|s| {
             check_external(s, "fs.read", path)?;
-            if let Some(text) = s.external.get(path) {
-                return Ok(FileStat { kind: FileKind::File, size: text.len() as u64, modified: None });
-            }
-            if let Some(bytes) = s.external_bytes.get(path) {
-                return Ok(FileStat { kind: FileKind::File, size: bytes.len() as u64, modified: None });
+            if let Some(file) = s.external.get(path) {
+                return Ok(FileStat { kind: FileKind::File, size: file.bytes.len() as u64, modified: None });
             }
             // A directory is a prefix of the files the mock holds.
             if path == PLUGIN_DIR || has_children(s, path) {
@@ -2316,19 +2441,13 @@ pub mod current {
     }
 
     pub fn fs_write_file(path: &str, text: &str) -> Result<(), Error> {
-        with(|s| {
-            check_writable(s, path)?;
-            s.external_bytes.remove(path);
-            s.external.insert(path.to_owned(), text.to_owned());
-            Ok(())
-        })
+        fs_write_bytes(path, text.as_bytes())
     }
 
     pub fn fs_write_bytes(path: &str, bytes: &[u8]) -> Result<(), Error> {
         with(|s| {
             check_writable(s, path)?;
-            s.external.remove(path);
-            s.external_bytes.insert(path.to_owned(), bytes.to_vec());
+            s.put_external(path.into(), bytes.to_vec());
             Ok(())
         })
     }
@@ -2336,11 +2455,11 @@ pub mod current {
     pub fn fs_read_dir(path: &str) -> Result<Vec<crate::host::fs::DirEntry>, Error> {
         with(|s| {
             check_external(s, "fs.read", path)?;
-            if s.external.contains_key(path) || s.external_bytes.contains_key(path) {
+            if s.external.contains_key(path) {
                 return Err(Error::Invalid(format!("{path}: not a directory")));
             }
             let mut entries: BTreeMap<String, FileKind> = BTreeMap::new();
-            for file in s.external.keys().chain(s.external_bytes.keys()) {
+            for file in s.external.keys() {
                 let rest = match file.strip_prefix(path) {
                     Some(rest) if rest.starts_with('/') || rest.starts_with('\\') => &rest[1..],
                     _ => continue,
@@ -2540,7 +2659,7 @@ pub mod current {
     pub fn editor_open(path: &str, selection: Option<Range>) -> Result<(), Error> {
         let text = with(|s| {
             if is_private_path(path) {
-                return s.external.get(path).cloned().ok_or_else(|| Error::NotFound(path.into()));
+                return s.external_text(path);
             }
             require(s, "project.read")?;
             let p = make_mock_project(s, s.root.clone().ok_or_else(|| Error::Invalid("no project".into()))?);
@@ -3250,9 +3369,7 @@ pub mod current {
             for path in paths {
                 check_external(s, "fs.read", path)?;
                 let dir = format!("{}/", path.trim_end_matches('/'));
-                let exists = s.external.contains_key(*path)
-                    || s.external_bytes.contains_key(*path)
-                    || s.external.keys().chain(s.external_bytes.keys()).any(|p| p.starts_with(&dir));
+                let exists = s.external.contains_key(*path) || s.external.keys().any(|p| p.starts_with(&dir));
                 if !exists {
                     return Err(Error::Invalid(format!("{path}: no such file")));
                 }
@@ -4357,6 +4474,10 @@ pub mod current {
             Ok(())
         })
     }
+    pub fn mcp_tools_changed() {
+        with(|s| s.mcp_tools_changes += 1);
+    }
+
     pub fn mcp_stdio_command() -> Option<Vec<String>> {
         with(|s| s.mcp_stdio.clone())
     }
@@ -5432,6 +5553,10 @@ mod tests {
         assert_eq!(host::input_multiline("Notes", None).unwrap().as_deref(), Some("a\nb"));
         mock.answer_next_prompt(None);
         assert_eq!(host::input_multiline("Notes", None).unwrap(), None);
+        mock.answer_next_prompt(Some(&["ArrowUp"]));
+        assert_eq!(host::read_key().unwrap().as_deref(), Some("ArrowUp"));
+        mock.answer_next_prompt(None);
+        assert_eq!(host::read_key().unwrap(), None);
         mock.answer_next_prompt(Some(&[]));
         assert!(host::confirm("Sure?", "Really").unwrap());
         mock.answer_next_prompt(None);
@@ -5657,6 +5782,7 @@ mod tests {
         assert_eq!(editor.apply_edits(1, &[]), Err(Error::Denied("editor.write".into())));
         assert_eq!(host::storage::get("k"), Err(Error::Denied("storage".into())));
         assert_eq!(host::subscribe(EventKind::ActionPerformed), Err(Error::Denied("events.input".into())));
+        assert_eq!(host::read_key(), Err(Error::Denied("events.input".into())));
         assert_eq!(mock.invocation().project().unwrap().vcs_remotes(), Err(Error::Denied("vcs.read".into())));
         assert_eq!(host::copy_to_clipboard("x"), Err(Error::Denied("clipboard".into())));
     }

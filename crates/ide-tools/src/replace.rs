@@ -3,7 +3,7 @@
 //! option: venvs and the gem and .NET wrappers hold absolute paths). The manifest every
 //! installer writes last tells a finished install from an interrupted one.
 
-use crate::{LOCKED_RETRIES, MANIFEST, is_locked, move_aside, registry, retry_while_locked};
+use crate::{LOCKED_RETRIES, MANIFEST, is_locked, move_aside, partial, registry, retry_while_locked};
 use ide_core::error::ErrorKind;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use std::fs::{File, TryLockError};
@@ -120,6 +120,7 @@ fn recover_with(root: &Path, name: &str, cancel: &CancellationToken) -> IdeResul
 /// Settles interrupted installs of every tool, at start-up, before language servers start.
 /// Never waits for a locked file: the desktop app runs this on its main thread.
 pub fn recover_interrupted_installs(tools_root: &Path) {
+    partial::prune(tools_root);
     let Ok(entries) = std::fs::read_dir(tools_root) else { return };
     let no_retries = CancellationToken::new();
     no_retries.cancel();

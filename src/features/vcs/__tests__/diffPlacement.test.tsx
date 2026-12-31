@@ -112,10 +112,10 @@ describe("Diff placement settings menu", () => {
       </>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Diff Options" }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     const move = await screen.findByRole("menuitem", { name: "Show Diff in Separate Window" });
     expect(move.querySelector("[data-menu-icon] svg")).not.toBeNull();
-    expect(move.previousElementSibling).toHaveTextContent("Synchronize Scrolling");
+    expect(move.nextElementSibling?.nextElementSibling).toHaveTextContent("Show Whitespaces");
     expect(move.nextElementSibling).toHaveAttribute("role", "separator");
     expect(screen.queryByText("Show Diff in Editor Tab")).toBeNull();
     fireEvent.click(move);
@@ -189,7 +189,7 @@ describe("Diff placement settings menu", () => {
     );
     const view = EditorView.findFromDOM(await screen.findByText("original"))!;
     act(() => view.dispatch({ changes: { from: 0, to: 8, insert: "draft" } }));
-    fireEvent.click(screen.getByRole("button", { name: "Diff Options" }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Show Diff in Separate Window" }));
     await waitFor(() => expect(snapshot).toHaveBeenCalled());
     expect(view.state.doc.toString()).toBe("draft");

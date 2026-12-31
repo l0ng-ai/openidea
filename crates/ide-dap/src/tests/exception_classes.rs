@@ -152,3 +152,220 @@ async fn nothing_is_sent_before_the_jvm_is_known() {
     start(&h, java_config("launch"), &armer).await;
     assert!(armer.lists().is_empty());
 }
+
+fn exception_requests(h: &Harness) -> Vec<Value> {
+    requests(h, "setExceptionBreakpoints")
+}
+
+fn java_analyzer() -> LaunchConfig {
+    LaunchConfig { adapter: adapter::JAVA_ANALYZER.into(), ..config() }
+}
+
+#[tokio::test]
+async fn java_analyzer_takes_the_list_as_exception_options() {
+    let h = analyzer_harness();
+    turn_uncaught(&h, false).await;
+    let list = vec![
+        class_bp("a", "com.acme.Boom"),
+        ExceptionClassBreakpoint { caught: false, ..class_bp("b", "com.acme.Late") },
+        ExceptionClassBreakpoint { enabled: false, ..class_bp("c", "com.acme.Off") },
+        ExceptionClassBreakpoint { caught: false, uncaught: false, ..class_bp("d", "com.acme.Never") },
+    ];
+    h.manager.set_exception_class_breakpoints(list).await;
+    h.start(java_analyzer()).await.unwrap();
+    assert_eq!(
+        exception_requests(&h),
+        [json!({
+            "filters": [],
+            "exceptionOptions": [
+                { "path": [{ "names": ["com.acme.Boom"] }], "breakMode": "always" },
+                { "path": [{ "names": ["com.acme.Late"] }], "breakMode": "unhandled" },
+            ],
+        })]
+    );
+
+    h.manager.set_exception_class_breakpoints(vec![]).await;
+    let last = exception_requests(&h).pop().unwrap();
+    assert_eq!(last, json!({ "filters": [] }), "each request replaces the last: this takes them down");
+}
+
+#[tokio::test]
+async fn any_exception_stops_a_java_analyzer_session_too() {
+    let h = analyzer_harness();
+    h.start(java_analyzer()).await.unwrap();
+    let choose = |any: bool, own: bool| {
+        BTreeMap::from([("java-debug:uncaught".to_owned(), any), ("java-analyzer:uncaught".to_owned(), own)])
+    };
+    for (any, own, sent) in [
+        (true, false, json!(["uncaught"])),
+        (false, true, json!(["uncaught"])),
+        (true, true, json!(["uncaught"])),
+        (false, false, json!([])),
+    ] {
+        h.manager.set_exception_breakpoints(choose(any, own), BTreeMap::new()).await.unwrap();
+        assert_eq!(exception_requests(&h).last().unwrap()["filters"], sent, "any {any}, own {own}");
+    }
+}
+
+fn analyzer_harness() -> Harness {
+    harness(Script { exception_options: true, ..Script::default() })
+}
+
+fn caught_only(id: &str, class_name: &str) -> ExceptionClassBreakpoint {
+    ExceptionClassBreakpoint { uncaught: false, ..class_bp(id, class_name) }
+}
+
+fn filtered(id: &str, class_name: &str, pattern: &str) -> ExceptionClassBreakpoint {
+    ExceptionClassBreakpoint { class_filters: vec![pattern.into()], ..class_bp(id, class_name) }
+}
+
+const CAUGHT_ONLY: &str =
+    "Caught-only exception breakpoints are not supported by java-analyzer, which stops at uncaught exceptions too";
+const FILTERS: &str = "Exception breakpoints with class filters are not supported by java-analyzer";
+
+/// `uncaught` is on by default in the fake adapter.
+async fn turn_uncaught(h: &Harness, on: bool) {
+    let choices = BTreeMap::from([("java-analyzer:uncaught".to_owned(), on)]);
+    h.manager.set_exception_breakpoints(choices, BTreeMap::new()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_class_breakpoint_leaves_the_all_exception_filters_alone() {
+    let h = analyzer_harness();
+    turn_uncaught(&h, false).await;
+    h.manager.set_exception_class_breakpoints(vec![class_bp("a", "com.acme.Boom")]).await;
+    h.start(java_analyzer()).await.unwrap();
+    let boom = json!([{ "path": [{ "names": ["com.acme.Boom"] }], "breakMode": "always" }]);
+    assert_eq!(exception_requests(&h), [json!({ "filters": [], "exceptionOptions": boom })]);
+    turn_uncaught(&h, true).await;
+    assert_eq!(exception_requests(&h)[1], json!({ "filters": ["uncaught"], "exceptionOptions": boom }));
+}
+
+/// A caught-only class sent next to "Any exception" on Caught would stop at uncaught ones for nothing.
+#[tokio::test]
+async fn only_what_any_exception_leaves_out_is_sent() {
+    let h = analyzer_harness();
+    let choices = |caught, uncaught| {
+        BTreeMap::from([
+            ("java-debug:caught".to_owned(), caught),
+            ("java-debug:uncaught".to_owned(), uncaught),
+            ("java-analyzer:uncaught".to_owned(), false),
+        ])
+    };
+    h.manager.set_exception_breakpoints(choices(true, false), BTreeMap::new()).await.unwrap();
+    let list = vec![caught_only("a", "a.Caught"), class_bp("b", "a.Both")];
+    h.manager.set_exception_class_breakpoints(list).await;
+    h.start(java_analyzer()).await.unwrap();
+    let both = |mode: &str| json!({ "path": [{ "names": ["a.Both"] }], "breakMode": mode });
+    let caught = json!({ "filters": ["caught"], "exceptionOptions": [both("unhandled")] });
+    assert_eq!(exception_requests(&h), [caught]);
+    assert_eq!(console_lines(&h), [""; 0]);
+    h.manager.set_exception_breakpoints(choices(true, true), BTreeMap::new()).await.unwrap();
+    assert_eq!(exception_requests(&h)[1], json!({ "filters": ["uncaught", "caught"] }));
+}
+
+#[tokio::test]
+async fn what_java_analyzer_cannot_honour_is_said_once_per_setting() {
+    let h = analyzer_harness();
+    turn_uncaught(&h, false).await;
+    let list = vec![caught_only("a", "a.Caught"), filtered("b", "a.Filtered", "com.acme.*")];
+    h.manager.set_exception_class_breakpoints(list.clone()).await;
+    h.start(java_analyzer()).await.unwrap();
+    assert_eq!(
+        exception_requests(&h)[0]["exceptionOptions"],
+        json!([{ "path": [{ "names": ["a.Caught"] }], "breakMode": "always" }]),
+        "the one with filters is left out"
+    );
+    let said = [format!("{FILTERS}: a.Filtered\n"), format!("{CAUGHT_ONLY}: a.Caught\n")];
+    assert_eq!(console_lines(&h), said);
+
+    h.manager.set_exception_class_breakpoints(list).await;
+    turn_uncaught(&h, false).await;
+    assert_eq!(console_lines(&h).len(), 2, "nothing changed");
+    h.manager.set_exception_class_breakpoints(vec![filtered("b", "a.Filtered", "org.*")]).await;
+    assert_eq!(console_lines(&h)[2..], [format!("{FILTERS}: a.Filtered\n")], "other filters");
+    let list = vec![filtered("b", "a.One", "a.*"), filtered("c", "a.Two", "a.*"), filtered("d", "a.One", "b.*")];
+    h.manager.set_exception_class_breakpoints(list).await;
+    assert_eq!(console_lines(&h)[3..], [format!("{FILTERS}: a.One, a.Two\n")]);
+}
+
+#[tokio::test]
+async fn nothing_is_said_when_the_session_stops_as_asked_anyway() {
+    let h = analyzer_harness();
+    // Uncaught exceptions of every class stop already.
+    h.manager.set_exception_class_breakpoints(vec![caught_only("a", "a.Caught")]).await;
+    h.start(java_analyzer()).await.unwrap();
+    assert_eq!(console_lines(&h), [""; 0]);
+
+    // The same class without filters, or a breakpoint that is off.
+    let off = ExceptionClassBreakpoint { enabled: false, ..filtered("d", "a.Off", "com.*") };
+    let list = vec![filtered("b", "a.Twice", "com.*"), class_bp("c", "a.Twice"), off];
+    h.manager.set_exception_class_breakpoints(list).await;
+    assert_eq!(console_lines(&h), [""; 0]);
+    assert_eq!(
+        exception_requests(&h).last().unwrap()["exceptionOptions"],
+        json!([{ "path": [{ "names": ["a.Twice"] }], "breakMode": "always" }]),
+        "only the filtered one is left out"
+    );
+}
+
+#[tokio::test]
+async fn a_java_analyzer_without_exception_options_says_so() {
+    let h = harness(Script::default());
+    h.manager.set_exception_class_breakpoints(vec![class_bp("a", "a.Boom")]).await;
+    h.start(java_analyzer()).await.unwrap();
+    assert_eq!(exception_requests(&h), [json!({ "filters": ["uncaught"] })]);
+    let text = "Exception breakpoints on a chosen class are not supported by this version of java-analyzer: a.Boom\n";
+    assert_eq!(console_lines(&h), [text]);
+}
+
+#[tokio::test]
+async fn other_adapters_get_the_request_they_always_got() {
+    for name in ["java-debug", "js-debug", "netcoredbg", "codelldb"] {
+        let h = analyzer_harness();
+        h.manager.set_exception_class_breakpoints(vec![caught_only("a", "a.Boom")]).await;
+        let choices = BTreeMap::from([("java-debug:raised".to_owned(), true)]);
+        h.manager.set_exception_breakpoints(choices.clone(), BTreeMap::new()).await.unwrap();
+        h.start(LaunchConfig { adapter: name.into(), ..config() }).await.unwrap();
+        h.manager.set_exception_class_breakpoints(vec![class_bp("a", "a.Other")]).await;
+        let filters = if name == "java-debug" { json!(["raised", "uncaught"]) } else { json!(["uncaught"]) };
+        assert_eq!(exception_requests(&h), [json!({ "filters": filters })], "{name}");
+        assert_eq!(console_lines(&h), [""; 0], "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_request_does_not_fail_the_start() {
+    let h = harness(Script { exception_options: true, refuse_exception_breakpoints: true, ..Script::default() });
+    h.manager.set_exception_class_breakpoints(vec![class_bp("a", "a.Boom")]).await;
+    h.start(java_analyzer()).await.unwrap();
+    assert!(h.commands().contains(&"configurationDone".to_owned()));
+}
+
+#[tokio::test]
+async fn what_changes_while_the_session_starts_reaches_it() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let h = Arc::new(harness(Script {
+        exception_options: true,
+        java_resume_during_request: Some(("configurationDone", release.clone())),
+        ..Script::default()
+    }));
+    let starting = tokio::spawn({
+        let h = h.clone();
+        async move { h.start(java_analyzer()).await.unwrap() }
+    });
+    // Sent while `configurationDone` waits for its answer.
+    h.wait_event(|e| matches!(e, DebugEvent::Continued { .. })).await;
+    let choices = BTreeMap::from([("java-debug:caught".into(), true), ("java-analyzer:uncaught".into(), false)]);
+    // The changes are polled first: they are made before the start goes on.
+    let change = async {
+        tokio::join!(
+            h.manager.set_exception_class_breakpoints(vec![class_bp("a", "a.Boom")]),
+            h.manager.set_exception_breakpoints(choices, BTreeMap::new()),
+        )
+    };
+    let (_, ()) = tokio::join!(change, async { release.notify_one() });
+    starting.await.unwrap();
+    let boom = json!([{ "path": [{ "names": ["a.Boom"] }], "breakMode": "unhandled" }]);
+    assert_eq!(exception_requests(&h).last(), Some(&json!({ "filters": ["caught"], "exceptionOptions": boom })));
+}

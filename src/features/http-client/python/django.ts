@@ -15,6 +15,7 @@ import {
   normalizePath,
   position,
   statementEnd,
+  type FindModule,
   type PythonFile,
   type PythonRoute,
   type Span,
@@ -27,7 +28,7 @@ const CLASS_HEADER = /^class[ \t]+\w+/m;
 const CLASS_METHOD = /^[ \t]+(?:async[ \t]+)?def[ \t]+\w+[ \t]*\(/m;
 
 /** Whether `file` might hold a Django or DRF route attributed to it. */
-function mayOwnDjangoRoute(file: PythonFile): boolean {
+export function mayOwnDjangoRoute(file: PythonFile): boolean {
   const { code, imports } = file;
   if (ROUTE_CALL.test(code) || REGISTER_CALL.test(code)) return true;
   if (CLASS_HEADER.test(code) && CLASS_METHOD.test(code)) return true;
@@ -62,6 +63,7 @@ export function djangoRoutes(
     return value === null ? null : [value];
   },
   only?: string,
+  modules?: FindModule,
 ): PythonRoute[] {
   const onlyFile = only === undefined ? undefined : files.find((f) => f.source.path === only);
   if (only !== undefined && (!onlyFile || !mayOwnDjangoRoute(onlyFile))) return [];
@@ -77,10 +79,10 @@ export function djangoRoutes(
   const including = new Set<PythonFile>();
   let computed = false;
 
-  const modules = moduleFinder(files);
-  const fileOf = (module: string, user: PythonFile) => modules(module, user).files.at(0);
+  const finder = modules ?? moduleFinder(files);
+  const fileOf = (module: string, user: PythonFile) => finder(module, user).files.at(0);
   let drf: ReturnType<typeof createDrf> | undefined;
-  const drfRoutes = () => (drf ??= createDrf(files, valueOf, valuesOf, only));
+  const drfRoutes = () => (drf ??= createDrf(files, valueOf, valuesOf, only, finder));
 
   /** What `name` is called where it is defined: `from django.urls import path as p`. */
   const original = (file: PythonFile, dotted: string) =>

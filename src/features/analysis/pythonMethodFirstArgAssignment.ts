@@ -16,6 +16,7 @@ import {
   type ProfileOverrides,
 } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { nodesNamed } from "./pythonNodes";
 import { isSuppressed, suppressControls } from "./pythonSuppression";
 import { latestSyntaxFacts, pythonSyntaxInspection, pythonSyntaxExtensions } from "./pythonSyntaxRunner";
 
@@ -196,32 +197,45 @@ export function methodFirstArgFindings(state: EditorState, tree?: Tree): MethodF
   const doc = state.doc;
   const findings: MethodFirstArgFinding[] = [];
 
-  const check = (start: SyntaxNode, targets: Target[]) => {
+  const firstParams = new Map<number, Target | null>();
+  const firstOf = (method: SyntaxNode) => {
+    let first = firstParams.get(method.from);
+    if (first === undefined) {
+      first = firstParam(method, doc);
+      firstParams.set(method.from, first);
+    }
+    return first;
+  };
+  const check = (method: SyntaxNode, targets: Target[]) => {
     if (!targets.length) return;
-    const method = wrappingMethod(start, doc);
-    if (!method) return;
-    const first = firstParam(method, doc);
+    const first = firstOf(method);
     if (!first) return;
     for (const target of targets) {
       if (target.name === first.name) findings.push({ from: target.from, to: target.to, name: target.name });
     }
   };
 
-  tree.iterate({
-    enter(ref) {
-      const node = ref.node;
-      if (ref.name === "AssignStatement") {
-        if (!hasError(node)) check(node, assignmentTargets(node, doc));
-      } else if (ref.name === "UpdateStatement") {
-        if (!hasError(node)) check(node, updateTargets(node, doc));
-      } else if (ref.name === "ForStatement") {
-        if (!hasError(node)) check(node, forTargets(node, doc));
-      } else if (ref.name === "FunctionDefinition" || ref.name === "ClassDefinition") {
-        const name = definitionName(node, doc);
-        if (name) check(node, [name]);
-      }
-    },
-  });
+  const visit = (node: SyntaxNode) => {
+    if (node.name === "AssignStatement" || node.name === "UpdateStatement" || node.name === "ForStatement") {
+      const method = wrappingMethod(node, doc);
+      if (!method || hasError(node)) return;
+      const targets =
+        node.name === "AssignStatement"
+          ? assignmentTargets(node, doc)
+          : node.name === "UpdateStatement"
+            ? updateTargets(node, doc)
+            : forTargets(node, doc);
+      check(method, targets);
+    } else if (node.name === "FunctionDefinition" || node.name === "ClassDefinition") {
+      const name = definitionName(node, doc);
+      if (!name) return;
+      const method = wrappingMethod(node, doc);
+      if (method) check(method, [name]);
+    }
+  };
+  for (const name of ["AssignStatement", "UpdateStatement", "ForStatement", "FunctionDefinition", "ClassDefinition"]) {
+    for (const node of nodesNamed(tree, name)) visit(node);
+  }
   return findings.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 

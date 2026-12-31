@@ -39,6 +39,7 @@ export const DEPLOYMENT_PAGES: PageSpec[] = [
             label: "Deployment servers",
             keywords: [
               "Connection",
+              "Visible only for this project",
               "Mappings",
               "Excluded Paths",
               "Root path",

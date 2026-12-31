@@ -549,6 +549,9 @@ struct Fetch {
     write_out: bool,
 }
 
+/// curl's "failed writing received data" exit, usually a full disk.
+const CURL_WRITE_ERROR: i32 = 23;
+
 /// curl's "a libcurl function was given a bad argument" exit.
 const CURL_BAD_ARGUMENT: i32 = 43;
 
@@ -566,6 +569,17 @@ fn curl_would_retry(status: std::process::ExitStatus, stderr: &str) -> bool {
         }),
         _ => false,
     }
+}
+
+/// The pause before the next of the two retries `--retry 2` would make (1 s, then 2 s, as curl
+/// waits), or `None` when curl would not retry the failure or both are used up.
+/// shortcut: ignores `Retry-After`, which curl honours.
+fn next_retry(retried: &mut u32, status: std::process::ExitStatus, stderr: &str) -> Option<Duration> {
+    if *retried >= 2 || !curl_would_retry(status, stderr) {
+        return None;
+    }
+    *retried += 1;
+    Some(Duration::from_secs(1 << (*retried - 1)))
 }
 
 /// Waits `pause`, or until `cancel` fires; the next attempt then reports the cancellation.
@@ -656,16 +670,10 @@ impl Http {
         })
     }
 
-    /// For a curl run with `--retry 0` ([`retry_reports_failures`]), the pause before the next of
-    /// the two retries `--retry 2` would make (1 s, then 2 s, as curl waits), or `None` when the
-    /// failure is not one curl retries, both are used up, or curl retries by itself.
-    /// shortcut: ignores `Retry-After`, which curl honours; only matters on curl 8.14.
+    /// [`next_retry`] for a curl run with `--retry 0` ([`retry_reports_failures`]); `None` when curl
+    /// retries by itself.
     fn retry_pause(&self, retried: &mut u32, status: std::process::ExitStatus, stderr: &str) -> Option<Duration> {
-        if self.retry || *retried >= 2 || !curl_would_retry(status, stderr) {
-            return None;
-        }
-        *retried += 1;
-        Some(Duration::from_secs(1 << (*retried - 1)))
+        if self.retry { None } else { next_retry(retried, status, stderr) }
     }
 
     /// Refuses every protocol but HTTPS, redirects included (this is the default).
@@ -952,9 +960,7 @@ impl Http {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
-        let mut url_path = dest.as_os_str().to_owned();
-        url_path.push(".url");
-        let url_path = std::path::PathBuf::from(url_path);
+        let url_path = url_sidecar(dest);
         if !std::fs::read_to_string(&url_path).is_ok_and(|previous| previous == url) {
             match std::fs::remove_file(dest) {
                 Ok(()) => {}
@@ -979,7 +985,7 @@ impl Http {
                 write_out = false;
                 continue;
             }
-            if let Some(wait) = self.retry_pause(&mut retried, status, &stderr) {
+            if let Some(wait) = next_retry(&mut retried, status, &stderr) {
                 pause(wait, cancel);
                 had_partial = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0) > 0;
                 continue;
@@ -992,6 +998,10 @@ impl Http {
             }
             if status.success() && http_code != 416 {
                 break;
+            }
+            if status.code() == Some(CURL_WRITE_ERROR) {
+                // Bytes to continue from are not worth keeping the disk full.
+                let _ = std::fs::remove_file(dest);
             }
             let message = format!("download of {url} failed: {}", redact_auth(stderr.trim(), token.as_deref()));
             return Err(IdeError::new(
@@ -1029,6 +1039,8 @@ impl Http {
         if write_out {
             cmd.args(["--write-out", "%{http_code}"]);
         }
+        // `download` retries: curl's own retry first throws away what the attempt received.
+        cmd.args(["--retry", "0"]);
         cmd.arg("-o").arg(dest).arg("--").arg(url);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| IdeError::unavailable(format!("cannot run curl: {e}")))?;
@@ -1064,6 +1076,13 @@ impl Http {
         child.stdout.take().expect("piped").read_to_string(&mut http_code)?;
         Ok((status, http_code.trim().parse().unwrap_or(0), err_t.join().unwrap_or_default(), token))
     }
+}
+
+/// The file next to a partial `dest` that names the URL its bytes came from.
+pub(crate) fn url_sidecar(dest: &Path) -> std::path::PathBuf {
+    let mut path = dest.as_os_str().to_owned();
+    path.push(".url");
+    path.into()
 }
 
 pub fn progress_event(bytes: u64, size: Option<u64>) -> InstallEvent {

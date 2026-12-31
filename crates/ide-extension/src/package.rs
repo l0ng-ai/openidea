@@ -391,6 +391,9 @@ pub struct IndexEntry {
     /// Where to read more: the manifest's homepage, else the registry's source repository.
     #[serde(default)]
     pub homepage: Option<String>,
+    /// Source repository URL from the registry (preserved even when `homepage` points to a docs site).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
     /// This version's release notes (the manifest's `change-notes`).
     #[serde(default)]
     pub notes: Option<String>,
@@ -809,6 +812,7 @@ mod tests {
             categories: Vec::new(),
             icon: None,
             homepage: None,
+            repository: None,
             notes: None,
             notes_locales: BTreeMap::new(),
             downloads: None,
@@ -860,6 +864,7 @@ mod tests {
         assert_eq!(serde_json::from_value::<IndexEntry>(json).unwrap(), entry("acme.a", "acme"));
         let full = IndexEntry {
             homepage: Some("https://example.com".into()),
+            repository: Some("https://github.com/acme/a".into()),
             notes: Some("Fixes".into()),
             downloads: Some(42),
             featured: true,

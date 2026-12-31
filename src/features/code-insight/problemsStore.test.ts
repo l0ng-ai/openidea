@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Diagnostic } from "@/bindings";
+import { emitLocalIdeEvent } from "@/platform/ipc";
 import { setLibraryRoots } from "@/editor/api";
 import { useProject } from "@/platform/project";
 import {
@@ -186,6 +187,8 @@ describe("diagnostics storm", () => {
   it("publishes a new map exactly when the content changed", () => {
     applyDiagnosticsEvent(path(1), "lsp", [d(1)]);
     const first = useProblems.getState();
+    applyDiagnosticsEvent(path(1), "lsp", [d(1)]); // same content again
+    expect(useProblems.getState()).toBe(first);
     applyDiagnosticsEvent(path(1), "other", []); // nothing to clear
     expect(useProblems.getState()).toBe(first);
 
@@ -200,6 +203,89 @@ describe("diagnostics storm", () => {
     expect(third.map).not.toBe(second.map);
     expect(third.map.has(path(2))).toBe(false);
     expect(third.counts).toEqual({ error: 1, warning: 0, info: 0, hint: 0 });
+  });
+
+  it("keeps the snapshot when an equal list is republished", () => {
+    const base: Diagnostic = { ...d(1), code: "E1", server: "pyright", unnecessary: false, deprecated: false };
+    applyDiagnosticsEvent(path(1), "lsp", [base]);
+    const first = useProblems.getState();
+    // Fresh objects with the same fields are equal; omitted flags equal false/null.
+    applyDiagnosticsEvent(path(1), "lsp", [{ ...base }]);
+    expect(useProblems.getState()).toBe(first);
+    applyDiagnosticsEvent(path(1), "lsp", [{ ...d(1), code: "E1", server: "pyright" }]);
+    expect(useProblems.getState()).toBe(first);
+    // A source-less item normalizes to its producer, so it equals the stored item.
+    applyDiagnosticsEvent(path(1), "lsp", [{ ...base, source: "lsp" }]);
+    expect(useProblems.getState()).toBe(first);
+
+    // Typo styling is part of the value: toggling it republishes, republishing it does not.
+    const typo = { ...base, typo: true } as Diagnostic;
+    applyDiagnosticsEvent(path(1), "lsp", [typo]);
+    const second = useProblems.getState();
+    expect(second).not.toBe(first);
+    applyDiagnosticsEvent(path(1), "lsp", [{ ...base, typo: true } as Diagnostic]);
+    expect(useProblems.getState()).toBe(second);
+    applyDiagnosticsEvent(path(1), "lsp", [base]);
+    expect(useProblems.getState()).not.toBe(second);
+
+    // Clearing a known source still publishes and removes the file.
+    applyDiagnosticsEvent(path(1), "lsp", []);
+    expect(useProblems.getState().map.has(path(1))).toBe(false);
+  });
+
+  it("publishes when any diagnostic field changes", () => {
+    const base: Diagnostic = { ...d(1), code: "E1", server: "pyright", unnecessary: true, deprecated: true };
+    const variants: [string, Diagnostic][] = [
+      ["start line", { ...base, range: { ...base.range, start: { line: 2, col: 0 } } }],
+      ["start col", { ...base, range: { ...base.range, start: { line: 1, col: 1 } } }],
+      ["end line", { ...base, range: { ...base.range, end: { line: 2, col: 1 } } }],
+      ["end col", { ...base, range: { ...base.range, end: { line: 1, col: 0 } } }],
+      ["severity", { ...base, severity: "warning" }],
+      ["message", { ...base, message: "other" }],
+      ["source", { ...base, source: "eslint" }],
+      ["code", { ...base, code: "E2" }],
+      ["server", { ...base, server: "basedpyright" }],
+      ["unnecessary", { ...base, unnecessary: false }],
+      ["deprecated", { ...base, deprecated: false }],
+      ["typo", { ...base, typo: true } as Diagnostic],
+    ];
+    applyDiagnosticsEvent(path(1), "lsp", [base]);
+    for (const [field, variant] of variants) {
+      const before = useProblems.getState();
+      applyDiagnosticsEvent(path(1), "lsp", [variant]);
+      expect(useProblems.getState(), field).not.toBe(before);
+      const changed = useProblems.getState();
+      applyDiagnosticsEvent(path(1), "lsp", [{ ...variant }]);
+      expect(useProblems.getState(), `${field} republish`).toBe(changed);
+    }
+  });
+
+  it("notifies no subscriber when a batch resends equal items", () => {
+    const batch = [
+      { producer: "first", items: [d(1)] },
+      { producer: "second", items: [d(2, "warning")] },
+    ];
+    applyDiagnosticsEvents(path(1), batch);
+    const before = useProblems.getState();
+    const listener = vi.fn();
+    const off = useProblems.subscribe(listener);
+    try {
+      applyDiagnosticsEvents(path(1), batch);
+    } finally {
+      off();
+    }
+    expect(listener).not.toHaveBeenCalled();
+    expect(useProblems.getState()).toBe(before);
+  });
+
+  it("republishing equal lists copies no entries", () => {
+    for (let i = 0; i < 100; i++) applyDiagnosticsEvent(path(i), "lsp", [d(i % 50)]);
+    const before = useProblems.getState();
+    const copied = entriesCopied(() => {
+      for (let i = 0; i < 100; i++) applyDiagnosticsEvent(path(i), "lsp", [d(i % 50)]);
+    });
+    expect(copied).toBe(0);
+    expect(useProblems.getState()).toBe(before);
   });
 });
 
@@ -341,4 +427,33 @@ describe("library sources", () => {
     expect([...useProblems.getState().map.keys()]).toEqual(["/p/main.swift"]);
     dispose();
   });
+});
+
+it("drops all sources for removed files and directories without clearing similarly named paths", () => {
+  clearProblems();
+  const off = installProblemsEvents();
+  try {
+    applyDiagnosticsEvent("/p/a.gd", "godot", [d(1)]);
+    applyDiagnosticsEvent("/p/a.gd", "local", [d(2, "warning")]);
+    applyDiagnosticsEvent("/p/src/sub/b.gd", "godot", [d(3)]);
+    applyDiagnosticsEvent("/p/src2/c.gd", "godot", [d(4, "info")]);
+    applyDiagnosticsEvent("vscode-notebook-cell:/p/nb/demo.ipynb#c1", "pyright", [d(5)]);
+    applyDiagnosticsEvent("C:/win/dir/d.gd", "godot", [d(6)]);
+    emitLocalIdeEvent({
+      type: "fsChanged",
+      created: [],
+      modified: [],
+      removed: ["/p/a.gd", "/p/src/", "/p/nb", "C:\\win\\dir"],
+    });
+    const { raw, map, counts } = useProblems.getState();
+    expect([...raw.keys()]).toEqual(["/p/src2/c.gd"]);
+    expect([...map.keys()]).toEqual(["/p/src2/c.gd"]);
+    expect(counts).toEqual({ error: 0, warning: 0, info: 1, hint: 0 });
+    const before = useProblems.getState();
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: ["/p/other"] });
+    expect(useProblems.getState()).toBe(before);
+  } finally {
+    off();
+    clearProblems();
+  }
 });

@@ -211,6 +211,42 @@ test("⌘⇧F12 hides all tool windows and restores them", async ({ workbench: p
   await expect(page.getByRole("region", { name: "Problems" })).toBeVisible();
 });
 
+for (const side of ["left", "right"] as const) {
+  test(`dragging the ${side} gap intersection resizes both tool windows`, async ({ workbench: page }) => {
+    if (side === "right") {
+      await page.evaluate(async () => {
+        const project = "/src/platform/project.ts";
+        const store = "/src/workbench/toolwindows/store.ts";
+        const { useProject } = await import(project);
+        const { settings } = useProject.getState();
+        useProject.setState({
+          settings: { ...settings, appearance: { ...settings?.appearance, widescreenToolWindows: true } },
+        });
+        (await import(store)).moveToolWindow("project", "right");
+      });
+    }
+    await page.keyboard.press("Meta+8");
+    const project = page.locator('[data-toolwindow="project"]');
+    const services = page.locator('[data-toolwindow="services"]');
+    await expect(services).toBeVisible();
+    const vertical = (await page.locator(`[data-gap="${side}"]`).boundingBox())!;
+    const horizontal = (await page.locator('[data-gap="bottom"]').boundingBox())!;
+    const x = vertical.x + vertical.width / 2;
+    const y = horizontal.y + horizontal.height / 2;
+    const sizes = async () => [(await project.boundingBox())!.width, (await services.boundingBox())!.height] as const;
+    const [width, height] = await sizes();
+    const dx = side === "left" ? 60 : -60;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y - 40, { steps: 4 });
+    expect(await sizes()).toEqual([width + 60, height + 40]);
+    await page.mouse.move(x - dx, y + 30, { steps: 4 });
+    await page.mouse.up();
+    expect(await sizes()).toEqual([width - 60, height - 30]);
+    await expect(page.locator("[data-drag-cursor-surface]")).toHaveCount(0);
+  });
+}
+
 test("a tool window resize keeps its cursor over other controls until release", async ({ workbench: page }) => {
   const gap = page.locator('[data-gap="left"]');
   const box = (await gap.boundingBox())!;

@@ -20,6 +20,7 @@ import {
   isValidElement,
   useContext,
   useEffect,
+  useId,
   useImperativeHandle,
   useRef,
   useState,
@@ -30,6 +31,7 @@ import {
 import { useFormFactor } from "@/platform/formFactor";
 import { tx } from "@/platform/i18n";
 import { lockDragCursor } from "./dragCursor";
+import { PopupDocument } from "./popupDocument";
 import styles from "./Splitter.module.css";
 
 const SplitResetContext = createContext<((handle: HTMLElement, defaultHandled: boolean) => void) | null>(null);
@@ -125,6 +127,11 @@ export function SplitGroup({
     },
     [rest.disabled, saveLayout],
   );
+  // The library listens for drags on the document the group was mounted in. A tool window's panel
+  // moves to a window of its own afterwards; another id registers the group again, in the new document.
+  const doc = useContext(PopupDocument);
+  const fallbackId = useId();
+  const id = doc && doc !== document ? `${rest.id ?? fallbackId}-detached` : rest.id;
   const phone = useFormFactor((s) => s.formFactor === "phone");
   if (phone && (rest.orientation ?? "horizontal") === "horizontal") {
     return <PhoneSplit className={clsx(styles.group, className)}>{rest.children}</PhoneSplit>;
@@ -134,6 +141,7 @@ export function SplitGroup({
       <Group
         className={clsx(styles.group, className)}
         {...rest}
+        id={id}
         disableCursor
         groupRef={group}
         onLayoutChange={onLayoutChange}
@@ -247,6 +255,7 @@ export function SplitHandle({
         if (event.currentTarget.dataset.separator === "active") {
           release.current ??= lockDragCursor(
             event.currentTarget.getAttribute("aria-orientation") === "vertical" ? "col-resize" : "row-resize",
+            event.currentTarget.ownerDocument,
           );
         }
       }}

@@ -34,8 +34,10 @@ const backend = vi.hoisted(() => ({
   releaseCursor: vi.fn(),
   cancel: vi.fn(),
   applyEdits: vi.fn(),
+  editStatements: vi.fn(),
   openDdl: vi.fn(),
   completion: {} as Record<string, unknown>,
+  loadSources: vi.fn(async () => {}),
 }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -50,6 +52,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       dbTablePage: backend.page,
       dbCatalogTablePage: backend.catalogPage,
       dbApplyEdits: backend.applyEdits,
+      dbEditStatements: backend.editStatements,
     },
   };
 });
@@ -64,10 +67,10 @@ vi.mock("./store", async (original) => {
     openDdl: backend.openDdl,
     prefetchDdl: vi.fn(),
     loadCompletion: vi.fn(),
-    useDatabase: {
-      ...actual.useDatabase,
+    loadSources: backend.loadSources,
+    useDatabase: Object.assign((select: never) => actual.useDatabase(select), actual.useDatabase, {
       getState: () => ({ ...actual.useDatabase.getState(), completion: backend.completion }),
-    },
+    }),
   };
 });
 
@@ -158,7 +161,39 @@ describe("table editor capabilities", () => {
       500,
     );
     expect(backend.page).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Add Row" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Add Row" })).toBeDisabled();
+  });
+
+  it("keeps the edit buttons in the toolbar, disabled, when the table cannot be read", async () => {
+    backend.driver = "postgres";
+    backend.page.mockResolvedValue({ status: "error", error: { kind: "other", message: "connection refused" } });
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "shop", "orders")} />);
+    });
+    const toolbar = within(await screen.findByRole("toolbar", { name: "Table actions" }));
+    const names = ["Add Row", "Delete Rows", "Revert", "Submit", "Search"];
+    const buttons = toolbar.getAllByRole("button").filter((b) => names.includes(b.getAttribute("aria-label") ?? ""));
+    expect(buttons.map((b) => [b.getAttribute("aria-label"), b.hasAttribute("disabled")])).toEqual([
+      ["Add Row", true],
+      ["Delete Rows", true],
+      ["Revert", true],
+      ["Submit", true],
+      ["Search", false],
+    ]);
+  });
+
+  it("adds no row while the error of a failed reload is in place of the rows", async () => {
+    backend.driver = "postgres";
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "shop", "orders")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    const add = screen.getByRole("button", { name: "Add Row" });
+    expect(add).toBeEnabled();
+    backend.page.mockResolvedValue({ status: "error", error: { kind: "other", message: "connection refused" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Reload Page" })));
+    expect(screen.queryByRole("grid")).toBeNull();
+    expect(add).toBeDisabled();
   });
 
   it.each(["clickhouse", "jdbc"] as const)(
@@ -171,8 +206,8 @@ describe("table editor capabilities", () => {
       const cell = await screen.findByRole("gridcell", { name: "Ann" });
       fireEvent.doubleClick(cell);
       expect(screen.queryByRole("textbox", { name: "Edit name" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Add Row" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Add Row" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled();
       expect(
         screen.getByText(
           driver === "jdbc"
@@ -651,6 +686,31 @@ describe("pasting Copy as INSERT into a new row", () => {
         ],
       },
     ]);
+  });
+
+  it("previews the statements the backend writes for the changes, or says why it has none", async () => {
+    const previousNotifications = notifications();
+    const notify = vi.fn();
+    provideNotificationService({ notify });
+    await open();
+    const preview = screen.getByRole("button", { name: "Preview Pending Changes" });
+    expect(preview).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+    const message = "Oracle needs at least one column value to insert";
+    backend.editStatements.mockResolvedValue({ status: "error", error: { kind: "invalid", message } });
+    await act(async () => fireEvent.click(preview));
+    expect(backend.editStatements).toHaveBeenLastCalledWith("source", "public", "users", [
+      { kind: "insert", values: [] },
+    ]);
+    expect(useDatabase.getState().dialog).toBeNull();
+    expect(notify.mock.calls.map(([n]) => [n.title, n.body])).toEqual([["Cannot preview the changes", message]]);
+    provideNotificationService(previousNotifications);
+
+    const statements = [`INSERT INTO "public"."users" DEFAULT VALUES`];
+    backend.editStatements.mockResolvedValue({ status: "ok", data: statements });
+    await act(async () => fireEvent.click(preview));
+    expect(useDatabase.getState().dialog).toEqual({ kind: "pendingChanges", statements });
+    expect(backend.applyEdits).not.toHaveBeenCalled();
   });
 
   it("keeps omitted columns out of Submit and preserves empty strings apart from NULL", async () => {
@@ -1314,6 +1374,80 @@ describe("go to related rows (#9089)", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Go to Related Rows" }));
     expect(await screen.findAllByRole("menuitem", { name: "orders (id)" })).toHaveLength(1);
     expect(screen.getAllByRole("menuitem", { name: "orders (customer_id)" })).toHaveLength(1);
+  });
+
+  it("reads the data sources, and with them the virtual foreign keys, for a tab restored before them", async () => {
+    backend.page.mockResolvedValue({ status: "ok", data: orders });
+    backend.loadSources.mockClear();
+    render(<TableEditor input={tableInput("source", "public", "orders")} />);
+    await screen.findByRole("gridcell", { name: "42" });
+    expect(backend.loadSources).toHaveBeenCalledOnce();
+  });
+
+  it("follows virtual foreign keys in both directions", async () => {
+    backend.driver = "postgres";
+    const key = (table: string, column: string, refTable: string) => ({
+      schema: "public",
+      table,
+      columns: [column],
+      refSchema: "public",
+      refTable,
+      refColumns: ["id"],
+    });
+    const column = (name: string) => ({
+      name,
+      dataType: "int4",
+      nullable: true,
+      primaryKey: false,
+      hasDefault: false,
+      comment: null,
+    });
+    const model = (name: string, ...columns: string[]) => ({
+      schema: "public",
+      name,
+      kind: "table",
+      columns: columns.map(column),
+    });
+    backend.completion = {
+      source: {
+        defaultSchema: "public",
+        tables: [model("orders", "id", "customer_id"), model("customers", "id"), model("invoices", "id", "order_id")],
+        foreignKeys: [],
+      },
+    };
+    backend.page.mockResolvedValue({
+      status: "ok",
+      data: { ...orders, details: { ...orders.details, foreignKeys: [] } },
+    });
+    useDatabase.setState({
+      sources: [
+        {
+          id: "source",
+          virtualForeignKeys: [
+            key("orders", "customer_id", "customers"),
+            key("orders", "customer_id", "dropped"),
+            key("invoices", "order_id", "orders"),
+          ],
+        },
+      ],
+    });
+    try {
+      render(
+        <>
+          <TableEditor input={tableInput("source", "public", "orders")} />
+          <ContextMenuHost />
+        </>,
+      );
+      const cell = await screen.findByRole("gridcell", { name: "42" });
+      fireEvent.mouseDown(cell, { button: 0 });
+      fireEvent.contextMenu(cell);
+      fireEvent.click(screen.getByRole("menuitem", { name: "Go to Related Rows" }));
+      expect(await screen.findByRole("menuitem", { name: "customers (id)" })).toBeInTheDocument();
+      expect(screen.getByRole("menuitem", { name: "invoices (order_id)" })).toBeInTheDocument();
+      expect(screen.queryByRole("menuitem", { name: "dropped (id)" })).toBeNull();
+    } finally {
+      useDatabase.setState({ sources: [] });
+    }
   });
 
   it("opens related rows at the selected cell with the assigned shortcut and navigates by keyboard", async () => {

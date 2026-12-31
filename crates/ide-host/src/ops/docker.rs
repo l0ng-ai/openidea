@@ -153,6 +153,13 @@ pub async fn docker_remove(
     host.blocking(move || ide_docker::remove(&endpoint, object, &ids, force)).await
 }
 
+/// Creates a network or volume.
+#[command(trust = trusted)]
+pub async fn docker_create(host: &Host, endpoint: DockerEndpoint, object: DockerObject, name: String) -> IdeResult<()> {
+    let endpoint = resolve(host, endpoint).await?;
+    host.blocking(move || ide_docker::create(&endpoint, object, &name)).await
+}
+
 /// Pretty-printed `docker inspect` JSON.
 #[command(trust = trusted)]
 pub async fn docker_inspect(
@@ -485,6 +492,7 @@ ide_command::domain!(
     docker_container_stats,
     docker_container_stats_stream,
     docker_container_top,
+    docker_create,
     docker_devcontainer_set_limits,
     docker_devcontainer_status,
     docker_disconnect,

@@ -1,6 +1,8 @@
 //! Data sources: per-project connection settings in `.openidea/data-sources.toml`, and
 //! global ones (IDEA's Make Global: listed in every project) in `data-sources.toml` of the
-//! app data directory. Project folder grouping is in `.openidea/data-source-folders.toml`.
+//! app data directory. Data source folders live in `.openidea/data-source-folders.toml`
+//! and, for folders holding global data sources, in `data-source-folders.toml` of the app
+//! data directory (shared by every project).
 //! Passwords never go there: saved ones live in [`crate::secrets`],
 //! the others only in memory for the session.
 
@@ -83,6 +85,7 @@ pub enum DbAuth {
     UserPassword,
     /// The signed-in Windows account (SQL Server integrated security, Windows only).
     Windows,
+    Pgpass,
 }
 
 fn is_default_auth(auth: &DbAuth) -> bool {
@@ -287,6 +290,21 @@ pub struct DbProperty {
     pub value: String,
 }
 
+/// A foreign key the user declared: the database has none, so only the IDE follows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DbVirtualForeignKey {
+    /// Database of the server both tables are in; empty: the one the data source connects to.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub database: String,
+    pub schema: String,
+    pub table: String,
+    pub columns: Vec<String>,
+    pub ref_schema: String,
+    pub ref_table: String,
+    pub ref_columns: Vec<String>,
+}
+
 /// How a Snowflake data source signs in. The data source's one saved secret is what the
 /// method needs: the private key's passphrase, the password, or the token.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -413,6 +431,9 @@ pub struct DataSource {
     pub snowflake: Option<DbSnowflake>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duck_lake: Option<DbDuckLake>,
+    /// Kept as declared, even when a table or column they name is not there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub virtual_foreign_keys: Vec<DbVirtualForeignKey>,
     /// Stored app-wide and listed in every project. Implied by the file it is read from,
     /// so not written to it.
     pub global: bool,
@@ -456,6 +477,7 @@ impl Default for DataSource {
             properties: Vec::new(),
             snowflake: None,
             duck_lake: None,
+            virtual_foreign_keys: Vec::new(),
             global: false,
             plugin_owner: None,
             plugin_source_id: None,
@@ -657,18 +679,22 @@ impl DataSource {
         }
     }
 
-    pub(crate) fn same_except_visibility(&self, other: &Self) -> bool {
+    /// Whether connections opened with `self` can stay open with `other`: only visibility rules
+    /// and virtual foreign keys differ.
+    pub(crate) fn same_connection(&self, other: &Self) -> bool {
         if self == other {
             return true;
         }
         let introspection = other.introspection.clone().with_visibility_from(&self.introspection);
-        *self == Self { introspection, ..other.clone() }
+        let virtual_foreign_keys = self.virtual_foreign_keys.clone();
+        *self == Self { introspection, virtual_foreign_keys, ..other.clone() }
     }
 
     /// The settings to connect with: with [`DataSource::url_only`], host, port,
     /// database, user, SSL and driver properties come from the URL (properties
     /// of the Advanced tab still apply after the URL's).
     pub fn resolved(&self) -> IdeResult<DataSource> {
+        self.validate_pgpass()?;
         self.validate_duck_lake()?;
         if self.driver == DbDriver::Jdbc {
             if !self.url.starts_with("jdbc:") {
@@ -1033,17 +1059,15 @@ fn folders_version() -> u32 {
     1
 }
 
-/// The project's data source folders and their members.
-pub fn load_folders(root: &Path) -> IdeResult<Vec<DbSourceFolder>> {
-    let path = project_dir::path(root, FOLDERS_FILE);
-    let text = match std::fs::read_to_string(&path) {
+fn read_folders(path: &Path) -> IdeResult<Vec<DbSourceFolder>> {
+    let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
     let file: SourceFoldersFile =
         toml::from_str(&text).map_err(|e| IdeError::invalid(format!("{}: {e}", path.display())))?;
-    if file.version > 1 {
+    if file.version > folders_version() {
         return Err(IdeError::invalid(format!(
             "{}: folder format version {} is newer than this OpenIDEA",
             path.display(),
@@ -1053,10 +1077,7 @@ pub fn load_folders(root: &Path) -> IdeResult<Vec<DbSourceFolder>> {
     Ok(file.folders)
 }
 
-/// Replaces the project's data source folders after validating ids, parents and memberships.
-pub fn save_folders(root: &Path, folders: &[DbSourceFolder]) -> IdeResult<()> {
-    validate_folders(folders)?;
-    let path = project_dir::path(root, FOLDERS_FILE);
+fn write_folders(path: &Path, folders: &[DbSourceFolder]) -> IdeResult<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -1064,11 +1085,132 @@ pub fn save_folders(root: &Path, folders: &[DbSourceFolder]) -> IdeResult<()> {
     let text = toml::to_string_pretty(&file).map_err(|e| IdeError::internal(e.to_string()))?;
     let tmp = path.with_file_name(format!(".{FOLDERS_FILE}.{}.tmp", uuid::Uuid::new_v4()));
     std::fs::write(&tmp, text)?;
-    if let Err(e) = std::fs::rename(&tmp, &path) {
+    if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.into());
     }
     Ok(())
+}
+
+/// The project's data source folders and their members.
+pub fn load_folders(root: &Path) -> IdeResult<Vec<DbSourceFolder>> {
+    read_folders(&project_dir::path(root, FOLDERS_FILE))
+}
+
+/// Replaces the project's data source folders after validating ids, parents and memberships.
+pub fn save_folders(root: &Path, folders: &[DbSourceFolder]) -> IdeResult<()> {
+    validate_folders(folders)?;
+    write_folders(&project_dir::path(root, FOLDERS_FILE), folders)
+}
+
+/// The global data source folders stored in `dir` (the app data directory).
+pub fn load_global_folders(dir: &Path) -> IdeResult<Vec<DbSourceFolder>> {
+    read_folders(&dir.join(FOLDERS_FILE))
+}
+
+/// Saves the global data source folders in `dir`.
+pub fn save_global_folders(dir: &Path, folders: &[DbSourceFolder]) -> IdeResult<()> {
+    validate_folders(folders)?;
+    write_folders(&dir.join(FOLDERS_FILE), folders)
+}
+
+/// The ids of the global data sources in `dir`, including the ones this version can't read.
+fn global_source_ids(dir: &Path) -> IdeResult<HashSet<String>> {
+    let sources = load_global(dir)?.into_iter().map(|source| source.id);
+    Ok(sources.chain(skipped_global(dir).into_iter().map(|source| source.id)).collect())
+}
+
+/// Adds the parents of the folders in `ids`, and theirs, so that no folder is saved without its parent.
+fn with_parents(folders: &[DbSourceFolder], mut ids: HashSet<String>) -> HashSet<String> {
+    let mut next: Vec<String> = ids.iter().cloned().collect();
+    while let Some(id) = next.pop() {
+        let parent = folders.iter().find(|folder| folder.id == id).and_then(|folder| folder.parent.clone());
+        if let Some(parent) = parent
+            && ids.insert(parent.clone())
+        {
+            next.push(parent);
+        }
+    }
+    ids
+}
+
+/// The folders of the project at `root` and the app-wide ones in `global`. A folder can be in both
+/// files: each names the members of its own data sources. A project's file that puts a global data
+/// source in a folder is from an older version, or a colleague's: the folder is added to the app-wide
+/// file, and the project's, which may be under version control, stays as it is.
+pub fn load_all_folders(root: &Path, global: Option<&Path>) -> IdeResult<Vec<DbSourceFolder>> {
+    let project = load_folders(root)?;
+    let Some(dir) = global else { return Ok(project) };
+    let mut shared = load_global_folders(dir)?;
+    let mut folders = shared.clone();
+    // The app-wide file decides where a data source is when the two disagree.
+    let mut placed: HashSet<String> = shared.iter().flat_map(|folder| folder.sources.iter().cloned()).collect();
+    for mut folder in project {
+        folder.sources.retain(|id| placed.insert(id.clone()));
+        match folders.iter_mut().find(|existing| existing.id == folder.id) {
+            Some(existing) => existing.sources.extend(folder.sources),
+            None => folders.push(folder),
+        }
+    }
+    match global_source_ids(dir) {
+        Ok(ids) => {
+            let holding = folders.iter().filter(|folder| folder.sources.iter().any(|id| ids.contains(id)));
+            let holding = with_parents(&folders, holding.map(|folder| folder.id.clone()).collect());
+            let mut changed = false;
+            for folder in folders.iter().filter(|folder| holding.contains(&folder.id)) {
+                let sources = folder.sources.iter().filter(|id| ids.contains(*id));
+                match shared.iter_mut().find(|existing| existing.id == folder.id) {
+                    Some(existing) => {
+                        for id in sources {
+                            if !existing.sources.contains(id) {
+                                existing.sources.push(id.clone());
+                                changed = true;
+                            }
+                        }
+                    }
+                    None => {
+                        shared.push(DbSourceFolder { sources: sources.cloned().collect(), ..folder.clone() });
+                        changed = true;
+                    }
+                }
+            }
+            if changed && let Err(e) = write_folders(&dir.join(FOLDERS_FILE), &shared) {
+                tracing::warn!("saving global data source folders: {}", e.message);
+            }
+        }
+        Err(e) => tracing::warn!("global data sources: {}", e.message),
+    }
+    Ok(folders)
+}
+
+/// Replaces the data source folders: the app-wide file gets the folders that hold a global data source
+/// or were there before, with their global members; the project's file gets the others and those that
+/// hold data sources of the project, with these.
+pub fn save_all_folders(root: &Path, global: Option<&Path>, folders: &[DbSourceFolder]) -> IdeResult<()> {
+    validate_folders(folders)?;
+    let Some(dir) = global else { return save_folders(root, folders) };
+    let existing: HashSet<String> = load_global_folders(dir)?.into_iter().map(|folder| folder.id).collect();
+    let ids = global_source_ids(dir)?;
+    let part = |chosen: &dyn Fn(&DbSourceFolder) -> bool, member: &dyn Fn(&String) -> bool| -> Vec<DbSourceFolder> {
+        let chosen = folders.iter().filter(|folder| chosen(folder)).map(|folder| folder.id.clone()).collect();
+        let chosen = with_parents(folders, chosen);
+        folders
+            .iter()
+            .filter(|folder| chosen.contains(&folder.id))
+            .map(|folder| DbSourceFolder {
+                sources: folder.sources.iter().filter(|id| member(id)).cloned().collect(),
+                ..folder.clone()
+            })
+            .collect()
+    };
+    let shared =
+        part(&|f| existing.contains(&f.id) || f.sources.iter().any(|id| ids.contains(id)), &|id| ids.contains(id));
+    let is_shared = |id: &str| shared.iter().any(|folder| folder.id == id);
+    let own = part(&|f| !is_shared(&f.id) || f.sources.iter().any(|id| !ids.contains(id)), &|id| !ids.contains(id));
+    write_folders(&dir.join(FOLDERS_FILE), &shared)?;
+    let path = project_dir::path(root, FOLDERS_FILE);
+    // A project that has no folders of its own gets no file for the shared ones.
+    if own.is_empty() && !path.exists() { Ok(()) } else { write_folders(&path, &own) }
 }
 
 fn validate_folders(folders: &[DbSourceFolder]) -> IdeResult<()> {
@@ -1196,6 +1338,66 @@ mod tests {
     }
 
     #[test]
+    fn folders_of_global_sources_are_shared_and_the_project_file_keeps_its_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (project, other, app) = (tmp.path().join("project"), tmp.path().join("other"), tmp.path().join("app"));
+        for dir in [&project, &other, &app] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let shared = DataSource {
+            id: "shared".into(),
+            name: "Shared".into(),
+            driver: DbDriver::Postgres,
+            global: true,
+            ..Default::default()
+        };
+        save_global(&app, &[shared]).unwrap();
+        let folder = |id: &str, parent: Option<&str>, sources: &[&str]| DbSourceFolder {
+            id: id.into(),
+            name: id.to_uppercase(),
+            parent: parent.map(Into::into),
+            order: 0,
+            sources: sources.iter().map(|id| (*id).into()).collect(),
+        };
+        let saved = [
+            folder("local", None, &["one"]),
+            folder("company", None, &[]),
+            folder("team", Some("company"), &["shared", "two"]),
+        ];
+        save_folders(&project, &saved).unwrap();
+        let file = project_dir::path(&project, FOLDERS_FILE);
+        let text = std::fs::read_to_string(&file).unwrap();
+
+        // Written by an older version: the folder is shared from now on, and loading leaves the project's file alone.
+        assert_eq!(load_all_folders(&project, Some(&app)).unwrap(), saved);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        let everywhere = [folder("team", Some("company"), &["shared"]), folder("company", None, &[])];
+        let mut elsewhere = load_all_folders(&other, Some(&app)).unwrap();
+        elsewhere.sort_by(|a, b| b.id.cmp(&a.id));
+        assert_eq!(elsewhere, everywhere, "without the first project's sources, and with the parent");
+
+        // What another project changes keeps the first project's members, and leaves no file for a project without its own.
+        elsewhere[0].name = "Renamed".into();
+        save_all_folders(&other, Some(&app), &elsewhere).unwrap();
+        assert!(!project_dir::path(&other, FOLDERS_FILE).exists());
+        let merged = load_all_folders(&project, Some(&app)).unwrap();
+        let team = merged.iter().find(|f| f.id == "team").unwrap();
+        assert_eq!(
+            (team.name.as_str(), team.sources.as_slice()),
+            ("Renamed", &["shared".to_owned(), "two".into()][..])
+        );
+
+        // Saving splits the members; an emptied shared folder stays shared.
+        let mut next = merged;
+        next.iter_mut().find(|f| f.id == "team").unwrap().sources = vec!["two".into()];
+        save_all_folders(&project, Some(&app), &next).unwrap();
+        let team = |folders: Vec<DbSourceFolder>| folders.into_iter().find(|f| f.id == "team").map(|f| f.sources);
+        assert_eq!(team(load_global_folders(&app).unwrap()), Some(vec![]));
+        assert_eq!(team(load_folders(&project).unwrap()), Some(vec!["two".into()]));
+        assert_eq!(load_folders(&project).unwrap().len(), 3, "with the parent");
+    }
+
+    #[test]
     fn reads_configs_written_before_the_new_settings() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join(".openidea");
@@ -1259,9 +1461,38 @@ mod tests {
         assert_eq!(load(tmp.path()).unwrap(), vec![old.clone()]);
 
         let chosen = DataSource { jdk_home: "/opt/jdk-21".into(), ..old.clone() };
-        assert!(!old.same_except_visibility(&chosen));
+        assert!(!old.same_connection(&chosen));
         save(tmp.path(), std::slice::from_ref(&chosen)).unwrap();
         assert_eq!(load(tmp.path()).unwrap(), vec![chosen]);
+    }
+
+    #[test]
+    fn virtual_foreign_keys_are_optional_and_keep_the_connection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = DataSource { id: "a".into(), name: "a".into(), driver: DbDriver::Postgres, ..Default::default() };
+        save(tmp.path(), std::slice::from_ref(&old)).unwrap();
+        let file = project_dir::path(tmp.path(), FILE);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("virtualForeignKeys"));
+
+        let key = DbVirtualForeignKey {
+            schema: "shop".into(),
+            table: "audit".into(),
+            columns: vec!["actor".into()],
+            ref_schema: "shop".into(),
+            ref_table: "users".into(),
+            ref_columns: vec!["id".into()],
+            ..Default::default()
+        };
+        let elsewhere = DbVirtualForeignKey { database: "archive".into(), ..key.clone() };
+        let declared = DataSource { virtual_foreign_keys: vec![key, elsewhere], ..old.clone() };
+        save(tmp.path(), std::slice::from_ref(&declared)).unwrap();
+        assert_eq!(load(tmp.path()).unwrap(), vec![declared.clone()]);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(text.matches("[[data-source.virtualForeignKeys]]").count(), 2, "{text}");
+        assert_eq!(text.matches("database = \"archive\"").count(), 1, "{text}");
+
+        assert!(old.same_connection(&declared) && declared.same_connection(&old));
+        assert!(!old.same_connection(&DataSource { read_only: true, ..declared }));
     }
 
     #[test]

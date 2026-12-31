@@ -15,11 +15,16 @@
  * - Aliases such as `sizeof()` → `count()`, `join()` → `implode()`.
  * - `$a ? $a : $b` → `$a ?: $b`. PHP 5.3+.
  * - Redundant casts: `(int) (int) $x` → `(int) $x`, `(int) 5` → `5`.
+ * - `function () {…}` and `fn () => …` without `$this` → `static function …`. PHP 5.4+.
+ * - `$a !== null ? $a->b() : null` → `$a?->b()`. PHP 8.0+.
+ * - `Closure::fromCallable('strlen')` → `strlen(...)`. PHP 8.1+.
+ * - `implode($pieces, ',')` → `implode(',', $pieces)`, the order PHP 8 requires.
  *
  * Each is its own inspection with its own quick fix, also offered by Alt+Enter at the caret.
  * Only strict comparisons are rewritten (`strpos(…) == false` is also true at offset 0), only
  * global calls (`strpos` in any case or `\strpos`) with plain arguments (no spread, named
  * arguments or comments), and the compared string must be a literal whose length is known.
+ * A function that the file declares in a namespace or imports with `use function` is not global.
  * The checks read only the syntax tree.
  */
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
@@ -50,6 +55,14 @@ import {
   PHP_STR_FUNCTIONS_PRODUCER,
   PHP_TYPE_CAST_INSPECTION,
   PHP_TYPE_CAST_PRODUCER,
+  PHP_FIRST_CLASS_CALLABLE_INSPECTION,
+  PHP_FIRST_CLASS_CALLABLE_PRODUCER,
+  PHP_IMPLODE_ORDER_INSPECTION,
+  PHP_IMPLODE_ORDER_PRODUCER,
+  PHP_NULLSAFE_INSPECTION,
+  PHP_NULLSAFE_PRODUCER,
+  PHP_STATIC_CLOSURE_INSPECTION,
+  PHP_STATIC_CLOSURE_PRODUCER,
   applyProfile,
   enabledByDefault,
   inspectionProfile,
@@ -72,7 +85,11 @@ type Rule =
   | "combinedAssignment"
   | "aliasFunction"
   | "shortTernary"
-  | "redundantCast";
+  | "redundantCast"
+  | "staticClosure"
+  | "nullsafe"
+  | "firstClassCallable"
+  | "implodeOrder";
 
 const RULES: Record<Rule, { inspection: string; producer: string; intention: string; minLevel: number }> = {
   strFunctions: {
@@ -135,6 +152,30 @@ const RULES: Record<Rule, { inspection: string; producer: string; intention: str
     intention: "php.removeRedundantCast",
     minLevel: 0,
   },
+  staticClosure: {
+    inspection: PHP_STATIC_CLOSURE_INSPECTION,
+    producer: PHP_STATIC_CLOSURE_PRODUCER,
+    intention: "php.makeClosureStatic",
+    minLevel: 5.4,
+  },
+  nullsafe: {
+    inspection: PHP_NULLSAFE_INSPECTION,
+    producer: PHP_NULLSAFE_PRODUCER,
+    intention: "php.useNullsafeOperator",
+    minLevel: 8,
+  },
+  firstClassCallable: {
+    inspection: PHP_FIRST_CLASS_CALLABLE_INSPECTION,
+    producer: PHP_FIRST_CLASS_CALLABLE_PRODUCER,
+    intention: "php.useFirstClassCallable",
+    minLevel: 8.1,
+  },
+  implodeOrder: {
+    inspection: PHP_IMPLODE_ORDER_INSPECTION,
+    producer: PHP_IMPLODE_ORDER_PRODUCER,
+    intention: "php.swapImplodeArguments",
+    minLevel: 0,
+  },
 };
 
 const RULE_IDS = Object.keys(RULES) as Rule[];
@@ -149,6 +190,8 @@ export interface ModernCall {
   insert: string;
   /** A higher language level than the rule's that this rewrite needs. */
   minLevel?: number;
+  /** Names called without a leading `\`, before or after the rewrite, that must mean PHP's own functions. */
+  builtins?: string[];
 }
 
 const isOn = (rule: Rule) =>
@@ -186,6 +229,9 @@ function calleeOf(call: SyntaxNode, doc: Text): string | null {
   if (parts.length !== 2 || text(doc, parts[0]!) !== "\\" || parts[1]!.name !== "Name") return null;
   return text(doc, parts[1]!).toLowerCase();
 }
+
+/** `names` when `call` has no leading `\`, so that a namespace can give them another meaning. */
+const unqualified = (call: SyntaxNode, ...names: string[]) => (call.firstChild?.name === "Name" ? names : []);
 
 /** The plain arguments of `call`, with a trailing comma allowed; null with spread, named or missing ones. */
 function argumentsOf(call: SyntaxNode): SyntaxNode[] | null {
@@ -256,6 +302,7 @@ function strFunction(binary: SyntaxNode, doc: Text): ModernCall | null {
   let fn: string | null = null;
   let fnArgs: string[] = [];
   let not = false;
+  let measure: SyntaxNode | null = null;
   if (name === "strpos" && args.length === 2) {
     fnArgs = args.map((a) => text(doc, a));
     if (other.name === "Boolean" && text(doc, other).toLowerCase() === "false") {
@@ -275,6 +322,7 @@ function strFunction(binary: SyntaxNode, doc: Text): ModernCall | null {
       const sameNeedle =
         other.name === "VariableName" && strlen?.length === 1 && tokens(strlen[0]!, doc) === tokens(other, doc);
       if ((length && count === length) || sameNeedle) fn = "str_starts_with";
+      if (sameNeedle) measure = args[2]!;
     } else if (args.length === 2 && length && negativeInteger(args[1]!, doc) === length) {
       fn = "str_ends_with";
     }
@@ -292,6 +340,7 @@ function strFunction(binary: SyntaxNode, doc: Text): ModernCall | null {
     message: tx`'${original}()' can be replaced with '${fn}()'`,
     fix: tx`Replace with '${fn}()'`,
     insert,
+    builtins: [...unqualified(call, original, fn), ...(measure ? unqualified(measure, "strlen") : [])],
   };
 }
 
@@ -315,6 +364,7 @@ function dirnameFile(call: SyntaxNode, doc: Text): ModernCall | null {
     message: tx("'dirname(__FILE__)' can be replaced with '__DIR__'"),
     fix: tx("Replace with '__DIR__'"),
     insert,
+    builtins: unqualified(call, "dirname"),
   };
 }
 
@@ -429,6 +479,7 @@ function isNull(call: SyntaxNode, doc: Text): ModernCall | null {
     message: tx`'is_null(...)' can be replaced with '${op} null'`,
     fix: tx`Replace with '${op} null'`,
     insert: looseContext(node, doc) ? comparison : `(${comparison})`,
+    builtins: unqualified(call, "is_null"),
   };
 }
 
@@ -468,6 +519,7 @@ function getClass(call: SyntaxNode, doc: Text): ModernCall | null {
     fix: tx`Replace with '${insert}'`,
     insert,
     minLevel,
+    builtins: unqualified(call, "get_class"),
   };
 }
 
@@ -485,7 +537,7 @@ const POSTFIX = new Set(["SubscriptExpression", "MemberExpression", "ScopedExpre
 function typeCast(call: SyntaxNode, doc: Text): ModernCall | null {
   const name = calleeOf(call, doc);
   const type = name ? CASTS.get(name) : undefined;
-  if (!type) return null;
+  if (!name || !type) return null;
   const args = argumentsOf(call);
   if (args?.length !== 1) return null;
   const arg = args[0]!;
@@ -504,6 +556,7 @@ function typeCast(call: SyntaxNode, doc: Text): ModernCall | null {
     message: tx`'${name}()' can be replaced with a '(${type})' cast`,
     fix: tx`Replace with '(${type})' cast`,
     insert: operand ? `(${cast})` : cast,
+    builtins: unqualified(call, name),
   };
 }
 
@@ -573,7 +626,7 @@ const ALIASES = new Map([
 function aliasFunction(call: SyntaxNode, doc: Text): ModernCall | null {
   const alias = calleeOf(call, doc);
   const fn = alias ? ALIASES.get(alias) : undefined;
-  if (!fn || hasCommentOrError(call.firstChild!)) return null;
+  if (!alias || !fn || hasCommentOrError(call.firstChild!)) return null;
   const callee = call.firstChild!;
   const name = callee.name === "Name" ? callee : callee.lastChild!;
   return {
@@ -583,6 +636,7 @@ function aliasFunction(call: SyntaxNode, doc: Text): ModernCall | null {
     message: tx`'${alias}()' is an alias of '${fn}()'`,
     fix: tx`Replace with '${fn}()'`,
     insert: fn,
+    builtins: unqualified(call, alias, fn),
   };
 }
 
@@ -660,20 +714,252 @@ function redundantCast(node: SyntaxNode, doc: Text): ModernCall | null {
   };
 }
 
+/** Code that may read `$this`, which a static closure does not have. */
+function usesThis(node: SyntaxNode, doc: Text): boolean {
+  let found = false;
+  node.cursor().iterate((ref) => {
+    if (found) return false;
+    if (ref.name === "IncludeExpression" || ref.name === "RequireExpression") found = true;
+    else if (ref.name === "VariableName" && doc.sliceString(ref.from, ref.to).toLowerCase() === "$this") found = true;
+    return undefined;
+  });
+  return found;
+}
+
+/** The last part of a class name in lower case: `\App\Base` → `base`. */
+const shortName = (doc: Text, node: SyntaxNode | null | undefined) =>
+  node ? text(doc, node).toLowerCase().split("\\").at(-1)! : null;
+
+const CLASS_BODIES = new Set(["DeclarationList", "EnumBody"]);
+/** Static methods that PHP adds to enums. */
+const ENUM_METHODS = new Set(["cases", "from", "tryfrom"]);
+
+/** The body of the class whose `$this` a closure in an instance method or property hook has, else null. */
+function classOfThis(closure: SyntaxNode): SyntaxNode | null {
+  let member = closure.parent;
+  while (member && member.name !== "MethodDeclaration" && member.name !== "PropertyHook") {
+    if (member.name === "FunctionDefinition") return null;
+    member = member.parent;
+  }
+  if (!member || member.getChild("static")) return null;
+  let body = member.parent;
+  while (body && !CLASS_BODIES.has(body.name)) body = body.parent;
+  return body;
+}
+
+/**
+ * `parent::run()` and `self::run()` pass `$this` on when `run` is an instance method. Only a method that
+ * the class itself declares `static` is known not to need it.
+ */
+function callsWithThis(closure: SyntaxNode, doc: Text): boolean {
+  const body = classOfThis(closure);
+  const owner = body?.parent;
+  if (!body || !owner) return false;
+  const own = new Set(["self", "static", shortName(doc, owner.getChild("Name"))]);
+  const base = shortName(doc, owner.getChild("BaseClause")?.lastChild);
+  const isStatic = (name: string) =>
+    (body.name === "EnumBody" && ENUM_METHODS.has(name)) ||
+    body
+      .getChildren("MethodDeclaration")
+      .some((m) => m.getChild("static") && shortName(doc, m.getChild("Name")) === name);
+  let found = false;
+  closure.cursor().iterate(({ name, node }) => {
+    // `self` and `parent` mean another class in the body of an anonymous class.
+    if (found || CLASS_BODIES.has(name)) return false;
+    const callee = name === "CallExpression" ? node.firstChild : null;
+    if (callee?.name !== "ScopedExpression") return undefined;
+    const cls = callee.firstChild!;
+    if (cls.name !== "Name" && cls.name !== "QualifiedName") return undefined;
+    const target = shortName(doc, cls)!;
+    if (target === "parent" || target === base) found = true;
+    else if (own.has(target)) found = !isStatic(text(doc, callee.lastChild!).toLowerCase());
+    return undefined;
+  });
+  return found;
+}
+
+/** `function () {…}` → `static function () {…}` when the closure never needs `$this`. */
+function staticClosure(closure: SyntaxNode, doc: Text): ModernCall | null {
+  const keyword = closure.firstChild;
+  if (!keyword || (keyword.name !== "function" && keyword.name !== "fn")) return null;
+  if (hasCommentOrError(closure) || usesThis(closure, doc) || callsWithThis(closure, doc)) return null;
+  return {
+    rule: "staticClosure",
+    from: keyword.from,
+    to: keyword.to,
+    message: tx("Closure does not use '$this' and can be static"),
+    fix: tx("Make closure static"),
+    insert: `static ${text(doc, keyword)}`,
+  };
+}
+
+const isNullLiteral = (node: SyntaxNode | undefined) => node?.name === "null";
+
+/** `$a !== null ? $a->b() : null` → `$a?->b()`: the first `->` on `$a` becomes `?->`. */
+function nullsafe(ternary: SyntaxNode, doc: Text): ModernCall | null {
+  if (hasCommentOrError(ternary)) return null;
+  const parts = childrenOf(ternary);
+  if (parts.length !== 5 || text(doc, parts[1]!) !== "?" || text(doc, parts[3]!) !== ":") return null;
+  const [cond, , whenTrue, , whenFalse] = parts as SyntaxNode[];
+  if (cond!.name !== "BinaryExpression") return null;
+  const [left, opNode, right, ...extra] = childrenOf(cond!);
+  if (!left || !opNode || !right || extra.length) return null;
+  const op = text(doc, opNode);
+  if (op !== "!==" && op !== "===") return null;
+  const subject = isNullLiteral(right) ? left : isNullLiteral(left) ? right : null;
+  if (!subject || isNullLiteral(subject) || !TARGETS.has(subject.name) || !pure(subject)) return null;
+  const [value, empty] = op === "!==" ? [whenTrue!, whenFalse!] : [whenFalse!, whenTrue!];
+  if (!isNullLiteral(empty)) return null;
+  const same = tokens(subject, doc);
+  let arrow: SyntaxNode | null = null;
+  for (let node: SyntaxNode | null = value; node;) {
+    if (node.name === "MemberExpression") {
+      const object: SyntaxNode | null = node.firstChild;
+      if (object && tokens(object, doc) === same) {
+        if (object.nextSibling?.name === "->") arrow = object.nextSibling;
+        break;
+      }
+      node = object;
+    } else if (node.name === "CallExpression" || node.name === "SubscriptExpression") {
+      node = node.firstChild;
+    } else break;
+  }
+  if (!arrow) return null;
+  return {
+    rule: "nullsafe",
+    from: ternary.from,
+    to: ternary.to,
+    message: tx("Ternary can be replaced with '?->'"),
+    fix: tx("Replace with '?->'"),
+    insert: `${doc.sliceString(value.from, arrow.from)}?->${doc.sliceString(arrow.to, value.to)}`,
+  };
+}
+
+const IDENTIFIER = /^[A-Za-z_\x80-\uffff][\w\x80-\uffff]*$/;
+const CLASS_NAME = /^\\?[A-Za-z_\x80-\uffff][\w\x80-\uffff]*(?:\\[A-Za-z_\x80-\uffff][\w\x80-\uffff]*)*$/;
+
+/** The value of a string literal without escapes or interpolation, else null. */
+function plainString(node: SyntaxNode | undefined, doc: Text): string | null {
+  if (node?.name !== "String") return null;
+  const literal = text(doc, node);
+  return /^'[^'\\]*'$/.test(literal) || /^"[^"\\$]*"$/.test(literal) ? literal.slice(1, -1) : null;
+}
+
+/** The file declares a namespace or imports names, so a name from a string needs a leading `\`. */
+function resolvesNames(node: SyntaxNode): boolean {
+  let root = node;
+  while (root.parent) root = root.parent;
+  let found = false;
+  root.cursor().iterate((ref) => {
+    if (found) return false;
+    if (ref.name === "NamespaceDefinition" || ref.name === "NamespaceUseDeclaration") found = true;
+    return undefined;
+  });
+  return found;
+}
+
+/** A class name from a string, which is always fully qualified. */
+function qualified(name: string, node: SyntaxNode): string | null {
+  if (!CLASS_NAME.test(name) || /^(?:self|parent|static)$/i.test(name)) return null;
+  return name.startsWith("\\") || !resolvesNames(node) ? name : `\\${name}`;
+}
+
+/** The two elements of `[a, b]` or `array(a, b)`, else null. */
+function pairOf(array: SyntaxNode): [SyntaxNode, SyntaxNode] | null {
+  if (array.name !== "ArrayExpression") return null;
+  const list = array.getChild("ValueList") ?? array;
+  const items = childrenOf(list).filter((n) => !["[", "]", "(", ")", ",", "array"].includes(n.name));
+  return items.length === 2 && !items.some((n) => n.name === "ValuePair" || n.name === "SpreadElement")
+    ? [items[0]!, items[1]!]
+    : null;
+}
+
+/** The first-class callable syntax for the argument of `Closure::fromCallable()`, else null. */
+function callableSyntax(arg: SyntaxNode, doc: Text): string | null {
+  const name = plainString(arg, doc);
+  if (name !== null) {
+    const [cls, method, ...rest] = name.split("::");
+    if (rest.length) return null;
+    if (method === undefined) return qualified(cls!, arg) && `${qualified(cls!, arg)}(...)`;
+    const target = qualified(cls!, arg);
+    return target && IDENTIFIER.test(method) ? `${target}::${method}(...)` : null;
+  }
+  const pair = pairOf(arg);
+  if (!pair) return null;
+  const [target, methodNode] = pair;
+  const method = plainString(methodNode, doc);
+  if (method === null || !IDENTIFIER.test(method)) return null;
+  if (target.name === "VariableName" && text(doc, target) === "$this") return `$this->${method}(...)`;
+  if (target.name === "ScopedExpression" && target.lastChild?.name === "ClassMemberName") {
+    const cls = target.firstChild!;
+    const isClass = text(doc, target.lastChild).toLowerCase() === "class";
+    if (isClass && (cls.name === "Name" || cls.name === "QualifiedName")) return `${text(doc, cls)}::${method}(...)`;
+    return null;
+  }
+  const cls = plainString(target, doc);
+  const resolved = cls === null ? null : qualified(cls, arg);
+  return resolved ? `${resolved}::${method}(...)` : null;
+}
+
+/** `Closure::fromCallable('strlen')` → `strlen(...)`. */
+function firstClassCallable(call: SyntaxNode, doc: Text): ModernCall | null {
+  const callee = call.firstChild;
+  if (callee?.name !== "ScopedExpression" || hasCommentOrError(call)) return null;
+  const cls = callee.firstChild;
+  const member = callee.lastChild;
+  if (!cls || member?.name !== "ClassMemberName") return null;
+  if (!/^\\?closure$/i.test(text(doc, cls)) || text(doc, member).toLowerCase() !== "fromcallable") return null;
+  const args = argumentsOf(call);
+  const insert = args?.length === 1 ? callableSyntax(args[0]!, doc) : null;
+  if (!insert) return null;
+  return {
+    rule: "firstClassCallable",
+    from: call.from,
+    to: call.to,
+    message: tx("'Closure::fromCallable()' can be replaced with a first-class callable"),
+    fix: tx("Replace with first-class callable"),
+    insert,
+  };
+}
+
+/** `implode($pieces, ',')` → `implode(',', $pieces)`: PHP 8 removed the order with the separator last. */
+function implodeOrder(call: SyntaxNode, doc: Text): ModernCall | null {
+  const name = calleeOf(call, doc);
+  if (name !== "implode" && name !== "join") return null;
+  const args = argumentsOf(call);
+  if (args?.length !== 2) return null;
+  const [pieces, separator] = args as [SyntaxNode, SyntaxNode];
+  if (separator.name !== "String" || pieces.name === "String") return null;
+  return {
+    rule: "implodeOrder",
+    from: call.from,
+    to: call.to,
+    message: tx`'${name}()' takes the separator as its first argument`,
+    fix: tx("Swap arguments"),
+    insert: `${text(doc, call.firstChild!)}(${text(doc, separator)}, ${text(doc, pieces)})`,
+    builtins: unqualified(call, name),
+  };
+}
+
 function findingAt(node: SyntaxNode, doc: Text): ModernCall | null {
   switch (node.name) {
     case "BinaryExpression":
       return strFunction(node, doc);
     case "ConditionalExpression":
-      return issetCoalesce(node, doc) ?? shortTernary(node, doc);
+      return issetCoalesce(node, doc) ?? shortTernary(node, doc) ?? nullsafe(node, doc);
     case "CallExpression":
       return (
         dirnameFile(node, doc) ??
         isNull(node, doc) ??
         getClass(node, doc) ??
         typeCast(node, doc) ??
+        firstClassCallable(node, doc) ??
+        implodeOrder(node, doc) ??
         aliasFunction(node, doc)
       );
+    case "FunctionExpression":
+    case "ArrowFunction":
+      return staticClosure(node, doc);
     case "CastExpression":
       return redundantCast(node, doc);
     case "AssignmentExpression":
@@ -683,17 +969,116 @@ function findingAt(node: SyntaxNode, doc: Text): ModernCall | null {
   }
 }
 
+interface NamespacePart {
+  from: number;
+  to: number;
+  /** In lower case; empty for the global namespace. */
+  name: string;
+  /** What `use function` makes of a name, both in lower case and without a leading `\`. */
+  imports: Map<string, string>;
+}
+
+/** `namespace A;` up to the next one, or `namespace A {…}`. */
+function namespaceParts(tree: Tree, doc: Text): NamespacePart[] {
+  const parts: NamespacePart[] = [{ from: 0, to: doc.length, name: "", imports: new Map() }];
+  for (const node of childrenOf(tree.topNode)) {
+    if (node.name !== "NamespaceDefinition") continue;
+    const block = node.getChild("Block");
+    const name = node.getChild("QualifiedName") ?? node.getChild("Name");
+    if (!block) parts.at(-1)!.to = node.from;
+    parts.push({
+      from: node.to,
+      to: doc.length,
+      ...(block && { from: block.from, to: block.to }),
+      name: name ? text(doc, name).toLowerCase() : "",
+      imports: new Map(),
+    });
+  }
+  return parts;
+}
+
+/** Adds the functions that `use function A\b, c as d;` or `use A\{function b};` imports to `imports`. */
+function readImports(use: SyntaxNode, doc: Text, imports: Map<string, string>) {
+  const group = use.getChild("UseGroup");
+  const prefix = group ? doc.sliceString(use.getChild("NamespaceName")?.from ?? group.from, group.from) : "";
+  const functions = !!use.getChild("function");
+  const read = (names: SyntaxNode[]) => {
+    const [target, alias = target] = names;
+    if (!target || !alias) return;
+    const full = `${prefix}${text(doc, target)}`.replace(/\s/g, "").replace(/^\\/, "").toLowerCase();
+    imports.set(shortName(doc, alias)!, full);
+  };
+  const namesIn = (nodes: SyntaxNode[]) => nodes.filter((n) => n.name === "Name" || n.name === "QualifiedName");
+  if (group) {
+    for (const clause of group.getChildren("UseClause"))
+      if (functions || clause.getChild("function")) read(namesIn(childrenOf(clause)));
+  } else if (functions) {
+    let clause: SyntaxNode[] = [];
+    for (const node of childrenOf(use)) {
+      if (node.name !== ",") clause.push(node);
+      else {
+        read(namesIn(clause));
+        clause = [];
+      }
+    }
+    read(namesIn(clause));
+  }
+}
+
+/** Whether the unqualified function `name` at `pos` is one that the file declares or imports, not PHP's own. */
+function ownFunctions(tree: Tree, doc: Text): (name: string, pos: number) => boolean {
+  const parts = namespaceParts(tree, doc);
+  const partAt = (pos: number) => parts.findLast((part) => part.from <= pos && pos < part.to) ?? parts[0]!;
+  const declared = new Set<string>();
+  tree.iterate({
+    enter({ name, node }) {
+      if (name === "NamespaceUseDeclaration") readImports(node, doc, partAt(node.from).imports);
+      else if (name === "FunctionDefinition") {
+        const id = node.getChild("Name");
+        if (id) declared.add(`${partAt(node.from).name}\\${text(doc, id).toLowerCase()}`);
+      }
+    },
+  });
+  return (name, pos) => {
+    const part = partAt(pos);
+    const imported = part.imports.get(name);
+    if (imported !== undefined) return imported !== name;
+    // In the global namespace, a function named like PHP's own is a polyfill of it.
+    return !!part.name && declared.has(`${part.name}\\${name}`);
+  };
+}
+
+const WORD_START = /^[\w\x80-\uffff]/;
+const WORD_END = /[\w\x80-\uffff]$/;
+/** Ends in a decimal number, which would take a following `.` as its decimal point. */
+const NUMBER_END = /(?:^|[^\w$\x80-\uffff])\d[\d_]*$/;
+
+/** Keeps `insert` apart from the code around it: `return(int) 5` → `return 5`, not `return5`. */
+function spaced({ from, to, insert }: ModernCall, doc: Text): string {
+  const before = doc.sliceString(from - 1, from);
+  const after = doc.sliceString(to, to + 1);
+  const left = (WORD_END.test(before) && WORD_START.test(insert)) || (before === "." && /^\d/.test(insert));
+  const right = (WORD_END.test(insert) && WORD_START.test(after)) || (after === "." && NUMBER_END.test(insert));
+  return `${left ? " " : ""}${insert}${right ? " " : ""}`;
+}
+
 /** Every rewrite the project's language level allows in `state`, in document order. */
 export function modernCalls(state: EditorState, tree: Tree = syntaxTree(state)): ModernCall[] {
   const { doc } = state;
   const parsed = tree.length;
   const out: ModernCall[] = [];
   const level = languageLevel();
+  let isOwn: ReturnType<typeof ownFunctions> | undefined;
   tree.iterate({
     enter(ref) {
       if (parsed < doc.length && ref.to >= parsed) return;
       const found = findingAt(ref.node, doc);
-      if (found && (!level || level >= Math.max(RULES[found.rule].minLevel, found.minLevel ?? 0))) out.push(found);
+      if (!found || (level && level < Math.max(RULES[found.rule].minLevel, found.minLevel ?? 0))) return;
+      if (found.builtins?.length) {
+        const own = (isOwn ??= ownFunctions(tree, doc));
+        if (found.builtins.some((name) => own(name, found.from))) return;
+      }
+      out.push({ ...found, insert: spaced(found, doc) });
     },
   });
   return out.sort((a, b) => a.from - b.from || b.to - a.to);

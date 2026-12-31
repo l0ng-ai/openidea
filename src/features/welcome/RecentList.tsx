@@ -29,7 +29,7 @@ import { promptInput } from "@/workbench/inputDialogs";
 import { confirm, showError } from "@/workbench/messages";
 import { describeError } from "@/platform/errorLog";
 import { projectWindowOverride, type ModifierKeys } from "@/workbench/projectWindow";
-import { ProjectAvatar, RemoteKindTag, RemoteProjectCorner } from "@/workbench/ProjectBadge";
+import { badgedRemote, ProjectAvatar, RemoteKindTag, RemoteProjectCorner } from "@/workbench/ProjectBadge";
 import { canChangeProjectIcon, hasCustomProjectIcon, setProjectIcon } from "@/workbench/projectIcon";
 import { openProjectColorPicker } from "@/workbench/TabColorPicker";
 import { open as openDialog } from "@/platform/dialog";
@@ -38,6 +38,7 @@ import {
   createGroup,
   groupNameError,
   groupOf,
+  loadRecent,
   moveToGroup,
   openRecent,
   recentRows,
@@ -45,6 +46,7 @@ import {
   removeRecent,
   renameGroup,
   setGroupExpanded,
+  tildify,
   useRecent,
   type RecentMatch,
 } from "./recent";
@@ -66,6 +68,31 @@ export async function askRemoveRecent(project: RecentProject, before?: () => voi
   if (ok) await removeRecent(project.path);
 }
 
+const MISSING_SHOWN = 10;
+
+/** Removes the local projects whose folder is gone. Their trust and local history stay. */
+export async function askRemoveMissing(before?: () => void) {
+  before?.();
+  // The folders can be back since the list was read, e.g. with a drive that was not mounted.
+  await loadRecent();
+  const missing = useRecent.getState().projects.filter((p) => p.missing);
+  if (!missing.length) return;
+  const n = missing.length - MISSING_SHOWN;
+  const { home } = useRecent.getState();
+  const folders = [
+    ...missing.slice(0, MISSING_SHOWN).map((p) => tildify(p.path, home)),
+    ...(n > 0 ? [tx`and ${n} more`] : []),
+  ].join("\n");
+  const ok = await confirm({
+    title: "Remove Missing Projects",
+    message: tx`The folders of these projects no longer exist:\n\n${folders}\n\nRemove them from the list of recent projects?`,
+    ok: "Remove",
+  });
+  if (!ok) return;
+  // oxlint-disable-next-line no-await-in-loop -- each removal rewrites the same list
+  for (const p of missing) await removeRecent(p.path);
+}
+
 /** Rounded-square project avatar; same colour and initials as the title bar's project widget. */
 export function ProjectBadge({
   name,
@@ -79,7 +106,7 @@ export function ProjectBadge({
   missing?: boolean;
 }) {
   useSyncExternalStore(subscribeTabColors, tabColorsVersion);
-  const remote = parseRemoteLocation(path);
+  const remote = badgedRemote(path);
   return (
     <span
       className={clsx(styles.tile, remote && styles.tileRemote, missing && styles.tileMissing, className)}
@@ -117,7 +144,8 @@ async function resetProjectIcon(root: string) {
 
 /**
  * IDEA's project widget and Welcome screen: Change Project Color…, and for a local
- * project or the remote one open in this window Change Project Icon… (with Reset Project Icon once it has one).
+ * project, the remote one open in this window or, on Windows, any WSL one Change Project Icon… (with Reset
+ * Project Icon once it is known to have one).
  */
 export function projectAppearanceMenu(project: Pick<RecentProject, "path" | "name">): MenuItem[] {
   const items: MenuItem[] = [
@@ -137,7 +165,6 @@ function projectFileMenu(project: Pick<RecentProject, "path">): MenuItem[] {
     items.push({
       id: "reveal",
       label: showInFileManagerLabel(),
-      icon: "external-link",
       run: () => void revealInFileManager(project.path, null).catch(() => undefined),
     });
   }
@@ -275,6 +302,16 @@ export function recentMenu(project: RecentProject, onOpened?: () => void, onRemo
       danger: true,
       run: () => void askRemoveRecent(project, onRemove),
     },
+    ...(useRecent.getState().projects.some((p) => p.missing)
+      ? [
+          {
+            id: "removeMissing",
+            label: "Remove Missing Projects…",
+            danger: true,
+            run: () => void askRemoveMissing(onRemove),
+          } satisfies MenuItem,
+        ]
+      : []),
   ];
 }
 
