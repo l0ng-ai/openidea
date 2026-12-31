@@ -43,7 +43,7 @@ const OWNERS = new Set([
   "SupportsStatement",
 ]);
 
-function hasProperties(state: EditorState, block: SyntaxNode): boolean {
+export function hasProperties(state: EditorState, block: SyntaxNode): boolean {
   if (block.name === "Styles") return true;
   const owner = block.name === "Block" ? block.parent : null;
   if (!owner || !OWNERS.has(owner.name)) return false;
@@ -76,7 +76,12 @@ const normalized = (value: string, css: boolean) =>
     .trim();
 
 /** Null for what isn't a plain declaration of a property. */
-function read(state: EditorState, node: SyntaxNode, indented: boolean, own: ReadonlySet<string>): Declaration | null {
+export function readDeclaration(
+  state: EditorState,
+  node: SyntaxNode,
+  indented: boolean,
+  own: ReadonlySet<string> = new Set(),
+): Declaration | null {
   const property = node.firstChild;
   if (property?.name !== "PropertyName" && property?.name !== "VariableName") return null;
   // `*zoom` for old browsers, `$name` of PostCSS, and names that the grammar starts too late.
@@ -135,7 +140,7 @@ function overwritten(state: EditorState, block: SyntaxNode, own: ReadonlySet<str
   const indented = block.name === "Block" && block.firstChild?.name !== "{";
   const byName = new Map<string, Declaration[]>();
   for (const node of block.getChildren("Declaration")) {
-    const declaration = read(state, node, indented, own);
+    const declaration = readDeclaration(state, node, indented, own);
     if (!declaration) continue;
     const same = byName.get(declaration.name);
     if (same) same.push(declaration);
@@ -189,7 +194,9 @@ export const cssOverwrittenPropertyExtension = styleInspection<OverwrittenFindin
   producer: CSS_OVERWRITTEN_PROPERTY_PRODUCER,
   find: overwrittenFindings,
   message: ({ name, by }) => tx`'${name}' is overwritten by '${by}' in the same rule`,
-  fixId: "css.overwrittenProperty",
-  fixLabel: () => tx`Remove overwritten declaration`,
-  fix: removal,
+  quickFix: {
+    id: "css.overwrittenProperty",
+    label: () => tx`Remove overwritten declaration`,
+    changes: removal,
+  },
 });
