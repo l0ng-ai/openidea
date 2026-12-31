@@ -468,8 +468,9 @@ export const commands = {
 	 */
 	agentSubscribe: (onEvent: Channel<AgentEvent_Deserialize>, subscriber: string) => typedError<AgentTask_Serialize[], IdeError>(__TAURI_INVOKE("agent_subscribe", { onEvent, subscriber })),
 	/**
-	 *  [`agent_subscribe`] for a phone link: `[tasks, commands, indices]` as gzip-compressed JSON, each
-	 *  distinct slash command sent once and `indices[i]` naming task `i`'s.
+	 *  [`agent_subscribe`] for a phone link: `[tasks, commands, commandIndices, subagents,
+	 *  subagentIndices]` as gzip-compressed JSON, each distinct slash command and subagent sent once
+	 *  and `…Indices[i]` naming task `i`'s.
 	 */
 	agentSubscribeMobile: (onEvent: Channel<AgentEvent_Deserialize>, subscriber: string) => typedError<string, IdeError>(__TAURI_INVOKE("agent_subscribe_mobile", { onEvent, subscriber })),
 	/**  Swaps accepted changes in the local checkout from `from_task` to `to_task`. */
@@ -6548,6 +6549,8 @@ export type AgentProvider_Deserialize = {
 	thoughtLevels?: { [key in string]: AgentConfigOption[] },
 	/**  Slash commands it offered last time. */
 	commands: AgentCommand[],
+	/**  The subagents it could start last time, when the agent reports them. */
+	subagentTypes?: AgentSubagentType[],
 	source: AgentSource,
 };
 
@@ -6591,6 +6594,8 @@ export type AgentProvider_Serialize = {
 	thoughtLevels: { [key in string]: AgentConfigOption[] },
 	/**  Slash commands it offered last time. */
 	commands: AgentCommand[],
+	/**  The subagents it could start last time, when the agent reports them. */
+	subagentTypes?: AgentSubagentType[],
 	source: AgentSource,
 };
 
@@ -7278,6 +7283,13 @@ export type AgentSubagentSummary_Serialize = {
 	cancellable: boolean,
 };
 
+/**  A subagent the agent can start, which a message can name. */
+export type AgentSubagentType = {
+	/**  A plugin's is scoped ("my-plugin:code-reviewer"); it can hold spaces. */
+	name: string,
+	description?: string,
+};
+
 /**  A swarm's roster and state, without its posts. */
 export type AgentSwarm = AgentSwarm_Serialize | AgentSwarm_Deserialize;
 
@@ -7486,6 +7498,11 @@ export type AgentTask_Deserialize = {
 	config: AgentConfigOption[],
 	/**  Slash commands the agent offers. */
 	commands: AgentCommand[],
+	/**
+	 *  The subagents its session reported it can start. Until one did, the agent's last ones
+	 *  ([`AgentProvider::subagent_types`]) apply.
+	 */
+	subagentTypes?: AgentSubagentType[],
 	/**  Context window use, when the agent reports it. */
 	usage: AgentUsage | null,
 	/**  Messages waiting for the current turn to end, oldest first. */
@@ -7579,6 +7596,11 @@ export type AgentTask_Serialize = {
 	config: AgentConfigOption[],
 	/**  Slash commands the agent offers. */
 	commands: AgentCommand[],
+	/**
+	 *  The subagents its session reported it can start. Until one did, the agent's last ones
+	 *  ([`AgentProvider::subagent_types`]) apply.
+	 */
+	subagentTypes?: AgentSubagentType[],
 	/**  Context window use, when the agent reports it. */
 	usage: AgentUsage | null,
 	/**  Messages waiting for the current turn to end, oldest first. */
@@ -11769,6 +11791,8 @@ export type DebuggerSettings = {
 	flutterHotReloadOnSave?: boolean,
 	/**  Java: whether to reload changed classes into running debug sessions after compilation. */
 	hotSwapAfterCompile?: HotSwapPolicy,
+	/**  Built-in Server: whether it listens at all. Browser previews don't need it. */
+	builtInServerEnabled?: boolean,
 	/**  Built-in Server: starting loopback port for `/api/file/<path>:<line>` requests. */
 	builtInServerPort?: number,
 	allowExternalLinks?: boolean,

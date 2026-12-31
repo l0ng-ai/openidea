@@ -283,9 +283,8 @@ fn settings_set_now(
     if !applied.project_scope && matches!(key, "debugger" | "debugger.allowExternalLinks") {
         apply_external_links(state);
     }
-    if key == "debugger" || key == "debugger.builtInServerPort" {
-        let port = state.host.global_settings.effective().debugger.built_in_server_port;
-        state.built_in_server.apply(state.app.clone(), state.host.clone(), port);
+    if matches!(key, "debugger" | "debugger.builtInServerEnabled" | "debugger.builtInServerPort") {
+        state.built_in_server.apply(state.app.clone(), state.host.clone());
     }
     if !applied.project_scope
         && (key == "general" || key == "general.openProjectIn")

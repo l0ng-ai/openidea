@@ -6,11 +6,10 @@
 
 use crate::common::*;
 use ide_core::CancellationToken;
-use ide_svn::{Settings, SvnContext, WorkingCopy};
+use ide_svn::WorkingCopy;
 use ide_vcs::{Backend, ChangeKind, LogQuery};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 
 /// What the annotation gutter shows per line: the revision, or `-` for a line not committed yet.
 fn annotated(wc: &WorkingCopy, path: &Path, text: Option<&str>) -> Vec<String> {
@@ -498,7 +497,9 @@ fn escaped(name: &str) -> String {
 #[cfg(unix)]
 #[test]
 fn a_date_or_revision_number_older_than_the_revisions_read() {
+    use ide_svn::{Settings, SvnContext};
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
     let Some(repo) = repo() else { return };
     let checkout = repo.checkout("wc");
     let file = write(&checkout, "a.txt", "0\n");

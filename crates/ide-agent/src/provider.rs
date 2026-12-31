@@ -974,6 +974,7 @@ pub(crate) fn describe_with_login(
         config: vec![],
         thought_levels: BTreeMap::new(),
         commands: vec![],
+        subagent_types: vec![],
         source: spec.source.clone(),
     }
 }
