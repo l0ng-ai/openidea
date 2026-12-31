@@ -200,7 +200,7 @@ export interface ValidSettings extends WorkflowSettings {
     autoDownloadUpdates: boolean;
   };
   /** Tools › Mobile Pairing: the relay servers phones pair through. */
-  mobile: { relayUrls: string };
+  mobile: { relayUrls: string; useOnlyCustomRelays: boolean };
   /** Settings Sync (global): the repository and the categories that sync. */
   settingsSync: SettingsSyncValid;
   languages: LanguagesValid;
@@ -359,7 +359,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     autoCheckUpdates: true,
     autoDownloadUpdates: false,
   },
-  mobile: { relayUrls: "https://122.51.164.233" },
+  mobile: { relayUrls: "https://122.51.164.233", useOnlyCustomRelays: false },
   settingsSync: DEFAULT_SETTINGS_SYNC,
   languages: DEFAULT_LANGUAGES,
   cmake: {},
@@ -698,6 +698,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
         typeof obj(root.mobile).relayUrls === "string"
           ? String(obj(root.mobile).relayUrls).trim()
           : DEFAULT_SETTINGS.mobile.relayUrls,
+      useOnlyCustomRelays: obj(root.mobile).useOnlyCustomRelays === true,
     },
     settingsSync: Object.fromEntries(
       Object.entries(DEFAULT_SETTINGS_SYNC).map(([key, fallback]) => {

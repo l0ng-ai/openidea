@@ -176,7 +176,7 @@ pub struct RemoteIroh {
     config_dir: PathBuf,
     key_file: PathBuf,
     store: IrohHostStore,
-    endpoint: tokio::sync::OnceCell<Endpoint>,
+    endpoint: tokio::sync::OnceCell<(Endpoint, ide_pair::RelaySettings)>,
     pool: tokio::sync::Mutex<HashMap<String, Connection>>,
     /// Per-host single-flight mutexes serializing dial, stale-eviction, repair, and forget so two
     /// windows opening concurrently on the same host never race and disconnect each other.
@@ -208,17 +208,20 @@ impl RemoteIroh {
     }
 
     async fn endpoint(&self) -> IdeResult<&Endpoint> {
-        self.endpoint
+        let (endpoint, relays) = self
+            .endpoint
             .get_or_try_init(|| async {
-                let relays = ide_pair::RelaySettings::parse(
-                    &ide_workspace::SettingsStore::load(&self.config_dir, None).effective().mobile.relay_urls,
-                )
-                .map_err(|e| IdeError::unavailable(e.to_string()))?;
+                let settings = ide_workspace::SettingsStore::load(&self.config_dir, None).effective().mobile;
+                let relays = ide_pair::RelaySettings::parse(&settings.relay_urls, settings.use_only_custom_relays)
+                    .map_err(|e| IdeError::unavailable(e.to_string()))?;
                 ide_pair::bind_client_with_settings(&self.key_file, &relays)
                     .await
+                    .map(|endpoint| (endpoint, relays))
                     .map_err(|e| IdeError::unavailable(format!("cannot start P2P networking: {e}")))
             })
-            .await
+            .await?;
+        relays.ensure_relay_online(endpoint).await.map_err(|e| IdeError::unavailable(e.to_string()))?;
+        Ok(endpoint)
     }
 
     /// Pairs this desktop with a remote `openidea-server` using its `openidea-pair:…` ticket.

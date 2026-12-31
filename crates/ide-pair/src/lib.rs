@@ -257,7 +257,6 @@ pub fn configured_relays(value: &str) -> Vec<RelayUrl> {
 pub enum RelaySettings {
     Default(Vec<RelayUrl>),
     CustomOnly(Vec<RelayUrl>),
-    DirectOnly,
 }
 
 /// The home relay map alone is not sufficient: iroh can dial a relay URL supplied
@@ -281,42 +280,61 @@ impl iroh::endpoint::EndpointHooks for PeerRelayPolicy {
 }
 
 impl RelaySettings {
-    pub fn parse(value: &str) -> Result<Self, PairError> {
-        let value = value.trim();
-        if value == "direct-only" {
-            return Ok(Self::DirectOnly);
+    pub fn parse(value: &str, custom_only: bool) -> Result<Self, PairError> {
+        if !custom_only {
+            return Ok(Self::Default(configured_relays(value)));
         }
-        if let Some(urls) = value.strip_prefix("custom-only:") {
-            let urls = urls.split([',', ' ', '\t', '\n', '\r']).filter(|url| !url.is_empty());
-            let relays = urls
-                .map(|url| {
-                    url.parse::<RelayUrl>().map_err(|_| PairError::Connect("invalid custom-only relay URL".into()))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            if relays.is_empty() {
-                return Err(PairError::Connect("custom-only requires at least one relay URL".into()));
-            }
-            return Ok(Self::CustomOnly(relays));
+        let urls = value.split([',', ' ', '\t', '\n', '\r']).filter(|url| !url.is_empty());
+        let relays = urls
+            .map(|url| {
+                let parsed: RelayUrl =
+                    url.parse().map_err(|_| PairError::Connect("invalid custom relay URL".into()))?;
+                if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                    return Err(PairError::Connect("custom relay must be an HTTP(S) URL with a host".into()));
+                }
+                Ok(parsed)
+            })
+            .collect::<Result<Vec<_>, PairError>>()?;
+        if relays.is_empty() {
+            return Err(PairError::Connect("Use only custom relays requires at least one relay URL".into()));
         }
-        // Avoid falling back to public services on a malformed isolation directive.
-        if value.starts_with("direct-only") || value.starts_with("custom-only") {
-            return Err(PairError::Connect("invalid explicit relay mode".into()));
+        Ok(Self::CustomOnly(relays))
+    }
+
+    pub fn custom_only(&self) -> bool {
+        matches!(self, Self::CustomOnly(_))
+    }
+
+    /// Custom-only must have a connected configured relay; never degrade to a direct-only endpoint.
+    pub async fn ensure_relay_online(&self, endpoint: &Endpoint) -> Result<(), PairError> {
+        if self.custom_only() {
+            require_custom_relay_online(endpoint).await?;
         }
-        Ok(Self::Default(configured_relays(value)))
+        Ok(())
+    }
+
+    /// Keep failed strict endpoints out of the listener/client caches and close their sockets.
+    pub async fn finish_binding(&self, endpoint: Endpoint) -> Result<Endpoint, PairError> {
+        if let Err(err) = self.ensure_relay_online(&endpoint).await {
+            endpoint.close().await;
+            return Err(err);
+        }
+        Ok(endpoint)
     }
 
     fn relay_mode(&self) -> RelayMode {
         match self {
             Self::Default(relays) => pairing_relays(iroh::endpoint::default_relay_mode(), relays),
             Self::CustomOnly(relays) => {
-                let Some((first, rest)) = relays.split_first() else { return RelayMode::Disabled };
+                let Some((first, rest)) = relays.split_first() else {
+                    return RelayMode::Custom(iroh::RelayMap::empty());
+                };
                 let map = iroh::RelayMap::from(first.clone());
                 for url in rest {
                     map.insert(url.clone(), Arc::new(url.clone().into()));
                 }
                 RelayMode::Custom(map)
             }
-            Self::DirectOnly => RelayMode::Disabled,
         }
     }
 
@@ -332,7 +350,6 @@ impl RelaySettings {
             Self::CustomOnly(relays) => {
                 Endpoint::builder(iroh::endpoint::presets::Minimal).hooks(PeerRelayPolicy(relays.clone()))
             }
-            Self::DirectOnly => Endpoint::builder(iroh::endpoint::presets::Minimal).hooks(PeerRelayPolicy(Vec::new())),
         };
         let builder = if self.allows_public_dns_fallback() {
             builder
@@ -341,6 +358,17 @@ impl RelaySettings {
         };
         builder.secret_key(key).relay_mode(self.relay_mode())
     }
+}
+
+/// A short bounded readiness wait; callers report an explicit error instead of publishing
+/// a direct-only ticket or retrying via public infrastructure when the custom relay is down.
+pub async fn require_custom_relay_online(endpoint: &Endpoint) -> Result<(), PairError> {
+    if tokio::time::timeout(Duration::from_secs(5), endpoint.online()).await.is_err() {
+        return Err(PairError::Connect(
+            "Use only custom relays is enabled, but no configured custom relay is reachable".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn pairing_relays(mode: RelayMode, configured: &[RelayUrl]) -> RelayMode {
@@ -405,6 +433,7 @@ pub async fn bind_desktop_with_settings(key_file: &Path, settings: &RelaySetting
         Err(_) if !saved.is_empty() => make_builder()?.bind().await.map_err(|e| PairError::Connect(e.to_string()))?,
         Err(e) => return Err(PairError::Connect(e.to_string())),
     };
+    let endpoint = settings.finish_binding(endpoint).await?;
     if let Ok(bytes) = serde_json::to_vec(&endpoint.bound_sockets())
         && let Err(e) = write_private(&port_file, &bytes)
     {
@@ -421,7 +450,9 @@ pub async fn bind_client(key_file: &Path, relays: &[RelayUrl]) -> Result<Endpoin
 /// Bind an outbound client under the explicitly selected relay policy.
 pub async fn bind_client_with_settings(key_file: &Path, settings: &RelaySettings) -> Result<Endpoint, PairError> {
     let key = load_or_create_key(key_file)?;
-    configured_endpoint_builder(key, settings)?.bind().await.map_err(|e| PairError::Connect(e.to_string()))
+    let endpoint =
+        configured_endpoint_builder(key, settings)?.bind().await.map_err(|e| PairError::Connect(e.to_string()))?;
+    settings.finish_binding(endpoint).await
 }
 
 /// Like [`bind_desktop`], on the loopback interface only and without relays or address lookup:
@@ -657,6 +688,7 @@ fn now_secs() -> u64 {
 pub struct Listener {
     endpoint: Endpoint,
     shared: Arc<Shared>,
+    custom_only: bool,
 }
 
 impl Listener {
@@ -692,7 +724,19 @@ impl Listener {
                 });
             }
         });
-        Self { endpoint, shared }
+        Self { endpoint, shared, custom_only: false }
+    }
+
+    pub fn with_custom_only(mut self, custom_only: bool) -> Self {
+        self.custom_only = custom_only;
+        self
+    }
+
+    pub async fn ensure_relay_online(&self) -> Result<(), PairError> {
+        if self.custom_only {
+            require_custom_relay_online(&self.endpoint).await?;
+        }
+        Ok(())
     }
 
     /// A ticket valid for `ttl`, reusing the current one until it expires.

@@ -18622,6 +18622,8 @@ export type MobileSettings = {
 	 *  relay, to cut latency or when the built-in one is unreachable. Takes effect on restart.
 	 */
 	relayUrls?: string,
+	/**  Use only the explicitly configured relays; fail closed if none is reachable. */
+	useOnlyCustomRelays?: boolean,
 };
 
 /**  Dependency entry of a module (Project Structure › Modules › Dependencies). */

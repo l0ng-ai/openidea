@@ -1361,6 +1361,12 @@ export const TOOLS_PAGES: PageSpec[] = [
             placeholder: "https://relay.example:3340",
             hint: "Relay servers that phones and this computer pair through, separated by commas. Defaults to the built-in relay (https://122.51.164.233); run your own relay to cut latency or when the built-in one is unreachable. The server and the phone read their own configuration. Takes effect after a restart.",
           },
+          {
+            kind: "toggle",
+            key: "mobile.useOnlyCustomRelays",
+            label: "Use only custom relays",
+            hint: "Require at least one reachable configured relay. Disables public relay fallback, address lookup and built-in public DNS fallback. Takes effect after a restart; configure the phone and server separately.",
+          },
         ],
       },
     ],

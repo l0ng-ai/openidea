@@ -23,6 +23,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(any(target_os = "ios", test))]
 mod dns;
+mod relay_config;
 mod ssh;
 mod unpair;
 
@@ -187,6 +188,7 @@ impl Connection {
 struct CachedEndpoint {
     endpoint: iroh::Endpoint,
     generation: u64,
+    custom_only: bool,
 }
 
 struct Phone {
@@ -266,9 +268,10 @@ impl Phone {
     /// The local endpoint relay policy. Legacy lists retain their prior fallback;
     /// explicit modes are validated and never silently fall back on invalid URLs.
     fn relays(&self) -> Reply<ide_pair::RelaySettings> {
-        let urls: Vec<String> =
-            std::fs::read(&self.relays_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        ide_pair::RelaySettings::parse(&urls.join(",")).map_err(|e| failure("unavailable", e))
+        relay_config::load(&self.relays_file).map_err(|err| match err {
+            ide_pair::PairError::Io(_) => failure("io", err),
+            _ => failure("unavailable", err),
+        })
     }
 
     fn identity_key(&self) -> Reply<iroh::SecretKey> {
@@ -294,10 +297,10 @@ impl Phone {
         Ok(suggested_name(id.as_bytes()))
     }
 
-    async fn bind_endpoint(&self) -> Reply<iroh::Endpoint> {
+    async fn bind_endpoint(&self) -> Reply<(iroh::Endpoint, bool)> {
         #[cfg(test)]
         if let Some(endpoint) = self.test_endpoints.lock().pop_front() {
-            return Ok(endpoint);
+            return Ok((endpoint, false));
         }
         let key = self.identity_key()?;
         // Some webviews never report going offline. Bound a silent link without
@@ -309,7 +312,9 @@ impl Phone {
             Some(resolver) => builder.dns_resolver(resolver),
             None => builder,
         };
-        builder.bind().await.map_err(|e| failure("unavailable", e))
+        let endpoint = builder.bind().await.map_err(|e| failure("unavailable", e))?;
+        let endpoint = relay_settings.finish_binding(endpoint).await.map_err(|e| failure("unavailable", e))?;
+        Ok((endpoint, relay_settings.custom_only()))
     }
 
     async fn endpoint_with_state(&self) -> Reply<(iroh::Endpoint, u64, bool)> {
@@ -317,11 +322,14 @@ impl Phone {
         if let Some(cached) = slot.as_ref()
             && !cached.endpoint.is_closed()
         {
+            if cached.custom_only {
+                ide_pair::require_custom_relay_online(&cached.endpoint).await.map_err(|e| failure("unavailable", e))?;
+            }
             return Ok((cached.endpoint.clone(), cached.generation, true));
         }
-        let endpoint = self.bind_endpoint().await?;
+        let (endpoint, custom_only) = self.bind_endpoint().await?;
         let generation = self.next_endpoint.fetch_add(1, Ordering::Relaxed);
-        *slot = Some(CachedEndpoint { endpoint: endpoint.clone(), generation });
+        *slot = Some(CachedEndpoint { endpoint: endpoint.clone(), generation, custom_only });
         Ok((endpoint, generation, false))
     }
 
@@ -386,7 +394,7 @@ impl Phone {
     #[cfg(test)]
     async fn set_endpoint(&self, endpoint: iroh::Endpoint) -> u64 {
         let generation = self.next_endpoint.fetch_add(1, Ordering::Relaxed);
-        *self.endpoint.lock().await = Some(CachedEndpoint { endpoint, generation });
+        *self.endpoint.lock().await = Some(CachedEndpoint { endpoint, generation, custom_only: false });
         generation
     }
 
@@ -1212,11 +1220,10 @@ mod tests {
         let ide_pair::RelaySettings::Default(relays) = phone.relays().unwrap() else { panic!("legacy mode") };
         assert_eq!(relays.len(), 1);
         assert_eq!(relays[0].to_string(), "https://relay.example.net/");
-        std::fs::write(&phone.relays_file, r#"["direct-only"]"#).unwrap();
-        assert_eq!(phone.relays().unwrap(), ide_pair::RelaySettings::DirectOnly);
-        std::fs::write(&phone.relays_file, r#"["custom-only: https://relay.example.net"]"#).unwrap();
+        std::fs::write(&phone.relays_file, r#"{"relayUrls":["https://relay.example.net"],"useOnlyCustomRelays":true}"#)
+            .unwrap();
         assert!(matches!(phone.relays().unwrap(), ide_pair::RelaySettings::CustomOnly(_)));
-        std::fs::write(&phone.relays_file, r#"["custom-only: not-a-url"]"#).unwrap();
+        std::fs::write(&phone.relays_file, r#"{"relayUrls":["not-a-url"],"useOnlyCustomRelays":true}"#).unwrap();
         assert!(phone.relays().is_err());
     }
 

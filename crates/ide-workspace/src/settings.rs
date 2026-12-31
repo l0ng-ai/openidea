@@ -2999,6 +2999,22 @@ servers = [{ id = "dev", name = "Preview", sshConfig = "ci" }]
     }
 
     #[test]
+    fn mobile_custom_relay_checkbox_persists_and_legacy_settings_stay_off() {
+        let config = tempfile::tempdir().unwrap();
+        std::fs::write(config.path().join("settings.toml"), "[mobile]\nrelayUrls = \"https://relay.example.net\"\n")
+            .unwrap();
+        let store = SettingsStore::load(config.path(), None);
+        assert!(!store.effective().mobile.use_only_custom_relays);
+        assert_eq!(store.effective().mobile.relay_urls, "https://relay.example.net");
+        store.set(SettingsScope::Global, "mobile.useOnlyCustomRelays", serde_json::json!(true)).unwrap();
+        assert!(SettingsStore::load(config.path(), None).effective().mobile.use_only_custom_relays);
+        store.set(SettingsScope::Global, "mobile.useOnlyCustomRelays", serde_json::json!(false)).unwrap();
+        let restored = SettingsStore::load(config.path(), None).effective().mobile;
+        assert!(!restored.use_only_custom_relays);
+        assert_eq!(restored.relay_urls, "https://relay.example.net");
+    }
+
+    #[test]
     fn mcp_server_is_default_off_and_cannot_be_enabled_by_a_project() {
         let tmp = tempfile::tempdir().unwrap();
         let config = tmp.path().join("config");

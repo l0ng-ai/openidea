@@ -113,10 +113,9 @@ impl Mobile {
     async fn listener(&self, app: &AppHandle) -> IdeResult<&Listener> {
         self.listener
             .get_or_try_init(|| async {
-                let relays = ide_pair::RelaySettings::parse(
-                    &ide_workspace::SettingsStore::load(&self.config_dir, None).effective().mobile.relay_urls,
-                )
-                .map_err(|e| IdeError::internal(e.to_string()))?;
+                let settings = ide_workspace::SettingsStore::load(&self.config_dir, None).effective().mobile;
+                let relays = ide_pair::RelaySettings::parse(&settings.relay_urls, settings.use_only_custom_relays)
+                    .map_err(|e| IdeError::internal(e.to_string()))?;
                 let endpoint = ide_pair::bind_desktop_with_settings(&self.key_file, &relays)
                     .await
                     .map_err(|e| IdeError::internal(e.to_string()))?;
@@ -128,7 +127,8 @@ impl Mobile {
                     notifying.state::<AppState>().sink.emit(IdeEvent::MobileDevicesChanged);
                 });
                 tracing::info!(id = %endpoint.id(), "accepting paired phones");
-                Ok(Listener::start(endpoint, store, desktop_name(), handler, on_change))
+                Ok(Listener::start(endpoint, store, desktop_name(), handler, on_change)
+                    .with_custom_only(relays.custom_only()))
             })
             .await
     }
@@ -797,6 +797,7 @@ pub struct MobileDevice {
 #[specta::specta]
 pub async fn mobile_pair(app: AppHandle, state: State<'_, AppState>) -> IdeResult<MobilePairing> {
     let listener = state.mobile.listener(&app).await?;
+    listener.ensure_relay_online().await.map_err(|e| IdeError::unavailable(e.to_string()))?;
     let (ticket, left) = listener.ticket(TICKET_TTL).await;
     let text = ticket.encode();
     let qr = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::L)
