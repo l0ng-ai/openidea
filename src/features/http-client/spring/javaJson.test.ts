@@ -1,7 +1,7 @@
 import { java } from "@codemirror/lang-java";
 import { EditorState } from "@codemirror/state";
 import { expect, it } from "vitest";
-import { javaJson, selectedJavaType } from "./javaJson";
+import { javaJson, selectedJavaType, selectedKotlinType } from "./javaJson";
 
 const path = "/app/src/demo/Service.java";
 const empty = { read: async () => null };
@@ -18,6 +18,81 @@ it("accepts Java class declarations and references but not a variable, comment o
   expect(selected(doc.indexOf("Order"), 3)).toBeNull();
   expect(selected(doc.indexOf('"Order"') + 1)).toBeNull();
   expect(selected(doc.lastIndexOf("Order"))).toBeNull();
+});
+
+it("recognizes Kotlin declarations and type references without treating arbitrary selections as types", () => {
+  const doc = `data class Order(val id: Long)
+    fun read(order: Order?, list: List<Order>) = Order(1)
+    val label = "Order" // Order
+    /* class Order */
+    fun compare(a: Int, order: Int, b: Int) = maxOf(a, order, b)
+    @field:JsonProperty("id") val id = 0
+    val lookup: Map<String, Order> = emptyMap()
+    val Order = 1`;
+  const selected = (start: number, length = 5) => {
+    const state = EditorState.create({ doc, selection: { anchor: start, head: start + length } });
+    return selectedKotlinType(state);
+  };
+  expect(selected(doc.indexOf("Order"))).toBe("Order");
+  expect(selected(doc.indexOf("Order?"))).toBe("Order");
+  expect(selected(doc.indexOf("Order>"))).toBe("Order");
+  expect(selected(doc.indexOf("Order(1"))).toBe("Order");
+  expect(selected(doc.indexOf("order:"))).toBeNull();
+  expect(selected(doc.indexOf("Order"), 3)).toBeNull();
+  expect(selected(doc.indexOf('"Order"') + 1)).toBeNull();
+  expect(selected(doc.indexOf("// Order") + 3)).toBeNull();
+  expect(selected(doc.indexOf("Order */"))).toBeNull();
+  expect(selected(doc.indexOf("order, b"))).toBeNull();
+  expect(selected(doc.indexOf("JsonProperty"), 12)).toBeNull();
+  expect(selected(doc.indexOf("Order> ="))).toBe("Order");
+  expect(selected(doc.lastIndexOf("Order"))).toBeNull();
+});
+
+it("renders Kotlin data classes, nullable nested DTOs and collection placeholders", async () => {
+  const text = `package demo
+    import model.Buyer
+    data class Order(
+      @field:JsonProperty("order_id") val id: Long,
+      var buyer: Buyer? = null,
+      val tags: List<String> = emptyList(),
+      val attributes: Map<String, String>,
+      @get:JsonIgnore val secret: String,
+      @Transient val cache: String = "",
+      val avatar: ByteArray?
+    )`;
+  const json = await javaJson("/src/demo/Order.kt", text, "Order", {
+    read: async (file) =>
+      file === "/src/model/Buyer.kt" ? "package model\ndata class Buyer(val name: String, val member: Boolean)" : null,
+  });
+  expect(JSON.parse(json!)).toEqual({
+    order_id: 0,
+    buyer: { name: "", member: false },
+    tags: [],
+    attributes: {},
+    avatar: "",
+  });
+});
+
+it("skips Kotlin constructor inputs that are not properties and honors body annotations", async () => {
+  const text = `class Message(raw: String, val value: String) {
+    @JsonIgnore var internalNote: String = ""
+    @field:JsonProperty("retry_count") var retries: Int = 0
+    companion object { const val CODE = "demo" }
+  }`;
+  const json = await javaJson("/src/Message.kt", text, "Message", empty);
+  expect(JSON.parse(json!)).toEqual({ value: "", retry_count: 0 });
+});
+
+it("limits recursive Kotlin properties and skips non-class declarations", async () => {
+  const text = `data class Node(val value: Int, val next: Node?)
+    annotation class Marker(val label: String)
+    interface Api
+    object Registry`;
+  const json = await javaJson("/src/Node.kt", text, "Node", empty);
+  expect(JSON.parse(json!)).toEqual({ value: 0, next: { value: 0, next: {} } });
+  expect(await javaJson("/src/Node.kt", text, "Marker", empty)).toBeNull();
+  expect(await javaJson("/src/Node.kt", text, "Api", empty)).toBeNull();
+  expect(await javaJson("/src/Node.kt", text, "Registry", empty)).toBeNull();
 });
 
 it("resolves an imported DTO across modules with inherited fields and nested records", async () => {

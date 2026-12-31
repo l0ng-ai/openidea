@@ -6,7 +6,7 @@ import { registerActions } from "@/platform/actions";
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
 import { bodyLookup, skeleton, type SourceReader } from "./request";
-import { parseSource, type Annotation } from "./source";
+import { parseSource, tokenize, type Annotation } from "./source";
 import { sourceReader } from "./sourceReader";
 
 /** Only a complete type reference or declaration, never a variable, comment or string. */
@@ -21,6 +21,32 @@ export function selectedJavaType(state: EditorState): string | null {
       (node.parent?.name === "ClassDeclaration" || node.parent?.name === "RecordDeclaration"))
   )
     return state.sliceDoc(from, to);
+  return null;
+}
+
+/** Kotlin 使用流式高亮，不提供 Java 的类型节点。通过完整词元和声明位置排除注释、字符串和变量名。 */
+export function selectedKotlinType(state: EditorState): string | null {
+  const { from, to } = state.selection.main;
+  if (from === to || state.selection.ranges.length !== 1) return null;
+  const name = state.sliceDoc(from, to);
+  if (!/^[A-Za-z_]\w*$/.test(name)) return null;
+  const source = state.doc.toString();
+  const tokens = tokenize(source);
+  const index = tokens.findIndex((t) => t.start === from && t.end === to && t.kind === "id");
+  if (index < 1) return null;
+  const before = tokens[index - 1]!.text;
+  const after = tokens[index + 1]?.text;
+  if (before === "class") {
+    const modifier = tokens[index - 2]?.text;
+    return modifier === "enum" || modifier === "annotation" ? null : name;
+  }
+  // @field:JsonProperty 的冒号属于注解目标，不能把注解名当作属性类型。
+  if (before === "@" || (before === ":" && tokens[index - 3]?.text === "@")) return null;
+  if (before === ":" || before === "is" || before === "as") return name;
+  if (before === "<" && (after === ">" || after === "," || after === "?")) return name;
+  if (before === "," && (after === ">" || (after === "?" && tokens[index + 2]?.text === ">"))) return name;
+  // 构造调用和普通函数共享括号语法，避免把函数声明或成员调用识别为类。
+  if (after === "(" && /^[A-Z]/.test(name) && before !== "fun" && before !== ".") return name;
   return null;
 }
 
@@ -39,18 +65,22 @@ function jsonProperties<T extends { annotations?: Annotation[]; name: string; is
 export async function javaJson(path: string, text: string, name: string, reader: SourceReader) {
   const lookup = await bodyLookup(path, parseSource(text), [{ bodyType: name }], reader);
   const type = lookup(name);
-  if (!type || (type.kind !== "class" && type.kind !== "record")) return null;
+  if (!type || type.isAnnotation || (type.kind !== "class" && type.kind !== "record")) return null;
   const example = skeleton(name, (key) => {
     const cls = lookup(key);
-    return cls && { ...cls, fields: jsonProperties(cls.fields), ctorParams: jsonProperties(cls.ctorParams) };
+    if (!cls) return null;
+    const properties = cls.ctorParams.filter((param) => !param.constructorOnly);
+    return { ...cls, fields: jsonProperties(cls.fields), ctorParams: jsonProperties(properties) };
   });
   return JSON.stringify(example, null, 2);
 }
 
 function selectedClass() {
   const editor = activeEditor();
-  if (editor?.ctx.language !== "java" || editor.ctx.large) return null;
-  const name = selectedJavaType(editor.view.state);
+  if (!editor || editor.ctx.large) return null;
+  const language = editor.ctx.language;
+  if (language !== "java" && language !== "kotlin") return null;
+  const name = language === "kotlin" ? selectedKotlinType(editor.view.state) : selectedJavaType(editor.view.state);
   return name ? { editor, name } : null;
 }
 
@@ -68,7 +98,11 @@ async function copyJavaJson() {
       read: async (path) => editorsFor(path)[0]?.view.state.doc.toString() ?? sourceReader.read(path),
     });
     if (json === null) {
-      showHint(view, tx("Cannot find the selected Java class"), { tone: "error" });
+      const message =
+        ctx.language === "kotlin"
+          ? tx("Cannot find the selected Kotlin class")
+          : tx("Cannot find the selected Java class");
+      showHint(view, message, { tone: "error" });
       return;
     }
     await writeClipboardText(json);
@@ -78,14 +112,14 @@ async function copyJavaJson() {
   }
 }
 
-/** Expose JSON generation through Find Action for a selected Java type. */
+/** Java 和 Kotlin 共用原操作 ID，保留已有快捷键及查找操作入口。 */
 export function registerJavaJson() {
   return registerActions([
     {
       id: "java.generateJson",
       title: "Generate JSON",
       category: "Code",
-      when: "textEditorActive && editorLangId == java && editorHasSelection && !embeddedEditorFocus",
+      when: "textEditorActive && (editorLangId == java || editorLangId == kotlin) && editorHasSelection && !embeddedEditorFocus",
       enabled: () => !!selectedClass(),
       run: copyJavaJson,
     },
