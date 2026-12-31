@@ -100,6 +100,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "console.foldPatterns",
   "console.logColors",
   "debugger.allowExternalLinks",
+  "debugger.builtInServerEnabled",
   "debugger.showOnBreakpoint",
   "debugger.focusAppOnBreakpoint",
   "debugger.hideOnTermination",

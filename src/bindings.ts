@@ -11769,6 +11769,8 @@ export type DebuggerSettings = {
 	flutterHotReloadOnSave?: boolean,
 	/**  Java: whether to reload changed classes into running debug sessions after compilation. */
 	hotSwapAfterCompile?: HotSwapPolicy,
+	/**  Built-in Server: whether it listens at all. Browser previews don't need it. */
+	builtInServerEnabled?: boolean,
 	/**  Built-in Server: starting loopback port for `/api/file/<path>:<line>` requests. */
 	builtInServerPort?: number,
 	allowExternalLinks?: boolean,
