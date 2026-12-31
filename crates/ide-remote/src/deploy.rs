@@ -33,7 +33,7 @@ pub fn coverage(settings: &ide_core::settings::Settings, root: &Path, paths: &[P
         .iter()
         .map(|server| {
             let map = Mappings::new(server, root, "/");
-            let exclude = Excludes::new(&settings.deployment, server, "/");
+            let exclude = Excludes::new(&settings.deployment, server, "/").with_project(root);
             let mut result = DeploymentCoverage { server: server.id.clone(), paths: Vec::new(), skipped: Vec::new() };
             for path in paths {
                 let name = ide_core::ipc_path::to_ipc(path);
@@ -47,9 +47,23 @@ pub fn coverage(settings: &ide_core::settings::Settings, root: &Path, paths: &[P
         .collect()
 }
 
+/// Whether `.openidea/deployignore` covers `local`: by its path in the project, as in a `.gitignore`
+/// at the project root, and for a mapped folder outside the project by its path in that folder.
+fn ignored(map: &Mappings, exclude: &Excludes, local: &Path, is_dir: bool) -> bool {
+    exclude.has_rules()
+        && local
+            .strip_prefix(map.project_root())
+            .ok()
+            .or_else(|| local.strip_prefix(map.local_root(local)?).ok())
+            .is_some_and(|rel| exclude.ignored(rel, is_dir))
+}
+
 fn mapped_path(map: &Mappings, exclude: &Excludes, local: &Path) -> Result<String, &'static str> {
     let remote = map.remote(local).ok_or("Not covered by this server's mappings")?;
-    if exclude.local(local.strip_prefix(map.project_root()).unwrap_or(local)) || exclude.remote(&remote) {
+    if exclude.local(local.strip_prefix(map.project_root()).unwrap_or(local))
+        || exclude.remote(&remote)
+        || ignored(map, exclude, local, exclude.has_rules() && local.is_dir())
+    {
         return Err("Excluded from deployment");
     }
     Ok(remote)
@@ -175,6 +189,38 @@ impl Deployment<'_> {
         posix(local.strip_prefix(self.map.project_root()).unwrap_or(local))
     }
 
+    fn protected(&self, remote: &str, is_dir: bool) -> bool {
+        self.exclude.remote(remote)
+            || (self.exclude.has_rules()
+                && self.map.local(remote).is_none_or(|local| ignored(self.map, self.exclude, &local, is_dir)))
+    }
+
+    // The filesystem remove operation is recursive. Never hand it a subtree
+    // containing a protected entry, even if the parent itself is included.
+    async fn protected_tree(&self, remote: &str, is_dir: bool) -> IdeResult<bool> {
+        if !self.exclude.has_rules() || !is_dir {
+            return Ok(false);
+        }
+        if self.protected(remote, true) {
+            return Ok(true);
+        }
+        let mut pending = vec![remote.to_owned()];
+        while let Some(dir) = pending.pop() {
+            if self.cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            for e in self.fs.list(&dir).await? {
+                if self.protected(&e.path, e.is_dir) {
+                    return Ok(true);
+                }
+                if e.is_dir && !e.is_symlink {
+                    pending.push(e.path);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     fn excluded_local(&self, local: &Path) -> bool {
         self.exclude.local(local.strip_prefix(self.map.project_root()).unwrap_or(local))
     }
@@ -201,12 +247,21 @@ impl Deployment<'_> {
     fn local_files(&self, paths: &[PathBuf], report: &mut TransferReport) -> Vec<PathBuf> {
         let mut out = Vec::new();
         for p in paths {
-            if self.excluded_local(p) {
+            if self.excluded_local(p) || ignored(self.map, self.exclude, p, p.is_dir()) {
                 report.skipped += 1;
                 continue;
             }
             if p.is_dir() {
-                let walk = ignore::WalkBuilder::new(p).standard_filters(false).follow_links(false).build();
+                let mut walk = ignore::WalkBuilder::new(p);
+                walk.standard_filters(false).follow_links(false);
+                if self.exclude.has_rules() {
+                    let map = self.map.clone();
+                    let exclude = self.exclude.clone();
+                    walk.filter_entry(move |entry| {
+                        !ignored(&map, &exclude, entry.path(), entry.file_type().is_some_and(|t| t.is_dir()))
+                    });
+                }
+                let walk = walk.build();
                 for entry in walk.flatten() {
                     let path = entry.path();
                     if entry.file_type().is_some_and(|t| t.is_file()) {
@@ -232,9 +287,16 @@ impl Deployment<'_> {
         let start = out.len();
         // One `find` over SSH instead of a listing per folder (thousands of round trips on a
         // big project); the same entries the walk below would keep.
-        let tree = tokio::select! {
-            tree = self.fs.tree(dir, self.exclude.prunable_names()) => tree,
-            () = self.cancel.cancelled() => return Err(IdeError::cancelled()),
+        if self.protected(dir, true) && self.exclude.has_rules() {
+            return Ok(());
+        }
+        let tree = if self.exclude.has_rules() {
+            None
+        } else {
+            tokio::select! {
+                tree = self.fs.tree(dir, self.exclude.prunable_names()) => tree,
+                () = self.cancel.cancelled() => return Err(IdeError::cancelled()),
+            }
         };
         if let Some(entries) = tree {
             let base = dir.trim_end_matches('/');
@@ -258,7 +320,7 @@ impl Deployment<'_> {
                 return Err(IdeError::cancelled());
             }
             for e in entries? {
-                if self.exclude.remote(&e.path) {
+                if self.protected(&e.path, e.is_dir) {
                     continue;
                 }
                 if e.is_dir && !e.is_symlink {
@@ -375,9 +437,13 @@ impl Deployment<'_> {
             };
             match self.fs.stat(&remote).await {
                 Ok(None) => {}
-                Ok(Some(_)) => match self.fs.remove(&remote).await {
-                    Ok(()) => report.files += 1,
+                Ok(Some(e)) => match self.protected_tree(&remote, e.is_dir && !e.is_symlink).await {
+                    Ok(true) => report.skipped += 1,
                     Err(e) => report.fail(self.rel(p), e),
+                    Ok(false) => match self.fs.remove(&remote).await {
+                        Ok(()) => report.files += 1,
+                        Err(e) => report.fail(self.rel(p), e),
+                    },
                 },
                 Err(e) => report.fail(self.rel(p), e),
             }
@@ -454,6 +520,21 @@ impl Deployment<'_> {
                 report.skipped += 1;
                 continue;
             };
+            if self.exclude.has_rules() && matches!(step.action, SyncAction::DeleteRemote | SyncAction::Download) {
+                // Sync steps describe files, never recursively remove a directory
+                // that replaced a file since the comparison.
+                match self.fs.stat(&remote).await {
+                    Ok(Some(e)) if e.is_dir => {
+                        report.skipped += 1;
+                        continue;
+                    }
+                    Err(e) => {
+                        report.fail(step.path.clone(), e);
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             progress(&step.path, i, steps.len());
             let r = match step.action {
                 SyncAction::Upload => match self.upload_one(&local, &local, &remote, None, &mut report).await {

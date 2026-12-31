@@ -465,10 +465,20 @@ function isAllowedAutoLinkUri(url: string): boolean {
   return hostname.includes(".");
 }
 
+/** StarterKit variant allowing inline `code` to coexist with `link` and other CommonMark marks. */
+const MarkdownStarterKit = StarterKit.extend({
+  addExtensions() {
+    const parent = this.parent?.() ?? [];
+    return parent.map((ext) =>
+      ext.type === "mark" && ext.name === "code" ? (ext as Mark).extend({ excludes: "code" }) : ext,
+    );
+  },
+});
+
 /** Builds the strictly CommonMark + GFM TipTap extension array. */
 export function createMarkdownTipTapExtensions(): Extensions {
   return [
-    StarterKit.configure({
+    MarkdownStarterKit.configure({
       // Explicitly disable Underline — Markdown has no native underline syntax.
       underline: false,
       codeBlock: false,
@@ -479,6 +489,7 @@ export function createMarkdownTipTapExtensions(): Extensions {
       link: {
         openOnClick: false,
         autolink: true,
+        markdownLinks: true,
         defaultProtocol: "https",
         HTMLAttributes: { rel: "noopener noreferrer" },
         isAllowedUri: (url) => isAllowedMarkdownLinkUri(url),

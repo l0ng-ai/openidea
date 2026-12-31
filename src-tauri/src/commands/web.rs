@@ -6,7 +6,7 @@ use ide_command::desktop_command;
 use ide_core::settings::WebServerStatus;
 use ide_core::{IdeError, IdeEvent, IdeResult};
 use ide_host::ops::blocking;
-use ide_web::Browser;
+use ide_web::{Browser, BrowserTarget, OpenBrowserResult};
 use tauri::{AppHandle, State};
 
 /// The browsers installed on this machine.
@@ -42,6 +42,15 @@ pub async fn web_open(url: String, browser: Option<String>) -> IdeResult<()> {
     blocking(move || ide_web::open(&url, browser.as_deref())).await
 }
 
+/// Opens `url` in `target` (system default, a detected browser id, or a custom executable path),
+/// falling back to the system default browser when the configured browser is unavailable.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn web_open_in(url: String, target: BrowserTarget) -> IdeResult<OpenBrowserResult> {
+    blocking(move || ide_web::open_target(&url, &target)).await
+}
+
 /// Opens `html`, a page that is no file (an HTTP response), in the default browser.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
@@ -56,6 +65,7 @@ ide_command::desktop_domain!(
     web_file_api_confirm,
     web_open,
     web_open_html,
+    web_open_in,
     web_serves_page,
     web_server_open,
     web_server_start,

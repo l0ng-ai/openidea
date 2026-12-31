@@ -50,7 +50,7 @@ export function parseLocationQuery(raw: string, root?: string | null): ParsedQue
   }
 
   if (/^file:\/\//i.test(text)) {
-    text = text.replace(/^file:\/\//i, "");
+    text = text.replace(/^file:\/\/(?:localhost(?=\/))?/i, "");
     try {
       // Component decoding: `%23` in a file name is a `#`, not a fragment.
       text = decodeURIComponent(text);

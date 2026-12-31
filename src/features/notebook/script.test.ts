@@ -177,6 +177,16 @@ describe("scriptToCells", () => {
     expect(scriptToCells(notebookToScript(cells))).toEqual(cells);
   });
 
+  it("restores indented cell magics without changing the body or the next cell", () => {
+    for (const source of ["  %%bash\n  echo hi", "\t%%time\nx = 1"]) {
+      const cells = [
+        { cellType: "code", source },
+        { cellType: "code", source: "print(x)" },
+      ];
+      expect(scriptToCells(notebookToScript(cells))).toEqual(cells);
+    }
+  });
+
   it("reads back lines that start with %%", () => {
     for (const source of [
       "```mermaid\n%% the flow\ngraph TD\n  %% indented\n```",
@@ -365,6 +375,16 @@ describe("scriptToCells", () => {
       { cellType: "markdown", source: '"""\na\n"""' },
     ]);
     expect(scriptToCells('# %%\n"""\n# doc\n"""')).toEqual([{ cellType: "code", source: '"""\n# doc\n"""' }]);
+  });
+
+  it("keeps markers inside a multiline string after a continued != comparison", () => {
+    const source = 'changed = (text\n           != """before\n# %% [markdown]\nafter""")';
+    const cells = [
+      { cellType: "code", source },
+      { cellType: "code", source: "print(changed)" },
+    ];
+    expect(scriptToCells(`${source}\n# %%\nprint(changed)`)).toEqual(cells);
+    expect(scriptToCells(notebookToScript(cells))).toEqual(cells);
   });
 
   it("keeps a cell marker inside a string as code", () => {

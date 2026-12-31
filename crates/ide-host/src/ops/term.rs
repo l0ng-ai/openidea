@@ -68,6 +68,8 @@ pub async fn term_spawn(
     } else {
         (options, None)
     };
+    let mut options = options;
+    options.env.extend(host.claude_ide.terminal_env(host.owner_window(window)));
     let info = host.terminals.spawn_shell(
         options,
         activation.as_deref(),

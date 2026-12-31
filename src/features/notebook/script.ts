@@ -10,7 +10,7 @@ export interface ScriptCell {
 
 const MARKER = /^#\s?%%(.*)$/;
 // The first line of a cell that `codeCell` commented out for its cell magic.
-const COMMENTED_MAGIC = /^# %%[a-z!]/i;
+const COMMENTED_MAGIC = /^# [ \t]*%%[a-z!]/i;
 // The type at the start of a marker's text, or after the title as Jupytext writes it.
 const LEADING_TYPE = /^(?:\[(markdown|md|raw)\]|(markdown|md)(?=\s|$))/i;
 const TRAILING_TYPE = /\s\[(markdown|md|raw)\](?=$|\s+[\w.-]+=)/;
@@ -19,8 +19,8 @@ const TAGS = /(?:^|\s)tags=(\[(?:"(?:[^"\\]|\\.)*"|'[^'"\\]*'|[^\]"'])*\])(?=\s|
 const ENCODING = /coding[:=]\s*[-\w.]/;
 // Statements a plain `python` can't run: IPython magics, shell escapes and help, alone or assigned.
 const IPYTHON_LINE = /^\s*[%!?]/;
-// The same, but not the `%` operator at the start of a continuation line, as in `% """`.
-const MAGIC_LINE = /^\s*(?:[!?]|%[a-z_%])/i;
+// A continuation line can start with a Python operator followed by a string, such as `% """` or `!= """`.
+const MAGIC_LINE = /^\s*(?:!(?!=)|\?|%[a-z_%])/i;
 const IPYTHON_VALUE = /^=\s*[%!]/;
 const TRAILING_HELP = /^\?\??\s*$/;
 const BLOCK = /^\s*(?:if|elif|else|for|while|with|try|except|finally|def|class|async|case)\b/;

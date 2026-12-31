@@ -417,17 +417,21 @@ describe("CsvPreviewEditor component", () => {
     expect(screen.queryByText(/Alice/)).toBeNull();
     expect(screen.getByRole("button", { name: "Load More" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Open as Text" })).toBeTruthy();
-    expect(screen.getByText(new RegExp(`${chunk1Rows} rows`))).toBeTruthy();
+    expect(screen.getByText(new RegExp(`${chunk1Rows.toLocaleString("en")} rows`))).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Load More" }));
-    await waitFor(() => expect(screen.getByText(new RegExp(`${chunk1Rows + 2} rows`))).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByText(new RegExp(`${(chunk1Rows + 2).toLocaleString("en")} rows`))).toBeTruthy(),
+    );
     expect(screen.getByText(/Showing all .* — read-only preview\./)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Load More" })).toBeNull();
 
     // Toggling "First row is header" re-interprets parsed records without extra backend reads.
     const readsBeforeToggle = readRange.mock.calls.length;
     fireEvent.click(screen.getByRole("checkbox", { name: "First row is header" }));
-    await waitFor(() => expect(screen.getByText(new RegExp(`${chunk1Rows + 3} rows`))).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByText(new RegExp(`${(chunk1Rows + 3).toLocaleString("en")} rows`))).toBeTruthy(),
+    );
     expect(readRange.mock.calls.length).toBe(readsBeforeToggle);
   });
 
@@ -486,7 +490,9 @@ describe("CsvPreviewEditor component", () => {
     expect(screen.getByText("Seattle")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(screen.getByText(new RegExp(`${chunk1Rows + 1} rows`))).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByText(new RegExp(`${(chunk1Rows + 1).toLocaleString("en")} rows`))).toBeTruthy(),
+    );
     expect(screen.queryByRole("alert")).toBeNull();
   });
 

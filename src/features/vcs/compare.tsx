@@ -198,7 +198,6 @@ export function registerCompareActions(): () => void {
       run: ({ arg }) => {
         const data = arg as (DiffData & { preview?: boolean; focus?: boolean }) | undefined;
         if (!data || typeof data.path !== "string" || !data.left || !data.right) return;
-        if (data.preview !== true) return openDiff(data);
         const { preview, focus, ...diff } = data;
         return openDiff(diff, { preview, focus });
       },

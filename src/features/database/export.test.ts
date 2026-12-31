@@ -48,6 +48,23 @@ it("exports PostgreSQL booleans as true and false, and as the stored literals in
   expect(exportData("sql", { ...flags, rows: [["t"]] })).toBe("INSERT INTO flags (ok) VALUES ('t');");
 });
 
+it("keeps a backslash before a pipe from splitting a Markdown cell", () => {
+  const result: ExportData = {
+    ...data(""),
+    columns: [
+      { name: "a\\|b", type: "TEXT" },
+      { name: "other", type: "TEXT" },
+    ],
+    rows: [
+      ["x\\|y", "end"],
+      ["a|b", "C:\\temp"],
+    ],
+  };
+  expect(exportData("markdown", result)).toBe(
+    ["| a\\\\\\|b | other |", "| --- | --- |", "| x\\\\\\|y | end |", "| a\\|b | C:\\temp |"].join("\n"),
+  );
+});
+
 it("keeps Markdown headers and cells on one line for CR, LF and CRLF", () => {
   const result: ExportData = {
     driver: "sqlite",
@@ -261,6 +278,23 @@ describe("SQL statements of rows (#6143)", () => {
     driver: "postgres",
   };
 
+  it("matches keyless updates on original values including NULL", () => {
+    const data: ExportData = {
+      columns: [
+        { name: "name", type: "text" },
+        { name: "note", type: "text" },
+      ],
+      rows: [["New", "edited"]],
+      originalRows: [["Old", null]],
+      table: "people",
+      driver: "postgres",
+    };
+    expect(exportData("sqlUpdates", data)).toContain(
+      "UPDATE people SET name = 'New', note = 'edited' WHERE name = 'Old' AND note IS NULL;",
+    );
+    expect(exportData("sqlDeletes", data)).toContain("DELETE FROM people WHERE name = 'Old' AND note IS NULL;");
+  });
+
   it("writes one statement per row, in order, matching rows by the primary key", () => {
     expect(exportData("sql", rows)).toBe(
       [
@@ -330,6 +364,12 @@ describe("SQL statements of rows (#6143)", () => {
     expect(values(driver, "TEXT", cells)).toBe(`${expected};`);
     expect(exportData("onerow", { columns: [{ name: "c", type: "TEXT" }], rows: [cells], table: "t", driver })).toBe(
       expected.slice(1, -1),
+    );
+  });
+
+  it("exports non-ASCII text as Unicode literals for sqlServer", () => {
+    expect(values("sqlServer", "nvarchar", ["用户", "O'林", "ascii", null])).toBe(
+      "(N'用户', N'O''林', 'ascii', NULL);",
     );
   });
 

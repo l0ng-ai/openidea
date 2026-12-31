@@ -111,8 +111,9 @@ async fn resources_navigate_both_ways_and_complete() {
 
     let (doc, pos) = p.at(STRINGS, "greeting", 2).await;
     let channel = ops::Channel::new(|_| {});
-    let found =
-        ops::lsp::lsp_references(&p.host, WINDOW, RequestId(2), doc, pos, false, true, false, channel).await.unwrap();
+    let found = ops::lsp::lsp_references(&p.host, WINDOW, RequestId(2), doc, pos, false, true, false, false, channel)
+        .await
+        .unwrap();
     let mut found = p.short(found.locations);
     found.sort();
     assert_eq!(

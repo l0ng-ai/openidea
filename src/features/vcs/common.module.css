@@ -1017,6 +1017,7 @@
   background: none;
 }
 .compareToolActions {
+  composes: toolWindowToolbar from "../../ui/Toolbar.module.css";
   display: flex;
   align-items: center;
   flex-wrap: wrap;

@@ -328,6 +328,11 @@ impl RemoteIroh {
         Ok((conn, host_name))
     }
 
+    /// The open connection to `host_id`; never dials.
+    async fn open_connection(&self, host_id: &str) -> Option<Connection> {
+        self.pool.lock().await.get(host_id).filter(|conn| conn.close_reason().is_none()).cloned()
+    }
+
     /// Opens a fresh independent JSON-RPC bi-stream to `host_id`, holding the per-host lock
     /// only during connection establishment/eviction (not while awaiting stream credit in `open_bi`).
     pub async fn open_rpc(&self, host_id: &str) -> IdeResult<(Connection, String, SendStream, RecvStream)> {
@@ -392,8 +397,29 @@ impl RemoteIroh {
     /// Lists a directory on a paired P2P host before opening a project window.
     pub async fn list_dir(&self, host_id: &str, path: &str) -> IdeResult<Vec<ide_ssh::RemoteEntry>> {
         let label = self.store.get(host_id).map(|h| h.name).unwrap_or_else(|| host_id.to_owned());
+        let streams = async { self.open_rpc(host_id).await.map(|(_, _, send, recv)| (send, recv)) };
+        self.browse(&label, streams, path).await
+    }
+
+    /// [`Self::list_dir`] on the connection that is open now. `None` without one: a path that is
+    /// only being typed never dials.
+    pub async fn list_open(&self, host_id: &str, path: &str) -> IdeResult<Option<Vec<ide_ssh::RemoteEntry>>> {
+        let Some(conn) = self.open_connection(host_id).await else { return Ok(None) };
+        let label = self.store.get(host_id).map(|h| h.name).unwrap_or_else(|| host_id.to_owned());
+        let streams = async {
+            ide_pair::open_rpc_stream(&conn).await.map_err(|e| IdeError::unavailable(format!("{label}: {e}")))
+        };
+        self.browse(&label, streams, path).await.map(Some)
+    }
+
+    async fn browse(
+        &self,
+        label: &str,
+        streams: impl Future<Output = IdeResult<(SendStream, RecvStream)>>,
+        path: &str,
+    ) -> IdeResult<Vec<ide_ssh::RemoteEntry>> {
         let result = tokio::time::timeout(BROWSE_TIMEOUT, async {
-            let (_conn, _host_name, send, recv) = self.open_rpc(host_id).await?;
+            let (send, recv) = streams.await?;
             static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let client = format!("desktop-browse-{}-{seq}", self.endpoint().await?.id());
@@ -777,6 +803,47 @@ mod tests {
         assert_eq!(reloaded.get(&id).unwrap().name, "home-box");
         assert!(reloaded.remove(&id).unwrap());
         assert!(reloaded.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_typed_path_is_listed_only_on_a_connection_that_is_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ide_pair::DeviceStore::load(tmp.path().join("devices.json"));
+        let sessions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asked = sessions.clone();
+        let handler: ide_pair::SessionHandler = Arc::new(move |_| {
+            asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async {})
+        });
+        let host = ide_pair::bind_local(true).await;
+        let listener = ide_pair::Listener::start(host, store, "home-box".into(), handler, Arc::new(|| {}));
+        let (ticket, _) = listener.ticket(Duration::from_secs(60)).await;
+        let client = ide_pair::bind_local(false).await;
+        let (conn, _) =
+            ide_pair::connect_desktop(&client, ticket.addr.clone(), "laptop", Some(&ticket.code)).await.unwrap();
+
+        let iroh = RemoteIroh::new(tmp.path(), tmp.path());
+        let id = ticket.addr.id.to_string();
+        let paired = StoredIrohHost {
+            id: id.clone(),
+            name: "home-box".into(),
+            addr: ticket.addr,
+            paired_at: 1,
+            ssh_config: None,
+        };
+        iroh.store.upsert(paired).unwrap();
+        assert!(iroh.list_open(&id, "~/").await.unwrap().is_none(), "paired, not connected");
+        assert!(iroh.endpoint.get().is_none(), "nothing to dial with");
+
+        iroh.endpoint.set(client).unwrap();
+        iroh.pool.lock().await.insert(id.clone(), conn.clone());
+        // This host ends the session at once: an error, and no other connection.
+        assert!(iroh.list_open(&id, "~/").await.is_err());
+        assert_eq!(iroh.pool.lock().await.get(&id).unwrap().stable_id(), conn.stable_id());
+        let before = sessions.load(std::sync::atomic::Ordering::SeqCst);
+        conn.close(0u32.into(), b"gone");
+        assert!(iroh.list_open(&id, "~/").await.unwrap().is_none(), "no longer connected");
+        assert_eq!(sessions.load(std::sync::atomic::Ordering::SeqCst), before);
     }
 
     #[tokio::test]
