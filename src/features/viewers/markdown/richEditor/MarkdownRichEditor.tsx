@@ -48,6 +48,7 @@ import {
   usePreviewHighlights,
 } from "../highlight";
 import { forwardDraftFocus, publishPreviewTop, type LiveMarkdown, useLiveMarkdown } from "../live";
+import { patchSingleCodeBlock, type RenderedCodeBlock, resolveCodeBlockRange } from "../codeBlockRange";
 import { trackMarkdownCopy } from "../markdownCopy";
 import { MarkdownFontZoomIndicator, useMarkdownFontZoomIndicator } from "../MarkdownFontZoomIndicator";
 import { PreviewFind } from "../PreviewFind";
@@ -369,12 +370,18 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
     trailingNewlineRef.current = latest.length === 0 || latest.endsWith("\n");
     const next = parseWithLayout(latest);
     blockLinesRef.current = next.lines;
+    const prevScrollTop = scrollRef.current?.scrollTop;
     suppressEmitRef.current = true;
     try {
-      editor.commands.setContent(next.doc, { emitUpdate: false });
+      if (!patchSingleCodeBlock(editor, next.doc)) {
+        editor.commands.setContent(next.doc, { emitUpdate: false });
+      }
       loadedRef.current = loadedSource(editor, next.layout);
       syncTableCols();
-      if (scrollRef.current) syncBalancedTableColumns(scrollRef.current);
+      if (scrollRef.current) {
+        syncBalancedTableColumns(scrollRef.current);
+        if (prevScrollTop !== undefined) scrollRef.current.scrollTop = prevScrollTop;
+      }
     } finally {
       suppressEmitRef.current = false;
     }
@@ -712,7 +719,26 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
     };
   }, [path, stepZoom]);
 
-  const hostContext = useMemo(() => ({ filePath, readOnly }), [filePath, readOnly]);
+  const resolveBlockRange = useCallback(
+    (pos: number | undefined) => {
+      if (!editor || pos === undefined) return null;
+      const doc = findBackingEditor()?.view.state.doc ?? useLiveMarkdown.getState()[path]?.text;
+      const rendered: RenderedCodeBlock[] = [];
+      let index = -1;
+      editor.state.doc.descendants((node, at) => {
+        if (node.type.name !== "codeBlock") return;
+        if (at === pos) index = rendered.length;
+        rendered.push({ language: String(node.attrs.language ?? ""), text: node.textContent });
+      });
+      return resolveCodeBlockRange(doc, rendered, index);
+    },
+    [editor, findBackingEditor, path],
+  );
+
+  const hostContext = useMemo(
+    () => ({ filePath, readOnly, resolveCodeBlockRange: resolveBlockRange }),
+    [filePath, readOnly, resolveBlockRange],
+  );
   const surfaceStyle = {
     "--markdown-preview-font-size": `${fontSize}px`,
     "--markdown-font-zoom": `${fontZoom}px`,

@@ -606,7 +606,9 @@
 }
 
 .codeLangInput {
+  flex-shrink: 100;
   width: 130px;
+  min-width: 64px;
   padding: 1px 4px;
   border: 1px solid transparent;
   border-radius: var(--radius-small);
@@ -621,6 +623,21 @@
   border-color: var(--accent);
   color: var(--fg);
   background: var(--bg-input);
+}
+
+.codeHeaderActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.codeHeaderActions > .nodeActionBtn {
+  min-width: 0;
+}
+.codeHeaderActions > .nodeActionBtn > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .nodeActionBtn {
