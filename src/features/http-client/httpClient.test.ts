@@ -22,6 +22,12 @@ describe("response bodies", () => {
     expect(prettyBody("json", "{oops")).toBe("{oops");
   });
 
+  it("shows every occurrence of a repeated key in a JSON response", () => {
+    expect(prettyBody("json", '{"id":9007199254740993,"status":"ok","id":2}')).toBe(
+      '{\n  "id": 9007199254740993,\n  "status": "ok",\n  "id": 2\n}',
+    );
+  });
+
   it("keeps numeric values exact while formatting (defaults over raw)", () => {
     expect(prettyBody("json", '{"id":9007199254740993,"amount":1.0000000000000000002}')).toBe(
       '{\n  "id": 9007199254740993,\n  "amount": 1.0000000000000000002\n}',
@@ -66,6 +72,19 @@ describe("response bodies", () => {
         "</a>",
       ].join("\n"),
     );
+  });
+
+  it("does not end a verbatim HTML element at a longer tag name", () => {
+    for (const element of [
+      '<script>const tag = "</scripture>";</script>',
+      '<style>p::after { content: "</style-guide>"; }</STYLE>',
+      "<textarea>  </textarea2>  more  </textarea >",
+      "<pre><prefix>one</prefix>  two  </pre>",
+    ]) {
+      expect(prettyMarkup(`<div>${element}<p>next</p></div>`, true)).toBe(
+        ["<div>", `  ${element}`, "  <p>next</p>", "</div>"].join("\n"),
+      );
+    }
   });
 
   it("keeps textarea values verbatim when formatting HTML", () => {

@@ -38,9 +38,10 @@ const ARCHIVE_ACTION_WIDTH = 76;
 interface ActionTarget {
   id: string;
   opener: HTMLElement;
+  onFind?: () => void;
 }
 
-function TaskActions({ id, opener, close }: ActionTarget & { close: () => void }) {
+function TaskActions({ id, opener, close, onFind }: ActionTarget & { close: () => void }) {
   const task = useAgents((s) => s.tasks.get(id));
   const provider = useAgents((s) => s.providers.find((p) => p.id === task?.provider)?.name ?? task?.provider);
   const workspace = useActiveWorkspace((s) => s.current);
@@ -49,6 +50,7 @@ function TaskActions({ id, opener, close }: ActionTarget & { close: () => void }
   if (!task) return null;
   const { remote, host, branch } = execution(task, swarm, workspace);
   const actions: MenuItem[] = [{ id: "changes", label: "Show Changes", icon: "diff", run: () => openTaskChanges(id) }];
+  if (onFind) actions.unshift({ id: "find", label: "Find in Conversation", icon: "search", run: onFind });
   if (!remote)
     actions.push({
       kind: "action",
@@ -72,7 +74,7 @@ function TaskActions({ id, opener, close }: ActionTarget & { close: () => void }
   );
 }
 
-export function TaskMenuButton({ id }: { id: string }) {
+export function TaskMenuButton({ id, onFind }: { id: string; onFind: () => void }) {
   const [opener, setOpener] = useState<HTMLButtonElement | null>(null);
   return (
     <>
@@ -84,7 +86,7 @@ export function TaskMenuButton({ id }: { id: string }) {
         aria-expanded={!!opener}
         onClick={(event) => setOpener(event.currentTarget)}
       />
-      {opener && <TaskActions id={id} opener={opener} close={() => setOpener(null)} />}
+      {opener && <TaskActions id={id} onFind={onFind} opener={opener} close={() => setOpener(null)} />}
     </>
   );
 }
@@ -132,7 +134,6 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
   const workspace = useActiveWorkspace((s) => s.current);
   const picker = !!current;
   const [query, setQuery] = useState("");
-  const [includeTools, setIncludeTools] = useState(false);
   const [expanded, setExpanded] = useState<Map<string, boolean>>(() => new Map());
   const [menu, setMenu] = useState<ActionTarget | null>(null);
   const [swipedId, setSwipedId] = useState<string | null>(null);
@@ -152,7 +153,7 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
     head ?? workspace?.branch ?? null,
     workspace?.path ?? null,
   );
-  const history = useHistorySearch(query, includeTools, loaded && tasks.size > 0 && !pendingOnly);
+  const history = useHistorySearch(query, loaded && tasks.size > 0 && !pendingOnly);
   const historyItems = history.results
     .map((result) => {
       const task = tasks.get(result.taskId);
@@ -300,19 +301,6 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
             className={styles.search}
             value={query}
             onChange={setQuery}
-            toggles={
-              query.trim() && !pendingOnly
-                ? [
-                    {
-                      id: "includeTools",
-                      icon: "terminal",
-                      title: tx("Include tool output and thinking"),
-                      pressed: includeTools,
-                      onToggle: setIncludeTools,
-                    },
-                  ]
-                : undefined
-            }
             placeholder="Search tasks, agents or branches"
             aria-label="Search tasks"
           />
@@ -426,14 +414,14 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
                       type="button"
                       className={styles.historyRow}
                       onClick={(event) => {
-                        setConversationJump(task.id, hit, history.plainQuery);
+                        setConversationJump(task.id, hit, query);
                         onSelect({ task: task.id }, event.currentTarget);
                       }}
                     >
                       {idx === 0 && (
                         <span className={styles.historyHeader}>
                           <span className={styles.rowTitleText}>{taskDisplayTitle(task)}</span>
-                          {result.archived && (
+                          {task.status === "archived" && (
                             <span className={styles.historyTag}>
                               <T>Archived</T>
                             </span>

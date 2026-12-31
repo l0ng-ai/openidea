@@ -2137,7 +2137,7 @@ function SdksSection() {
   const pick = async (kind: ManagedSdk, previous?: string) => {
     setAddError(null);
     const { title, directory, name } = SDK_TYPES[kind];
-    const picked = await choosePath({ directory, title: tx(title), defaultPath: previous });
+    const picked = await choosePath({ directory, title: tx(title), defaultPath: previous, keepLinks: true });
     if (!picked) return;
     setProbing(true);
     try {

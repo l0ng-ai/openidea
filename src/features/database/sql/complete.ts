@@ -6,6 +6,7 @@
  * dialect functions and the keywords that may follow.
  */
 import type { DbCompletion, DbCompletionColumn, DbCompletionTable } from "@/platform/ipc";
+import { isTable, TABLE_KIND_SQL } from "../nodes";
 import type { Analysis, Clause, TableRef } from "./analyze";
 import {
   DATA_TYPES,
@@ -54,6 +55,7 @@ export interface SqlCandidate {
   /** Column decorations. */
   primaryKey?: boolean;
   foreignKey?: boolean;
+  nullable?: boolean;
   /** Side-panel documentation (plain text). */
   doc?: string;
 }
@@ -215,7 +217,7 @@ export function sqlCandidates({
     eq(t.schema, defaultSchema) || driver === "sqlite" ? qn(t.name) : `${qn(t.schema)}.${qn(t.name)}`;
   const tableCandidate = (t: DbCompletionTable, boost: number, qualified = false): SqlCandidate => ({
     label: t.name,
-    kind: t.kind !== "table" ? "view" : "table",
+    kind: isTable(t.kind) ? "table" : "view",
     tail: t.schema ? `(${t.schema})` : undefined,
     type: sourceName,
     insert: qualified ? `${qn(t.schema)}.${qn(t.name)}` : tableText(t),
@@ -237,6 +239,7 @@ export function sqlCandidates({
     boost,
     primaryKey: !!c.primaryKey,
     foreignKey: isFk(table, c.name),
+    nullable: c.nullable,
     doc: c.dataType
       ? `${owner}.${c.name} ${c.dataType}${c.nullable === false ? " NOT NULL" : ""}${c.primaryKey ? " PRIMARY KEY" : ""}`
       : undefined,
@@ -320,7 +323,7 @@ export function sqlCandidates({
       for (const t of tables) {
         schemas.add(t.schema);
         const local = eq(t.schema, defaultSchema) || driver === "sqlite";
-        out.push(tableCandidate(t, local ? (t.kind !== "table" ? 28 : 30) : 0, !local));
+        out.push(tableCandidate(t, local ? (isTable(t.kind) ? 30 : 28) : 0, !local));
       }
       for (const s of schemas) if (!eq(s, defaultSchema) || schemas.size > 1) out.push(schemaCandidate(s, 5));
       for (const d of catalog?.databases ?? []) out.push(schemaCandidate(d, 3, "(database)"));
@@ -700,5 +703,5 @@ function tableDoc(t: DbCompletionTable): string {
   const cols = t.columns.map(
     (c) => `  ${c.name.padEnd(width)}  ${c.dataType}${c.nullable ? "" : " NOT NULL"}${c.primaryKey ? " PK" : ""}`,
   );
-  return `${t.kind === "materializedView" ? "MATERIALIZED VIEW" : t.kind === "view" ? "VIEW" : "TABLE"} ${t.schema}.${t.name}\n${cols.join("\n")}`;
+  return `${TABLE_KIND_SQL[t.kind].toUpperCase()} ${t.schema}.${t.name}\n${cols.join("\n")}`;
 }

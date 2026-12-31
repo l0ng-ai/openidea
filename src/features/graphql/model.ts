@@ -870,7 +870,7 @@ export function parseVariables(text: string): { variables: JsonValue | null } | 
 export function formatBody(body: string | null): string {
   if (body === null) return "";
   try {
-    return formatJsonText(body) ?? body;
+    return formatJsonText(body, 2, true) ?? body;
   } catch {
     return body;
   }

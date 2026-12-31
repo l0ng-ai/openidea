@@ -4,19 +4,21 @@ import {
   activeProfileId,
   applyProfile,
   applyProfileMixed,
+  applyProfileSeverity,
   copyProfileName,
+  defaultLevelOf,
   effectiveProfileId,
+  inspectionProfile,
   isTypoStyled,
   listProfiles,
   newProfileKey,
   overridesOf,
+  producerInspectionId,
   profileDescription,
   profileLabel,
-  validateProfileName,
-  inspectionProfile,
-  producerInspectionId,
   subscribeInspectionProfile,
   validateInspections,
+  validateProfileName,
 } from "./inspections";
 import { useProject } from "./project";
 
@@ -116,6 +118,26 @@ describe("inspection profiles", () => {
     expect(applyProfile({ "builtin:spelling": { enabled: false } }, "spelling", [typo])).toEqual([]);
     // Any inspection can be shown at the Typo level.
     expect(isTypoStyled(applyProfile({ "lsp:ruff": { severity: "typo" } }, "ruff", [diag("x")])[0]!)).toBe(true);
+  });
+
+  it("shows marksman's unresolved-link code (2) as a warning unless a profile changes it", () => {
+    const link = (severity: Diagnostic["severity"] = "error"): Diagnostic => diag("2", severity, "marksman");
+    const other = diag("1", "error", "marksman");
+    expect(defaultLevelOf("lsp:marksman:2")).toBe("warning");
+    expect(applyProfile({}, "marksman", [link()])[0]!.severity).toBe("warning");
+    expect(applyProfile({}, "marksman", [other])[0]!.severity).toBe("error");
+    expect(applyProfileSeverity({}, "marksman", [link()])[0]!.severity).toBe("warning");
+    expect(applyProfile({ "lsp:marksman:2": { severity: "error" } }, "marksman", [link()])[0]!.severity).toBe("error");
+    expect(applyProfileSeverity({ "lsp:marksman:2": { severity: "error" } }, "marksman", [link()])[0]!.severity).toBe(
+      "error",
+    );
+    // A profile's server-level severity still overrides the code's default.
+    expect(applyProfile({ "lsp:marksman": { severity: "error" } }, "marksman", [link()])[0]!.severity).toBe("error");
+    // Settings from the global Default profile reach the diagnostics too.
+    useProject.setState({
+      settings: { inspections: { default: { "lsp:marksman:2": { severity: "error" } } } } as never,
+    });
+    expect(applyProfileMixed(inspectionProfile(), [link()])[0]!.severity).toBe("error");
   });
 
   it("shows PHPStan results as warnings, each identifier turned off or re-graded on its own", () => {

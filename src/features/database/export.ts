@@ -6,9 +6,8 @@
  */
 import type { DbCompletion, DbDriver } from "@/platform/ipc";
 import { jsonNumber } from "@/platform/losslessJson";
-import { displayedBoolean } from "./cellEditors";
-import { isNumericColumn } from "./Grid";
-import { toCsv, toOneRow, toTsv, type Cell } from "./model";
+import { cellFormat } from "./cellEditors";
+import { isNumericColumn, toCsv, toOneRow, toTsv, type Cell } from "./model";
 import { analyze } from "./sql/analyze";
 import { quoteIdent } from "./sql/complete";
 import { lex } from "./sql/lexer";
@@ -18,6 +17,7 @@ import { literalKind, sqlLiteral } from "./sqlLiteral";
 export type ExportFormat =
   | "csv"
   | "tsv"
+  | "html"
   | "json"
   | "sql"
   | "sqlUpdates"
@@ -32,6 +32,7 @@ export const SQL_FORMATS: ReadonlySet<ExportFormat> = new Set(["sql", "sqlUpdate
 export const EXPORT_FORMATS: ReadonlyArray<{ id: ExportFormat; label: string; extension: string }> = [
   { id: "csv", label: "CSV", extension: "csv" },
   { id: "tsv", label: "TSV", extension: "tsv" },
+  { id: "html", label: "HTML", extension: "html" },
   { id: "json", label: "JSON", extension: "json" },
   { id: "sql", label: "SQL Inserts", extension: "sql" },
   { id: "sqlUpdates", label: "SQL Updates", extension: "sql" },
@@ -45,6 +46,8 @@ export interface ExportData {
   /** `primaryKey` columns identify a row in SQL Updates, SQL Deletes and Where Clause. */
   columns: ReadonlyArray<{ name: string; type: string; primaryKey?: boolean }>;
   rows: ReadonlyArray<readonly Cell[]>;
+  /** Stored values for UPDATE/DELETE predicates when the selection includes pending edits. */
+  originalRows?: ReadonlyArray<readonly Cell[]>;
   /** The exported table's name (the query's table, when it reads one). */
   table: string;
   /** The table as SQL statements name it, qualified and quoted; `table` quoted by default. */
@@ -97,8 +100,10 @@ export interface ExportOptions {
 export const DEFAULT_EXPORT_OPTIONS: ExportOptions = { columnHeader: true, rowHeader: false, transpose: false };
 
 /** The rows as the grid shows them, for the formats read as data; the SQL formats and One-Row write the stored values. */
-const shownRows = (d: ExportData): Cell[][] =>
-  d.rows.map((r) => r.map((v, i) => displayedBoolean(v, d.columns[i]?.type ?? "", d.driver)));
+function shownRows(d: ExportData): Cell[][] {
+  const formats = d.columns.map((c) => cellFormat(c.type, d.driver));
+  return d.rows.map((r) => r.map((v, i) => (v === null ? v : (formats[i]?.(v) ?? v))));
+}
 
 /** Header and rows of a delimited export after the row header / transpose options. */
 function laidOut(d: ExportData, o: ExportOptions): { head: string[] | null; rows: Cell[][] } {
@@ -156,8 +161,29 @@ export function exportData(
     case "sqlDeletes":
     case "where":
       return sqlStatements(format, d, numeric);
+    case "html": {
+      const { head, rows } = laidOut(d, options);
+      // Escape values and column names so browsers render query results as text.
+      const rowHtml = (row: readonly Cell[], tag: "th" | "td") => {
+        const cells = row.map((value) => {
+          const text = (value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+          return `<${tag}>${text}</${tag}>`;
+        });
+        return `<tr>${cells.join("")}</tr>`;
+      };
+      const lines = ["<table>"];
+      if (head) lines.push(`<thead>${rowHtml(head, "th")}</thead>`);
+      lines.push("<tbody>");
+      for (const row of rows) lines.push(rowHtml(row, "td"));
+      return [...lines, "</tbody>", "</table>"].join("\n");
+    }
     case "markdown": {
-      const cell = (v: Cell) => (v ?? "").replace(/\|/g, "\\|").replace(/\r\n?|\n/g, " ");
+      // A pipe needs an odd number of backslashes. Double the literal ones before escaping the pipe.
+      const cell = (v: Cell) =>
+        (v ?? "")
+          .replace(/\\+/g, (run, at: number, text: string) => (text[at + run.length] === "|" ? run + run : run))
+          .replace(/\|/g, "\\|")
+          .replace(/\r\n?|\n/g, " ");
       const t = laidOut(d, options);
       const width = t.head?.length ?? t.rows[0]?.length ?? 0;
       // A Markdown table always has a header row: blank when left out.
@@ -233,7 +259,8 @@ function sqlStatements(format: ExportFormat, d: ExportData, numeric: readonly bo
     const body = d.rows.length === 1 ? where(d.rows[0]!) : d.rows.map((r) => `(${where(r)})`).join(" OR ");
     return `${note}WHERE ${body}`;
   }
-  if (format === "sqlDeletes") return note + d.rows.map((r) => `DELETE FROM ${table} WHERE ${where(r)};`).join("\n");
+  const originals = d.originalRows ?? d.rows;
+  if (format === "sqlDeletes") return note + originals.map((r) => `DELETE FROM ${table} WHERE ${where(r)};`).join("\n");
   // Updates set the other columns (every column when no key is known or all are keys).
   const set =
     keys.length < names.length && keys.length ? names.flatMap((_, i) => (keys.includes(i) ? [] : [i])) : match;
@@ -241,8 +268,8 @@ function sqlStatements(format: ExportFormat, d: ExportData, numeric: readonly bo
     note +
     d.rows
       .map(
-        (r) =>
-          `UPDATE ${table} SET ${set.map((i) => `${names[i]} = ${literal(r[i], i)}`).join(", ")} WHERE ${where(r)};`,
+        (r, index) =>
+          `UPDATE ${table} SET ${set.map((i) => `${names[i]} = ${literal(r[i], i)}`).join(", ")} WHERE ${where(originals[index]!)};`,
       )
       .join("\n")
   );

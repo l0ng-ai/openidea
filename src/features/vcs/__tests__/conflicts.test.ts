@@ -49,6 +49,12 @@ describe("parseConflicts", () => {
     ]);
   });
 
+  it("keeps lines starting with seven equals and text on the correct side", () => {
+    const conflict = "<<<<<<< ours\nours\n======= Notes =======\nkeep me\n=======\ntheirs\n>>>>>>> theirs\n";
+    expect(resolveAll(conflict, "ours")).toBe("ours\n======= Notes =======\nkeep me\n");
+    expect(resolveAll(conflict, "theirs")).toBe("theirs\n");
+  });
+
   it("ignores unterminated markers", () => {
     expect(parseConflicts("<<<<<<< HEAD\nx\n=======\ny\n")).toEqual([]);
   });

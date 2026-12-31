@@ -28,7 +28,6 @@ const backend = vi.hoisted(() => ({
     entryLoads: new Map<string, { error: string | null }>(),
     composers: new Map<string, ComposerDraft>(),
     tasks: new Map([["running-task", { status: "running", title: "Fix the build" }]]),
-    docked: null as string | null,
     unread: new Set<string>(),
   },
   emit: vi.fn(async () => {}),
@@ -38,8 +37,12 @@ const backend = vi.hoisted(() => ({
   unsubscribe: vi.fn(async () => ({ status: "ok", data: null })),
   focus: vi.fn(async () => {}),
   closeInput: vi.fn(async () => true),
+  closeDockedTab: vi.fn(),
   openTask: vi.fn(),
   openHome: vi.fn(),
+  setTasksUnread: vi.fn((tasks: readonly string[], value: boolean) => {
+    for (const task of tasks) backend.state.unread[value ? "add" : "delete"](task);
+  }),
   updateComposer: vi.fn(),
   notify: vi.fn(),
   loadEntries: vi.fn(async () => {}),
@@ -102,11 +105,13 @@ vi.mock("@/workbench/contributions", () => ({
   notifications: () => ({ notify: backend.notify }),
 }));
 vi.mock("./store", () => ({
+  closeDockedTab: backend.closeDockedTab,
   composerDraft: (key: string) => backend.state.composers.get(key) ?? backend.draft,
   updateComposer: backend.updateComposer,
   loadEntries: backend.loadEntries,
   openTask: backend.openTask,
   openHome: backend.openHome,
+  setTasksUnread: backend.setTasksUnread,
   useAgents: {
     subscribe: (fn: (state?: unknown, prev?: unknown) => void) => {
       backend.subscribers.add(fn);
@@ -121,6 +126,7 @@ let stop: () => void;
 beforeEach(async () => {
   vi.clearAllMocks();
   backend.updateComposer.mockReset();
+  backend.setTasksUnread.mockClear();
   backend.label = "main";
   backend.serviceOverride = undefined;
   backend.subscribers.clear();
@@ -129,7 +135,6 @@ beforeEach(async () => {
   backend.state.entries = new Map([["running-task", []]]);
   backend.state.entryLoads = new Map();
   backend.state.composers = new Map();
-  backend.state.docked = null;
   backend.state.unread = new Set();
   backend.destroyed = undefined;
   backend.focusChanged = undefined;
@@ -150,7 +155,6 @@ async function detach() {
 
 describe("moving a conversation to a lightweight editor window", () => {
   it("opens the tab there with the unsent draft, then closes it here", async () => {
-    backend.state.docked = "running-task";
     await detach();
     expect(backend.openInWindow).toHaveBeenCalledWith({
       kind: "agent-session",
@@ -158,7 +162,7 @@ describe("moving a conversation to a lightweight editor window", () => {
       data: { task: "running-task", title: "Fix the build" },
     });
     expect(backend.closeInput).toHaveBeenCalledWith("agent:running-task");
-    expect(backend.state.docked).toBeNull();
+    expect(backend.closeDockedTab).toHaveBeenCalledWith("running-task");
     expect(backend.state.tasks.has("running-task")).toBe(true);
   });
 
@@ -166,6 +170,7 @@ describe("moving a conversation to a lightweight editor window", () => {
     backend.openInWindow.mockRejectedValueOnce(new Error("Timed out opening the editor window"));
     expect(await moveTaskToWindow("running-task")).toBe(false);
     expect(backend.closeInput).not.toHaveBeenCalled();
+    expect(backend.closeDockedTab).not.toHaveBeenCalled();
     expect(routeToWindow("running-task")).toBe(false);
     expect(backend.notify).toHaveBeenCalledWith(
       expect.objectContaining({ body: "Timed out opening the editor window" }),
@@ -226,6 +231,7 @@ describe("moving a conversation to a lightweight editor window", () => {
     backend.focusChanged?.({ payload: true });
     expect(taskWindowFocused("running-task")).toBe(true);
     expect(backend.state.unread.has("running-task")).toBe(false);
+    expect(backend.setTasksUnread).toHaveBeenCalledWith(["running-task"], false);
     backend.focusChanged?.({ payload: false });
     expect(taskWindowFocused("running-task")).toBe(false);
   });

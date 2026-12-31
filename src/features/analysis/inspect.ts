@@ -129,7 +129,7 @@ export function groupInspection(files: Iterable<InspectedFileResult>): Inspectio
   });
 }
 
-interface InspectState {
+export interface InspectState {
   running: boolean;
   total: number;
   done: number;
@@ -183,6 +183,13 @@ const initialInspection = (): InspectState => ({
 /** Stable identity of a problem across regroupings. */
 export const problemId = (p: InspectionProblem) =>
   `${p.path}\u0000${p.d.range.start.line}:${p.d.range.start.col}\u0000${kindOf(p.d)}\u0000${p.d.message}`;
+
+/** Whether a finished run has problems to export (not excluded). */
+export const canExportInspection = ({ running, files, excluded }: InspectState): boolean =>
+  !running &&
+  [...files.values()].some(({ path, relPath, diagnostics }) =>
+    diagnostics.some((d) => !excluded.has(problemId({ path, relPath, d }))),
+  );
 
 /** Excludes `problems`, or includes them again when all are excluded already. */
 export function toggleExcludedProblems(problems: readonly InspectionProblem[]) {

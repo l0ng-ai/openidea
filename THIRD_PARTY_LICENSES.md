@@ -190,6 +190,9 @@ Svelte, …). Those using the page-with-corner-badge layout (`goMod`, `goWork`,
 `dotenv`, `readme`, `lock`, `license`) reuse the page outline of the Apache-2.0
 expui `fileTypes/h.svg`; that outline is modified from the original by JetBrains.
 `goTest` adds a scaled copy of the Apache-2.0 expui `nodes/test.svg` as its badge.
+`database/view`, `database/matview`, `database/foreignTable` and `database/tableOutline`
+reuse the grid of the Apache-2.0 expui `nodes/dataTables.svg`, modified from the original
+by JetBrains.
 `src/ui/openidea/runConfigurations/springBoot*.svg` (the Spring Boot run configuration
 leaf) and `src/ui/openidea/fileTypes/springConfig*.svg` (the badge-free leaf for Spring
 configuration files) are OpenIDEA's own drawings.

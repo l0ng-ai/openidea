@@ -49,6 +49,7 @@ const openServiceDevContainerLimitsDialog = lazyFunction(
   "openServiceDevContainerLimitsDialog",
 );
 const openCreateContainerDialog = lazyFunction(() => import("./createContainer"), "openCreateContainerDialog");
+const openCreateObjectDialog = lazyFunction(() => import("./createObject"), "openCreateObjectDialog");
 
 /**
  * The operation in progress on `t`: a start / stop / … of its containers, or for a
@@ -391,7 +392,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
       { kind: "separator" },
       {
         label: "Jump to Source",
-        icon: "autoscroll-to-source",
+        icon: "edit-source",
         shortcut: shortcutLabel("docker.jumpToSource", "F4"),
         run: () => void jumpToComposeProjectSource(n.project, n.containers),
       },
@@ -421,7 +422,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
         ? [
             {
               label: "Jump to Source",
-              icon: "autoscroll-to-source",
+              icon: "edit-source",
               shortcut: shortcutLabel("docker.jumpToSource", "F4"),
               run: () => void jumpToContainerComposeSource(n.container),
             },
@@ -453,7 +454,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
       { label: "Show Log", icon: "file-log", run: () => showDetail("log") },
       {
         label: "Open Log in Editor",
-        icon: "external-link",
+        icon: "edit-source",
         run: () => openContainerLogInEditor(conn, n.container),
       },
       { label: "Show Processes", icon: "list", disabled: !running, run: () => showDetail("processes") },
@@ -493,6 +494,10 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
   }
   if (n.kind === "group" && n.group === "images")
     items.push({ label: "Pull Image…", icon: "docker-pull", run: () => void pullPrompt(conn) });
+  if (n.kind === "group" && n.group === "networks")
+    items.push({ label: "Create Network…", icon: "plus", run: () => openCreateObjectDialog(conn, "network") });
+  if (n.kind === "group" && n.group === "volumes")
+    items.push({ label: "Create Volume…", icon: "plus", run: () => openCreateObjectDialog(conn, "volume") });
   if (n.kind === "group") {
     if (n.group === "containers" || n.group === "devContainers") {
       const { filters } = useServices.getState();

@@ -14,8 +14,11 @@ const MAX_NAMED_FILES = 6;
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** Imports the report at `path`, or those the user picks; false when cancelled or none is readable. */
-export async function importTests(path?: string): Promise<boolean> {
+/**
+ * Imports the report at `path`, or those the user picks; false when cancelled or none is readable.
+ * `title` names the tab of an exported run instead of the run's name.
+ */
+export async function importTests(path?: string, title?: string): Promise<boolean> {
   const root = useProject.getState().project?.root;
   if (!root) return false;
   const files = path
@@ -52,7 +55,12 @@ export async function importTests(path?: string): Promise<boolean> {
       if (!imported) throw new Error(tx("The file is not a JUnit XML report or exported test results."));
       if (imported === junit) junitFiles.push(file);
       else if (imported.results.isEmpty) throw new Error(tx("The report has no tests."));
-      else tabs.push({ title: imported.name || basename(file), results: imported.results, output: imported.output });
+      else
+        tabs.push({
+          title: title || imported.name || basename(file),
+          results: imported.results,
+          output: imported.output,
+        });
     } catch (e) {
       failures.push({ file, reason: messageOf(e) });
     }
@@ -89,6 +97,16 @@ export function activateTestImport(): () => void {
       when: "projectOpen",
       keywords: ["test", "results", "report", "junit", "xml", "ci"],
       run: ({ arg }) => importTests(typeof arg === "string" ? arg : undefined).then(() => undefined),
+    },
+    {
+      id: "run.testHistory",
+      title: "Test History",
+      description: "Open the results of one of the last test runs",
+      category: "Run",
+      icon: "history",
+      when: "projectOpen",
+      keywords: ["test", "results", "previous", "recent", "runs"],
+      run: () => import("./testHistory").then((m) => m.showTestHistory()),
     },
   ]);
 }

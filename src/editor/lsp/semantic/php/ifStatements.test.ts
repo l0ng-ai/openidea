@@ -59,6 +59,25 @@ describe("Merge 'else-if'", () => {
     expect(ids("if ($a) {} el¦se { b(); }")).not.toContain("php.mergeElseIf");
     expect(ids("if ($a) {} else { i¦f ($b) {} }")).not.toContain("php.mergeElseIf");
   });
+
+  it("leaves an else of a statement further out where it is", () => {
+    const merge = "php.mergeElseIf";
+    expect(ids("if ($z) if ($a) {} el¦se { if ($b) f(); } else g();")).not.toContain(merge);
+    expect(ids("if ($z): if ($a) {} el¦se { if ($b) f(); } /* c */ else: g(); endif;")).not.toContain(merge);
+    expect(ids("if ($z): if ($a) {} el¦se { if ($b) f(); } endif;")).toContain(merge);
+    expect(ids("if ($z): if ($a) {} el¦se { if ($b) f(); } ?><b>t</b><?php else: g(); endif;")).toContain(merge);
+    expect(applied(merge, "if ($z) if ($a) {} el¦se { if ($b) f(); else h(); } else g();")).toBe(
+      "if ($z) if ($a) {} elseif ($b) f(); else h(); else g();",
+    );
+  });
+
+  it("leaves HTML after the inner if in the else", () => {
+    expect(ids("if ($a) {} el¦se { if ($b) f() ?><b>t</b><?php }")).not.toContain("php.mergeElseIf");
+    expect(ids("if ($a) {} el¦se { if ($b) { f(); } ?><b>t</b><?php }")).not.toContain("php.mergeElseIf");
+    expect(applied("php.mergeElseIf", "if ($a) {} el¦se { if ($b) { f(); } } ?><b>t</b>")).toBe(
+      "if ($a) {} elseif ($b) { f(); } ?><b>t</b>",
+    );
+  });
 });
 
 describe("Split 'else-if'", () => {
@@ -84,6 +103,19 @@ describe("Split 'else-if'", () => {
     expect(ids("if ($a): a(); else¦if ($b): b(); endif;")).toEqual([]);
     expect(ids("if ($a) {} else¦if ($b) { $s = 'x\ny'; }")).toEqual([]);
   });
+
+  it.each([
+    ["if ($a) f(); else¦if ($b) g() ?>\ntail", "if ($a) f(); else {\n    if ($b) g();\n} ?>\ntail"],
+    ["if ($a) f(); el¦se if ($b) g() ?>\ntail", "if ($a) f(); else {\n    if ($b) g();\n} ?>\ntail"],
+    ["if ($a) {} else¦if ($b) { g(); } ?>\ntail", "if ($a) {} else {\n    if ($b) { g(); }\n} ?>\ntail"],
+  ])("leaves what follows ?> after the else block: %s", (code, result) => {
+    expect(applied("php.splitElseIf", code)).toBe(result);
+  });
+
+  it("is not offered when an else or while continues after a ?>", () => {
+    expect(ids("if ($a) f(); else¦if ($b) g() ?>\n<?php else h();")).not.toContain("php.splitElseIf");
+    expect(ids("do if ($a) f(); else¦if ($b) g(); else h() ?>\n<?php while ($c);")).not.toContain("php.splitElseIf");
+  });
 });
 
 describe("Split into 2 'if' statements", () => {
@@ -100,6 +132,20 @@ describe("Split into 2 'if' statements", () => {
     expect(ids("if ($a || $b &¦& $c) {}")).not.toContain("php.splitIf");
     expect(ids("if (($a &¦& $b) || $c) {}")).not.toContain("php.splitIf");
     expect(ids("if ($a /* c */ &¦& $b) {}")).not.toContain("php.splitIf");
+  });
+
+  it.each([
+    ["if ($a &¦& $b) f() ?>\ntail", "if ($a) {\n    if ($b) f();\n} ?>\ntail"],
+    ["if ($a &¦& $b) { f() ?><b>t</b><?php } ?>tail", "if ($a) {\n    if ($b) { f() ?><b>t</b><?php }\n} ?>tail"],
+    ["if ($a &¦& $b) f() // c ?>tail", "if ($a) {\n    if ($b) f();\n} // c ?>tail"],
+    ["if ($a &¦& $b) global $x;", "if ($a) {\n    if ($b) global $x;\n}"],
+  ])("keeps what follows the if: %s", (code, result) => {
+    expect(applied("php.splitIf", code)).toBe(result);
+  });
+
+  it("needs a statement right after the condition", () => {
+    expect(ids("if ($a &¦& $b) /* c */ f();")).not.toContain("php.splitIf");
+    expect(ids("if ($a &¦& $b) ?>t<?php f();")).not.toContain("php.splitIf");
   });
 });
 
@@ -121,6 +167,16 @@ describe("Join two 'if' statements", () => {
     const joined = applied("php.joinIf", `¦${code}`)!;
     expect(joined).toBe("if ($a == 1 && $b) {\n    x();\n}");
     expect(applied("php.splitIf", joined.replace("&&", "&¦&"))).toBe(code);
+  });
+
+  it("keeps what follows the outer if", () => {
+    expect(applied("php.joinIf", "i¦f ($a) if ($b) f() ?>\ntail")).toBe("if ($a && $b) f() ?>\ntail");
+    expect(applied("php.joinIf", "i¦f ($a) { if ($b) { f(); } } ?>\ntail")).toBe("if ($a && $b) { f(); } ?>\ntail");
+    expect(applied("php.joinIf", "i¦f ($a) if ($b) if ($c) f() ?>tail")).toBe("if ($a && $b) if ($c) f() ?>tail");
+    expect(applied("php.joinIf", "i¦f ($a) if ($b) f() // c ?>tail")).toBe("if ($a && $b) f() // c ?>tail");
+    expect(applied("php.joinIf", "i¦f ($a) if ($b) static $x = 1;")).toBe("if ($a && $b) static $x = 1;");
+    expect(ids("i¦f ($a) { if ($b) f() ?><b>t</b><?php }")).not.toContain("php.joinIf");
+    expect(ids("i¦f ($a) if ($b) /* c */ f();")).not.toContain("php.joinIf");
   });
 
   it("leaves else branches and more statements alone", () => {

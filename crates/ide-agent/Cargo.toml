@@ -24,7 +24,6 @@ serde_json.workspace = true
 specta.workspace = true
 specta-typescript.workspace = true
 sqlx.workspace = true
-tantivy.workspace = true
 tokio.workspace = true
 toml.workspace = true
 toml_edit.workspace = true

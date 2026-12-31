@@ -112,7 +112,6 @@ grep-matcher = "0.1"
 nucleo-matcher = "0.3"
 unicode-segmentation = "1"
 redb = "4"
-tantivy = { version = "0.27", default-features = false, features = ["mmap", "lz4-compression"] }
 hashbrown = { version = "0.17.1", default-features = false }
 tree-sitter = "0.25"
 

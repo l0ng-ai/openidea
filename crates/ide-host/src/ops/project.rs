@@ -119,6 +119,12 @@ pub fn project_current(host: &Host, window: &str) -> Option<ProjectInfo> {
     host.project(window).ok().filter(|p| !p.light).map(|p| info(&p))
 }
 
+/// A local image in the project to use when no custom icon is set, as a data URL.
+#[command(trust = always)]
+pub async fn project_detect_icon(root: PathBuf) -> IdeResult<Option<String>> {
+    super::blocking_value(move || ide_workspace::project_icon::detect(&root)).await
+}
+
 /// Whether another window (a desktop window, a paired phone) shows this window's project too:
 /// leaving it then stops none of its processes or agent tasks.
 #[command(trust = always)]
@@ -158,6 +164,25 @@ pub async fn settings_get_global(host: &Arc<Host>) -> Settings {
         .spawn_blocking(move || h.with_settings_sync_password(h.with_proxy_password(h.global_settings.effective())))
         .await
         .expect("settings_get_global worker")
+}
+
+/// The current global and project deployment settings on disk, for the dialog’s Apply check.
+#[command(trust = always)]
+pub async fn settings_deployment_layers(
+    host: &Arc<Host>,
+    window: &str,
+) -> IdeResult<[ide_core::remote_settings::DeploymentSettings; 2]> {
+    let (h, project) = (host.clone(), host.project(window)?);
+    host.blocking(move || {
+        let (before, after) = project.settings.reload_checked()?;
+        let global = h.global_settings.reload();
+        // Apply can see an external edit before the watcher. Deliver the same changes once.
+        if before != after {
+            apply_file_changes(&h, &project, &before, &after);
+        }
+        Ok([global.deployment, after.deployment])
+    })
+    .await
 }
 
 /// The blocked agent commands the project's own settings file adds, without the user's and the
@@ -409,7 +434,8 @@ pub fn save_workspace(host: &Host, window: &str, name: &str, paths: Vec<std::pat
     let project = host.project(window)?;
     let previous = ide_workspace::workspace::Workspace::load(&project.root)?
         .ok_or_else(|| ide_core::IdeError::invalid("This folder is not a workspace"))?;
-    for path in paths.iter().filter(|p| !previous.projects.contains(p)) {
+    let added: Vec<PathBuf> = paths.iter().filter(|p| !previous.projects.contains(p)).cloned().collect();
+    for path in &added {
         require_attachment_trust(host, path)?;
     }
     if !previous.is_container(&project.root) && paths.first() != Some(&project.root) {
@@ -417,8 +443,10 @@ pub fn save_workspace(host: &Host, window: &str, name: &str, paths: Vec<std::pat
     }
     if !previous.is_container(&project.root) && paths == [project.root.clone()] {
         std::fs::remove_file(project.root.join(ide_workspace::workspace::FILE))?;
+        host.trust.attach(&project.root, &[], &[])?;
     } else {
         let workspace = ide_workspace::workspace::Workspace::save(&project.root, name, paths, false)?;
+        host.trust.attach(&project.root, &workspace.projects, &canonical(&added))?;
         keep_attachment_private(&project.root, &workspace)?;
     }
     project.invalidate_scans();
@@ -446,11 +474,14 @@ fn create_workspace(
         }
     }
     // Trusting the workspace's folder lets its projects run code, so each one it gains needs trust.
-    for project in projects.iter().filter(|p| !existing.as_ref().is_some_and(|w| w.projects.contains(p))) {
+    let known = |p: &&PathBuf| existing.as_ref().is_some_and(|w| w.projects.contains(p));
+    let added: Vec<PathBuf> = projects.iter().filter(|p| !known(p)).cloned().collect();
+    for project in &added {
         require_attachment_trust(host, project)?;
     }
-    ide_workspace::workspace::Workspace::save(path, name, projects, existing.is_none())?;
+    let workspace = ide_workspace::workspace::Workspace::save(path, name, projects, existing.is_none())?;
     let root = ide_core::canonicalize(path)?;
+    host.trust.attach(&root, &workspace.projects, &canonical(&added))?;
     // An agent or a phone can have it loaded without a window, or an agent's call be loading it.
     host.mcp_background.wait_for_open();
     for project in host.projects().iter().filter(|p| p.root == root) {
@@ -475,6 +506,11 @@ fn existing_workspace(root: &Path) -> IdeResult<Option<ide_workspace::workspace:
         ));
     }
     Ok(workspace)
+}
+
+/// `paths` as the workspace file has them.
+fn canonical(paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths.iter().map(|p| ide_core::canonicalize(p).unwrap_or_else(|_| p.clone())).collect()
 }
 
 fn require_attachment_trust(host: &Host, path: &Path) -> IdeResult<()> {
@@ -548,8 +584,9 @@ pub fn attach_workspace(host: &Host, window: &str, path: &Path) -> IdeResult<ide
         let workspace = ide_workspace::workspace::Workspace::attach(
             &project.root,
             &info(&project).name,
-            vec![project.root.clone(), path],
+            vec![project.root.clone(), path.clone()],
         )?;
+        host.trust.attach(&project.root, &workspace.projects, &[path])?;
         keep_attachment_private(&project.root, &workspace)?;
         refresh_workspace(&project);
     }
@@ -901,8 +938,36 @@ fn apply_project_settings_file(host: &Arc<Host>, project: &Arc<Project>) {
             return;
         }
     };
+    apply_file_changes(host, project, &before, &after);
+}
+
+fn apply_file_changes(host: &Arc<Host>, project: &Arc<Project>, before: &Settings, after: &Settings) {
+    let targets = |settings: &Settings| {
+        if settings.deployment.auto_upload == ide_core::remote_settings::AutoUpload::Never {
+            return Vec::new();
+        }
+        ide_remote::default_targets(settings)
+            .iter()
+            .filter_map(|id| ide_remote::service::server(settings, Some(id)).ok())
+            .map(|mut server| {
+                server.name.clear();
+                server.web_url.clear();
+                for mapping in &mut server.mappings {
+                    mapping.web.clear();
+                }
+                server
+            })
+            .collect()
+    };
+    if targets(before) != targets(after) {
+        project.sink.emit(IdeEvent::Notify {
+            level: ide_core::event::NotifyLevel::Warning,
+            title: "Automatic upload targets changed".into(),
+            body: Some("Settings changed on disk. Check the default server and groups in Deployment settings.".into()),
+        });
+    }
     let (Ok(serde_json::Value::Object(old)), Ok(serde_json::Value::Object(new))) =
-        (serde_json::to_value(&before), serde_json::to_value(&after))
+        (serde_json::to_value(before), serde_json::to_value(after))
     else {
         return;
     };
@@ -1066,6 +1131,7 @@ ide_command::domain!(
     gh_set_project_account,
     open_project,
     project_current,
+    project_detect_icon,
     project_roots,
     project_shared,
     project_trust_list,
@@ -1077,6 +1143,7 @@ ide_command::domain!(
     remote_idle_timeout_minutes,
     settings_get,
     settings_get_global,
+    settings_deployment_layers,
     settings_project_blocked_commands,
     settings_project_has,
     settings_removed_theme,

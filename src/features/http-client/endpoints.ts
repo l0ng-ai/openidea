@@ -14,8 +14,7 @@ import { applyHostVariable } from "./hostVariable";
 import { aspnetRoutes, goRoutes, nodeRoutes, phpRoutes, pythonRoutes } from "./routeProviders";
 import { sourceReader } from "./spring/sourceReader";
 import { findHost } from "./spring/request";
-import { METHODS } from "./language";
-import { INLINE_SCRIPT, scriptEnd } from "./scriptScan";
+import { INLINE_SCRIPT, METHODS, scriptEnd } from "./scriptScan";
 import styles from "./HttpClient.module.css";
 
 /** Language-data key read by the live templates (see features/templates/editor.ts). */

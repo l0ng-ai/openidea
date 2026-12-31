@@ -1,4 +1,4 @@
-import { MapMode, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
+import { MapMode, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { codeLenses, shownAgain, type CodeLens } from "@/editor/api";
 import {
@@ -9,13 +9,14 @@ import {
   markersOf,
   openMarkerTargets,
   outlinedMarkers,
+  peekMarkersOf,
   watchChanges,
   viewStale,
   type DocMarkers,
 } from "@/editor/navigation/implementationGutter";
 import { candidateKey, type MarkerCandidate, type MarkerGroup } from "@/editor/navigation/lineMarkers";
 import { featureBackoff, onLspRefresh, onServerSettled } from "./availability";
-import { docOf, debounce, isUnavailable } from "./lsp";
+import { docOf, debounce, isUnavailable, lspDoc } from "./lsp";
 import { inForeground, onForeground } from "./foreground";
 import { posToOffset } from "./positions";
 import { commands, isCancelled, nextRequestId, onIdeEvent, type DocId, type RequestId } from "@/platform/ipc";
@@ -47,8 +48,16 @@ export function inheritorCandidates(candidates: readonly MarkerCandidate[]): Mar
 
 const setLenses = StateEffect.define<CodeLens[]>();
 
+function initialLenses(state: EditorState): CodeLens[] {
+  const ctx = state.facet(lspDoc);
+  if (!ctx || !inheritorsEnabled() || implementationsBackoff.active(ctx.doc)) return [];
+  const entry = peekMarkersOf(ctx.path, state.doc);
+  if (!entry?.outline) return [];
+  return lensesOf(state.doc, inheritorCandidates(entry.outline.candidates), entry, ctx.doc);
+}
+
 const lensField = StateField.define<CodeLens[]>({
-  create: () => [],
+  create: initialLenses,
   update(lenses, tr) {
     for (const e of tr.effects) if (e.is(setLenses)) return e.value;
     if (!tr.docChanged || !lenses.length) return lenses;
@@ -111,6 +120,8 @@ class ImplementationsLensPlugin {
       }),
       onServerSettled(() => this.refresh()),
       onLspRefresh("inheritance", () => this.refresh()),
+      onLspRefresh("codeLens", () => this.refresh()),
+      onLspRefresh("javaClasspath", () => this.refresh()),
       onIdeEvent("fsChanged", (e) => {
         if (affectsMarkers([...e.created, ...e.modified, ...e.removed]) && viewStale(this.view)) this.refresh();
       }),

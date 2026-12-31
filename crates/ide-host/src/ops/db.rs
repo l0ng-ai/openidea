@@ -9,9 +9,9 @@ use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath, RequestId};
 use ide_db::split::SqlStatement;
 use ide_db::workspace::WorkspaceJoinPlan;
 use ide_db::{
-    CompletionModel, ConsoleId, DataSource, Databases, DbObjectKind, DbRowEdit, DbSourceFolder, DbVisibilityChange,
-    HistoryEntry, PlanNode, QueryResult, SchemaObjects, SortKey, TableDetails, TableGrant, TableInfo, TablePage,
-    TableSize,
+    CompletionModel, ConsoleId, DataSource, Databases, DbObjectKind, DbRowEdit, DbSourceFolder, DbTransactionOutcome,
+    DbVisibilityChange, HistoryEntry, PlanNode, QueryResult, SchemaObjects, ServerObjects, SortKey, TableDetails,
+    TableElements, TableGrant, TableInfo, TablePage, TableSize,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -147,16 +147,18 @@ pub async fn db_create_ducklake(host: &Host, window: &str, jdbc_driver: String, 
 
 #[command(trust = trusted)]
 pub fn db_source_folders(host: &Host, window: &str) -> IdeResult<Vec<DbSourceFolder>> {
-    // The project's user-created folders and their data source members.
-    ide_db::source::load_folders(&host.project(window)?.root)
+    // The project's folders and the app-wide folders of global data sources.
+    host.project(window)?.db.source_folders()
 }
 
 #[command(trust = trusted)]
 pub fn db_save_source_folders(host: &Host, window: &str, folders: Vec<DbSourceFolder>) -> IdeResult<()> {
-    // Replaces the project's data source folders; only grouping changes, never a source.
-    let root = host.project(window)?.root.clone();
-    ide_db::source::save_folders(&root, &folders)?;
-    sources_changed(host, window)
+    // Replaces the folders; folders grouping global data sources are shared by every project.
+    host.project(window)?.db.save_source_folders(&folders)?;
+    for project in host.projects() {
+        project.sink.emit(ide_core::IdeEvent::DbSourcesChanged);
+    }
+    Ok(())
 }
 
 #[command(trust = trusted)]
@@ -209,6 +211,23 @@ pub async fn db_test(
     db.test(&source, password, ssh_secret).await
 }
 
+/// The names for the Database field, read with a login that Test Connection just accepted.
+#[command(trust = trusted)]
+pub async fn db_database_names(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    source: DataSource,
+    password: Option<String>,
+    ssh_secret: Option<String>,
+) -> IdeResult<Vec<String>> {
+    let db = host.project(window)?.db.clone();
+    let cancel = host.begin_project_request(window, request);
+    let result = db.database_names(&source, password, ssh_secret, &cancel).await;
+    host.end_request(request);
+    result
+}
+
 /// Data Source › SSH/SSL › Test SSH Tunnel.
 #[command(trust = trusted)]
 pub async fn db_test_tunnel(
@@ -243,10 +262,28 @@ pub async fn db_trust_ssh_host(host: &Host, window: &str, id: String) -> IdeResu
     db.trust_ssh_host(&id).await
 }
 
+/// Whether agents may query `source` though the IDE can't verify that its session is read-only.
+#[command(trust = trusted)]
+pub fn db_agent_queries(host: &Host, window: &str, source: DataSource) -> IdeResult<bool> {
+    Ok(host.project(window)?.db.agent_queries_allowed(&source))
+}
+
+/// The user's choice in the data source dialog; kept on this machine, not in the data source.
+#[command(trust = trusted)]
+pub fn db_set_agent_queries(host: &Host, window: &str, source: DataSource, allow: bool) -> IdeResult<()> {
+    host.project(window)?.db.allow_agent_queries(&source, allow)
+}
+
 #[command(trust = trusted)]
 pub fn db_connected(host: &Host, window: &str) -> IdeResult<Vec<String>> {
     // The data sources with an open connection.
     Ok(host.project(window)?.db.connected())
+}
+
+#[command(trust = trusted)]
+pub fn db_unencrypted(host: &Host, window: &str) -> IdeResult<Vec<String>> {
+    // The connected data sources that SSL mode Prefer left without TLS, because its handshake failed.
+    Ok(host.project(window)?.db.unencrypted())
 }
 
 #[command(trust = trusted)]
@@ -265,7 +302,12 @@ pub async fn db_set_manual_commit(host: &Host, window: &str, id: String, manual:
 }
 
 #[command(trust = trusted)]
-pub async fn db_finish_transaction(host: &Host, window: &str, id: String, commit: bool) -> IdeResult<()> {
+pub async fn db_finish_transaction(
+    host: &Host,
+    window: &str,
+    id: String,
+    commit: bool,
+) -> IdeResult<DbTransactionOutcome> {
     // Commits or rolls back the open transaction of a manual-commit data source.
     let db = host.project(window)?.db.clone();
     db.finish_transaction(&id, commit).await
@@ -289,7 +331,7 @@ pub async fn db_finish_console_transaction(
     id: String,
     console: String,
     commit: bool,
-) -> IdeResult<()> {
+) -> IdeResult<DbTransactionOutcome> {
     host.project(window)?.db.finish_postgres_console_transaction(&id, ConsoleId::new(window, &console), commit).await
 }
 
@@ -406,6 +448,13 @@ pub async fn db_table_details(
 }
 
 #[command(trust = trusted)]
+pub async fn db_table_elements(host: &Host, window: &str, id: String, schema: String) -> IdeResult<Vec<TableElements>> {
+    // The keys, indexes, checks and triggers of every table of `schema`.
+    let db = host.project(window)?.db.clone();
+    db.table_elements(&id, &schema).await
+}
+
+#[command(trust = trusted)]
 pub async fn db_catalog_table_details(
     host: &Host,
     window: &str,
@@ -444,6 +493,13 @@ pub async fn db_schema_objects(host: &Host, window: &str, id: String, schema: St
     // The routines and sequences of `schema` (the tree's `routines` / `sequences`).
     let db = host.project(window)?.db.clone();
     db.schema_objects(&id, &schema).await
+}
+
+#[command(trust = trusted)]
+pub async fn db_server_objects(host: &Host, window: &str, id: String) -> IdeResult<ServerObjects> {
+    // The roles, extensions and other objects of target `id` that belong to no schema.
+    let db = host.project(window)?.db.clone();
+    db.server_objects(&id).await
 }
 
 #[command(trust = trusted)]
@@ -1007,6 +1063,20 @@ pub async fn db_apply_edits(
     Ok(db.apply_edits(&id, &schema, &table, &edits).await? as f64)
 }
 
+#[command(trust = trusted)]
+pub async fn db_edit_statements(
+    host: &Host,
+    window: &str,
+    id: String,
+    schema: String,
+    table: String,
+    edits: Vec<DbRowEdit>,
+) -> IdeResult<Vec<String>> {
+    // The statements `db_apply_edits` runs for `edits`, to show them; runs none.
+    let db = host.project(window)?.db.clone();
+    db.edit_statements(&id, &schema, &table, &edits).await
+}
+
 #[command(trust = always)]
 pub async fn db_console_path(host: &Host, id: String) -> IdeResult<IpcPath> {
     // The query console file of data source `id` (`<dataDir>/consoles/db/<id>/console.sql`),
@@ -1341,10 +1411,14 @@ pub async fn server_version(host: &Host, window: &str, id: &str) -> IdeResult<u3
 ide_command::domain!(
     db:
     db_apply_edits,
+    db_edit_statements,
     db_workspace_join,
     db_completion,
     db_connect,
+    db_agent_queries,
+    db_set_agent_queries,
     db_connected,
+    db_unencrypted,
     db_console_path,
     db_consoles_dir,
     db_consoles,
@@ -1353,6 +1427,7 @@ ide_command::domain!(
     db_database_catalog,
     db_catalog_table_details,
     db_catalog_table_page,
+    db_database_names,
     db_databases,
     db_ddl,
     db_disconnect,
@@ -1384,6 +1459,7 @@ ide_command::domain!(
     db_saved_catalog,
     db_schema_objects,
     db_schemas,
+    db_server_objects,
     db_session_context,
     db_set_manual_commit,
     db_set_console_manual_commit,
@@ -1394,6 +1470,7 @@ ide_command::domain!(
     db_sources,
     db_statements,
     db_table_details,
+    db_table_elements,
     db_table_grants,
     db_table_page,
     db_table_sizes,
@@ -1602,7 +1679,8 @@ mod tests {
         }
         run(2, "INSERT INTO public.host_console_tx VALUES (1)", Some("/a.sql")).await;
         run(3, "INSERT INTO public.host_console_tx VALUES (2)", Some("/b.sql")).await;
-        db_finish_console_transaction(&host, window, id.into(), "/b.sql".into(), true).await.unwrap();
+        let outcome = db_finish_console_transaction(&host, window, id.into(), "/b.sql".into(), true).await.unwrap();
+        assert_eq!(outcome, DbTransactionOutcome::Committed);
         let select = "SELECT id FROM public.host_console_tx ORDER BY id";
         assert_eq!(run(4, select, None).await.rows, [[Some("2".into())]]);
         let statement = ide_db::split::split(select, DbDriver::Postgres).pop().unwrap();

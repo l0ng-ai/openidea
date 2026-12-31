@@ -1535,7 +1535,8 @@ html[data-os="linux"] .formSettings {
   padding-left: 14px;
 }
 .tomcatBrowserSelect {
-  width: 124px;
+  min-width: 140px;
+  max-width: 220px;
   flex: none;
 }
 .tomcatDotsBtn {

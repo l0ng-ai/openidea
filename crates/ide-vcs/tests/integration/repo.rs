@@ -970,6 +970,25 @@ fn changed_files_classify_symbolic_links_in_the_revision_tree() {
 }
 
 #[test]
+fn diff_numstat_disambiguates_revisions_without_path_filters() {
+    let fx = Fixture::new();
+    fx.write("docs/index.md", "intro\n");
+    let base = fx.commit_all("base");
+    fx.git(&["branch", "docs"]);
+    fx.write("other.txt", "one\ntwo\n");
+    let head = fx.commit_all("change outside docs");
+    fx.write(&base, "untracked file named after the commit\n");
+
+    let repo = fx.repo();
+    // Both an empty filter and a list too long for the command line use the full diff.
+    for (from, paths) in [(base.as_str(), vec![]), ("docs", vec!["other.txt".to_owned(); 2000])] {
+        let stats = repo.diff_numstat(from, &head, &paths).unwrap();
+        assert_eq!(stats.len(), 1);
+        assert_eq!((stats[0].path.as_str(), stats[0].added), ("other.txt", 2));
+    }
+}
+
+#[test]
 fn diff_numstat_treats_selected_paths_literally() {
     let fx = Fixture::new();
     let path = "src/[id]/page.ts";
@@ -1521,6 +1540,59 @@ fn commit_with_author_and_without_hooks() {
     repo.commit_with("amend with another date", &update_date, &|_| Ok(encoding_rs::UTF_8)).unwrap();
     assert_eq!(fx.git(&["log", "-1", "--format=%an <%ae>"]), "Other <other@example.com>");
     assert_eq!(fx.git(&["log", "-1", "--format=%aI"]), new_date);
+}
+
+#[test]
+fn a_commit_hands_on_what_its_hooks_print() {
+    let fx = Fixture::new();
+    fx.write("a", "1\n");
+    let first = fx.commit_all("init");
+    fx.write("b", "1\n");
+    fx.commit_all("second");
+    for (name, body) in [
+        ("pre-commit", "echo checking"),
+        ("commit-msg", "echo wrong >&2"),
+        ("post-commit", "printf '\\033[32mdone\\n'"),
+    ] {
+        let hook = fx.path(".git/hooks").join(name);
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, format!("#!/bin/sh\n{body}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let repo = fx.repo();
+    let printed = |options: CommitOptions| {
+        let lines = std::cell::RefCell::new(Vec::new());
+        let cancel = CancellationToken::new();
+        let output = |text: String| lines.borrow_mut().push(text);
+        repo.commit_with_cancel("change", &options, &|_| Ok(encoding_rs::UTF_8), &cancel, &output).unwrap();
+        lines.into_inner().join("|").replace('\r', "")
+    };
+    let all = "checking\nwrong\n\u{1b}[32mdone";
+    fx.write("a", "2\n");
+    repo.stage(&[fx.path("a")]).unwrap();
+    assert_eq!(printed(CommitOptions { run_hooks: true, ..Default::default() }), all);
+    let stage = |text: &str| {
+        fx.write("a", text);
+        vec![fx.path("a").into()]
+    };
+    assert_eq!(printed(CommitOptions { run_hooks: true, stage: stage("3\n"), ..Default::default() }), all);
+    let head = HistoryTip { branch: Some("main".into()), commit: fx.git(&["rev-parse", "HEAD"]) };
+    let target = AmendTarget { commit: first, head, protected_branches: vec![] };
+    fx.write("c", "1\n");
+    let options = CommitOptions {
+        run_hooks: true,
+        amend: true,
+        amend_target: Some(target),
+        stage: vec![fx.path("c").into()],
+        ..Default::default()
+    };
+    assert_eq!(printed(options), all);
+    // Without the checks only `post-commit` runs, as `git commit --no-verify` does.
+    assert_eq!(printed(CommitOptions { stage: stage("4\n"), ..Default::default() }), "\u{1b}[32mdone");
 }
 
 #[test]

@@ -264,7 +264,7 @@ describe("Skip results tab with one usage", () => {
     referenceResponse.mockReturnValueOnce(new Promise((r) => (finish = r)));
     const pending = findUsages();
     await vi.waitFor(() => expect(lspReferences).toHaveBeenCalled());
-    const channel = lspReferences.mock.lastCall![6] as { onmessage: (ev: unknown) => void };
+    const channel = lspReferences.mock.lastCall![7] as { onmessage: (ev: unknown) => void };
     channel.onmessage({ locations: [loc("/p/b.rs", 1, 4)], incomplete: null });
     await vi.waitFor(() => expect(activeUsageSearch(useUsages.getState())!.groups).toHaveLength(1));
     expect(openLocation).not.toHaveBeenCalled();

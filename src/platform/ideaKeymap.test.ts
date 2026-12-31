@@ -247,6 +247,15 @@ describe("IntelliJ IDEA keymap import", () => {
     expect(k.unknownActions).toEqual([]);
   });
 
+  it("maps Kill Selected Region and Save to Kill Ring", () => {
+    const k = parseIdeaKeymap(
+      `<keymap name="K" parent="$default"><action id="EditorKillRegion"><keyboard-shortcut first-keystroke="control W"/></action><action id="EditorKillRingSave"><keyboard-shortcut first-keystroke="alt W"/></action></keymap>`,
+    );
+    expect(k.overrides["code.killSelectedRegion"]).toEqual([normalizeBinding("Ctrl+W")]);
+    expect(k.overrides["code.saveToKillRing"]).toEqual([normalizeBinding("Alt+W")]);
+    expect(k.unknownActions).toEqual([]);
+  });
+
   it("maps Hungry Backspace", () => {
     const k = parseIdeaKeymap(
       `<keymap name="H" parent="$default"><action id="EditorHungryBackSpace"><keyboard-shortcut first-keystroke="control alt BACK_SPACE"/></action></keymap>`,
@@ -315,6 +324,15 @@ describe("IntelliJ IDEA keymap import", () => {
     );
     expect(k.overrides["editor.moveToPageTop"]).toEqual([normalizeBinding("Alt+PageUp")]);
     expect(k.overrides["editor.moveToPageBottomWithSelection"]).toEqual([normalizeBinding("Alt+Shift+PageDown")]);
+    expect(k.unknownActions).toEqual([]);
+  });
+
+  it("maps EditorPageDown / EditorPageUp with Ctrl+wheel shortcuts", () => {
+    const k = parseIdeaKeymap(
+      `<keymap name="W" parent="$default"><action id="EditorPageDown"><mouse-shortcut keystroke="control button142"/></action><action id="EditorPageUp"><mouse-shortcut keystroke="control button143"/></action></keymap>`,
+    );
+    expect(k.overrides["editor.pageDown"]).toEqual([normalizeBinding("Ctrl+WheelDown")]);
+    expect(k.overrides["editor.pageUp"]).toEqual([normalizeBinding("Ctrl+WheelUp")]);
     expect(k.unknownActions).toEqual([]);
   });
 

@@ -293,6 +293,7 @@ struct State {
     /// When the usage limit the CLI last reported as reached resets.
     limit_resets_ms: Option<f64>,
     subscription: Option<String>,
+    account: Option<String>,
     terminal_only: Vec<String>,
     titled: bool,
     /// A title is being read or generated.
@@ -630,6 +631,7 @@ impl Shim {
                 cancel_at: None,
                 limit_resets_ms: None,
                 subscription: None,
+                account: None,
                 terminal_only: Vec::new(),
                 titled: false,
                 titling: false,
@@ -840,6 +842,7 @@ impl Shim {
                 update["plan"] = json!(session.st.lock().subscription);
                 Ok(update)
             }
+            "_openidea/account" => Ok(json!(self.session(&params)?.st.lock().account)),
             "_openidea/context_usage" => {
                 let session = self.session(&params)?;
                 let proc = session.st.lock().proc.clone().ok_or_else(|| internal("Claude Code is not running"))?;
@@ -1038,6 +1041,12 @@ impl Session {
             old.kill.cancel();
             old.end();
         }
+        let saved = match &start {
+            Start::New { .. } => None,
+            Start::Resume { id, .. } | Start::Fork { from: id, .. } => {
+                shim.transcript(&self.cwd, id).and_then(|path| history::saved_tokens(&path))
+            }
+        };
         let mut args = shim.config.args.clone();
         if let Some(config) = &self.mcp_config {
             args.extend(["--mcp-config".to_owned(), config.to_string_lossy().into_owned()]);
@@ -1163,10 +1172,11 @@ impl Session {
         let chosen = {
             let mut st = self.st.lock();
             st.subscription = init.pointer("/account/subscriptionType").and_then(Value::as_str).map(str::to_owned);
+            st.account = init.pointer("/account/email").and_then(Value::as_str).map(str::to_owned);
             st.settings = Settings::from_cli(&init, &applied);
             st.settings.no_bypass = no_bypass;
             st.proc = Some(proc.clone());
-            st.tr.new_process();
+            st.tr.new_process(saved.unwrap_or_default());
             st.start = start;
             st.chosen.clone()
         };

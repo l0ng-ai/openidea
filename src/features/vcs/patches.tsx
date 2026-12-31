@@ -45,8 +45,9 @@ import { rememberSetting } from "./confirmations";
 import { displayPath } from "./compareData";
 import { openDialog } from "./dialogs";
 import { KIND_COLOR, baseName, dirName, stripSlash } from "./model";
+import { localHistoryPatch, type LocalHistoryChange } from "./localHistoryPatch";
 import { errorMessage, logConsole, runOp, saveAll } from "./ops";
-import { FileChecklist, defaultChangeFiles, reportApply } from "./shelf";
+import { ChangeChecklist, FileChecklist, defaultChangeFiles, reportApply } from "./shelf";
 import {
   activeList,
   flushChangelists,
@@ -73,7 +74,8 @@ export type PatchOrigin =
   | { kind: "commits"; commits: Commit[] }
   | { kind: "comparison"; file: ComparisonFile; to: string | null; swapped: boolean }
   | { kind: "logChanges"; changes: LogChange[]; commits: Commit[] }
-  | { kind: "shelf"; entry: ShelvedChangeList; path?: string };
+  | { kind: "shelf"; entry: ShelvedChangeList; path?: string }
+  | { kind: "localHistory"; change: LocalHistoryChange };
 
 /** File name IDEA suggests: the change list or commit subject, sanitised. */
 export function suggestedPatchName(origin: PatchOrigin, listName: string): string {
@@ -88,9 +90,11 @@ export function suggestedPatchName(origin: PatchOrigin, listName: string): strin
             : "0 commits"
       : origin.kind === "comparison"
         ? baseName(origin.file.path)
-        : origin.kind === "shelf"
-          ? origin.entry.name
-          : listName;
+        : origin.kind === "localHistory"
+          ? baseName(origin.change.path)
+          : origin.kind === "shelf"
+            ? origin.entry.name
+            : listName;
   const clean = base
     .replace(/[^\p{L}\p{N}._-]+/gu, "_")
     .replace(/^_+|_+$/g, "")
@@ -212,6 +216,34 @@ export function showCreatePatchForShelf(entry: ShelvedChangeList, path?: string)
   openDialog((close) => <CreatePatchDialog origin={{ kind: "shelf", entry, path }} onClose={close} />);
 }
 
+export function showCreatePatchForLocalHistory(change: LocalHistoryChange) {
+  openDialog((close) => <CreatePatchDialog origin={{ kind: "localHistory", change }} onClose={close} />);
+}
+
+/** The directory the paths of a Local History patch start from: the file's repository, else the project. */
+function localHistoryPatchBase(path: string): string {
+  const { root, roots } = useVcs.getState();
+  return repoOf(path, roots) ?? useProject.getState().project?.root ?? root ?? dirName(path);
+}
+
+/** Copy the change of a Local History revision as a patch directly, without the Create Patch dialog. */
+export async function copyLocalHistoryAsPatch(change: LocalHistoryChange) {
+  await runOp(
+    tx("Create patch"),
+    async () => {
+      await saveAll();
+      const patch = await localHistoryPatch(change, localHistoryPatchBase(change.path));
+      if (!patch) {
+        noPatchChanges();
+        return false;
+      }
+      await writeClipboardText(patch);
+      return true;
+    },
+    { success: (copied) => (copied ? "Patch copied to the clipboard" : ""), refresh: false },
+  );
+}
+
 async function browseSave(current: string): Promise<string | null> {
   try {
     return await chooseSavePath({ defaultPath: current, filters: [{ name: "Patch", extensions: ["patch", "diff"] }] });
@@ -277,7 +309,8 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
   const t = useTx();
   const baseId = useId();
   const encodingId = useId();
-  const root = useVcs((s) => s.root) ?? "";
+  const projectRoot = useProject((s) => s.project?.root);
+  const root = useVcs((s) => s.root) ?? projectRoot ?? "";
   const roots = useVcs((s) => s.roots);
   const [repo] = useState(() =>
     origin.kind === "comparison"
@@ -313,9 +346,11 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
   const defaultBase =
     origin.kind === "shelf"
       ? (origin.entry.repo ?? repo ?? root)
-      : selectedRoots.length
-        ? commonPatchBase(selectedRoots, root)
-        : (repo ?? root);
+      : origin.kind === "localHistory"
+        ? localHistoryPatchBase(origin.change.path)
+        : selectedRoots.length
+          ? commonPatchBase(selectedRoots, root)
+          : (repo ?? root);
   const base = baseInput ?? defaultBase;
   const disabled = pending || (origin.kind === "changes" && !selected.size) || !base.trim() || (toFile && !file.trim());
   const run = async () => {
@@ -323,7 +358,7 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
     setPending(true);
     setError("");
     const source: PatchSource | null =
-      origin.kind === "shelf" || origin.kind === "logChanges"
+      origin.kind === "shelf" || origin.kind === "logChanges" || origin.kind === "localHistory"
         ? null
         : origin.kind === "changes"
           ? localPatchSource(origin, selected, reverse)
@@ -351,7 +386,9 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
               )
             : origin.kind === "logChanges"
               ? await createLogChangesPatch(origin.changes, reverse, directory)
-              : await call(commands.vcsCreatePatch(origin.kind === "changes" ? null : repo, source!, directory));
+              : origin.kind === "localHistory"
+                ? await localHistoryPatch(origin.change, directory, reverse)
+                : await call(commands.vcsCreatePatch(origin.kind === "changes" ? null : repo, source!, directory));
         if (!patch) {
           noPatchChanges();
           return false;
@@ -399,6 +436,8 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
         <div className={styles.section}>{origin.file.path}</div>
       ) : origin.kind === "shelf" ? (
         <div className={styles.section}>{origin.path ?? origin.entry.name}</div>
+      ) : origin.kind === "localHistory" ? (
+        <div className={styles.section}>{displayPath(origin.change.path)}</div>
       ) : (
         <div className={styles.section}>
           {origin.commits.length === 1
@@ -574,9 +613,11 @@ function PatchFileRow({
           ? t(placement.error)
           : file.missingBase
             ? t("Missing base file")
-            : file.applies
-              ? t("Applies cleanly")
-              : t("Does not apply cleanly: a 3-way merge will be attempted")
+            : file.exists
+              ? t("The file already exists: you can overwrite it on Apply")
+              : file.applies
+                ? t("Applies cleanly")
+                : t("Does not apply cleanly: a 3-way merge will be attempted")
       }
     >
       <Checkbox
@@ -682,6 +723,70 @@ function PatchDirectoryRow({
         <span className={styles.fileDir}>{count === 1 ? t`${count} file` : t`${count} files`}</span>
       </span>
     </span>
+  );
+}
+
+/**
+ * Overwrite Existing Files, as IDEA asks before applying: the files the patch creates that are
+ * already on disk. Checked ones are overwritten; cleared ones are left alone and not applied.
+ */
+function chooseOverwrites(
+  files: readonly PatchFile[],
+  shownPath: (file: PatchFile) => string,
+  rootName: string,
+): Promise<ReadonlySet<string> | null> {
+  return new Promise((resolve) => {
+    openDialog((close) => (
+      <OverwriteExistingFilesDialog
+        files={files}
+        shownPath={shownPath}
+        rootName={rootName}
+        onDone={(chosen) => {
+          close();
+          resolve(chosen);
+        }}
+      />
+    ));
+  });
+}
+
+function OverwriteExistingFilesDialog({
+  files,
+  shownPath,
+  rootName,
+  onDone,
+}: {
+  files: readonly PatchFile[];
+  shownPath: (file: PatchFile) => string;
+  rootName: string;
+  onDone: (chosen: ReadonlySet<string> | null) => void;
+}) {
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(files.map((file) => file.path)));
+  return (
+    <Dialog
+      open
+      title="Overwrite Existing Files"
+      onClose={() => onDone(null)}
+      width={460}
+      buttons={[
+        { label: "Overwrite", role: "default", onClick: () => onDone(chosen) },
+        { label: "Cancel", role: "cancel" },
+      ]}
+    >
+      <div className={styles.section}>
+        <T>The following files should be created by patch, but they already exist. Do you want to overwrite them?</T>
+      </div>
+      <ChangeChecklist
+        files={files}
+        keyOf={(file) => file.path}
+        relPath={shownPath}
+        colorOf={() => KIND_COLOR.added}
+        rootName={rootName}
+        selected={chosen}
+        onChange={setChosen}
+        label={tx("Existing files")}
+      />
+    </Dialog>
   );
 }
 
@@ -854,7 +959,8 @@ function ApplyPatchDialog({
   const available = files?.filter((f) => !f.missingBase && !placements.get(f.path)?.error) ?? [];
   const included = available.filter((f) => !excluded.has(f.path));
   const selected = included.length;
-  const failing = included.filter((f) => !f.applies).length;
+  // A file the patch creates over an existing one is asked about on Apply, not merged.
+  const failing = included.filter((f) => !f.applies && !f.exists).length;
   const toggle = ({ path }: PatchFile) => {
     setExcluded((current) => {
       const next = new Set(current);
@@ -1017,7 +1123,20 @@ function ApplyPatchDialog({
     if (!selected || !validList) return;
     const projectRoot = useProject.getState().project?.root;
     const changelist = staging ? null : existingList ? { id: existingList.id } : { name: chosenName.trim() };
-    const paths = selected === count ? null : included.map((f) => f.path);
+    const existing = included.filter((f) => f.exists);
+    let chosen = included;
+    if (existing.length) {
+      const shown = (file: PatchFile) => {
+        const target = placements.get(file.path)?.target;
+        return target ? displayPath(target, base ?? repo ?? root) : file.path;
+      };
+      const overwrite = await chooseOverwrites(existing, shown, baseName(base ?? repo ?? root ?? ""));
+      if (!overwrite) return;
+      chosen = included.filter((f) => !f.exists || overwrite.has(f.path));
+      if (!chosen.length) return;
+    }
+    const overwrite = chosen.some((f) => f.exists);
+    const paths = chosen.length === count ? null : chosen.map((f) => f.path);
     onClose();
     await saveAll();
     if (useProject.getState().project?.root !== projectRoot) return;
@@ -1025,9 +1144,9 @@ function ApplyPatchDialog({
     const result = await runOp(
       title,
       async () => {
-        if (mapped) return call(commands.vcsApplyMappedPatch(repo, base ?? null, patch, paths, mapped));
-        if (base) return call(commands.vcsApplyProjectPatch(base, patch, paths));
-        const outcome = await call(commands.vcsApplyPatch(repo, patch, paths));
+        if (mapped) return call(commands.vcsApplyMappedPatch(repo, base ?? null, patch, paths, mapped, overwrite));
+        if (base) return call(commands.vcsApplyProjectPatch(base, patch, paths, overwrite));
+        const outcome = await call(commands.vcsApplyPatch(repo, patch, paths, overwrite));
         return { outcome, failures: [], conflictedRepositories: repo ? [repo] : undefined };
       },
       { refresh: false },

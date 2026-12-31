@@ -42,7 +42,7 @@ function inClassBody(node: SyntaxNode): boolean {
 }
 
 /** Whether the variable `name` is given a value here, by any kind of statement or pattern. */
-function isBinding(state: EditorState, name: SyntaxNode): boolean {
+export function isBinding(state: EditorState, name: SyntaxNode): boolean {
   const parent = name.parent!;
   const before = name.prevSibling?.name;
   if (/^(?:Function|Class|Type)Definition$/.test(parent.name)) return true;

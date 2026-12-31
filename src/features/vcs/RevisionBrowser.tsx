@@ -162,7 +162,7 @@ function RevisionBrowser({
                 <div className={styles.filesPane}>
                   <div className={styles.detailsBar}>
                     {selected}
-                    <IconButton icon="external-link" title="Open Revision in Editor" onClick={() => open(selected)} />
+                    <IconButton icon="edit-source" title="Open Revision in Editor" onClick={() => open(selected)} />
                   </div>
                   <RevisionSource key={selected} repo={repo} revision={revision} path={selected} />
                 </div>

@@ -195,3 +195,54 @@ test("Generate Coverage Report saves the shown suite from a narrow tool window",
   await expect(page).toHaveTitle("coverage.lcov /tmp/report");
   await expect(page.getByText("Coverage report generated")).toBeVisible();
 });
+
+test("A click on a coverage stripe opens a popup that steps to lines covered differently", async ({
+  workbench: page,
+}) => {
+  await importCoverage(page, 280);
+  await page.evaluate(async () => {
+    const backendModule = "/src/editor/core/backend.ts";
+    const servicesModule = "/src/workbench/contributions.ts";
+    const actionsModule = "/src/platform/actions.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendModule);
+    const { editorService } = await import(/* @vite-ignore */ servicesModule);
+    const { executeAction } = await import(/* @vite-ignore */ actionsModule);
+    const path = "/dev/acme-api/src/steps.ts";
+    const text = Array.from({ length: 80 }, (_, i) => `export const step${i + 1} = ${i + 1};`).join("\n");
+    docBackend().files.set(path, text);
+    const line = (n: number, hits: number, branchesCovered = 0, branchesTotal = 0) => ({
+      line: n - 1,
+      hits,
+      branchesCovered,
+      branchesTotal,
+    });
+    const lines = [line(1, 4), line(2, 4), line(4, 0), line(70, 3, 1, 2)];
+    window.__ipc.handlers.coverage_import = () => ({
+      runner: "lcov",
+      hasBranches: true,
+      files: [{ path, lines, linesCovered: 3, linesTotal: 4, branchesCovered: 1, branchesTotal: 2 }],
+    });
+    await executeAction("coverage.importReport", "/tmp/steps.lcov");
+    await editorService().openFile(path);
+  });
+  const caretLine = page.locator(".cm-lineNumbers .cm-activeLineGutter");
+  await page.locator(".cm-openidea-laneBar[title='Hits: 4']").first().click();
+  const popup = page.getByRole("dialog", { name: "Coverage" });
+  await expect(popup).toContainText("Hits: 4");
+  const next = popup.getByRole("button", { name: /^Next/ });
+  await expect(next).toBeFocused();
+  await expect(next).toHaveAccessibleName("Next Uncovered");
+  await page.keyboard.press("Enter");
+  await expect(popup).toContainText("Not covered");
+  await expect(caretLine).toHaveText("4");
+  await page.keyboard.press("Enter");
+  await expect(popup).toContainText("Hits: 3, 1/2 branches covered");
+  await expect(caretLine).toHaveText("70");
+  // The popup hangs under the line it is about, also after the editor has scrolled there.
+  const row = (await caretLine.boundingBox())!;
+  await expect.poll(async () => (await popup.boundingBox())!.y - (row.y + row.height)).toBeCloseTo(2, 0);
+  await page.keyboard.press("Escape");
+  await expect(popup).toHaveCount(0);
+  await page.keyboard.type("x");
+  await expect(page.locator(".cm-activeLine")).toHaveText("xexport const step70 = 70;");
+});

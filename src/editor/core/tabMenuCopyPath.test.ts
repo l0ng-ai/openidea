@@ -56,7 +56,7 @@ beforeEach(() => {
 describe("the tab menu's Copy Path/Reference… (#10423)", () => {
   it("opens the active editor's chooser, with its line-number rows and reference", () => {
     runCopyPath("a", tab("a", "/p/A.java"));
-    expect(executeAction).toHaveBeenCalledWith("editor.copyPathReference");
+    expect(executeAction).toHaveBeenCalledWith("editor.copyPathReference", "center");
     expect(openCopyPathChooser).not.toHaveBeenCalled();
   });
 

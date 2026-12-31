@@ -51,6 +51,7 @@ import {
   requestCloseSession,
   requestCloseTabs,
   selectTab,
+  startDirectory,
   tabFullTitle,
   tabTitle,
   topRightGroup,
@@ -363,12 +364,12 @@ export function TerminalView() {
         if (isRemoteWindow()) {
           void waitForTerminalRestore().then(() => {
             if (!alive || el.clientHeight <= 0 || useProject.getState().project?.root !== root) return;
-            if (useTerminals.getState().tabs.length === 0) newTab(root);
+            if (useTerminals.getState().tabs.length === 0) newTab(startDirectory(root));
             refitSessions();
           });
           return;
         }
-        newTab(root);
+        newTab(startDirectory(root));
       }
       // Sessions created while this window was hidden open once it actually has a box.
       refitSessions();

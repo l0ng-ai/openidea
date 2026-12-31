@@ -1325,6 +1325,26 @@ it("leads a failed sync's banner with the root cause and offers the Gradle JVM w
   off();
 });
 
+it("names a dependency without a POM in the Maven banner, after what failed", () => {
+  const maven = {
+    projects: [],
+    profiles: [],
+    syncedAt: 1,
+    stale: false,
+    syncError: null as string | null,
+    missingPoms: [{ dependency: "x:lib:9", modules: ["app"] }],
+  };
+  act(() => useBuild.setState({ model: { maven, gradle: [] } }));
+  render(<MavenView />);
+  expect(screen.getByText("Missing POM: x:lib:9 (app)")).toBeTruthy();
+  act(() => useBuild.setState({ model: { maven: { ...maven, syncError: "Non-parseable POM" }, gradle: [] } }));
+  expect(screen.getByText("Non-parseable POM").parentElement!.title).toBe(
+    "Non-parseable POM\nMissing POM: x:lib:9 (app)",
+  );
+  act(() => useBuild.setState({ model: { maven: { ...maven, missingPoms: [] }, gradle: [] } }));
+  expect(screen.queryByText(/Missing POM/)).toBeNull();
+});
+
 it("removes unlinked and deleted builds from the Sync tab", async () => {
   const cause = "Dependency requires at least JVM runtime version 25. This build uses a Java 17 JVM.";
   const failed: BuildModel = {

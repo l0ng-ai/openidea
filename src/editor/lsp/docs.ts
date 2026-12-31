@@ -216,11 +216,35 @@ async function docAt(target: { path: string; line: number; col: number }): Promi
   });
 }
 
-/** Shows `target`'s documentation as the next history step; without any, opens its source. */
+function normalizeDocPath(path: string): string {
+  const slashed = path.replaceAll("\\", "/");
+  return /^[A-Za-z]:\//.test(slashed) ? `${slashed[0]!.toLowerCase()}${slashed.slice(1)}` : slashed;
+}
+
+function sameDocTarget(loc: Location | null, target: DocTarget): boolean {
+  return (
+    loc !== null && normalizeDocPath(loc.path) === normalizeDocPath(target.path) && loc.range.start.line === target.line
+  );
+}
+
+function sameDocMarkup(a: DocEntry, b: DocEntry): boolean {
+  return a.markup.kind === b.markup.kind && a.markup.value === b.markup.value;
+}
+
+/** Shows `target`'s documentation as the next history step; without distinct documentation, opens its source. */
 async function followTo(host: DocHost, target: DocTarget) {
+  const before = history(host);
+  const currentBefore = before?.entries[before.index];
+  const currentLoc = (await currentBefore?.source?.().catch(() => null)) ?? null;
+  if (!before || sameDocTarget(currentLoc, target)) {
+    closeHost(host);
+    void openCodeLocation(target.path, { line: target.line, col: target.col });
+    return;
+  }
   const entry = await docAt(target).catch(() => null);
   const h = history(host);
-  if (!entry || !h) {
+  const current = h?.entries[h.index];
+  if (!entry || !h || (current && sameDocMarkup(current, entry))) {
     closeHost(host);
     void openCodeLocation(target.path, { line: target.line, col: target.col });
     return;

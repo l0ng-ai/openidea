@@ -613,6 +613,7 @@ describe("Smart Keys: Reformat block on typing '}'", () => {
       ["php", "PHP", "<?php if ($a) { ?>\n  <p>x</p>\n<?php } else { ?>\n    <p>\n y</p>\n<?php | ?>"],
       ["php", "PHP", "<?php\nfunction render() {\n  $b = 1;\n  ?>\n  <pre>\n a</pre>\n  <?php\n|"],
       ["jsp", "JSP", "<ul>\n  <% if (a) { %>\n    <li>x</li>\n    <pre>\n  a\n     b</pre>\n  <% | %>\n</ul>"],
+      ["ejs", "EJS", "<ul>\n  <% if (a) { %>\n    <li>x</li>\n    <pre>\n  a\n     b</pre>\n  <% | %>\n</ul>"],
       ["gsp", "GSP", "<ul>\n  <% if (a) { %>\n    <li>x</li>\n    <pre>\n  a\n     b</pre>\n  <% | %>\n</ul>"],
       ["gsp", "GSP", "<div>{ ${a}\n<pre>\n  a\n     b</pre>\n|</div>"],
     ])("leaves the markup between the tags alone in %s (%#)", async (language, mode, doc) => {
@@ -638,6 +639,12 @@ describe("Smart Keys: Reformat block on typing '}'", () => {
       [
         "jsp",
         "JSP",
+        "<%\n    if (a) {\n  x();\n       y();\n  |\n%>",
+        "<%\n    if (a) {\n        x();\n        y();\n    }|\n%>",
+      ],
+      [
+        "ejs",
+        "EJS",
         "<%\n    if (a) {\n  x();\n       y();\n  |\n%>",
         "<%\n    if (a) {\n        x();\n        y();\n    }|\n%>",
       ],

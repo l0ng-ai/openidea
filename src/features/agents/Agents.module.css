@@ -121,6 +121,23 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A subagent row hangs under its task: a guide line on the indent boundary, and the title its
+   task row gives it. */
+.subagentLabel {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  flex: 0 1 auto;
+  border-left: 1px solid var(--border-indent-guide);
+  padding-left: var(--space-1-5);
+  margin-left: var(--space-3);
+}
+.subagentIcon {
+  flex: none;
+  color: var(--fg-subtle);
+  --icon-color: currentColor;
+}
 .title[data-unread] {
   color: var(--fg-strong);
   font-weight: 600;
@@ -306,7 +323,7 @@
   gap: 5px;
 }
 
-/* A docked conversation owns the tool window; history opens on demand. */
+/* Only the selected transcript is mounted. */
 .docked {
   flex: 1 1 0;
   min-height: 0;
@@ -315,19 +332,9 @@
   flex-direction: column;
 }
 .dockedBar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  padding: 2px 8px;
+  flex: none;
+  padding: 0 var(--space-2);
   border-bottom: 1px solid var(--border);
-}
-.dockedTitle {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 600;
 }
 .dockedSession {
   flex: 1;
@@ -335,6 +342,9 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
+}
+.dockedSession[hidden] {
+  display: none;
 }
 .tasks {
   flex: 1;

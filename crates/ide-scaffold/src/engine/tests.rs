@@ -581,6 +581,34 @@ fn cpp_projects_are_executables_or_libraries() {
     assert!(read(&dir, "CMakeLists.txt").ends_with("\nadd_executable(my_lib src/main.c)\n"));
 }
 
+#[test]
+fn names_that_are_not_identifiers_still_compile() {
+    let read = |dir: &Path, file: &str| std::fs::read_to_string(dir.join(file)).unwrap().replace("\r\n", "\n");
+
+    for (name, file, namespace) in [("3d-engine", "3d_engine", "lib3d_engine"), ("new", "new", "libnew")] {
+        let (_tmp, dir) = create_template("cpp", name, &[("kind", "library")]);
+        let (open, close) = (format!("\nnamespace {namespace} {{\n"), format!("}} // namespace {namespace}\n"));
+        for source in [read(&dir, &format!("include/{file}.h")), read(&dir, &format!("src/{file}.cpp"))] {
+            assert!(source.contains(&open) && source.ends_with(&close), "{source}");
+        }
+        let (_tmp, dir) = create_template("cpp", name, &[("lang", "c"), ("kind", "library")]);
+        assert_eq!(
+            read(&dir, &format!("include/{file}.h")),
+            format!("#pragma once\n\nvoid {namespace}_hello(void);\n")
+        );
+        assert!(read(&dir, &format!("src/{file}.c")).contains(&format!("\nvoid {namespace}_hello(void) {{\n")));
+    }
+
+    let (_tmp, dir) = create_template("java", "switch", &[]);
+    assert!(read(&dir, "pom.xml").contains("<artifactId>switch</artifactId>"));
+    assert!(read(&dir, "src/main/java/com/example/switch_/Main.java").starts_with("package com.example.switch_;"));
+    // `in` is a keyword in Kotlin alone.
+    for (generator, main) in [("java", "java/in/co/acme/app/Main.java"), ("kotlin", "kotlin/in_/co/acme/app/Main.kt")] {
+        let (_tmp, dir) = create_template(generator, "app", &[("group", "in.co.acme")]);
+        assert!(dir.join("src/main").join(main).is_file(), "{:?}", tree(&dir));
+    }
+}
+
 fn apple_project(generator: &str, platform: &str, testing: &str) -> (tempfile::TempDir, PathBuf) {
     create_template(generator, "My App", &[("platform", platform), ("testing", testing), ("org", "com.acme")])
 }

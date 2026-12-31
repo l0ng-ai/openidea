@@ -1,223 +1,87 @@
-/** Layer 2 conversation-history search hook, deep-link jump state, and snippet highlight helpers. */
-import { useEffect, useRef, useState } from "react";
+/** Search in past conversations: the query behind "In Conversations", and jumping to a message it found. */
+import { useEffect, useState } from "react";
 import { create } from "zustand";
-import type {
-  AgentHistorySearchResult,
-  AgentSearchHighlight,
-  AgentSearchHit,
-  AgentSearchHitKind,
-  AgentSearchTaskResult,
-  RequestId,
-} from "@/bindings";
+import type { AgentHistorySearchResult, AgentSearchHighlight, AgentSearchHit, AgentSearchHitKind } from "@/bindings";
 import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 import { openTask } from "./store";
 
-const SEARCH_DEBOUNCE_MS = 120;
+const DEBOUNCE_MS = 150;
+/** While conversations are still being indexed, the search runs again after this. */
 const INDEXING_RETRY_MS = 700;
-const DEFAULT_LIMIT = 30;
-/** Matches CJK Unified Ideographs, Hiragana, Katakana, or Hangul syllables (WebKit-safe, no lookbehind). */
-const HAS_CJK = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
+const TASK_LIMIT = 30;
+/** One letter matches nearly everything, but one CJK character can be a word. */
+const CJK = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
 
-export interface ConversationJump {
+interface ConversationJump {
   task: string;
   subagent: string | null;
   entryIndex: number;
-  findQuery: string;
   seq: number;
 }
 
-interface ConversationJumpStore {
-  jump: ConversationJump | null;
-  lastQueryByTask: Record<string, string>;
-}
-
-export const useConversationJump = create<ConversationJumpStore>(() => ({
+/** The message to show once its conversation is open, and per task the query for Find in Conversation. */
+export const useConversationJump = create<{ jump: ConversationJump | null; queries: Record<string, string> }>(() => ({
   jump: null,
-  lastQueryByTask: {},
+  queries: {},
 }));
 
-let nextJumpSeq = 1;
+let lastJump = 0;
 
-/** Records a pending entry jump without opening the task (for hosts that own navigation, e.g. phone stack). */
-export function setConversationJump(
-  taskId: string,
-  hit: Pick<AgentSearchHit, "subagentId" | "entryIndex">,
-  plainQuery: string,
-) {
-  const seq = nextJumpSeq++;
-  const findQuery = plainQuery.trim();
-  useConversationJump.setState((s) => ({
-    jump: {
-      task: taskId,
-      subagent: hit.subagentId ?? null,
-      entryIndex: hit.entryIndex,
-      findQuery,
-      seq,
-    },
-    lastQueryByTask: findQuery ? { ...s.lastQueryByTask, [taskId]: findQuery } : s.lastQueryByTask,
-  }));
+/** For a host that opens the task itself, like the phone's page stack. */
+export function setConversationJump(task: string, hit: AgentSearchHit, query: string) {
+  const jump = { task, subagent: hit.subagentId, entryIndex: hit.entryIndex, seq: ++lastJump };
+  useConversationJump.setState((s) => ({ jump, queries: { ...s.queries, [task]: query.trim() } }));
 }
 
-/** Opens `taskId` and navigates straight to the matched conversation entry (including inside a subagent). */
-export function jumpToHistoryHit(
-  taskId: string,
-  hit: Pick<AgentSearchHit, "subagentId" | "entryIndex">,
-  plainQuery: string,
-  options: { focus?: boolean } = {},
-) {
-  setConversationJump(taskId, hit, plainQuery);
-  openTask(taskId, options);
+export function jumpToHistoryHit(task: string, hit: AgentSearchHit, query: string, options: { focus?: boolean } = {}) {
+  setConversationJump(task, hit, query);
+  openTask(task, options);
 }
 
 export function clearConversationJump(seq: number) {
   useConversationJump.setState((s) => (s.jump?.seq === seq ? { jump: null } : s));
 }
 
-/** Converts UTF-16 `[start, end)` highlight spans into character indices for `<HighlightedText>`. */
-export function highlightRangesToIndices(highlights: readonly AgentSearchHighlight[]): number[] {
-  const out: number[] = [];
-  for (const { start, end } of highlights) {
-    for (let i = start; i < end; i++) out.push(i);
-  }
-  return out;
-}
+/** The highlighted characters as `HighlightedText` takes them. */
+export const highlightRangesToIndices = (highlights: readonly AgentSearchHighlight[]): number[] =>
+  highlights.flatMap(({ start, end }) => Array.from({ length: end - start }, (_, i) => start + i));
 
-/** Short localized catalog key for a matched conversation entry kind. */
-export function hitKindLabel(kind: AgentSearchHitKind): string {
-  switch (kind) {
-    case "user":
-      return "You";
-    case "agent":
-      return "Agent";
-    case "subagent":
-      return "Subagent";
-    case "tool":
-      return "Tool";
-    case "thought":
-      return "Thought";
-    case "plan":
-      return "Plan";
-    case "question":
-      return "Question";
-  }
-}
+export const hitKindLabel = (kind: AgentSearchHitKind): string => (kind === "user" ? "You" : "Agent");
 
-export function shouldRunHistorySearch(query: string): boolean {
-  const trimmed = query.trim();
-  if (!trimmed) return false;
-  return trimmed.length >= 2 || trimmed.includes(":") || HAS_CJK.test(trimmed);
-}
+const EMPTY: AgentHistorySearchResult = { results: [], indexing: false };
 
-export interface HistorySearchBackend {
-  search: (
-    request: RequestId,
-    query: string,
-    includeTools: boolean,
-    limit: number,
-  ) => Promise<AgentHistorySearchResult>;
-  cancel: (request: RequestId) => void;
-}
-
-const defaultBackend: HistorySearchBackend = {
-  search: (request, query, includeTools, limit) => {
-    if (typeof commands.agentSearchHistory !== "function") {
-      return Promise.resolve({ results: [], indexing: false, plainQuery: query });
-    }
-    return call(commands.agentSearchHistory(request, query, includeTools, limit));
-  },
-  cancel: (request) => {
-    if (typeof commands.cancelRequest === "function") {
-      void commands.cancelRequest(request).catch(() => undefined);
-    }
-  },
-};
-
-export interface HistorySearchState {
-  results: AgentSearchTaskResult[];
-  indexing: boolean;
-  plainQuery: string;
-  searching: boolean;
-}
-
-const EMPTY_HISTORY: HistorySearchState = {
-  results: [],
-  indexing: false,
-  plainQuery: "",
-  searching: false,
-};
-
-/**
- * Debounced, cancellable Layer 2 full-text search across persisted conversation history.
- * Never blocks Layer 1 task-title filtering; automatically soft-refreshes while background
- * indexing is still committing chunks.
- */
-export function useHistorySearch(
-  query: string,
-  includeTools: boolean,
-  enabled = true,
-  backend: HistorySearchBackend = defaultBackend,
-): HistorySearchState {
-  const [state, setState] = useState<HistorySearchState>(EMPTY_HISTORY);
-  const activeReqRef = useRef<RequestId | null>(null);
-  const trimmed = query.trim();
-  const active = enabled && shouldRunHistorySearch(trimmed);
+/** The tasks whose messages match `query`. The last results stay while a changed query runs. */
+export function useHistorySearch(query: string, enabled: boolean): AgentHistorySearchResult {
+  const [found, setFound] = useState(EMPTY);
+  const text = query.trim();
+  const active = enabled && (text.length > 1 || CJK.test(text));
 
   useEffect(() => {
-    if (!active) {
-      if (activeReqRef.current != null) {
-        backend.cancel(activeReqRef.current);
-        activeReqRef.current = null;
-      }
-      return;
-    }
-
+    if (!active) return;
+    let request: number | null = null;
     let disposed = false;
-    let retryTimer: ReturnType<typeof setTimeout> | null = null;
-    let retryCount = 0;
-
-    const runQuery = () => {
-      if (disposed) return;
-      if (activeReqRef.current != null) {
-        backend.cancel(activeReqRef.current);
+    const search = async () => {
+      request = nextRequestId();
+      try {
+        const next = await call(commands.agentSearchHistory(request, text, TASK_LIMIT));
+        if (disposed) return;
+        setFound(next);
+        if (next.indexing) timer = setTimeout(() => void search(), INDEXING_RETRY_MS);
+      } catch (error) {
+        if (disposed || isCancelled(error)) return;
+        console.warn("searching conversations failed", error);
+        setFound(EMPTY);
+      } finally {
+        request = null;
       }
-      const req = nextRequestId();
-      activeReqRef.current = req;
-      setState((prev) => ({ ...prev, searching: true }));
-      backend
-        .search(req, trimmed, includeTools, DEFAULT_LIMIT)
-        .then((res) => {
-          if (disposed || activeReqRef.current !== req) return;
-          activeReqRef.current = null;
-          setState({
-            results: res.results,
-            indexing: res.indexing,
-            plainQuery: res.plainQuery,
-            searching: false,
-          });
-          if (res.indexing && retryCount < 6) {
-            retryCount++;
-            retryTimer = setTimeout(runQuery, INDEXING_RETRY_MS);
-          }
-        })
-        .catch((err) => {
-          if (disposed || activeReqRef.current !== req) return;
-          activeReqRef.current = null;
-          if (isCancelled(err)) return;
-          setState((prev) => ({ ...prev, searching: false, indexing: false }));
-        });
     };
-
-    const debounceTimer = setTimeout(runQuery, SEARCH_DEBOUNCE_MS);
+    let timer = setTimeout(() => void search(), DEBOUNCE_MS);
     return () => {
       disposed = true;
-      clearTimeout(debounceTimer);
-      if (retryTimer !== null) clearTimeout(retryTimer);
-      if (activeReqRef.current != null) {
-        backend.cancel(activeReqRef.current);
-        activeReqRef.current = null;
-      }
+      clearTimeout(timer);
+      if (request !== null) void commands.cancelRequest(request).catch(() => {});
     };
-  }, [active, trimmed, includeTools, backend]);
+  }, [active, text]);
 
-  return active ? state : EMPTY_HISTORY;
+  return active ? found : EMPTY;
 }

@@ -35,12 +35,15 @@ import { cancelTask, removeTask, upsertTask, useTasks } from "@/workbench/tasks"
 import { appendSyncLog, endSyncLog, resetSyncLogs, startSyncLog } from "./syncLog";
 import { applySyncProgress, finishSyncRun, retainSyncBuilds, startSyncRun } from "@/platform/buildSync";
 import {
+  GOAL_TRIGGER_PHASES,
   gradleRoots,
   mavenGoalConfig,
   mavenPomAtPath,
   mavenProjectKey,
+  missingPomLines,
   profileKey,
   profilesList,
+  type GoalTrigger,
   type GradleRunOptions,
   type MavenRunOptions,
 } from "./model";
@@ -54,6 +57,8 @@ export interface BuildSettings {
   skippedBuilds: string[];
   /** Maven tool window › Show Basic Phases Only (IDEA: on): Lifecycle lists 9 phases instead of all of them. */
   basicPhasesOnly: boolean;
+  /** Maven goals that run before or after Build / Rebuild, in the order they were added. */
+  goalTriggers: GoalTrigger[];
 }
 
 export const DEFAULT_SETTINGS: BuildSettings = {
@@ -62,6 +67,7 @@ export const DEFAULT_SETTINGS: BuildSettings = {
   skippedPoms: [],
   skippedBuilds: [],
   basicPhasesOnly: true,
+  goalTriggers: [],
 };
 
 interface SyncState {
@@ -146,6 +152,12 @@ export function readSettings(root: string): BuildSettings {
       skippedPoms: Array.isArray(raw?.skippedPoms) ? raw.skippedPoms.filter((p) => typeof p === "string") : [],
       skippedBuilds: Array.isArray(raw?.skippedBuilds) ? raw.skippedBuilds.filter((p) => typeof p === "string") : [],
       basicPhasesOnly: raw?.basicPhasesOnly !== false,
+      goalTriggers: Array.isArray(raw?.goalTriggers)
+        ? raw.goalTriggers.filter(
+            (t) =>
+              GOAL_TRIGGER_PHASES.includes(t?.phase) && typeof t.project === "string" && typeof t.goal === "string",
+          )
+        : [],
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -348,7 +360,7 @@ async function readModel(recheck: boolean, suppressMavenAutoReload = false): Pro
   try {
     const [model, configs] = await Promise.all([
       call(commands.buildModel()),
-      call(commands.runConfigs()).catch(() => [] as RunConfig[]),
+      call(commands.runConfigs(null)).catch(() => [] as RunConfig[]),
     ]);
     if (gen !== generation || read !== latestRead) return;
     // Another reload finished while the hashes were being read. It may already have covered the change.
@@ -368,6 +380,9 @@ async function readModel(recheck: boolean, suppressMavenAutoReload = false): Pro
       error: null,
       pendingBuildSaves: prunePendingSaves(s.pendingBuildSaves, checkedSaveSeq),
     }));
+    // An artifact in the balloon is there now; the banner keeps the others.
+    if ((model.maven?.missingPoms?.length ?? 0) < (previous?.maven?.missingPoms?.length ?? 0))
+      notifications().expire?.("build-missing-poms");
     if (external || followUp) {
       // Changes after this read began belong to the next debounced load.
       if (external === externalChange) externalChange = 0;
@@ -805,7 +820,7 @@ export async function linkGradleBuildFiles(root: string, paths: string[]) {
   const added = (model.gradle ?? []).map((b) => b.dir).filter((dir) => !before.has(dir));
   updateSettings((s) => ({ ...s, skippedBuilds: s.skippedBuilds.filter((dir) => !added.includes(dir)) }));
   for (const dir of added) linkedByUser.add(`gradle:${dir}`);
-  const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+  const configs = await call(commands.runConfigs(null)).catch(() => useBuild.getState().configs);
   if (useProject.getState().project?.root === root && gen === generation)
     useBuild.setState((s) => ({
       model,
@@ -855,7 +870,7 @@ export async function unlinkGradleProjects(buildDir: string | null) {
   }
   if (useProject.getState().project?.root !== root || gen !== generation) return;
   setBuildSkipped(build.dir);
-  const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+  const configs = await call(commands.runConfigs(null)).catch(() => useBuild.getState().configs);
   if (useProject.getState().project?.root !== root || gen !== generation) return;
   useBuild.setState((s) => ({
     model: next,
@@ -897,7 +912,7 @@ export async function linkSbtBuildFiles(root: string, paths: string[]) {
   if (useProject.getState().project?.trusted === false) return;
   const model = await call(commands.sbtLinkProjects(paths));
   if (useProject.getState().project?.root !== root || gen !== generation) return;
-  const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+  const configs = await call(commands.runConfigs(null)).catch(() => useBuild.getState().configs);
   if (useProject.getState().project?.root === root && gen === generation) useBuild.setState({ model, configs });
 }
 
@@ -938,7 +953,7 @@ export async function unlinkSbtProjects(buildDir: string | null) {
   }
   if (useProject.getState().project?.root !== root || gen !== generation) return;
   setBuildSkipped(build.dir);
-  const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+  const configs = await call(commands.runConfigs(null)).catch(() => useBuild.getState().configs);
   if (useProject.getState().project?.root === root && gen === generation) {
     useBuild.setState((s) => ({
       model: next,
@@ -1100,7 +1115,7 @@ async function runSyncTool(
       return;
     }
     if (useBuild.getState().root !== root || gen !== generation) return;
-    const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+    const configs = await call(commands.runConfigs(null)).catch(() => useBuild.getState().configs);
     if (cancelled) {
       ended = true;
       return;
@@ -1115,17 +1130,28 @@ async function runSyncTool(
     if (buildSaveSeq > syncedSaveSeq) void readModel(true);
     const failures = tool === "gradle" ? next.gradle?.filter((g) => g.syncError) : undefined;
     const error = tool === "maven" ? next.maven?.syncError : failures?.map((g) => g.syncError).join("\n");
+    const missing = tool === "maven" && next.maven ? missingPomLines(next.maven) : [];
     failed = !!error;
     if (error)
       notifications().notify({
         group: "run",
         level: "warning",
         title: tool === "maven" ? "Maven sync finished with errors" : "Gradle sync failed",
-        ...withShowInBuild(tool, buildToolRecovery(error), failures?.[0]?.dir),
+        ...withShowInBuild(tool, buildToolRecovery([error, ...missing].join("\n")), failures?.[0]?.dir),
         key: `build-sync-${tool}`,
       });
     // A clean reload takes down the previous failure's balloon; the log keeps it.
     else notifications().expire?.(`build-sync-${tool}`);
+    // Its own key: "Don't Show Again" for it must not hide a failed sync.
+    if (missing.length && !error)
+      notifications().notify({
+        group: "run",
+        level: "warning",
+        title: "Maven sync finished with warnings",
+        body: missing.join("\n"),
+        key: "build-missing-poms",
+      });
+    else if (tool === "maven") notifications().expire?.("build-missing-poms");
     if (tool === "maven" && !error) invalidateEffectivePomDocuments();
     notifyBuildSynced(tool, !error);
   } catch (e) {
@@ -1230,7 +1256,7 @@ export async function syncSbt(automatic = false): Promise<void> {
     const syncedSaveSeq = buildSaveSeq;
     const model = await call(commands.sbtSync(request, channel));
     if (cancelled || useBuild.getState().root !== root || gen !== generation) return;
-    const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+    const configs = await call(commands.runConfigs(null)).catch(() => useBuild.getState().configs);
     if (cancelled || useBuild.getState().root !== root || gen !== generation) return;
     useBuild.setState((s) => ({
       model,
@@ -1311,11 +1337,17 @@ export function runConfig(config: RunConfig, mode: "run" | "debug", mavenGoal = 
   });
 }
 
-/** Runs `config` in the Run tool window; resolves with its exit code (`null` when it didn't start or was stopped). */
-function runToExit(config: RunConfig): Promise<number | null> {
+/**
+ * Runs `config` in the Run tool window; resolves with its exit code, "stopped" when it was stopped,
+ * or `null` when it didn't start.
+ */
+export function runToExit(
+  config: RunConfig,
+  options: { temporary?: boolean; show?: boolean; signal?: AbortSignal; launch?: string } = { temporary: true },
+): Promise<number | "stopped" | null> {
   return new Promise((resolve) => {
-    const onExit = (code: number | null, stopped: boolean) => resolve(stopped ? null : code);
-    void executeAction("run.runConfig", { config, temporary: true, onExit }).then((ran) => {
+    const onExit = (code: number | null, stopped: boolean) => resolve(stopped ? "stopped" : code);
+    void executeAction("run.runConfig", { config, ...options, onExit }).then((ran) => {
       if (!ran) resolve(null);
     });
   });
@@ -1335,7 +1367,7 @@ export async function generateSources(pom?: string | null): Promise<void> {
   for (const project of projects) {
     // oxlint-disable-next-line no-await-in-loop -- goals run one project at a time in the Run tool window and stop on cancellation
     const code = await runToExit(mavenGoalConfig(project, ["generate-sources"], maven, settings.maven));
-    if (code === null) return;
+    if (typeof code !== "number") return;
     ran ||= code === 0;
   }
   if (ran) await syncTool("maven");
@@ -1343,7 +1375,7 @@ export async function generateSources(pom?: string | null): Promise<void> {
 
 export async function createRunConfig(config: RunConfig) {
   await executeAction("run.createConfig", config);
-  const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+  const configs = await call(commands.runConfigs(null)).catch(() => useBuild.getState().configs);
   useBuild.setState({ configs });
 }
 

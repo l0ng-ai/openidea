@@ -8,7 +8,7 @@ interface types {
     variant error {
         /// Not granted; the payload names the capability (`editor.write`).
         denied(string),
-        /// The document changed since the version the edit was made for.
+        /// The document or file changed since the version the edit was made for.
         stale,
         not-found(string),
         invalid(string),

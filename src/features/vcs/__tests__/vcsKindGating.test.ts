@@ -56,6 +56,7 @@ describe("the Git feature's actions for a Subversion working copy", () => {
         "vcs.log.changes.copyPatch",
         "vcs.log.changes.apply",
         "vcs.compareWithBranch",
+        "vcs.compareWithLatest",
         "vcs.showHistoryForSelection",
       ];
       for (const id of gitOnly) {

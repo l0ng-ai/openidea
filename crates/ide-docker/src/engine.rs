@@ -522,6 +522,26 @@ pub(crate) fn update_container_resources(
     })())
 }
 
+/// Creates the network or volume `name` with the daemon's default driver.
+pub(crate) fn create(
+    ep: &DockerEndpoint,
+    object: DockerObject,
+    name: &str,
+    timeout: Duration,
+) -> Option<IdeResult<()>> {
+    Some(create_at(&address(ep)?, object, name, timeout))
+}
+
+fn create_at(addr: &Address, object: DockerObject, name: &str, timeout: Duration) -> IdeResult<()> {
+    let (path, body) = if object == DockerObject::Network {
+        // Daemons before API 1.44 allow a second network of the same name unless asked to check.
+        ("/networks/create", serde_json::json!({ "Name": name, "CheckDuplicate": true }))
+    } else {
+        ("/volumes/create", serde_json::json!({ "Name": name }))
+    };
+    request_json(addr, "POST", path, &body.to_string(), timeout).and_then(check).map(drop)
+}
+
 /// Removes `ids` of `object` (`force` as the CLI's `--force`).
 pub(crate) fn remove(
     ep: &DockerEndpoint,
@@ -1641,6 +1661,50 @@ mod tests {
         assert_eq!(path_segment("postgres:16"), "postgres%3A16");
         assert_eq!(path_segment("a/b"), "a%2Fb");
         assert_eq!(path_segment(" sha256:ab "), "sha256%3Aab");
+    }
+
+    #[test]
+    fn create_posts_the_name_and_reports_the_daemons_error() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for response in [
+                "HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\n{}",
+                "HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\n{}",
+                "HTTP/1.1 409 Conflict\r\nContent-Length: 32\r\n\r\n{\"message\":\"net already exists\"}",
+            ] {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut request = String::new();
+                while !request.ends_with('}') {
+                    let mut buf = [0u8; 512];
+                    let n = sock.read(&mut buf).unwrap();
+                    assert!(n > 0, "incomplete request: {request}");
+                    request.push_str(&String::from_utf8_lossy(&buf[..n]));
+                }
+                sock.write_all(response.as_bytes()).unwrap();
+                let (head, body) = request.split_once("\r\n\r\n").unwrap();
+                let body: serde_json::Value = serde_json::from_str(body).unwrap();
+                requests.push((head.lines().next().unwrap().to_owned(), body));
+            }
+            requests
+        });
+
+        let addr = Address::Tcp { host: "127.0.0.1".into(), port };
+        let create = |object, name| create_at(&addr, object, name, Duration::from_secs(5));
+        create(DockerObject::Volume, "data").unwrap();
+        create(DockerObject::Network, "net").unwrap();
+        assert_eq!(create(DockerObject::Network, "net").unwrap_err().message, "net already exists");
+        let network =
+            ("POST /networks/create HTTP/1.1".to_owned(), serde_json::json!({ "Name": "net", "CheckDuplicate": true }));
+        assert_eq!(
+            server.join().unwrap(),
+            [
+                ("POST /volumes/create HTTP/1.1".to_owned(), serde_json::json!({ "Name": "data" })),
+                network.clone(),
+                network,
+            ]
+        );
     }
 
     #[test]

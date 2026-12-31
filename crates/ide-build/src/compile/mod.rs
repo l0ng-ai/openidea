@@ -5,8 +5,10 @@
 
 mod android;
 pub(crate) mod fingerprint;
+pub use fingerprint::invalidate_linked_inputs;
 mod launch_resources;
 mod linked;
+mod linked_launch;
 mod modules;
 mod parse;
 mod single;
@@ -18,7 +20,8 @@ pub use android::AndroidSources;
 pub use fingerprint::{LaunchFingerprint, builds_outside, launch_fingerprint, menu_fingerprint};
 pub use launch_resources::process_launch_resources;
 pub use linked::{prepare_linked_launch, uses_linked_artifacts};
-pub use modules::record_module_build;
+pub(crate) use modules::{forget_maven_build, forget_maven_modules, forget_reactor};
+pub use modules::{record_left_builds, record_module_build};
 pub use single::{
     SingleFileTarget, compile_file_plan, compile_file_plan_cancellable, find_javac, gradle_compile_file_plan,
     gradle_source_set, has_gradle_file_target, javac_step, maven_system_classpath, module_classpath,
@@ -106,6 +109,10 @@ pub struct BuildStep {
     action: Option<(structure::Action, String)>,
     /// The linked Gradle build ([`crate::GradleModel::dir`]) a Gradle command runs.
     gradle_build: Option<String>,
+    /// See [`BuildStep::java_build`].
+    java_build: Option<(BuildSystem, String)>,
+    /// The arguments that leave out the modules that didn't change.
+    narrowed: Vec<String>,
     /// The Android modules it builds.
     android: Option<AndroidSources>,
 }
@@ -123,8 +130,20 @@ impl BuildStep {
             mkdirs: Vec::new(),
             action: None,
             gradle_build: None,
+            java_build: None,
+            narrowed: Vec::new(),
             android: None,
         }
+    }
+
+    /// It for every module, also those that didn't change.
+    pub fn whole(mut self) -> Self {
+        // The last ones: the user's own options come before.
+        let narrowed = self.args.windows(self.narrowed.len().max(1)).rposition(|args| args == self.narrowed);
+        if let Some(at) = narrowed {
+            self.args.drain(at..at + self.narrowed.len());
+        }
+        self
     }
 
     fn action(action: structure::Action, root: &Path) -> Self {
@@ -135,6 +154,12 @@ impl BuildStep {
     /// A CMake configure/build invocation, parsed as compiler output in the Build view.
     pub fn cmake(program: &str, args: Vec<String>, cwd: PathBuf, env: BTreeMap<String, String>) -> Self {
         Self { args, env, ..Self::new(program, &[], &cwd, Format::Gcc) }
+    }
+
+    /// The linked Maven reactor or Gradle build a step of Build Project builds, by the key the IDE's
+    /// Java build has for it.
+    pub fn java_build(&self) -> Option<(BuildSystem, &str)> {
+        self.java_build.as_ref().map(|(system, key)| (*system, key.as_str()))
     }
 
     /// What the status bar shows while the step runs.
@@ -297,6 +322,9 @@ pub struct PlanSettings {
 pub struct Narrowing<'a> {
     /// Holds the records of the last build.
     pub cache: &'a Path,
+    /// The IDE's Java build takes the Maven projects: only a build it left to Maven speaks for the
+    /// outputs of one.
+    pub left_only: bool,
     /// Set by [`plan`] when it narrows: the inputs of the modules left out. What earlier builds reported in
     /// these files still holds, and this build won't report it again.
     pub unchanged: HashSet<PathBuf>,
@@ -449,6 +477,7 @@ pub(super) fn maven_steps(
         s.args.extend(extra.iter().cloned());
         s.args.extend(goals.iter().map(|g| (*g).to_owned()));
         s.env = p.env.clone();
+        s.java_build = Some((BuildSystem::Maven, p.reactor_cache_key()));
         offer_local_parents(m, p, &mut s)?;
         linked::enable_if_linked(&mut s)?;
         if kind != BuildKind::Artifacts && has_shaded_module(root, m, p) {
@@ -514,6 +543,7 @@ fn gradle_step(root: &Path, g: &crate::GradleModel, kind: BuildKind, module: Opt
     s.args.extend(tasks);
     s.env = g.env.clone();
     s.gradle_build = Some(g.dir.clone());
+    s.java_build = Some((BuildSystem::Gradle, crate::jbuild::gradle_key(g)));
     vec![s]
 }
 
@@ -1167,7 +1197,8 @@ pub fn run(
 ) -> IdeResult<BuildResult> {
     let outputs = maven_outputs(root);
     // Taken before the build slot, as the IDE's Java build does.
-    let _outputs = (plan.system == BuildSystem::Maven)
+    let runs_maven = |s: &BuildStep| s.format == Format::Maven;
+    let _outputs = (plan.system == BuildSystem::Maven || plan.steps.iter().any(runs_maven))
         .then(|| {
             acquire_turn(
                 || outputs.try_write(),
@@ -1546,7 +1577,10 @@ fn maven_launch_projects<'a>(
     module: &Path,
     test: bool,
 ) -> Vec<&'a maven::MavenProject> {
-    maven_upstream_projects(root, m, module, test, false).into_iter().map(|(project, _, _)| project).collect()
+    maven_upstream_projects(root, m, module, test, MavenTraversal::Build)
+        .into_iter()
+        .map(|(project, _, _)| project)
+        .collect()
 }
 
 /// [`maven_launch_projects`] paired with whether each module's test sources are compiled for this launch.
@@ -1556,7 +1590,7 @@ fn maven_launch_projects_with_tests<'a>(
     module: &Path,
     test: bool,
 ) -> Vec<(&'a maven::MavenProject, bool)> {
-    maven_upstream_projects(root, m, module, test, false)
+    maven_upstream_projects(root, m, module, test, MavenTraversal::Build)
         .into_iter()
         .map(|(project, _, needs_tests)| (project, needs_tests))
         .collect()
@@ -1587,7 +1621,8 @@ fn maven_class_projects<'a>(
     test: bool,
     runtime_only: bool,
 ) -> Vec<&'a maven::MavenProject> {
-    maven_upstream_projects(root, m, module, test, runtime_only)
+    let traversal = if runtime_only { MavenTraversal::Runtime } else { MavenTraversal::Compile };
+    maven_upstream_projects(root, m, module, test, traversal)
         .into_iter()
         .filter_map(|(project, classes, _)| classes.then_some(project))
         .collect()
@@ -1600,6 +1635,13 @@ fn is_test_jar_dependency(dep: &maven::MavenDependency) -> bool {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MavenTraversal {
+    Build,
+    Compile,
+    Runtime,
+}
+
 /// The launch module and its upstream modules in the same reactor, whether a dependency
 /// asks for each one's own classes rather than only for a jar with another classifier, and
 /// whether this launch compiles its test sources.
@@ -1608,8 +1650,9 @@ fn maven_upstream_projects<'a>(
     m: &'a maven::MavenModel,
     module: &Path,
     test: bool,
-    runtime_only: bool,
+    traversal: MavenTraversal,
 ) -> Vec<(&'a maven::MavenProject, bool, bool)> {
+    let runtime_only = traversal == MavenTraversal::Runtime;
     let rel = rel_str(root, module);
     let Some(top) = maven_reactor(m, &rel) else { return Vec::new() };
     let reactor = reactor_projects(m, top);
@@ -1623,19 +1666,23 @@ fn maven_upstream_projects<'a>(
         .filter(|dep| runtime_only && dep.resolved() && matches!(dep.scope.as_str(), "provided" | "test"))
         .map(dependency_key)
         .collect();
-    let mut pending = vec![*start];
-    let mut seen = HashSet::new();
+    let mut pending = vec![(*start, BTreeSet::new())];
+    let mut seen: HashMap<_, Vec<BTreeSet<&str>>> = HashMap::new();
     let mut classes = HashSet::from([&start.pom]);
     let mut tests = HashSet::new();
     if test {
         tests.insert(&start.pom);
     }
     let mut projects = Vec::new();
-    while let Some(p) = pending.pop() {
-        if !seen.insert(&p.pom) {
+    while let Some((p, excluded)) = pending.pop() {
+        // A second route to the same module can expose a dependency the first one excluded.
+        let routes = seen.entry(&p.pom).or_default();
+        if routes.iter().any(|prior| prior.is_subset(&excluded)) {
             continue;
         }
-        projects.push(p);
+        if routes.is_empty() {
+            projects.push(p);
+        }
         for dep in &p.dependencies {
             if !dep.resolved()
                 || dep.scope == "system"
@@ -1645,15 +1692,34 @@ fn maven_upstream_projects<'a>(
                 continue;
             }
             if let Some(upstream) = reactor_dependency(&reactor, dep) {
+                if excluded.contains(upstream.pom.as_str()) {
+                    continue;
+                }
                 if matches!(dep.classifier.as_deref(), None | Some("" | "tests")) || dep.kind == "test-jar" {
                     classes.insert(&upstream.pom);
                 }
                 if is_test_jar_dependency(dep) {
                     tests.insert(&upstream.pom);
                 }
-                pending.push(upstream);
+                // Maven -am still builds excluded modules needed to compile an upstream project.
+                let mut next = excluded.clone();
+                if traversal != MavenTraversal::Build {
+                    for (group, artifact) in p.exclusions_for(dep) {
+                        next.extend(
+                            reactor
+                                .iter()
+                                .filter(|q| {
+                                    (group == "*" || *group == q.group_id)
+                                        && (artifact == "*" || *artifact == q.artifact_id)
+                                })
+                                .map(|q| q.pom.as_str()),
+                        );
+                    }
+                }
+                pending.push((upstream, next));
             }
         }
+        routes.push(excluded);
     }
     projects.into_iter().map(|p| (p, classes.contains(&p.pom), tests.contains(&p.pom))).collect()
 }
@@ -2593,7 +2659,7 @@ mod tests {
             ..Default::default()
         };
         let cache = root.join("cache");
-        let mut narrowing = Narrowing { cache: &cache, unchanged: HashSet::new() };
+        let mut narrowing = Narrowing { cache: &cache, unchanged: HashSet::new(), left_only: false };
         let cancel = CancellationToken::new();
         let steps = plan(root, &model, BuildKind::Build, None, None, Some(&mut narrowing), &cancel).unwrap().steps;
         assert_eq!(steps.len(), 2);
@@ -3489,6 +3555,62 @@ mod tests {
             },
         );
         BuildModel { maven: Some(maven::MavenModel { projects, ..Default::default() }), ..Default::default() }
+    }
+
+    #[test]
+    fn maven_launch_exclusions_apply_only_below_the_declaring_edge() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        let module = |name: &str, deps: &str| {
+            write(
+                &root,
+                &format!("{name}/pom.xml"),
+                &format!(
+                    "<project><groupId>g</groupId><artifactId>{name}</artifactId><version>1</version>\
+                     <properties><excluded>leaf</excluded></properties><dependencies>{deps}</dependencies></project>"
+                ),
+            );
+        };
+        let dep = |name: &str, extra: &str| {
+            format!(
+                "<dependency><groupId>g</groupId><artifactId>{name}</artifactId><version>1</version>{extra}</dependency>"
+            )
+        };
+        write(
+            &root,
+            "pom.xml",
+            &pom(
+                "",
+                "root",
+                "1",
+                "<modules><module>leaf</module><module>shared</module><module>middle</module>\
+                <module>app</module><module>both</module></modules>",
+            ),
+        );
+        module("leaf", "");
+        module("shared", &dep("leaf", ""));
+        module(
+            "middle",
+            &dep(
+                "shared",
+                "<exclusions><exclusion><groupId>g</groupId>\
+            <artifactId>${excluded}</artifactId></exclusion></exclusions>",
+            ),
+        );
+        module("app", &dep("middle", ""));
+        module("both", &(dep("shared", "") + &dep("middle", "")));
+
+        let model = maven::load(&root);
+        let app = root.join("app");
+        let leaf = root.join("leaf/target/classes");
+        for test in [false, true] {
+            let paths = maven_classpath_output_dirs(&root, &model, &app, test);
+            assert!(paths.contains(&root.join("shared/target/classes")));
+            assert!(!paths.contains(&leaf), "{paths:?}");
+            // The shared module needs leaf at compile time, and a second path can still export it.
+            assert!(maven_launch_output_dirs(&root, &model, &app, test).contains(&leaf));
+            assert!(maven_classpath_output_dirs(&root, &model, &root.join("both"), test).contains(&leaf));
+        }
     }
 
     #[test]

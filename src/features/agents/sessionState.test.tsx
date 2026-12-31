@@ -25,13 +25,22 @@ import {
 import { originalImages } from "./mobileImages";
 import { conversationRows } from "./session/conversationRows";
 import { ThoughtEntry } from "./session/toolEntries";
-import { CHANGES_KIND, changesKey, entriesKey, SESSION_KIND, sessionKey, type SubagentEntry } from "./model";
+import {
+  CHANGES_KIND,
+  changesKey,
+  entriesKey,
+  SESSION_KIND,
+  sessionKey,
+  subagentKey,
+  type SubagentEntry,
+} from "./model";
 import { ChangesTab } from "./session/ChangesTab";
 import * as ChangesTabMod from "./session/ChangesTab";
 import {
   acceptChanges,
   loadEarlierEntries,
   readEntries,
+  readEntriesPage,
   disconnect,
   updateComposer,
   cancelQueuedEdit,
@@ -47,6 +56,7 @@ import {
   showImportSessions,
   useAgents,
 } from "./store";
+import { usePairedHost } from "@/platform/hostCommands";
 import { ImportSessionsOverlay } from "./ImportSessionsDialog";
 import { useSessionListOptions } from "./sessionListOptions";
 import { useChangesOptions } from "./changesOptions";
@@ -114,6 +124,7 @@ vi.mock("@/platform/ipc", async (original) => ({
       data: { size: 1, binary: false, tooLarge: false },
     }),
     agentRefreshUsageLimits: vi.fn(async () => ({ status: "ok", data: null })),
+    agentAccount: vi.fn(async (): Promise<{ status: "ok"; data: string | null }> => ({ status: "ok", data: null })),
     agentContextUsage: vi.fn(async () => ({
       status: "ok",
       data: {
@@ -274,6 +285,11 @@ const input = (id: string) => ({
   kind: SESSION_KIND,
   key: sessionKey(id),
   data: { task: id },
+});
+const childInput = (id: string, sub: string) => ({
+  kind: SESSION_KIND,
+  key: subagentKey(id, sub),
+  data: { task: id, subagent: sub },
 });
 const renderChanges = (id: string) =>
   render(<ChangesTab input={{ kind: CHANGES_KIND, key: changesKey(id), data: { task: id } }} />);
@@ -557,12 +573,70 @@ it("restores the recipient when cancelling an edit of a queued handoff", async (
   expect(replySettings(active, restored)).toMatchObject({ recipient: "codex", handoff: false, choices: [] });
 });
 
+it("opens a subagent from the list beside the context meter", async () => {
+  const active = {
+    ...task("A"),
+    subagents: [
+      {
+        id: "child",
+        parent: null,
+        title: "Explore task A",
+        description: null,
+        status: "done" as const,
+        error: null,
+        activity: null,
+        model: null,
+        startedMs: 0,
+        endedMs: 1,
+        cancellable: false,
+      },
+    ],
+  };
+  useAgents.setState({ tasks: new Map([["A", active]]) });
+  editors.openInput.mockClear();
+  render(<SessionEditor input={input("A")} />);
+  fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /Explore task A/ }));
+  expect(editors.openInput).toHaveBeenCalledWith(
+    expect.objectContaining({
+      key: subagentKey("A", "child"),
+      data: expect.objectContaining({ task: "A", subagent: "child" }),
+    }),
+    expect.objectContaining({ focus: true }),
+  );
+});
+
 it("shows the original provider on an archived subagent's reply", async () => {
   const active = { ...task("A"), previousAgents: [{ provider: "claude", endEntry: 2 }] };
   useAgents.setState({ tasks: new Map([["A", active]]), providers: [] });
-  render(<SessionEditor input={input("A")} />);
-  fireEvent.click(screen.getByRole("button", { name: /Explore task A/ }));
+  render(<SessionEditor input={childInput("A", "child")} />);
   expect((await screen.findByText("Child answer")).closest("[data-author]")).toHaveTextContent("claude");
+});
+
+it("opens a subagent's card as its own tab, not in the task's tab", async () => {
+  editors.openInput.mockClear();
+  render(<SessionEditor input={input("A")} />);
+  fireEvent.click(await screen.findByRole("button", { name: /Explore task A/ }));
+  expect(editors.openInput).toHaveBeenCalledWith(
+    expect.objectContaining({
+      key: subagentKey("A", "child"),
+      data: expect.objectContaining({ task: "A", subagent: "child" }),
+    }),
+    expect.objectContaining({ focus: true }),
+  );
+});
+
+it("closes a subagent's own page and opens its task from the back button", async () => {
+  editors.openInput.mockClear();
+  render(<SessionEditor input={childInput("A", "child")} />);
+  await screen.findByText("Child answer");
+  fireEvent.click(screen.getByRole("button", { name: "Back to Task" }));
+  await waitFor(() =>
+    expect(editors.openInput).toHaveBeenCalledWith(
+      expect.objectContaining({ key: sessionKey("A"), data: expect.objectContaining({ task: "A" }) }),
+      expect.anything(),
+    ),
+  );
 });
 
 describe("conversation rows", () => {
@@ -2643,6 +2717,23 @@ describe("conversation loading", () => {
     expect(backend.fetched).toEqual(["A"]);
   });
 
+  it("reads a page as the whole conversation from a paired host without agent_entries_mobile", async () => {
+    act(() => usePairedHost.setState({ host: true, commands: ["agent_entries"] }, true));
+    onTestFinished(() => usePairedHost.setState(null, true));
+    // The phone turns a command its host doesn't list away without sending it.
+    vi.mocked(commands.agentEntriesMobile)
+      .mockReset()
+      .mockResolvedValue({
+        status: "error",
+        error: { kind: "unavailable", message: "agent_entries_mobile is not available on the phone" },
+      });
+    backend.fetched = [];
+    const page = await readEntriesPage("A", null, null, null);
+    expect(page.start).toBe(0);
+    expect(page.entries).not.toHaveLength(0);
+    expect(backend.fetched).toEqual(["A"]);
+  });
+
   it("waits to load a kept-alive tab's conversation until the tab is shown", async () => {
     backend.fetched = [];
     const session = (shown: boolean) => (
@@ -2729,14 +2820,11 @@ describe("conversation loading", () => {
       entries: new Map([["A", backend.entries.get("A")!]]),
     });
     backend.entryError = "No such subagent";
-    render(<SessionEditor input={input("A")} />);
-    fireEvent.click(screen.getByRole("button", { name: /Explore task A/ }));
+    render(<SessionEditor input={childInput("A", "child")} />);
     expect(await screen.findByText("Couldn't load the conversation: No such subagent")).toBeInTheDocument();
     backend.entryError = null;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("Child answer")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    expect(screen.getByText("Answer A")).toBeInTheDocument();
   });
 
   it("reads a restored tab's conversation once the project's agents are connected", async () => {
@@ -3001,13 +3089,16 @@ describe("session state across tasks and hosts", () => {
     const view = render(<SessionEditor input={input("A")} />);
     await screen.findByText("Answer A");
     expect(stream().scrollTop).toBe(120);
-    fireEvent.click(screen.getByRole("button", { name: /Explore task A/ }));
+    view.unmount();
+    const child = render(<SessionEditor input={childInput("A", "child")} />);
     await screen.findByText("Child answer");
     expect(stream().scrollTop).toBe(70);
-    view.rerender(<SessionEditor input={input("B")} />);
+    child.unmount();
+    const other = render(<SessionEditor input={input("B")} />);
     await screen.findByText("Answer B");
     expect(stream().scrollTop).toBe(340);
-    view.rerender(<SessionEditor input={input("A")} />);
+    other.unmount();
+    render(<SessionEditor input={input("A")} />);
     await screen.findByText("Answer A");
     expect(stream().scrollTop).toBe(120);
   });
@@ -3188,6 +3279,25 @@ describe("meters in the task header", () => {
     });
     expect(trigger).not.toHaveTextContent("85%");
     expect(trigger).not.toHaveAccessibleName(/5-hour limit/);
+  });
+
+  it("shows the current account above the limits when the agent reports one", async () => {
+    const { commands } = await import("@/platform/ipc");
+    vi.mocked(commands.agentAccount).mockResolvedValueOnce({ status: "ok", data: "dev@example.com" });
+    const reported: AgentTask = { ...task("A"), usage: { used: 1000, size: 10_000, cost: null } };
+    useAgents.setState({
+      tasks: new Map([["A", reported]]),
+      limits: new Map([[reported.provider, [{ window: "five_hour", usedPercent: 20, resetsMs: null }]]]),
+    });
+    render(<SessionEditor input={input("A")} />);
+    const meter = await screen.findByRole("button", { name: /^Context window/ });
+    expect(commands.agentAccount).not.toHaveBeenCalled();
+    fireEvent.click(meter);
+    const dialog = await screen.findByRole("dialog", { name: "Session Info" });
+    const account = await within(dialog).findByText("dev@example.com");
+    const limits = within(dialog).getByText("Usage limits");
+    expect(account.compareDocumentPosition(limits) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
   });
 
   it("queries the active task only when Session Info is opened and renders System and User Context breakdown", async () => {
@@ -4540,6 +4650,76 @@ describe("import sessions dialog", () => {
     expect(useAgents.getState().importOpen).toBe(false);
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+
+  const stubExternalScans = () => {
+    type ScanResult = Awaited<ReturnType<typeof commands.agentExternalSessions>>;
+    const pending: Array<{ scope: string; gate: ReturnType<typeof deferred<ScanResult>> }> = [];
+    vi.spyOn(commands, "agentExternalSessions").mockImplementation((scope) => {
+      const gate = deferred<ScanResult>();
+      pending.push({ scope, gate });
+      return gate.promise;
+    });
+    return pending;
+  };
+  const projectRow = { ...third, sessionId: "p1", title: "Project only", cwd: "/work/app" };
+  const allRow = { ...third, sessionId: "a1", title: "Other repo session", cwd: "/work/other" };
+
+  it.each(["resolve", "reject"] as const)(
+    "keeps project sessions and settles the spinner when an older all scan %ss late",
+    async (outcome) => {
+      const scans = stubExternalScans();
+      act(() => useSessionListOptions.setState({ scope: "all" }));
+      open();
+      fireEvent.click(screen.getByRole("radio", { name: "This project" }));
+      expect(scans.map((s) => s.scope)).toEqual(["all", "project"]);
+      await act(async () => scans[1]!.gate.resolve({ status: "ok", data: [projectRow] }));
+      await listed("Project only");
+      await act(async () => {
+        if (outcome === "resolve") scans[0]!.gate.resolve({ status: "ok", data: [allRow] });
+        else scans[0]!.gate.reject(new Error("stale scan failed"));
+      });
+      expect(screen.queryByRole("status", { name: "Loading" })).toBeNull();
+      expect(screen.getByText("Project only")).toBeInTheDocument();
+      expect(screen.queryByText("Other repo session")).toBeNull();
+      expect(useAgents.getState().externalScope).toBe("project");
+      expect(useAgents.getState().externalError).toBeNull();
+    },
+  );
+
+  it("keeps AgentsView project sessions when a slow dialog scan finishes after close", async () => {
+    const scans = stubExternalScans();
+    act(() => useAgents.setState({ docked: "A" }));
+    act(() => useSessionListOptions.setState({ scope: "all" }));
+    open();
+    act(() => hideImportSessions());
+    render(<AgentsView />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent sessions" }));
+    expect(scans.map((s) => s.scope)).toEqual(["all", "project"]);
+    await act(async () => scans[1]!.gate.resolve({ status: "ok", data: [projectRow] }));
+    await listed("Project only");
+    await act(async () => scans[0]!.gate.resolve({ status: "ok", data: [allRow] }));
+    expect(useAgents.getState().external).toEqual([projectRow]);
+    expect(useAgents.getState().externalScope).toBe("project");
+    expect(screen.queryByText("Other repo session")).toBeNull();
+  });
+
+  it("ignores a late all scan across a rapid project -> all -> project round trip", async () => {
+    const scans = stubExternalScans();
+    const freshRow = { ...third, sessionId: "p2", title: "Fresh project session", cwd: "/work/app" };
+    open();
+    await act(async () => scans[0]!.gate.resolve({ status: "ok", data: [projectRow] }));
+    await listed("Project only");
+    fireEvent.click(screen.getByRole("radio", { name: "All projects" }));
+    fireEvent.click(screen.getByRole("radio", { name: "This project" }));
+    expect(scans.map((s) => s.scope)).toEqual(["project", "all", "project"]);
+    await act(async () => scans[2]!.gate.resolve({ status: "ok", data: [freshRow] }));
+    await listed("Fresh project session");
+    await act(async () => scans[1]!.gate.resolve({ status: "ok", data: [allRow] }));
+    expect(screen.queryByRole("status", { name: "Loading" })).toBeNull();
+    expect(screen.getByText("Fresh project session")).toBeInTheDocument();
+    expect(screen.queryByText("Other repo session")).toBeNull();
+    expect(useAgents.getState().externalScope).toBe("project");
+  });
 });
 
 describe("changes refresh", () => {
@@ -4723,7 +4903,7 @@ describe("accept changes", () => {
     await changedFiles();
     fireEvent.click(screen.getByRole("button", { name: "Accept All Changes…" }));
     expect(backend.confirmed).toEqual(["Accept Changes"]);
-    await waitFor(() => expect(backend.accepted).toEqual([["A", null]]));
+    await waitFor(() => expect(backend.accepted).toEqual([["A", ["very-long-file-name.ts"]]]));
   });
 
   it("does nothing when the confirm dialog is dismissed", async () => {
@@ -4944,6 +5124,6 @@ describe("grouped changes", () => {
     const accept = screen.getByRole("button", { name: "Accept All Changes…" });
     expect(accept).toBeEnabled();
     fireEvent.click(accept);
-    await waitFor(() => expect(backend.accepted).toEqual([["A", null]]));
+    await waitFor(() => expect(backend.accepted).toEqual([["A", ["b.ts"]]]));
   });
 });

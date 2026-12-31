@@ -22,6 +22,7 @@ import {
   onWindowDeactivate,
   openLayer,
   topPopupElement,
+  trackDialog,
   trapTab,
   cycleTab,
   type LayerHandle,
@@ -113,6 +114,8 @@ export function DialogButtons({
     <div
       className={styles.buttons}
       onKeyDown={(event) => {
+        // The Enter still held from opening the dialog must not answer it.
+        if (event.repeat && event.key === "Enter") event.preventDefault();
         if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
         const enabled = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
@@ -695,6 +698,7 @@ function DialogInner({
       if (previous?.isConnected && restoreFocusRef.current?.() !== false) previous.focus({ preventScroll: true });
     };
   }, [modeless, dismiss, enterRunsDefault]);
+  useEffect(trackDialog, []);
   // As for a modal dialog, once the menu it was opened from has given the focus back.
   useEffect(() => {
     const el = ref.current;

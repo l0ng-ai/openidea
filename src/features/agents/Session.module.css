@@ -729,6 +729,9 @@
   padding: 4px 8px;
   border-bottom: 1px solid var(--border);
 }
+:global(:root[data-touch]) .findBar {
+  --size-icon-button-small: var(--phone-hit, 44px);
+}
 .findField {
   flex: 1;
   min-width: 0;
@@ -907,6 +910,31 @@
 .codeCopy:focus-visible,
 .codeCopy[data-copied] {
   opacity: 1;
+}
+:global(:root[data-touch]) {
+  .codeCopy {
+    opacity: 1;
+  }
+  /* Keep the button outside the horizontally scrolling code. */
+  .codeBlock:has(> .codeCopy) {
+    display: flex;
+    align-items: flex-start;
+    background: var(--md-code-bg);
+    border-radius: var(--radius-small);
+  }
+  .codeBlock:has(> .codeCopy) > :global(pre) {
+    flex: 1;
+    min-width: 0;
+    align-self: center;
+    background: transparent;
+  }
+  .codeBlock > .codeCopy {
+    position: static;
+    flex: none;
+    width: var(--phone-hit, 44px);
+    height: var(--phone-hit, 44px);
+    background: transparent;
+  }
 }
 .codeCopy[data-copied] {
   color: var(--success);
@@ -2349,6 +2377,13 @@
   color: var(--fg-muted);
 }
 
+/* The way out of a subagent's read-only page, at the foot where the composer would be. */
+.subagentFooter {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--space-2) var(--space-2);
+}
 .subagentStrip {
   display: flex;
   flex-wrap: wrap;
@@ -3070,6 +3105,13 @@
 .sessionInfoStrong {
   color: var(--fg);
   font-weight: 600;
+}
+.sessionInfoAccount {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .sessionInfoValue {
   color: var(--fg);

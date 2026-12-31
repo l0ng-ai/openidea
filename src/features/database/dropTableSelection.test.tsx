@@ -136,6 +136,14 @@ describe("Drop table/view multi-selection", () => {
     });
   });
 
+  it("names foreign tables in the batch label, and drops them together with tables", () => {
+    const remote = ["sales_targets", "monthly_totals"].map((name) => tableNode(name, { kind: "foreignTable" }));
+    expect(menuDrop(remote[0]!, remote)?.label).toBe("Drop 2 Foreign Tables…");
+    const mixed = menuDrop(t1, [t1, remote[0]!])!;
+    expect(mixed.disabled).toBe(false);
+    expect(mixed.label).toBe("Drop 2 Objects…");
+  });
+
   it("drops tables and views together, views first", async () => {
     const item = menuDrop(t1, [t1, v1, t2])!;
     expect(item.disabled).toBe(false);
@@ -431,7 +439,7 @@ describe("dropObjects and DropDialog batch execution", () => {
   });
 
   it("does not report dropped tables or poison retries on PostgreSQL manual-commit failure", async () => {
-    const rollback = vi.spyOn(commands, "dbFinishTransaction").mockResolvedValue({ status: "ok", data: null });
+    const rollback = vi.spyOn(commands, "dbFinishTransaction").mockResolvedValue({ status: "ok", data: "rolledBack" });
     vi.spyOn(commands, "dbExecute").mockImplementation(async (_req, _id, statements) => ({
       status: "ok",
       data: [

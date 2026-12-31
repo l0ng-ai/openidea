@@ -49,7 +49,8 @@ vi.mock("@/platform/openUrl", async (importOriginal) => ({
 
 import { Composer } from "./Composer";
 import { ReferencedText } from "./ReferenceChip";
-import { provideNotificationService, registerAgentContextSource } from "@/workbench/contributions";
+import { notifications, provideNotificationService, registerAgentContextSource } from "@/workbench/contributions";
+import type { AgentContext } from "@/workbench/contributions";
 import { useEditorRegistry, type TextEditorHandle } from "@/editor/api";
 import { composerDraft, flushComposerDrafts, loadSavedComposerDrafts, sendMessage, updateComposer } from "./store";
 import { emptyDraft, toPrompt } from "./composerModel";
@@ -998,6 +999,83 @@ describe("Composer @ context and symbols", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     expect(textOf(box)).toBe("@src/api/client.ts:12 ");
     expect(toPrompt(composerDraft(ID)).files).toEqual(["/p/src/api/client.ts"]);
+  });
+
+  describe("stale async @context guards", () => {
+    const base = { placeholder: "Ask", root: "/p", projectRoot: "/p", commands: [], history: [], config: [] };
+    const el = (readOnly = false) => <Composer {...base} id={ID} readOnly={readOnly} onSubmit={() => {}} />;
+    const msg = () => screen.getByRole("textbox", { name: "Message" });
+    let notify: ReturnType<typeof vi.fn>;
+    let resolve: ReturnType<typeof vi.fn<() => Promise<AgentContext | null>>>;
+    let next: { resolve: (v: AgentContext | null) => void; reject: (e: unknown) => void };
+    const settle = (fn: () => void) => act(() => Promise.resolve(fn()));
+    const trigger = async (accept = true) => {
+      typeIn(msg(), "fix @chan");
+      await screen.findAllByRole("option");
+      if (accept) fireEvent.keyDown(msg(), { key: "Enter" });
+    };
+    beforeEach(() => {
+      const prev = notifications();
+      notify = vi.fn();
+      provideNotificationService({ notify } as never);
+      resolve = vi.fn(
+        () => new Promise<AgentContext | null>((res, rej) => void (next = { resolve: res, reject: rej })),
+      );
+      const src = { id: "changes", title: "Changes", description: "", icon: "diff", resolve };
+      const off = registerAgentContextSource(src);
+      return () => {
+        off();
+        provideNotificationService(prev);
+      };
+    });
+    it("drops stale resolution and notifications after unmounting", async () => {
+      const run = async (finish: () => void) => {
+        const { unmount } = render(el());
+        await trigger();
+        unmount();
+        await settle(finish);
+      };
+      await run(() => next.resolve({ kind: "files", paths: ["/p/src/a.ts"] }));
+      expect(composerDraft(ID).files).toEqual([]);
+      await run(() => next.resolve(null));
+      await run(() => next.reject(new Error("vcs failed")));
+      expect(notify).not.toHaveBeenCalled();
+    });
+    it("guards edited or read-only tokens while keeping valid resolutions", async () => {
+      const { rerender } = render(el());
+      const checkEdit = async (edited: string, result: AgentContext | null) => {
+        await trigger();
+        typeIn(msg(), edited);
+        await settle(() => next.resolve(result));
+        expect(textOf(msg())).toBe(edited);
+      };
+      await checkEdit("", { kind: "files", paths: ["/p/src/a.ts"] });
+      await checkEdit("unrelated text", { kind: "files", paths: ["/p/src/a.ts"] });
+      await checkEdit("keep this text", null);
+      await checkEdit("", { kind: "block", info: "problems", text: "src/a.ts:3:1: err" });
+      expect(composerDraft(ID).files).toEqual([]);
+      expect(notify).not.toHaveBeenCalled();
+      await trigger();
+      rerender(el(true));
+      await settle(() => next.resolve({ kind: "files", paths: ["/p/src/b.ts"] }));
+      expect(textOf(msg())).toBe("fix @chan");
+      expect(composerDraft(ID).files).toEqual([]);
+      rerender(el());
+      await trigger();
+      await settle(() => next.resolve(null));
+      expect(textOf(msg())).toBe("fix ");
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ level: "info", body: "Nothing to add right now" }));
+      await trigger();
+      typeChars(msg(), " please");
+      await settle(() => next.resolve({ kind: "files", paths: ["/p/src/a.ts"] }));
+      expect(textOf(msg())).toBe("fix @src/a.ts  please");
+      expect(toPrompt(composerDraft(ID)).files).toEqual(["/p/src/a.ts"]);
+      await trigger(false);
+      resolve.mockClear();
+      rerender(el(true));
+      fireEvent.keyDown(msg(), { key: "Enter" });
+      expect(resolve).not.toHaveBeenCalled();
+    });
   });
 });
 

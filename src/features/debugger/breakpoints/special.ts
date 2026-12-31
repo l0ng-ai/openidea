@@ -34,6 +34,8 @@ interface Common extends Pick<LineMark, "was" | "adrift"> {
   hitCondition: string | null;
   /** The user's note, shown in the Breakpoints dialog. */
   description?: string;
+  /** The group it was moved to in the Breakpoints dialog. */
+  group?: string;
 }
 
 export interface MethodBreakpoint extends Common {
@@ -78,6 +80,7 @@ function common(raw: Record<string, unknown>): Common {
     condition: str(raw.condition),
     hitCondition: str(raw.hitCondition),
     ...(typeof raw.description === "string" && raw.description ? { description: raw.description } : {}),
+    ...(typeof raw.group === "string" && raw.group ? { group: raw.group } : {}),
     ...sanitizeLineMark({ was: raw.was, adrift: raw.adrift }),
   };
 }
