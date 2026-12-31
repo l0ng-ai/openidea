@@ -664,7 +664,7 @@ test("autocompletes #headings and relative ./ files inside the Live Preview Link
   const para = rich.locator("p", { hasText: "See" });
   await para.click();
   await page.keyboard.press(LINE_END_KEY);
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+Shift+u" : "Control+Shift+u");
 
   const dialog = page.getByRole("dialog", { name: "Insert link" });
   await expect(dialog).toBeVisible();
