@@ -514,6 +514,12 @@ describe("markdown preview rendering", () => {
     expect(headingLine(text, "120-t-x")).toBe(0);
   });
 
+  it("accepts both the original slug and the preview id for a User Content heading", () => {
+    const text = "Intro\n\n## User Content Guide";
+    expect(headingLine(text, "user-content-guide")).toBe(2);
+    expect(headingLine(text, "user-content-user-content-guide")).toBe(2);
+  });
+
   it("reserves literal and generated heading anchors in document order", () => {
     const titles = ["Setup", "Setup-1", "Setup", "Setup-2", "Setup"];
     const text = titles.map((title) => "## " + title).join("\n\n");
