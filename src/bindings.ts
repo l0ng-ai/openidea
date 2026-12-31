@@ -2821,6 +2821,8 @@ export const commands = {
 	/**  Previous and new keys of the drafts carried by this open request. */
 	carriedUntitled?: { [key in string]: string } | null,
 } | null>("project_current"),
+	/**  A local image in the project to use when no custom icon is set, as a data URL. */
+	projectDetectIcon: (root: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("project_detect_icon", { root })),
 	/**
 	 *  File › Rename Project…: the project's display name (title bar, recent
 	 *  projects); an empty `name` restores the folder name. Stored in the project's settings.
