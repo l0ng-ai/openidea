@@ -9,9 +9,9 @@ use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath, RequestId};
 use ide_db::split::SqlStatement;
 use ide_db::workspace::WorkspaceJoinPlan;
 use ide_db::{
-    CompletionModel, ConsoleId, DataSource, Databases, DbObjectKind, DbRowEdit, DbSourceFolder, DbVisibilityChange,
-    HistoryEntry, PlanNode, QueryResult, SchemaObjects, ServerObjects, SortKey, TableDetails, TableElements,
-    TableGrant, TableInfo, TablePage, TableSize,
+    CompletionModel, ConsoleId, DataSource, Databases, DbObjectKind, DbRowEdit, DbSourceFolder, DbTransactionOutcome,
+    DbVisibilityChange, HistoryEntry, PlanNode, QueryResult, SchemaObjects, ServerObjects, SortKey, TableDetails,
+    TableElements, TableGrant, TableInfo, TablePage, TableSize,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -302,7 +302,12 @@ pub async fn db_set_manual_commit(host: &Host, window: &str, id: String, manual:
 }
 
 #[command(trust = trusted)]
-pub async fn db_finish_transaction(host: &Host, window: &str, id: String, commit: bool) -> IdeResult<()> {
+pub async fn db_finish_transaction(
+    host: &Host,
+    window: &str,
+    id: String,
+    commit: bool,
+) -> IdeResult<DbTransactionOutcome> {
     // Commits or rolls back the open transaction of a manual-commit data source.
     let db = host.project(window)?.db.clone();
     db.finish_transaction(&id, commit).await
@@ -326,7 +331,7 @@ pub async fn db_finish_console_transaction(
     id: String,
     console: String,
     commit: bool,
-) -> IdeResult<()> {
+) -> IdeResult<DbTransactionOutcome> {
     host.project(window)?.db.finish_postgres_console_transaction(&id, ConsoleId::new(window, &console), commit).await
 }
 
@@ -1674,7 +1679,8 @@ mod tests {
         }
         run(2, "INSERT INTO public.host_console_tx VALUES (1)", Some("/a.sql")).await;
         run(3, "INSERT INTO public.host_console_tx VALUES (2)", Some("/b.sql")).await;
-        db_finish_console_transaction(&host, window, id.into(), "/b.sql".into(), true).await.unwrap();
+        let outcome = db_finish_console_transaction(&host, window, id.into(), "/b.sql".into(), true).await.unwrap();
+        assert_eq!(outcome, DbTransactionOutcome::Committed);
         let select = "SELECT id FROM public.host_console_tx ORDER BY id";
         assert_eq!(run(4, select, None).await.rows, [[Some("2".into())]]);
         let statement = ide_db::split::split(select, DbDriver::Postgres).pop().unwrap();

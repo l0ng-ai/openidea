@@ -564,6 +564,46 @@ async fn local_deployment_runs_on_the_project_host() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sqlite_commit_returns_the_transaction_outcome() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("test.sqlite");
+    std::fs::File::create(&file).unwrap();
+    let host = Arc::new(Host::new(common::host_config(tmp.path())));
+    host.open_project("main", &root).unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
+    let (client_io, server_io) = tokio::io::duplex(1 << 20);
+    let (sr, sw) = tokio::io::split(server_io);
+    tokio::spawn(rpc::serve(host, Dispatcher::standard(), Arc::new(OnceLock::new()), sr, sw));
+    let (cr, cw) = tokio::io::split(client_io);
+    let peer = Peer::connect(cr, cw, Arc::new(Client::default()));
+
+    let source = ide_db::DataSource {
+        id: "test-db".into(),
+        name: "Test database".into(),
+        file: Some(file.into()),
+        ..Default::default()
+    };
+    invoke(&peer, "db_save_sources", json!({ "sources": [source] })).await.unwrap();
+    invoke(&peer, "db_set_manual_commit", json!({ "id": "test-db", "manual": true })).await.unwrap();
+    let statements =
+        ide_db::split::split("CREATE TABLE items (id INTEGER); INSERT INTO items VALUES (1)", ide_db::DbDriver::Sqlite);
+    let results = invoke(
+        &peer,
+        "db_execute",
+        json!({ "request": 1, "id": "test-db", "statements": statements, "maxRows": 10, "schema": null }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(results[1]["result"]["affected"].as_f64(), Some(1.0), "{results}");
+    let commit = json!({ "id": "test-db", "commit": true });
+    assert_eq!(invoke(&peer, "db_finish_transaction", commit.clone()).await.unwrap(), "committed");
+    assert_eq!(invoke(&peer, "db_finish_transaction", commit).await.unwrap(), "noTransaction");
+    invoke(&peer, "close_project", json!({})).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn properties_conversion_through_remote_dispatch_without_a_remote_host() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("properties-project");
