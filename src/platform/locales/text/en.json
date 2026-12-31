@@ -10789,5 +10789,9 @@
   "+{extraMatches} more": "+{extraMatches} more",
   "Show the query that produced this result set": "Show the query that produced this result set",
   "Query actions": "Query actions",
-  "Navigate to Source": "Navigate to Source"
+  "Navigate to Source": "Navigate to Source",
+  "'long' literal ending with 'l' instead of 'L'": "'long' literal ending with 'l' instead of 'L'",
+  "'long' literal {0} ends with lowercase 'l'": "'long' literal {0} ends with lowercase 'l'",
+  "Replace 'l' with 'L'": "Replace 'l' with 'L'",
+  "Reports a 'long' literal that ends with a lowercase 'l', such as '100l', since the letter is easily read as the digit one. Alt+Enter offers 'Replace 'l' with 'L'', which writes '100L'. The check reads only the syntax tree.": "Reports a 'long' literal that ends with a lowercase 'l', such as '100l', since the letter is easily read as the digit one. Alt+Enter offers 'Replace 'l' with 'L'', which writes '100L'. The check reads only the syntax tree."
 }
