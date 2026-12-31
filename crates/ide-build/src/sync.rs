@@ -99,8 +99,8 @@ pub struct SyncOptions {
     pub profiles: Vec<String>,
     /// Extra environment (`JAVA_HOME`).
     pub env: BTreeMap<String, String>,
-    /// Major version of the JDK Maven runs on, the same as the model is loaded with.
-    pub jdk_version: Option<u32>,
+    /// Full version of the JDK running Maven, as used when loading the model.
+    pub jdk_version: Option<String>,
     /// Maven launcher replacing the project's `mvnw` / `mvn` (Settings › Maven home).
     pub maven_command: Option<String>,
     /// Resolved Gradle launcher from Settings.
@@ -638,7 +638,7 @@ fn reactor_inputs(
     reactor.files.extend(env("JAVA_HOME").map(|home| Path::new(&home).join("release")));
     let args: Vec<_> = args.iter().filter(|a| !a.starts_with("-Doutput=")).collect();
     let shown: Vec<_> = reactor.projects.iter().map(|p| (p.key(), &p.pom, unlinked.contains(&p.pom))).collect();
-    let run = (&program, maven::maven_version(command), options.jdk_version, args, &options.env, inherited);
+    let run = (&program, maven::maven_version(command), &options.jdk_version, args, &options.env, inherited);
     let rest = format!("{run:?} {shown:?} {:?}", reactor.conditions);
     let hash = hash_parts([hash_files(&reactor.files).into_bytes(), rest.into_bytes()]);
     Ok((reactor, hash))
@@ -1245,7 +1245,7 @@ pub fn sync_maven_skipping(
     // Another window's sync writes the same files.
     let _lock = lock_sync(cache_dir, "Maven sync", cancel, progress)?;
     let activation =
-        maven::ProfileActivation::new(root, &options.maven_settings, &options.profiles, options.jdk_version);
+        maven::ProfileActivation::new(root, &options.maven_settings, &options.profiles, options.jdk_version.clone());
     let linked = &options.maven_settings.linked_projects;
     let poms = maven::project_poms(root, linked, options.maven_settings.auto_discover, skip_dir);
     let repo = options.maven_repo.clone().or_else(maven::default_local_repo);
@@ -3533,7 +3533,7 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
             }),
             ("profiles", |s| s.options.profiles.push("extra".into())),
             ("offline", |s| s.options.offline = true),
-            ("JDK", |s| s.options.jdk_version = Some(21)),
+            ("JDK", |s| s.options.jdk_version = Some("21".into())),
             ("environment", |s| drop(s.options.env.insert("LIB_VERSION".into(), "2".into()))),
         ];
         for (name, change) in changes {
@@ -4484,7 +4484,7 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
         let options = SyncOptions {
             maven_command: Some(launcher.to_string_lossy().into_owned()),
-            jdk_version: jdk,
+            jdk_version: jdk.map(|v| v.to_string()),
             ..Default::default()
         };
         sync_maven(&root, &cache, &options, &CancellationToken::new(), &|_| {}).unwrap();
@@ -4500,7 +4500,7 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
             &Default::default(),
             &Default::default(),
             &Default::default(),
-            jdk,
+            jdk.map(|v| v.to_string()),
             &Default::default(),
             &Default::default(),
             |_| false,
