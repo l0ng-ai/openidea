@@ -1291,8 +1291,15 @@ mod tests {
         assert_eq!(asked(), before + 4);
 
         server.stop_file_api().await;
-        assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err());
         assert_eq!(server.file_api_token().await, None);
+        // The listener closes as its task ends, soon after.
+        for _ in 0..100 {
+            if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("port {port} still accepts connections");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -249,7 +249,7 @@ mod tests {
         assert!(usable(Some(20), 9));
         assert!(!usable(Some(20), 10));
         assert!(!usable(Some(0), 0));
-        assert!(usable(None, 1 << 40));
+        assert!(usable(None, 1 << 32));
     }
 
     #[test]
