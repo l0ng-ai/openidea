@@ -17474,5 +17474,8 @@
   "In Conversations": "对话内容",
   "Indexing conversations…": "正在索引对话…",
   "Indexing…": "正在索引…",
-  "+{extraMatches} more": "还有 {extraMatches} 条"
+  "+{extraMatches} more": "还有 {extraMatches} 条",
+  "Show the query that produced this result set": "显示生成此结果集的查询",
+  "Query actions": "查询操作",
+  "Navigate to Source": "导航到源代码"
 }

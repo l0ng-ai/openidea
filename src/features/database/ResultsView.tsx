@@ -90,6 +90,7 @@ import {
   type ResultTab,
 } from "./store";
 import { EditButtons } from "./EditButtons";
+import { StatementButton } from "./StatementPopup";
 import styles from "./Database.module.css";
 import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from "./tableEditorFocus";
 import { tx, txNumber } from "@/platform/i18n";
@@ -746,6 +747,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           onClick={(e) => void showExport({ x: e.clientX, y: e.clientY })}
         />
         {view === "table" && <PanelToggle panel={panel} onChange={setPanel} />}
+        <StatementButton tab={tab} busy={busy} onExecute={rerun} />
         {view === "table" && <TableColoringMenu />}
         {onClose && <IconButton icon="close" title="Close" onClick={onClose} />}
       </Toolbar>

@@ -9,6 +9,7 @@ import { isRemoteWindow } from "@/platform/remote";
 import { hasMachineRoute } from "@/platform/tauriCore";
 import { commandSession, hostSupports } from "@/platform/hostCommands";
 import { Channel } from "@tauri-apps/api/core";
+import { Text } from "@codemirror/state";
 import { create } from "zustand";
 import {
   IpcError,
@@ -43,7 +44,8 @@ import {
   type RequestId,
   type SqlStatement,
 } from "@/platform/ipc";
-import { activeEditor, editorsFor } from "@/editor/api";
+import { activeEditor, editorsFor, offsetsToRange } from "@/editor/api";
+import { currentRange, followEdits, resultAt, type ResultRange } from "@/editor/resultPositions";
 import {
   editorService,
   maybeEditorService,
@@ -158,6 +160,8 @@ export interface ResultTab {
   title: string;
   /** Console file the statement came from. */
   path: string;
+  /** The statement's first line in that file, followed through edits: the one item of a list, as `followEdits` takes it. */
+  statementAt?: readonly ResultRange[];
   sourceId: string;
   /** Schema used for these rows; retained across edits, paging and refresh. */
   schema?: string;
@@ -379,6 +383,8 @@ export interface ConsoleExecution {
   startedAt: number;
   statements: number;
   active: { index: number; startedAt: number } | null;
+  /** The first line of each statement, followed through edits made while they run. */
+  statementsAt?: readonly ResultRange[];
 }
 
 export type StatementProgress = Extract<ExecutionEvent, { type: "started" | "completed" }>;
@@ -3131,7 +3137,11 @@ export async function executeConsole(
     if (pendingExplains.get(path) === earlierExplain) pendingExplains.delete(path);
     const prev = useDatabase.getState().running[path];
     if (prev) cancelExecution(prev);
-    const execution = { startedAt: Date.now(), statements: statements.length, active: null };
+    const sent = Text.of(text.split("\n"));
+    const statementsAt = statements.map(({ from, to }) =>
+      resultAt(offsetsToRange(sent, from, Math.min(to, sent.lineAt(from).to))),
+    );
+    const execution = { startedAt: Date.now(), statements: statements.length, active: null, statementsAt };
     useDatabase.setState((s) => ({
       running: { ...s.running, [path]: request },
       executions: { ...s.executions, [path]: execution },
@@ -3185,7 +3195,17 @@ export async function executeConsole(
             : pageSize === ALL_ROWS && !allRun
               ? ALL_ROWS_CHUNK
               : pageSize;
-        const tab = { id: nextTab++, title, path, sourceId: id, schema, outcome, page: 0, pageSize: tabPageSize };
+        const tab = {
+          id: nextTab++,
+          title,
+          path,
+          statementAt: [statementsAt[event.index]!],
+          sourceId: id,
+          schema,
+          outcome,
+          page: 0,
+          pageSize: tabPageSize,
+        };
         tabIds[event.index] = tab.id;
         resultIds.add(tab.id);
         if (!inline) streamingResultTabs.add(tab.id);
@@ -3490,6 +3510,27 @@ export async function rerunResult(tabId: number): Promise<void> {
     return;
   }
   await loadResultPage(tabId, tab.page ?? 0, tab.pageSize ?? useDatabase.getState().maxRows, true);
+}
+
+followEdits((path) => {
+  const { executions, results, inline } = useDatabase.getState();
+  const running = executions[path]?.statementsAt;
+  const shown = [...results, ...inline].flatMap((tab) =>
+    tab.path === path && tab.statementAt ? [tab.statementAt] : [],
+  );
+  return running ? [running, ...shown] : shown;
+});
+
+/** Whether the statement of result tab `tab` was deleted from its file: nothing is left of its first line. */
+export function statementDeleted(tab: ResultTab): boolean {
+  const at = tab.statementAt && currentRange(tab.statementAt[0]!);
+  return !!at && at.col === at.endCol;
+}
+
+/** Navigate to Source: opens the file of result tab `tab` with the caret at the start of its statement. */
+export async function openResultStatement(tab: ResultTab): Promise<void> {
+  const at = tab.statementAt && currentRange(tab.statementAt[0]!);
+  await editorService().openFile(tab.path, { selection: at && { line: at.line, col: at.col }, focus: true });
 }
 
 /** Whether result tab `tab` can show other pages: running its query again only reads. */
