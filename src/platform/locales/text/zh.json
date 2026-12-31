@@ -14807,6 +14807,7 @@
   "go to declaration": "转到声明",
   "go to definition": "转到定义",
   "go to implementation": "转到实现",
+  "go to source definition": "转到源定义",
   "go to type definition": "转到类型声明",
   "gopls applies gofumpt's stricter rules on top of gofmt when reformatting.": "重新格式化时，gopls 会在 gofmt 的基础上应用 gofumpt 更严格的规则。",
   "grouping": "分组",
