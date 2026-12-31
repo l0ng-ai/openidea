@@ -7,7 +7,7 @@ import type { EditorState, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { Tree } from "@lezer/common";
 import type { ContributedIntention } from "@/editor/api";
-import type { CodeAction } from "@/bindings";
+import type { CodeAction, Diagnostic } from "@/bindings";
 
 /** One decorated range; `source` says which parse-tree pass produced it. */
 export interface SemanticRange {
@@ -87,8 +87,11 @@ export interface LanguageSemantics {
   missingKeywords?(state: EditorState, from: number): string[];
   /** Bulb intentions contributed on this language's documents. */
   intentions?(view: EditorView): ContributedIntention[];
-  /** Local fixes of the problems at `from..to` on this language's documents (also listed by ⌥↵ at the caret). */
-  quickFixes?(view: EditorView, from: number, to: number): ContributedIntention[];
+  /**
+   * Local fixes of the problems at `from..to` on this language's documents (also listed by ⌥↵ at the caret),
+   * or of `problem` there when it is known.
+   */
+  quickFixes?(view: EditorView, from: number, to: number, problem?: Diagnostic): ContributedIntention[];
   /** Intentions that need the language server's answer first; `signal` aborts when the caret moved on. */
   asyncIntentions?(view: EditorView, signal: AbortSignal): Promise<ContributedIntention[]>;
   /** Fallback for the Implement Methods action when the server offers no code action. */

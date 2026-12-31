@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { onIdeEvent } from "./ipc";
+import { call, callDesktop, commands, onIdeEvent } from "./ipc";
 import { isRemoteWindow, localGlobalSettings } from "./remote";
 import { sshLabel, validateRemote, type SshConfigValid } from "./remoteSettings";
 import { workflowSettings } from "./workflowSettings";
@@ -11,6 +11,14 @@ export async function sshSessionConfigs() {
 
 export function sshSessionName(config: SshConfigValid) {
   return config.name.trim() || sshLabel(config) || config.id;
+}
+
+/** Adds `config` to this machine's SSH configurations as they are saved now, not as a window last saw them. */
+export async function addLocalSshConfig(config: SshConfigValid) {
+  const saved = validateRemote(await localGlobalSettings()).ssh.configs;
+  const setting = { scope: "global", key: "ssh.configs", value: JSON.stringify([...saved, config]) } as const;
+  if (isRemoteWindow()) await callDesktop("settings_set", setting);
+  else await call(commands.settingsSet(setting.scope, setting.key, setting.value));
 }
 
 /**

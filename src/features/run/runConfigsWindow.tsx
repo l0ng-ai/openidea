@@ -16,12 +16,17 @@ import { t, tx as currentText, useTx } from "@/platform/i18n";
 import { call, commands, isTauri, type RunImportSource } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
+import { lazyComponent } from "@/ui";
 import { ask } from "@/workbench/messages";
 import { OverlayHost } from "@/workbench/OverlayHost";
 import { useApplyTheme, windowBackgroundHex } from "@/workbench/theme";
 import { WindowResizeHandles } from "@/workbench/WindowResizeHandles";
-import { EditConfigsDialog, type RunConfigsCloseGuard } from "./EditConfigsDialog";
+import type { EditConfigsDialogProps, RunConfigsCloseGuard } from "./EditConfigsDialog";
 import { loadConfigs } from "./store";
+
+const EditConfigsDialog = lazyComponent<EditConfigsDialogProps>(() =>
+  import("./EditConfigsDialog").then((m) => m.EditConfigsDialog),
+);
 
 const LAUNCH_EVENT = "openidea://launch";
 

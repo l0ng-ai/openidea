@@ -32,6 +32,7 @@ import {
   resetUsages,
   showUsageResults,
   showUsagesPopup,
+  usagesTreeActions,
   useUsagesPopup,
 } from "./usages";
 import { viewContext, type CaretContext } from "./ipc";
@@ -221,6 +222,24 @@ export function activate(): () => void {
         icon: "rerun",
         when: "projectOpen && activeToolWindow == 'usages'",
         run: rerunActiveUsages,
+      },
+      {
+        id: "usages.expandAll",
+        title: "Expand All",
+        category: "Find",
+        icon: "expand-all",
+        when: "projectOpen && activeToolWindow == 'usages'",
+        keyWhen: "!embeddedEditorFocus && !findBarFocus",
+        run: () => usagesTreeActions.setAll?.(false),
+      },
+      {
+        id: "usages.collapseAll",
+        title: "Collapse All",
+        category: "Find",
+        icon: "collapse-all",
+        when: "projectOpen && activeToolWindow == 'usages'",
+        keyWhen: "!embeddedEditorFocus && !findBarFocus",
+        run: () => usagesTreeActions.setAll?.(true),
       },
       {
         // IDEA's ExportToTextFile in the Find tool window.

@@ -11,6 +11,7 @@ import {
   HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION,
   JAVA_C_STYLE_ARRAY_DECLARATION_INSPECTION,
   JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_INSPECTION,
+  JAVA_LONG_LITERAL_LOWERCASE_L_INSPECTION,
   JAVA_MISSORTED_MODIFIERS_INSPECTION,
   HTML_EXTRA_CLOSING_TAG_INSPECTION,
   HTML_REQUIRED_TITLE_ELEMENT_INSPECTION,
@@ -36,6 +37,7 @@ import {
   MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION,
   MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION,
   PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION,
+  PROPERTIES_INCOMPLETE_INSPECTION,
   PROPERTIES_TRAILING_SPACES_INSPECTION,
   PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION,
   PHP_UNNECESSARY_ELSE_BRANCH_INSPECTION,
@@ -70,6 +72,7 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["PyPackageRequirementsInspection", PYTHON_REQUIREMENTS_INSPECTION],
   ["SerializableHasSerialVersionUIDField", JAVA_SERIAL_VERSION_INSPECTION],
   ["ForLoopReplaceableByWhile", JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_INSPECTION],
+  ["LongLiteralsEndingWithLowercaseL", JAVA_LONG_LITERAL_LOWERCASE_L_INSPECTION],
   // JetBrains profiles store the shortName, while the auto-map below only generates `MissortedModifiersInspection`.
   ["MissortedModifiers", JAVA_MISSORTED_MODIFIERS_INSPECTION],
   // The short name does not end in "Inspection", so the `${suppressId}Inspection` mapping below misses it.
@@ -109,6 +112,7 @@ const BY_SHORT_NAME = new Map<string, string>([
   // Its short name already ends in "Inspection", which the auto-map below would double.
   ["PhpTraditionalSyntaxArrayLiteralInspection", PHP_TRADITIONAL_ARRAY_LITERAL_INSPECTION],
   ["TrailingSpacesInProperty", PROPERTIES_TRAILING_SPACES_INSPECTION],
+  ["IncompleteProperty", PROPERTIES_INCOMPLETE_INSPECTION],
   ["HtmlExtraClosingTag", HTML_EXTRA_CLOSING_TAG_INSPECTION],
   ["HtmlRequiredTitleElement", HTML_REQUIRED_TITLE_ELEMENT_INSPECTION],
   // This short name does not end in "Inspection", so the `${suppressId}Inspection` mapping below misses it.

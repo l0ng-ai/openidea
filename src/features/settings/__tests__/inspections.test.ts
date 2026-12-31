@@ -260,6 +260,7 @@ describe("inspections tree", () => {
       JAVA_SERIAL_VERSION_INSPECTION,
       "builtin:java-unnecessary-label-on-break-statement",
       "builtin:java-for-loop-replaceable-by-while",
+      "builtin:java-long-literal-lowercase-l",
       "builtin:java-unnecessary-block-statement",
       "builtin:java-multiple-variables-in-declaration",
       "builtin:java-default-not-last-case-in-switch",

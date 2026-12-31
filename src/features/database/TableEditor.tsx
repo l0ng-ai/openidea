@@ -725,6 +725,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
     table: ref.table,
     target,
     driver,
+    rowNumber: (row) => offset + 1 + row,
   });
   const showExport = (at: { x: number; y: number }) =>
     page && showContextMenu(at, exportMenu(exportSource(page), `${ref.schema}.${ref.table}`, extractor));
