@@ -204,20 +204,6 @@ fn project_info(project: &crate::state::Project) -> ProjectInfo {
     ide_host::ops::project::info(project)
 }
 
-/// File › Rename Project…: the project's display name (title bar, recent
-/// projects); an empty `name` restores the folder name. Stored in the project's settings.
-#[desktop_command(trust = always)]
-#[tauri::command]
-#[specta::specta]
-pub fn project_rename(window: Window, state: State<'_, AppState>, name: String) -> IdeResult<ProjectInfo> {
-    let project = ide_host::ops::project::rename(&state.host, window.label(), &name)?;
-    let info = project_info(&project);
-    state.record_project(&project)?;
-    let _ = window.set_title(&info.display_name);
-    state.sink.emit(ide_core::IdeEvent::WindowGroupsChanged);
-    Ok(info)
-}
-
 // Not on the main thread: closing stops the project's language servers, runs and file watcher.
 pub(crate) fn close_project(window: Window) {
     let state = window.state::<AppState>();
@@ -614,7 +600,6 @@ ide_command::desktop_domain!(
     light_edit_open,
     light_edit_open_untitled,
     log_frontend,
-    project_rename,
     project_trust_add_location,
     recent_import_jetbrains,
     recent_project_groups,

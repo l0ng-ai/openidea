@@ -149,6 +149,39 @@ Rust SDK 对应的 WIT 函数是 `database.describe-table(project, table)`。
 不提供 SQL 执行、连接设置、密码或行数据。调用支持取消并遵守宿主 I/O 超时；不存在或不可见的表
 会返回错误，每类元数据最多 4096 项。远程项目使用项目现有的数据库子系统。
 
+## 数据库工具栏（API 1.28）
+
+`database.toolbar` 在数据库工具窗口的工具栏中、**视图选项** 之前添加按钮，使用命令的图标和标题。
+工具窗口较窄时，放不下的按钮收进 **更多操作** 菜单。
+
+```toml
+engines.openidea = "^1.28"
+
+[[contributes.commands]]
+id = "migrate"
+title = "Run Migrations…"
+icon = "database"
+
+[[contributes.menus]]
+menu = "database.toolbar"
+command = "migrate"
+```
+
+命令参数是 JSON 字符串，包含选中的节点，格式与右键菜单相同，四个列表始终存在：
+
+```json
+{
+  "sources": [{ "sourceId": "pg:inventory", "name": "Inventory", "driver": "postgres", "readOnly": false }],
+  "schemas": [],
+  "tables": [],
+  "columns": []
+}
+```
+
+`when` 键与 `database.source.context`、`database.schema.context`、`database.table.context` 和
+`database.column.context` 相同，并且必须对每个选中节点都成立。未选中任何节点，或选择中包含文件夹或其他对象时，
+四个列表都为空，`databaseSelectionCount` 为 `0`，其他键为 `""` 或未设置。
+
 ## 已连接源发现与 SQL 执行（API 1.21）
 
 在 `engines.openidea = "^1.21"` 下，插件无需等待表右键菜单触发即可发现库表结构，并可在已连接数据源上执行 SQL：

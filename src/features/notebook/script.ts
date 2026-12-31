@@ -7,7 +7,7 @@ export interface ScriptCell {
 
 const MARKER = /^#\s?%%(.*)$/;
 // The first line of a cell that `codeCell` commented out for its cell magic.
-const COMMENTED_MAGIC = /^# %%[a-z!]/i;
+const COMMENTED_MAGIC = /^# [ \t]*%%[a-z!]/i;
 // Statements a plain `python` can't run: IPython magics, shell escapes and help, alone or assigned.
 const IPYTHON_LINE = /^\s*[%!?]/;
 // A continuation line can start with a Python operator followed by a string, such as `% """` or `!= """`.

@@ -301,6 +301,30 @@ export function marginGuides(columns: readonly number[]): Extension {
   return EditorView.contentAttributes.of({ style });
 }
 
+const wrapMargins = new Map<number, Extension>();
+/**
+ * Soft-wrapped lines break at `column`, where `marginGuides` draws its line, or at the editor's edge
+ * when that is nearer. Line padding takes the space past the column, so backgrounds and clicks still
+ * reach the edge. A theme, as CodeMirror measures wrapped lines again only when the theme changes.
+ */
+export function softWrapMargin(column: number): Extension {
+  let ext = wrapMargins.get(column);
+  if (!ext) {
+    // 1px spare: a full row must not wrap early when the column's position rounds down.
+    const width = `calc(${LINE_INSET + 1}px + ${column}ch)`;
+    ext = EditorView.theme({
+      // WebKit counts the lines' padding, measured at the old width, as the least width when the pane shrinks.
+      // `--cm-wrap-column` (patches/@codemirror__view.patch): the height estimate of lines not drawn yet.
+      "& > .cm-scroller > .cm-content.cm-lineWrapping": { minWidth: "0", "--cm-wrap-column": `${column}` },
+      "& > .cm-scroller > .cm-content.cm-lineWrapping > .cm-line": {
+        paddingRight: `max(var(--openidea-line-end-inset, calc(16px + var(--cm-corner-inset, 0px))), calc(100% - ${width}))`,
+      },
+    });
+    wrapMargins.set(column, ext);
+  }
+  return ext;
+}
+
 // --- method separators --------------------------------------------------------
 
 /** Lines (0-based) that start a function / method, from the document outline. */
@@ -1323,6 +1347,7 @@ export function prefsExtension(o: PrefsOptions): Extension[] {
   }
   if (prefs.appearance.hardWrapGuides && !o.distractionFree)
     out.push(marginGuides([o.hardWrapAt, ...prefs.codeStyle.visualGuides]));
+  if (g.softWrapAtMargin) out.push(softWrapMargin(o.hardWrapAt));
   if (prefs.appearance.methodSeparators)
     out.push(EditorView.editorAttributes.of({ class: "cm-openidea-methodSeparators" }));
   if (o.renderedDocsOverride ?? prefs.appearance.renderDocComments) out.push(renderDocComments.of(true));

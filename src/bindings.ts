@@ -2845,8 +2845,8 @@ export const commands = {
 	/**  A local image in the project to use when no custom icon is set, as a data URL. */
 	projectDetectIcon: (root: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("project_detect_icon", { root })),
 	/**
-	 *  File › Rename Project…: the project's display name (title bar, recent
-	 *  projects); an empty `name` restores the folder name. Stored in the project's settings.
+	 *  File › Rename Project…: the project's display name (title bar, recent projects); an empty
+	 *  `name` restores the folder name.
 	 */
 	projectRename: (name: string) => typedError<ProjectInfo_Serialize, IdeError>(__TAURI_INVOKE("project_rename", { name })),
 	/**
@@ -13032,6 +13032,8 @@ export type EditorGeneralSettings = {
 	softWrapFiles?: string,
 	/**  Wrapped parts keep the original line's indent. */
 	softWrapIndent?: boolean,
+	/**  Soft-wrapped lines of the editor also break at the hard wrap column, not only at its edge. */
+	softWrapAtMargin?: boolean,
 	/**  Show virtual space at the file bottom. */
 	scrollPastEnd?: boolean,
 	/**  Remove trailing spaces on save from: `modified` lines | `all` lines. */

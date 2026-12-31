@@ -169,6 +169,7 @@ when = "editorLangId == markdown"   # 可选
 | `git.log.changes.context`         | Git 日志和文件历史中选中提交的文件列表右键菜单                           | 1.26 |
 | `maven.context`、`gradle.context` | Maven、Gradle 工具窗口中节点的右键菜单                                   | 1.26 |
 | `maven.toolbar`、`gradle.toolbar` | Maven、Gradle 工具窗口的工具栏                                           | 1.26 |
+| `database.toolbar`                | 数据库工具窗口的工具栏                                                   | 1.28 |
 | `markdown.codeBlock`              | Markdown 实时预览和纯预览中围栏代码块的操作按钮                          | 1.28 |
 
 使用 1.0 之后加入的菜单，需要在 `engines.openidea` 中至少声明对应的 API 版本。每个条目都必须指向插件声明过的命令。
@@ -236,6 +237,9 @@ menu = "git.log.changes.context"
 command = "export-files"
 submenu = "Quick Export"
 ```
+
+**数据库工具栏**（API 1.28）。`database.toolbar` 在数据库工具窗口的工具栏中添加按钮；命令参数和 `when` 键见
+[数据库](/zh/plugins/guides/database#数据库工具栏api-128)。
 
 **Maven 和 Gradle 菜单**（API 1.26）。`maven.context` 和 `gradle.context` 在 Maven、Gradle 工具窗口的节点右键菜单中添加条目，
 `maven.toolbar` 和 `gradle.toolbar` 在它们的工具栏中添加按钮。命令的参数是 JSON 文本，包含选中的节点：

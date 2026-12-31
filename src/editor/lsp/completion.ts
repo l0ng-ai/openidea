@@ -1528,6 +1528,17 @@ function startsAtBoundary(
   return !validForMatches(validFor, before + text, from - 1, to, state);
 }
 
+/**
+ * Ranges to highlight in the label CodeMirror renders. Filtering still uses the
+ * label (the server's `filterText` when it has one); when a different display
+ * label is shown, the typed text has to be matched against that text instead,
+ * or its offsets would point at the wrong characters. No match leaves it plain.
+ */
+function displayMatch(completion: Completion, typed: string, labelMatches: readonly number[]): readonly number[] {
+  if (!completion.displayLabel) return labelMatches;
+  return matchRanges(completion.displayLabel, typed) ?? [];
+}
+
 export function sortByNearest(result: CompletionResult, typed: string, state?: EditorState): CompletionResult {
   if (result.filter === false) return result;
   const matched = new Map<Completion, readonly number[]>();
@@ -1535,7 +1546,7 @@ export function sortByNearest(result: CompletionResult, typed: string, state?: E
   for (const o of result.options) {
     const m = matchRanges(o.label, typed);
     if (m) {
-      matched.set(o, o.displayLabel ? [] : m);
+      matched.set(o, displayMatch(o, typed, m));
       tiers.set(o, matchTier(o.label, typed, m));
     }
   }
@@ -1570,7 +1581,7 @@ export function sortAlphabetically(result: CompletionResult, typed: string, stat
   for (const o of result.options) {
     const m = matchRanges(o.label, typed);
     if (!m) continue;
-    matched.set(o, o.displayLabel ? [] : m);
+    matched.set(o, displayMatch(o, typed, m));
     // A CamelHumps start counts (gv → getValue), a loose subsequence doesn't (bu → blockquote).
     const start = m.length > 2 ? wordMatch(o.label, typed)?.[0] : m[0];
     if (start === 0 || (start !== undefined && /^_+$/.test(o.label.slice(0, start)))) starts.add(o);

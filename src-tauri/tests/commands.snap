@@ -904,7 +904,7 @@ profiler_jfr_dump_before_stop                trusted            desktop      bin
 profiler_prepare                             trusted            desktop      bindings async
 project_current                              always             project_host bindings sync
 project_detect_icon                          always             project_host bindings async
-project_rename                               always             desktop      bindings sync
+project_rename                               always             project_host bindings async
 project_roots                                always             project_host bindings spawn
 project_shared                               always             project_host bindings sync
 project_trust_add_location                   always             desktop      bindings async

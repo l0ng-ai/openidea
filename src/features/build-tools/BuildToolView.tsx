@@ -8,6 +8,7 @@ import { useBuildSync } from "@/platform/buildSync";
 import { downloadJdkActions } from "@/platform/jdk";
 import { useProject } from "@/platform/project";
 import { ContributedToolbar } from "@/workbench/ContributedToolbar";
+import { MoreActions } from "@/workbench/MoreActions";
 import {
   buildNodeMenuItems,
   buildNodesArg,
@@ -22,7 +23,6 @@ import {
   EmptyState,
   Icon,
   IconButton,
-  Menu,
   Spinner,
   Tree,
   showContextMenu,
@@ -72,7 +72,6 @@ import { SyncOutput } from "./SyncOutput";
 import styles from "./BuildTools.module.css";
 import { tx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
-import { getContext } from "@/platform/context";
 
 export function MavenView() {
   return <BuildToolView tool="maven" />;
@@ -180,33 +179,6 @@ function toolbarButton({ action, icon, checked, label }: ToolbarItem) {
   return <IconButton key={action} action={action} icon={icon} title={label} size="small" pressed={checked} />;
 }
 
-function MoreActions({ items }: { items: MenuItem[] }) {
-  const anchor = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <IconButton
-        ref={anchor}
-        className={styles.toolbarMore}
-        icon="more"
-        title="More Actions"
-        size="small"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-      />
-      <Menu
-        anchor={anchor}
-        open={open}
-        onClose={() => setOpen(false)}
-        placement="bottom-end"
-        aria-label={tx("More Actions")}
-        items={items}
-      />
-    </>
-  );
-}
-
 // Small buttons, separators, gaps and padding in the full toolbar.
 const FULL_TOOLBAR_WIDTH: Record<BuildTool, number> = { maven: 274, gradle: 230 };
 const CONTRIBUTED_BUTTON_WIDTH = 26;
@@ -307,11 +279,12 @@ function Toolbar({ tool, selection }: { tool: BuildTool; selection: BuildNode[] 
       />
       <ContributedToolbar
         slot={`${tool}.toolbar`}
-        whenContext={{ ...getContext(), ...toolbarWhenContext(contexts) }}
+        whenContext={toolbarWhenContext(contexts)}
         defaultArg={buildNodesArg(contexts)}
       />
       {compact ? (
         <MoreActions
+          className={styles.toolbarMore}
           items={[...projectActions, { kind: "separator" }, ...buildActions, { kind: "separator" }, ...treeActions]}
         />
       ) : (

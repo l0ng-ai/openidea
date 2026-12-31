@@ -1348,6 +1348,7 @@ export function databaseDropTarget(nodes: readonly DbNode[]) {
 /**
  * Drop never narrows a table/view selection to a subset, crosses schemas or data sources, or writes to read-only
  * sources. Tables and views may be dropped together, views first; materialized views only among themselves.
+ * Drop partitions first because dropping their parent removes them too, so a later DROP TABLE would fail.
  */
 export function tableDropTarget(nodes: readonly DbNode[]) {
   const first = nodes[0];
@@ -1375,8 +1376,15 @@ export function tableDropTarget(nodes: readonly DbNode[]) {
     seen.add(node.table.name);
     objects.push(object);
   }
-  // A table that a selected view reads cannot be dropped before the view.
-  objects.sort((a, b) => Number(b.kind === "view") - Number(a.kind === "view"));
+  const { id, schema, catalog } = first;
+  const loaded = useDatabase.getState().tables[tablesKey(id, schema, catalog)];
+  const tables = loaded?.status === "ok" ? loaded.value : [];
+  const depths = new Map(objects.map(({ name }) => [name, partitionAncestors(schema, name, tables).length]));
+  // Views first. A table that a selected view reads cannot be dropped before the view.
+  objects.sort(
+    (a, b) =>
+      Number(b.kind === "view") - Number(a.kind === "view") || (depths.get(b.name) ?? 0) - (depths.get(a.name) ?? 0),
+  );
   return objects.length ? { kind: "drop" as const, id: first.id, objects } : null;
 }
 

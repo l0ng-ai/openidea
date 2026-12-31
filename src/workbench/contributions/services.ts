@@ -376,6 +376,57 @@ export function databaseColumnMenuItems(columns: readonly DatabaseColumnContext[
   return [...databaseColumnMenuProviders].flatMap((provider) => provider(columns));
 }
 
+/** The selected nodes of the Database tool window by kind, as contributors see them. */
+export interface DatabaseSelection {
+  sources: DatabaseSourceContext[];
+  schemas: DatabaseSchemaContext[];
+  tables: DatabaseTableContext[];
+  columns: DatabaseColumnContext[];
+}
+
+/** The `when` keys of one selected data source, schema, table or column, `count` nodes being selected. */
+export const databaseSourceWhen = (source: DatabaseSourceContext, count: number) => ({
+  databaseDriver: source.driver,
+  databaseObjectKind: "source",
+  databaseSourceId: source.sourceId,
+  databaseReadOnly: source.readOnly,
+  databaseSelectionCount: count,
+});
+export const databaseSchemaWhen = (entry: DatabaseSchemaContext, count: number) => ({
+  databaseDriver: entry.driver,
+  databaseObjectKind: entry.kind,
+  databaseSchema: entry.schema,
+  databaseSelectionCount: count,
+});
+export const databaseTableWhen = (table: DatabaseTableContext, count: number) => ({
+  databaseDriver: table.driver,
+  databaseObjectKind: table.kind,
+  databaseSchema: table.schema,
+  databaseTable: table.table,
+  databaseSelectionCount: count,
+});
+export const databaseColumnWhen = (column: DatabaseColumnContext, count: number) => ({
+  databaseDriver: column.driver,
+  databaseObjectKind: "column",
+  databaseSchema: column.schema,
+  databaseTable: column.table,
+  databaseColumn: column.column,
+  databaseColumnType: column.typeName,
+  databaseSelectionCount: count,
+});
+
+/** The `when` keys of every node of `selection`; of the empty selection without one. */
+export function databaseSelectionWhen({ sources, schemas, tables, columns }: DatabaseSelection) {
+  const count = sources.length + schemas.length + tables.length + columns.length;
+  if (!count) return [{ databaseDriver: "", databaseObjectKind: "", databaseSelectionCount: 0 }];
+  return [
+    ...sources.map((source) => databaseSourceWhen(source, count)),
+    ...schemas.map((entry) => databaseSchemaWhen(entry, count)),
+    ...tables.map((table) => databaseTableWhen(table, count)),
+    ...columns.map((column) => databaseColumnWhen(column, count)),
+  ];
+}
+
 /** A node of the Maven or Gradle tool window that belongs to a project, as contributors see it. */
 export interface BuildNodeContext {
   tool: "maven" | "gradle";

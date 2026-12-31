@@ -548,7 +548,7 @@ pub fn record_recent(recent: &ide_workspace::RecentProjects, project: &Project) 
     Ok(())
 }
 
-/// File › Rename Project…: the display name of `window`'s project; an empty `name` restores the
+/// The display name of `window`'s project; an empty `name` restores the
 /// folder name. A workspace container renames the workspace, else it is stored in project settings.
 pub fn rename(host: &Host, window: &str, name: &str) -> IdeResult<Arc<Project>> {
     let project = host.project(window)?;
@@ -1100,6 +1100,14 @@ pub async fn workspace_create(
     .await
 }
 
+/// File › Rename Project…: the project's display name (title bar, recent projects); an empty
+/// `name` restores the folder name.
+#[command(trust = always, desktop_body = async)]
+pub async fn project_rename(host: &Arc<Host>, window: &str, name: String) -> IdeResult<ProjectInfo> {
+    let (h, window) = (host.clone(), window.to_owned());
+    host.blocking(move || rename(&h, &window, &name).map(|project| info(&project))).await
+}
+
 /// Manage Workspace: renames the window's workspace and sets its projects.
 #[command(trust = always, desktop_body = async)]
 pub async fn workspace_update(
@@ -1132,6 +1140,7 @@ ide_command::domain!(
     open_project,
     project_current,
     project_detect_icon,
+    project_rename,
     project_roots,
     project_shared,
     project_trust_list,
