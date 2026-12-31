@@ -174,6 +174,16 @@ impl DbManager {
             .collect()
     }
 
+    /// The connected targets whose TLS handshake failed, so that they are not encrypted (SSL mode Prefer).
+    pub fn unencrypted(&self) -> Vec<String> {
+        self.pools
+            .lock()
+            .iter()
+            .filter(|(_, s)| s.value.get().is_some_and(|c| !c.is_closed() && c.pool.tls_dropped()))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     /// Snapshot an existing connection without allocating a slot or opening a route.
     pub(super) fn connected_pool(&self, id: &str) -> IdeResult<Arc<Pool>> {
         self.pools

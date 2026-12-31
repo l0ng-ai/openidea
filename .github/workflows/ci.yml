@@ -12,6 +12,7 @@ permissions:
   contents: read
 
 concurrency:
+  # cancel-ci-on-close.yml joins a pull request's group by this name.
   group: ci-${{ github.ref }}
   # A newer push supersedes a pull request's run in progress. Runs on main and in the merge
   # queue finish, so a broken main shows up and the queue's required checks report.
@@ -105,8 +106,8 @@ jobs:
     permissions:
       contents: read
     # A Windows build that misses the Rust cache spends ~50 minutes compiling before the tests run;
-    # on macOS clippy plus the test build alone take ~45 minutes.
-    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 60 || 75 }}
+    # on a slow macOS runner clippy and the test build take up to ~75 minutes, the tests ~30 more.
+    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 60 || 120 }}
     strategy:
       fail-fast: false
       matrix:
@@ -392,8 +393,8 @@ jobs:
     name: Frontend
     needs: changes
     if: needs.changes.outputs.frontend == 'true'
-    # The unit suite alone takes close to 30 minutes on a hosted ubuntu-latest runner.
-    timeout-minutes: 45
+    # The unit suite alone takes about 30 minutes on a hosted ubuntu-latest runner, over 44 on a slow one.
+    timeout-minutes: 60
     runs-on: ${{ vars.SELFHOSTED_RUNNERS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "openidea-selfhosted"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

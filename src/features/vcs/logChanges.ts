@@ -25,7 +25,7 @@ import type { FileTreeNode } from "./fileTree";
 import { logPathRepository } from "./logStore";
 import { baseName } from "./model";
 import { errorMessage, readWorkingText, runOp, saveAll, writeFileText } from "./ops";
-import { currentRepoRoot, useVcs, vcsKindOf } from "./store";
+import { currentRepoRoot, repoOf, useVcs, vcsKindOf } from "./store";
 import { commitRepo } from "./multiRoot";
 import { repositoryPath } from "./repositoryPaths";
 import { confirmDialog } from "./dialogs";
@@ -429,11 +429,19 @@ export async function getFilesFromRevision(files: readonly RevisionFile[]): Prom
     tx("Get from Revision"),
     async () => {
       const removed: string[] = [];
+      const gitFiles = new Map<string, string[]>();
       let written = 0;
       for (const f of files) {
         if (!f.from) {
           // oxlint-disable-next-line no-await-in-loop -- a deleted file is removed only after checking it still exists; working-tree operations stay ordered
           if ((await readWorkingText(f.path)) !== null) removed.push(f.path);
+          continue;
+        }
+        // Git must check out the entry itself, including its mode, without following links or decoding blobs.
+        if (vcsKindOf(repoOf(f.path)) === "git") {
+          const paths = gitFiles.get(f.from.rev) ?? [];
+          paths.push(f.path);
+          gitFiles.set(f.from.rev, paths);
           continue;
         }
         // oxlint-disable-next-line no-await-in-loop -- the file's revision text must be read before it can be written to the working tree
@@ -444,6 +452,11 @@ export async function getFilesFromRevision(files: readonly RevisionFile[]): Prom
         // oxlint-disable-next-line no-await-in-loop -- files are written in selection order so the working tree is updated deterministically
         await writeFileText(f.path, text, { save: true });
         written++;
+      }
+      for (const [rev, paths] of gitFiles) {
+        // oxlint-disable-next-line no-await-in-loop -- checkouts in the same worktree must not overlap
+        await call(commands.vcsRestoreRevision(paths, rev));
+        written += paths.length;
       }
       const { deleted, failed } = await deleteToTrash(removed, (path, permanently) =>
         call(commands.fsDelete(path, permanently)),

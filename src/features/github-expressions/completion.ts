@@ -117,6 +117,7 @@ class Declarations {
       const env = [...scope, "env"];
       return env.every((key, i) => this.path[i] === key) ? [] : this.keys(...env);
     });
+    if (!contextsAt(this.path, this.action).includes("steps")) return declared;
     return declared.concat(this.steps().flatMap((step) => writtenNames(this.text(step.get("run")), "GITHUB_ENV")));
   }
 

@@ -2974,6 +2974,7 @@ mod tests {
             title: format!("Task {id}"),
             provider: provider.into(),
             previous_agents: Box::default(),
+            subagents: Box::default(),
             model: Some("claude-sonnet".into()),
             status: AgentStatus::Ready,
             isolation: Isolation::Local,

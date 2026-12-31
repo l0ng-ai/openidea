@@ -451,14 +451,17 @@ describe("keymap", () => {
       const run = vi.fn();
       const save = vi.fn();
       const findAction = vi.fn();
+      const maximizeSplit = vi.fn();
       registerAction({ id: "run.runSelected", title: "run", run });
       registerAction({ id: "file.save", title: "save", run: save });
       registerAction({ id: "navigate.findAction", title: "find action", run: findAction });
+      registerAction({ id: "editor.maximizeInSplit", title: "maximize split", run: maximizeSplit });
       useKeymap.setState({
         overrides: {
           "run.runSelected": ["Shift+F10"],
           "file.save": ["Meta+S"],
           "navigate.findAction": ["Meta+Shift+A"],
+          "editor.maximizeInSplit": ["Ctrl+D"],
         },
       });
       uninstall = installKeyboardDispatcher(window);
@@ -466,10 +469,12 @@ describe("keymap", () => {
       dispatchForwardedKey(frame, { key: "F10", code: "F10", shiftKey: true });
       dispatchForwardedKey(frame, { key: "s", code: "KeyS", metaKey: true });
       dispatchForwardedKey(frame, { key: "A", code: "KeyA", metaKey: true, shiftKey: true });
+      dispatchForwardedKey(frame, { key: "d", code: "KeyD", ctrlKey: true });
       await Promise.resolve();
       expect(run).not.toHaveBeenCalled();
       expect(save).toHaveBeenCalledOnce();
       expect(findAction).toHaveBeenCalledOnce();
+      expect(maximizeSplit).toHaveBeenCalledOnce();
       // The same key pressed by the user still runs it.
       frame.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", code: "F10", shiftKey: true, bubbles: true }));
       await Promise.resolve();

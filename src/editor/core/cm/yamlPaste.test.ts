@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { history, undo } from "@codemirror/commands";
+import { parse } from "yaml";
 import { validateEditorExtras } from "@/platform/editorSettings";
 import { dispatchPaste } from "./clipboard";
 import { findLanguageDescription, loadSupport } from "./languages";
@@ -108,6 +109,11 @@ describe("pasting a key sequence into YAML", () => {
     expect(await pasted(before, "server.ssl.enabled")).toBe(after);
   });
 
+  it("inserts a sibling after whitespace-only content in a block scalar", async () => {
+    const doc = "server:\n  message: >-\n    hello\n    \u00a0\n";
+    expect(await pasted(doc + "~", "server.port")).toBe(doc + "  port:~\n");
+  });
+
   it("moves to the last key when every key exists", async () => {
     const doc = "server:\n  ssl:\n    enabled: true\nb: 2\n";
     expect(await pasted(`${doc}|`, "server.ssl.enabled")).toBe("server:\n  ssl:\n    enabled:| true\nb: 2\n");
@@ -129,6 +135,21 @@ describe("pasting a key sequence into YAML", () => {
   it("moves to a tagged dotted key without changing its anchor or alias", async () => {
     const doc = "!!str &key 'server.port': 8080\nname: *key\n";
     expect(await pasted(doc + "|", "server.port")).toBe(doc.replace("':", "':|"));
+  });
+
+  it("reuses an escaped mapping key without changing its spelling", async () => {
+    const doc = '"s\\u0065rver":\n  port: 8080\n';
+    expect(await pasted(doc + "|", "server.ssl.enabled")).toBe(doc + "  ssl:\n    enabled:|\n");
+  });
+
+  it("matches an escaped dot in the longest key before adding nested keys", async () => {
+    const doc = 'server:\n  host: local\n!!str "server\\x2essl":\n  enabled: true\n';
+    expect(await pasted(doc + "|", "server.ssl.enabled")).toBe(doc.replace("enabled:", "enabled:|"));
+  });
+
+  it("keeps literal backslashes distinct from YAML escapes", async () => {
+    const doc = "'s\\u0065rver': 1\n" + '"s\\\\u0065rver": 2\n';
+    expect(await pasted(doc + "|", "server.port")).toBe(doc + "server:\n  port:|");
   });
 
   it("distinguishes a string key from a boolean key with the same spelling", async () => {
@@ -269,8 +290,35 @@ describe("pasting lines into a YAML list", () => {
     expect(await pasted(before, text)).toBe(after);
   });
 
+  it.each([
+    ["\u00a0left\nright\u3000", ["\u00a0left", "right\u3000"]],
+    ["- \u00a0\n- end\u00a0\n", ["\u00a0", "end\u00a0"]],
+    ["-\u00a0value\nnext", ["-\u00a0value", "next"]],
+    ["\u00a0\n\u3000", ["\u00a0", "\u3000"]],
+    ["---\u00a0key\nnext", ["---\u00a0key", "next"]],
+    ["- key: value\u3000\n", [{ key: "value\u3000" }]],
+  ] as const)("keeps Unicode spaces in the plain scalars of %j", async (text, expected) => {
+    const result = await pasted("- |", text);
+    expect(parse(result.replace("|", ""))).toEqual(expected);
+  });
+
   it("does not repeat the marker of a script", async () => {
     expect(await pasted("- ~", "- run: |\n    a\n    b\n- c")).toBe("- run: |\n    a\n    b\n- c~");
+    expect(await pasted("- ~", "- run: |+\n    a\n- c\n")).toBe("- run: |+\n    a\n- c~");
+  });
+
+  it.each([
+    "- |+\n  text  \n\n",
+    "- |+\n\n",
+    "- run: |-\n    command  ",
+    "- >+\n  folded\n  line\n\n",
+    "  - |+\n    indented\n\n",
+  ])("preserves the final block scalar when pasting %j", async (text) => {
+    const steps = parse(text);
+    const atEnd = await pasted("steps:\n  - ~", text);
+    const beforeKey = await pasted("steps:\n  - ~\nnext: true", text);
+    expect(parse(atEnd.replace("~", ""))).toEqual({ steps });
+    expect(parse(beforeKey.replace("~", ""))).toEqual({ steps, next: true });
   });
 
   it.each([

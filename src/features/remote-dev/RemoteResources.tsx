@@ -797,7 +797,7 @@ export function RemoteResourcesDashboard({
           <T>Reload Environment</T>
         </Button>
         <Button size="small" onClick={() => void executeAction("remote.stopBackend")}>
-          <T>Stop Backend</T>
+          <T>Stop Project</T>
         </Button>
       </div>
 

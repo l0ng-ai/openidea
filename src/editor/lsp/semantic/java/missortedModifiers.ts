@@ -266,9 +266,15 @@ function findingOf(doc: Text, modifiers: SyntaxNode, options: MissortedModifiers
     expected = sortKeywordSlots(items);
   }
   if (expected.every((text, index) => text === items[index]!.value)) return null;
-  const separators = items.slice(1).map((item, index) => doc.sliceString(items[index]!.to, item.from));
   let insert = expected[0]!;
-  for (let i = 1; i < expected.length; i++) insert += separators[i - 1]! + expected[i]!;
+  // A keyword can need a space where an annotation touched its neighbour (`public@A`, `@A()void`).
+  for (let i = 1; i < expected.length; i++) {
+    const gap = doc.sliceString(items[i - 1]!.to, items[i]!.from);
+    const next = expected[i]!;
+    insert += (!gap && annotationsFirst && !next.startsWith("@") ? " " : gap) + next;
+  }
+  if (annotationsFirst && items.at(-1)?.kind === "annotation" && modifiers.nextSibling?.from === modifiers.to)
+    insert += " ";
   return {
     from: items[0]!.from,
     to: items[items.length - 1]!.to,

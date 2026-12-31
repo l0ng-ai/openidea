@@ -358,6 +358,33 @@ describe("Tomcat browser launch", () => {
       }
     },
   );
+
+  it("passes the per-configuration browser when auto-opening Tomcat and Spring Boot", async () => {
+    const open = vi.spyOn(navigate, "openUrl").mockResolvedValue();
+    try {
+      const tomcat = config("tomcat-chrome", {
+        kind: "tomcat",
+        params: { openBrowser: "true", browser: "chrome", httpPort: "18080", contextPath: "/demo" },
+      });
+      const tcSession = (await startRun(tomcat))!;
+      runtime(tcSession.id)!.console.append({ kind: "stderr", text: "INFO Server startup in [420] milliseconds\n" });
+      expect(open).toHaveBeenCalledExactlyOnceWith("http://localhost:18080/demo/", { browser: "chrome" });
+
+      open.mockClear();
+      const boot = config("boot-edge", {
+        kind: "spring-boot",
+        params: { openBrowser: "true", browser: "edge" },
+      });
+      const bootSession = (await startRun(boot))!;
+      runtime(bootSession.id)!.console.append({
+        kind: "stdout",
+        text: "Tomcat started on port 8085 (http) with context path '/api'\n",
+      });
+      expect(open).toHaveBeenCalledExactlyOnceWith("http://localhost:8085/api/", { browser: "edge" });
+    } finally {
+      open.mockRestore();
+    }
+  });
 });
 
 describe("closing a Run tab", () => {
