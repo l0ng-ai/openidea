@@ -2963,7 +2963,7 @@ pub(crate) async fn run_menu_build(
                     None => Target::Project,
                 };
                 if let Some(result) =
-                    service_build_result(&service, target, kind, &clear_all, &sink, &token, &on_event)?
+                    service_build_result(&service, target, kind, &clear_all, reported, &sink, &token, &on_event)?
                 {
                     return Ok(result);
                 }
@@ -3163,6 +3163,11 @@ pub(crate) async fn run_menu_build(
                                     }
                                 }
                                 for (path, items) in compile::diagnostics(&res.messages) {
+                                    let holds = res.success
+                                        && file.is_none()
+                                        && kind == BuildKind::Build
+                                        && items.iter().all(|item| item.severity != ide_core::Severity::Error);
+                                    reported.insert(path.clone(), holds);
                                     sink.emit(IdeEvent::Diagnostics {
                                         path: path.into(),
                                         source: compile::DIAGNOSTICS_SOURCE.into(),
@@ -3404,13 +3409,15 @@ fn run_beside_service(
 }
 
 /// A menu build by the IDE's Java build, as the Build window shows it; `None` when Maven builds.
-/// `clear` clears earlier diagnostics once the service builds; its messages are published.
+/// `clear` clears earlier diagnostics once the service builds; its messages are published and
+/// recorded in `reported`.
 #[allow(clippy::too_many_arguments)]
 fn service_build_result(
     service: &super::java::ServiceBuild,
     target: Target,
     kind: BuildKind,
     clear: &dyn Fn(),
+    reported: &crate::build_problems::ReportedFiles,
     sink: &ide_core::SharedSink,
     token: &CancellationToken,
     on_event: &Channel<BuildEvent>,
@@ -3427,6 +3434,11 @@ fn service_build_result(
     let Some(outputs) = built else { return Ok(None) };
     clear();
     for (path, items) in compile::diagnostics(&outputs.messages) {
+        let holds = outputs.failure.is_none()
+            && matches!(target, Target::Project)
+            && kind == BuildKind::Build
+            && items.iter().all(|item| item.severity != ide_core::Severity::Error);
+        reported.insert(path.clone(), holds);
         sink.emit(IdeEvent::Diagnostics { path: path.into(), source: compile::DIAGNOSTICS_SOURCE.into(), items });
     }
     let count =
@@ -3515,14 +3527,10 @@ pub async fn build_compile_file(
     let compiled = project.clone();
     let result = blocking(move || {
         let clear = || {
+            compiled.reported_files.merge(clear.clone());
             compiled.reported_files.insert(file.clone(), false);
-            for path in clear.iter().chain([&file]) {
-                sink.emit(IdeEvent::Diagnostics {
-                    path: path.clone().into(),
-                    source: compile::DIAGNOSTICS_SOURCE.into(),
-                    items: Vec::new(),
-                });
-            }
+            let targets: HashSet<&Path> = clear.iter().map(PathBuf::as_path).chain([file.as_path()]).collect();
+            compiled.reported_files.clear_where(|path| targets.contains(path), compile::DIAGNOSTICS_SOURCE, &sink);
         };
         {
             if super::java::served_by_service(&scope.root, &model, &scope.settings, &file) {
@@ -3536,7 +3544,16 @@ pub async fn build_compile_file(
                 };
                 let target = Target::File(&file);
                 let kind = BuildKind::Build;
-                if let Some(result) = service_build_result(&service, target, kind, &clear, &sink, &token, &on_event)? {
+                if let Some(result) = service_build_result(
+                    &service,
+                    target,
+                    kind,
+                    &clear,
+                    &compiled.reported_files,
+                    &sink,
+                    &token,
+                    &on_event,
+                )? {
                     return Ok(result);
                 }
             }
@@ -3549,6 +3566,7 @@ pub async fn build_compile_file(
             let _ = on_event.send(e);
         })?;
         for (path, items) in compile::diagnostics(&result.messages) {
+            compiled.reported_files.insert(path.clone(), false);
             sink.emit(IdeEvent::Diagnostics { path: path.into(), source: compile::DIAGNOSTICS_SOURCE.into(), items });
         }
         Ok::<_, IdeError>(result)
