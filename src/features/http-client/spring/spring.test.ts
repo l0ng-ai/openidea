@@ -571,6 +571,29 @@ describe("server address", () => {
     expect(await findHost("/ws/api/src/main/java/a/A.java", "/ws", fs)).toBe("http://localhost:7000/api");
   });
 
+  it.each(["dev+blue", "eu@west", "测试2"])(
+    "reads the Spring Boot profile %s for generated requests",
+    async (profile) => {
+      const base = "/ws/src/main/resources/application";
+      const files: Record<string, string> = {
+        [`${base}.properties`]: `server.port=7000\nspring.profiles.active=${profile}\n`,
+        [`${base}-${profile}.properties`]: "server.port=9333\nserver.servlet.context-path=/team",
+      };
+      const fs: SourceReader = { read: async (p) => files[p] ?? null };
+      expect(await findHost("/ws/src/main/java/a/A.java", "/ws", fs)).toBe("http://localhost:9333/team");
+    },
+  );
+
+  it("does not treat a Spring profile as a path", async () => {
+    const fs: SourceReader = {
+      read: async (p) => {
+        if (p.endsWith("/application.properties")) return "server.port=7000\nspring.profiles.active=dev/team";
+        return p.includes("dev/team") ? "server.port=9333" : null;
+      },
+    };
+    expect(await findHost("/ws/src/main/java/a/A.java", "/ws", fs)).toBe("http://localhost:7000");
+  });
+
   it("uses configured default profiles only when no profile is active", async () => {
     const base = "/ws/src/main/resources/application";
     const files: Record<string, string> = {
