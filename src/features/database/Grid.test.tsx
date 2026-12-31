@@ -1293,7 +1293,7 @@ describe("Set NULL / Set DEFAULT (issue #2331, phase 1)", () => {
     expect(isActionEnabled(action, source)).toBe(false);
   });
 
-  it("sets NULL on the selection from the context menu and ⌘⌫, skipping NOT NULL columns", async () => {
+  it("sets NULL on the selection from the context menu and ⌥⌘N, skipping NOT NULL columns", async () => {
     const onEdit = vi.fn();
     render(
       <>
@@ -1303,7 +1303,10 @@ describe("Set NULL / Set DEFAULT (issue #2331, phase 1)", () => {
     );
     const cells = screen.getAllByRole("gridcell");
     fireEvent.mouseDown(cells[0]!, { button: 0 });
+    // ⌘⌫ is Delete Rows in the table editor, not Set NULL.
     fireEvent.keyDown(screen.getByRole("grid"), { key: "Backspace", metaKey: true });
+    expect(onEdit).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "n", code: "KeyN", metaKey: true, altKey: true });
     expect(onEdit).toHaveBeenCalledTimes(1); // only column a; b is NOT NULL
     expect(onEdit).toHaveBeenCalledWith(0, 0, null);
 
@@ -1330,7 +1333,12 @@ describe("Set NULL / Set DEFAULT (issue #2331, phase 1)", () => {
     const onEdit = vi.fn();
     render(<Grid columns={[columns[0]!]} rowCount={3} value={() => "old"} editable onEdit={onEdit} />);
     selectSeparateRows();
-    fireEvent.keyDown(screen.getByRole("grid"), { key: "Backspace", metaKey: true, shiftKey });
+    fireEvent.keyDown(
+      screen.getByRole("grid"),
+      shiftKey
+        ? { key: "Backspace", metaKey: true, shiftKey }
+        : { key: "n", code: "KeyN", metaKey: true, altKey: true },
+    );
     expect(onEdit.mock.calls).toEqual([
       [0, 0, value],
       [2, 0, value],
@@ -1342,7 +1350,7 @@ describe("Set NULL / Set DEFAULT (issue #2331, phase 1)", () => {
     render(<Grid columns={[columns[0]!, columns[2]!]} rowCount={3} value={() => "old"} editable onEdit={onEdit} />);
     selectSeparateRows();
     fireEvent.keyDown(screen.getByRole("grid"), { key: "ArrowLeft", shiftKey: true });
-    fireEvent.keyDown(screen.getByRole("grid"), { key: "Backspace", metaKey: true });
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "n", code: "KeyN", metaKey: true, altKey: true });
     expect(onEdit.mock.calls).toEqual([
       [0, 0, null],
       [0, 1, null],
@@ -1511,7 +1519,11 @@ describe("cell action routing", () => {
       const cell = screen.getByRole("gridcell");
       fireEvent.mouseDown(cell, { button: 0 });
       const modifiers = preset === "intellij-windows" ? { ctrlKey: true } : { metaKey: true };
-      fireEvent.keyDown(screen.getByRole("grid"), { key: "Backspace", ...modifiers });
+      const setNull =
+        preset === "intellij-macos"
+          ? { key: "n", code: "KeyN", metaKey: true, altKey: true }
+          : { key: "Backspace", ...modifiers };
+      fireEvent.keyDown(screen.getByRole("grid"), setNull);
       expect(onEdit).toHaveBeenLastCalledWith(0, 0, null);
       fireEvent.keyDown(screen.getByRole("grid"), { key: "Backspace", shiftKey: true, ...modifiers });
       expect(onEdit).toHaveBeenLastCalledWith(0, 0, "reset");
