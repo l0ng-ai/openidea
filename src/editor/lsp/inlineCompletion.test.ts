@@ -91,6 +91,25 @@ describe("inline completion", () => {
     expect(ghostDom(view)).toBeNull();
   });
 
+  it("drops the ghost when typed text is deleted and re-requests the shorter prefix", async () => {
+    const view = editor("let x = ");
+    await suggest(view, item("foo()"));
+    view.dispatch({ changes: { from: 8, insert: "f" }, selection: EditorSelection.cursor(9), userEvent: "input.type" });
+    expect(ghostDom(view)).toBe("oo()");
+    // Backspace over `f`: the old suggestion must go away at once...
+    view.dispatch({
+      changes: { from: 7, to: 8, insert: "" },
+      selection: EditorSelection.cursor(7),
+      userEvent: "delete",
+    });
+    expect(view.state.field(ghostField)).toBeNull();
+    expect(ghostDom(view)).toBeNull();
+    // ...and a fresh request for the shorter prefix goes out after the debounce.
+    ipc.lspInlineCompletion.mockResolvedValueOnce({ status: "ok", data: [] });
+    await new Promise((r) => setTimeout(r, 120));
+    expect(ipc.lspInlineCompletion).toHaveBeenCalledTimes(2);
+  });
+
   it("accepts the whole suggestion or its next word, and runs its command", async () => {
     const view = editor("x = ");
     const command = { title: "accepted", command: "ghost.accepted", arguments: [] };
