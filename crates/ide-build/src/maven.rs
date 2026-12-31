@@ -1737,13 +1737,17 @@ pub fn goal_prefix(artifact_id: &str) -> String {
     artifact_id.strip_suffix("-plugin").unwrap_or(artifact_id).to_owned()
 }
 
-/// Goals of every plugin jar read so far, by the path of that jar.
-static DESCRIPTOR: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+#[derive(Clone)]
+struct PluginDescriptor {
+    prefix: Option<String>,
+    goals: Vec<String>,
+}
 
-/// `<goal>` names of the plugin descriptor inside its jar (`META-INF/maven/plugin.xml`),
-/// which is where Maven itself takes the list `plugin:help` prints. Empty when the jar
-/// is not in the local repository yet.
-fn descriptor_goals(repo: &Path, group_id: &str, artifact_id: &str, version: &str) -> Vec<String> {
+/// Descriptors of plugin jars read so far, by the path of the jar.
+static DESCRIPTOR: OnceLock<Mutex<HashMap<String, PluginDescriptor>>> = OnceLock::new();
+
+/// The prefix and goals Maven reads from `META-INF/maven/plugin.xml` in the plugin jar.
+fn plugin_descriptor(repo: &Path, group_id: &str, artifact_id: &str, version: &str) -> Option<PluginDescriptor> {
     // Keyed by the jar itself, not by its coordinates: a repository can be replaced
     // between runs, and a test's empty repository must not answer for another's.
     // One `push` per group segment: the layout is `<repo>/<group as directories>/…` on
@@ -1752,16 +1756,16 @@ fn descriptor_goals(repo: &Path, group_id: &str, artifact_id: &str, version: &st
     dir.extend(group_id.split('.'));
     dir.push(artifact_id);
     dir.push(version);
-    let Some(jar) = plugin_jar(&dir, artifact_id, version) else { return Vec::new() };
+    let jar = plugin_jar(&dir, artifact_id, version)?;
     let key = jar.to_string_lossy().into_owned();
     let cache = DESCRIPTOR.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(cached) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-        return cached.clone();
+        return Some(cached.clone());
     }
     // A failed read is not remembered: the jar may be half written by Maven right now.
-    let Some(goals) = read_descriptor(&jar) else { return Vec::new() };
-    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, goals.clone());
-    goals
+    let descriptor = read_descriptor(&jar)?;
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, descriptor.clone());
+    Some(descriptor)
 }
 
 /// The plugin's jar in its version directory: `<artifactId>-<version>.jar`, or — for a
@@ -1791,7 +1795,7 @@ fn plugin_jar(dir: &Path, artifact_id: &str, version: &str) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
-fn read_descriptor(jar: &Path) -> Option<Vec<String>> {
+fn read_descriptor(jar: &Path) -> Option<PluginDescriptor> {
     let file = std::fs::File::open(jar).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
     let mut entry = archive.by_name("META-INF/maven/plugin.xml").ok()?;
@@ -1803,7 +1807,7 @@ fn read_descriptor(jar: &Path) -> Option<Vec<String>> {
     goals.retain(|g| !g.is_empty());
     goals.sort();
     goals.dedup();
-    Some(goals)
+    Some(PluginDescriptor { prefix: root.text_of("goalPrefix"), goals })
 }
 
 /// Goals of well-known plugins, for a jar that is not in the local repository yet.
@@ -1970,10 +1974,14 @@ pub(crate) fn plugin(
     local_repo: Option<&Path>,
 ) -> MavenPlugin {
     let mut all: Vec<String> = known_goals(artifact_id).iter().map(|g| (*g).to_owned()).collect();
+    let mut prefix = None;
     let repo = local_repo.map(Path::to_path_buf).or_else(default_local_repo);
     // An unresolved `${…}` version names no jar: the table and the bound goals stand in.
-    if let (Some(repo), Some(version)) = (repo.as_deref(), version.as_deref().filter(|v| !v.contains("${"))) {
-        for g in descriptor_goals(repo, group_id, artifact_id, version) {
+    if let (Some(repo), Some(version)) = (repo.as_deref(), version.as_deref().filter(|v| !v.contains("${")))
+        && let Some(descriptor) = plugin_descriptor(repo, group_id, artifact_id, version)
+    {
+        prefix = descriptor.prefix;
+        for g in descriptor.goals {
             if !all.contains(&g) {
                 all.push(g);
             }
@@ -1989,7 +1997,7 @@ pub(crate) fn plugin(
         group_id: group_id.to_owned(),
         artifact_id: artifact_id.to_owned(),
         version,
-        prefix: goal_prefix(artifact_id),
+        prefix: prefix.unwrap_or_else(|| goal_prefix(artifact_id)),
         goals: all,
     }
 }
@@ -5873,11 +5881,11 @@ mod tests {
     }
 
     /// A plugin jar in `repo` whose descriptor declares `goals`.
-    fn write_plugin_jar(repo: &Path, group: &str, artifact: &str, version: &str, goals: &[&str]) {
+    fn write_plugin_jar(repo: &Path, group: &str, artifact: &str, version: &str, prefix: &str, goals: &[&str]) {
         let dir = repo.join(group.replace('.', "/")).join(artifact).join(version);
         std::fs::create_dir_all(&dir).unwrap();
         let mojos: String = goals.iter().map(|g| format!("<mojo><goal>{g}</goal></mojo>")).collect();
-        let descriptor = format!("<plugin><mojos>{mojos}</mojos></plugin>");
+        let descriptor = format!("<plugin><goalPrefix>{prefix}</goalPrefix><mojos>{mojos}</mojos></plugin>");
         let file = std::fs::File::create(dir.join(format!("{artifact}-{version}.jar"))).unwrap();
         let mut zip = zip::ZipWriter::new(file);
         zip.start_file("META-INF/maven/plugin.xml", zip::write::SimpleFileOptions::default()).unwrap();
@@ -6027,6 +6035,19 @@ mod tests {
     }
 
     #[test]
+    fn plugin_uses_the_goal_prefix_from_its_descriptor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let load = || plugin("org.example", "widget-maven-plugin", Some("1.0".into()), &[], Some(repo));
+        assert_eq!(load().prefix, "widget", "use the artifact name until the jar arrives");
+        write_plugin_jar(repo, "org.example", "widget-maven-plugin", "1.0", "tools", &["ping"]);
+        let p = load();
+        assert_eq!(p.prefix, "tools");
+        assert_eq!(p.goals, ["ping"]);
+        assert_eq!(load().prefix, "tools", "the cached descriptor keeps the prefix");
+    }
+
+    #[test]
     fn a_plugin_lists_the_goals_its_jar_declares() {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path();
@@ -6035,6 +6056,7 @@ mod tests {
             "org.apache.maven.plugins",
             "maven-checkstyle-plugin",
             "3.3.1",
+            "",
             &["checkstyle", "checkstyle-aggregate", "help", "check"],
         );
         let p = plugin(
@@ -6217,7 +6239,7 @@ mod tests {
     #[test]
     fn effective_pom_goals_come_from_the_local_repository_it_is_given() {
         let tmp = tempfile::tempdir().unwrap();
-        write_plugin_jar(tmp.path(), "org.apache.maven.plugins", "maven-demo-plugin", "1.0", &["run", "help"]);
+        write_plugin_jar(tmp.path(), "org.apache.maven.plugins", "maven-demo-plugin", "1.0", "", &["run", "help"]);
         let text = "<project><groupId>g</groupId><artifactId>a</artifactId><build><plugins>\
             <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-demo-plugin</artifactId>\
             <version>1.0</version><executions><execution><goals><goal>run</goal></goals></execution></executions>\
