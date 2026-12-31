@@ -159,6 +159,7 @@ describe("reformatCommitMessage", () => {
   it.each([
     ["numbered links", ["[1] https://example.com/issues/1", "[2] https://example.com/issues/2"]],
     ["link definitions", ["[1]: https://example.com/a", "[design doc]: <https://example.com/b>"]],
+    ["relative link definitions", ["[guide]: ./docs/guide.md", '[api]: <../api/index.md> "API"']],
     ["short numbered notes", ["[1] The first note", "[2] The second note"]],
     ["footnotes", ["[^1]: The first footnote", "[^2]: The second footnote"]],
     [

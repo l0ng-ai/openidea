@@ -87,6 +87,15 @@ async function setWidth(page: Page, width: number) {
   }, width);
 }
 
+async function setCompactMode(page: Page, compactMode: boolean) {
+  await page.evaluate(async (compactMode) => {
+    const projectPath = "/src/platform/project.ts";
+    const { useProject } = await import(/* @vite-ignore */ projectPath);
+    const settings = useProject.getState().settings;
+    useProject.setState({ settings: { ...settings, appearance: { ...settings?.appearance, compactMode } } });
+  }, compactMode);
+}
+
 for (const tool of ["maven", "gradle"] as const) {
   const name = tool === "maven" ? "Maven" : "Gradle";
   test(`${name} keeps its toolbar actions reachable as the pane resizes`, async ({ workbench: page }) => {
@@ -114,6 +123,29 @@ for (const tool of ["maven", "gradle"] as const) {
     await setWidth(page, 190);
     await expect(more).toBeVisible();
     await expect(menu).toBeHidden();
+  });
+
+  test(`${name} shows every toolbar action at the default width, and at a smaller one in compact mode`, async ({
+    workbench: page,
+  }) => {
+    await showTool(page, tool);
+    const toolbar = page.getByRole("toolbar", { name: `${name} actions` });
+    const more = toolbar.getByRole("button", { name: "More Actions", exact: true });
+    const last = toolbar.getByRole("button", { name: tool === "maven" ? "Maven Settings…" : "Collapse All" });
+    await expect(more).toBeVisible();
+    await setWidth(page, 300);
+    await expect(more).toBeHidden();
+    await expect(last).toBeInViewport({ ratio: 1 });
+    expect(await toolbar.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+
+    await setWidth(page, tool === "maven" ? 286 : 238);
+    await expect(more).toBeVisible();
+    await setCompactMode(page, true);
+    await expect(more).toBeHidden();
+    await expect(last).toBeInViewport({ ratio: 1 });
+    expect(await toolbar.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await setCompactMode(page, false);
+    await expect(more).toBeVisible();
   });
 }
 

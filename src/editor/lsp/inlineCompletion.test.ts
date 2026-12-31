@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EditorSelection, EditorState } from "@codemirror/state";
+import { autocompletion, completionStatus, startCompletion } from "@codemirror/autocomplete";
+import { EditorSelection, EditorState, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { InlineCompletionItem } from "@/bindings";
 
@@ -75,6 +76,25 @@ describe("inline completion", () => {
     ).toBe(true);
     expect(ipc.lspInlineCompletion.mock.calls[0]!.slice(1)).toEqual([3, { line: 0, col: 10 }, true]);
     expect(ghostDom(view)).toBe("o(1);");
+  });
+
+  it.each(["before", "after"])("hides a suggestion arriving %s the lookup opens", async (when) => {
+    const view = editor("let x = ");
+    view.dispatch({
+      effects: StateEffect.appendConfig.of(
+        autocompletion({ override: [() => ({ from: 8, options: [{ label: "foo" }] })] }),
+      ),
+    });
+    if (when === "before") {
+      await suggest(view, item("bar"));
+      expect(ghostDom(view)).toBe("bar");
+    }
+    startCompletion(view);
+    await vi.waitFor(() => expect(completionStatus(view.state)).toBe("active"));
+    if (when === "after") await suggest(view, item("bar"));
+    expect(ghostDom(view)).toBeNull();
+    expect(acceptInline(view)).toBe(false);
+    expect(completionStatus(view.state)).toBe("active");
   });
 
   it("stays while the typed text matches it and goes when it doesn't", async () => {

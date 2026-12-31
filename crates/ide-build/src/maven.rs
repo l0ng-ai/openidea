@@ -3558,6 +3558,21 @@ fn insert_at(list: &mut Vec<MavenDependency>, depth: usize, dep: MavenDependency
     }
 }
 
+/// Maven's standard and extended tokens take three columns per level, even when a glyph
+/// takes several bytes. In whitespace mode the branch marker is three more spaces.
+fn tree_entry(body: &str) -> Option<(usize, &str)> {
+    let mut rest = body;
+    let mut depth = 0;
+    while let Some(next) = ["|  ", "│  ", "   "].into_iter().find_map(|token| rest.strip_prefix(token)) {
+        rest = next;
+        depth += 1;
+    }
+    if let Some(coords) = ["+- ", "\\- ", "├─ ", "└─ "].into_iter().find_map(|token| rest.strip_prefix(token)) {
+        return Some((depth, coords));
+    }
+    (depth > 0 && body.trim_start_matches(' ') == rest).then(|| (depth - 1, rest))
+}
+
 /// Dependency trees from `mvn dependency:tree` console output, keyed `groupId:artifactId`
 /// of the module; each value is the module's direct dependencies with their transitive ones.
 pub fn parse_dependency_tree(output: &str) -> Vec<(String, Vec<MavenDependency>)> {
@@ -3588,18 +3603,12 @@ pub fn parse_dependency_tree(output: &str) -> Vec<(String, Vec<MavenDependency>)
             continue;
         }
         let Some(idx) = current else { continue };
-        // Tree lines: depth = 3 characters of `|  ` / `   ` per level before `+- ` / `\- `.
-        let Some(marker) = body.find("+- ").or_else(|| body.find("\\- ")) else {
+        let Some((depth, coords)) = tree_entry(body) else {
             current = None;
             continue;
         };
-        let prefix = &body[..marker];
-        if !prefix.chars().all(|c| c == ' ' || c == '|') {
-            current = None;
-            continue;
-        }
-        if let Some(dep) = parse_coords(&body[marker + 3..]) {
-            insert_at(&mut out[idx].1, marker / 3, dep);
+        if let Some(dep) = parse_coords(coords) {
+            insert_at(&mut out[idx].1, depth, dep);
         }
     }
     out
@@ -8114,6 +8123,26 @@ mod tests {
             let file = |classifier| artifact_file(repo, "org.example", "lib", "1", kind, classifier).unwrap();
             assert_eq!(file(None), dir.join(format!("lib-1-{default}.jar")), "{kind}");
             assert_eq!(file(Some("custom")), dir.join("lib-1-custom.jar"), "{kind}");
+        }
+    }
+
+    #[test]
+    fn dependency_tree_keeps_extended_and_whitespace_tokens() {
+        // The same dependency:tree output with -Dtokens=extended and -Dtokens=whitespace.
+        for (first, child, last) in [("├─ ", "│  └─ ", "└─ "), ("   ", "      ", "   ")] {
+            let out = format!(
+                "[INFO] --- dependency:3.8.1:tree (default-cli) @ app ---\n\
+                 [INFO] demo:app:jar:1\n\
+                 [INFO] {first}junit:junit:jar:4.13.2:test\n\
+                 [INFO] {child}org.hamcrest:hamcrest-core:jar:1.3:test\n\
+                 [INFO] {last}commons-io:commons-io:jar:2.11.0:compile\n"
+            );
+            let trees = parse_dependency_tree(&out);
+            let deps = &trees[0].1;
+            assert_eq!(deps.len(), 2, "{first:?}");
+            assert_eq!(deps[0].artifact_id, "junit");
+            assert_eq!(deps[0].children[0].artifact_id, "hamcrest-core");
+            assert_eq!(deps[1].artifact_id, "commons-io");
         }
     }
 

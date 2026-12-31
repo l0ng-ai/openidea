@@ -145,11 +145,13 @@ Every panel sits on a grey frame as a rounded island (10px corners, 6px gaps). D
 
 The tokens are a theming contract, not one palette. The built-in themes are Islands Light (the default), Islands Dark, High Contrast, Solarized Light and Solarized Dark. Users can also change the accent colour, give tool windows a different background from the editor, set a background image, use contrast scrollbars, or adjust colours for red-green vision deficiency. Imported IntelliJ themes and plugin themes set the same tokens at runtime. A component that looks right only in Islands Light is broken.
 
-Expression is kept to precise details: one blue accent, controls with no frame until they're hovered, hairline frames on fields and secondary buttons, and fast state transitions. Three things are rejected outright. It must not look like a web app: no big rounded cards, airy marketing whitespace, decorative gradients or illustrations. It has no second accent colour. And it has no eye-catching animation.
+Expression is kept to precise details: one blue accent, controls with no frame until they're hovered, hairline frames on fields and secondary buttons, and fast state transitions. Three things are rejected outright. It must not look like a web app: no big rounded cards, airy marketing whitespace, decorative gradients or illustrations, except the release-art banner in **About** and **Help › What's New** (see **The Release Art Exception**). It has no second accent colour. And it has no eye-catching animation.
 
 ### Named Rules
 
 **The IDEA Reference Rule.** When tokens and this document don't answer a question, the answer is what IntelliJ IDEA does in the Islands theme, with the same metric and the same state behaviour. Take the value from the theme key, add it as a token, and name the key in a CSS comment.
+
+**The Release Art Exception.** The **About** dialog and **Help › What's New** show a generated release-art banner. These two banners are the only place where decorative gradients, large artwork and extra decorative hues are allowed; everywhere else the quiet-workbench rules still apply. The artwork is decorative and hidden from assistive technology, its text sits on a scrim that keeps it readable in every theme and at small window sizes, and its code loads only when one of those two surfaces opens. The art is deterministic: the same build id (`OPENIDEA_BUILD`) and version always produce the same artwork. Release builds use the build id; dev/web builds fall back to the app version.
 
 **Key Characteristics:**
 
@@ -167,7 +169,7 @@ A near-neutral grey ramp with one cool blue accent. Status, VCS and syntax colou
 
 ### Project colour
 
-- **Project wash** (`--project-color`): a radial tint of the project's colour (22% strength, 600 × 300px) that fades in from the frame's top-left corner, as the IDEA project gradient does. It identifies the project window. It is the one gradient in the chrome.
+- **Project wash** (`--project-color`): a radial tint of the project's colour (22% strength, 600 × 300px) that fades in from the frame's top-left corner, as the IDEA project gradient does. It identifies the project window. It is the one gradient in the chrome, apart from the **Release Art Exception** banners.
 
 ### Primary
 
@@ -262,6 +264,7 @@ Quiet and dependable. Components don't call attention to themselves, they behave
 ### Icon Buttons (toolbar actions)
 
 - 20, 24 or 28px square, with 6px corners (4px at 20px). The icon is muted at rest.
+- A tool window's horizontal toolbar has 24px buttons and 20px separators, from the `toolWindowToolbar` class in `src/ui/Toolbar.module.css`. In compact mode they are 20px and 16px. Phones keep their own button sizes, with 16px separators. A vertical toolbar (`toolWindowRail`) keeps 20px buttons.
 - Hover shows the toolbar hover wash (`--bg-toolbar-hover`, a translucent ink) across the full hit target, and the icon turns strong ink. Pressed shows `--bg-toolbar-pressed`.
 - A toggled-on button (`aria-pressed`) shows Selection Wash. The focus ring is drawn 2px inside the button.
 - Tone variants (`danger`, `accent`) recolour only the icon.
@@ -317,9 +320,9 @@ The edge bars of tool window buttons are 58px wide on Frame Grey, with icons ove
 
 ### Don't:
 
-- **Don't** make it look like a web app: no large rounded cards, airy marketing whitespace, decorative gradients, hero illustrations or corners above 10px. The project wash is the one gradient in the chrome. Progress shimmer counts as activity, not decoration.
+- **Don't** make it look like a web app: no large rounded cards, airy marketing whitespace, decorative gradients, hero illustrations or corners above 10px. The project wash is the one gradient in the chrome apart from the **Release Art Exception** banners in About and What's New. Progress shimmer counts as activity, not decoration.
 - **Don't** invent a look or behaviour where IDEA already has one. A custom variant of an IDEA pattern breaks muscle memory.
-- **Don't** add a second accent. Any hue other than Workbench Blue must carry status, VCS, diff, syntax or chart meaning.
+- **Don't** add a second accent. Any hue other than Workbench Blue must carry status, VCS, diff, syntax or chart meaning; the **Release Art Exception** banners are the only decorative use of colour.
 - **Don't** add attention-seeking animation: no bounces, no staggered entrances, and no state transition over 220ms. Looping animation is only for activity that is really happening (spinners, progress, loading shimmer, a running pulse, the caret), never decoration.
 - **Don't** put shadows on docked panels, islands, rows or controls.
 - **Don't** use sizes off the 11/12/13/15px scale, or hard-code a font size users can change.

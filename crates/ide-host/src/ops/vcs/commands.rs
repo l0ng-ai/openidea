@@ -2665,6 +2665,7 @@ pub async fn vcs_watch_commit_messages(
 ) -> IdeResult<()> {
     let project = host.project(window)?;
     let cancel = host.begin_project_read_request(window, request);
+    host.watch_until_closed(window, request);
     let result = watch_commit_messages(project, repo, cancel, on_messages).await;
     host.end_request(request);
     result

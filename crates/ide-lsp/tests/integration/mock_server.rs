@@ -29,6 +29,8 @@ struct MockState {
     launches: AtomicUsize,
     notifications: Mutex<Vec<(String, Value)>>,
     requests: Mutex<Vec<(String, Value)>>,
+    /// Arguments of each `workspace/executeCommand` as they arrive; `requests` are handled in parallel.
+    commands: Mutex<Vec<Value>>,
     /// The launch (1-based) that served each `workspace/executeCommand`, with the command.
     commands_by_launch: Mutex<Vec<(usize, String)>>,
     hovers_by_launch: Mutex<Vec<usize>>,
@@ -86,6 +88,12 @@ type MockConnection = Mutex<Option<Peer>>;
 struct MockHandler(Arc<MockState>, std::sync::Weak<MockConnection>, usize);
 
 impl Handler for MockHandler {
+    fn normalize_incoming(&self, message: &mut Value) {
+        if message["method"] == "workspace/executeCommand" {
+            self.0.commands.lock().push(message["params"]["arguments"].clone());
+        }
+    }
+
     fn on_notification(&self, method: &str, params: Value) {
         let s = &self.0;
         let held = s.held.lock().clone();
@@ -18554,4 +18562,136 @@ async fn dockerfile_dual_lsp_diagnostics_gate_online_and_offline() {
     eventually(|| legacy.launches.load(Ordering::SeqCst) > launches_before).await;
 
     mgr.shutdown_all().await;
+}
+
+/// A rename check of `a.ts`, which the editor has open, and `b.ts`: `step` runs in the server before
+/// each tsserver request with the number of `updateOpen` requests so far. Returns those requests.
+async fn rename_check_requests(
+    h: &Harness,
+    a: DocId,
+    step: impl Fn(&str, usize) -> Option<Value> + Send + Sync + 'static,
+) -> (Vec<Value>, ide_core::IdeResult<RenameCheck>) {
+    let s = h.launcher.state("vtsls");
+    let paths = [h.root.join("a.ts"), h.root.join("b.ts")];
+    let names = paths.clone();
+    let updates = Arc::new(AtomicUsize::new(0));
+    *s.responder.lock() = Some(Arc::new(move |_, method, params| {
+        if method != "workspace/executeCommand" {
+            return None;
+        }
+        let command = params["arguments"][0].as_str().unwrap();
+        let update = usize::from(command == "updateOpen");
+        let count = updates.fetch_add(update, Ordering::SeqCst) + update;
+        if let Some(answer) = step(command, count) {
+            return Some(answer);
+        }
+        let body = if command == "projectInfo" { json!({ "fileNames": names }) } else { json!([]) };
+        Some(json!({ "success": true, "body": body }))
+    }));
+    let edits = vec![ide_core::TextEdit { range: rng(0, 0, 0, 3), new_text: "new".into() }];
+    let files = paths.iter().map(|p| FileEdit::Edit { path: p.clone().into(), edits: edits.clone(), version: None });
+    let baseline =
+        h.mgr.rename_baseline(a, WorkspaceEdit { files: files.collect(), ..Default::default() }).await.unwrap();
+    std::fs::write(&paths[1], "new();").unwrap();
+    h.mgr.did_change(a, 2, &[change(rng(0, 0, 0, 3), "new")], &|| unreachable!());
+    let check = h.mgr.rename_check_after(a, baseline.token).await;
+    let commands = s.commands.lock();
+    let updates = commands.iter().filter(|c| c[0] == "updateOpen").map(|c| c[1].clone());
+    (updates.collect(), check)
+}
+
+fn rename_check_harness() -> (Harness, DocId) {
+    let mut caps = incremental_caps();
+    caps["executeCommandProvider"]["commands"] = json!(["typescript.tsserverRequest"]);
+    let h = harness_configured("typescript", "ts", &[("vtsls", caps)], |cfg| cfg.tsserver_project = true);
+    std::fs::write(h.root.join("b.ts"), "old();").unwrap();
+    let (a, _) = h.open("a.ts", "old();");
+    (h, a)
+}
+
+/// Typed text reaches vtsls before the text is put back or after it, however much is typed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_check_puts_the_text_back_once_while_the_user_types() {
+    let (h, a) = rename_check_harness();
+    h.wait_status("vtsls", ServerStatus::Ready).await;
+    let mgr = h.mgr.clone();
+    let version = Mutex::new(2);
+    let (updates, check) = rename_check_requests(&h, a, move |_, count| {
+        if count > 0 {
+            let mut version = version.lock();
+            *version += 1;
+            mgr.did_change(a, *version, &[change(rng(0, 0, 0, 0), "x")], &|| unreachable!());
+        }
+        None
+    })
+    .await;
+    assert!(check.is_err(), "the text changed: {check:?}");
+    // vtsls passes typed text on before any request but `updateOpen`, which would otherwise insert it twice.
+    let s = h.launcher.state("vtsls");
+    let commands: Vec<Value> = s.commands.lock().iter().map(|c| c[0].clone()).collect();
+    assert_eq!(commands[commands.len() - 3..], ["status", "updateOpen", "updateOpen"]);
+    assert_eq!(updates.len(), 3, "{updates:?}");
+    assert!(updates[1]["openFiles"][0]["fileContent"].as_str().unwrap().ends_with("xnew();"), "{updates:?}");
+    // tsserver fails an assertion, and vtsls exits, when a file it does not have open is closed.
+    assert!(updates[1].get("closedFiles").is_none(), "{updates:?}");
+    assert_eq!(updates[2], json!({ "closedFiles": [h.root.join("b.ts")] }));
+    assert_eq!(s.launches.load(Ordering::SeqCst), 1);
+}
+
+/// Tabs opened or closed while tsserver holds the old text belong to the editor from then on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_check_leaves_tabs_opened_or_closed_meanwhile_to_the_editor() {
+    for (during, close_again) in [(1, false), (1, true), (2, true)] {
+        let (h, a) = rename_check_harness();
+        h.wait_status("vtsls", ServerStatus::Ready).await;
+        let (mgr, b, lang) = (h.mgr.clone(), h.root.join("b.ts"), h.lang.clone());
+        let (updates, _) = rename_check_requests(&h, a, move |command, count| {
+            if command != "updateOpen" || count != during {
+                return None;
+            }
+            let doc = DocId::next();
+            mgr.did_open(doc, &b, &lang, 1, "new();");
+            if close_again {
+                mgr.did_change(doc, 2, &[change(rng(0, 0, 0, 0), " ")], &|| unreachable!());
+                mgr.did_close(doc);
+            }
+            std::fs::write(b.with_file_name("a.ts"), "new();").unwrap();
+            mgr.did_close(a);
+            None
+        })
+        .await;
+        let closed = &updates.last().unwrap()["closedFiles"];
+        assert_eq!(*closed, if close_again { json!([h.root.join("b.ts")]) } else { json!([]) });
+        assert_eq!(updates.len(), 3, "{updates:?}");
+        // Closed in the editor during the check, `a.ts` stays closed. `b.ts` is opened first in case the
+        // editor closed it in tsserver, and closed unless the editor has it open.
+        let files: Vec<&Value> = updates[1]["openFiles"].as_array().unwrap().iter().map(|f| &f["file"]).collect();
+        let (a, b) = (json!(h.root.join("a.ts")), json!(h.root.join("b.ts")));
+        assert_eq!(files, if during == 1 { vec![&b] } else { vec![&a, &b] });
+    }
+}
+
+/// Diagnostics vtsls computed while tsserver held the old text would stay in Problems, also those of a
+/// file the rename does not change.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_check_has_open_files_diagnosed_again_whether_it_succeeds_or_not() {
+    for fails in [false, true] {
+        let (h, a) = rename_check_harness();
+        h.open("c.ts", "other();");
+        h.wait_status("vtsls", ServerStatus::Ready).await;
+        let (_, check) = rename_check_requests(&h, a, move |command, count| {
+            (fails && count == 1 && command == "semanticDiagnosticsSync").then(|| json!({ "success": false }))
+        })
+        .await;
+        assert_eq!(check.is_err(), fails, "{check:?}");
+        let s = h.launcher.state("vtsls");
+        let again = || {
+            let empty = |p: &Value| p["contentChanges"] == json!([]);
+            let changes: Vec<Value> = s.notified("textDocument/didChange").into_iter().filter(empty).collect();
+            uris(&changes).into_iter().collect::<HashSet<_>>()
+        };
+        let open = HashSet::from([uri_of(&h.root.join("a.ts")), uri_of(&h.root.join("c.ts"))]);
+        eventually(|| again() == open).await;
+        assert_eq!(s.docs.lock()[&uri_of(&h.root.join("a.ts"))], "new();");
+    }
 }
