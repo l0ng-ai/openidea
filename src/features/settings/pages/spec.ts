@@ -13,6 +13,8 @@ export type OptionSpec =
       key: string;
       label: string;
       hint?: ReactNode;
+      /** Runs in the background: disabled, with the reason, while background network requests are blocked. */
+      background?: boolean;
       /** Dependent options, indented and disabled while unchecked. */
       children?: Exclude<OptionSpec, { kind: "custom" }>[];
     }
@@ -27,7 +29,15 @@ export type OptionSpec =
       unit?: string;
       hint?: ReactNode;
     }
-  | { kind: "select"; key: string; label: string; options: readonly SelectOption[]; hint?: ReactNode }
+  | {
+      kind: "select";
+      key: string;
+      label: string;
+      options: readonly SelectOption[];
+      hint?: ReactNode;
+      /** Called when the user picks a value, before it is applied (to play a sound). */
+      onPick?: (value: string) => void;
+    }
   | { kind: "text"; key: string; label: string; placeholder?: string; hint?: ReactNode }
   /** Custom control; `label` is still indexed for search. */
   | { kind: "custom"; label: string; keywords?: string[]; component: ComponentType };

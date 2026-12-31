@@ -102,11 +102,10 @@ describe("PHP Replace quotes", () => {
   });
 
   it("is a PHP intention that keeps the caret on the same character", () => {
-    expect(languageSemantics("php")?.intentions).toBe(phpReplaceQuotesIntentions);
     const state = stateOf(`'say "hi"'`);
     const caret = PREFIX.length + `'say "h`.length;
     const view = new EditorView({ state: state.update({ selection: { anchor: caret } }).state });
-    const [intention] = phpReplaceQuotesIntentions(view);
+    const [intention] = languageSemantics("php")!.intentions!(view);
     expect(intention?.label).toBe("Replace quotes");
     // Typing before the string between listing the intention and running it.
     view.dispatch({ changes: { from: 0, insert: "<?php /* note */ ?>" } });

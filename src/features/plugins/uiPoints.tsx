@@ -25,9 +25,13 @@ import { executeAction, getAction } from "@/platform/actions";
 import { evaluateWhen, getContext, useContextKeys } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { isMacHost, registerExtensionBindings } from "@/platform/keymap";
-import { addFileIconProvider, bumpFileIconRevision, registerExternalIcons, type MenuItem } from "@/ui";
+import { addFileIconProvider, bumpFileIconRevision, lazyComponent, registerExternalIcons, type MenuItem } from "@/ui";
 import {
+  buildNodesArg,
+  buildNodeWhenContext,
+  registerBuildNodeMenuProvider,
   registerDatabaseColumnMenuProvider,
+  type BuildNodeContext,
   registerDatabaseSchemaMenuProvider,
   registerDatabaseSourceMenuProvider,
   registerDatabaseTableMenuProvider,
@@ -35,8 +39,6 @@ import {
   type DatabaseSchemaContext,
   type DatabaseSourceContext,
   type DatabaseTableContext,
-} from "@/workbench/contributions";
-import {
   defaultTextEditorWrapperFor,
   firstMatchedFileEditorCandidate,
   maybeEditorService,
@@ -104,14 +106,9 @@ import { projectRunConfigType, type RunConfigTypeDecl } from "./views/runConfigF
 import { projectRunAnything, type RunAnythingDecl } from "./runAnything";
 import { projectUrlHandler, type UrlHandlerDecl } from "./urlHandlers";
 import { registerContentActions } from "./views/contentActions";
-import {
-  PluginContentEditor,
-  pluginContentEditorDocument,
-  pluginContentEditorIcon,
-  pluginContentEditorTitle,
-} from "./views/contentEditor";
+import { pluginContentEditorDocument, pluginContentEditorIcon, pluginContentEditorTitle } from "./views/contentSession";
 import { type DocumentSessionDecl, PLUGIN_CONTENT_EDITOR_KIND } from "./views/contentTab";
-import { PLUGIN_LOG_EDITOR_KIND, PluginLogEditor, pluginLogEditorTitle } from "./views/logEditor";
+import { PLUGIN_LOG_EDITOR_KIND, pluginLogEditorTitle } from "./views/logEditorKind";
 import {
   PLUGIN_WEB_TAB_EDITOR_KIND,
   clearWebTabs,
@@ -163,7 +160,11 @@ interface MenuDecl {
     | "openIn"
     | "runConsole.toolbar"
     | "customEditor.toolbar"
-    | "renderedDoc.context";
+    | "renderedDoc.context"
+    | "maven.context"
+    | "maven.toolbar"
+    | "gradle.context"
+    | "gradle.toolbar";
   view?: string | null;
   command: string;
   projectViewContext?: boolean;
@@ -448,6 +449,28 @@ export function pluginDatabaseColumnMenuItems(columns: readonly DatabaseColumnCo
 
 registerDatabaseColumnMenuProvider(pluginDatabaseColumnMenuItems);
 
+/** Maven / Gradle tool window context menu commands (API 1.26). */
+export function pluginBuildNodeMenuItems(
+  tool: BuildNodeContext["tool"],
+  nodes: readonly BuildNodeContext[],
+): MenuItem[] {
+  if (!nodes.length) return [];
+  const out: MenuItem[] = [];
+  const groups = new Map<string, MenuItem[]>();
+  const arg = buildNodesArg(nodes);
+  for (const { pluginId, decl } of contextItems.values()) {
+    if (decl.menu !== `${tool}.context`) continue;
+    const holds = (node: BuildNodeContext) =>
+      evaluateWhen(decl.when ?? undefined, { ...getContext(), ...buildNodeWhenContext(node, nodes.length) });
+    if (!nodes.every(holds)) continue;
+    const action = pluginActionId(pluginId, decl.command);
+    if (getAction(action)) addGrouped(out, groups, pluginId, decl.submenu, { kind: "action", action, arg });
+  }
+  return flattenSingleGroups(out);
+}
+
+registerBuildNodeMenuProvider(pluginBuildNodeMenuItems);
+
 /** The when keys of one selected service. */
 export function serviceWhenContext(service: ServiceContext, count: number) {
   return {
@@ -541,7 +564,9 @@ function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () =
     decl.menu === "commit.message" ||
     decl.menu === "editor.title" ||
     decl.menu === "mainToolbar" ||
-    decl.menu === "runConsole.toolbar"
+    decl.menu === "runConsole.toolbar" ||
+    decl.menu === "maven.toolbar" ||
+    decl.menu === "gradle.toolbar"
   ) {
     const action = pluginActionId(pluginId, decl.command);
     const label = getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
@@ -1051,14 +1076,14 @@ export function startViewUi(
     }),
     registerEditorKind({
       kind: PLUGIN_LOG_EDITOR_KIND,
-      component: PluginLogEditor,
+      component: lazyComponent(() => import("./views/logEditor").then((m) => m.PluginLogEditor)),
       keepAlive: true,
       title: pluginLogEditorTitle,
       icon: () => "file-log",
     }),
     registerEditorKind({
       kind: PLUGIN_CONTENT_EDITOR_KIND,
-      component: PluginContentEditor,
+      component: lazyComponent(() => import("./views/contentEditor").then((m) => m.PluginContentEditor)),
       keepAlive: true,
       restorable: true,
       title: pluginContentEditorTitle,

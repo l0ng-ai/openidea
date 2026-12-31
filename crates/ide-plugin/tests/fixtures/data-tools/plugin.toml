@@ -6,7 +6,7 @@ wasm = "dist/plugin.wasm"
 activation = ["on-command:*"]
 [capabilities]
 required = ["project.read"]
-optional = ["database.sources", "database.schema", "database.query"]
+optional = ["database.sources", "database.schema", "database.query", "ide.commands"]
 
 [[contributes.commands]]
 id = "upsert"
@@ -73,6 +73,27 @@ description = "Fixture presentation probe"
 inputSchema = "arguments.json"
 readOnly = true
 destructive = false
+
+[[contributes.mcpTools]]
+name = "launch"
+description = "Fixture launch"
+inputSchema = "arguments.json"
+readOnly = false
+destructive = true
+
+[[contributes.mcpTools]]
+name = "launch_unconfirmed"
+description = "Fixture launch without confirmation"
+inputSchema = "arguments.json"
+readOnly = false
+destructive = false
+
+[[contributes.mcpTools]]
+name = "launch_read_only"
+description = "Fixture launch declared read-only"
+inputSchema = "arguments.json"
+readOnly = true
+destructive = true
 
 [[contributes.views]]
 id = "panel"

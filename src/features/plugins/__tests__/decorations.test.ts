@@ -82,6 +82,20 @@ it("renders plain annotations, maps them through edits, and withdraws them", () 
   expect(editor.view.dom.textContent).not.toContain("<plain>");
 });
 
+it("keeps mapped marks when a notice with the same set id is published or dismissed", () => {
+  setPluginDecorations("test", [set()]);
+  editor.view.dispatch({ changes: { from: 0, insert: "x" } });
+  const banner = {
+    ...set(),
+    items: [],
+    notice: { token: "1", source: "Build", content: { level: "info", text: "Ready", icon: null, actions: [] } },
+  };
+  setPluginDecorations("test", [set(), banner]);
+  expect(editor.view.dom.querySelector('[title="hover"]')?.textContent).toBe("te");
+  setPluginDecorations("test", [set()]);
+  expect(editor.view.dom.querySelector('[title="hover"]')?.textContent).toBe("te");
+});
+
 it("draws inline labels over the character they mark without adding text, and maps them through edits", async () => {
   const at = (col: number) => ({ line: 0, col });
   const label = (

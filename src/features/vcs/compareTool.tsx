@@ -381,7 +381,7 @@ export function CompareToolWindow() {
       { label: "Show Diff in a New Tab", icon: "diff", run: () => showDiff(diff(), true) },
       {
         label: "Jump to Source",
-        icon: "external-link",
+        icon: "edit-source",
         shortcut: shortcutLabel("diff.jumpToSource"),
         disabled: file.kind === "deleted",
         run: () => jumpToSource(file),

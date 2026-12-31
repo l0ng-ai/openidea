@@ -1,10 +1,23 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const openUrl = vi.fn(async (_url: string) => {});
+const { openUrl, webOpen, logFrontend, guessOs, isWebMode } = vi.hoisted(() => ({
+  openUrl: vi.fn(async (_url: string) => {}),
+  webOpen: vi.fn(async (_url: string, _browser: string | null) => ({ status: "ok", data: null })),
+  logFrontend: vi.fn(async (_level: string, _message: string) => ({ status: "ok", data: null })),
+  guessOs: vi.fn(() => "windows"),
+  isWebMode: vi.fn(() => false),
+}));
 
-vi.mock("./ipc", () => ({ isTauri: () => true }));
+vi.mock("./ipc", () => ({
+  isTauri: () => true,
+  call: (result: unknown) => result,
+  commands: { webOpen, logFrontend },
+}));
+vi.mock("./osInfo", () => ({ guessOs }));
+vi.mock("./webBridge", () => ({ isWebMode }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl }));
 
+import { setMachineRoute } from "./tauriCore";
 import {
   URL_HANDLER_TIMEOUT_MS,
   installLinkClicks,
@@ -12,6 +25,67 @@ import {
   openExternalUrl,
   registerUrlHandler,
 } from "./openUrl";
+
+describe("Linux desktop links", () => {
+  beforeEach(() => {
+    guessOs.mockReturnValue("linux");
+    webOpen.mockClear();
+    openUrl.mockClear();
+  });
+  afterEach(() => {
+    guessOs.mockReturnValue("windows");
+  });
+
+  it("uses the host launcher for web links and leaves non-web links to the opener", async () => {
+    const url = "https://example.com/a?b=1#section";
+    await openExternalUrl(url);
+    await openExternalUrl("mailto:a@b.co");
+    expect(webOpen).toHaveBeenCalledExactlyOnceWith(url, null);
+    expect(openUrl).toHaveBeenCalledExactlyOnceWith("mailto:a@b.co");
+  });
+
+  it("does not pass disallowed schemes to either launcher on Linux", async () => {
+    const urls = ["file:///tmp/example.html", "javascript:void(0)", "data:text/plain,example", "example-app:open"];
+    await Promise.all(urls.map((url) => openExternalUrl(url)));
+    expect(webOpen).not.toHaveBeenCalled();
+    expect(openUrl).not.toHaveBeenCalled();
+  });
+
+  it("leaves the Linux web client in the browser", async () => {
+    isWebMode.mockReturnValueOnce(true);
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    try {
+      await openExternalUrl("https://example.com/");
+      expect(open).toHaveBeenCalledExactlyOnceWith("https://example.com/", "_blank", "noopener");
+      expect(webOpen).not.toHaveBeenCalled();
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it.each([
+    ["Homepage-style _blank", "_blank", {}],
+    ["Ctrl", "", { ctrlKey: true }],
+  ])("routes a %s click before Tauri's window listener", (_name, target, modifiers) => {
+    const tauriClick = vi.fn((event: MouseEvent) => {
+      if (!event.defaultPrevented) void openUrl("https://example.com/docs");
+    });
+    window.addEventListener("click", tauriClick);
+    const off = installLinkClicks();
+    document.body.innerHTML = `<a href="https://example.com/docs" target="${target}"><span>Homepage</span></a>`;
+    try {
+      document
+        .querySelector("span")!
+        .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...modifiers }));
+      expect(tauriClick).toHaveBeenCalledOnce();
+      expect(openUrl).not.toHaveBeenCalled();
+      expect(webOpen).toHaveBeenCalledExactlyOnceWith("https://example.com/docs", null);
+    } finally {
+      off();
+      window.removeEventListener("click", tauriClick);
+    }
+  });
+});
 
 describe("openExternalUrl", () => {
   beforeEach(() => openUrl.mockClear());
@@ -102,6 +176,43 @@ describe("openExternalUrl", () => {
     } finally {
       offExact();
       offWildcard();
+    }
+  });
+
+  it("uses the local opener on the phone even when Android reports Linux", async () => {
+    guessOs.mockReturnValue("linux");
+    setMachineRoute(() => null);
+    try {
+      await openExternalUrl("https://example.com/a?b=1");
+      expect(openUrl).toHaveBeenCalledExactlyOnceWith("https://example.com/a?b=1");
+      expect(webOpen).not.toHaveBeenCalled();
+    } finally {
+      setMachineRoute(null);
+      guessOs.mockReturnValue("windows");
+    }
+  });
+
+  it("uses the local opener in a phone build before a desktop route is installed", async () => {
+    vi.stubEnv("VITE_OPENIDEA_PHONE", "1");
+    guessOs.mockReturnValue("linux");
+    try {
+      await openExternalUrl("mailto:a@b.co");
+      expect(openUrl).toHaveBeenCalledExactlyOnceWith("mailto:a@b.co");
+      expect(webOpen).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      guessOs.mockReturnValue("windows");
+    }
+  });
+
+  it("logs a launch failure instead of rejecting unhandled", async () => {
+    openUrl.mockRejectedValueOnce(new Error("denied"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(openExternalUrl("https://example.com/")).resolves.toBeUndefined();
+      expect(logFrontend).toHaveBeenCalledWith("error", expect.stringContaining("Could not open external URL"));
+    } finally {
+      logged.mockRestore();
     }
   });
 

@@ -198,7 +198,6 @@ export function registerCompareActions(): () => void {
       run: ({ arg }) => {
         const data = arg as (DiffData & { preview?: boolean; focus?: boolean }) | undefined;
         if (!data || typeof data.path !== "string" || !data.left || !data.right) return;
-        if (data.preview !== true) return openDiff(data);
         const { preview, focus, ...diff } = data;
         return openDiff(diff, { preview, focus });
       },
@@ -338,7 +337,7 @@ export function registerCompareActions(): () => void {
       id: "diff.jumpToSource",
       title: "Jump to Source",
       category: "Diff",
-      icon: "external-link",
+      icon: "edit-source",
       when: "diffEditorFocus || vcsCompareFocus || directoryCompareFocus",
       run: async ({ ctx }) => {
         if (ctx.directoryCompareFocus && !ctx.diffEditorFocus) focusedDirectoryCompare()?.jumpToSource();
@@ -489,7 +488,6 @@ export function registerCompareActions(): () => void {
       id: "diff.compareFileWithEditor",
       title: "Compare File with Editor",
       category: "Diff",
-      icon: "diff",
       when: "projectOpen",
       run: async ({ arg, ctx }) => {
         // Over the editor the selected file is the editor's own, as in IDEA: nothing to compare.
@@ -520,7 +518,7 @@ export function registerCompareActions(): () => void {
       id: "diff.compareWithClipboard",
       title: "Compare with Clipboard",
       category: "Diff",
-      icon: "diff",
+      icon: "diff-with-clipboard",
       when: "projectOpen",
       run: async ({ arg }) => {
         const path = contextPath(arg);

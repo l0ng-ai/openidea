@@ -22,6 +22,7 @@ import {
 } from "@/editor/core/cm/prefs";
 import { useTabs } from "@/editor/core/controller";
 import { editorPrefs } from "@/platform/editorSettings";
+import { useEditorFontSize } from "@/workbench/presentationMode";
 import { useProject } from "@/platform/project";
 import { wheelZoomStep } from "@/platform/wheelZoom";
 import { FontZoomIndicator } from "@/ui";
@@ -186,10 +187,7 @@ export function useDiffFontZoomSurface(
   const ownsEphemeralKey = !options?.surfaceKey && !parent && !tabId;
   const enabled = options?.enabled ?? true;
   const allScope = useProject((s) => editorPrefs(s.settings).general.wheelZoomScope === "all");
-  const baseFontSize = useProject((s) => {
-    const size = s.settings?.editor?.fontSize;
-    return typeof size === "number" && size > 0 ? size : 13;
-  });
+  const baseFontSize = useEditorFontSize() || 13;
   const fontZoom = useDiffFontZoom((s) => (allScope ? s.shared : (s.bySurface[surfaceKey] ?? 0)));
   const [visible, setVisible] = useState(false);
   const keyRef = useRef({});

@@ -43,8 +43,9 @@ default = "{{name|kebab}}"
 id = "package"
 label = "Package:"
 type = "text"
-pattern = '^[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)*$'
-default = "{{group}}.{{artifact|ident}}"
+# No segment is a Java keyword.
+pattern = '^(?!(?:.*\.)?(?:abstract|assert|boolean|break|byte|case|catch|char|class|const|continue|default|do|double|else|enum|extends|false|final|finally|float|for|goto|if|implements|import|instanceof|int|interface|long|native|new|null|package|private|protected|public|return|short|static|strictfp|super|switch|synchronized|this|throw|throws|transient|true|try|void|volatile|while|_)(?:\.|$))[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)*$'
+default = "{{group|java-package}}.{{artifact|ident|java-package}}"
 
 [[fields]]
 id = "sample"

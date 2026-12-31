@@ -1,6 +1,6 @@
 //! IPC types of the structure service (UTF-16 columns, 0-based lines).
 
-use ide_core::Range;
+use ide_core::{Range, TextEdit};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -155,6 +155,30 @@ pub enum Locals {
     },
 }
 
+/// What a rename writes for one name it replaces. A shorthand (`{ title }`) names a property
+/// and a variable; see [`crate::StructureService::split_shorthands`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShorthandEdit {
+    /// The new name: not a shorthand, or both of its sides are renamed.
+    Whole,
+    /// `{ label: title }`: only the property is renamed.
+    Property,
+    /// `{ title: label }`: only the variable is renamed.
+    Variable,
+    /// Nothing: a use of a variable that keeps its name.
+    Keep,
+}
+
+/// [`ShorthandEdit`] of every range asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShorthandEdits {
+    /// The name both sides had; empty without a shorthand.
+    pub name: String,
+    pub edits: Vec<ShorthandEdit>,
+    /// `false` when a shorthand is left to the caller: the file does not tell which side it means.
+    pub certain: bool,
+}
+
 /// An identifier-like token whose text equals the searched name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -183,6 +207,18 @@ pub struct StructuralRanges {
     pub declaration: Option<SyntaxNode>,
     pub prev_declaration: Option<SyntaxNode>,
     pub next_declaration: Option<SyntaxNode>,
+}
+
+/// Code written with other keywords (`rewrite_at`), the meaning unchanged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyntaxRewrite {
+    /// The keyword now, e.g. `if`, or the pair of delimiters, e.g. `{ }`.
+    pub from: String,
+    /// The keyword after `edits`, e.g. `unless` or `do end`.
+    pub to: String,
+    /// Edits of the document that do not overlap, the keyword's first.
+    pub edits: Vec<TextEdit>,
 }
 
 /// What the structure service can do for a language.

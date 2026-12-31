@@ -21,7 +21,13 @@ import {
   type SyntaxNodeRef,
   type TreeFragment,
 } from "@lezer/common";
-import { commentInjection, languageIdCompletion, LANGUAGE_IDS, quotedContent } from "./languageComments";
+import {
+  commentInjection,
+  commentLanguageData,
+  commentStart,
+  quotedContent,
+  type CommentHost,
+} from "./languageComments";
 
 /** A mode by `LanguageDescription` name, with the tag patches of a file in that language. */
 export type TemplateLanguageResolver = (name: string) => Language | LanguageDescription | null;
@@ -108,7 +114,7 @@ export function parserFor(
   return parser;
 }
 
-const JS_COMMENTS = {
+export const JS_COMMENTS: CommentHost = {
   targets: new Set([
     "VariableDeclaration",
     "ExpressionStatement",
@@ -120,13 +126,49 @@ const JS_COMMENTS = {
   ]),
   literals: new Set(["String", "TemplateString"]),
   joins: new Set(["BinaryExpression", "ParenthesizedExpression"]),
+  // Not between a tag and its template.
+  commentStart: (node) => (node.parent?.name === "TaggedTemplateExpression" ? null : commentStart(node)),
+  // The template itself, `tag`…`` or `graphql(`…`)`.
+  embedded: (literal, input) =>
+    [literal, literal.parent, literal.parent?.parent].some(
+      (node) => !!node && namedTemplate(node, input)?.template.from === literal.from,
+    ),
   opaque: new Set(["Block", "ClassBody", "ArrowFunction", "FunctionExpression"]),
-  content: (literal: SyntaxNode, input: Input) =>
+  content: (literal, input) =>
     literal.name === "TemplateString" ? contentRanges(literal, input) : quotedContent(literal, input),
 };
 
-/** Completes the language id after `language=` in a comment. */
-const jsLanguageIdCompletion = languageIdCompletion(LANGUAGE_IDS);
+const jsCommentData = commentLanguageData(JS_COMMENTS);
+
+/** The template literal of `node` whose language its tag, call or comment names. */
+function namedTemplate(ref: SyntaxNodeRef, input: Input): { template: SyntaxNode; language: string } | null {
+  // Called for every node on each parse: rule out the rest before materializing the node.
+  if (ref.name !== "TaggedTemplateExpression" && ref.name !== "CallExpression" && ref.name !== "TemplateString")
+    return null;
+  const node = ref.node;
+  let template: SyntaxNode | null = null;
+  let language: string | null = null;
+  if (node.name === "TaggedTemplateExpression") {
+    template = node.lastChild;
+    const tag = node.firstChild;
+    language = tag && template !== tag ? tagLanguage(tag, input) : null;
+  } else if (node.name === "CallExpression") {
+    // `graphql(`…`)` (gql.tada, GraphQL Code Generator's client preset).
+    const callee = node.firstChild;
+    const first = node.getChild("ArgList")?.firstChild?.nextSibling;
+    if (callee && first?.name === "TemplateString" && tagLanguage(callee, input) === "GraphQL") {
+      template = first;
+      language = "GraphQL";
+    }
+  } else if (node.name === "TemplateString" && node.parent?.name !== "TaggedTemplateExpression") {
+    const before = node.prevSibling;
+    if (before?.name === "BlockComment") {
+      template = node;
+      language = commentLanguage(before, input);
+    }
+  }
+  return template?.name === "TemplateString" && language ? { template, language } : null;
+}
 
 /** The nested parse for `node`, mounted on the tagged template or call so editing the tag re-parses it. */
 export function templateInjection(resolve: TemplateLanguageResolver) {
@@ -134,32 +176,9 @@ export function templateInjection(resolve: TemplateLanguageResolver) {
   return (ref: SyntaxNodeRef, input: Input): NestedParse | null => {
     const commented = comments(ref, input);
     if (commented) return commented;
-    // Called for every node on each parse: rule out the rest before materializing the node.
-    if (ref.name !== "TaggedTemplateExpression" && ref.name !== "CallExpression" && ref.name !== "TemplateString")
-      return null;
-    const node = ref.node;
-    let template: SyntaxNode | null = null;
-    let language: string | null = null;
-    if (node.name === "TaggedTemplateExpression") {
-      template = node.lastChild;
-      const tag = node.firstChild;
-      language = tag && template !== tag ? tagLanguage(tag, input) : null;
-    } else if (node.name === "CallExpression") {
-      // `graphql(`…`)` (gql.tada, GraphQL Code Generator's client preset).
-      const callee = node.firstChild;
-      const first = node.getChild("ArgList")?.firstChild?.nextSibling;
-      if (callee && first?.name === "TemplateString" && tagLanguage(callee, input) === "GraphQL") {
-        template = first;
-        language = "GraphQL";
-      }
-    } else if (node.name === "TemplateString" && node.parent?.name !== "TaggedTemplateExpression") {
-      const before = node.prevSibling;
-      if (before?.name === "BlockComment") {
-        template = node;
-        language = commentLanguage(before, input);
-      }
-    }
-    if (!template || template.name !== "TemplateString" || !language) return null;
+    const named = namedTemplate(ref, input);
+    if (!named) return null;
+    const { template, language } = named;
     const overlay = contentRanges(template, input);
     if (!overlay.length) return null;
     const parser = parserFor(language, resolve);
@@ -211,7 +230,7 @@ export function javascriptWithTemplates(config: JavaScriptConfig, resolve: Templ
   const base = javascript(config);
   const withInjections = (support: LanguageSupport) =>
     (support.language as LRLanguage).configure({ wrap: parseMixed(templateInjection(resolve)) });
-  const support = [base.support, base.language.data.of({ openideaCompletion: jsLanguageIdCompletion })];
+  const support = [base.support, base.language.data.of(jsCommentData)];
   if (!config?.jsx || config.typescript) return new LanguageSupport(withInjections(base), support);
   // The LRLanguage constructor is TS-private but shares its `data` with `javascriptLanguage`,
   // which `autoCloseTags`, completion and `isActiveAt` all key on; `define` would mint a new one.

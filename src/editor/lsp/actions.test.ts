@@ -2,8 +2,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { CodeAction } from "@/bindings";
-import { executeAction } from "@/platform/actions";
-import { getContext, setContext, useContextKeys } from "@/platform/context";
+import { executeAction, getAction } from "@/platform/actions";
+import { evaluateWhen, getContext, setContext, useContextKeys } from "@/platform/context";
 import { _setFocusedCellEditor } from "@/editor/api";
 import { registerLspActions } from "./actions";
 import { registerInlineCompletionActions } from "./inlineCompletion";
@@ -65,6 +65,21 @@ afterEach(() => {
   useContextKeys.setState({}, true);
   _setFocusedCellEditor(null);
   vi.clearAllMocks();
+});
+
+it("registers External Documentation next to Quick Documentation", () => {
+  expect(getAction("code.externalDocumentation")).toMatchObject({
+    title: "External Documentation",
+    category: "Code",
+  });
+  expect(getAction("code.externalDocumentation")?.keywords).toContain("shift+f1");
+});
+
+it("offers Rearrange Code for Java documents", () => {
+  const when = getAction("code.rearrange")?.when;
+  expect(when).toContain("editorLangId == java");
+  expect(evaluateWhen(when, { textEditorActive: true, editorFocus: true, editorLangId: "java" })).toBe(true);
+  expect(evaluateWhen(when, { textEditorActive: true, editorFocus: true, editorLangId: "kotlin" })).toBe(false);
 });
 
 /** Mounts the text editor of an open tab (a background text tab, as in a split with a notebook). */

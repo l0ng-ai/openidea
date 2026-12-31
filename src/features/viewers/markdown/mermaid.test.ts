@@ -448,6 +448,38 @@ describe("mermaid in the markdown preview", () => {
             cScale0: "#3871e1",
             lineColor: "#9fa2a8",
             classText: "#dfe1e5",
+            sequenceNumberColor: "#191a1c",
+          }),
+        }),
+      );
+    } finally {
+      computed.mockRestore();
+      if (previous === undefined) delete root.dataset.theme;
+      else root.dataset.theme = previous;
+    }
+  });
+
+  it("paints sequence numbers with the canvas colour so they contrast with the signal circles", async () => {
+    const root = document.documentElement;
+    const previous = root.dataset.theme;
+    root.dataset.theme = "light";
+    const values: Record<string, string> = {
+      "--bg-editor": "#ffffff",
+      "--fg-strong": "#191a22",
+      "--fg": "#2a2b36",
+    };
+    const computed = vi
+      .spyOn(globalThis, "getComputedStyle")
+      .mockImplementation(
+        () => ({ getPropertyValue: (n: string) => values[n] ?? "" }) as unknown as CSSStyleDeclaration,
+      );
+    try {
+      await renderMermaidIn(preview(SEQ)).done;
+      expect(m.initialize).toHaveBeenCalledWith(
+        expect.objectContaining({
+          themeVariables: expect.objectContaining({
+            signalColor: "#2a2b36",
+            sequenceNumberColor: "#ffffff",
           }),
         }),
       );
@@ -511,7 +543,8 @@ describe("mermaid in the markdown preview", () => {
     );
     expect(svg.hasAttribute("data-natural-width")).toBe(true);
     expect(svg.style.getPropertyValue("--diagram-width")).toBe("540px");
-    expect(svg.style.maxWidth).toBe("calc(min(var(--diagram-width), 100%) * var(--markdown-zoom-scale, 1))");
+    expect(svg.style.getPropertyValue("--diagram-units")).toBe("540");
+    expect(svg.style.maxWidth).toBe("calc(100% * var(--markdown-zoom-scale, 1))");
   });
 
   it("puts full-screen and download tools on a drawn diagram", async () => {

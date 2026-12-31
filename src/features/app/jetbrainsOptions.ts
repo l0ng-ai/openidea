@@ -53,6 +53,7 @@ export const EDITOR_NUMBERS: Record<string, Mapped> = {
 
 /** `<component name="CodeInsightSettings">`: on/off options. */
 export const CODE_INSIGHT_FLAGS: Record<string, Mapped> = {
+  SMART_END_ACTION: ["editor.smartKeys.endOnBlankLine", "End on blank line moves caret to indent position"],
   AUTOINSERT_PAIR_BRACKET: ["editor.smartKeys.pairBrackets", "Insert paired brackets (), [], {}"],
   AUTOINSERT_PAIR_QUOTE: ["editor.smartKeys.pairQuotes", "Insert pair quote"],
   SURROUND_SELECTION_ON_QUOTE_TYPED: [
@@ -63,12 +64,27 @@ export const CODE_INSIGHT_FLAGS: Record<string, Mapped> = {
   REFORMAT_BLOCK_ON_RBRACE: ["editor.smartKeys.reformatBlockOnTypingBrace", "Reformat block on typing '}'"],
   SMART_INDENT_ON_ENTER: ["editor.smartKeys.smartIndent", "Smart indent"],
   JAVADOC_STUB_ON_ENTER: ["editor.smartKeys.insertDocStub", "Insert documentation comment stub"],
+  JAVADOC_GENERATE_CLOSING_TAG: ["editor.smartKeys.closeJavadocTags", "Automatically insert closing tag"],
   HIGHLIGHT_IDENTIFIER_UNDER_CARET: ["editor.codeEditing.highlightUsages", "Usages of element at caret"],
   HIGHLIGHT_BRACES: ["editor.codeEditing.highlightBraces", "Matched brace"],
   AUTO_POPUP_COMPLETION_LOOKUP: ["editor.completion.autoPopup", "Show suggestions as you type"],
   AUTOCOMPLETE_ON_CODE_COMPLETION: ["editor.completion.autoInsertSingle", "Automatically insert single suggestions"],
   AUTO_POPUP_JAVADOC_INFO: ["editor.completion.showDocumentation", "Show the documentation popup in"],
   AUTO_POPUP_PARAMETER_INFO: ["editor.completion.parameterInfo", "Show the parameter info popup in"],
+};
+
+/** `<component name="JsonEditorOptions">`: on/off options. */
+export const JSON_FLAGS: Record<string, Mapped> = {
+  COMMA_ON_ENTER: ["editor.smartKeys.jsonCommaOnEnter", "Insert missing comma on Enter"],
+  AUTO_QUOTE_PROP_NAME: [
+    "editor.smartKeys.jsonQuoteNames",
+    "Automatically add quotes to property names when typing ':'",
+  ],
+};
+
+/** `<component name="YamlEditorOptions">`: on/off options. */
+export const YAML_FLAGS: Record<string, Mapped> = {
+  useSmartPaste: ["editor.smartKeys.yamlExpandKeysOnPaste", "Auto expand key sequences upon paste"],
 };
 
 /** `<component name="CodeInsightSettings">`: numbers. */

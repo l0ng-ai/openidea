@@ -591,12 +591,14 @@ mod tests {
                         dimension: Some("tier".into()),
                         application_id: None,
                         application_id_suffix: Some(".free".into()),
+                        is_default: false,
                     },
                     Flavor {
                         name: "paid".into(),
                         dimension: Some("tier".into()),
                         application_id: None,
                         application_id_suffix: Some(".paid".into()),
+                        is_default: false,
                     },
                 ],
                 build_types: vec![

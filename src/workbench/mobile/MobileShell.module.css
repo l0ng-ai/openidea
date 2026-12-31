@@ -217,7 +217,7 @@
 .tabBar {
   flex: none;
   display: flex;
-  padding: var(--space-1) var(--space-1) max(var(--space-1), env(safe-area-inset-bottom));
+  padding: var(--space-1) var(--space-1) max(var(--space-1), var(--safe-area-bottom, 0px));
 }
 .tab {
   flex: 1;
@@ -270,7 +270,7 @@
 
 /* The tab bar normally supplies this inset. The keyboard already covers the home indicator. */
 :global(:root:not([data-keyboard])) .detail {
-  padding-bottom: max(var(--island-gap), env(safe-area-inset-bottom));
+  padding-bottom: max(var(--island-gap), var(--safe-area-bottom, 0px));
 }
 
 /* The top bar as a sub-page's navigation bar: back, centred title, actions. */

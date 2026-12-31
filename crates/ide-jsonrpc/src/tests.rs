@@ -38,6 +38,28 @@ async fn a_blocked_writer_disconnects_even_while_input_is_open() {
 }
 
 #[tokio::test]
+async fn a_bounded_queue_has_write_room_until_half_full() {
+    let (_client, server) = duplex(1);
+    let (reader, writer) = tokio::io::split(server);
+    let peer = Peer::connect_bounded(reader, writer, Arc::new(NoopHandler), Duration::from_secs(60));
+    assert!(peer.has_write_room());
+    for _ in 0..WRITE_SLOTS / 2 {
+        peer.notify("event", ()).unwrap();
+    }
+    assert!(!peer.has_write_room());
+    peer.kill();
+    assert!(peer.has_write_room());
+
+    let (_client, server) = duplex(1);
+    let (reader, writer) = tokio::io::split(server);
+    let unbounded = Peer::connect(reader, writer, Arc::new(NoopHandler));
+    for _ in 0..WRITE_SLOTS {
+        unbounded.notify("event", ()).unwrap();
+    }
+    assert!(unbounded.has_write_room());
+}
+
+#[tokio::test]
 async fn a_full_queue_disconnects_without_blocking_the_event_producer() {
     let (_client, server) = duplex(1);
     let (reader, writer) = tokio::io::split(server);
@@ -47,6 +69,176 @@ async fn a_full_queue_disconnects_without_blocking_the_event_producer() {
     }
     assert!(matches!(peer.notify("event", ()), Err(RpcError::Closed)));
     tokio::time::timeout(Duration::from_secs(2), peer.closed()).await.unwrap();
+}
+
+/// The order in which a bounded peer writes what is queued while a large reply is on the wire.
+mod reply_order {
+    use super::*;
+    use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
+
+    const LARGE: usize = 4 * SMALL_REPLY;
+
+    /// Replies with a string of `params` bytes, and reports each reply once it is queued.
+    struct Sized(tokio::sync::mpsc::UnboundedSender<()>);
+
+    impl Handler for Sized {
+        fn on_notification(&self, _: &str, _: Value) {}
+        fn on_request(&self, _: &str, params: Value) -> Result<Value, (i64, String)> {
+            Ok("x".repeat(params.as_u64().unwrap() as usize).into())
+        }
+        fn after_response(&self, _: &str) {
+            let _ = self.0.send(());
+        }
+    }
+
+    async fn poll_once<F: Future>(future: std::pin::Pin<&mut F>) -> std::task::Poll<F::Output> {
+        let mut future = Some(future);
+        std::future::poll_fn(|cx| std::task::Poll::Ready(future.take().unwrap().poll(cx))).await
+    }
+
+    struct Link {
+        peer: Peer,
+        reader: BufReader<ReadHalf<DuplexStream>>,
+        writer: WriteHalf<DuplexStream>,
+        queued: tokio::sync::mpsc::UnboundedReceiver<()>,
+        next_id: u64,
+    }
+
+    impl Link {
+        /// A link whose first reply (id 1) is large and has started, so what follows is queued.
+        async fn busy(bounded: bool) -> Self {
+            use tokio::io::AsyncBufReadExt;
+
+            let (local, remote) = duplex(1024);
+            let (r, w) = tokio::io::split(local);
+            let (tx, queued) = tokio::sync::mpsc::unbounded_channel();
+            let peer = match bounded {
+                true => Peer::connect_bounded(r, w, Arc::new(Sized(tx)), Duration::from_secs(60)),
+                false => Peer::connect(r, w, Arc::new(Sized(tx))),
+            };
+            let (r, writer) = tokio::io::split(remote);
+            let mut link = Self { peer, reader: BufReader::new(r), writer, queued, next_id: 1 };
+            link.reply(LARGE).await;
+            link.reader.fill_buf().await.unwrap();
+            link
+        }
+
+        /// Has the peer queue a reply of about `len` bytes, under the next id.
+        async fn reply(&mut self, len: usize) {
+            let request = json!({ "jsonrpc": "2.0", "id": self.next_id, "method": "get", "params": len });
+            self.next_id += 1;
+            framing::write_message(&mut self.writer, request.to_string().as_bytes()).await.unwrap();
+            self.queued.recv().await.unwrap();
+        }
+
+        /// The next `n` messages on the wire: a reply's id, or the method of anything else.
+        async fn read(&mut self, n: usize) -> Vec<String> {
+            let mut out = Vec::new();
+            for _ in 0..n {
+                let body = framing::read_message(&mut self.reader).await.unwrap().unwrap();
+                let message: Value = serde_json::from_slice(&body).unwrap();
+                out.push(message["method"].as_str().map_or_else(|| message["id"].to_string(), str::to_owned));
+            }
+            out
+        }
+    }
+
+    #[tokio::test]
+    async fn a_small_reply_does_not_wait_for_large_ones_that_have_not_started() {
+        let mut link = Link::busy(true).await;
+        for len in [LARGE, LARGE, 1, 2] {
+            link.reply(len).await;
+        }
+        assert_eq!(link.read(5).await, ["1", "4", "5", "2", "3"]);
+    }
+
+    #[tokio::test]
+    async fn replies_and_notifications_keep_their_order() {
+        let mut link = Link::busy(true).await;
+        link.reply(LARGE).await;
+        link.peer.notify("a", ()).unwrap();
+        link.reply(LARGE).await;
+        link.reply(1).await;
+        link.peer.notify("b", ()).unwrap();
+        link.peer.notify("c", ()).unwrap();
+        link.reply(1).await;
+        assert_eq!(link.read(8).await, ["1", "2", "a", "4", "3", "b", "c", "5"]);
+    }
+
+    #[tokio::test]
+    async fn replies_do_not_pass_requests_and_cancellations() {
+        let mut link = Link::busy(true).await;
+        link.reply(LARGE).await;
+        {
+            let request = link.peer.request::<_, Value>("ask", (), None);
+            tokio::pin!(request);
+            assert!(poll_once(request.as_mut()).await.is_pending());
+        }
+        link.reply(1).await;
+        assert_eq!(link.read(5).await, ["1", "2", "ask", "$/cancelRequest", "3"]);
+    }
+
+    #[tokio::test]
+    async fn flush_waits_for_the_large_reply_a_small_one_passed() {
+        let mut link = Link::busy(true).await;
+        link.reply(LARGE).await;
+        link.reply(1).await;
+        let peer = link.peer.clone();
+        let flush = peer.flush();
+        tokio::pin!(flush);
+        assert!(poll_once(flush.as_mut()).await.is_pending());
+        link.reply(1).await;
+        assert_eq!(link.read(2).await, ["1", "3"]);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(poll_once(flush.as_mut()).await.is_pending());
+        assert_eq!(link.read(1).await, ["2"]);
+        flush.await.unwrap();
+        assert_eq!(link.read(1).await, ["4"]);
+    }
+
+    #[tokio::test]
+    async fn small_replies_do_not_starve_a_large_one() {
+        let mut link = Link::busy(true).await;
+        link.reply(LARGE).await;
+        let small = SMALL_REPLY / 2;
+        let passing = MAX_OVERTAKEN.div_ceil(small);
+        for _ in 0..passing + 5 {
+            link.reply(small).await;
+        }
+        let order = link.read(passing + 7).await;
+        let large = order.iter().position(|id| id == "2").unwrap();
+        assert!((2..=passing + 1).contains(&large), "the large reply was written at {large}");
+    }
+
+    #[tokio::test]
+    async fn replies_waiting_for_a_blocked_client_still_use_up_the_queue() {
+        let mut link = Link::busy(true).await;
+        let used = WRITE_SLOTS - link.peer.inner.write_slots.as_ref().unwrap().available_permits();
+        for _ in 0..3 {
+            link.reply(1).await;
+        }
+        // Reading the first reply makes the writer take the others off the channel.
+        link.reply(LARGE).await;
+        link.reply(LARGE).await;
+        assert_eq!(link.read(1).await, ["1"]);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let slots = link.peer.inner.write_slots.clone().unwrap();
+        assert_eq!(WRITE_SLOTS - slots.available_permits(), 2 * used);
+        for _ in 0..WRITE_SLOTS - 2 * used {
+            link.peer.notify("event", ()).unwrap();
+        }
+        assert!(matches!(link.peer.notify("event", ()), Err(RpcError::Closed)));
+        tokio::time::timeout(Duration::from_secs(2), link.peer.closed()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn other_peers_write_replies_in_the_order_they_were_queued() {
+        let mut link = Link::busy(false).await;
+        for len in [LARGE, 1, LARGE, 1] {
+            link.reply(len).await;
+        }
+        assert_eq!(link.read(5).await, ["1", "2", "3", "4", "5"]);
+    }
 }
 
 mod framing_tests {
@@ -513,6 +705,109 @@ async fn kill_terminates_process() {
             .unwrap();
     peer.kill();
     tokio::time::timeout(Duration::from_secs(5), peer.closed()).await.unwrap();
+}
+
+/// Enough payload to fill a stdio pipe so a server that is not reading blocks the writer.
+#[cfg(unix)]
+fn fill_stdin(peer: &Peer) {
+    let payload = "x".repeat(64 * 1024);
+    for _ in 0..64 {
+        if peer.notify("fill", &payload).is_err() {
+            break;
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spawned_server_that_stops_reading_stdin_is_killed_when_writes_stall() {
+    let timeout = Duration::from_secs(1);
+    let peer = Peer::spawn_with_write_timeout(
+        "sleep",
+        &["30".into()],
+        &std::env::temp_dir(),
+        &[],
+        Arc::new(NoopHandler),
+        Box::new(|_| {}),
+        timeout,
+    )
+    .unwrap();
+    let pid = peer.pid().unwrap().to_string();
+    let start = std::time::Instant::now();
+    fill_stdin(&peer);
+    tokio::time::timeout(Duration::from_secs(5), peer.closed()).await.expect("write stall ends the process");
+    assert!(start.elapsed() >= timeout);
+    assert!(peer.stopped_reading());
+    peer.exited().await;
+    let alive = std::process::Command::new("kill").args(["-0", &pid]).status().unwrap().success();
+    assert!(!alive, "the hung process is killed");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spawned_server_that_reads_slowly_is_left_alone() {
+    let timeout = Duration::from_secs(1);
+    let peer = Peer::spawn_with_write_timeout(
+        "python3",
+        &[
+            "-c".into(),
+            "import os, time\nwhile True:\n    data = os.read(0, 4096)\n    if not data:\n        break\n    time.sleep(0.15)\n"
+                .into(),
+        ],
+        &std::env::temp_dir(),
+        &[],
+        Arc::new(NoopHandler),
+        Box::new(|_| {}),
+        timeout,
+    )
+    .unwrap();
+    let payload = "x".repeat(256 * 1024);
+    peer.notify("fill", &payload).unwrap();
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(!peer.is_closed(), "progressing writes must not trip the timeout");
+    assert!(!peer.stopped_reading());
+    peer.kill();
+    tokio::time::timeout(Duration::from_secs(5), peer.closed()).await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spawned_server_with_a_write_timeout_keeps_an_unbounded_queue() {
+    let peer = Peer::spawn_with_write_timeout(
+        "sh",
+        &["-c".into(), "cat > /dev/null".into()],
+        &std::env::temp_dir(),
+        &[],
+        Arc::new(NoopHandler),
+        Box::new(|_| {}),
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    for _ in 0..WRITE_SLOTS + 8 {
+        peer.notify("event", ()).unwrap();
+    }
+    peer.flush().await.unwrap();
+    assert!(!peer.is_closed());
+    assert!(peer.has_write_room());
+    peer.kill();
+}
+
+/// A server that only exits once its input ends must not have to be killed.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn close_input_lets_a_server_waiting_for_end_of_input_exit() {
+    let peer = Peer::spawn(
+        "sh",
+        &["-c".into(), "cat > /dev/null; exit 7".into()],
+        &std::env::temp_dir(),
+        &[],
+        Arc::new(NoopHandler),
+        Box::new(|_| {}),
+    )
+    .unwrap();
+    assert!(tokio::time::timeout(Duration::from_millis(200), peer.closed()).await.is_err(), "waits for its input");
+    peer.close_input();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(5), peer.closed()).await.unwrap(), Some(7));
 }
 
 #[cfg(unix)]

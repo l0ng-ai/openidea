@@ -40,6 +40,92 @@ describe("notebookToScript", () => {
     );
   });
 
+  const converted = (source: string) =>
+    notebookToScript([{ cellType: "code", source }])
+      .replace(/^# %%\n/, "")
+      .replace(/\n$/, "");
+
+  it("comments assignments from a magic or a shell command", () => {
+    for (const line of [
+      "files = !ls *.csv",
+      'out=!echo "it\'s ("',
+      "t = %timeit -o f()",
+      "a, b = !cat f",
+      "d['k'] = !ls",
+    ])
+      expect(converted(`${line}\nx = 1`)).toBe(`# ${line}\nx = 1`);
+  });
+
+  it("comments help requests that end with a question mark", () => {
+    for (const line of ["df?", "df.head??", "%time?", "x[0]? "])
+      expect(converted(`${line}\nx = 1`)).toBe(`# ${line}\nx = 1`);
+    expect(converted("f(\n  1,\n)?\nx = 1")).toBe("# f(\n#   1,\n# )?\nx = 1");
+  });
+
+  it("comments every line of a command continued with a backslash", () => {
+    expect(converted("!pip install \\\n  numpy \\\n  pandas\nx = 1")).toBe(
+      "# !pip install \\\n#   numpy \\\n#   pandas\nx = 1",
+    );
+    expect(converted("out = !ls \\\n  -la\nx = 1")).toBe("# out = !ls \\\n#   -la\nx = 1");
+    expect(converted("!ls \\")).toBe("# !ls \\");
+  });
+
+  it("keeps a block whose only statement is commented out", () => {
+    expect(converted("try:\n    import x\nexcept ImportError:\n    !pip install \\\n      x\ny = 1")).toBe(
+      "try:\n    import x\nexcept ImportError:\n    pass  # !pip install \\\n#       x\ny = 1",
+    );
+    expect(converted("if a:\n\tn = !nproc")).toBe("if a:\n\tpass  # n = !nproc");
+    expect(converted("\n !ls")).toBe("\n#  !ls");
+    expect(converted("    # why\nif a:\n  !ls")).toBe("    # why\nif a:\n  pass  # !ls");
+  });
+
+  it("keeps the block header in front of a commented assignment", () => {
+    expect(converted("try: f = !ls\nexcept OSError: f = []")).toBe("try: pass  # f = !ls\nexcept OSError: f = []");
+    expect(converted("if (a and\n    b[1:]): f = !ls \\\n  -l\nelse: f = 1")).toBe(
+      "if (a and\n    b[1:]): pass  # f = !ls \\\n#   -l\nelse: f = 1",
+    );
+    expect(converted("if n := g(): f = !ls")).toBe("if n := g(): pass  # f = !ls");
+    expect(converted("f: list = !ls")).toBe("# f: list = !ls");
+  });
+
+  it("leaves Python with the same characters alone", () => {
+    const source = [
+      "ok = a != b",
+      "n %= 3",
+      'url = "http://h/?q=!x"',
+      "s = '= !ls'  # why?",
+      "f(a=1, b='?')",
+      'print(f"{n = !r}")',
+      'doc = """',
+      "x = !ls",
+      "df?",
+      '"""',
+      "z = (a",
+      "  % b)",
+    ].join("\n");
+    expect(converted(source)).toBe(source);
+  });
+
+  it("escapes a commented line that would read as a cell marker", () => {
+    expect(notebookToScript([{ cellType: "markdown", source: "%% a\n  %% b\n\\%% c\nd %% e\n%f\n# %% g" }])).toBe(
+      "# %% [markdown]\n# \\%% a\n#   \\%% b\n# \\\\%% c\n# d %% e\n# %f\n# # %% g\n",
+    );
+    expect(converted("%%mermaid\ngraph TD\n%% the flow")).toBe("# %%mermaid\n# graph TD\n# \\%% the flow");
+    expect(converted("\n  %%bash\n  %% a")).toBe("#   %%bash\n#   \\%% a");
+  });
+
+  it("escapes a comment in code that would read as a cell marker", () => {
+    expect(converted("# %%time\nx = 1\n#%% a\n#  %% b\n# \\%% c")).toBe(
+      "# \\%%time\nx = 1\n#\\%% a\n#  \\%% b\n# \\\\%% c",
+    );
+    expect(converted("!ls\n# %% a")).toBe("# !ls\n# \\%% a");
+    // Once, also where the line is commented out here.
+    expect(converted("x = 1\n%%time\n!echo a \\\n%% b")).toBe("x = 1\n# \\%%time\n# !echo a \\\n# \\%% b");
+    const source =
+      'x = 1  # %% a\n    # %% b\n# # %% c\n## %% d\n# 5 %% e\ntext = """\n# %% f\n"""\nf("%s"\n% """\n# %% g\n""")';
+    expect(converted(source)).toBe(source);
+  });
+
   it("keeps an empty notebook empty", () => {
     expect(notebookToScript([])).toBe("");
   });
@@ -53,6 +139,71 @@ describe("scriptToCells", () => {
       { cellType: "raw", source: "raw text" },
     ];
     expect(scriptToCells(notebookToScript(cells))).toEqual(cells);
+  });
+
+  it("reads a cell magic back as the cell it was", () => {
+    const cells = [
+      { cellType: "code", source: "%%bash\nfor f in *; do\n\n  echo $f # name\ndone" },
+      { cellType: "code", source: "%%time" },
+      { cellType: "code", source: "x = 1" },
+    ];
+    expect(scriptToCells(notebookToScript(cells))).toEqual(cells);
+  });
+
+  it("reads back lines that start with %%", () => {
+    for (const source of [
+      "```mermaid\n%% the flow\ngraph TD\n  %% indented\n```",
+      "%%",
+      "%% a\n\\%% b\n\\\\%% c",
+      "%% a\n\n# %% [markdown]\n# b",
+    ]) {
+      const cells = [
+        { cellType: "markdown", source },
+        { cellType: "raw", source },
+        { cellType: "code", source: `%%mermaid\n${source}` },
+        { cellType: "code", source: "x = 1" },
+      ];
+      expect(scriptToCells(notebookToScript(cells)), source).toEqual(cells);
+    }
+    expect(scriptToCells(notebookToScript([{ cellType: "code", source: "\n%%bash\necho hi" }]))).toEqual([
+      { cellType: "code", source: "%%bash\necho hi" },
+    ]);
+  });
+
+  it("reads back code with comments that look like cell markers", () => {
+    for (const source of [
+      "# %%time\nx = 1",
+      "# %%bash\n# rm -rf build",
+      "x = 1\n# %% [markdown]\ny = 2",
+      "#%% Load\nx = 1\n\n#  %% Plot\ny = 2",
+      "# %%",
+      "# \\%% a\n# \\\\%% b",
+      'text = """\n# %% a\n# \\%% b\n"""\n# %% c',
+      "x = [\n    1,\n# %% two\n    2,\n]",
+      `f("""a\n# \\%% b""", '''\n# %% c''')\n# %% d`,
+      'f("%s"\n% """\n# %% a\n# \\%% b\n""")\n# %% c',
+      'f("%s %s"\n%("""\n# \\%% a\n""", 1))',
+    ]) {
+      const cells = [
+        { cellType: "code", source },
+        { cellType: "markdown", source: "text" },
+        { cellType: "code", source: "z = 3" },
+      ];
+      expect(scriptToCells(notebookToScript(cells)), source).toEqual(cells);
+    }
+  });
+
+  it("reads a magic in the middle of a cell back as a comment", () => {
+    expect(scriptToCells(notebookToScript([{ cellType: "code", source: "x = 1\n%%time" }]))).toEqual([
+      { cellType: "code", source: "x = 1\n# %%time" },
+    ]);
+  });
+
+  it("keeps a marker written without a space after an empty cell", () => {
+    expect(scriptToCells("# %%\n# %%setup\nx = 1\n")).toEqual([
+      { cellType: "code", source: "" },
+      { cellType: "code", source: "x = 1" },
+    ]);
   });
 
   it("accepts #%% and md markers and keeps text before the first marker", () => {
@@ -75,6 +226,104 @@ describe("scriptToCells", () => {
     for (const marker of ["MD", "[md]", "markdown", "[Markdown]"]) {
       expect(scriptToCells(`# %% ${marker} Notes\n# hello`)).toEqual([{ cellType: "markdown", source: "hello" }]);
     }
+  });
+
+  it("reads a Markdown or raw cell written as a triple-quoted string", () => {
+    const cases: [string, string][] = [
+      ['"""\n# Title\n\n    # indented\n- item\n"""', "# Title\n\n    # indented\n- item"],
+      ["'''# Title\ntext'''", "# Title\ntext"],
+      ['\n"""One line"""\n\n', "One line"],
+      ['r"""\n$\\alpha$\n"""', "$\\alpha$"],
+      ['R"""\n$\\alpha$\n"""', "$\\alpha$"],
+      [`"""\n'''x''' and "q" and \\"""\n"""`, `'''x''' and "q" and \\"""`],
+      ['"""\nends with a backslash \\\n"""', "ends with a backslash \\"],
+      ['"""\n"""', ""],
+      ['""""""', ""],
+    ];
+    for (const kind of ["markdown", "raw"])
+      for (const [text, source] of cases)
+        expect(scriptToCells(`# %% [${kind}]\n${text}\n# %%\nx = 1\n`), text).toEqual([
+          { cellType: kind, source },
+          { cellType: "code", source: "x = 1" },
+        ]);
+    expect(scriptToCells('# %% [markdown]\r\n"""\r\n# Hi\r\n"""')).toEqual([{ cellType: "markdown", source: "# Hi" }]);
+  });
+
+  it("keeps a cell marker inside a quoted Markdown cell as its text", () => {
+    expect(
+      scriptToCells('# %% [markdown]\n"""\nStart a cell with\n# %%\n"""\n\n# %% [md]\n"""b"""\n# %%\nf()'),
+    ).toEqual([
+      { cellType: "markdown", source: "Start a cell with\n# %%" },
+      { cellType: "markdown", source: "b" },
+      { cellType: "code", source: "f()" },
+    ]);
+  });
+
+  it("leaves quotes that are not the whole Markdown cell", () => {
+    for (const source of [
+      '"""\na\n"""\nx = 1',
+      '"""\na\n""" + b',
+      '"""\na\n"""\n"""\nb\n"""',
+      'intro\n"""\na\n"""',
+      '"""\nnever closed',
+      '"text"',
+      'f"""\na\n"""',
+    ])
+      expect(scriptToCells(`# %% [markdown]\n${source}\n\n# %%\ny = 2`), source).toEqual([
+        { cellType: "markdown", source },
+        { cellType: "code", source: "y = 2" },
+      ]);
+    // The same quotes written as comments are the text of the cell.
+    expect(scriptToCells('# %% [markdown]\n# """\n# a\n# """')).toEqual([
+      { cellType: "markdown", source: '"""\na\n"""' },
+    ]);
+    expect(scriptToCells('# %%\n"""\n# doc\n"""')).toEqual([{ cellType: "code", source: '"""\n# doc\n"""' }]);
+  });
+
+  it("keeps a cell marker inside a string as code", () => {
+    for (const source of [
+      'text = """\n# %%\nx = 1\n"""\nprint(text)',
+      "text = '''\n# %% [markdown]\n# Title\n'''",
+      'text = f(r"""\n#%%\n""", 1)',
+      'text = """a""" + """\n# %%\n"""',
+      'text = """it\'s \\"""\n# %%\n"""',
+      `text = """\n'''\n# %%\n"""`,
+      "text = 'a \\\n# %%\nb'",
+    ]) {
+      const cells = [
+        { cellType: "code", source },
+        { cellType: "code", source: "y = 2" },
+      ];
+      expect(scriptToCells(`# %%\n${source}\n\n# %%\ny = 2`), source).toEqual(cells);
+      expect(scriptToCells(`${source}\n# %%\ny = 2`), source).toEqual(cells);
+      expect(scriptToCells(notebookToScript(cells)), source).toEqual(cells);
+    }
+  });
+
+  it("starts a cell after quotes that leave no string open", () => {
+    const next = 'def f():\n    """Doc.\n\n    More.\n    """';
+    for (const source of [
+      '# it is """',
+      'x = \'"""\'',
+      "x = 'it\\'s \"\"\"'",
+      'x = "" # """',
+      `x = """it's 'a"""`,
+      'print("a \\\nb", """c""")',
+      "x = [",
+      `!echo '"""' it's """`,
+    ])
+      expect(scriptToCells(`# %%\n${source}\n# %%\n${next}`), source).toEqual([
+        { cellType: "code", source },
+        { cellType: "code", source: next },
+      ]);
+    expect(scriptToCells('# %%\nx = """never closed\n# %%\ny = 2')).toEqual([
+      { cellType: "code", source: 'x = """never closed' },
+      { cellType: "code", source: "y = 2" },
+    ]);
+    expect(scriptToCells(`# %% [raw]\nuse """ here\n# %%\n${next}`)).toEqual([
+      { cellType: "raw", source: 'use """ here' },
+      { cellType: "code", source: next },
+    ]);
   });
 
   it("makes a script without markers one code cell", () => {

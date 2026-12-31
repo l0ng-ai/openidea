@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { languages } from "@codemirror/language-data";
 import { EditorState, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -17,6 +17,11 @@ import {
   typeFit,
   typeParts,
 } from "./smartCompletion";
+
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  Channel: (await import("@/test/channel")).TestChannel,
+}));
 
 const item = (label: string, kind: CompletionItem["kind"], doc?: string): CompletionItem =>
   ({
@@ -160,6 +165,23 @@ describe("smartItems", () => {
     const kept = await smartItems(attrs, "date", track, { ...opts, member: true, typed: "d" });
     expect(kept.items.map((i) => i.label)).toEqual(["due"]);
     expect(asked).toEqual(["due"]);
+  });
+
+  it("does not scan mentioned names for member lookups or Any / object", async () => {
+    const mentioned = vi.fn(() => opts.mentioned);
+    const attrs = [item("due", "field", "due: date")];
+    const member = await smartItems(attrs, "date", resolve, { ...opts, member: true, mentioned });
+    expect(member.items.map((i) => i.label)).toEqual(["due"]);
+    expect((await smartItems(items, "Any", resolve, { ...opts, mentioned })).items).toHaveLength(items.length);
+    expect((await smartItems(items, "object", resolve, { ...opts, mentioned })).items).toHaveLength(items.length);
+    expect(mentioned).not.toHaveBeenCalled();
+  });
+
+  it("scans mentioned names on demand for plain lookups", async () => {
+    const mentioned = vi.fn(() => new Set(["today"]));
+    const kept = await smartItems(items, "date | None", resolve, { ...opts, mentioned });
+    expect(mentioned).toHaveBeenCalledTimes(1);
+    expect(kept.items.map((i) => i.label)).toEqual(["today", "date", "None"]);
   });
 
   it("sends a few resolves at a time and stops once aborted", async () => {

@@ -12,7 +12,7 @@ import { tx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
 import { maybeEditorService, usePaneShown } from "@/workbench/contributions";
 import { EmptyState, FloatingToolbar, Spinner, SplitGroup, SplitHandle, SplitPanel, selectableText } from "@/ui";
-import { modeOf } from "../layoutModes";
+import { modeOf } from "@/workbench/layoutModes";
 import { ANCHOR_PREFIX, resolveLink, sanitizePreviewHtml } from "../markdown/render";
 import { createPreviewImageLoader } from "../previewImages";
 import { usePreviewSourcePath } from "../usePreviewSourcePath";

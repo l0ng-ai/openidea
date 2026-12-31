@@ -1,3 +1,4 @@
+import { backgroundRequestsBlocked, onBackgroundRequestsChange } from "@/platform/backgroundRequests";
 import { isCancelled, isTauri } from "@/platform/ipc";
 import { hostSupports } from "@/platform/hostCommands";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
@@ -111,7 +112,8 @@ export function installIncomingCheck(): () => void {
       available &&
       hasActiveRoots &&
       hasRemotes !== false &&
-      workflowSettings().vcs.git.incomingCheck !== "never"
+      workflowSettings().vcs.git.incomingCheck !== "never" &&
+      !backgroundRequestsBlocked()
     ) {
       timer = setTimeout(() => void check(), delay);
     }
@@ -156,6 +158,7 @@ export function installIncomingCheck(): () => void {
     else if (s.hasRemotes !== prev.hasRemotes && (s.hasRemotes === false || prev.hasRemotes === false)) restart();
   });
   const unsubMode = onWorkflowSettingsChange((w) => w.vcs.git.incomingCheck, restart);
+  const unsubBlocked = onBackgroundRequestsChange(restart);
   const unsubInterval = onWorkflowSettingsChange(
     (w) => w.vcs.git.incomingCheckInterval,
     () => {
@@ -170,6 +173,7 @@ export function installIncomingCheck(): () => void {
     void cancelIncomingCheck();
     unsubVcs();
     unsubMode();
+    unsubBlocked();
     unsubInterval();
   };
 }

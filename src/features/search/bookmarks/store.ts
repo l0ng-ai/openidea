@@ -10,16 +10,16 @@ import { openEditorPaths } from "@/editor/api";
 import { archiveDiskPath } from "@/platform/fileManager";
 import { movedPath, pendingFileMoves } from "@/platform/fileOps";
 import { call, commands, isErrorKind, isTauri, type FileMove } from "@/platform/ipc";
+import { clip, sanitizeLineMark, type LineMark } from "@/platform/lineMark";
 import { insideAnyOf } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { projectRelative } from "@/platform/projectRoots";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { loadJson, saveJson } from "../common/open";
 
-export interface Bookmark {
+/** A `lost` one is greyed out. */
+export interface Bookmark extends LineMark {
   path: string;
-  /** 0-based. */
-  line: number;
   /** Line text when the bookmark was set / last moved. */
   text: string;
   created: number;
@@ -55,6 +55,7 @@ const KEY_PREFIX = "openidea.bookmarks.v1:";
 const LISTS_PREFIX = "openidea.bookmarkLists.v1:";
 export const BOOKMARK_PREVIEW_KEY = "openidea.bookmarks.previewEnabled.v1";
 export const BOOKMARK_AUTOSCROLL_KEY = "openidea.bookmarks.autoscrollToSource.v1";
+export const BOOKMARK_GROUP_LINES_KEY = "openidea.bookmarks.groupLineBookmarks.v1";
 export const DEFAULT_LIST_ID = "default";
 
 // --- pure helpers -----------------------------------------------------------
@@ -63,15 +64,20 @@ export function sortBookmarks(list: readonly Bookmark[]): Bookmark[] {
   return [...list].sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line);
 }
 
+/** Whether `b` is what `a` points to: the bookmark of a line, or with `created` that one of several there. */
+export const isSameMark = (a: BookmarkTarget, b: BookmarkTarget) =>
+  a.path === b.path &&
+  a.line === b.line &&
+  !a.lost === !b.lost &&
+  (a.created === undefined || b.created === undefined || a.created === b.created);
+
 export function hasBookmark(list: readonly Bookmark[], path: string, line: number): boolean {
-  return list.some((b) => b.path === path && b.line === line);
+  return !!bookmarkAt(list, { path, line });
 }
 
-export function bookmarkAt(list: readonly Bookmark[], path: string, line: number): Bookmark | undefined {
-  return list.find((b) => b.path === path && b.line === line);
+export function bookmarkAt(list: readonly Bookmark[], target: LineTarget): Bookmark | undefined {
+  return list.find((b) => isSameMark(b, target));
 }
-
-const clip = (text: string) => text.trim().slice(0, 200);
 
 /** F3: removes the line's bookmark or adds one (`description`: the selected text, as IDEA). */
 export function toggleBookmark(
@@ -82,7 +88,7 @@ export function toggleBookmark(
   now = Date.now(),
   description?: string | null,
 ): Bookmark[] {
-  if (hasBookmark(list, path, line)) return list.filter((b) => !(b.path === path && b.line === line));
+  if (hasBookmark(list, path, line)) return list.filter((b) => !isSameMark(b, { path, line }));
   const b: Bookmark = { path, line, text: clip(text), created: now };
   if (description?.trim()) b.description = clip(description);
   return sortBookmarks([...list, b]);
@@ -102,7 +108,7 @@ export function assignMnemonic(
   description?: string,
   now = Date.now(),
 ): Bookmark[] {
-  const here = (b: Bookmark) => b.path === path && b.line === line;
+  const here = (b: Bookmark) => isSameMark(b, { path, line });
   const out = list.filter((b) => !here(b)).map((b) => (mnemonic && b.mnemonic === mnemonic ? withoutMnemonic(b) : b));
   const b: Bookmark = { ...(list.find(here) ?? { path, line, text: clip(text), created: now }) };
   if (mnemonic) b.mnemonic = mnemonic;
@@ -127,8 +133,8 @@ export function toggleMnemonic(
   text: string,
   mnemonic: string,
 ): Bookmark[] {
-  if (bookmarkAt(list, path, line)?.mnemonic === mnemonic)
-    return list.filter((b) => !(b.path === path && b.line === line));
+  if (bookmarkAt(list, { path, line })?.mnemonic === mnemonic)
+    return list.filter((b) => !isSameMark(b, { path, line }));
   return assignMnemonic(list, path, line, text, mnemonic);
 }
 
@@ -137,14 +143,9 @@ export function bookmarkByMnemonic(list: readonly Bookmark[], mnemonic: string):
 }
 
 /** Rename (F2 in the Bookmarks view): an empty description shows the line again. */
-export function describeBookmark(
-  list: readonly Bookmark[],
-  path: string,
-  line: number,
-  description: string,
-): Bookmark[] {
+export function describeBookmark(list: readonly Bookmark[], target: LineTarget, description: string): Bookmark[] {
   return list.map((b) => {
-    if (b.path !== path || b.line !== line) return b;
+    if (!isSameMark(b, target)) return b;
     const { description: _, ...rest } = b;
     return description.trim() ? { ...rest, description: clip(description) } : rest;
   });
@@ -192,6 +193,7 @@ function sanitize(raw: unknown): Bookmark[] {
           text: String(b.text ?? ""),
           created: Number(b.created) || 0,
         };
+        Object.assign(out, sanitizeLineMark(b));
         if (isMnemonic(b.mnemonic)) out.mnemonic = b.mnemonic;
         if (typeof b.description === "string" && b.description.trim()) out.description = b.description;
         if (typeof b.list === "string" && b.list) out.list = b.list;
@@ -298,18 +300,20 @@ export function deleteList(data: BookmarkData, id: string, fallbackName: string)
 }
 
 /** What a bookmark points to: a line (`path` + `line`), a file or a folder (`dir`). */
-export type BookmarkTarget = { path: string; line?: number; dir?: boolean };
+export type BookmarkTarget = { path: string; line?: number; dir?: boolean; lost?: boolean; created?: number };
+
+/** A line's bookmark, or a `lost` one that was there. */
+export type LineTarget = { path: string; line: number; lost?: boolean; created?: number };
 
 /** Tells a folder from a file with its path, which another branch can have. */
 export const targetKey = (b: BookmarkTarget) => (b.dir ? `${b.path}/` : b.path);
 
 export function moveBookmarks(data: BookmarkData, refs: readonly BookmarkTarget[], to: string): BookmarkData {
   if (!data.lists.some((l) => l.id === to)) return data;
-  const lines = new Set(refs.filter((r) => r.line !== undefined).map((r) => `${r.path}\u0000${r.line}`));
   const paths = new Set(refs.filter((r) => r.line === undefined).map(targetKey));
   return {
     ...data,
-    items: data.items.map((b) => (lines.has(`${b.path}\u0000${b.line}`) ? { ...b, list: to } : b)),
+    items: data.items.map((b) => (refs.some((r) => isSameMark(r, b)) ? { ...b, list: to } : b)),
     paths: data.paths.map((b) => (paths.has(targetKey(b)) ? { ...b, list: to } : b)),
   };
 }
@@ -339,6 +343,12 @@ export async function openBookmark(b: BookmarkTarget, open: () => unknown) {
 
 /** Bookmarks that another file's bookmark was moved onto: they stay when that file leaves again. */
 const covered = new WeakSet<object>();
+
+/** `next` replaces `b` in the list and is the same bookmark. */
+export function replaced<T extends object>(b: T, next: T): T {
+  if (covered.has(b)) covered.add(next);
+  return next;
+}
 
 /**
  * Files were renamed or moved: their bookmarks follow. Those of a missing file stay (IDEA's InvalidBookmark keeps its
@@ -418,22 +428,29 @@ const EMPTY: BookmarkData = {
 
 export const useBookmarks = create<BookmarksState>(() => ({ scope: null, missing: new Set(), ...EMPTY }));
 
-/** The tree's selection and expansion, shared with the toolbar; Editor Preview and Autoscroll to Source are remembered. */
+/** A line bookmark's key in the tree. */
+export const markKey = (b: Bookmark) => `b:${b.path}:${b.line}:${b.created}`;
+
+/** The tree's selection and expansion, shared with the toolbar; its view options are remembered. */
 export const useBookmarkTreeState = create<{
   selected: ReadonlySet<string>;
   expanded: ReadonlySet<string>;
   showPreview: boolean;
   autoscroll: boolean;
+  /** Line bookmarks are under their file (IDEA: on); off, they are directly in the list. */
+  groupLines: boolean;
 }>(() => ({
   selected: new Set(),
   expanded: new Set(),
   showPreview: loadJson(BOOKMARK_PREVIEW_KEY, false),
   autoscroll: loadJson(BOOKMARK_AUTOSCROLL_KEY, false),
+  groupLines: loadJson(BOOKMARK_GROUP_LINES_KEY, true),
 }));
 
 /** The Bookmarks tool window's ⋮ menu entries. */
 export function useBookmarksHeaderMenu(): MenuItem[] {
   const autoscroll = useBookmarkTreeState((s) => s.autoscroll);
+  const groupLines = useBookmarkTreeState((s) => s.groupLines);
   return [
     {
       id: "autoscroll",
@@ -443,6 +460,22 @@ export function useBookmarksHeaderMenu(): MenuItem[] {
         const enabled = !useBookmarkTreeState.getState().autoscroll;
         useBookmarkTreeState.setState({ autoscroll: enabled });
         saveJson(BOOKMARK_AUTOSCROLL_KEY, enabled);
+      },
+    },
+    {
+      id: "groupLines",
+      label: "Group Line Bookmarks by File",
+      checked: groupLines,
+      run: () => {
+        const { groupLines: grouped, selected, expanded } = useBookmarkTreeState.getState();
+        const enabled = !grouped;
+        // The selected bookmarks stay in view under their files.
+        const files = useBookmarks
+          .getState()
+          .items.filter((b) => enabled && selected.has(markKey(b)))
+          .map((b) => `f:${b.list}:${b.path}`);
+        useBookmarkTreeState.setState({ groupLines: enabled, expanded: new Set([...expanded, ...files]) });
+        saveJson(BOOKMARK_GROUP_LINES_KEY, enabled);
       },
     },
   ];
@@ -602,7 +635,7 @@ interface BookmarkPopupsState {
   /** ⌘F3: the Bookmarks popup. */
   list: boolean;
   /** Edit Description dialog (F2 in the Bookmarks view / popup). */
-  editing: { path: string; line: number } | null;
+  editing: LineTarget | null;
   /** New / rename bookmark list dialog; `then` receives the new list's id. */
   naming: { listId?: string; then?: (id: string) => void } | null;
 }

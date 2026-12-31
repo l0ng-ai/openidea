@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { foldable, indentUnit, matchBrackets, type LanguageSupport } from "@codemirror/language";
@@ -32,7 +32,13 @@ function type(doc: string, ch: string, support: LanguageSupport = html): string 
   const at = doc.indexOf("|");
   const v = new EditorView({ state: state(doc.replace("|", ""), support, at) });
   const insert = () => v.state.update(v.state.replaceSelection(ch), { userEvent: "input.type" });
-  if (!v.state.facet(EditorView.inputHandler).some((h) => h(v, at, at, ch, insert))) v.dispatch(insert());
+  // Closing a tag reads the tree of the typed text, and CodeMirror stops that parse after 20 ms.
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  try {
+    if (!v.state.facet(EditorView.inputHandler).some((h) => h(v, at, at, ch, insert))) v.dispatch(insert());
+  } finally {
+    now.mockRestore();
+  }
   const head = v.state.selection.main.head;
   const out = v.state.doc.toString();
   v.destroy();

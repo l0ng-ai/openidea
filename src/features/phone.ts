@@ -5,6 +5,7 @@
  */
 import { activate as editor } from "@/editor/core";
 import { activate as editorLsp } from "@/editor/lsp";
+import { holdRegistrations } from "@/platform/registryStore";
 import { activate as mcp } from "./mcp";
 import { activate as projectTrust } from "./project-trust";
 import { activate as app } from "./app";
@@ -44,6 +45,7 @@ import { activate as plots } from "./plots";
 import { activate as pythonConsole } from "./python-console";
 import { activate as django } from "./django";
 import { activate as jinja } from "./jinja";
+import { activate as editorconfig } from "./editorconfig";
 import { activate as pythonPackages } from "./python-packages";
 import { activate as web } from "./web";
 import { activate as analysis } from "./analysis";
@@ -116,6 +118,7 @@ const OTHERS: Array<[string, Activate]> = [
   ["python-console", pythonConsole],
   ["django", django],
   ["jinja", jinja],
+  ["editorconfig", editorconfig],
   ["python-packages", pythonPackages],
   ["web", web],
   ["analysis", analysis],
@@ -167,15 +170,20 @@ export function activatePhoneFeatures(): { dispose: () => void; start: (toolWind
   const started = new Set<string>();
   const disposers: Array<() => void> = [];
   const start = (list: Array<[string, Activate]>) => {
-    for (const [name, activate] of list) {
-      if (started.has(name)) continue;
-      started.add(name);
-      try {
-        const d = activate();
-        if (d) disposers.push(d);
-      } catch (e) {
-        console.error(`feature of ${name} failed to activate`, e);
+    const release = holdRegistrations();
+    try {
+      for (const [name, activate] of list) {
+        if (started.has(name)) continue;
+        started.add(name);
+        try {
+          const d = activate();
+          if (d) disposers.push(d);
+        } catch (e) {
+          console.error(`feature of ${name} failed to activate`, e);
+        }
       }
+    } finally {
+      release();
     }
   };
   start(STARTUP);

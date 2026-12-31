@@ -29,6 +29,7 @@ import { useRemote } from "@/platform/remote";
 import clsx from "clsx";
 import {
   Button,
+  Checkbox,
   copyText,
   Dialog,
   EditableCombo,
@@ -49,6 +50,8 @@ import { useSettingsForm } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { CliSignInDialog, type SignInTarget } from "@/workbench/CliSignInDialog";
 import { AgentCliInstall, AgentCliUpdate } from "./AgentCli";
+import { formatArgs, parseArgs } from "./agentArgs";
+import { formatAgentEnv, keepLineBreaks, parseAgentEnv } from "./agentEnv";
 import {
   approvalDefaults,
   cursorModelDefaults,
@@ -58,7 +61,7 @@ import {
 } from "./composerModel";
 import { findableById, typedModelSearch } from "./ConfigPickers";
 import { providerLogo, slugifyId } from "./model";
-import { useAgents } from "./store";
+import { saveHiddenProviders, useAgents } from "./store";
 import {
   DISTRIBUTION_LABEL,
   afterInstall,
@@ -183,7 +186,23 @@ export function agentStatus(
   return null;
 }
 
-function AgentItem({ agent, working, phone }: { agent: Agent; working: boolean; phone: boolean }) {
+function useHiddenProviders() {
+  const form = useSettingsForm();
+  const hidden = useAgents((s) => s.hiddenProviders);
+  return form.useExternal("agents.hiddenProviders", hidden, saveHiddenProviders);
+}
+
+function AgentItem({
+  agent,
+  working,
+  phone,
+  hidden,
+}: {
+  agent: Agent;
+  working: boolean;
+  phone: boolean;
+  hidden: boolean;
+}) {
   const status = agent.provider
     ? agentStatus(agent.provider, agent.registry)
     : registryUpdate(null, agent.registry)
@@ -193,6 +212,11 @@ function AgentItem({ agent, working, phone }: { agent: Agent; working: boolean; 
     <div className={clsx(styles.agentRow, !runnable(agent) && styles.agentMissing)}>
       <Icon name={agentLogo(agent)} size={16} />
       <span className={styles.agentName}>{agent.name}</span>{" "}
+      {hidden && (
+        <span className={styles.tag}>
+          <T>Hidden</T>
+        </span>
+      )}
       {working ? (
         <Spinner size={12} />
       ) : (
@@ -216,6 +240,7 @@ export function AgentList({
   registry: RegistryBackend;
   onChanged?: () => void;
 }) {
+  const hidden = useHiddenProviders();
   const [providers, setProviders] = useState<AgentProvider[] | null>(() => {
     if (backend !== tauriCommands) return null;
     if (cachedProviders) return cachedProviders;
@@ -517,7 +542,11 @@ export function AgentList({
           rowHeight={phone ? 44 : 28}
           sectionHeight={26}
           aria-label={tx("Agents")}
-          renderItem={(r) => <AgentItem phone={phone} agent={r as Agent} working={jobOf(r as Agent) != null} />}
+          renderItem={(r) =>
+            !isSection(r) && (
+              <AgentItem phone={phone} agent={r} working={jobOf(r) != null} hidden={hidden.value.includes(r.id)} />
+            )
+          }
         />
       ) : !providers ? (
         <div className={styles.loadingList}>
@@ -617,12 +646,13 @@ export function AgentList({
 }
 
 /** A titled separator over its indented rows: "Launch ─────────". */
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function Section({ title, children, action }: { title: string; children: ReactNode; action?: ReactNode }) {
   return (
     <section className={styles.section} aria-label={tx(title)}>
       <div className={styles.sectionTitle}>
         <T>{title}</T>
         <span aria-hidden className={styles.sectionRule} />
+        {action}
       </div>
       <div className={styles.sectionBody}>{children}</div>
     </section>
@@ -784,37 +814,6 @@ function Details({
       )}
     </section>
   );
-}
-
-/** Splits arguments on whitespace, honoring single and double quotes. */
-function parseArgs(text: string): string[] {
-  const out: string[] = [];
-  let current: string | null = null;
-  let quote: '"' | "'" | null = null;
-  for (const ch of text.trim()) {
-    if (quote) {
-      if (ch === quote) quote = null;
-      else current += ch;
-    } else if (ch === '"' || ch === "'") {
-      current ??= "";
-      quote = ch;
-    } else if (/\s/.test(ch)) {
-      if (current !== null) {
-        out.push(current);
-        current = null;
-      }
-    } else {
-      current = (current ?? "") + ch;
-    }
-  }
-  if (quote) throw new Error(tx("Close the quoted argument before applying."));
-  if (current !== null) out.push(current);
-  return out;
-}
-
-/** Quotes one argv token at a time; `parseArgs` can read the result without shell expansion. */
-function formatArgs(args: readonly string[]): string {
-  return args.map((arg) => (/^[\w./:=@%+,-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'"'"'`)}'`)).join(" ");
 }
 
 function CustomAgentModal({
@@ -1160,21 +1159,26 @@ function providerStatus(agent: AgentProvider): string {
 }
 
 /** Reload the executable choices when the provider settings refresh. */
-function useExecutables(backend: CommandsBackend, agent: AgentProvider): AgentExecutables | null {
-  const [found, setFound] = useState<{ agent: AgentProvider; executables: AgentExecutables } | null>(null);
+function useExecutables(backend: CommandsBackend, agent: AgentProvider, revision: number) {
+  const [found, setFound] = useState<{
+    agent: AgentProvider;
+    revision: number;
+    executables: AgentExecutables | null;
+  } | null>(null);
   const load = agent.commandEditable || (agent.id !== "copilot" && agent.canSignIn) ? backend.executables : undefined;
   useEffect(() => {
     if (!load) return;
     let live = true;
     load(agent.id).then(
-      (next) => live && setFound({ agent, executables: next }),
-      () => {},
+      (next) => live && setFound({ agent, revision, executables: next }),
+      () => live && setFound({ agent, revision, executables: null }),
     );
     return () => {
       live = false;
     };
-  }, [load, agent]);
-  return found?.agent === agent ? found.executables : null;
+  }, [load, agent, revision]);
+  if (!load) return null;
+  return found?.agent === agent && found.revision === revision ? found.executables : undefined;
 }
 
 /** The account Claude Code `agent` is signed in to, asked again on each `revision`; `null` until known. */
@@ -1223,6 +1227,7 @@ function ProviderSettings({
   onChanged?: () => void;
 }) {
   const form = useSettingsForm();
+  const hidden = useHiddenProviders();
   const host = useRemote((state) => state.session?.host);
   const [claudeRevision, setClaudeRevision] = useState(0);
   const recheckClaudeAccount = () => setClaudeRevision((n) => n + 1);
@@ -1266,16 +1271,16 @@ function ProviderSettings({
     onChanged?.();
     return value;
   });
-  const envBase = formatEnv(launchEnv(agent.env));
+  const envBase = formatAgentEnv(launchEnv(agent.env));
   const env = form.useExternal(`agents.${agent.id}.env`, envBase, async (draft) => {
-    const parsed = parseEnv(draft);
+    const parsed = keepLineBreaks(agent.env, parseEnv(draft));
     const account = agent.env[COPILOT_GITHUB_ACCOUNT_ENV];
     if (account) parsed[COPILOT_GITHUB_ACCOUNT_ENV] = account;
     await backend.setEnv(agent.id, parsed);
     await refresh();
     recheckClaudeAccount();
     onChanged?.();
-    return formatEnv(launchEnv(parsed));
+    return formatAgentEnv(launchEnv(parsed));
   });
   const saveIcon = (dark: boolean) => async (draft: string) => {
     const path = draft.trim();
@@ -1355,7 +1360,8 @@ function ProviderSettings({
     }
   }, [canSignInInIde]);
   const installCommand = value.trim() === current ? agent.cliInstallCommand : undefined;
-  const executables = useExecutables(backend, agent);
+  const qoder = canSignInInIde && ["qoder", "qodercn"].includes(agent.base ?? agent.id);
+  const executables = useExecutables(backend, agent, qoder ? authRevision : 0);
   const autoInstall = executables?.installs.find((install) => install.auto);
   const autoPath =
     autoInstall && (autoInstall.version ? `${autoInstall.path} (${autoInstall.version})` : autoInstall.path);
@@ -1407,7 +1413,7 @@ function ProviderSettings({
     (account.value === ""
       ? activeCopilotStatus.authenticated
       : activeCopilotStatus.ghInstalled && ghAccounts.some((entry) => entry.login === account.value));
-  const authGate: DefaultsAuthGate =
+  const copilotGate: DefaultsAuthGate =
     agent.id !== "copilot"
       ? "ready"
       : fetchCopilotStatus && !activeCopilotStatus && !copilotStatusLoaded
@@ -1416,10 +1422,25 @@ function ProviderSettings({
           ? "unauthenticated"
           : "ready";
   const previewGithubAccount = agent.id === "copilot" && account.value !== account.current ? account.value : undefined;
+  const signedIn = qoder ? executables?.signedIn : claudeAccount?.signedIn;
+  const authGate: DefaultsAuthGate =
+    qoder && executables === undefined ? "checking" : qoder && signedIn === false ? "unauthenticated" : copilotGate;
   const accountScope =
     agent.id === "copilot"
       ? `${account.value || `default:${activeCopilotStatus?.login ?? ""}`}:${authRevision}`
-      : "default";
+      : qoder
+        ? String(authRevision)
+        : undefined;
+  const accountCatalog = useAccountCatalog(
+    agent,
+    backend,
+    authGate,
+    accountScope,
+    previewGithubAccount,
+    qoder && authRevision > 0,
+  );
+  const checkingAccount =
+    authGate === "checking" || (authGate === "ready" && (accountCatalog === null || accountCatalog?.refreshing));
   return (
     <>
       {value.trim() === current && agent.installed && agent.canCheckCliUpdate && (
@@ -1474,7 +1495,7 @@ function ProviderSettings({
                     variant={activeCopilotStatus && !activeCopilotStatus.authenticated ? "primary" : "secondary"}
                     onClick={() => {
                       pendingAddAccountPrevLogins.current = null;
-                      setSignInTarget({ kind: "agent", id: agent.id, name: agent.name });
+                      setSignInTarget({ kind: "agent", id: agent.id, name: agent.name, baseId: agent.base });
                     }}
                   >
                     <T>Sign In…</T>
@@ -1508,7 +1529,25 @@ function ProviderSettings({
         </Section>
       ) : (
         (agent.loginHint || canSignInInIde) && (
-          <Section title="Sign In">
+          <Section
+            title="Sign In"
+            action={
+              qoder && (
+                <IconButton
+                  size="small"
+                  icon="refresh"
+                  title="Refresh sign-in status and models"
+                  disabled={checkingAccount}
+                  onClick={() => setAuthRevision((n) => n + 1)}
+                />
+              )
+            }
+          >
+            {qoder && executables !== undefined && (
+              <p className={styles.text} role="status">
+                {signedIn == null ? tx("Sign-in status unknown") : signedIn ? tx("Signed in") : tx("Not signed in")}
+              </p>
+            )}
             {claudeAccount?.signedIn && (
               <p className={clsx(styles.text, selectableText)}>{signedInText(claudeAccount)}</p>
             )}
@@ -1517,14 +1556,14 @@ function ProviderSettings({
                 <Button
                   ref={signIn}
                   size="small"
-                  variant={claudeAccount?.signedIn ? "secondary" : "primary"}
+                  variant={signedIn ? "secondary" : "primary"}
                   disabled={!canSignInInIde}
                   onClick={() => {
                     pendingAddAccountPrevLogins.current = null;
-                    setSignInTarget({ kind: "agent", id: agent.id, name: agent.name });
+                    setSignInTarget({ kind: "agent", id: agent.id, name: agent.name, baseId: agent.base });
                   }}
                 >
-                  {claudeAccount?.signedIn ? <T>Switch account…</T> : <T>Sign In…</T>}
+                  {signedIn ? <T>Switch account…</T> : <T>Sign In…</T>}
                 </Button>
               )}
               {(agent.loginHint || loginProgram || signInWithEnvironment) && (
@@ -1548,11 +1587,21 @@ function ProviderSettings({
         )
       )}
       <Section title="New Tasks">
+        <Checkbox
+          label="Show in agent pickers"
+          checked={!hidden.value.includes(agent.id)}
+          disabled={hidden.saving}
+          onChange={(show) =>
+            hidden.set(show ? hidden.value.filter((id) => id !== agent.id) : [...hidden.value, agent.id].sort())
+          }
+        />
         <AgentDefaults
+          key={qoder ? authRevision : undefined}
           agent={agent}
           backend={backend}
           authGate={authGate}
-          accountScope={accountScope}
+          accountScope={accountScope ?? "default"}
+          accountCatalog={accountCatalog}
           previewGithubAccount={previewGithubAccount}
         />
       </Section>
@@ -1712,6 +1761,11 @@ function ProviderSettings({
               });
               return;
             }
+            if (qoder) {
+              setAuthRevision((n) => n + 1);
+              onChanged?.();
+              return;
+            }
             recheckClaudeAccount();
             void refresh().catch((e: unknown) => setError(errorText(e)));
             onChanged?.();
@@ -1740,24 +1794,7 @@ function ProviderSettings({
   );
 }
 
-/** `NAME=value` pairs separated by `;` or new lines. */
-function parseEnv(text: string): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const raw of text.split(/[;\n]/)) {
-    const pair = raw.trim();
-    if (!pair) continue;
-    const eq = pair.indexOf("=");
-    const key = eq < 0 ? "" : pair.slice(0, eq).trim();
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error(tx`Expected NAME=value: ${pair}`);
-    env[key] = pair.slice(eq + 1).trim();
-  }
-  return env;
-}
-
-const formatEnv = (env: Record<string, string>) =>
-  Object.entries(env)
-    .map(([k, v]) => `${k}=${v}`)
-    .join("; ");
+const parseEnv = (text: string) => parseAgentEnv(text, (pair) => new Error(tx`Expected NAME=value: ${pair}`));
 
 /** Login hints are plain text with optional backtick-delimited command spans. */
 function LoginHint({ text }: { text: string }) {
@@ -1828,17 +1865,84 @@ type DefaultsAuthGate = "checking" | "unauthenticated" | "ready";
 const isCatalogAuthError = (message: string | null | undefined): boolean =>
   !!message && /sign in required|authentication|not authenticated|unauthorized|not logged in/i.test(message);
 
+/** The Settings window may not receive catalog events. Follow the initial snapshot until discovery finishes. */
+function useAccountCatalog(
+  agent: AgentProvider,
+  backend: CommandsBackend,
+  authGate: DefaultsAuthGate,
+  accountScope: string | undefined,
+  previewGithubAccount: string | undefined,
+  force: boolean,
+) {
+  const refreshModels = backend.refreshModels;
+  const previewCopilotModels = backend.previewCopilotModels;
+  const enabled =
+    agent.installed &&
+    accountScope !== undefined &&
+    !!(refreshModels || (agent.id === "copilot" && previewCopilotModels));
+  const [result, setResult] = useState<{ agent: AgentProvider; scope: string; catalog: AgentModelCatalog } | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (!enabled || authGate !== "ready") return;
+    const load =
+      previewGithubAccount !== undefined && previewCopilotModels
+        ? () => previewCopilotModels(previewGithubAccount, null)
+        : refreshModels
+          ? (reload: boolean) => (reload ? refreshModels(agent.id, null, true) : refreshModels(agent.id, null))
+          : null;
+    if (!load) return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const poll = async (reload = false) => {
+      try {
+        const next = await load(reload);
+        if (!live) return;
+        setResult({ agent, scope: accountScope, catalog: next });
+        if (next.refreshing) {
+          timer = setTimeout(() => void poll(), MODEL_SETTINGS_POLL_MS);
+        }
+      } catch (e) {
+        if (!live) return;
+        setResult({
+          agent,
+          scope: accountScope,
+          catalog: {
+            provider: agent.id,
+            config: [],
+            thoughtLevels: {},
+            refreshing: false,
+            refreshedAtMs: null,
+            retryAtMs: null,
+            error: errorText(e),
+          },
+        });
+      }
+    };
+    void poll(force);
+    return () => {
+      live = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [agent, authGate, enabled, previewCopilotModels, previewGithubAccount, force, refreshModels, accountScope]);
+  if (!enabled) return undefined;
+  return result?.agent === agent && result.scope === accountScope ? result.catalog : null;
+}
+
 function AgentDefaults({
   agent,
   backend,
   authGate,
   accountScope,
+  accountCatalog: scopedAccountCatalog,
   previewGithubAccount,
 }: {
   agent: AgentProvider;
   backend: CommandsBackend;
   authGate: DefaultsAuthGate;
   accountScope: string;
+  accountCatalog: AgentModelCatalog | null | undefined;
   previewGithubAccount?: string;
 }) {
   const form = useSettingsForm();
@@ -1849,69 +1953,10 @@ function AgentDefaults({
   const typedModels = agent.acceptsAnyModel ? (allTyped[agent.id] ?? []) : null;
   const refreshModels = backend.refreshModels;
   const previewCopilotModels = backend.previewCopilotModels;
-  const needsAccountCatalog = agent.id === "copilot" && agent.installed && !!(refreshModels || previewCopilotModels);
+  const needsAccountCatalog = scopedAccountCatalog !== undefined;
   const scopeKey = `${agent.id}:${accountScope}`;
-
   const storeCatalog = useAgents((s) => s.modelCatalogs.get(agent.id));
-  const [catalogByScope, setCatalogByScope] = useState<Record<string, AgentModelCatalog>>({});
   const [fetchedByScope, setFetchedByScope] = useState<Record<string, AgentModelCatalog>>({});
-  const scopedAccountCatalog = catalogByScope[scopeKey] ?? null;
-  const scopedAccountSettled =
-    scopedAccountCatalog !== null &&
-    !scopedAccountCatalog.refreshing &&
-    (scopedAccountCatalog.refreshedAtMs !== null || scopedAccountCatalog.error !== null);
-
-  useEffect(() => {
-    if (!needsAccountCatalog || authGate !== "ready" || scopedAccountSettled) return;
-    const load =
-      previewGithubAccount !== undefined && previewCopilotModels
-        ? () => previewCopilotModels(previewGithubAccount, null)
-        : refreshModels
-          ? () => refreshModels(agent.id, null)
-          : null;
-    if (!load) return;
-    let live = true;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const poll = async () => {
-      try {
-        const next = await load();
-        if (!live) return;
-        setCatalogByScope((prev) => ({ ...prev, [scopeKey]: next }));
-        if (next.refreshing) {
-          timer = setTimeout(() => void poll(), MODEL_SETTINGS_POLL_MS);
-        }
-      } catch (e) {
-        if (!live) return;
-        setCatalogByScope((prev) => ({
-          ...prev,
-          [scopeKey]: {
-            provider: agent.id,
-            config: [],
-            thoughtLevels: {},
-            refreshing: false,
-            refreshedAtMs: null,
-            retryAtMs: null,
-            error: errorText(e),
-          },
-        }));
-      }
-    };
-    void poll();
-    return () => {
-      live = false;
-      if (timer) clearTimeout(timer);
-    };
-  }, [
-    agent.id,
-    authGate,
-    needsAccountCatalog,
-    previewCopilotModels,
-    previewGithubAccount,
-    refreshModels,
-    scopeKey,
-    scopedAccountSettled,
-  ]);
-
   const scopedFetchedCatalog = fetchedByScope[scopeKey] ?? null;
   const catalog = scopedFetchedCatalog ?? scopedAccountCatalog ?? (needsAccountCatalog ? undefined : storeCatalog);
   const effectiveAgent = useMemo<AgentProvider>(() => {
@@ -2010,7 +2055,11 @@ function AgentDefaults({
     );
   }
   if (needsAccountCatalog && scopedAccountCatalog?.refreshedAtMs == null && scopedAccountCatalog?.error) {
-    return <p className={styles.error}>{scopedAccountCatalog.error}</p>;
+    return (
+      <p className={styles.error} role="alert">
+        {scopedAccountCatalog.error}
+      </p>
+    );
   }
   if (!options.length)
     return (
@@ -2041,6 +2090,9 @@ function AgentDefaults({
   };
   return (
     <div className={styles.form}>
+      {scopedAccountCatalog?.error && (
+        <p className={styles.rowHint} role="alert">{tx`Could not refresh models: ${scopedAccountCatalog.error}`}</p>
+      )}
       {options.map((o) => {
         const fallback = o.values.find((v) => v.value === o.current)?.name;
         const agentDefault = o.defaultValue ?? o.current;

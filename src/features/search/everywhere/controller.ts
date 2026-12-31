@@ -22,10 +22,13 @@ import type {
   EndpointEntry,
   SettingsSearchEntry,
 } from "@/workbench/contributions";
+import { isAbsolutePath } from "@/platform/paths";
 import { isClassFile } from "@/platform/classFiles";
+import { layoutAlternative } from "@/platform/keyboardLayout";
 import { archiveDiskPath } from "@/platform/fileManager";
 import { basename } from "../common/open";
 import { parseLocationQuery } from "../common/query";
+import { calculatorItem } from "./calculator";
 import { matchRoutes } from "./routes";
 import { passesFilter, type ResolvedFilter } from "./filters";
 import {
@@ -58,7 +61,9 @@ export interface SeDeps {
   findFiles(query: string, limit: number): Promise<FileMatch[]>;
   /** Directories by name or path (`relPath` ending in `/`), listed with the files. */
   findDirs?(query: string, limit: number): Promise<FileMatch[]>;
-  /** Entries of the External Libraries archives, for "Include non-project items". */
+  /** The file an absolute or `~/` path names, in the project or not. */
+  fileAt?(path: string): Promise<string | null>;
+  /** Files of the External Libraries, archives and folders, for "Include non-project items". */
   findLibraryFiles?(query: string, limit: number): Promise<FileMatch[]>;
   /** Files outside the project index listed with its matches (Scratches). */
   outsideFiles?(): Promise<OutsideFile[]>;
@@ -71,6 +76,8 @@ export interface SeDeps {
   cancel(request: RequestId): void;
   nextRequestId(): RequestId;
   actions(): readonly Action[];
+  /** Actions registered for an exact, case-sensitive abbreviation (Keymap › Add Abbreviation). */
+  abbreviations?(abbreviation: string): readonly string[] | undefined;
   isEnabled(a: Action): boolean;
   recentFiles(): Promise<string[]>;
   recentActions(): readonly string[];
@@ -123,7 +130,7 @@ export function sectionLimit(tab: SeTab, section: SectionId, extra: number): num
 const byScore = (a: { m: FileMatch; folder: boolean }, b: { m: FileMatch; folder: boolean }) =>
   b.m.score - a.m.score || Number(a.folder) - Number(b.folder);
 
-const LITERAL_SECTIONS: ReadonlySet<SectionId> = new Set(["endpoints", "actions", "text"]);
+const LITERAL_SECTIONS: ReadonlySet<SectionId> = new Set(["calculator", "endpoints", "actions", "text"]);
 
 export class SeController {
   private gen = 0;
@@ -174,7 +181,8 @@ export class SeController {
     // `File.kt:42` is a location only where a result opens at it; text, actions,
     // endpoints and plugin categories match the query as typed (`localhost:8080`).
     const raw = req.query.trim();
-    const directoriesOnly = (req.tab === "all" || req.tab === "files") && raw.endsWith("/") && text.length > 1;
+    const directoriesOnly =
+      (req.tab === "all" || req.tab === "files") && parsed.line === null && text.length > 1 && text.endsWith("/");
     const queryOf = (id: SectionId) => (LITERAL_SECTIONS.has(id) || isCustomTab(id) ? raw : text);
     const wanted =
       isCustomTab(req.tab) && !this.deps.categories?.().some((c) => c.id === req.tab)
@@ -363,6 +371,11 @@ export class SeController {
           this.set(id, gen, items, false, false);
           break;
         }
+        case "calculator": {
+          const item = calculatorItem(text);
+          this.set(id, gen, item ? [item] : [], false, false);
+          break;
+        }
         case "files": {
           const scope = this.scopeFilter(req);
           const filter = req.filter;
@@ -409,18 +422,32 @@ export class SeController {
             if (!libraries || !query || !this.isLive(id, gen)) return matches;
             show(matches, true);
             const found = await libraries.call(this.deps, query, want).catch((): FileMatch[] => []);
-            const library: Match[] = (keep ? found.filter((m) => keep(m.path)) : found).map((m) => ({
-              m,
-              folder: false,
-              archive: basename(archiveDiskPath(m.path)),
-            }));
+            // A library folder may be part of the project, such as a virtualenv that is not excluded.
+            const listed = new Set(matches.map((e) => e.m.path));
+            const library: Match[] = found
+              .filter((m) => !listed.has(m.path) && (!keep || keep(m.path)))
+              .map((m) => {
+                const disk = archiveDiskPath(m.path);
+                return { m, folder: false, ...(disk === m.path ? {} : { archive: basename(disk) }) };
+              });
             // Ranked with the project's files (theirs first on equal scores); `.class` entries after every other file.
             const isClass = (e: Match) => isClassFile(e.m.path);
             return [...matches, ...library.filter((e) => !isClass(e))].sort(byScore).concat(library.filter(isClass));
           };
           let matches = await withLibraries(text, await search(text));
+          const alternate = layoutAlternative(text);
+          if (alternate && this.isLive(id, gen)) {
+            const seen = new Set(matches.map((entry) => entry.m.path));
+            const viaLayout = (await search(alternate)).filter((entry) => !seen.has(entry.m.path));
+            if (viaLayout.length) matches = [...matches, ...viaLayout];
+          }
           const bare = matches.length ? null : withoutWildcards(text, this.deps.root());
           if (bare !== null && this.isLive(id, gen)) matches = await withLibraries(bare, await search(bare));
+          if (this.deps.fileAt && (isAbsolutePath(text) || text.startsWith("~/")) && this.isLive(id, gen)) {
+            const path = await this.deps.fileAt(text).catch(() => null);
+            if (path && (!keep || keep(path)) && !matches.some((e) => e.m.path === path))
+              matches = [{ m: { path, relPath: path, score: 0, indices: [] }, folder: false }, ...matches];
+          }
           show(matches, false);
           break;
         }
@@ -444,6 +471,7 @@ export class SeController {
             isEnabled: (a) => this.deps.isEnabled(a),
             recent: this.deps.recentActions(),
             includeDisabled: req.includeDisabled,
+            abbreviations: this.deps.abbreviations,
           });
           if (!this.deps.settings || !text) {
             this.set(id, gen, hits.slice(0, limit), hits.length > limit, false);
@@ -469,7 +497,16 @@ export class SeController {
   /** Project endpoints by request path (`/menu/search`), ranked in memory. */
   private async startEndpoints(id: SectionId, gen: number, text: string, limit: number, req: SeRequest) {
     const routes = (await this.deps.routes?.().catch((): EndpointEntry[] => [])) ?? [];
-    const { items, hasMore } = matchRoutes(routes, text, limit);
+    const typed = matchRoutes(routes, text, limit);
+    let items = typed.items;
+    let hasMore = typed.hasMore;
+    const alternate = layoutAlternative(text);
+    if (alternate) {
+      const layout = matchRoutes(routes, alternate, limit);
+      const seen = new Set(items.map((item) => item.key));
+      items = [...items, ...layout.items.filter((item) => !seen.has(item.key))];
+      hasMore = hasMore || layout.hasMore;
+    }
     const keep = this.scopeFilter(req);
     this.set(id, gen, keep ? items.filter((i) => keep(i.path)) : items, hasMore, false);
   }
@@ -488,6 +525,8 @@ export class SeController {
     const fetch = filter ? limit * 4 + 1 : opts.excludeTypes ? limit * 2 + 1 : limit + 1;
     let index: SymbolMatch[] = [];
     let lsp: WorkspaceSymbol[] = [];
+    let indexLayout: SymbolMatch[] = [];
+    let lspLayout: WorkspaceSymbol[] = [];
     let indexDone = false;
     let lspDone = !this.deps.workspaceSymbols;
     const keep = this.scopeFilter(req);
@@ -496,26 +535,30 @@ export class SeController {
       items.filter((i) => (!keep || keep(i.path)) && (!filter || passesFilter(filter, i.path, i.symbolKind)));
     // As Files does: when nothing is shown for the query as typed, search again without its `*` wildcards.
     const bare = withoutWildcards(text);
+    const alternate = layoutAlternative(text);
     const shows = (idx: readonly SymbolMatch[], srv: readonly WorkspaceSymbol[]) =>
       shown(mergeSymbols(idx, srv, text, mergeOpts).items).length > 0;
     let indexBare: SymbolMatch[] | null = null;
     const publish = () => {
-      let used = index;
-      let merged = mergeSymbols(index, lsp, text, mergeOpts);
+      const merged = mergeSymbols(index, lsp, text, mergeOpts);
       let passed = shown(merged.items);
+      let more = merged.hasMore || index.length >= fetch;
+      let queryUsed = text;
       if (!passed.length && bare !== null) {
-        used = indexBare ?? index;
-        merged = mergeSymbols(used, lsp, bare, mergeOpts);
-        passed = shown(merged.items);
+        const used = indexBare ?? index;
+        const bareMerged = mergeSymbols(used, lsp, bare, mergeOpts);
+        passed = shown(bareMerged.items);
+        more = bareMerged.hasMore || used.length >= fetch;
+        queryUsed = bare;
+      }
+      if (alternate && queryUsed === text) {
+        const layoutMerged = mergeSymbols(indexLayout, lspLayout, alternate, mergeOpts);
+        const seen = new Set(passed.map((item) => item.key));
+        passed = [...passed, ...shown(layoutMerged.items).filter((item) => !seen.has(item.key))];
+        more = more || layoutMerged.hasMore || indexLayout.length >= fetch;
       }
       const items = filter ? passed.slice(0, limit) : passed;
-      this.set(
-        id,
-        gen,
-        items,
-        merged.hasMore || used.length >= fetch || passed.length > items.length,
-        !(indexDone && lspDone),
-      );
+      this.set(id, gen, items, more || passed.length > items.length, !(indexDone && lspDone));
     };
     const ws = this.deps.workspaceSymbols;
     // Servers match names, not `Class::method`: ask for the name and filter by container.
@@ -528,6 +571,7 @@ export class SeController {
               !shows([], r) &&
               (splitSymbolQuery(bare).name || bare) !== (splitSymbolQuery(text).name || text);
             lsp = retry && this.isLive(id, gen) ? [...r, ...(await askServer(bare).catch(() => []))] : r;
+            if (alternate && this.isLive(id, gen)) lspLayout = await askServer(alternate).catch(() => []);
           })
           .catch(() => {
             /* no language server / cancelled */
@@ -537,13 +581,15 @@ export class SeController {
             if (indexDone) publish();
           })
       : Promise.resolve();
-    try {
-      index = await this.deps.findSymbols(text, typesOnly ? "types" : "all", fetch);
-      if (bare !== null && !shows(index, []) && this.isLive(id, gen))
-        indexBare = await this.deps.findSymbols(bare, typesOnly ? "types" : "all", fetch);
-    } catch {
-      index = [];
-    }
+    const kind = typesOnly ? "types" : "all";
+    const [primary, viaLayout] = await Promise.all([
+      this.deps.findSymbols(text, kind, fetch).catch((): SymbolMatch[] => []),
+      alternate ? this.deps.findSymbols(alternate, kind, fetch).catch((): SymbolMatch[] => []) : Promise.resolve([]),
+    ]);
+    index = primary;
+    indexLayout = viaLayout;
+    if (bare !== null && !shows(index, []) && this.isLive(id, gen))
+      indexBare = await this.deps.findSymbols(bare, kind, fetch).catch(() => []);
     indexDone = true;
     publish();
     await lspPromise;

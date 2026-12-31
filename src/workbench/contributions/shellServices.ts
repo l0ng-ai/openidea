@@ -54,7 +54,7 @@ export interface NotificationService {
      * silence what the IDE reports on its own, not the answer to a request.
      */
     userInitiated?: boolean;
-    /** Skip the chime even when "Play sound" is on (e.g. native OS sound already played). */
+    /** Skip the chime, and the OS notification's sound, even when "Play sound" is on (another sound was played). */
     silent?: boolean;
     /**
      * Set to false to keep it inside the IDE: no OS notification (or the dock badge that comes
@@ -214,6 +214,9 @@ export interface CommitService {
   /** Replaces the message if the draft is still at `revision`; false when it changed. */
   setMessage(revision: number, message: string): boolean;
 }
+
+/** An independent commit message field can supply its own diff and draft revision. */
+export type CommitMessageTarget = Pick<CommitService, "changes" | "revision" | "setMessage">;
 
 export interface CommitChanges {
   /** The draft's revision the diff was read at, for `CommitService.setMessage`. */

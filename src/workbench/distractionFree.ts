@@ -12,7 +12,7 @@
  */
 import { create } from "zustand";
 import { registerAction, type Action } from "@/platform/actions";
-import { setContext } from "@/platform/context";
+import { getContext, setContext } from "@/platform/context";
 import { shortcutLabel } from "@/platform/keymap";
 import { expireNotification, isMuted, notify } from "./notificationStore";
 import { enterDistractionFreeLayout, exitDistractionFreeLayout, useToolWindowLayout } from "./toolwindows/store";
@@ -91,7 +91,8 @@ export function setDistractionFree(active: boolean) {
   writeStored(active);
   hintPending = active;
   if (active) enterDistractionFreeLayout();
-  else exitDistractionFreeLayout();
+  // Presentation Mode hides the same tool windows.
+  else if (!getContext().presentationMode) exitDistractionFreeLayout();
   if (active) showHint();
   else expireNotification(DISTRACTION_FREE_HINT_KEY);
 }

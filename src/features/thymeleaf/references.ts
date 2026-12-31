@@ -12,7 +12,7 @@ export type ThymeleafReference =
 const ATTRIBUTE = /\b(?:th:|data-th-)([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 /** Attributes whose whole value may be a fragment expression without `~{…}`. */
 const FRAGMENT_ATTRIBUTES = new Set(["replace", "insert", "include", "substituteby"]);
-const TEMPLATE_NAME = /^(?:[\w.-]+\/)*[\w.-]+$/;
+const TEMPLATE_NAME = /^\/?(?:[\w.-]+\/)*[\w.-]+$/;
 
 interface Region {
   text: string;
@@ -129,24 +129,6 @@ export function templatesRoot(path: string): string | null {
   return nearest >= 0 ? path.slice(0, nearest + "/templates".length) : null;
 }
 
-/**
- * The message bundles (`messages`, `i18n/messages`) of Spring's `spring.messages.basename`
- * in `application.properties` / `.yml` text; `messages` when it is not set.
- */
-export function messageBasenames(application: string): string[] {
-  const flat = /^[ \t]*spring\.messages\.basename[ \t]*[=:][ \t]*(.+)$/m.exec(application);
-  const nested = /^[ \t]*messages:[ \t]*\r?\n[ \t]+basename:[ \t]*(.+)$/m.exec(application);
-  const value = (flat?.[1] ?? nested?.[1])?.trim().replace(/^["']|["']$/g, "");
-  if (!value) return ["messages"];
-  const bases = value.split(",").map((b) =>
-    b
-      .trim()
-      .replace(/^classpath\*?:\/?/, "")
-      .replace(/\./g, "/"),
-  );
-  return bases.filter(Boolean);
-}
-
 /** Whether the file named `file` belongs to the bundle `base` (`messages.properties`, `messages_zh_CN.properties`). */
 export function inBundle(file: string, base: string): boolean {
   const name = base.slice(base.lastIndexOf("/") + 1);
@@ -156,15 +138,33 @@ export function inBundle(file: string, base: string): boolean {
 /** Extensions Thymeleaf's resolver adds no `.html` suffix to (`ContentTypeUtils.hasRecognizedFileExtension`). */
 const RECOGNIZED_EXTENSION = /\.(?:html?|xhtml|xml|rss|atom|js|json|css|txt)$/i;
 
-/** The file a template name resolves to under the templates `root`. */
-export function templatePath(root: string, template: string): string {
-  return `${root}/${template}${RECOGNIZED_EXTENSION.test(template) ? "" : ".html"}`;
+/** Where Spring's template resolver looks: a template's path is `prefix`, its name and `suffix`. */
+export interface TemplateLocation {
+  prefix: string;
+  suffix: string;
 }
 
-const SPRING_TEMPLATES = "/src/main/resources/templates/";
+/** The file a template name resolves to in `location`. */
+export function templatePath({ prefix, suffix }: TemplateLocation, template: string): string {
+  const name = prefix.endsWith("/") ? template.replace(/^\//, "") : template;
+  return `${prefix}${name}${RECOGNIZED_EXTENSION.test(name) ? "" : suffix}`;
+}
+
+const RESOURCES = "/src/main/resources";
+
+/** The classpath folder `path` belongs to: `src/main/resources`, else the one with the nearest `templates` folder. */
+export function resourcesRoot(path: string): string | null {
+  const spring = path.lastIndexOf(`${RESOURCES}/`);
+  if (spring >= 0) return path.slice(0, spring + RESOURCES.length);
+  const templates = templatesRoot(path);
+  return templates && templates.slice(0, templates.lastIndexOf("/"));
+}
+
 export interface ApplicationConfig {
   properties: string;
   yaml: string[];
+  /** The texts of the `application-<profile>` files. */
+  profiles?: { properties: string; yaml: string[] };
 }
 
 function commentRanges(text: string): Array<readonly [number, number]> {
@@ -181,28 +181,130 @@ function commentRanges(text: string): Array<readonly [number, number]> {
   return out;
 }
 
-function customTemplateLocation({ properties, yaml }: ApplicationConfig): boolean {
-  if (/^[ \t]*spring\.thymeleaf\.(?:prefix|suffix)(?:[ \t=:\r]|$)/m.test(properties)) return true;
-  return yaml.some((document) => {
-    const parents: { indent: number; key: string }[] = [];
-    for (const raw of document.split("\n")) {
-      const line = raw.trim();
-      if (!line || line.startsWith("#")) continue;
-      if (line === "---" || line.startsWith("--- #")) {
-        parents.length = 0;
-        continue;
-      }
-      const indent = raw.length - raw.trimStart().length;
-      while (parents.length && parents[parents.length - 1]!.indent >= indent) parents.pop();
-      const key = /^([\w.-]+)[ \t]*:/.exec(line)?.[1] ?? "";
-      if (parents.length <= 2) {
-        const path = [...parents.map((parent) => parent.key), key].join(".");
-        if (path === "spring.thymeleaf.prefix" || path === "spring.thymeleaf.suffix") return true;
-      }
-      parents.push({ indent, key });
+/**
+ * The dotted path and the text after `key:` of each block mapping entry of a YAML file, down to
+ * four levels; an item of a block list comes with the path of its list, a `---` with an empty path.
+ */
+function* yamlEntries(document: string): Generator<{ path: string; value: string }> {
+  const parents: { indent: number; key: string }[] = [];
+  for (const raw of document.split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    if (line === "---" || line.startsWith("--- #")) {
+      parents.length = 0;
+      yield { path: "", value: "" };
+      continue;
     }
-    return false;
-  });
+    const indent = raw.length - raw.trimStart().length;
+    const item = /^-[ \t]+(.*)$/.exec(line);
+    // A list may sit at the indent of its own key.
+    const inside = (parent: { indent: number; key: string }) =>
+      parent.indent < indent || (item !== null && parent.indent === indent && parent.key !== "");
+    while (parents.length && !inside(parents[parents.length - 1]!)) parents.pop();
+    const entry = /^([\w.-]+)[ \t]*:(.*)$/.exec(line);
+    const key = item ? "" : (entry?.[1] ?? "");
+    if (parents.length <= 3 && (item || key)) {
+      const path = parents.map((parent) => parent.key);
+      if (key) path.push(key);
+      yield { path: path.join("."), value: (item?.[1] ?? entry?.[2] ?? "").trim() };
+    }
+    parents.push({ indent, key });
+  }
+}
+
+/** A YAML scalar or one-line `[a, b]` without its quotes and trailing comment; list items are joined with `,`. */
+function yamlScalar(value: string): string {
+  const list = /^\[([^\]]*)\]/.exec(value);
+  if (list)
+    return list[1]!
+      .split(",")
+      .map((item) => yamlScalar(item.trim()))
+      .join(",");
+  const quoted = /^(?:"([^"]*)"|'([^']*)')/.exec(value);
+  return quoted ? (quoted[1] ?? quoted[2]!) : value.replace(/(?:^|[ \t]+)#.*$/, "");
+}
+
+/** The values `key` is given in a `.properties` file, continuation lines joined. */
+function propertyValues(properties: string, key: string): string[] {
+  const entry = new RegExp(`^[ \\t]*${escape(key)}(?:[ \\t]*[=:]|[ \\t]|$)((?:.*\\\\\\r?\\n)*.*)$`, "gm");
+  return [...properties.matchAll(entry)].map((m) => m[1]!.replace(/\\\r?\n[ \t]*/g, "").trim());
+}
+
+/**
+ * The message bundles (`messages`, `i18n/messages`) of Spring's `spring.messages.basename`
+ * in the application config; `messages` when it is not set.
+ */
+export function messageBasenames({ properties, yaml }: ApplicationConfig): string[] {
+  let value = (propertyValues(properties, "spring.messages.basename")[0] ?? "").replace(/^["']|["']$/g, "");
+  for (const document of yaml) {
+    if (value) break;
+    const items: string[] = [];
+    for (const entry of yamlEntries(document)) {
+      if (entry.path === "spring.messages.basename") items.push(yamlScalar(entry.value));
+      else if (items.some(Boolean)) break;
+    }
+    value = items.filter(Boolean).join(",");
+  }
+  const bases = value.split(",").map((b) =>
+    b
+      .trim()
+      .replace(/^classpath\*?:\/?/, "")
+      .replace(/\./g, "/"),
+  );
+  return value ? bases.filter(Boolean) : ["messages"];
+}
+
+/** The distinct values the application config gives `key`: those of `.properties` first, its last one, which wins, before the others. */
+function configValues({ properties, yaml }: ApplicationConfig, key: string): string[] {
+  const values = propertyValues(properties, key)
+    .map((value) => value.replace(/\\(.)/g, "$1"))
+    .reverse();
+  for (const document of yaml)
+    for (const entry of yamlEntries(document)) if (entry.path === key) values.push(yamlScalar(entry.value));
+  return [...new Set(values)];
+}
+
+/** The folder (and start of the file name) a `classpath:` prefix names; `null` for `file:`, placeholders and the like. */
+function classpathPrefix(resources: string, prefix: string): string | null {
+  const path = /^classpath:\/*((?:[\w.-]+\/+)*[\w.-]*)$/.exec(prefix)?.[1];
+  return path === undefined || path.split("/").includes("..") ? null : `${resources}/${path.replace(/\/+/g, "/")}`;
+}
+
+/**
+ * The places `spring.thymeleaf.prefix` and `suffix` of the application config put templates in,
+ * Spring Boot's defaults for what is not set, then those of its profiles. `certain` when the first
+ * is the only one to check references against: the config has no value that is not understood, no
+ * second one, and none that a profile may replace.
+ */
+export function templateLocations(
+  resources: string,
+  config: ApplicationConfig,
+): { locations: TemplateLocation[]; certain: boolean } {
+  const settings = (key: string, initial: string) => {
+    const base = configValues(config, key);
+    const profiles = config.profiles ? configValues(config.profiles, key) : [];
+    return { base, profiles, all: [...new Set([...(base.length ? base : [initial]), ...profiles])] };
+  };
+  const prefix = settings("spring.thymeleaf.prefix", "classpath:/templates/");
+  const suffix = settings("spring.thymeleaf.suffix", ".html");
+  const resolve = (value: string, end: string): TemplateLocation[] => {
+    const start = classpathPrefix(resources, value);
+    return start !== null && /^[\w.-]*$/.test(end) ? [{ prefix: start, suffix: end }] : [];
+  };
+  const locations = prefix.all.flatMap((value) => suffix.all.flatMap((end) => resolve(value, end)));
+  const replaced =
+    prefix.profiles.length + suffix.profiles.length > 0 ||
+    /^[#!]---[ \t]*$/m.test(config.properties) ||
+    config.yaml.some((text) => /\n---(?:\s|$)/.test(text));
+  const set = prefix.base.length + suffix.base.length > 0;
+  return {
+    locations,
+    certain:
+      prefix.base.length <= 1 &&
+      suffix.base.length <= 1 &&
+      resolve(prefix.all[0]!, suffix.all[0]!).length > 0 &&
+      !(set && replaced),
+  };
 }
 
 /** Whether `text` has a fragment `name` selects: `th:fragment`, `th:ref`, `id` or an element named so. */
@@ -217,10 +319,9 @@ function definesFragment(text: string, name: string): boolean {
 /**
  * The template and fragment references in the template `text` at `path` that name no template, or
  * a fragment the named template lacks; `read` gives a file's text, `null` when it does not exist.
- * Only where names resolve as Spring Boot's defaults resolve them (`templates/<name>.html`, no
- * `spring.thymeleaf.prefix` / `suffix` in the application config): elsewhere nothing is reported. A missing
- * template is reported only in the project's own `src/main/resources/templates`: a nested module
- * may get templates from another module or a jar.
+ * Only in the folder the application config makes Spring load templates from: elsewhere, and when
+ * that folder is not certain, nothing is reported. A missing template is reported only in the
+ * project's own `src/main/resources`: a nested module may get templates from another module or a jar.
  */
 export async function unresolvedThymeleafReferences(
   path: string,
@@ -229,13 +330,15 @@ export async function unresolvedThymeleafReferences(
   projectRoot: string | null,
   read: (path: string) => Promise<string | null>,
 ): Promise<Array<Exclude<ThymeleafReference, { kind: "message" }>>> {
-  const spring = path.lastIndexOf(SPRING_TEMPLATES);
+  const spring = path.lastIndexOf(`${RESOURCES}/`);
   if (spring < 0) return [];
-  const root = path.slice(0, spring + SPRING_TEMPLATES.length - 1);
-  const ownModule =
-    projectRoot !== null && root === `${projectRoot.replace(/\/$/, "")}${SPRING_TEMPLATES.slice(0, -1)}`;
+  const resources = path.slice(0, spring + RESOURCES.length);
+  const ownModule = projectRoot !== null && resources === `${projectRoot.replace(/\/$/, "")}${RESOURCES}`;
   const candidates = thymeleafReferences(text, true).filter((ref) => ref.kind !== "message");
-  if (!candidates.length || customTemplateLocation(await readApplication())) return [];
+  if (!candidates.length) return [];
+  const { locations, certain } = templateLocations(resources, await readApplication());
+  const location = locations[0];
+  if (!certain || !location || !path.startsWith(location.prefix)) return [];
   const comments = commentRanges(text);
   const refs = candidates.filter(
     (ref) =>
@@ -246,7 +349,10 @@ export async function unresolvedThymeleafReferences(
   const names = [...new Set(refs.map((ref) => ref.template).filter(Boolean))];
   // The edited template itself is checked against its unsaved text.
   const texts = await Promise.all(
-    names.map((name) => (templatePath(root, name) === path ? text : read(templatePath(root, name)))),
+    names.map((name) => {
+      const file = templatePath(location, name);
+      return file === path ? text : read(file);
+    }),
   );
   const target = new Map<string, string | null>(names.map((name, i) => [name, texts[i] ?? null]));
   target.set("", text);

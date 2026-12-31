@@ -163,7 +163,7 @@ export function activate(): () => void {
       icon: "toolwindow-terminal",
       anchor: "bottom",
       order: 10,
-      component: lazyComponent(() => loadTerminalRuntime().then((rt) => rt.TerminalView), { prefetch: true }),
+      component: lazyComponent(() => loadTerminalRuntime().then((rt) => rt.TerminalView)),
       headerContent: lazyComponent(() => loadTerminalRuntime().then((rt) => rt.TerminalTabs)),
       plainTitle: true,
       headerMenu: [
@@ -289,9 +289,11 @@ export function activate(): () => void {
         when: "projectOpen",
         run: async ({ arg }) => {
           const rt = await loadTerminalRuntime();
-          await rt.pluginSession(arg as Parameters<typeof rt.pluginSession>[0]);
-          toolWindowService().show(WINDOW, true);
-          focusActiveSoon();
+          const host = await rt.pluginSession(arg as Parameters<typeof rt.pluginSession>[0]);
+          if (host === "terminal") {
+            toolWindowService().show(WINDOW, true);
+            focusActiveSoon();
+          }
         },
       },
       {

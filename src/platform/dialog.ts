@@ -17,6 +17,7 @@ import {
 export type { SaveDialogOptions, DialogFilter };
 import { call, commands } from "@/platform/ipc";
 import { choosePath, choosePaths, chooseSavePath } from "@/platform/choosePath";
+import { usePlatform } from "@/platform/platformInfo";
 import { isWebMode } from "@/platform/webBridge";
 
 let needsGtk: boolean | undefined;
@@ -64,7 +65,9 @@ async function gtkPick(options: {
   );
 }
 
-export async function open<T extends OpenDialogOptions>(options: T = {} as T): Promise<OpenDialogReturn<T>> {
+export async function open<T extends OpenDialogOptions & { keepLinks?: boolean }>(
+  options: T = {} as T,
+): Promise<OpenDialogReturn<T>> {
   if (isWebMode() || commandsRunElsewhere()) {
     const base = {
       directory: options.directory ?? false,
@@ -78,6 +81,15 @@ export async function open<T extends OpenDialogOptions>(options: T = {} as T): P
     }
     return (await choosePath(base)) as OpenDialogReturn<T>;
   }
+  // The plugin's macOS panel answers with a link's target.
+  if (options.keepLinks && !options.multiple && usePlatform.getState().os === "macos")
+    return (await call(
+      commands.pickLink({
+        title: options.title ?? null,
+        defaultPath: options.defaultPath ?? null,
+        directory: options.directory ?? false,
+      }),
+    )) as OpenDialogReturn<T>;
   if (needsGtk === false || !(await pluginDialogsUnavailable())) return pluginOpen(options);
   const paths = await gtkPick(options);
   return (options.multiple ? paths : (paths?.[0] ?? null)) as OpenDialogReturn<T>;

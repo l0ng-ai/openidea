@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
+import { useBuildModel } from "@/platform/buildModel";
 import { useProject } from "@/platform/project";
 import { menuGroupItems, registerMenuGroup } from "@/workbench/contributions";
 import type { MenuItem } from "@/ui";
@@ -10,6 +11,7 @@ import {
   contextMenuItems,
   projectContext,
   runContextAction,
+  runPoints,
 } from "./contextRun";
 import { OPTIMISTIC, produceContext, produceContextChoices, type ToolEnv } from "./producers";
 import { gutterTestState, markerIcon, targetMenuItems } from "./runGutter";
@@ -614,5 +616,83 @@ describe("Run with Fuzzing", () => {
     expect(
       labels(contextMenuItems("projectView", { paths: [path], dirs: [false] })).some((l) => /Fuzzing/.test(l)),
     ).toBe(false);
+  });
+});
+
+describe("run points for an agent", () => {
+  const mvnTest: RunConfig = {
+    ...npmTest,
+    id: "maven:test",
+    name: "mvn test",
+    kind: "maven",
+    command: "mvn",
+    args: ["test"],
+  };
+  beforeEach(() => {
+    useProject.setState({ project: { name: "app", root: ROOT, trusted: true, isGit: false, settings: {} } as never });
+    useRun.setState({ configs: [mvnTest], loaded: true });
+  });
+  afterEach(() => {
+    useProject.setState({ project: null });
+    useRun.setState({ configs: [], loaded: false });
+  });
+
+  it("lists a Java test class and its methods, and finds the one at a line", async () => {
+    const path = `${ROOT}/src/test/java/acme/CartTest.java`;
+    const text = [
+      "package acme;",
+      "import org.junit.jupiter.api.Test;",
+      "class CartTest {",
+      "  @Test",
+      "  void adds() {",
+      "    // body",
+      "  }",
+      "}",
+    ].join("\n");
+    const all = await runPoints(path, text, null);
+    expect(all.map((p) => [p.line, p.elementText])).toEqual([
+      [3, "CartTest"],
+      [5, "CartTest.adds"],
+    ]);
+    const [method] = await runPoints(path, text, 6);
+    expect(method!.config).toEqual(all[1]!.config);
+  });
+
+  it("lists a JUnit test class and its methods when its Maven test configuration is hidden", async () => {
+    // No `maven:test` in configs (suppressed-ids): the run points come from the build model.
+    useRun.setState({ configs: [], loaded: true });
+    useBuildModel.setState({
+      model: { maven: { projects: [{ dir: "", command: "mvn" }], profiles: [] }, gradle: [], sbt: [] },
+    } as never);
+    try {
+      const path = `${ROOT}/src/test/java/acme/CartTest.java`;
+      const text = [
+        "package acme;",
+        "import org.junit.jupiter.api.Test;",
+        "class CartTest {",
+        "  @Test",
+        "  void adds() {",
+        "    // body",
+        "  }",
+        "}",
+      ].join("\n");
+      const all = await runPoints(path, text, null);
+      expect(all.map((p) => [p.line, p.elementText])).toEqual([
+        [3, "CartTest"],
+        [5, "CartTest.adds"],
+      ]);
+      expect(all[1]!.config).toMatchObject({
+        kind: "application",
+        args: ["-ea", "-cp", "${testClasspath}", "ai.openidea.junit.Runner", "acme.CartTest#adds"],
+      });
+    } finally {
+      useBuildModel.setState({ model: null });
+    }
+  });
+
+  it("lists the main method of a Java class", async () => {
+    const text = "package acme;\npublic class App {\n  public static void main(String[] args) {}\n}\n";
+    const [main] = await runPoints(`${ROOT}/src/main/java/acme/App.java`, text, null);
+    expect(main!.config).toMatchObject({ kind: "application", args: ["-cp", "${classpath}", "acme.App"] });
   });
 });

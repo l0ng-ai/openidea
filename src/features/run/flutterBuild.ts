@@ -65,7 +65,7 @@ function commandConfig(dir: string, command: string, args: string[], name = `${c
 }
 
 /** Runs `config` in the Run tool window; resolves with its exit code (null when it did not start or was stopped). */
-async function runConfig(config: RunConfig): Promise<number | null> {
+export async function runToExit(config: RunConfig): Promise<number | null> {
   const [applied] = await call(commands.runApplySettings([config]));
   return new Promise((resolve) => {
     void startRun(applied ?? config, undefined, undefined, {
@@ -89,7 +89,7 @@ function notifyError(title: string, body: string) {
 
 async function build(target: string) {
   const dir = await flutterPackage();
-  if (dir) await runConfig(commandConfig(dir, FLUTTER, ["build", target]));
+  if (dir) await runToExit(commandConfig(dir, FLUTTER, ["build", target]));
 }
 
 async function openInXcode() {
@@ -103,9 +103,9 @@ async function openInXcode() {
   }
   // As the plugin does: an iOS module Flutter has not configured yet gets `flutter build ios --config-only` first.
   if (project.startsWith("ios/") && !(await exists(`${dir}/ios/Flutter/Generated.xcconfig`))) {
-    if ((await runConfig(commandConfig(dir, FLUTTER, ["build", "ios", "--config-only"]))) !== 0) return;
+    if ((await runToExit(commandConfig(dir, FLUTTER, ["build", "ios", "--config-only"]))) !== 0) return;
   }
-  const code = await runConfig(commandConfig(dir, "open", ["-a", "Xcode", project], "Open in Xcode"));
+  const code = await runToExit(commandConfig(dir, "open", ["-a", "Xcode", project], "Open in Xcode"));
   if (code !== null && code !== 0)
     notifyError(tx`Could not open Xcode`, tx`Is Xcode installed? It could not open ${project}.`);
 }
@@ -118,7 +118,7 @@ async function openInAndroidStudio() {
     return;
   }
   const config = commandConfig(dir, "open", ["-a", "Android Studio", "android"], "Open in Android Studio");
-  const code = await runConfig(config);
+  const code = await runToExit(config);
   if (code !== null && code !== 0)
     notifyError(tx`Could not open Android Studio`, tx`Is Android Studio installed? It could not open ${dir}/android.`);
 }

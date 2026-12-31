@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useRemote } from "@/platform/remote";
 import { SourceDialog } from "./SourceDialog";
 
-const ipc = vi.hoisted(() => ({ call: vi.fn(), cancel: vi.fn(), saveSource: vi.fn(), desktop: true }));
+const ipc = vi.hoisted(() => ({ call: vi.fn(), cancel: vi.fn(async () => {}), saveSource: vi.fn(), desktop: true }));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
   // The commands `call` receives must not reach Tauri's invoke, which jsdom lacks.
@@ -18,6 +18,10 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       ...real.commands,
       dbJdbcDrivers: request("dbJdbcDrivers"),
       dbTest: request("dbTest"),
+      dbPgpassReview: request("dbPgpassReview"),
+      dbAgentQueries: request("dbAgentQueries"),
+      dbSetAgentQueries: request("dbSetAgentQueries"),
+      dbApprovePgpass: request("dbApprovePgpass"),
       dbTestTunnel: request("dbTestTunnel"),
       dbTestExternalTunnel: request("dbTestExternalTunnel"),
       dbApproveExternalTunnel: request("dbApproveExternalTunnel"),
@@ -41,12 +45,142 @@ const select = (label: string, option: string) => {
 beforeEach(() => {
   vi.resetAllMocks();
   ipc.desktop = true;
-  ipc.call.mockResolvedValue([]);
+  ipc.call.mockImplementation(async ([command, source]) =>
+    command === "dbPgpassReview" ? [source.ssh?.enabled ? source.ssh.host : null, false, true] : [],
+  );
   ipc.saveSource.mockResolvedValue(undefined);
   useRemote.setState({ session: null });
 });
 
+describe("queries of agents without a verified read-only session", () => {
+  const label = "Let agents run queries without a verified read-only session";
+  const open = (source: object) => {
+    const view = render(
+      <SourceDialog initial={{ id: "ms", name: "Orders", host: "db.invalid", user: "reader", ...source }} />,
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "Options" }));
+    return view;
+  };
+
+  it("is off until the user turns it on, and is saved apart from the data source", async () => {
+    open({ driver: "sqlServer" });
+    const box = await screen.findByRole("checkbox", { name: label });
+    expect(box).not.toBeChecked();
+    fireEvent.click(box);
+    fireEvent.click(button("OK"));
+    await waitFor(() => expect(ipc.saveSource).toHaveBeenCalled());
+    const source = expect.objectContaining({ id: "ms", host: "db.invalid" });
+    expect(ipc.call).toHaveBeenCalledWith(["dbSetAgentQueries", source, true]);
+    expect(JSON.stringify(ipc.saveSource.mock.lastCall)).not.toMatch(/agent/i);
+  });
+
+  it("turns off again", async () => {
+    ipc.call.mockImplementation(async ([command]) => (command === "dbAgentQueries" ? true : []));
+    open({ driver: "mysql" });
+    const box = await screen.findByRole("checkbox", { name: label });
+    expect(box).toBeChecked();
+    fireEvent.click(box);
+    fireEvent.click(button("OK"));
+    await waitFor(() => expect(ipc.call).toHaveBeenCalledWith(["dbSetAgentQueries", expect.anything(), false]));
+  });
+
+  it("isn't offered for a database with a verified session, or by an older server", async () => {
+    const postgres = open({ driver: "postgres" });
+    expect(screen.queryByRole("checkbox", { name: label })).toBeNull();
+    postgres.unmount();
+    ipc.call.mockImplementation(async ([command]) => {
+      if (command === "dbAgentQueries") throw new Error("not available remotely");
+      return [];
+    });
+    open({ driver: "sqlServer" });
+    await act(async () => {});
+    expect(screen.queryByRole("checkbox", { name: label })).toBeNull();
+  });
+});
+
 describe("new data source", () => {
+  it("requires a fresh destination review and omits the password for PostgreSQL password files", async () => {
+    render(<SourceDialog initial={null} preset={{ host: "db.invalid", user: "reader", database: "sample" }} />);
+    select("PostgreSQL authentication", "PostgreSQL password file");
+    expect(screen.queryByRole("checkbox", { name: "Save password" })).toBeNull();
+    expect(button("Test Connection")).toBeDisabled();
+    const approve = async () => {
+      const box = screen.getByRole("checkbox", { name: /Allow password file/ });
+      await waitFor(() => expect(box).toBeEnabled());
+      fireEvent.click(box);
+    };
+    await approve();
+    fireEvent.change(screen.getByLabelText("Database:"), { target: { value: "next" } });
+    expect(button("OK")).toBeDisabled();
+    await approve();
+    const source = expect.objectContaining({ auth: "pgpass", database: "next", savePassword: false });
+    fireEvent.click(button("Test Connection"));
+    await waitFor(() => expect(ipc.call).toHaveBeenCalledWith(["dbTest", source, null, null]));
+    expect(ipc.call).toHaveBeenCalledWith(["dbApprovePgpass", source, null]);
+    fireEvent.click(button("OK"));
+    await waitFor(() => expect(ipc.saveSource).toHaveBeenCalledWith(source, null, undefined));
+  });
+
+  it("does not allow a project preset or edited SSH route to approve itself", async () => {
+    render(
+      <SourceDialog
+        initial={{
+          id: "pg",
+          driver: "postgres",
+          host: "db.invalid",
+          user: "reader",
+          database: "sample",
+          auth: "pgpass",
+          ssh: { enabled: true, host: "jump.invalid", user: "proxy", auth: "password" },
+        }}
+      />,
+    );
+    expect(button("Test Connection")).toBeDisabled();
+    expect(button("URL only")).toBeDisabled();
+    const approval = screen.getByRole("checkbox", { name: /Allow password file/ });
+    await waitFor(() => expect(approval).toBeEnabled());
+    fireEvent.click(approval);
+    sshTab();
+    expect(button("Test SSH Tunnel")).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("Port:", { selector: "#db-ssh-port" }), { target: { value: "2222" } });
+    fireEvent.change(screen.getByLabelText("User:", { selector: "#db-ssh-user" }), { target: { value: "new" } });
+    await waitFor(() => expect(button("Test SSH Tunnel")).toBeEnabled());
+    fireEvent.change(screen.getByLabelText("Host:", { selector: "#db-ssh-host" }), {
+      target: { value: "next.invalid" },
+    });
+    expect(button("Test SSH Tunnel")).toBeDisabled();
+    expect(button("Test Connection")).toBeDisabled();
+    expect(ipc.call).not.toHaveBeenCalledWith(["dbApprovePgpass", expect.anything(), expect.anything()]);
+  });
+
+  it("reuses approval for a resolved SSH host and reviews new key paths separately", async () => {
+    ipc.call.mockImplementation(async ([command]) =>
+      command === "dbPgpassReview" ? ["actual.invalid", true, false] : [],
+    );
+    render(
+      <SourceDialog
+        initial={{
+          id: "pg",
+          driver: "postgres",
+          host: "db.invalid",
+          database: "sample",
+          user: "reader",
+          auth: "pgpass",
+          sslCaFile: "/fixture/ca",
+          ssh: { enabled: true, host: "alias", auth: "openSsh" },
+        }}
+      />,
+    );
+    await screen.findByText(/actual.invalid/);
+    expect(screen.getByRole("checkbox", { name: /Allow password file/ })).toBeChecked();
+    expect(button("Test Connection")).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Allow these SSH/ }));
+    fireEvent.click(button("Test Connection"));
+    await waitFor(() =>
+      expect(ipc.call).toHaveBeenCalledWith(["dbApprovePgpass", expect.anything(), "actual.invalid"]),
+    );
+  });
+
   it("starts PostgreSQL with the postgres database", () => {
     render(<SourceDialog initial={null} />);
     expect(screen.getByLabelText("Database:")).toHaveValue("postgres");
@@ -330,4 +464,22 @@ describe("External TCP tunnel", () => {
     expect(screen.queryByRole("button", { name: "Connection method" })).toBeNull();
     expect(screen.getByRole("checkbox", { name: "Use SSH tunnel" })).toBeVisible();
   });
+});
+
+it("keeps the virtual foreign keys of a data source whose settings are edited", async () => {
+  const virtualForeignKeys = [
+    {
+      schema: "public",
+      table: "audit",
+      columns: ["actor"],
+      refSchema: "public",
+      refTable: "users",
+      refColumns: ["id"],
+    },
+  ];
+  render(<SourceDialog initial={{ id: "pg", name: "Shop", driver: "postgres", host: "db", virtualForeignKeys }} />);
+  fireEvent.change(screen.getByLabelText("Host:"), { target: { value: "db2" } });
+  fireEvent.click(button("OK"));
+  const edited = expect.objectContaining({ host: "db2", virtualForeignKeys });
+  await waitFor(() => expect(ipc.saveSource).toHaveBeenCalledWith(edited, undefined, undefined));
 });

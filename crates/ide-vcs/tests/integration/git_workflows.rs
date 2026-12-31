@@ -2762,6 +2762,37 @@ fn revision_patch_applies_only_the_selected_paths() {
 }
 
 #[test]
+fn patch_overwrites_the_files_it_creates_only_when_asked() {
+    let fx = Fixture::new();
+    fx.write("kept.txt", "base\n");
+    fx.commit_all("initial");
+    let created = "diff --git a/new.txt b/new.txt\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+from patch\n";
+    // Staged, then edited again: what Create Patch of a new file leaves behind.
+    fx.write("new.txt", "staged\n");
+    fx.git(&["add", "new.txt"]);
+    fx.write("new.txt", "local\n");
+    let repo = fx.repo();
+
+    let preview = repo.patch_preview(created).unwrap();
+    assert!(preview[0].exists && !preview[0].applies);
+    assert!(repo.apply_patch(created).is_err());
+    assert_eq!(fx.read("new.txt"), "local\n");
+
+    // A file the patch cannot change: the whole patch fails, and the set-aside file comes back.
+    let failing = format!(
+        "{created}diff --git a/kept.txt b/kept.txt\nindex 2222222..3333333 100644\n--- a/kept.txt\n+++ b/kept.txt\n@@ -1 +1 @@\n-other\n+changed\n"
+    );
+    assert!(repo.apply_patch_overwriting(&failing, None).is_err());
+    assert_eq!(fx.read("new.txt"), "local\n");
+    assert_eq!(fx.read("kept.txt"), "base\n");
+
+    let outcome = repo.apply_patch_overwriting(created, Some(&["new.txt".to_owned()])).unwrap();
+    assert_eq!(outcome.applied, ["new.txt"]);
+    assert_eq!(fx.read("new.txt"), "from patch\n");
+    assert!(!repo.patch_preview(created).unwrap()[0].applies);
+}
+
+#[test]
 fn selected_patch_keeps_its_conflict_sides_as_files_are_resolved() {
     let fx = Fixture::new();
     let files = ["one.txt", "two.txt"];
@@ -2850,6 +2881,23 @@ fn patch_diff_reads_the_local_and_patched_versions_without_writing_the_repositor
     assert!(fx.exists("old-name.txt"));
     assert!(!fx.exists("new-name.txt"));
     assert!(!fx.exists("add.txt"));
+}
+
+#[test]
+fn selected_patch_stops_at_the_next_file_after_an_empty_context_line() {
+    let fx = Fixture::new();
+    fx.write("one.txt", "head\n\nold\n");
+    fx.write("two.txt", "old\n");
+    fx.commit_all("base");
+    let repo = fx.repo();
+    let patch = "--- a/one.txt\n+++ b/one.txt\n@@ -1,3 +1,3 @@\n head\n\n-old\n+new\n\
+                 --- a/two.txt\n+++ b/two.txt\n@@ -1 +1 @@\n-old\n+new\n";
+    let outcome = repo.apply_selected_patch(patch, &["one.txt".into()]).unwrap();
+    assert_eq!(fx.read("one.txt"), "head\n\nnew\n");
+    assert_eq!(fx.read("two.txt"), "old\n");
+    assert_eq!(outcome.applied, ["one.txt"]);
+    repo.apply_selected_patch(patch, &["two.txt".into()]).unwrap();
+    assert_eq!(fx.read("two.txt"), "new\n");
 }
 
 #[test]
@@ -4163,6 +4211,33 @@ fn deleting_an_added_file_drops_it_from_the_index() {
     Backend::files_deleted(&repo, &paths).unwrap();
     // Only the added file that is gone leaves the index; committed files stay deletions.
     assert_eq!(porcelain(&fx), "A  dir/kept.txt\nMD staged.txt\n D tracked.txt");
+}
+
+#[test]
+fn deleting_folders_drops_their_added_files_from_the_index() {
+    let fx = Fixture::new();
+    fx.write("mixed/committed.txt", "base\n");
+    fx.write("mixed-other/committed.txt", "base\n");
+    fx.commit_all("base");
+    fx.write("mixed/sub/added.txt", "new\n");
+    fx.write("mixed-other/added.txt", "new\n");
+    fx.git(&["add", "-A"]);
+    fx.write("loose/data.bin", "data\n");
+    for rel in ["mixed", "loose"] {
+        std::fs::remove_dir_all(fx.path(rel)).unwrap();
+    }
+    Backend::files_deleted(&fx.repo(), &["mixed", "loose"].map(|rel| fx.path(rel))).unwrap();
+    assert_eq!(porcelain(&fx), "A  mixed-other/added.txt\n D mixed/committed.txt");
+}
+
+#[test]
+fn deleting_an_added_file_in_a_repository_without_commits_drops_it_from_the_index() {
+    let fx = Fixture::new();
+    fx.write("added.txt", "new\n");
+    fx.git(&["add", "added.txt"]);
+    std::fs::remove_file(fx.path("added.txt")).unwrap();
+    Backend::files_deleted(&fx.repo(), &[fx.path("added.txt")]).unwrap();
+    assert_eq!(porcelain(&fx), "");
 }
 
 /// What the project tree does for Rename/Move: the disk first, then `file_moved`.

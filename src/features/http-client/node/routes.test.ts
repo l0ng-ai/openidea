@@ -54,6 +54,75 @@ describe("JavaScript masking and path normalization", () => {
     expect(normalizePath("/")).toBe("/");
     expect(normalizePath("")).toBe("/");
   });
+
+  it("reads several parameters in one path segment", () => {
+    expect(normalizePath("/flights/:from-:to")).toBe("/flights/{from}-{to}");
+    expect(normalizePath("/f/:a-:b?")).toBe("/f/{a}-{b}");
+    expect(normalizePath("/plantae/:genus.:species")).toBe("/plantae/{genus}.{species}");
+    expect(normalizePath("/at/:lat(\\d+)-:lng(\\d+)/near")).toBe("/at/{lat}-{lng}/near");
+    expect(normalizePath("/@:username")).toBe("/@{username}");
+    expect(normalizePath("/posts/:id-draft")).toBe("/posts/{id}-draft");
+  });
+
+  it("leaves out Express 5 optional parts of a segment, so the shorter request still matches", () => {
+    expect(normalizePath("/files/:name{.:ext}")).toBe("/files/{name}");
+    expect(normalizePath("/flights/:from-:to{.:ext}")).toBe("/flights/{from}-{to}");
+    expect(normalizePath("/archive{/:year{-:month}}")).toBe("/archive/{year}");
+    expect(normalizePath("/posts/:id-draft{.:ext}")).toBe("/posts/{id}-draft");
+  });
+
+  it("keeps groups whole", () => {
+    expect(normalizePath("/archive{-:year-:month}")).toBe("/archive{-:year-:month}");
+    expect(normalizePath("/files{\\.:ext}")).toBe("/files{\\.:ext}");
+    expect(normalizePath("/([^:id]+)/x")).toBe("/([^:id]+)/x");
+    expect(normalizePath("/:slug-(\\d+)/edit")).toBe("/{slug}-*/edit");
+    expect(normalizePath("/v/:a-(?:x|:y)")).toBe("/v/{a}-*");
+    expect(normalizePath("/posts/:slug-(\\d+)?")).toBe("/posts/{slug}-*");
+    // NestJS joins its global prefix to an already normalized URL.
+    expect(normalizePath("/api/{from}-{to}")).toBe("/api/{from}-{to}");
+  });
+
+  it("keeps colons that start no parameter", () => {
+    expect(normalizePath("/users/:id(\\d+):archive")).toBe("/users/{id}:archive");
+    expect(normalizePath("/a/::name")).toBe("/a/::name");
+    expect(normalizePath("/a/\\:name")).toBe("/a/\\:name");
+    expect(normalizePath("/(?:en|de)/news")).toBe("/(?:en|de)/news");
+    expect(normalizePath("/files{.:ext}")).toBe("/files{.:ext}");
+    expect(normalizePath("/f/\\{:x\\}")).toBe("/f/\\{:x\\}");
+  });
+
+  it("takes a whole segment as the parameter in Hono", () => {
+    expect(normalizePath("/users/:user-id", "Hono")).toBe("/users/{user-id}");
+    expect(normalizePath("/v/:tag{.:x}", "Hono")).toBe("/v/{tag}");
+    expect(normalizePath("/@:name", "Hono")).toBe("/@:name");
+  });
+});
+
+describe("parameters inside a path segment", () => {
+  it("splits them in Express, across a mount prefix, and keeps the dashed name in Hono", () => {
+    const routes = summary([
+      file(
+        "src/app.ts",
+        `import express from "express";
+const app = express();
+const router = express.Router();
+router.get("/seats/:row-:col", seat);
+app.use("/flights/:from-:to", router);
+`,
+      ),
+      file(
+        "src/hono.ts",
+        `import { Hono } from "hono";
+const app = new Hono();
+app.get("/users/:user-id", (c) => c.text("ok"));
+`,
+      ),
+    ]);
+    expect(routes.map((r) => r.split(" (")[0])).toEqual([
+      "Express GET /flights/{from}-{to}/seats/{row}-{col}",
+      "Hono GET /users/{user-id}",
+    ]);
+  });
 });
 
 describe("Express routes", () => {

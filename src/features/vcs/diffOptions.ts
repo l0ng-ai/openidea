@@ -5,10 +5,10 @@
  */
 import { Change, Chunk, type DiffConfig } from "@codemirror/merge";
 import type { ChangeDesc, Text } from "@codemirror/state";
-import { compareTexts, type ComparisonPolicy, type LineFragment } from "./comparison";
-import { DiffTooBigError } from "./comparison/lcs";
-import { findMovedBlocks, type MovedBlock } from "./comparison/moves";
-import { stripSpaces } from "./comparison/text";
+import { compareTexts, type ComparisonPolicy, type LineFragment } from "@/editor/comparison";
+import { DiffTooBigError } from "@/editor/comparison/lcs";
+import { findMovedBlocks, type MovedBlock } from "@/editor/comparison/moves";
+import { stripSpaces } from "@/editor/comparison/text";
 
 export type DiffMode = "split" | "unified";
 export type IgnorePolicy = "none" | "trim" | "whitespace" | "whitespaceAndLines";
@@ -44,18 +44,18 @@ export interface DiffViewOptions {
 }
 
 export const IGNORE_OPTIONS: ReadonlyArray<{ value: IgnorePolicy; label: string }> = [
-  { value: "none", label: "None" },
+  { value: "none", label: "Do not ignore" },
   { value: "trim", label: "Trim whitespaces" },
   { value: "whitespace", label: "Ignore whitespaces" },
   { value: "whitespaceAndLines", label: "Ignore whitespaces and empty lines" },
 ];
 
 export const HIGHLIGHT_OPTIONS: ReadonlyArray<{ value: HighlightPolicy; label: string }> = [
-  { value: "lines", label: "Lines" },
-  { value: "words", label: "Words" },
-  { value: "split", label: "Split changes" },
-  { value: "characters", label: "Characters" },
-  { value: "none", label: "None" },
+  { value: "lines", label: "Highlight lines" },
+  { value: "words", label: "Highlight words" },
+  { value: "split", label: "Highlight split changes" },
+  { value: "characters", label: "Highlight characters" },
+  { value: "none", label: "Do not highlight" },
 ];
 
 export const IMAGE_DIFF_MODES: ReadonlyArray<{ value: ImageDiffMode; label: string }> = [
@@ -314,6 +314,24 @@ export function transferChunk(
     return { from, to, insert: "" };
   }
   return { from, to, insert: linesContent(src, srcFrom, srcTo) };
+}
+
+/** Whether both sides of the change have lines: one can then be added below the other. */
+export const isAppendable = (chunk: Chunk) => chunk.fromA < chunk.toA && chunk.fromB < chunk.toB;
+
+/**
+ * The change that puts a chunk's lines from `source` after the other side's (IDEA's Append),
+ * in the destination's coordinates; null unless `isAppendable`.
+ */
+export function appendedChunk(chunk: Chunk, source: "a" | "b", src: Text, dst: Text) {
+  if (!isAppendable(chunk)) return null;
+  const [from, to, end] = source === "a" ? [chunk.fromA, chunk.toA, chunk.toB] : [chunk.fromB, chunk.toB, chunk.toA];
+  // A side ends one past its last line, even at the end of the document.
+  const text = src.sliceString(from, to - 1);
+  const last = dst.lineAt(end - 1);
+  // The empty line after a final line break stays the last one.
+  if (last.number === dst.lines && last.length === 0) return { from: last.from, insert: text + "\n" };
+  return { from: end - 1, insert: "\n" + text };
 }
 
 /** `transferChunk` for chunks not built from line fragments. */

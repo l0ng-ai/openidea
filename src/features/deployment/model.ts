@@ -1,5 +1,6 @@
 /** Pure helpers of the deployment feature: target paths, sync defaults, reports, remote paths. */
 import { tx } from "@/platform/i18n";
+import type { RevisionFile } from "@/workbench/contributions";
 import type {
   FsConnection,
   IrohHostInfo,
@@ -393,4 +394,17 @@ export function formatTime(seconds: number | null | undefined): string {
   const d = new Date(seconds * 1000);
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** The upload entries of {@link transferMenuEntries}. */
+export function uploadMenuEntries(settings: DeploymentSettingsValid) {
+  return transferMenuEntries(settings).filter(
+    ({ action }) => action === "deployment.uploadToDefault" || action === "deployment.uploadTo",
+  );
+}
+
+/** The commit revisions a Git Log menu passes with its paths; `undefined`: the files on disk. */
+export function revisionsFromArg(arg: unknown): readonly RevisionFile[] | undefined {
+  const list = (arg as { revisions?: unknown } | null | undefined)?.revisions;
+  return Array.isArray(list) ? (list as RevisionFile[]) : undefined;
 }

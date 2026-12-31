@@ -24,6 +24,7 @@ import { flushChangelists } from "./changelists";
 import { pushHistoryRepo, rememberPushTarget } from "./pushHistory";
 import { describePush, formatPushOutcomes, partialPushReport, pushedCommits, type RepoPushOutcome } from "./pushReport";
 import { cancelIncomingCheck } from "./incomingRequest";
+import { trackMergeCompletion } from "./mergeCompletion";
 import { githubHttpsFailureHelp } from "./githubHttpsFailure";
 import {
   beginGitWork,
@@ -36,6 +37,9 @@ import {
   useVcs,
   vcsKindOf,
 } from "./store";
+import { errorMessage } from "./errorMessage";
+
+export { errorMessage };
 
 // ---------------------------------------------------------------------------
 // Console (Git tool window → Console tab)
@@ -83,10 +87,6 @@ export function clearConsole() {
   useVcsConsole.setState({ lines: [] });
 }
 
-export function errorMessage(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
-}
-
 /** Feedback for an explicit Git command stays visible when background VCS notifications are muted. */
 export function notify(n: Omit<Parameters<NotificationService["notify"]>[0], "group" | "userInitiated">) {
   // Hook output (linters, test runners) is often coloured; a balloon shows it as plain text.
@@ -124,6 +124,18 @@ export interface OpOptions<T> {
   onError?: (message: string, error: unknown) => boolean | Promise<boolean>;
 }
 
+let stageQueue: Promise<void> = Promise.resolve();
+
+/** Serial only the index-writing `vcsStage` calls; the rest of each Git operation stays independent. */
+export function stageInOrder<T>(task: () => Promise<T>): Promise<T> {
+  const run = stageQueue.then(task, task);
+  stageQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 /** Runs `fn`, logging to the console and reporting failures. `undefined` on error. */
 export async function runOp<T>(title: string, fn: () => Promise<T>, opts: OpOptions<T> = {}): Promise<T | undefined> {
   logConsole("cmd", title);
@@ -154,10 +166,10 @@ export async function runOp<T>(title: string, fn: () => Promise<T>, opts: OpOpti
   }
 }
 
-/** Saves all documents so git sees the editor contents. */
-export async function saveAll() {
+/** Saves all documents so git sees the editor contents, and adds the paths it wrote to `written`. */
+export async function saveAll(written?: Set<string>): Promise<void> {
   try {
-    await saveDiffWindows();
+    await saveDiffWindows(written);
   } catch (error) {
     notify({
       level: "error",
@@ -167,11 +179,21 @@ export async function saveAll() {
     throw error;
   }
   try {
-    await maybeEditorService()?.saveAll();
+    await maybeEditorService()?.saveAll({ written });
   } catch {
     // Saving is best effort; git then works on what is on disk.
   }
   await flushChangelists();
+}
+
+/** Refresh in Local Changes: unsaved edits are saved first, so the files they are in get listed. */
+export async function refreshChanges(): Promise<void> {
+  try {
+    await saveAll();
+  } catch {
+    // Reported by `saveAll`; what is on disk is still read again.
+  }
+  await refreshNow();
 }
 
 export function startShelfBatch(targets: readonly (string | null)[], enabled = true) {
@@ -364,6 +386,8 @@ export async function runRemoteRound<Op extends RemoteOp>(
     return null;
   }
   const [progressText, doneTitle] = REMOTE_TITLE[first.op];
+  // As plain text, "Delete … failed" could be matched by the catalog's "Delete {name}".
+  const failedTitle = doneTitle.startsWith("Delete ") ? tx`${txPart(doneTitle)} failed` : `${doneTitle} failed`;
   const isFetch = first.op === "fetch" || first.op === "fetchRemote";
   const project = useProject.getState().project;
   const state = useVcs.getState();
@@ -620,7 +644,32 @@ export async function runRemoteRound<Op extends RemoteOp>(
         conflictRepos.add(root);
         return false;
       });
-      if (conflictRepos.size) void executeAction("vcs.resolveConflicts", { repositories: [...conflictRepos] });
+      let mergeSessionRoot: string | null = null;
+      if (conflictRepos.size) {
+        // Only a normal merge the IDE started commits itself once its last conflict is resolved.
+        const mergeRoots = new Set<string>();
+        for (const { target } of failures) {
+          const root = target.repo ?? primary;
+          if (!root || !conflictRepos.has(root) || useVcs.getState().operations[root] !== "merge") continue;
+          const op = target.op;
+          const merge =
+            op.op === "updateProjectBranch" || op.op === "pull"
+              ? !op.rebase
+              : op.op === "pullFrom"
+                ? op.rebase !== true && !op.options.noCommit && !op.options.squash
+                : false;
+          if (merge) mergeRoots.add(root);
+        }
+        if (mergeRoots.size && project) {
+          const session = await trackMergeCompletion([...mergeRoots], project, () => {});
+          if (session && mergeRoots.size === conflictRepos.size) mergeSessionRoot = [...mergeRoots][0]!;
+        }
+      }
+      if (conflictRepos.size)
+        void executeAction(
+          "vcs.resolveConflicts",
+          mergeSessionRoot ? { mergeRepo: mergeSessionRoot } : { repositories: [...conflictRepos] },
+        );
       if (reported || !remaining.length) {
         notifications().expire?.("vcs.remote");
       } else {
@@ -638,7 +687,7 @@ export async function runRemoteRound<Op extends RemoteOp>(
             ? tx("Push partially failed")
             : first.op === "unshallow"
               ? tx("Could not fetch full Git history")
-              : `${doneTitle} failed`;
+              : failedTitle;
         const help = await githubHttpsFailureHelp(remaining.map(({ error }) => errorMessage(error)));
         if (cancelRequested || useProject.getState().project !== project)
           throw new IpcError({ kind: "cancelled", message: "cancelled" });
@@ -713,7 +762,7 @@ export async function runRemoteRound<Op extends RemoteOp>(
       notify({
         level: "error",
         key: "vcs.remote",
-        title: `${doneTitle} failed`,
+        title: failedTitle,
         body: message,
         actions: actions.length ? actions : undefined,
       });

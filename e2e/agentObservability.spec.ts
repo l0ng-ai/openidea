@@ -555,6 +555,7 @@ test("session usage inspector and workspace observability render cleanly in Ligh
   await expect(inspector).toContainText("Whole Session");
   await expect(page.getByRole("tab", { name: /Usage: Fix K8s/ })).toHaveCount(1);
   await expect(page.getByTestId("usage-mcp-table")).toBeVisible();
+  await expect(page.getByTestId("usage-kpi-strip")).toContainText("Total Tokens4.7kin 3.2k · cached 800 · out 1.5k");
   await expect(inspector).toContainText("dengliu_kubernetes__inspect_resource");
   await expect(inspector).toContainText("linear");
 

@@ -1371,6 +1371,9 @@ async fn a_background_ssh_attach_can_allow_a_phone_without_opening_a_project() {
     initialize(&phone).await;
     let window = format!("{}main", ide_pair::scope_for(&device));
     assert_eq!(invoke_in(&phone, &window, "recent_projects", json!({})).await.unwrap(), json!([]));
+    // The desktop workbench a phone shows in Samsung DeX draws the host's menu bar.
+    let menu = invoke_in(&phone, &window, "menu_model", json!({})).await.unwrap();
+    assert!(menu.as_array().is_some_and(|nodes| !nodes.is_empty()), "{menu}");
     phone.kill();
     // A host with a paired phone stays up even when the last client disconnects.
     let (cleanup, _) = ssh_attach(&ssh, "openidea-test-attach").await;
@@ -1625,9 +1628,9 @@ async fn daemon_log_rotates_while_the_daemon_stays_up() {
     backup.push(".1");
     let backup = PathBuf::from(backup);
 
-    until("daemon log rotation", || backup.exists()).await;
-
-    assert!(std::fs::metadata(&backup).is_ok_and(|meta| meta.len() >= LIMIT as u64));
+    // The backup exists before its content is copied.
+    let rotated = || std::fs::metadata(&backup).is_ok_and(|meta| meta.len() >= LIMIT as u64);
+    until("daemon log rotation", rotated).await;
     invoke(&peer, "host_instance", json!({})).await.unwrap();
     shutdown(&peer).await;
 }

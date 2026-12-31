@@ -1,6 +1,15 @@
-import { getChunks, getOriginalDoc, type Chunk } from "@codemirror/merge";
-import { highlightingFor, language } from "@codemirror/language";
-import { Prec, RangeSet, RangeSetBuilder, StateField, type EditorState, type Extension } from "@codemirror/state";
+import { getChunks, getOriginalDoc, updateOriginalDoc, type Chunk } from "@codemirror/merge";
+import { highlightingFor, language, type Language } from "@codemirror/language";
+import {
+  Prec,
+  RangeSet,
+  RangeSetBuilder,
+  StateEffect,
+  StateField,
+  type EditorState,
+  type Extension,
+  type Text,
+} from "@codemirror/state";
 import {
   Decoration,
   EditorView,
@@ -12,8 +21,38 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import { highlightTree } from "@lezer/highlight";
+import { requestHighlights } from "@/editor/core/cm/backendHighlights";
 import { hangingIndentStyle, hangsWrappedLines } from "@/editor/core/cm/lineInset";
+import { highlightMarks } from "@/editor/core/cm/syntaxHighlight";
+import type { SyntaxHighlights } from "@/platform/ipc";
 import { hasInnerFragments } from "./diffOptions";
+
+/** A longer text's rows are drawn without syntax colours. */
+const MAX_HIGHLIGHT_LENGTH = 200_000;
+const trees = new WeakMap<Text, { lang: Language; tree: ReturnType<Language["parser"]["parse"]> }>();
+
+/** The syntax of the whole other side: rows parsed alone would lose what opens above them (`<?php`, a docstring). */
+function originalTree(doc: Text, lang: Language) {
+  const cached = trees.get(doc);
+  if (cached?.lang === lang) return cached.tree;
+  const tree = lang.parser.parse(doc.toString());
+  trees.set(doc, { lang, tree });
+  return tree;
+}
+
+const setOriginalHighlights = StateEffect.define<SyntaxHighlights>();
+
+/** The other side's colours in a language without a CodeMirror mode (`backendHighlights`). */
+const originalHighlights = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(marks, tr) {
+    for (const e of tr.effects) {
+      if (e.is(updateOriginalDoc)) marks = marks.map(e.value.changes);
+      else if (e.is(setOriginalHighlights)) marks = highlightMarks(tr.state, e.value, getOriginalDoc(tr.state).length);
+    }
+    return marks;
+  },
+});
 
 /**
  * The unified view's rows from the other side of a chunk, which are not in the editor's document:
@@ -60,14 +99,22 @@ export class ChunkRows extends WidgetType {
     let row = makeRow();
     const tokens: Array<{ from: number; to: number; classes: string }> = [];
     const lang = view.state.facet(language);
-    if (lang && this.text.length <= 3000)
+    const original = getOriginalDoc(view.state);
+    const start = this.chunk.fromA;
+    if (lang && original.length <= MAX_HIGHLIGHT_LENGTH)
       highlightTree(
-        lang.parser.parse(this.text),
+        originalTree(original, lang),
         { style: (tags) => highlightingFor(view.state, tags) },
         (from, to, classes) => {
-          tokens.push({ from, to, classes });
+          tokens.push({ from: from - start, to: to - start, classes });
         },
+        start,
+        start + this.text.length,
       );
+    else
+      view.state.field(originalHighlights, false)?.between(start, start + this.text.length, (from, to, mark) => {
+        tokens.push({ from: from - start, to: to - start, classes: mark.spec.class });
+      });
     const words = this.words ? this.chunk.changes.filter((c) => c.fromA < c.toA) : [];
     let tokenIndex = 0;
     let wordIndex = 0;
@@ -107,9 +154,30 @@ export class ChunkRows extends WidgetType {
         if (style) each.setAttribute("style", style);
       }
     }
+    drawnRows.set(block, this);
     return block;
   }
 }
+
+const drawnRows = new WeakMap<Element, ChunkRows>();
+
+/**
+ * Colours the rows already drawn in place once their colours arrive: a new widget would lose its
+ * measured height, which moves the scroll position.
+ */
+const colourDrawnRows = EditorView.updateListener.of(({ view, transactions }) => {
+  if (!transactions.some((tr) => tr.effects.some((e) => e.is(setOriginalHighlights)))) return;
+  for (const block of view.contentDOM.querySelectorAll(".cm-diffChunkRows")) {
+    const widget = drawnRows.get(block);
+    if (!widget) continue;
+    const rows = widget.toDOM(view).querySelectorAll(".cm-diffChunkRow");
+    block.querySelectorAll(".cm-diffChunkRow").forEach((row, i) => {
+      const next = rows[i];
+      if (next) row.replaceChildren(...next.childNodes);
+    });
+  }
+  view.requestMeasure();
+});
 
 /** Word rectangles of the visible `ChunkRows`, one per visual row of each word, full row height. */
 const chunkWordLayer = ViewPlugin.define(
@@ -265,6 +333,9 @@ export function unifiedChunkRows(onLeft: boolean, words: boolean): Extension {
     provide: (field) => EditorView.decorations.from(field),
   });
   return [
+    originalHighlights,
+    requestHighlights(getOriginalDoc, setOriginalHighlights),
+    colourDrawnRows,
     decorations,
     chunkWordLayer,
     onLeft ? [] : changeGutter(),

@@ -45,7 +45,7 @@ impl Mode {
     fn description(self) -> &'static str {
         match self {
             Mode::ReadOnly => "Reads files; asks before editing or running anything that writes",
-            Mode::Ask => "Edits in the workspace; asks before running commands it doesn't trust",
+            Mode::Ask => "Asks before editing files and before running commands it doesn't trust",
             Mode::Auto => "Edits and runs commands in the workspace; asks to go beyond it",
             Mode::AutoReview => "A reviewer agent answers requests to go beyond the workspace instead of you",
             Mode::FullAccess => "Edits and runs anything, with network access, without asking",
@@ -951,6 +951,15 @@ pub(super) fn usage(params: &Value) -> Option<Value> {
     let used = usage.pointer("/last/totalTokens")?.as_u64()?;
     let size = usage.get("modelContextWindow")?.as_u64().filter(|s| *s > 0)?;
     Some(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }))
+}
+
+/// The `total` or `last` input, cached and output tokens of a `thread/tokenUsage/updated`.
+pub(super) fn token_counts(params: &Value, which: &str) -> Option<[u64; 3]> {
+    let counts = params.get("tokenUsage")?.get(which)?;
+    Some(
+        ["inputTokens", "cachedInputTokens", "outputTokens"]
+            .map(|k| counts.get(k).and_then(Value::as_u64).unwrap_or(0)),
+    )
 }
 
 /// A thread name from the model's reply to the naming prompt: its first line, without

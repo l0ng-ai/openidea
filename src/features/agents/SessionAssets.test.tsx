@@ -756,3 +756,109 @@ describe("branch pull requests refresh", () => {
     expect(vi.getTimerCount()).toBeLessThanOrEqual(timers);
   });
 });
+
+describe("SessionAssets lazy popup enrichment", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetSessionAssetsCacheForTests();
+    clearDismissedAssets("task-lazy");
+    useAgents.setState({ composers: new Map([["task-lazy", emptyDraft()]]) });
+    vi.spyOn(ipc, "isTauri").mockReturnValue(true);
+    vi.spyOn(ipc, "call").mockImplementation(async (promise) => promise);
+    vi.spyOn(ipc.commands, "vcsRoots").mockResolvedValue([{ root: "/repo", kind: "git", head: "main" }] as never);
+    vi.spyOn(ipc.commands, "vcsRemotes").mockResolvedValue([
+      { name: "origin", url: "git@github.com:acme/monorepo.git" },
+    ] as never);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("defers multi-PR and issue ghApi enrichment until the popup opens, while enriching a single PR pill eagerly", async () => {
+    const ghApi = vi.spyOn(ipc.commands, "ghApi").mockImplementation(((
+      _repo: string | null,
+      req: { endpoint: string },
+    ) => {
+      if (req.endpoint.endsWith("/pulls/101")) {
+        return Promise.resolve(JSON.stringify({ title: "PR 101 title", state: "open", draft: false, merged: false }));
+      }
+      if (req.endpoint.endsWith("/pulls/102")) {
+        return Promise.resolve(JSON.stringify({ title: "PR 102 title", state: "open", draft: false, merged: false }));
+      }
+      return Promise.resolve("{}");
+    }) as never);
+
+    const singlePrEntries: AgentEntry[] = [
+      {
+        type: "tool",
+        id: "t1",
+        title: "gh pr checks 101",
+        kind: "execute",
+        status: "completed",
+        locations: [],
+        output: "",
+        diffs: [],
+      },
+    ];
+    const singleView = render(
+      <SessionAssets task={makeTask({ id: "task-lazy" })} entries={singlePrEntries} head="main" />,
+    );
+    await waitFor(() =>
+      expect(ghApi).toHaveBeenCalledWith(
+        "/repo",
+        expect.objectContaining({ endpoint: "repos/acme/monorepo/pulls/101" }),
+      ),
+    );
+    singleView.unmount();
+
+    ghApi.mockClear();
+    resetSessionAssetsCacheForTests();
+
+    const multiPrEntries: AgentEntry[] = [
+      {
+        type: "tool",
+        id: "t1",
+        title: "gh pr checks 101",
+        kind: "execute",
+        status: "completed",
+        locations: [],
+        output: "",
+        diffs: [],
+      },
+      {
+        type: "tool",
+        id: "t2",
+        title: "gh pr checks 102",
+        kind: "execute",
+        status: "completed",
+        locations: [],
+        output: "",
+        diffs: [],
+      },
+      {
+        type: "tool",
+        id: "t3",
+        title: "gh issue create -R acme/monorepo",
+        kind: "execute",
+        status: "completed",
+        locations: [],
+        output: "https://github.com/acme/monorepo/issues/55",
+        diffs: [],
+      },
+    ];
+    render(<SessionAssets task={makeTask({ id: "task-lazy" })} entries={multiPrEntries} head="main" />);
+    const prPill = await screen.findByRole("button", { name: "2 Pull Requests" });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(ghApi).not.toHaveBeenCalled();
+
+    fireEvent.click(prPill);
+    const prDialog = await screen.findByRole("dialog", { name: "Pull Requests" });
+    await waitFor(() => {
+      expect(within(prDialog).getByText("PR 101 title")).toBeInTheDocument();
+      expect(within(prDialog).getByText("PR 102 title")).toBeInTheDocument();
+    });
+  });
+});

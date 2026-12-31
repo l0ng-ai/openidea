@@ -28,8 +28,10 @@ vi.mock("@/workbench/contributions", async (original) => ({
 }));
 
 import { iconMarkup } from "@/ui";
-import { BranchesPopupHost, BranchWidget, useBranchesPopup } from "../BranchWidget";
-import { showSyncCommitsForCurrent, useSyncCommits } from "../SyncCommitsPopup";
+import { BranchWidget } from "../BranchWidget";
+import { useBranchesPopup } from "../branchesPopupState";
+import { BranchesPopupHost } from "../BranchesPopup";
+import { showSyncCommitsForCurrent, useSyncCommits } from "../syncCommitsState";
 import { useVcs } from "../store";
 
 const primary = "/app";

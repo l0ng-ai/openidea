@@ -122,7 +122,7 @@ const BUILTIN: &[(&str, &str, Driver, &[&str], &str)] = &[
         "DeepSeek Harness",
         Driver::Acp,
         &["dsh", "--profile", "acp"],
-        "Run `dsh` in a terminal and sign in.",
+        "Run `dsh --profile web` in a terminal and sign in.",
     ),
     ("gemini", "Gemini CLI", Driver::Acp, &["gemini", "--experimental-acp"], "Run `gemini` in a terminal and sign in."),
     (
@@ -139,13 +139,14 @@ const BUILTIN: &[(&str, &str, Driver, &[&str], &str)] = &[
     ("qodercn", "Qoder CN", Driver::Acp, &["qoderclicn", "--acp"], "Run `qoderclicn login` in a terminal."),
     ("codebuddy", "CodeBuddy Code", Driver::Acp, &["codebuddy", "--acp"], "Run `codebuddy` in a terminal and sign in."),
     ("kimi", "Kimi CLI", Driver::Acp, &["kimi", "acp"], "Run `kimi` in a terminal and sign in."),
+    ("trae", "TRAE CLI", Driver::Acp, &["traecli", "acp", "serve"], "Run `traecli` in a terminal and sign in."),
     ("goose", "Goose", Driver::Acp, &["goose", "acp"], "Run `goose configure` in a terminal."),
     ("auggie", "Auggie", Driver::Acp, &["auggie", "--acp"], "Run `auggie login` in a terminal."),
     ("kiro", "Kiro", Driver::Acp, &["kiro-cli", "acp"], "Run `kiro-cli login` in a terminal."),
     ("vibe", "Mistral Vibe", Driver::Acp, &["vibe-acp"], "Run `vibe` in a terminal and sign in."),
     ("omp", "OMP", Driver::Acp, &["omp", "acp"], "Run `omp` in a terminal and sign in."),
     ("hermes", "Hermes Agent", Driver::Acp, &["hermes", "acp"], "Run `hermes model` in a terminal."),
-    ("antigravity-acp", "Google Antigravity", Driver::Acp, &["agy", "acp"], "Run `agy acp --login` in a terminal."),
+    ("antigravity-acp", "Google Antigravity", Driver::Acp, &["agy", "acp"], "Run `agy login` in a terminal."),
     ("jcode", "Jcode", Driver::Acp, &["jcode", "acp"], "Run `jcode login` in a terminal."),
 ];
 
@@ -302,9 +303,22 @@ impl ProviderSpec {
     /// Resolves the executable, arguments, and environment to run this agent's interactive
     /// sign-in flow directly in an IDE PTY without shell quoting.
     pub(crate) fn login_launch(&self, cwd: &Path, terminal_auth_args: Option<&[String]>) -> IdeResult<LoginLaunch> {
-        let mut launch = self.resolve_login(cwd, terminal_auth_args, true).ok_or_else(|| {
-            IdeError::unavailable(format!("{} cannot be signed in directly from OpenIDEA", self.name))
-        })?;
+        self.login_launch_with_host(cwd, terminal_auth_args, None)
+    }
+
+    /// Like `login_launch`, with an optional GitHub Enterprise host for `copilot login --host`.
+    pub(crate) fn login_launch_with_host(
+        &self,
+        cwd: &Path,
+        terminal_auth_args: Option<&[String]>,
+        enterprise_host: Option<&str>,
+    ) -> IdeResult<LoginLaunch> {
+        let enterprise_host =
+            enterprise_host.map(str::trim).filter(|host| !host.is_empty()).map(enterprise_host_url).transpose()?;
+        let mut launch =
+            self.resolve_login(cwd, terminal_auth_args, true, enterprise_host.as_deref()).ok_or_else(|| {
+                IdeError::unavailable(format!("{} cannot be signed in directly from OpenIDEA", self.name))
+            })?;
         let mut env = launch.env.into_iter().collect();
         crate::node_runtime::prepare(&self.name, &mut launch.program, &mut launch.args, &mut env, cwd)?;
         launch.env = env.into_iter().collect();
@@ -316,6 +330,7 @@ impl ProviderSpec {
         cwd: &Path,
         terminal_auth_args: Option<&[String]>,
         pick_newest: bool,
+        enterprise_host: Option<&str>,
     ) -> Option<LoginLaunch> {
         let search = ide_core::tool_path::search_path();
         let resolve_exe = |cmd: &str, env: &[(String, String)]| -> Option<PathBuf> {
@@ -345,7 +360,7 @@ impl ProviderSpec {
         if let Some(builtin) = builtin_spec(self.base_id())
             && !(matches!(self.source, AgentSource::Registry { .. }) && registry_uses_separate_binary(self))
         {
-            let args = terminal_auth_args
+            let mut args = terminal_auth_args
                 .filter(|_| matches!(self.source, AgentSource::Registry { .. }))
                 .map(<[String]>::to_vec)
                 .or_else(|| builtin_login_args(&builtin))?;
@@ -353,6 +368,12 @@ impl ProviderSpec {
             let program = resolve_exe(&resolved.command, &resolved.env)?;
             let mut env: BTreeMap<String, String> = resolved.env.into_iter().collect();
             if is_copilot_provider(self.base_id()) {
+                if let Some(host) = enterprise_host
+                    && args.first().is_some_and(|arg| arg == "login")
+                {
+                    args.push("--host".into());
+                    args.push(host.to_owned());
+                }
                 for key in AMBIENT_COPILOT_AUTH_VARS {
                     env.insert(key.to_owned(), String::new());
                 }
@@ -373,24 +394,33 @@ impl ProviderSpec {
         if self.base_id() != "claude" || self.service.is_some() {
             return None;
         }
-        let mut launch = self.resolve_login(cwd, None, true)?;
-        launch.args = vec!["auth".into(), "status".into()];
+        let launch = self.resolve_login(cwd, None, true, None)?;
+        let stdout = self.status_output(cwd, launch, &["auth", "status"])?;
+        parse_claude_auth_status(&stdout)
+    }
+
+    fn status_output(&self, cwd: &Path, mut launch: LoginLaunch, args: &[&str]) -> Option<Vec<u8>> {
+        launch.args = args.iter().map(|arg| (*arg).to_owned()).collect();
         let mut env = launch.env.into_iter().collect();
         crate::node_runtime::prepare(&self.name, &mut launch.program, &mut launch.args, &mut env, cwd).ok()?;
         let mut cmd = std::process::Command::new(&launch.program);
         cmd.args(&launch.args).current_dir(cwd).envs(ide_core::process::shell_env_in(cwd)).envs(env);
         ide_core::process::prepare_tool(&mut cmd, None);
-        let out = crate::native::bounded_command_output(
-            ide_core::process::own_group(&mut cmd)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped()),
-        )?;
-        out.status.success().then(|| parse_claude_auth_status(&out.stdout)).flatten()
+        let cmd = ide_core::process::own_group(&mut cmd)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        // Qoder's account lookup can take longer than a local version probe on Windows.
+        let out = if matches!(self.base_id(), "qoder" | "qodercn") {
+            crate::native::command_output_with_timeout(cmd, std::time::Duration::from_secs(15))
+        } else {
+            crate::native::bounded_command_output(cmd)
+        }?;
+        out.status.success().then_some(out.stdout)
     }
 
     pub(crate) fn can_sign_in(&self, cwd: &Path, terminal_auth_args: Option<&[String]>) -> bool {
-        self.resolve_login(cwd, terminal_auth_args, false).is_some()
+        self.resolve_login(cwd, terminal_auth_args, false, None).is_some()
     }
 
     /// The installs Executable offers (`managed`: the copy OpenIDEA installed, whether or not
@@ -401,11 +431,17 @@ impl ProviderSpec {
         cwd: &Path,
         terminal_auth_args: Option<&[String]>,
     ) -> AgentExecutables {
-        let login_program = self
-            .resolve_login(cwd, terminal_auth_args, true)
-            .map(|launch| launch.program.to_string_lossy().into_owned());
+        let login = self.resolve_login(cwd, terminal_auth_args, true, None);
+        let login_program = login.as_ref().map(|launch| launch.program.to_string_lossy().into_owned());
         let Some(builtin) = builtin_spec(self.base_id()) else {
-            return AgentExecutables { installs: vec![], login_program };
+            return AgentExecutables { login_program, ..Default::default() };
+        };
+        let signed_in = if matches!(self.base_id(), "qoder" | "qodercn") && self.service.is_none() {
+            login
+                .and_then(|launch| self.status_output(cwd, launch, &["status", "-o", "json"]))
+                .and_then(|stdout| parse_qoder_signed_in(&stdout))
+        } else {
+            None
         };
         // What an empty setting launches: the built-in command, through the managed install when there is one.
         let mut auto = self.clone();
@@ -441,7 +477,7 @@ impl ProviderSpec {
                 managed,
             })
             .collect();
-        AgentExecutables { installs, login_program }
+        AgentExecutables { installs, login_program, signed_in }
     }
 }
 
@@ -450,6 +486,14 @@ pub struct LoginLaunch {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+}
+
+fn parse_qoder_signed_in(stdout: &[u8]) -> Option<bool> {
+    #[derive(Deserialize)]
+    struct Status {
+        logged_in: bool,
+    }
+    serde_json::from_slice::<Status>(stdout).ok().map(|status| status.logged_in)
 }
 
 fn parse_claude_auth_status(stdout: &[u8]) -> Option<ClaudeAuthStatus> {
@@ -478,6 +522,31 @@ fn builtin_login_args(builtin: &ProviderSpec) -> Option<Vec<String>> {
 
 const AMBIENT_COPILOT_AUTH_VARS: [&str; 3] = ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
 static PREFER_STORED_COPILOT_AUTH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Normalizes a GitHub Enterprise Cloud with data residency host (`*.ghe.com`)
+/// to the `https://host` form `copilot login --host` expects.
+fn enterprise_host_url(raw: &str) -> IdeResult<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let lower = trimmed.to_ascii_lowercase();
+    let host = if let Some(host) = lower.strip_prefix("https://") {
+        host
+    } else if lower.starts_with("http://") {
+        return Err(IdeError::invalid("GitHub Enterprise host must use https://"));
+    } else {
+        lower.as_str()
+    };
+    let valid_host = host.len() > ".ghe.com".len()
+        && host.ends_with(".ghe.com")
+        && !host.starts_with('.')
+        && !host.contains("..")
+        && host.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.');
+    if !valid_host {
+        return Err(IdeError::invalid(
+            "Enter a GitHub Enterprise host such as https://example.ghe.com (a *.ghe.com host)",
+        ));
+    }
+    Ok(format!("https://{host}"))
+}
 
 pub(crate) fn is_copilot_provider(id: &str) -> bool {
     id == "copilot" || id.starts_with("copilot-")
@@ -1593,7 +1662,7 @@ mod tests {
         assert!(!is_builtin("antigravity-acp"));
         let info = describe(&spec);
         assert_eq!((info.name.as_str(), info.command.as_str()), ("Google Antigravity", "agy acp"));
-        assert_eq!(info.login_hint.as_deref(), Some("Run `agy acp --login` in a terminal."));
+        assert_eq!(info.login_hint.as_deref(), Some("Run `agy login` in a terminal."));
         assert!(info.command_editable);
         assert_eq!(info.additional_args, Some(vec![]));
     }
@@ -1655,10 +1724,10 @@ mod tests {
         .unwrap();
         let cli_reg = load(Some(dir.path()), None).into_iter().find(|s| s.id == "antigravity-acp").unwrap();
         assert_eq!(cli_reg.source, AgentSource::Registry { version: "1.5.32".into(), update: None });
-        assert_eq!(cli_reg.login_hint, "Run `agy acp --login` in a terminal.");
+        assert_eq!(cli_reg.login_hint, "Run `agy login` in a terminal.");
         let cli_login = cli_reg.login_launch(dir.path(), None).unwrap();
         assert_eq!(cli_login.program, cli_bin);
-        assert_eq!(cli_login.args, ["acp", "--login"]);
+        assert_eq!(cli_login.args, ["login"]);
 
         std::fs::remove_file(dir.path().join("antigravity-acp.toml")).unwrap();
         let builtin = load(Some(dir.path()), None).into_iter().find(|s| s.id == "antigravity-acp").unwrap();
@@ -1720,7 +1789,9 @@ mod tests {
         assert_eq!(args("copilot"), ["login"]);
         assert_eq!(args("goose"), ["configure"]);
         assert_eq!(args("hermes"), ["model"]);
-        assert_eq!(args("antigravity-acp"), ["acp", "--login"]);
+        assert_eq!(args("antigravity-acp"), ["login"]);
+        // dsh requires an explicit profile; bare `dsh` exits with an error.
+        assert_eq!(args("deepseek-harness"), ["--profile", "web"]);
         assert!(args("qwen").is_empty());
     }
 
@@ -2592,6 +2663,12 @@ github.com
         assert_eq!(launch.env.get("GITHUB_TOKEN").map(String::as_str), Some(""));
         assert_eq!(launch.env.get("GH_TOKEN").map(String::as_str), Some(""));
         assert_eq!(launch.env.get("COPILOT_GITHUB_TOKEN").map(String::as_str), Some(""));
+
+        let enterprise = spec.login_launch_with_host(dir.path(), None, Some(" Example.GHE.COM/ ")).unwrap();
+        assert_eq!(enterprise.args, ["login", "--host", "https://example.ghe.com"]);
+        assert_eq!(enterprise.env.get("GITHUB_TOKEN").map(String::as_str), Some(""));
+        assert!(spec.login_launch_with_host(dir.path(), None, Some("https://github.com")).is_err());
+        assert!(spec.login_launch_with_host(dir.path(), None, Some("http://example.ghe.com")).is_err());
     }
 
     #[cfg(unix)]
@@ -2787,6 +2864,43 @@ github.com
         assert_eq!(launch.program, bin);
         assert_eq!(launch.args, ["auth", "login"]);
         assert_eq!(launch.env.get("CLAUDE_CONFIG_DIR").map(String::as_str), Some("/home/me/.claude-work"));
+    }
+
+    #[test]
+    fn qoder_status_requires_an_explicit_sign_in_flag() {
+        assert_eq!(parse_qoder_signed_in(br#"{"logged_in":true,"username":"example"}"#), Some(true));
+        assert_eq!(parse_qoder_signed_in(br#"{"logged_in":false}"#), Some(false));
+        for unknown in ["", "not logged in", "{}", r#"{"logged_in":"false"}"#] {
+            assert_eq!(parse_qoder_signed_in(unknown.as_bytes()), None);
+        }
+    }
+
+    #[test]
+    fn qoder_status_uses_the_configured_sign_in_program_and_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join(if cfg!(windows) { "local cli.cmd" } else { "local cli" });
+        #[cfg(windows)]
+        std::fs::write(
+            &bin,
+            "@echo off\r\nif not \"%~1 %~2 %~3\"==\"status -o json\" exit /b 2\r\necho {\"logged_in\":%TEST_SIGNED_IN%}\r\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(
+                &bin,
+                "#!/bin/sh\n[ \"$*\" = 'status -o json' ] || exit 2\nprintf '{\"logged_in\":%s}' \"$TEST_SIGNED_IN\"\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut spec = builtin_spec("qodercn").unwrap();
+        spec.command = bin.to_string_lossy().into_owned();
+        spec.env = vec![("TEST_SIGNED_IN".into(), "true".into()), ("PATH".into(), dir.path().display().to_string())];
+        let found = spec.executables(None, dir.path(), None);
+        assert_eq!(found.login_program.as_deref(), bin.to_str());
+        assert_eq!(found.signed_in, Some(true));
     }
 
     #[test]

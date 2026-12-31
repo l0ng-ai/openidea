@@ -1,7 +1,8 @@
 import type { Text } from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
 
-const SUPERGLOBALS: Record<string, true> = {
+/** Variables that are the same in every scope. */
+export const SUPERGLOBALS: Record<string, true> = {
   $GLOBALS: true,
   $_SERVER: true,
   $_GET: true,

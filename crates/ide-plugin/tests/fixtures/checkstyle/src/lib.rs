@@ -11,8 +11,8 @@
 use openidea_plugin::host::{self, storage};
 use openidea_plugin::providers::{CodeAction, Document, Providers};
 use openidea_plugin::{
-    Diagnostic, Error, Event, Invocation, NotificationLevel, Plugin, Position, Project, Range, Severity, TextEdit,
-    register_plugin,
+    Diagnostic, Error, Event, Invocation, NotificationLevel, Plugin, Position, ProgramState, Project, Range, Severity,
+    TextEdit, register_plugin,
 };
 use std::collections::BTreeMap;
 
@@ -102,12 +102,12 @@ fn diagnostic(p: &Problem, text: &str) -> Diagnostic {
 }
 
 /// The project containing `path`.
-fn project_of(path: &str) -> Option<Project> {
-    host::projects()
-        .ok()?
+fn project_of(path: &str) -> Result<Project, Error> {
+    host::projects()?
         .into_iter()
         .filter(|p| p.root().is_ok_and(|r| is_under(path, &r)))
         .max_by_key(|p| p.root().map(|r| r.len()).unwrap_or(0))
+        .ok_or_else(|| Error::NotFound(format!("{path} is not in an open project")))
 }
 
 /// Whether `path` is `root` or inside it (`/proj-x/a` is not inside `/proj`).
@@ -149,11 +149,10 @@ fn config_for(project: &Project) -> String {
 impl Checkstyle {
     /// Checks `path` and publishes the result. `Err(Cancelled)` when a newer
     /// save (or the user) cancelled it.
-    fn check(&mut self, path: &str) -> Result<usize, Error> {
-        let project = project_of(path).ok_or_else(|| Error::NotFound(format!("{path} is not in an open project")))?;
+    fn check(&mut self, project: &Project, path: &str) -> Result<usize, Error> {
         let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
         let task = host::begin_task(&format!("Checkstyle: {name}"), true);
-        let config = config_for(&project);
+        let config = config_for(project);
         let args = vec!["-f".to_owned(), "xml".into(), "-c".into(), config, path.to_owned()];
         let out = project.run_process("checkstyle", &args, None)?;
         if task.is_cancelled() {
@@ -220,7 +219,12 @@ impl Plugin for Checkstyle {
         match id {
             "check" => {
                 let editor = ctx.editor().ok_or("no file is open")?;
-                let n = self.check(&editor.path())?;
+                let path = editor.path();
+                let project = project_of(&path)?;
+                if host::program_state("checkstyle", Some(&project))? == ProgramState::NotApproved {
+                    host::approve_program("checkstyle")?;
+                }
+                let n = self.check(&project, &path)?;
                 Ok(Some(format!("{n} problems")))
             }
             "use-google" | "use-sun" => {
@@ -242,7 +246,7 @@ impl Plugin for Checkstyle {
         saved.sort_unstable();
         saved.dedup();
         for path in saved {
-            match self.check(path) {
+            match project_of(path).and_then(|project| self.check(&project, path)) {
                 Ok(_) => {}
                 Err(Error::Cancelled) => return, // a newer save takes over
                 Err(e) => {

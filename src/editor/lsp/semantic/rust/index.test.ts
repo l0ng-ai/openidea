@@ -1,7 +1,77 @@
 import "./index";
 import { describe, expect, it } from "vitest";
-import { Text } from "@codemirror/state";
-import { semanticRanges } from "../index";
+import { EditorState, Text } from "@codemirror/state";
+import { findLanguageDescription, loadSupport } from "@/editor/core/cm/languages";
+import { completedSyntaxState } from "@/test/syntax";
+import { languageSemantics, semanticRanges } from "../index";
+
+const rust = await loadSupport(findLanguageDescription("Rust", "lib.rs")!);
+
+describe("Rust Generate", () => {
+  function rangeOf(source: string) {
+    const anchor = source.indexOf("|");
+    const doc = source.replace("|", "");
+    const head = doc.includes("|") ? doc.indexOf("|") : anchor;
+    const state = completedSyntaxState(
+      EditorState.create({ doc: doc.replace("|", ""), selection: { anchor, head }, extensions: [rust!] }),
+    );
+    const range = languageSemantics("rust")?.generateRange?.(state);
+    return range && state.sliceDoc(range.from, range.to);
+  }
+
+  it("keeps the start at the struct name and covers the fields for rust-analyzer's getter assist", () => {
+    expect(rangeOf("mod m { pub struct |User<T> { id: u32, data: T } struct Next; }")).toBe(
+      "User<T> { id: u32, data: T }",
+    );
+    expect(rangeOf("struct Us|er { id: u32 }")).toBe("er { id: u32 }");
+    expect(rangeOf("struct |User| { id: u32 }")).toBe("User { id: u32 }");
+  });
+
+  it.each([
+    "|struct User { id: u32, name: String }|",
+    "|    struct User { id: u32, name: String }\n|",
+    "|#[derive(Debug)]\nstruct User { id: u32, name: String }|",
+    "struct User { i|d: u32, name: String }",
+    "struct User { |id: u32|, name: String }",
+    "struct User { id: u32, |name: String }",
+    "struct User { id: u32, name: String } impl Us|er {}",
+    "struct User { id: u32, name: String } impl User {} impl User {\n|\n}",
+    "mod inner { #[derive(Debug)] struct User { id: u32, name: String } #[cfg(test)] impl User { | } }",
+    "impl User { | } struct User { id: u32, name: String }",
+  ])("asks for the struct actions from %s", (source) => {
+    expect(rangeOf(source)).toBe("User { id: u32, name: String }");
+  });
+
+  it("matches lifetime, bounded type and const parameters", () => {
+    expect(
+      rangeOf(
+        "struct S<'a, T: Copy, const N: usize> { x: &'a [T; N] } impl<'a, T: Copy, const N: usize> S<'a,T,N> { | }",
+      ),
+    ).toBe("S<'a, T: Copy, const N: usize> { x: &'a [T; N] }");
+  });
+
+  it("resolves a generic impl inside the same module", () => {
+    expect(rangeOf("struct S { x: u32 } mod m { struct S<T> { y: T } impl<T> S<T> { | } }")).toBe("S<T> { y: T }");
+  });
+
+  it.each([
+    "struct S<T> { x:T } impl S<u8> { | }",
+    "struct S<T> { x:T } impl<U> S<U> { | }",
+    "impl Trait for User { | } struct User { id: u32 }",
+    "mod a { struct User { id: u32 } } mod b { impl User { | } }",
+    "struct User { id: u32 } impl other::User { | }",
+    "struct User { id: u32 } impl User { |",
+    "struct |User { id: u32|, name: String }",
+    "|struct Id; struct User { id: u32 }|",
+    "struct Id|(u32);",
+    "struct Un|it;",
+    "struct Em|pty {}",
+    "struct Un|finished { id: u32,",
+    "enum Kind { Us|er { id: u32 } }",
+  ])("keeps the original range for %s", (source) => {
+    expect(rangeOf(source)).toBeUndefined();
+  });
+});
 
 const token = (text: string, type: string, modifiers: string[] = [], rainbow = false) =>
   semanticRanges(

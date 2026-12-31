@@ -122,11 +122,11 @@ fn codex_errors() {
     );
     fails(
         &["*** Begin Patch", "*** Delete File: bad\\npath.txt", "*** End Patch"],
-        "Delete File path contains control",
+        "Delete File path contains a literal `\\n`",
     );
     fails(
         &["*** Begin Patch", "*** Add File: bad\\npath.txt", "+alpha", "*** End Patch"],
-        "Add File path contains control characters or escape sequences",
+        "Add File path contains a literal `\\n`, which may be a mistyped escape sequence; use `/` as the path separator",
     );
     fails(&["*** Begin Patch", "*** Update File: bad\\npath.txt", "*** End Patch"], "Update File path contains");
     fails(
@@ -134,6 +134,16 @@ fn codex_errors() {
         "Move to path contains",
     );
     fails(&["*** Begin Patch", "*** Update File: a", "-x", "*** End of File", "-y", "*** End Patch"], "Expected @@");
+}
+
+#[test]
+fn backslashes_separate_folders_after_a_windows_drive() {
+    let delete = |path: &str| parse(&format!("*** Begin Patch\n*** Delete File: {path}\n*** End Patch"));
+    // Elsewhere the backslash is part of a file name, so an escape is as likely.
+    assert_eq!(delete("D:\\work\\repo\\nested\\tests\\a.txt").is_ok(), cfg!(windows));
+    assert!(delete("src\\lib.rs").is_ok());
+    assert!(delete("src\\new.txt").is_err() && delete("D:src\\new.txt").is_err());
+    assert!(delete("D:\\work\\a\u{1}.txt").unwrap_err().ends_with("contains control characters"));
 }
 
 #[test]

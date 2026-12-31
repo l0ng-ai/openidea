@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { MAX_COLUMN_WIDTH, calcColumnWidths, fitWidth, getPreferredBounds, visibleRowCount } from "./usagesPopupSize";
+import {
+  MAX_COLUMN_WIDTH,
+  STREAMING_DEFAULT_WIDTH,
+  STREAMING_MAX_FILE_WIDTH,
+  calcColumnWidths,
+  calcStreamingFileColumnWidth,
+  calcStreamingWidth,
+  fitWidth,
+  getPreferredBounds,
+  visibleRowCount,
+} from "./usagesPopupSize";
 
 describe("Show Usages size math", () => {
   it("caps the visible rows the way IDEA's getPreferredBounds does", () => {
@@ -58,5 +68,52 @@ describe("Show Usages size math", () => {
       height: 92,
       rows: 2,
     });
+  });
+
+  it("computes stable streaming width and file column width while respecting saved width", () => {
+    expect(
+      calcStreamingWidth({
+        viewportWidth: 1600,
+        minWidth: 360,
+        headerWidth: 280,
+        naturalWidth: 1200,
+        savedWidth: 520,
+      }),
+    ).toBe(520);
+
+    expect(
+      calcStreamingWidth({
+        viewportWidth: 1600,
+        minWidth: 360,
+        headerWidth: 280,
+        naturalWidth: 420,
+        savedWidth: null,
+      }),
+    ).toBe(STREAMING_DEFAULT_WIDTH);
+
+    expect(
+      calcStreamingWidth({
+        viewportWidth: 1600,
+        minWidth: 360,
+        headerWidth: 280,
+        naturalWidth: 1120,
+        savedWidth: null,
+      }),
+    ).toBe(1120);
+
+    expect(
+      calcStreamingWidth({
+        viewportWidth: 1000,
+        minWidth: 360,
+        headerWidth: 280,
+        naturalWidth: 400,
+        savedWidth: null,
+      }),
+    ).toBe(650);
+
+    expect(calcStreamingFileColumnWidth(600, 80)).toBe(168);
+    expect(calcStreamingFileColumnWidth(1600, 80)).toBe(STREAMING_MAX_FILE_WIDTH);
+    expect(calcStreamingFileColumnWidth(1000, 400)).toBe(400);
+    expect(calcStreamingFileColumnWidth(600, 400)).toBe(270);
   });
 });

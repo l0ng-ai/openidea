@@ -42,6 +42,7 @@ import {
   fileSourceName,
   newSourceId,
   parseSourceUrl,
+  splitMongoPassword,
   sshConfigOf,
   sshLabel,
   sshTunnelReady,
@@ -90,6 +91,10 @@ const SSL: Array<SelectOption<DbSslMode>> = [
   { value: "verifyFull", label: "Verify Full" },
 ];
 
+/** The mode for a MongoDB source that had `ssl` as another type: the closest one its driver has. */
+const mongoSsl = (ssl: DbSslMode | undefined): DbSslMode =>
+  ssl === "verifyCa" ? "verifyFull" : ssl === "require" || ssl === "verifyFull" ? ssl : "disable";
+
 const CONNECTION_METHODS: Array<SelectOption<ConnectionMethod>> = [
   { value: "direct", label: "Direct" },
   { value: "ssh", label: "SSH tunnel" },
@@ -105,6 +110,11 @@ const SSH_AUTH: Array<SelectOption<SshAuth>> = [
   { value: "openSsh", label: "OpenSSH config and authentication agent" },
   { value: "password", label: "Password" },
   { value: "keyPair", label: "Key pair" },
+];
+
+const POSTGRES_AUTH: Array<SelectOption<DbAuth>> = [
+  { value: "userPassword", label: "User & Password" },
+  { value: "pgpass", label: "PostgreSQL password file" },
 ];
 
 const SQL_SERVER_AUTH: Array<SelectOption<DbAuth>> = [
@@ -160,6 +170,10 @@ const PROPERTIES: Record<string, { names: string[]; hint: string }> = {
   sqlServer: {
     names: ["connect_timeout"],
     hint: "Connection settings for SQL Server.",
+  },
+  mongodb: {
+    names: ["authSource", "authMechanism", "replicaSet", "directConnection", "readPreference", "connect_timeout"],
+    hint: "Added to the connection string as options, e.g. authSource. TLS is set in the SSH/SSL tab. connect_timeout is in seconds.",
   },
   snowflake: {
     names: [
@@ -262,7 +276,8 @@ function builtInTarget(s: DataSource, driver: DataSource["driver"], root: string
     jdbcUrlPlaceholder.test(target) || target.includes("#") || /[;,\s]/.test(target.split("?", 1)[0] ?? "")
       ? null
       : parseSourceUrl(target)?.source;
-  if (parsed?.driver !== driver || !parsed?.host) return { host: "", port: null, database: "", ssl: "verifyFull" };
+  if (parsed?.driver !== driver || !parsed?.host || parsed.urlOnly)
+    return { host: "", port: null, database: "", ssl: "verifyFull" };
   return {
     host: parsed.host,
     port: parsed.port,
@@ -305,7 +320,9 @@ function blank(): DataSource {
 
 function initialSource(initial: DataSource | null, preset: Partial<DataSource> | undefined): DataSource {
   const defaults = initial || preset ? {} : vendorPreset(vendorById("postgres")!);
-  return { ...blank(), ...defaults, ...preset, ...initial };
+  const s = { ...blank(), ...defaults, ...preset, ...initial };
+  // A MongoDB URL that doesn't mention TLS means none.
+  return !initial && s.driver === "mongodb" && !preset?.ssl ? { ...s, ssl: "disable" } : s;
 }
 
 async function pickFile(title: string): Promise<string | null> {
@@ -507,6 +524,117 @@ function externalReviewKey(source: DataSource): string | null {
   ]);
 }
 
+/**
+ * Whether agents may query a database without a read-only session the IDE can verify. The backend keeps
+ * it on this machine for the server `source` names, apart from the data source.
+ */
+function useAgentQueries(source: DataSource) {
+  const applies = source.driver === "sqlServer" || source.driver === "mysql";
+  // An older server of a remote window has no such permission.
+  const [saved, setSaved] = useState<boolean | null>(null);
+  const [allowed, setAllowed] = useState(false);
+  const first = useRef(source);
+  useEffect(() => {
+    if (!applies) return;
+    let active = true;
+    void call(commands.dbAgentQueries(first.current)).then(
+      (allow) => {
+        if (!active) return;
+        setSaved(allow === true);
+        setAllowed(allow === true);
+      },
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, [applies]);
+  return {
+    offered: applies && saved !== null,
+    allowed,
+    setAllowed,
+    save: async (next: DataSource) => {
+      if (applies && saved !== null && (allowed || saved)) await call(commands.dbSetAgentQueries(next, allowed));
+    },
+  };
+}
+
+/** Only the desktop can resolve the actual SSH host or attest to a previous approval. */
+function usePgpassReview(source: DataSource | null, ssh: DbSsh) {
+  const request =
+    source &&
+    JSON.stringify({
+      id: source.id,
+      global: source.global,
+      driver: source.driver,
+      auth: source.auth,
+      host: source.host,
+      port: source.port,
+      database: source.database,
+      user: source.user,
+      ssh: source.ssh,
+      sslCaFile: source.sslCaFile,
+      sslCertFile: source.sslCertFile,
+      sslKeyFile: source.sslKeyFile,
+    });
+  const [status, setStatus] = useState<{
+    request: string;
+    host?: string | null;
+    approved?: boolean;
+    files?: boolean;
+    error?: string;
+  }>();
+  const [allowed, setAllowed] = useState<string | null>(null);
+  const [allowedFiles, setAllowedFiles] = useState<string | null>(null);
+  useEffect(() => {
+    if (!request) return;
+    let active = true;
+    void call(commands.dbPgpassReview(JSON.parse(request) as DataSource)).then(
+      ([host, approved, files]) => {
+        if (active) setStatus({ request, host, approved, files });
+      },
+      (error: unknown) => {
+        if (active) setStatus({ request, error: error instanceof Error ? error.message : String(error) });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [request, ssh.host, ssh.user, ssh.port, ssh.auth]);
+  const current = request && status?.request === request ? status : undefined;
+  const host = current?.host ?? null;
+  const ready = !!current && !current.error && !!host === !!ssh.enabled;
+  const key = JSON.stringify([
+    source?.id,
+    source?.global,
+    source?.host,
+    source?.port ?? 5432,
+    source?.database,
+    source?.user,
+    host,
+  ]);
+  const paths = [
+    { label: "CA file:", path: source?.sslCaFile },
+    { label: "Client certificate file:", path: source?.sslCertFile },
+    { label: "Client key file:", path: source?.sslKeyFile },
+    { label: "Private key:", path: ssh.enabled && !ssh.config?.trim() && ssh.auth === "keyPair" ? ssh.keyFile : null },
+  ].filter((entry) => entry.path?.trim());
+  const fileKey = JSON.stringify(paths);
+  return {
+    ready,
+    host,
+    error: current?.error,
+    paths,
+    approved: !!current?.approved,
+    filesApproved: !!current?.files,
+    changed: !current?.approved || !current.files,
+    destination: ready && (!!current.approved || allowed === key),
+    files: ready && (!!current.files || allowedFiles === fileKey),
+    setDestination: (checked: boolean) => setAllowed(checked ? key : null),
+    setFiles: (checked: boolean) => setAllowedFiles(checked ? fileKey : null),
+  };
+}
+
 export function SourceDialog({
   initial,
   preset,
@@ -577,6 +705,7 @@ export function SourceDialog({
   const lake: DuckLake = s.duckLake ?? { kind: "file", value: "", dataPath: null };
   const savedJdbcWithPreset = initial?.driver === "jdbc" && (!genericJdbc || vendorOf(initial).driver !== "jdbc");
   const jdbcProfiles = useJdbcDrivers();
+  const appliedTemplateDefaults = useRef<Partial<DataSource>>({});
   const availableProfiles = jdbcProfiles.drivers?.filter((d) => genericJdbc || d.vendor === vendor.id);
   const selectedProfileId = s.jdbcDriver || (duckdb && availableProfiles?.length === 1 ? availableProfiles[0]!.id : "");
   const jdbcProfile = availableProfiles?.find((d) => d.id === selectedProfileId);
@@ -658,6 +787,7 @@ export function SourceDialog({
   const clickhouse = s.driver === "clickhouse";
   const oracle = s.driver === "oracle";
   const snowflake = s.driver === "snowflake";
+  const mongodb = s.driver === "mongodb";
   // Same drivers an SSH tunnel carries: a helper such as `kubectl port-forward` forwards a TCP port.
   const externalAvailable =
     !sqlite && !snowflake && !jdbc && isTauri() && !remote && !hasMachineRoute() && !s.pluginOwner;
@@ -672,6 +802,7 @@ export function SourceDialog({
   const browserSignIn = snowflake && snowflakeAuth === "browser";
   // SQL Server integrated security runs where the connection is made: offered on a Windows host.
   const sqlServerAuth = s.driver === "sqlServer" && (hostOs() === "windows" || s.auth === "windows");
+  const pgpass = postgres && s.auth === "pgpass";
   const windowsAuth = sqlServerAuth && s.auth === "windows";
   const urlValid = !!parsedUrl && parsedUrl.source.driver === s.driver;
   const host = urlOnly ? (parsedUrl?.source.host ?? "") : (s.host ?? "");
@@ -749,7 +880,33 @@ export function SourceDialog({
     }
     if (jdbc) {
       const wasDefault = !s.url || (!savedJdbcWithPreset && (fromTemplate || s.url === jdbcProfile?.urlTemplate));
-      set({ jdbcDriver: profile?.id ?? "", url: wasDefault ? (profile?.urlTemplate ?? "") : s.url });
+      const defaults: Partial<DataSource> = {};
+      if (wasDefault && profile?.urlTemplate) {
+        type TemplateKey = "host" | "port" | "database" | "file";
+        const matches = [...profile.urlTemplate.matchAll(jdbcTemplatePlaceholder)].flatMap((m) =>
+          m[1] && m[2] ? [{ key: m[1] as TemplateKey, fallback: m[2] }] : [],
+        );
+        const counts = new Map<string, number>();
+        for (const { key } of matches) counts.set(key, (counts.get(key) ?? 0) + 1);
+        // A field can only hold one value; repeated placeholders stay URL-only.
+        const previous = appliedTemplateDefaults.current;
+        const next: Partial<DataSource> = {};
+        for (const { key, fallback } of matches) {
+          if (counts.get(key) !== 1) continue;
+          const current = s[key];
+          const isBlank = !current || current === "localhost";
+          const isPreviousDefault = previous[key] !== undefined && current === previous[key];
+          if (current && !isBlank && !isPreviousDefault) continue;
+          if (key === "port") next.port = parsePort(fallback);
+          else if (key === "file") next.file = fallback as DataSource["file"];
+          else next[key] = fallback;
+        }
+        Object.assign(defaults, next);
+        appliedTemplateDefaults.current = next;
+      } else {
+        appliedTemplateDefaults.current = {};
+      }
+      set({ ...defaults, jdbcDriver: profile?.id ?? "", url: wasDefault ? (profile?.urlTemplate ?? "") : s.url });
       return;
     }
     const parsed = s.urlOnly ? parseSourceUrl(s.url ?? "")?.source : undefined;
@@ -792,7 +949,22 @@ export function SourceDialog({
         !jdbcUrlPlaceholder.test(jdbcUrl) &&
         (!duckdb || jdbcUrl.startsWith(DUCKDB_JDBC_PREFIX));
   const lakeDriver = jdbcProfile?.className === "org.duckdb.DuckDBDriver";
+  const pgpassAvailable = externalAvailable && hostOs() !== "windows" && !externalTunnel && !urlOnly;
+  const agentQueries = useAgentQueries(s);
+  const review = usePgpassReview(
+    pgpass &&
+      pgpassAvailable &&
+      !!s.user?.trim() &&
+      !!host.trim() &&
+      !!database.trim() &&
+      sshTunnelReady(ssh, sshConfigs)
+      ? { ...s, port: s.port ?? (s.vendor ? vendor.port : null), savePassword: false, url: "" }
+      : null,
+    sshUsed,
+  );
+  const reviewedPgpass = review.destination && review.files;
   const valid =
+    (!pgpass || reviewedPgpass) &&
     (!externalTunnel ||
       (!externalError &&
         !!externalTunnel.executable.trim() &&
@@ -810,14 +982,22 @@ export function SourceDialog({
             (!sshOn || sshTunnelReady(ssh, sshConfigs)) &&
             (!snowflake || (!!s.user?.trim() && (sf.auth !== "keyPair" || !!sf.privateKeyFile?.trim())))));
   const sslOn = (s.ssl ?? "prefer") !== "disable";
+  // The URL is saved in the data source file, which can be shared: its password goes with the other passwords.
+  const mongoUrl = mongodb && urlOnly ? splitMongoPassword(s.url ?? "") : null;
+  const secretToUse = mongoUrl?.password ?? password;
 
   /** What is saved / tested: a preset's port when the field was left empty. */
   const effective = (): DataSource => ({
     ...s,
-    ...(windowsAuth ? { user: "", savePassword: false } : { auth: undefined }),
+    ...(windowsAuth
+      ? { user: "", savePassword: false }
+      : pgpass
+        ? { savePassword: false, url: "" }
+        : { auth: undefined }),
     name,
     port: s.port ?? (s.vendor ? vendor.port : null),
     ...(externalTunnel ? { ssh: null } : {}),
+    ...(pgpass ? { options: { ...options, singleDatabase: true } } : {}),
     ...(jdbc
       ? {
           jdbcDriver: jdbcProfile?.id ?? "",
@@ -836,6 +1016,11 @@ export function SourceDialog({
           },
         }
       : { duckLake: null }),
+    ...(mongodb && {
+      url: mongoUrl?.url ?? s.url,
+      sslKeyFile: "",
+      options: { ...options, transaction: "auto" as const, startupScript: "", defaultSchema: "", timeZone: "" },
+    }),
   });
 
   const setType = (id: string, builtIn = false) => {
@@ -905,11 +1090,12 @@ export function SourceDialog({
       return {
         ...x,
         driver: v.driver,
+        auth: v.driver === x.driver ? x.auth : undefined,
         vendor: v.id === v.driver ? "" : v.id,
         port,
         database,
         ...(v.driver !== "postgres" && x.externalTunnel ? { externalTunnel: null } : {}),
-        ssl: v.ssl ?? (v.driver === "clickhouse" ? "disable" : x.ssl),
+        ssl: v.ssl ?? (v.driver === "clickhouse" ? "disable" : v.driver === "mongodb" ? mongoSsl(x.ssl) : x.ssl),
         ...(v.driver === "sqlite" && x.driver !== "jdbc" ? { options: { ...x.options, keepAliveSecs: null } } : {}),
         ...(v.driver === "snowflake"
           ? { host: x.host === "localhost" ? "" : x.host, snowflake: { ...blankSnowflake(), ...x.snowflake } }
@@ -941,6 +1127,15 @@ export function SourceDialog({
     setUrlDraft(text);
     const p = parseSourceUrl(text);
     if (!p || p.source.driver !== s.driver) return;
+    if (p.source.urlOnly) {
+      // Only the whole URL says how to reach an SRV record or several hosts.
+      set(p.source);
+      if (p.password) setPassword(p.password);
+      return;
+    }
+    const added = mongodb ? (p.source.properties ?? []) : [];
+    if (added.length)
+      set({ properties: [...properties.filter((x) => !added.some((a) => a.name === x.name)), ...added] });
     const { host: h, port, database: db, user, ssl, sslCaFile, sslCertFile, sslKeyFile, vendor: v } = p.source;
     if (p.source.snowflake) setSnowflake(p.source.snowflake);
     if (p.source.options?.defaultSchema) setOptions({ defaultSchema: p.source.options.defaultSchema });
@@ -963,7 +1158,8 @@ export function SourceDialog({
       const auth = (on ? parseSourceUrl(url)?.source.snowflake?.auth : undefined) ?? sf.auth;
       if (auth !== snowflakeAuth) setPassword("");
     }
-    set({ url, urlOnly: on });
+    const ssl = mongodb && on ? parseSourceUrl(url)?.source.ssl : undefined;
+    set({ url, urlOnly: on, ...(ssl ? { ssl } : {}) });
   };
   const setUrlOnly = (on: boolean) => setConnectionUrl(on && !s.url?.trim() ? sourceUrl(s) : (s.url ?? ""), on);
 
@@ -976,7 +1172,7 @@ export function SourceDialog({
 
   /** Test Connection, or with `tunnel` the SSH/SSL tab's Test SSH Tunnel (no database login). */
   const runTest = async (tunnel = false) => {
-    if (busy || (!tunnel && (!valid || !externalReviewed()))) return;
+    if (busy || (pgpass && !valid) || (!tunnel && (!valid || !externalReviewed()))) return;
     const source = effective();
     const request = !tunnel && source.externalTunnel ? nextRequestId() : null;
     if (request !== null) externalRequest.current = request;
@@ -984,6 +1180,7 @@ export function SourceDialog({
     setBusy(request === null ? "connecting" : "external");
     setTest(null);
     try {
+      if (pgpass && review.changed) await call(commands.dbApprovePgpass(source, review.host));
       const secret = sshOn ? (sshSecret ?? null) : null;
       if (tunnel) {
         const route = await call(commands.dbTestTunnel(source, secret));
@@ -991,7 +1188,7 @@ export function SourceDialog({
       } else {
         const v = await call(
           request === null
-            ? commands.dbTest(source, lakeMode || windowsAuth ? null : (password ?? null), secret)
+            ? commands.dbTest(source, lakeMode || windowsAuth || pgpass ? null : (secretToUse ?? null), secret)
             : commands.dbTestExternalTunnel(request, source, windowsAuth ? null : (password ?? null)),
         );
         if (stillTesting()) setTest({ ok: true, text: tx`Succeeded: ${v}` });
@@ -1029,12 +1226,18 @@ export function SourceDialog({
       // An older host can discard DuckLake settings when saving a regular source.
       if (source.duckLake && !hostSupports("db_approve_ducklake_source"))
         throw new Error(tx("Update the remote OpenIDEA server to save DuckLake data sources."));
+      if (pgpass && review.changed) await call(commands.dbApprovePgpass(source, review.host));
       if (source.duckLake) await call(commands.dbApproveDucklakeSource(source));
       else if (jdbc && !source.global) await call(commands.dbApproveJdbcSource(source));
       if (source.externalTunnel) await call(commands.dbApproveExternalTunnel(source));
+      await agentQueries.save(source);
       await saveSource(
         source,
-        lakeMode || windowsAuth ? null : sqlite || password === undefined ? undefined : password || null,
+        lakeMode || windowsAuth || pgpass
+          ? null
+          : sqlite || secretToUse === undefined
+            ? undefined
+            : secretToUse || null,
         !sshOn || sshSecret === undefined || sshUsed.auth === "openSsh" ? undefined : sshSecret || null,
       );
       if (useDatabase.getState().dialog === dialog) closeDialog();
@@ -1424,7 +1627,7 @@ export function SourceDialog({
                 <button
                   type="button"
                   aria-pressed={urlOnly}
-                  disabled={!!externalTunnel}
+                  disabled={!!externalTunnel || pgpass}
                   onClick={() => setUrlOnly(true)}
                 >
                   <T>URL only</T>
@@ -1463,6 +1666,24 @@ export function SourceDialog({
             <>
               <span />
               <span className={styles.formHint}>{tx`Reached from the SSH host ${sshLabel({ ssh: sshUsed })}.`}</span>
+            </>
+          )}
+          {postgres && (pgpassAvailable || pgpass) && (
+            <>
+              <span className={styles.formLabel}>
+                <T>Authentication:</T>
+              </span>
+              <Select
+                aria-label="PostgreSQL authentication"
+                value={s.auth ?? "userPassword"}
+                options={POSTGRES_AUTH}
+                onChange={(auth) => {
+                  set({ auth, savePassword: false, url: "" });
+                  setPassword(undefined);
+                  setUrlDraft(null);
+                  setTest(null);
+                }}
+              />
             </>
           )}
           {sqlServerAuth && (
@@ -1522,10 +1743,10 @@ export function SourceDialog({
               </span>
             </>
           )}
-          <label className={styles.formLabel} htmlFor="db-password" hidden={browserSignIn || windowsAuth}>
+          <label className={styles.formLabel} htmlFor="db-password" hidden={browserSignIn || windowsAuth || pgpass}>
             {tx(snowflake ? snowflakeSecretLabel(snowflakeAuth) : "Password:")}
           </label>
-          <div className={styles.formRow} hidden={browserSignIn || windowsAuth}>
+          <div className={styles.formRow} hidden={browserSignIn || windowsAuth || pgpass}>
             <Input
               id="db-password"
               className={styles.fill}
@@ -1554,7 +1775,13 @@ export function SourceDialog({
               <Input
                 id="db-database"
                 value={s.database ?? ""}
-                placeholder={oracle ? "Service name, e.g. ORCLPDB1" : undefined}
+                placeholder={
+                  oracle
+                    ? "Service name, e.g. ORCLPDB1"
+                    : mongodb
+                      ? "Signs in here unless authSource is set; admin when empty"
+                      : undefined
+                }
                 onChange={(e) => set({ database: e.target.value })}
               />
               {snowflake && (
@@ -1589,38 +1816,83 @@ export function SourceDialog({
               )}
             </>
           )}
-          <label className={styles.formLabel} htmlFor="db-url">
-            <T>URL:</T>
-          </label>
-          <Input
-            id="db-url"
-            mono
-            value={jdbc ? jdbcUrl : urlOnly ? (s.url ?? "") : (urlDraft ?? sourceUrl(s))}
-            invalid={
-              jdbc
-                ? !!s.url && !jdbcUrlValid
-                : urlOnly
-                  ? !urlValid
-                  : urlDraft !== null && parseSourceUrl(urlDraft)?.source.driver !== s.driver
-            }
-            placeholder={jdbc ? jdbcProfile?.urlTemplate : sourceUrl(s)}
-            onChange={(e) => (jdbc || urlOnly ? setConnectionUrl(e.target.value, true) : typeUrl(e.target.value))}
-            onBlur={() => setUrlDraft(null)}
-          />
-          <span />
-          <span className={styles.formHint}>
-            {jdbc
-              ? tx(
-                  "The URL and Advanced properties are saved with the data source. Enter passwords in the Password field.",
-                )
-              : txTemplate(
-                  urlOnly
-                    ? urlValid || !s.url?.trim()
-                      ? "Connects with the URL alone: host, port, database, SSL and parameters come from it."
-                      : `Not a ${vendor.label} URL`
-                    : "Editing the URL fills in the settings above.",
+          {pgpass && (
+            <>
+              <span />
+              <span className={styles.formHint}>
+                <T>Uses PGPASSFILE or ~/.pgpass at each login. Enter a user and database.</T>
+              </span>
+              <span />
+              <div>
+                <div>
+                  <code>
+                    {visibleArgument(s.user ?? "")}@{visibleArgument(host)}:{s.port ?? vendor.port ?? 5432}/
+                    {visibleArgument(database)} · TLS{" "}
+                    {tx(SSL.find((mode) => mode.value === (s.ssl ?? "prefer"))!.label)}
+                    {review.host && <> → SSH {visibleArgument(review.host)}</>}
+                  </code>
+                </div>
+                {review.error && <div className={styles.bad}>{review.error}</div>}
+                <Checkbox
+                  label="Allow password file access for this destination on Test or OK"
+                  checked={review.destination}
+                  disabled={busy || !review.ready || review.approved}
+                  onChange={review.setDestination}
+                />
+                {review.paths.length > 0 && (
+                  <>
+                    {review.paths.map(({ label, path }) => (
+                      <div key={label}>
+                        <T>{label}</T> <code>{visibleArgument(path ?? "")}</code>
+                      </div>
+                    ))}
+                    <Checkbox
+                      label="Allow these SSH key and TLS file paths"
+                      checked={review.files}
+                      disabled={busy || !review.ready || review.filesApproved}
+                      onChange={review.setFiles}
+                    />
+                  </>
                 )}
-          </span>
+              </div>
+            </>
+          )}
+          {!pgpass && (
+            <>
+              <label className={styles.formLabel} htmlFor="db-url">
+                <T>URL:</T>
+              </label>
+              <Input
+                id="db-url"
+                mono
+                value={jdbc ? jdbcUrl : urlOnly ? (s.url ?? "") : (urlDraft ?? sourceUrl(s))}
+                invalid={
+                  jdbc
+                    ? !!s.url && !jdbcUrlValid
+                    : urlOnly
+                      ? !urlValid
+                      : urlDraft !== null && parseSourceUrl(urlDraft)?.source.driver !== s.driver
+                }
+                placeholder={jdbc ? jdbcProfile?.urlTemplate : sourceUrl(s)}
+                onChange={(e) => (jdbc || urlOnly ? setConnectionUrl(e.target.value, true) : typeUrl(e.target.value))}
+                onBlur={() => setUrlDraft(null)}
+              />
+              <span />
+              <span className={styles.formHint}>
+                {jdbc
+                  ? tx(
+                      "The URL and Advanced properties are saved with the data source. Enter passwords in the Password field.",
+                    )
+                  : txTemplate(
+                      urlOnly
+                        ? urlValid || !s.url?.trim()
+                          ? "Connects with the URL alone: host, port, database, SSL and parameters come from it."
+                          : `Not a ${vendor.label} URL`
+                        : "Editing the URL fills in the settings above.",
+                    )}
+              </span>
+            </>
+          )}
         </>
       )}
       {(reviewJdbcSecurity || reviewBuiltinSecurity) && (
@@ -1686,6 +1958,24 @@ export function SourceDialog({
         onChange={(readOnly) => set({ readOnly })}
         label="Read-only"
       />
+      {agentQueries.offered && (
+        <>
+          <span />
+          <Checkbox
+            checked={agentQueries.allowed}
+            onChange={agentQueries.setAllowed}
+            label="Let agents run queries without a verified read-only session"
+          />
+          <span className={styles.formWide}>
+            <span className={styles.formHint}>
+              <T>
+                For the MCP server's execute_sql_query tool. Each query asks for your confirmation. Use an account that
+                can only read: the IDE can't verify that nothing is changed.
+              </T>
+            </span>
+          </span>
+        </>
+      )}
       {duckDbMemory ? (
         <span className={styles.formWide}>
           <T>In-memory DuckDB databases require write access.</T>
@@ -1695,7 +1985,7 @@ export function SourceDialog({
           <T>For read-only access, use a database account with read-only privileges.</T>
         </span>
       ) : null}
-      {!jdbc && (
+      {!jdbc && !mongodb && (
         <>
           <span className={styles.formLabel}>
             <T>Transaction control:</T>
@@ -1736,7 +2026,7 @@ export function SourceDialog({
           />
         </>
       )}
-      {!sqlite && !jdbc && (
+      {!sqlite && !jdbc && !mongodb && (
         <>
           <label className={styles.formLabel} htmlFor="db-time-zone">
             <T>Time zone:</T>
@@ -1771,13 +2061,14 @@ export function SourceDialog({
         <>
           <span />
           <Checkbox
-            checked={!!options.singleDatabase}
+            checked={pgpass || !!options.singleDatabase}
+            disabled={pgpass}
             onChange={(singleDatabase) => setOptions({ singleDatabase })}
             label="Single database mode (show only the configured database)"
           />
         </>
       )}
-      {!jdbc && (
+      {!jdbc && !mongodb && (
         <>
           <label className={styles.formLabel} htmlFor="db-startup">
             <T>Startup script:</T>
@@ -1957,7 +2248,7 @@ export function SourceDialog({
         <Button
           size="small"
           onClick={() => void runTest(true)}
-          disabled={busy || !sshOn || !(sshConfigId || ssh.host?.trim())}
+          disabled={busy || (pgpass && !valid) || !sshOn || !(sshConfigId || ssh.host?.trim())}
         >
           <T>Test SSH Tunnel</T>
         </Button>
@@ -2062,7 +2353,13 @@ export function SourceDialog({
         aria-label="SSL mode"
         className={styles.narrowSelect}
         value={s.ssl ?? "prefer"}
-        options={clickhouse ? SSL.filter((mode) => mode.value !== "prefer") : SSL}
+        options={
+          mongodb
+            ? SSL.filter((mode) => mode.value !== "prefer" && mode.value !== "verifyCa")
+            : clickhouse
+              ? SSL.filter((mode) => mode.value !== "prefer")
+              : SSL
+        }
         onChange={(ssl) => {
           const secure = ssl !== "disable" && ssl !== "prefer";
           const oldSecure = s.ssl !== "disable" && s.ssl !== "prefer";
@@ -2087,18 +2384,21 @@ export function SourceDialog({
         id="db-ssl-cert"
         label="Client certificate file:"
         value={s.sslCertFile ?? ""}
+        placeholder={mongodb ? "PEM file with the certificate and its key" : undefined}
         disabled={!sslOn}
         title="Client Certificate File"
         onChange={(sslCertFile) => set({ sslCertFile })}
       />
-      <FileField
-        id="db-ssl-key"
-        label="Client key file:"
-        value={s.sslKeyFile ?? ""}
-        disabled={!sslOn}
-        title="Client Key File"
-        onChange={(sslKeyFile) => set({ sslKeyFile })}
-      />
+      {!mongodb && (
+        <FileField
+          id="db-ssl-key"
+          label="Client key file:"
+          value={s.sslKeyFile ?? ""}
+          disabled={!sslOn}
+          title="Client Key File"
+          onChange={(sslKeyFile) => set({ sslKeyFile })}
+        />
+      )}
       {valid && externalTunnel && (
         <div className={styles.tunnelReview} role="group" aria-labelledby="db-tunnel-review" ref={reviewPanel}>
           <div className={styles.formSection} id="db-tunnel-review">
@@ -2179,8 +2479,8 @@ export function SourceDialog({
           />
         )}
         <NamePicker
-          allLabel={s.driver === "mysql" ? tx("All schemas (databases)") : tx("All schemas")}
-          addLabel={s.driver === "mysql" ? tx("Add schemas (databases) pattern") : tx("Add schemas pattern")}
+          allLabel={s.driver === "mysql" || mongodb ? tx("All schemas (databases)") : tx("All schemas")}
+          addLabel={s.driver === "mysql" || mongodb ? tx("Add schemas (databases) pattern") : tx("Add schemas pattern")}
           all={intro.allSchemas !== false}
           chosen={intro.schemas ?? []}
           known={knownSchemas}
@@ -2310,7 +2610,7 @@ export function SourceDialog({
     schemas: schemasTab,
     advanced: advancedTab,
   };
-  const shownTest = externalTunnel && !reviewedTunnel ? null : test;
+  const shownTest = (externalTunnel && !reviewedTunnel) || (pgpass && !reviewedPgpass) ? null : test;
 
   return (
     <Dialog

@@ -20,6 +20,8 @@ pub enum ToolKind {
 /// Where release archives come from.
 #[derive(Clone, Copy, Debug)]
 pub enum ReleaseSource {
+    /// Official LTS distribution with the npm that ships with it.
+    Node,
     /// One pinned archive, verified against its SHA-256 before extraction.
     Fixed { version: &'static str, url: &'static str, sha256: &'static str },
     /// Latest GitHub release of `owner/repo`; assets plus links in the release notes.
@@ -86,7 +88,7 @@ impl Method {
             Method::Release { source: ReleaseSource::EclipseJdtls, .. } => "Eclipse download",
             Method::Release { source: ReleaseSource::OpenVsx { .. }, .. } => "Open VSX",
             Method::Release { source: ReleaseSource::MavenCentral { .. }, .. } => "Maven Central",
-            Method::Release { source: ReleaseSource::Fixed { .. }, .. } => "Verified download",
+            Method::Release { source: ReleaseSource::Fixed { .. } | ReleaseSource::Node, .. } => "Verified download",
             Method::Release { .. } => "GitHub release",
         }
     }
@@ -180,6 +182,26 @@ pub static TOOLS: &[ToolSpec] = &[
         homepage: "https://prettier.io",
     },
     ToolSpec {
+        name: crate::node::NAME,
+        display: "Node.js (IDE tools)",
+        kind: Cli,
+        commands: &["node"],
+        method: Method::Release {
+            source: ReleaseSource::Node,
+            assets: &[
+                any_arch(Mac, "*.tar.xz"),
+                any_arch(Linux, "*.tar.xz"),
+                any_arch(Linux, "*.tar.gz"),
+                any_arch(Windows, "*.zip"),
+            ],
+            locate: &["node"],
+        },
+        fallback: None,
+        version: V,
+        needs: &[],
+        homepage: "https://nodejs.org",
+    },
+    ToolSpec {
         name: "devcontainer",
         display: "Dev Containers CLI",
         kind: Cli,
@@ -189,6 +211,27 @@ pub static TOOLS: &[ToolSpec] = &[
         version: ver("devcontainer"),
         needs: NODE,
         homepage: "https://github.com/devcontainers/cli",
+    },
+    // A native Rust port of the Dev Containers CLI: same `devcontainer up` flags and result, no Node.js.
+    ToolSpec {
+        name: "devcontainer-rs",
+        display: "Dev Containers CLI (Rust)",
+        kind: Cli,
+        commands: &["devcontainer"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "jooh/devcontainer-rs" },
+            assets: &[
+                rule(Mac, Arm64, "devcontainer-aarch64-apple-darwin.tar.gz"),
+                rule(Mac, X64, "devcontainer-x86_64-apple-darwin.tar.gz"),
+                rule(Linux, Arm64, "devcontainer-aarch64-unknown-linux-musl.tar.gz"),
+                rule(Linux, X64, "devcontainer-x86_64-unknown-linux-musl.tar.gz"),
+            ],
+            locate: &["devcontainer"],
+        },
+        fallback: None,
+        version: ver("devcontainer"),
+        needs: &[],
+        homepage: "https://github.com/jooh/devcontainer-rs",
     },
     ToolSpec {
         name: "gh",
@@ -321,6 +364,28 @@ pub static TOOLS: &[ToolSpec] = &[
         }),
         version: ver("rust-analyzer"),
         homepage: "https://rust-analyzer.github.io",
+        needs: &[],
+    },
+    ToolSpec {
+        name: "web-ls",
+        display: "web-ls",
+        kind: LanguageServer,
+        commands: &["web-ls"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "l0ng-ai/web-ls" },
+            assets: &[
+                rule(Mac, Arm64, "web-ls-macos-aarch64.gz"),
+                rule(Mac, X64, "web-ls-macos-x86_64.gz"),
+                rule(Linux, Arm64, "web-ls-linux-aarch64.gz"),
+                rule(Linux, X64, "web-ls-linux-x86_64.gz"),
+                rule(Windows, Arm64, "web-ls-windows-aarch64.zip"),
+                rule(Windows, X64, "web-ls-windows-x86_64.zip"),
+            ],
+            locate: &["web-ls"],
+        },
+        fallback: None,
+        version: ver("web-ls"),
+        homepage: "https://github.com/l0ng-ai/web-ls",
         needs: &[],
     },
     ToolSpec {
@@ -466,6 +531,17 @@ pub static TOOLS: &[ToolSpec] = &[
         version: ver("bash-language-server"),
         homepage: "https://github.com/bash-lsp/bash-language-server",
         needs: &[],
+    },
+    ToolSpec {
+        name: "fish-lsp",
+        display: "fish-lsp",
+        kind: LanguageServer,
+        commands: &["fish-lsp"],
+        method: Method::Npm { packages: &["fish-lsp"] },
+        fallback: None,
+        version: ver("fish-lsp"),
+        homepage: "https://github.com/ndonfris/fish-lsp",
+        needs: &[("fish", "fish-lsp runs fish (https://fishshell.com)")],
     },
     // Rust linter/formatter for bash, zsh and POSIX sh; `shuck server` speaks LSP over stdio.
     ToolSpec {
@@ -1677,12 +1753,17 @@ mod tests {
 
     #[test]
     fn every_release_tool_covers_mac_linux_windows() {
+        // devcontainer-rs publishes no Windows build; there the npm Dev Containers CLI remains.
+        const NO_WINDOWS: &[&str] = &["devcontainer-rs"];
         for t in TOOLS {
             // A platform without an asset installs through the fallback.
             if let Method::Release { assets, .. } = t.method
                 && t.fallback.is_none()
             {
                 for os in [Mac, Linux, Windows] {
+                    if os == Windows && NO_WINDOWS.contains(&t.name) {
+                        continue;
+                    }
                     assert!(assets.iter().any(|r| r.os == os), "{} has no {os:?} asset", t.name);
                 }
             }

@@ -634,6 +634,19 @@ fn pipe_runs_cannot_be_resized() {
     wait_exit(&h, id, Duration::from_secs(10));
 }
 
+#[cfg(unix)]
+#[test]
+fn exit_waits_for_the_stop_command_after_the_main_process_ends() {
+    let h = harness();
+    let mut config = cfg("t:stop-tail", "/bin/sh", &["-c", "echo ready; while test ! -f stop; do sleep 0.02; done"]);
+    config.extras.stop_command = Some("touch stop; sleep 1; touch finished".into());
+    let (id, chunks) = start(&h, &config);
+    wait_for(&chunks, "ready");
+    h.pm.stop(id).unwrap();
+    wait_exit(&h, id, Duration::from_secs(10));
+    assert!(h.root.path().join("finished").exists(), "RunExited preceded stop completion");
+}
+
 #[test]
 fn stop_command_runs_first_with_the_run_environment() {
     let h = harness();
@@ -734,6 +747,12 @@ fn python_scripts_import_sibling_packages_and_preserve_env_file_paths() {
             ide_run::resolved_env(root, &config).unwrap().get("PYTHONUNBUFFERED").map(String::as_str),
             Some("1")
         );
+        // loguru, colorama and others colour a piped console by it.
+        let hosted = |config: &RunConfig| ide_run::resolved_env(root, config).unwrap().remove("PYCHARM_HOSTED");
+        assert_eq!(hosted(&config).as_deref(), Some("1"));
+        let mut own = config.clone();
+        own.env.insert("PYCHARM_HOSTED".into(), String::new());
+        assert_eq!(hosted(&own).as_deref(), Some(""), "the configuration's own value stays");
         let options = StartOptions { python_paths: vec![root.to_owned(), source], ..Default::default() };
         let chunks: Chunks = Arc::default();
         let sink = chunks.clone();
@@ -761,16 +780,35 @@ fn ruby_test_runs_load_the_reporter_and_other_runs_do_not() {
         assert_eq!(wait_exit(&h, info.id, Duration::from_secs(10)), Some(0));
         text(&chunks, stdout)
     };
-    for kind in ["ruby", "rake"] {
+    for kind in ["ruby", "rake", "rspec"] {
         let out = run(kind, true);
         // The directory has a space: it is on RUBYLIB and only the bare feature name is in RUBYOPT.
         assert!(out.contains(&format!("lib={}", reporter.display())), "{out}");
         assert!(out.contains("-ropenidea_test_hook") && !out.contains(&format!("-r{}", reporter.display())), "{out}");
         assert!(out.contains("report=1"), "{out}");
     }
-    for (kind, is_test) in [("ruby", false), ("rspec", true), ("pytest", true)] {
+    for (kind, is_test) in [("ruby", false), ("rspec", false), ("pytest", true)] {
         assert!(run(kind, is_test).contains("report=\n"), "{kind} {is_test}");
     }
+}
+
+#[test]
+fn an_output_file_keeps_no_reporter_records() {
+    let h = harness();
+    let mut config = cfg(
+        "ruby-file",
+        "/bin/sh",
+        &["-c", r#"printf 'a\n.@@OPENIDEA@@{"t":"printed"}\nF\n'; sleep 0.1; printf 'end@'"#],
+    );
+    config.kind = "rspec".into();
+    config.is_test = true;
+    config.extras.output_file = Some("out.log".into());
+    let (id, chunks) = start(&h, &config);
+    assert_eq!(wait_exit(&h, id, Duration::from_secs(10)), Some(0));
+    let kept = std::fs::read_to_string(h.root.path().join("out.log")).unwrap();
+    // The command line above the output has the record's text too.
+    assert!(kept.contains("\na\n.F\nend@"), "{kept}");
+    assert!(text(&chunks, stdout).contains("@@OPENIDEA@@"));
 }
 
 #[test]
@@ -937,6 +975,100 @@ fn go_build_only_supports_multiple_packages_and_explicit_output() {
 }
 
 #[test]
+fn go_directory_target_leaves_equal_flag_values_and_program_arguments_alone() {
+    let h = harness();
+    let mut config = cfg("go-directory", "go", &[]);
+    config.kind = "go".into();
+    for (kind, target, args, expected) in [
+        (
+            "test",
+            "integration",
+            vec!["test", "-tags", "integration", "integration"],
+            vec!["test", "-tags", "integration", "."],
+        ),
+        (
+            "test",
+            "integration",
+            vec!["test", "-tags", "integration", "integration", "-args", "integration"],
+            vec!["test", "-tags", "integration", ".", "-args", "integration"],
+        ),
+        // Fuzzing puts its patterns behind the target.
+        (
+            "test",
+            "integration",
+            vec!["test", "-tags", "integration", "integration", "-run", "^FuzzA$", "-fuzz", "^FuzzA$"],
+            vec!["test", "-tags", "integration", ".", "-run", "^FuzzA$", "-fuzz", "^FuzzA$"],
+        ),
+        ("test", "test", vec!["test", "test"], vec!["test", "."]),
+        // Flags may follow the package too, with one dash or two.
+        (
+            "test",
+            "integration",
+            vec!["test", "-v", "integration", "--run", "integration"],
+            vec!["test", "-v", ".", "--run", "integration"],
+        ),
+        (
+            "test",
+            "integration",
+            vec!["test", "--tags", "integration", "-test.run", "integration", "integration"],
+            vec!["test", "--tags", "integration", "-test.run", "integration", "."],
+        ),
+        (
+            "test",
+            "integration",
+            vec!["test", "-tags=integration", "integration", "--", "integration"],
+            vec!["test", "-tags=integration", ".", "--", "integration"],
+        ),
+        // Not on the command line: the subcommand and the program's arguments are no target.
+        ("test", "test", vec!["test", "./other", "--args", "test"], vec!["test", "./other", "--args", "test"]),
+        ("test", "test", vec!["test", "./other", "--", "test"], vec!["test", "./other", "--", "test"]),
+        (
+            "build",
+            "server",
+            vec!["build", "-o", "out/", "-tags", "server", "server"],
+            vec!["build", "-o", "out/", "-tags", "server", "."],
+        ),
+    ] {
+        config.args = args.iter().map(|a| a.to_string()).collect();
+        config.extras.params = BTreeMap::from([
+            ("goKind".into(), kind.into()),
+            ("scope".into(), "directory".into()),
+            ("target".into(), target.into()),
+        ]);
+        let plan = ide_run::go::plan(h.root.path(), &config).unwrap().unwrap();
+        assert_eq!(plan.build.args, expected, "{args:?}");
+        assert_eq!(plan.build.cwd.unwrap().0, h.root.path().join(target));
+    }
+}
+
+#[test]
+fn go_tagged_directory_tests_run_when_the_directory_is_named_like_the_tag() {
+    let h = harness();
+    let Some(go) = ide_core::process::find_executable("go", &std::env::var_os("PATH").unwrap_or_default()) else {
+        eprintln!("skipped: no Go toolchain");
+        return;
+    };
+    let dir = h.root.path().join("integration");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(h.root.path().join("go.mod"), "module example.com/tagged\ngo 1.22\n").unwrap();
+    std::fs::write(
+        dir.join("db_test.go"),
+        "//go:build integration\n\npackage integration\nimport \"testing\"\nfunc TestTagged(t *testing.T) {}\n",
+    )
+    .unwrap();
+    let mut config = cfg("go-tagged", &go.to_string_lossy(), &["test", "-v", "-tags", "integration", "integration"]);
+    config.kind = "go".into();
+    config.extras.params = BTreeMap::from([
+        ("goKind".into(), "test".into()),
+        ("scope".into(), "directory".into()),
+        ("target".into(), "integration".into()),
+    ]);
+    let (id, out) = start(&h, &config);
+    assert_eq!(wait_exit(&h, id, Duration::from_secs(60)), Some(0), "{} {}", text(&out, stderr), text(&out, stdout));
+    assert!(text(&out, stdout).contains("PASS: TestTagged"), "{}", text(&out, stdout));
+}
+
+#[test]
 fn go_file_tests_use_build_selected_sources_and_only_the_selected_test_file() {
     let h = harness();
     let Some(go) = ide_core::process::find_executable("go", &std::env::var_os("PATH").unwrap_or_default()) else {
@@ -992,6 +1124,13 @@ fn go_file_tests_use_build_selected_sources_and_only_the_selected_test_file() {
     assert!(text(&out, stdout).contains("TestExternal"));
     assert!(!text(&out, stdout).contains("TestChosen"));
     assert!(!text(&out, stdout).contains("TestOutside"));
+    // A flag's value may spell the same as the file.
+    c.args = ["test", "-o", "demo_test.go", "demo_test.go", "-args", "demo_test.go"].map(str::to_owned).to_vec();
+    c.extras.params.insert("target".into(), "demo_test.go".into());
+    ide_run::go::prepare_test_file(h.root.path(), &mut c).unwrap();
+    let dir = ide_core::canonicalize(h.root.path()).unwrap().to_string_lossy().into_owned();
+    assert_eq!(c.args[..4], ["test", "-o", "demo_test.go", &dir]);
+    assert_eq!(c.args.last().unwrap(), "demo_test.go");
 }
 
 #[cfg(unix)]

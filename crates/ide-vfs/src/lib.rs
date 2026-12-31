@@ -9,9 +9,10 @@ mod ops;
 mod packages;
 mod private;
 mod rules;
+mod walk_rules;
 mod watch;
 
-use ide_core::{IdeError, IdeResult};
+use ide_core::{CancellationToken, IdeError, IdeResult};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -25,8 +26,8 @@ pub use archive::{
     read_archive_dir, read_archive_entry, split_archive_path,
 };
 pub use bytes::{
-    ByteRange, FileProbe, MAX_IMAGE_SIZE, MAX_RANGE_LEN, base64, content_path_allowed, image_mime, on_local_drive,
-    probe, read_data_url, read_image_head, read_range, same_share,
+    ByteRange, FileProbe, MAX_IMAGE_SIZE, MAX_RANGE_LEN, base64, content_path_allowed, first_line, image_mime,
+    on_local_drive, probe, read_data_url, read_image_head, read_range, same_share,
 };
 pub use compare::{
     DirectoryCompareEntry, DirectoryCompareMode, DirectoryCompareProgress, DirectoryCompareStatus, DirectorySyncAction,
@@ -40,9 +41,10 @@ pub use encoding::{
     encode_properties_ascii, save_file, save_file_strict, save_properties_text, sync, sync_file, write_atomic,
     write_atomic_private, write_atomic_strict, write_atomic_unsynced,
 };
-pub use packages::find_package_dir;
+pub use packages::{archive_top_folders, find_package_dir};
 pub use private::create_private_dir;
 pub use rules::{ExcludeMatcher, GitignoreStack};
+pub use walk_rules::{Folder, WalkRules};
 #[cfg(windows)]
 pub use watch::RecursiveWatchSet;
 pub use watch::{WatchMode, WatchScope, Watcher};
@@ -263,7 +265,7 @@ impl LoadedText {
     }
 }
 
-/// Loads a text file, detecting BOM / encoding (chardetng) and binary content.
+/// Loads a text file, detecting BOM / encoding (XML declaration, else chardetng) and binary content.
 ///
 /// Files over [`LARGE_FILE_THRESHOLD`] load with `large`, over
 /// [`READ_ONLY_THRESHOLD`] with `too_large`; files over [`MAX_OPEN_SIZE`] are
@@ -319,6 +321,12 @@ pub fn create_file_bytes(path: &Path, data: &[u8]) -> IdeResult<()> {
     ops::create_file_bytes(path, data)
 }
 
+/// Writes a file in one step, replacing an existing one (or a link, not what it points to), which
+/// keeps its mode and is still there when the write fails. Creates missing parent directories.
+pub fn replace_file_bytes(path: &Path, data: &[u8]) -> IdeResult<()> {
+    ops::replace_file_bytes(path, data)
+}
+
 /// Creates a directory and missing parents; `AlreadyExists` if present.
 pub fn create_dir(path: &Path) -> IdeResult<()> {
     ops::create_dir(path)
@@ -360,6 +368,17 @@ pub fn delete_permanently(path: &Path) -> IdeResult<()> {
 /// Copies a file, symlink or directory tree; refuses to overwrite `to`.
 pub fn copy(from: &Path, to: &Path) -> IdeResult<()> {
     ops::copy(from, to)
+}
+
+/// [`copy`] that calls `before` with every item inside a copied folder. An error from it stops the
+/// copy; when that error is a cancellation, what was copied so far is removed again.
+pub fn copy_with(from: &Path, to: &Path, before: &mut dyn FnMut(&Path) -> IdeResult<()>) -> IdeResult<()> {
+    ops::copy_with(from, to, before)
+}
+
+/// The number of items below `path`, not following links; 0 for a file.
+pub fn count_items(path: &Path, cancel: &CancellationToken) -> IdeResult<u32> {
+    ops::count_items(path, cancel)
 }
 
 /// Walks every non-ignored file of a project in parallel (ignore crate),
@@ -417,6 +436,9 @@ pub struct FsBatch {
     pub created: Vec<PathBuf>,
     pub modified: Vec<PathBuf>,
     pub removed: Vec<PathBuf>,
+    /// The paths above that nothing reported (sorted): what a renamed or moved folder brought or
+    /// took along. The folder itself is only in the lists above.
+    pub with_folder: Vec<PathBuf>,
     /// VCS metadata (`.git/HEAD`, `index`, `refs/**`): reported separately so
     /// generic `fsChanged` consumers do not treat the backend's own index
     /// refresh as a worktree edit and schedule another `vcs_status` (which
@@ -493,7 +515,7 @@ pub fn detect_encoding(bytes: &[u8], fallback: Option<Fallback<'_>>) -> &'static
 }
 
 /// Decodes file bytes with the same rules as files opened in the editor: BOM,
-/// UTF-8 and UTF-16 as detected, other text as `fallback` (else the detected
+/// UTF-8, UTF-16 and an XML declaration as detected, other text as `fallback` (else the detected
 /// encoding). `None` for binary content.
 pub fn decode_text(bytes: &[u8], fallback: Option<&str>) -> Option<String> {
     let (text, detected, has_bom, binary) = encoding::decode(bytes);
@@ -757,6 +779,22 @@ mod tests {
         fs::write(dir.join("sub/y"), "2").unwrap();
         delete_permanently(&dir).unwrap();
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn what_is_in_a_trash_folder_is_not_trashed_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in [".Trash-1000", ".Trash/1000"] {
+            let trash = tmp.path().join(name);
+            fs::create_dir_all(trash.join("files")).unwrap();
+            for path in [trash.join("files"), trash.clone()] {
+                let err = ops::delete(&path, true).unwrap_err();
+                assert_eq!(err.data, Some(ide_core::error::ErrorData::TrashUnavailable));
+                assert!(path.exists());
+            }
+            ops::delete(&trash, false).unwrap();
+            assert!(!trash.exists());
+        }
     }
 }
 

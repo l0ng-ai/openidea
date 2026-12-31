@@ -1,8 +1,9 @@
 /**
  * Embedded languages in Java annotation strings, as IntelliJ IDEA Ultimate's Spring support
- * injects them: JPQL (SQL with `nativeQuery = true`) in Spring Data JPA's `@Query`, SpEL in `@PreAuthorize`, `@Cacheable(key = …)`
- * and the like, and SpEL `#{…}` with property placeholders `${…}` in `@Value` and
- * `@ConditionalOnExpression`; and SQL in MyBatis's `@Select` / `@Insert` / `@Update` / `@Delete`.
+ * injects them: JPQL (SQL with `nativeQuery = true`) in Spring Data JPA's `@Query`, SpEL in `@PreAuthorize`, `@Cacheable(key = …)`,
+ * `@EventListener(condition = …)` and the like, and SpEL `#{…}` with property placeholders `${…}` in `@Value` and
+ * `@ConditionalOnExpression`; JPQL in JPA's `@NamedQuery`; and SQL in `@NamedNativeQuery`, Spring Data JPA's
+ * `@NativeQuery` and MyBatis's `@Select` / `@Insert` / `@Update` / `@Delete`.
  *
  * An annotation counts only by its resolved name: written fully qualified, or by a simple name the file
  * imports (the class itself or its package with `.*`), so a project's own `@Query` keeps a plain string.
@@ -34,14 +35,14 @@ import { SQLDialect, StandardSQL } from "@codemirror/lang-sql";
 import {
   commentFragment,
   commentInjection,
-  languageIdCompletion,
+  commentLanguageData,
   LANGUAGE_IDS,
   type CommentHost,
   type LanguageResolver,
 } from "./languageComments";
 
-/** `SQL`: JPQL unless `nativeQuery = true`; `Native SQL`: always SQL. */
-type Embedded = "SQL" | "Native SQL" | "SpEL" | "SpEL template";
+/** `SQL`: JPQL unless `nativeQuery = true`; `JPQL` and `Native SQL`: always that. */
+type Embedded = "SQL" | "JPQL" | "Native SQL" | "SpEL" | "SpEL template";
 
 const PREPOST = "org.springframework.security.access.prepost.";
 const CACHE = "org.springframework.cache.annotation.";
@@ -58,6 +59,16 @@ const INJECTIONS: Record<string, Record<string, Embedded>> = {
     value: "SQL",
     countQuery: "SQL",
   },
+  "org.springframework.data.jpa.repository.NativeQuery": {
+    value: "Native SQL",
+    countQuery: "Native SQL",
+  },
+  "jakarta.persistence.NamedQuery": { query: "JPQL" },
+  "jakarta.persistence.NamedNativeQuery": { query: "Native SQL" },
+  "javax.persistence.NamedQuery": { query: "JPQL" },
+  "javax.persistence.NamedNativeQuery": { query: "Native SQL" },
+  "org.hibernate.annotations.NamedQuery": { query: "JPQL" },
+  "org.hibernate.annotations.NamedNativeQuery": { query: "Native SQL" },
   "org.springframework.beans.factory.annotation.Value": {
     value: "SpEL template",
   },
@@ -71,6 +82,8 @@ const INJECTIONS: Record<string, Record<string, Embedded>> = {
   [`${CACHE}Cacheable`]: CACHE_ATTRIBUTES,
   [`${CACHE}CachePut`]: CACHE_ATTRIBUTES,
   [`${CACHE}CacheEvict`]: CACHE_ATTRIBUTES,
+  "org.springframework.context.event.EventListener": { condition: "SpEL" },
+  "org.springframework.transaction.event.TransactionalEventListener": { condition: "SpEL" },
   // MyBatis mapper statements; a `<script>` one is dynamic SQL in XML, left as a string.
   [`${MYBATIS}Select`]: { value: "Native SQL" },
   [`${MYBATIS}Insert`]: { value: "Native SQL" },
@@ -91,6 +104,7 @@ function annotationClass(annotation: SyntaxNode, input: Input): string | null {
   if (!SIMPLE_NAMES.has(name)) return null;
   let program = annotation;
   while (program.parent) program = program.parent;
+  let onDemand: string | null = null;
   for (const decl of program.getChildren("ImportDeclaration")) {
     if (decl.getChild("static")) continue;
     const path = decl.getChild("ScopedIdentifier");
@@ -98,9 +112,10 @@ function annotationClass(annotation: SyntaxNode, input: Input): string | null {
     const imported = text(path, input);
     if (!decl.getChild("Asterisk")) {
       if (imported.endsWith(`.${name}`)) return imported;
-    } else if (INJECTIONS[`${imported}.${name}`]) return `${imported}.${name}`;
+    } else if (INJECTIONS[`${imported}.${name}`]) onDemand ??= `${imported}.${name}`;
   }
-  return null;
+  // A class imported by name shadows one from a package import, whichever comes first.
+  return onDemand;
 }
 
 /** The string literals of an attribute value: one literal, or several joined with `+`. */
@@ -230,9 +245,9 @@ const JPQL_KEYWORDS =
   "lower trim leading trailing both length locate abs sqrt mod size index key value entry treat type coalesce " +
   "nullif concat substring cast extract function current_date current_time current_timestamp object limit offset";
 
-let parsers: Record<Embedded | "JPQL", Parser> | null = null;
+let parsers: Record<Embedded, Parser> | null = null;
 
-function embeddedParsers(): Record<Embedded | "JPQL", Parser> {
+function embeddedParsers(): Record<Embedded, Parser> {
   return (parsers ??= {
     SQL: StandardSQL.language.parser,
     "Native SQL": StandardSQL.language.parser,
@@ -274,8 +289,12 @@ function annotationValue(ref: SyntaxNodeRef, input: Input) {
   const language = cls ? INJECTIONS[cls]?.[attribute] : undefined;
   if (!language) return null;
   // The mount is per attribute, so toggling `nativeQuery` restyles the query once it is edited.
-  const jpql = language === "SQL" && !nativeQuery(annotation.getChild("AnnotationArgumentList")!, input);
-  return { language, jpql, literals: literals(value) };
+  const jpql =
+    language === "JPQL" || (language === "SQL" && !nativeQuery(annotation.getChild("AnnotationArgumentList")!, input));
+  const parts = literals(value);
+  // `query = /* language=PostgreSQL */ "…"`: the comment names the language itself.
+  if (parts.some((part) => commentFragment(part, input, JAVA_COMMENTS))) return null;
+  return { language, jpql, literals: parts };
 }
 
 /** A MyBatis `<script>` statement is dynamic SQL in XML, not SQL. */
@@ -309,7 +328,8 @@ const statements = new WeakMap<Tree, SqlLiteral[][]>();
 
 /**
  * The SQL statements of a Java file, each as the literals it is written in: native `@Query`,
- * MyBatis annotations and `language=sql` comments, as they are highlighted. JPQL is not SQL.
+ * `@NativeQuery`, `@NamedNativeQuery`, MyBatis annotations and `language=sql` comments, as they are
+ * highlighted. JPQL is not SQL.
  */
 export function javaSqlStatements(state: EditorState): SqlLiteral[][] {
   const tree = ensureSyntaxTree(state, state.doc.length, 100) ?? syntaxTree(state);
@@ -357,6 +377,12 @@ const JAVA_COMMENTS: CommentHost = {
     contentRanges(literal, input, out);
     return out;
   },
+  embedded: (literal, input) => {
+    for (let node = literal.parent; node && node.name !== "Annotation"; node = node.parent)
+      if (annotationValue(node, input)?.literals.some((l) => l.from === literal.from))
+        return !isScript(literalBounds(literal, input).from, input);
+    return false;
+  },
   own: (id) => (OWN_IDS[id] ? embeddedParsers()[OWN_IDS[id]] : null),
 };
 
@@ -374,6 +400,6 @@ export function javaWithInjections(resolve: LanguageResolver = () => null): Lang
   return new LanguageSupport(language, [
     base.support,
     javaWordChars,
-    language.data.of({ openideaCompletion: languageIdCompletion([...LANGUAGE_IDS, "JPAQL", "HQL", "SpEL"]) }),
+    language.data.of(commentLanguageData(JAVA_COMMENTS, [...LANGUAGE_IDS, "JPAQL", "HQL", "SpEL"])),
   ]);
 }

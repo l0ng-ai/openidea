@@ -39,6 +39,7 @@ import {
 import { getChunks, mergeViewSiblings, type Chunk } from "@codemirror/merge";
 import { search, searchKeymap } from "@codemirror/search";
 import { scrollbarMarks, type ScrollbarMark } from "@/editor/api";
+import { backendHighlights } from "@/editor/core/cm/backendHighlights";
 import { editorBaseKeymap, embeddedEditorKeys } from "@/editor/core/cm/baseKeymap";
 import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
@@ -63,13 +64,15 @@ import {
   findStyles,
   markWidgetStyles,
   overviewStyles,
+  textCursorFor,
 } from "@/editor/core/cm/theme";
 import { fileTabSizeExtension } from "@/editor/core/fileTabSize";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
-import { call, commands } from "@/platform/ipc";
-import { setSyntaxHighlights, syntaxHighlightField } from "@/editor/core/cm/syntaxHighlight";
-import { getDiffInsights, hasInnerFragments } from "./diffOptions";
+import { usePlatform } from "@/platform/platformInfo";
+import { whitespaceMarks } from "@/editor/core/cm/prefs";
+import { indentGuides } from "@/editor/core/cm/indentGuides";
+import { getDiffInsights, hasInnerFragments, type DiffViewOptions } from "./diffOptions";
 
 /** IDEA's change types (TextDiffType): both sides have text, only the new side, only the old side. */
 export type DiffKind = "modified" | "inserted" | "deleted";
@@ -384,6 +387,10 @@ export const diffWords: Extension = [
   EditorView.editorAttributes.of({ class: "cm-diffWords" }),
 ];
 
+// DiffLineSeparatorRenderer draws four quadratic arcs per period, with a 3px amplitude.
+const separatorWave =
+  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='8'%3E%3Cpath d='M0 1Q2 1 4 4T8 7Q10 7 12 4T16 1' fill='none' stroke='currentColor'/%3E%3C/svg%3E\") repeat-x center";
+
 export const viewerTheme = EditorView.theme(
   {
     ...overviewStyles,
@@ -545,9 +552,11 @@ export const viewerTheme = EditorView.theme(
     ".cm-collapsedLines > button::after": {
       content: '""',
       flex: "1",
-      height: "var(--space-1)",
+      height: "var(--space-2)",
       marginInlineStart: "var(--space-2)",
-      background: "repeating-linear-gradient(-45deg, var(--diff-separator-wave) 0 1px, transparent 1px 5px)",
+      backgroundColor: "var(--diff-separator-wave)",
+      WebkitMask: separatorWave,
+      mask: separatorWave,
     },
     ".cm-diffCollapseLabel": {
       overflow: "hidden",
@@ -703,6 +712,8 @@ export function viewerBase(opts: {
       : [search({ top: true }), keymap.of([...searchKeymap, ...editorBaseKeymap])],
     embeddedEditorKeys,
     syntaxHighlighting(openideaHighlightStyle),
+    // Before the theme, whose `cursor` it replaces.
+    textCursorFor(usePlatform.getState().os),
     viewerTheme,
     changedLines,
     EditorState.readOnly.of(opts.readOnly),
@@ -716,6 +727,16 @@ export function viewerBase(opts: {
     richTextCopyExtension(editorPrefs().general.richTextCopy),
     // Non-editable revision panes still need keyboard selection and copy.
     opts.readOnly ? EditorView.contentAttributes.of({ tabindex: "0" }) : [],
+  ];
+}
+
+export function diffAppearance(
+  opts: Pick<DiffViewOptions, "showWhitespaces" | "showIndentGuides" | "showLineNumbers">,
+): Extension {
+  return [
+    opts.showWhitespaces ? whitespaceMarks({ leading: true, inner: true, trailing: true }) : [],
+    opts.showIndentGuides ? indentGuides : [],
+    opts.showLineNumbers ? [] : EditorView.editorAttributes.of({ class: "cm-diffHideLineNumbers" }),
   ];
 }
 
@@ -777,56 +798,6 @@ export const firstLineOf = (text: string): string => text.slice(0, text.search(/
 /** A language without a CodeMirror mode, coloured by the backend (`backendHighlights`). */
 const BACKEND = Symbol("backend highlights");
 const extLangCache = new Map<string, LanguageSupport | null | typeof BACKEND>();
-
-/** Texts past this stay uncoloured rather than being sent to the backend after every edit. */
-const MAX_BACKEND_HIGHLIGHT_CHARS = 2_000_000;
-const backendHighlighting = new Map<string, Extension>();
-
-/**
- * The colours an editor of `path` gets from the backend when its language has no CodeMirror
- * mode (a plugin's syntax provider, a grammar-only language): asked for the pane's own text
- * (`text_highlights`), and again a moment after it changes.
- */
-function backendHighlights(path: string): Extension {
-  let extension = backendHighlighting.get(path);
-  if (extension) return extension;
-  extension = [
-    syntaxHighlightField,
-    ViewPlugin.define((view) => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let ticket = 0;
-      let shown = false;
-      const request = () => {
-        const mine = ++ticket;
-        const doc = view.state.doc;
-        if (doc.length > MAX_BACKEND_HIGHLIGHT_CHARS) return;
-        void call(commands.textHighlights(path, doc.toString())).then(
-          (highlights) => {
-            if (mine !== ticket || (!shown && !highlights.data.length)) return;
-            shown = true;
-            view.dispatch({ effects: setSyntaxHighlights.of(highlights) });
-          },
-          () => {},
-        );
-      };
-      request();
-      return {
-        update(u: ViewUpdate) {
-          if (!u.docChanged) return;
-          clearTimeout(timer);
-          timer = setTimeout(request, 300);
-        },
-        destroy() {
-          clearTimeout(timer);
-          ticket++;
-        },
-      };
-    }),
-  ];
-  if (backendHighlighting.size > 100) backendHighlighting.clear();
-  backendHighlighting.set(path, extension);
-  return extension;
-}
 
 function cacheExt(path: string, firstLine?: string | null): string | null {
   if (firstLine?.startsWith("#!")) return null;

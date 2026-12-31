@@ -243,6 +243,10 @@ test("A Cherry-Pick conflict reports partial progress and aborts only the affect
   await expect(warning).not.toContainText("Git conflict details");
   await conflicts.getByRole("button", { name: "Close", exact: true }).last().click();
   await warning.getByRole("button", { name: "Abort", exact: true }).click();
+  const confirmation = page.getByRole("dialog", { name: "Abort Cherry-Pick" });
+  await expect(confirmation.getByText("Abort cherry-pick in worker?")).toBeVisible();
+  await expect(confirmation.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
+  await confirmation.getByRole("button", { name: "Abort", exact: true }).click();
   await expect
     .poll(() => ipcCalls(page, "vcs_operation"))
     .toMatchObject([

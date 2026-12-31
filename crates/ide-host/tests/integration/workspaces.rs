@@ -93,9 +93,9 @@ done
             "main",
             module,
             test,
-            false,
             BuildPolicy::Make,
             RequestId::next(),
+            false,
             false,
             channel,
         )

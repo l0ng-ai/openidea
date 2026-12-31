@@ -440,6 +440,7 @@ fn bind_natives(ctx: &Ctx<'_>, snap: &Rc<Snap>, flags: &Arc<Flags>) -> Result<()
     native(ctx, "__gCount", move || -> i32 { live.borrow().globals.len() as i32 })?;
     let env = snap.env.clone();
     native(ctx, "__envGet", move |name: String| -> Option<String> { env.get(&name).cloned() })?;
+    native(ctx, "__osEnv", |name: String| crate::env::os_variable(&name))?;
     let (snap_body, f) = (Rc::clone(snap), flags.clone());
     native(ctx, "__subBody", move |ctx: Ctx| -> rquickjs::Result<String> {
         with_resolver(&ctx, &snap_body, &f, |resolver| {
@@ -514,6 +515,7 @@ fn program_js(snap: &Snap, source: &str) -> String {
         "body": raw_body(&snap.body),
     });
     let mut js = PRELUDE.replace("__JSON_REQUEST__", &request.to_string());
+    js.push_str(crate::script::ENV_JS);
     js.push_str("try {\n");
     js.push_str(source);
     js.push_str("\n} catch (e) {\n  if (e !== __EXIT) throw e;\n}\n");
@@ -698,10 +700,6 @@ var jwt = __unsupported("jwt");
 Object.defineProperty(globalThis, "$uuid", {
   configurable: true,
   get: function() { throw new Error("$uuid is not supported in pre-request scripts; use {{$uuid}} in the request"); }
-});
-Object.defineProperty(globalThis, "$env", {
-  configurable: true,
-  get: function() { throw new Error("$env is not supported in pre-request scripts"); }
 });
 Object.defineProperty(globalThis, "$random", {
   configurable: true,

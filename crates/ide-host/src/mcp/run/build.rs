@@ -39,6 +39,11 @@ fn problem(call: &Call, m: &BuildMessage) -> Value {
     v
 }
 
+/// What a build of the whole project builds: an attached project alone, not its window's too.
+pub fn whole_project(call: &Call) -> Option<PathBuf> {
+    call.is_attached().then(|| call.root().to_path_buf())
+}
+
 /// Runs the build of `target` (the whole project when `None`), its console into `console`.
 /// Returns `None` when `deadline` passed first (the build is then stopped).
 pub async fn build_once(
@@ -56,7 +61,9 @@ pub async fn build_once(
         BuildEvent::Step { command, .. } => sink.lock().push_str(&format!("$ {command}\n")),
         _ => {}
     });
-    let build = crate::ops::build::build_run(&host, call.window(), kind, target, None, request, Vec::new(), channel);
+    // One call may build several targets: none clears what another reported.
+    let clear = target.is_none().then(Vec::new);
+    let build = crate::ops::build::run_menu_build(&host, call.window(), kind, target, None, request, clear, channel);
     tokio::pin!(build);
     let remaining = deadline.saturating_duration_since(Instant::now());
     tokio::select! {
@@ -104,10 +111,11 @@ is an ERROR. On timeout (0 times out at once) the build is stopped.",
                 }
             }
             if targets.is_empty() {
-                targets.push(None);
+                targets.push(whole_project(&call));
             }
             let subject = if rebuild { "Rebuild project" } else { "Build project" };
-            let detail = targets.iter().flatten().map(|p| call.display(p)).collect::<Vec<_>>().join(", ");
+            let named = targets.iter().flatten().filter(|_| !files.is_empty());
+            let detail = named.map(|p| call.display(p)).collect::<Vec<_>>().join(", ");
             call.confirm(subject, (!detail.is_empty()).then(|| format!("modules of {detail}"))).await?;
 
             if limit.is_zero() {
@@ -196,6 +204,7 @@ mod tests {
             errors: 0,
             warnings: 0,
             duration_ms: 0.0,
+            output_dirs: Vec::new(),
             messages: severities
                 .iter()
                 .map(|s| BuildMessage { severity: *s, text: "m".into(), path: None, range: None, code: None })

@@ -10,6 +10,7 @@ import {
   SplitHandle,
   SplitPanel,
   T,
+  lazyComponent,
   Tabs,
   useFrozenWhileWindowResizes,
 } from "@/ui";
@@ -19,11 +20,8 @@ import { spanStyle } from "@/ui/ansi";
 import { usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { LocalChangesView, StashContent, tabItems, useStashTabCounts } from "./CommitView";
+import { tabItems, useStashTabCounts } from "./contentTabs";
 import styles from "./GitLog.module.css";
-import { WorktreesPanel } from "./WorktreesPanel";
-import { SvnIncomingPanel } from "./svnIncoming";
-import { SvnWorkingCopiesPanel } from "./svnWorkingCopies";
 import { closeSvnUpdate, isSvnUpdateTab, SvnUpdateInfo, useSvnUpdates } from "./svnUpdateInfo";
 
 /** Closes a Subversion update's Update Info tab, showing the Log if it was shown. */
@@ -58,6 +56,13 @@ import { stripSlash } from "./model";
 import { clearConsole, useVcsConsole } from "./ops";
 import { loadBranches, refreshNow, useAnyGit, useVcs, vcsKindOf } from "./store";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
+
+// Panels of the tabs beside the log: each loads when its tab is first selected.
+const LocalChangesView = lazyComponent(() => import("./CommitView").then((m) => m.LocalChangesView));
+const StashContent = lazyComponent(() => import("./CommitView").then((m) => m.StashContent));
+const WorktreesPanel = lazyComponent(() => import("./WorktreesPanel").then((m) => m.WorktreesPanel));
+const SvnIncomingPanel = lazyComponent(() => import("./svnIncoming").then((m) => m.SvnIncomingPanel));
+const SvnWorkingCopiesPanel = lazyComponent(() => import("./svnWorkingCopies").then((m) => m.SvnWorkingCopiesPanel));
 
 /** Tab between the log's main widgets. Fields, toolbars and the ends keep native traversal. */
 function onLogTab(e: KeyboardEvent<HTMLDivElement>) {
@@ -215,9 +220,11 @@ export function LogView() {
     const tab = s.logTabs.find((t) => t.id === (scope ?? s.shownLog));
     return tab?.kind === "history" && stripSlash(tab.target) !== tab.repo ? tab.target : null;
   });
+  // History Up to Here is a file's, whatever is at its path now.
+  const upToCommit = useGitLog((s) => !!s.logTabs.find((t) => t.id === (scope ?? s.shownLog))?.revision);
   const [filePath, setFilePath] = useState<string | null>(null);
   useEffect(() => {
-    if (!historyPath) return;
+    if (!historyPath || upToCommit) return;
     let live = true;
     void call(commands.fsEntryKind(historyPath))
       .catch(() => null)
@@ -227,7 +234,7 @@ export function LogView() {
     return () => {
       live = false;
     };
-  }, [historyPath]);
+  }, [historyPath, upToCommit]);
   const branchesLoaded = useVcs((s) => s.branchesLoaded);
   const statusLoaded = useVcs((s) => s.statusLoaded);
   const storeLoading = useVcs((s) => s.loading);
@@ -378,7 +385,7 @@ export function LogView() {
       void reloadLog({ preserve: true });
   }, [version, active, serverRefsToken]);
 
-  if (historyPath && historyPath === filePath)
+  if (historyPath && (upToCommit || historyPath === filePath))
     return (
       // Its own layout per preview location, so each keeps its sizes (IDEA: vcs.history.diff.splitter.proportion).
       <SplitGroup

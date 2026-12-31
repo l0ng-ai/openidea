@@ -10,11 +10,14 @@ import { useRowHeight } from "@/ui/density";
 import { openDialog } from "./dialogs";
 import { useCommit } from "./commitStore";
 import { vcsDiffInFront } from "./diffInput";
-import type { FileTreeNode } from "./fileTree";
+import { moduleOf } from "./changes";
+import { useChangeModules, type ChangeModule } from "./changeModules";
+import { buildFileTree, dirKeys, type FileTreeNode } from "./fileTree";
 import { canApplySelectedChanges, filesUnder, flatFileNodes, toLogChanges, type LogChange } from "./logChanges";
-import { KIND_COLOR } from "./model";
+import { KIND_COLOR, stripSlash } from "./model";
 import { showStashDiff, stashDiffData, type StashDiffRequest } from "./stashDiff";
 import { useDiffSource } from "./diffSource";
+import { useVcs } from "./store";
 import styles from "./CommitView.module.css";
 
 export type StashEntry = Stash & { repo: string | null };
@@ -41,6 +44,62 @@ export function showStashChanges(stash: StashEntry) {
   ));
 }
 
+type StashFileNode = FileTreeNode<LogChange> & { module?: boolean };
+
+function prefixKeys<F>(nodes: readonly FileTreeNode<F>[], prefix: string): FileTreeNode<F>[] {
+  return nodes.map((n) => ({ ...n, key: `${prefix}${n.key}`, children: prefixKeys(n.children, prefix) }));
+}
+
+/** Groups files under the project module that contains them; files outside every module stay at the top level. */
+function moduleNodes(
+  files: readonly LogChange[],
+  base: string | null,
+  modules: readonly ChangeModule[],
+  leaves: (files: readonly LogChange[]) => StashFileNode[],
+): StashFileNode[] {
+  const byModule = new Map<string, { name: string; files: LogChange[] }>();
+  const loose: LogChange[] = [];
+  for (const file of files) {
+    const rel = file.path.replaceAll("\\", "/");
+    const mod = moduleOf(rel.startsWith("/") || !base ? rel : `${stripSlash(base)}/${rel}`, modules);
+    if (!mod) loose.push(file);
+    else
+      (byModule.get(mod.path) ?? byModule.set(mod.path, { name: mod.name, files: [] }).get(mod.path)!).files.push(file);
+  }
+  const out: StashFileNode[] = [...byModule].map(([path, m]) => {
+    const children = leaves(m.files);
+    return {
+      key: `m:${path}`,
+      name: m.name,
+      file: null,
+      module: true,
+      children,
+      count: children.reduce((n, c) => n + c.count, 0),
+    };
+  });
+  if (loose.length) out.push(...leaves(loose));
+  return out;
+}
+
+type StashViewOption = "groupByDir" | "groupByModule";
+
+function readStashViewOption(option: StashViewOption, fallback: boolean): boolean {
+  try {
+    const saved = localStorage.getItem(`openidea.vcs.stash.${option}`);
+    return saved === null ? fallback : saved === "true";
+  } catch {
+    return fallback;
+  }
+}
+
+function saveStashViewOption(option: StashViewOption, value: boolean) {
+  try {
+    localStorage.setItem(`openidea.vcs.stash.${option}`, String(value));
+  } catch {
+    // The view remains usable if browser storage is unavailable.
+  }
+}
+
 /** A stash's tracked changes and its separate snapshot of untracked files. */
 async function stashFiles(repo: string | null, id: string, base: string | null, untracked?: string | null) {
   const changes = async (revision: string, parents: string[]) => {
@@ -61,9 +120,23 @@ export function StashChanges({ stash, dialogLifetime }: { stash: StashEntry; dia
   const [files, setFiles] = useState<Awaited<ReturnType<typeof stashFiles>>>();
   const [error, setError] = useState<string>();
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [expanded, setExpanded] = useState<ReadonlySet<string> | null>(null);
+  const [groupByDir, setGroupByDir] = useState(() => readStashViewOption("groupByDir", false));
+  const [groupByModule, setGroupByModule] = useState(() => readStashViewOption("groupByModule", false));
+  const root = useVcs((s) => s.root);
+  const changeModules = useChangeModules();
+  const viewRef = useRef<HTMLButtonElement>(null);
   const previewTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const previewRequest = useRef<AbortController | null>(null);
   const content = useRef<HTMLDivElement>(null);
+  const toggleViewOption = (option: StashViewOption) => {
+    const value = option === "groupByDir" ? !groupByDir : !groupByModule;
+    if (option === "groupByDir") setGroupByDir(value);
+    else setGroupByModule(value);
+    saveStashViewOption(option, value);
+    setSelected(new Set());
+    setExpanded(null);
+  };
 
   useEffect(() => {
     let live = true;
@@ -89,13 +162,27 @@ export function StashChanges({ stash, dialogLifetime }: { stash: StashEntry; dia
 
   const roots = useMemo(() => {
     if (!files) return [];
-    const nodes = flatFileNodes(files.tracked, (f) => f.path);
+    const leaves = (list: readonly LogChange[]): StashFileNode[] =>
+      groupByDir ? buildFileTree(list, (f) => f.path) : flatFileNodes(list, (f) => f.path);
+    const moduleGrouped = groupByModule && changeModules.length > 0;
+    const base = repo ?? root;
+    const grouped = (list: readonly LogChange[], prefix = "") => {
+      const nodes = moduleGrouped ? moduleNodes(list, base, changeModules, leaves) : leaves(list);
+      return prefix ? prefixKeys(nodes, prefix) : nodes;
+    };
+    const nodes: StashFileNode[] = grouped(files.tracked);
     if (files.added.length) {
-      const children = flatFileNodes(files.added, (f) => f.path).map((n) => ({ ...n, key: `untracked:${n.key}` }));
-      nodes.push({ key: "untracked", name: "Untracked Files", file: null, count: children.length, children });
+      const children = grouped(files.added, "untracked:") as StashFileNode[];
+      nodes.push({
+        key: "untracked",
+        name: "Untracked Files",
+        file: null,
+        count: children.reduce((n, c) => n + c.count, 0),
+        children,
+      });
     }
     return nodes;
-  }, [files]);
+  }, [files, groupByDir, groupByModule, changeModules, repo, root]);
   const all = useMemo(() => filesUnder(roots), [roots]);
   const selection = useMemo(() => filesUnder(roots, selected), [roots, selected]);
 
@@ -142,16 +229,42 @@ export function StashChanges({ stash, dialogLifetime }: { stash: StashEntry; dia
             onClick={() => void executeAction("vcs.log.changes.apply", selection)}
           />
         )}
+        <span className={styles.sep} />
+        <IconButton
+          ref={viewRef}
+          icon="eye"
+          title="View Options"
+          size="small"
+          aria-haspopup="menu"
+          onClick={() => {
+            const rect = viewRef.current?.getBoundingClientRect();
+            if (!rect) return;
+            showContextMenu({ x: rect.left, y: rect.bottom + 2 }, [
+              { kind: "header", label: "Group By" },
+              { label: "Directory", checked: groupByDir, run: () => toggleViewOption("groupByDir") },
+              ...(changeModules.length > 0
+                ? [
+                    {
+                      label: "Module",
+                      checked: groupByModule,
+                      run: () => toggleViewOption("groupByModule"),
+                    },
+                  ]
+                : []),
+            ]);
+          }}
+        />
       </div>
-      <Tree<FileTreeNode<LogChange>>
+      <Tree<StashFileNode>
         roots={roots}
         getKey={(n) => n.key}
-        getLabel={(n) => (n.file ? n.name : tx("Untracked Files"))}
+        getLabel={(n) => (n.key === "untracked" ? tx("Untracked Files") : n.name)}
         getChildren={(n) => (n.file ? undefined : n.children)}
         isExpandable={(n) => !n.file}
-        defaultExpanded={["untracked"]}
-        getIcon={(n) => (n.file ? fileIconName(n.name, n.file.path) : "folder")}
-        getDetail={(n) => (n.file && n.file.path.includes("/") ? dirname(n.file.path) : undefined)}
+        expanded={expanded ?? new Set(dirKeys(roots))}
+        onExpandedChange={(next) => setExpanded(next)}
+        getIcon={(n) => (n.file ? fileIconName(n.name, n.file.path) : n.module ? "module" : "folder")}
+        getDetail={(n) => (!groupByDir && n.file && n.file.path.includes("/") ? dirname(n.file.path) : undefined)}
         getColor={(n) => (n.file ? KIND_COLOR[n.file.kind === "untracked" ? "added" : n.file.kind] : undefined)}
         aria-label="Changed files"
         rowHeight={rowHeight}

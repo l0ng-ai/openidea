@@ -67,6 +67,50 @@ describe("SQL Case", () => {
 });
 
 describe("SQL Wrapping", () => {
+  it("stages the SQL query profile and reuses the language indent", async () => {
+    const spec = await page("sql");
+    const choose = (name: string, option: string) => {
+      expect(spec.keywords).toContain(name);
+      fireEvent.click(screen.getByRole("button", { name }));
+      fireEvent.click(screen.getByRole("option", { name: option }));
+    };
+    fireEvent.click(screen.getByRole("tab", { name: "Tabs and Indents" }));
+    const indent = screen.getByRole("textbox", { name: "Indent size" }) as HTMLInputElement;
+    expect(indent.value).toBe("4");
+    fireEvent.change(indent, { target: { value: "2" } });
+    choose("Subquery indentation", "Indent");
+    choose("CTE indentation", "Indent");
+    choose("Closing parenthesis", "Align with parent");
+    choose("JOIN indentation", "Same as FROM");
+    fireEvent.click(screen.getByRole("tab", { name: "Wrapping" }));
+    choose("SELECT columns wrapping", "Wrap if long");
+    choose("Blank lines around UNION", "Preserve");
+    expect(value()).toEqual({
+      sql: {
+        indent: 2,
+        subqueryIndentation: "indent",
+        cteIndentation: "indent",
+        closingParenthesis: "parent",
+        joinIndentation: "from",
+        selectColumnsWrapping: "ifLong",
+        blankLinesAroundUnion: "preserve",
+      },
+    });
+  });
+
+  it("stages the IntelliJ preset and shows its wrapping defaults", async () => {
+    const spec = await page("sql");
+    fireEvent.click(screen.getByRole("tab", { name: "Wrapping" }));
+    expect(spec.keywords).toContain("SQL style preset");
+    fireEvent.click(screen.getByRole("button", { name: "SQL style preset" }));
+    fireEvent.click(screen.getByRole("option", { name: "IntelliJ IDEA" }));
+    expect(value()).toEqual({ sql: { preset: "intellij" } });
+    for (const name of ["Keep existing line breaks", "Wrap columns", "Wrap VALUES"]) {
+      expect((screen.getByRole("checkbox", { name }) as HTMLInputElement).checked).toBe(true);
+    }
+    expect(screen.getByRole("button", { name: "SELECT columns wrapping" }).textContent).toContain("Wrap if long");
+  });
+
   it("uses the current margin and stages SQL list options independently", async () => {
     const spec = await page("sql");
     expect(spec.keywords).toContain("Wrap VALUES");

@@ -5,14 +5,14 @@ import { useTx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { useChromeIconSize } from "@/ui/density";
 import { providerLogo } from "./model";
-import { draftAgentIcon, openHome, updateDraft, useAgents } from "./store";
+import { draftAgentIcon, openHome, updateDraft, useAgents, useVisibleProviders } from "./store";
 import styles from "./NewTaskTitleItem.module.css";
 
 /** Main toolbar: New Agent Task with the selected agent, and ▾ to start one with another agent. */
 export function NewTaskTitleItem() {
   const tx = useTx();
   const iconSize = useChromeIconSize();
-  const providers = useAgents((s) => s.providers);
+  const providers = useVisibleProviders();
   const selectedId = useAgents((s) => s.draft.provider);
   const [open, setOpen] = useState(false);
   const chevron = useRef<HTMLButtonElement>(null);

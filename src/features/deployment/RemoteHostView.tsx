@@ -172,7 +172,7 @@ export function RemoteHostView() {
             : null
         }
         placeholder="Choose a server…"
-        searchable={rows.some((r) => r.section)}
+        searchable
         options={rows.map((r) => {
           const t = r.targetId ? targets.find((x) => x.id === r.targetId) : undefined;
           return {

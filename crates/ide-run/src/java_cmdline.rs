@@ -129,8 +129,11 @@ fn ends_vm_options(arg: &str) -> bool {
     matches!(arg, "-jar" | "-m" | "--module") || arg.starts_with("--module=") || !arg.starts_with(['-', '@'])
 }
 
-/// Indices of the `-cp` and `--module-path` values among the VM options (before the main class).
-fn path_options(args: &[String]) -> (Option<usize>, Option<usize>) {
+/// The arguments occupied by a path option and its value, whether joined by '=' or separate.
+type PathOption<'a> = (std::ops::Range<usize>, &'a str);
+
+/// Classpath and module path among the VM options (before the main class).
+fn path_options(args: &[String]) -> (Option<PathOption<'_>>, Option<PathOption<'_>>) {
     let (mut cp, mut mp) = (None, None);
     let mut i = 0;
     while i < args.len() {
@@ -138,20 +141,32 @@ fn path_options(args: &[String]) -> (Option<usize>, Option<usize>) {
         if ends_vm_options(a) {
             break;
         }
-        if WITH_VALUE.contains(&a) {
-            if i + 1 < args.len() {
-                match a {
-                    "-cp" | "-classpath" | "--class-path" => cp = Some(i + 1),
-                    "-p" | "--module-path" => mp = Some(i + 1),
-                    _ => {}
-                }
-            }
-            i += 2;
-        } else {
+        let start = i;
+        i += 1;
+        let (name, value) = if WITH_VALUE.contains(&a) {
+            let Some(value) = args.get(i) else { break };
             i += 1;
+            (a, value.as_str())
+        } else if a.starts_with("--")
+            && let Some(pair) = a.split_once('=')
+        {
+            pair
+        } else {
+            continue;
+        };
+        match name {
+            "-cp" | "-classpath" | "--class-path" => cp = Some((start..i, value)),
+            "-p" | "--module-path" => mp = Some((start..i, value)),
+            _ => {}
         }
     }
     (cp, mp)
+}
+
+/// The classpath and module path entries of `java` arguments, as [`classpath_entries`].
+pub fn launch_paths(args: &[String], cwd: &Path, windows: bool) -> Vec<PathBuf> {
+    let (cp, mp) = path_options(args);
+    [cp, mp].into_iter().flatten().flat_map(|(_, value)| classpath_entries(value, cwd, windows)).collect()
 }
 
 /// Where the VM options of `java` arguments end: the index of the main class, `-jar` or
@@ -204,14 +219,13 @@ pub fn shorten_as(
     {
         return Ok(None);
     }
-    let (cp, mp) = path_options(args);
-    let Some(cp) = cp else { return Ok(None) };
+    let (Some((cp, classpath)), mp) = path_options(args) else { return Ok(None) };
     let how = requested.unwrap_or_else(|| {
         // Both paths go into the same argfile, decoded with the platform charset.
-        if mp.is_some_and(|i| !args[i].is_ascii()) {
+        if mp.as_ref().is_some_and(|(_, path)| !path.is_ascii()) {
             Shortening::JarManifest
         } else {
-            choose(true, java_feature_version(program), &args[cp])
+            choose(true, java_feature_version(program), classpath)
         }
     });
     std::fs::create_dir_all(temp_dir)?;
@@ -219,9 +233,9 @@ pub fn shorten_as(
     let file = match how {
         Shortening::ArgFile => {
             let file = temp_file(temp_dir, "argfile");
-            let mut moved = vec![cp - 1, cp];
-            if let Some(mp) = mp {
-                moved.extend([mp - 1, mp]);
+            let mut moved: Vec<_> = cp.collect();
+            if let Some((mp, _)) = mp {
+                moved.extend(mp);
             }
             moved.sort_unstable();
             let text = argfile_text(&moved.iter().map(|&i| args[i].clone()).collect::<Vec<_>>());
@@ -234,9 +248,13 @@ pub fn shorten_as(
         }
         _ => {
             let file = temp_file(temp_dir, "jar");
-            let entries = classpath_entries(&args[cp], cwd, windows);
+            let entries = classpath_entries(classpath, cwd, windows);
             write_pathing_jar(&entries, &file)?;
-            out[cp] = file.to_string_lossy().into_owned();
+            out[cp.end - 1] = if cp.len() == 1 {
+                format!("--class-path={}", file.display())
+            } else {
+                file.to_string_lossy().into_owned()
+            };
             file
         }
     };
@@ -302,6 +320,14 @@ pub fn pathing_jar(class_paths: &[String], cwd: &Path, windows: bool, temp_dir: 
     Ok(file)
 }
 
+/// A temporary `@argfile` holding `text` (see [`argfile_text`]).
+pub fn write_argfile(text: &str, temp_dir: &Path) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(temp_dir)?;
+    let file = temp_file(temp_dir, "argfile");
+    std::fs::write(&file, text)?;
+    Ok(file)
+}
+
 /// Where launches put their pathing jars / argfiles.
 pub fn default_temp_dir() -> std::io::Result<PathBuf> {
     ide_core::private_temp::dir("classpath")
@@ -314,16 +340,19 @@ fn temp_file(dir: &Path, ext: &str) -> PathBuf {
     dir.join(format!("classpath-{}-{nanos}-{n}.{ext}", std::process::id()))
 }
 
-/// Argument file lines: every argument quoted, `\` and `"` escaped (the launcher's argfile syntax).
+/// The launcher ends a quoted argument at a physical line break, so escape CR and LF too.
 pub fn argfile_text(args: &[String]) -> String {
     let mut out = String::new();
     for a in args {
         out.push('"');
         for c in a.chars() {
-            if c == '\\' || c == '"' {
-                out.push('\\');
+            match c {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                _ => out.push(c),
             }
-            out.push(c);
         }
         out.push_str("\"\n");
     }
@@ -384,26 +413,8 @@ pub fn file_url(path: &str, dir: bool) -> String {
 pub fn manifest(entries: &[PathBuf]) -> String {
     let urls: Vec<String> = entries.iter().map(|e| file_url(&e.to_string_lossy(), e.is_dir())).collect();
     let mut out = String::from("Manifest-Version: 1.0\r\nCreated-By: OpenIDEA\r\n");
-    out.push_str(&wrap_header(&format!("Class-Path: {}", urls.join(" "))));
+    ide_core::jar_manifest::push_header(&mut out, &format!("Class-Path: {}", urls.join(" ")));
     out.push_str("\r\n");
-    out
-}
-
-/// One manifest header in lines of at most 72 bytes; `line` is ASCII (URLs are percent-encoded).
-fn wrap_header(line: &str) -> String {
-    let mut out = String::new();
-    let mut rest = line;
-    let mut width = 72;
-    while !rest.is_empty() {
-        let (head, tail) = rest.split_at(width.min(rest.len()));
-        if width == 71 {
-            out.push(' ');
-        }
-        out.push_str(head);
-        out.push_str("\r\n");
-        rest = tail;
-        width = 71;
-    }
     out
 }
 
@@ -485,14 +496,39 @@ mod tests {
     #[test]
     fn finds_classpath_among_vm_options_only() {
         let a = strings(&["-Xmx1g", "--add-opens", "a/b=ALL", "-cp", "x.jar", "Main", "-cp", "y"]);
-        assert_eq!(path_options(&a), (Some(4), None));
+        assert_eq!(path_options(&a), (Some((3..5, "x.jar")), None));
         let a = strings(&["-p", "mods", "-classpath", "x.jar", "Main"]);
-        assert_eq!(path_options(&a), (Some(3), Some(1)));
+        assert_eq!(path_options(&a), (Some((2..4, "x.jar")), Some((0..2, "mods"))));
         assert_eq!(path_options(&strings(&["-jar", "app.jar", "-cp", "x"])), (None, None));
         assert_eq!(path_options(&strings(&["Main", "-cp", "x"])), (None, None));
         // An argument file is one of the VM options (#8815).
         let a = strings(&[r"@C:\opts.vmoptions", "-cp", "x.jar", "Main"]);
-        assert_eq!(path_options(&a), (Some(2), None));
+        assert_eq!(path_options(&a), (Some((1..3, "x.jar")), None));
+    }
+
+    #[test]
+    fn inline_java_paths_are_discovered_and_shortened_before_the_main_class() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let java = Path::new("java");
+        let args =
+            strings(&["--module-path=mods", "-Dx=1", "--class-path=out=dev:lib.jar", "Main", "--class-path=user"]);
+        assert_eq!(launch_paths(&args, cwd, false), [cwd.join("out=dev"), cwd.join("lib.jar"), cwd.join("mods")]);
+
+        let file = shorten_as(java, &args, cwd, false, cwd, Some(Shortening::ArgFile)).unwrap().unwrap();
+        assert_eq!(
+            file.args,
+            [format!("@{}", file.file.display()), "-Dx=1".into(), "Main".into(), "--class-path=user".into()]
+        );
+        assert_eq!(
+            std::fs::read_to_string(file.file).unwrap(),
+            "\"--module-path=mods\"\n\"--class-path=out=dev:lib.jar\"\n"
+        );
+
+        let jar = shorten_as(java, &args, cwd, false, cwd, Some(Shortening::JarManifest)).unwrap().unwrap();
+        assert_eq!(jar.args[2], format!("--class-path={}", jar.file.display()));
+        assert_eq!(jar.args[..2], args[..2]);
+        assert_eq!(jar.args[3..], args[3..]);
     }
 
     #[test]
@@ -546,6 +582,14 @@ mod tests {
         let urls: Vec<&str> = joined.split(' ').collect();
         assert_eq!(urls.len(), 300);
         assert_eq!(urls[7], "file:/home/u/.m2/repository/org/x/lib-7/1.0/lib%207-1.0.jar");
+    }
+
+    #[test]
+    fn argfile_keeps_line_breaks_inside_one_argument() {
+        assert_eq!(
+            argfile_text(&strings(&["-cp", "lib\none\rtwo\r\nthree", r"C:\new\repo"])),
+            "\"-cp\"\n\"lib\\none\\rtwo\\r\\nthree\"\n\"C:\\\\new\\\\repo\"\n"
+        );
     }
 
     #[test]

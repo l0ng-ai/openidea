@@ -13,14 +13,17 @@ OpenIDEA works with containers in two ways:
 To list, start, stop and inspect containers, images and Compose services, use the [Services](/en/guide/services)
 tool window.
 
+With Podman alone, you can use dev containers, Docker run targets and container interpreters.
+When both engines are installed, Docker takes precedence unless you [set `OPENIDEA_DOCKER`](/en/guide/services).
+Use a full image name such as `docker.io/library/python:3.12-alpine` if Podman cannot resolve a short name.
+
 ## Dev containers
 
 ### Requirements
 
-- Docker installed on your machine, with the daemon of the current Docker context running locally. The project folder
-  is bind-mounted into the container, so a daemon on another machine doesn't work.
-- The Dev Containers CLI (`devcontainer`). Install **Dev Containers CLI** from
-  **Settings › Languages & Frameworks › Language Servers** (it needs Node.js), or put `devcontainer` on your `PATH`.
+- A local Docker or Podman engine that can bind-mount the project folder. If you use a Podman machine, start it first.
+- The Dev Containers CLI (`devcontainer`). **Reopen in Container** offers to install the CLI and, if needed, a copy of Node.js for IDE tools. You can also put `devcontainer` on your `PATH`.
+  To avoid Node.js on Linux or macOS, install **Dev Containers CLI (Rust)** ([devcontainer-rs](https://github.com/jooh/devcontainer-rs)) from **Settings › Languages & Frameworks › Language Servers**. The IDE uses it only when the official CLI or its Node.js is missing.
 - A `.devcontainer/devcontainer.json`, `.devcontainer.json`, or `.devcontainer/<name>/devcontainer.json` in the project folder.
 - The project must be trusted: building the container runs the project's commands (`initializeCommand`, the
   Dockerfile build).
@@ -43,6 +46,22 @@ The project then opens at the container's `remoteWorkspaceFolder`, as its `remot
 
 The Welcome dialog shows connection errors inline. In a local project, **Reopen in Container** reports failures in
 a notification. The message includes the end of the CLI's log when available.
+
+### When the configuration changes
+
+`devcontainer up` starts an existing container as it is. When `devcontainer.json`, its Dockerfile or its Compose files
+changed since OpenIDEA built the container (you edited them, pulled or switched branches), opening the project in the
+container lists the changed files first:
+
+- **Rebuild** removes the container and builds a new one. The project folder and volumes stay; other files in the
+  container are lost.
+- **Open Existing Container** opens the old container. OpenIDEA asks again the next time.
+
+Comments, the order of properties and properties that need no rebuild, such as `remoteEnv` and `forwardPorts`, don't
+count as a change to `devcontainer.json`. Neither do `postStartCommand` and `postAttachCommand`, but the CLI runs them
+as they were when the container was created: rebuild it to use the new ones. OpenIDEA doesn't ask about containers
+built by an earlier version or another tool. It doesn't check local features, files that the Dockerfile copies, or
+files that a Compose file refers to (`include`, `extends`, `env_file`, `.env`).
 
 ### What applies from `devcontainer.json`
 

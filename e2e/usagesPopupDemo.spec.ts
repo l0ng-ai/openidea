@@ -127,10 +127,16 @@ test("demo loading and live font changes remeasure the filename column", async (
   await page.getByRole("button", { name: "逐步加载", exact: true }).click();
   await expect(content).toHaveAttribute("data-loading", "true");
   await expect(content).toHaveAttribute("data-total", "3");
-  await expect.poll(width).toBeCloseTo(before, 0);
+  await popup.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+  const streamingBox = (await popup.boundingBox())!;
+  const streamingFileWidth = await width();
   await expect(content).toHaveAttribute("data-loading", "false");
   await expect(content).toHaveAttribute("data-total", "4");
-  await expect.poll(width).toBeGreaterThan(before);
+  await expect.poll(width).toBeCloseTo(streamingFileWidth, 0);
+  const finalBox = (await popup.boundingBox())!;
+  expect(finalBox.width).toBeCloseTo(streamingBox.width, 0);
+  expect(finalBox.x).toBeCloseTo(streamingBox.x, 0);
+  expect(finalBox.height).toBeGreaterThanOrEqual(streamingBox.height);
   expect(await width()).toBeLessThanOrEqual(500);
   expect(
     await popup

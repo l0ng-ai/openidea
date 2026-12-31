@@ -1,7 +1,7 @@
 /**
  * Text editor wrapper of Markdown files: the editor, a live preview, or both,
- * switched from the tab strip or a floating toolbar. The
- * preview follows the editor's scroll position in the split layout; Preview
+ * switched from the tab strip or a floating toolbar. In the
+ * split layout each pane follows the other's scroll position; Preview
  * only, it follows navigation in the hidden editor and reports the line on
  * screen (Structure's Autoscroll from Source).
  */
@@ -20,6 +20,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { clickedPreviewLink, DIAGRAM_LINK_CLICK } from "./previewLink";
 import { EditorSelection, Text } from "@codemirror/state";
 import { editorController, useTabErrors, useTabs } from "@/editor/core/controller";
 import { Direction, EditorView } from "@codemirror/view";
@@ -28,11 +29,13 @@ import { openExternalUrl } from "@/platform/openUrl";
 import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
 import { executeAction } from "@/platform/actions";
 import {
+  markdownCommandSettings,
   useMarkdownPreviewFontSize,
   useMarkdownPreviewLayout,
   useMarkdownSoftLineBreaks,
   useMdxExecutionPolicy,
 } from "@/platform/languageSettings";
+import { previewBlockCommands } from "@/platform/markdownCommands";
 import { useProject } from "@/platform/project";
 import { maybeEditorService, notifications, registerFontZoomSurface, usePaneShown } from "@/workbench/contributions";
 import { useToolWindowLayout, viewModeOf } from "@/workbench/toolwindows/store";
@@ -69,6 +72,7 @@ import {
   forwardDraftFocus,
   installMarkdownSourceScroll,
   previewClickNavigation,
+  scrollMarkdownSource,
   publishPreviewSelection,
   publishPreviewTop,
   type LiveMarkdown,
@@ -94,13 +98,16 @@ import {
   isRenderedFence,
   previewLineAtOffset,
   previewOffsetForLine,
+  previewPositionAtOffset,
   remoteImageUrl,
   resolveLink,
   slugify,
 } from "./render";
+import { renderedCopySource } from "@/ui/selectableText";
 import { applyImageZoomWidth, svgDataUrlSize } from "@/ui/svgSize";
 import styles from "./Markdown.module.css";
 import { writeClipboardText } from "@/platform/clipboard";
+import { noteCopySource } from "@/platform/clipboardSource";
 import { tx } from "@/platform/i18n";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { wheelZoomStep } from "@/platform/wheelZoom";
@@ -114,12 +121,15 @@ import { createPreviewImageLoader, imageUrl, isPlaceholder, placeholderUrl, type
 import { mediaBlobUrl, resolveDocsRootAssetPath, resolveDocsRootDocLink } from "../previewMedia";
 import { usePreviewSourcePath } from "../usePreviewSourcePath";
 import { patchPreviewBlocks, hasPreviewBlocks, preparePreviewBlocks, needsPreviewPreparation } from "./previewBlocks";
+import { trackMarkdownCopy } from "./markdownCopy";
 import { blocksOf } from "./previewGeometry";
 import { startPreviewHighlight } from "./previewHighlight";
 import { createPreviewCache } from "./previewCache";
 import { ASYNC_PREVIEW_LENGTH, largePreview, previewMarkupWeight } from "./previewLayout";
 import { createPreviewWorker } from "./previewWorker";
 import { markTableMath, hasPreviewMathMarkup as hasMathMarkup } from "./tableMath";
+import { syncBalancedTableColumns } from "./tableAutoBalance";
+import { syncTableColumnWidths, useTableColumnResize } from "./tableColumnWidths";
 import { analyzeAndPreprocessMdx } from "./mdxStatic";
 
 const LazyMdxLivePreview = lazyComponent(() => import("./MdxLivePreview").then((m) => m.MdxLivePreview));
@@ -459,8 +469,13 @@ function attachCodeCopy(pre: HTMLElement, source: string) {
   button.addEventListener("click", (event) => {
     event.stopPropagation();
     // Drop the blank lines around the code, but keep the first line's indentation.
-    void writeClipboardText(source.replace(/^\s*\n/, "").trimEnd()).then(
+    const text = source.replace(/^\s*\n/, "").trimEnd();
+    const range = pre.ownerDocument.createRange();
+    range.selectNodeContents(pre);
+    const copy = renderedCopySource(pre, range);
+    void writeClipboardText(text).then(
       () => {
+        noteCopySource(text, copy);
         clearTimeout(timer);
         setCopied(true);
         timer = setTimeout(() => setCopied(false), 1500);
@@ -485,6 +500,29 @@ function attachCodeCopy(pre: HTMLElement, source: string) {
   block.className = styles.codeBlock!;
   pre.replaceWith(block);
   block.append(pre, button);
+}
+
+/** Adds or removes the preview's ▶ button for one fence, next to Copy Code. */
+function syncCodeRun(pre: HTMLElement, source: string, language: string | null, path: string, allowed: boolean) {
+  const parent = pre.parentElement;
+  if (!parent) return;
+  parent.querySelector(`:scope > .${styles.codeRun}`)?.remove();
+  const commands = allowed ? previewBlockCommands(language, source) : [];
+  if (!commands.length) return;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = styles.codeRun!;
+  const label = tx("Run in Terminal");
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.replaceChildren(iconNode("run", 14));
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    // Below the button, so a menu also opens in place from the keyboard.
+    const { left, bottom } = button.getBoundingClientRect();
+    void executeAction("run.markdownBlock", { language, source, path, x: left, y: bottom });
+  });
+  parent.append(button);
 }
 
 function normalizeRootPath(p: string): string {
@@ -673,6 +711,17 @@ function MdxPreviewPane({
   );
 }
 
+/** The source editor behind the preview in tab `tabId`. */
+function sourceViewOf(path: string, tabId: string, draftView: EditorView | undefined): EditorView | null {
+  return (
+    draftView ??
+    editorController().slotFor(tabId)?.live ??
+    editorsFor(path).find((ed) => ed.tabId === tabId)?.view ??
+    editorsFor(path)[0]?.view ??
+    null
+  );
+}
+
 function MarkdownPreview({
   path,
   filePath,
@@ -691,6 +740,7 @@ function MarkdownPreview({
   const shown = usePaneShown();
   const setPreviewHighlight = usePreviewHighlights();
   const project = useProject((s) => s.project);
+  const runCommands = useProject((s) => !!s.project?.trusted && markdownCommandSettings(s.settings).runCommands);
   const allowedRoots = useMemo(() => {
     if (!project) return [path.slice(0, Math.max(0, path.lastIndexOf("/"))) || "/"];
     const roots = [project.root];
@@ -715,6 +765,7 @@ function MarkdownPreview({
   const editorSelection = useLiveMarkdown((s) => s[path]?.editorSelection ?? "");
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
   const breaks = useMarkdownSoftLineBreaks() === "break";
+  const previewPaneRef = useRef<HTMLDivElement>(null);
   const ref = useRef<HTMLDivElement>(null);
   const { stepZoom, indicator: zoomIndicator } = useMarkdownFontZoomIndicator(path, ref, fontSize, fontZoom, () =>
     ref.current?.focus(),
@@ -748,6 +799,13 @@ function MarkdownPreview({
   const prepared = useRef<{ markup: MarkdownMarkup; content: HTMLElement } | null>(null);
   const { source: renderedSource, breaks: renderedBreaks } = rendered;
   const markup = rendered.ready ? rendered.markup : EMPTY_PREVIEW_MARKUP;
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (!root || draftView || overrideSource) return;
+    return trackMarkdownCopy(root, path, () =>
+      rendered.ready && slot?.live?.state.doc === renderedSource ? renderedSource : undefined,
+    );
+  }, [path, renderedSource, rendered.ready, slot, draftView, overrideSource]);
   const worker = useRef<ReturnType<typeof createPreviewWorker> | null>(null);
   useEffect(
     () => () => {
@@ -842,7 +900,7 @@ function MarkdownPreview({
   const seenNav = useRef(navSeq);
   const cancelPulse = useRef<(() => void) | null>(null);
   const cancelReveal = useRef<(() => void) | null>(null);
-  const seenFindMatch = useRef<number | null>(null);
+  const seenFindMatch = useRef<number | null>(find?.currentMatchIndex ?? null);
   /** scrollTop set by navigation, whose scroll event isn't the user's. */
   const scrolledTo = useRef<number | null>(null);
   /** The offset a mount restore clamped short of (content not drawn yet), retried on the next settle. */
@@ -895,7 +953,12 @@ function MarkdownPreview({
         // to the live preview makes WebKit invalidate styles across the document.
         content.querySelectorAll<HTMLElement>("pre > code").forEach((code) => {
           const pre = code.parentElement!;
-          if (isRenderedFence(pre)) attachCodeCopy(pre, (code.textContent ?? "").replace(/\n+$/, ""));
+          if (!isRenderedFence(pre)) return;
+          const source = (code.textContent ?? "").replace(/\n+$/, "");
+          attachCodeCopy(pre, source);
+          const language =
+            [...code.classList].find((name) => name.startsWith("language-"))?.slice("language-".length) ?? null;
+          syncCodeRun(pre, source, language, path, runCommands);
         });
         if (content.parentElement !== root) root.replaceChildren(content);
       }
@@ -920,6 +983,8 @@ function MarkdownPreview({
       const open = toggled.current.get(i);
       if (open !== undefined) d.open = open;
     });
+    syncTableColumnWidths(root, filePath);
+    syncBalancedTableColumns(root);
     blocks.current = blocksOf(root, renderedSource);
     invalidatePreviewIndex(root);
     return () => {
@@ -932,7 +997,19 @@ function MarkdownPreview({
         );
       }
     };
-  }, [markup, renderedSource, renderedBreaks, rendered.ready, slot, renderSvg, hasMath, path]);
+  }, [markup, renderedSource, renderedBreaks, rendered.ready, slot, renderSvg, hasMath, path, filePath, runCommands]);
+
+  const { handleRef: tableColHandleRef, handleProps: tableColHandleProps } = useTableColumnResize(
+    previewPaneRef,
+    ref,
+    filePath,
+    markup,
+  );
+
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (root) syncBalancedTableColumns(root);
+  }, [fontSize, fontZoom]);
 
   const editingMarkdown = edit !== null;
   // Reuse cached diagrams before paint and keep their SVGs visible during source edits
@@ -1224,15 +1301,22 @@ function MarkdownPreview({
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root || !sync || !shown) return;
-    const follow = followMarkdownSource(path, root, (line) =>
-      line <= 0 ? 0 : previewOffsetForLine(blocks.current, line, root.scrollHeight, sourceOffsets),
+    const follow = followMarkdownSource(
+      path,
+      root,
+      (line) => (line <= 0 ? 0 : previewOffsetForLine(blocks.current, line, root.scrollHeight, sourceOffsets)),
+      (offset) => previewPositionAtOffset(blocks.current, offset, root.scrollHeight, sourceOffsets),
+      (line, atEnd) => {
+        const view = sourceViewOf(path, tabId, draftView);
+        if (view) scrollMarkdownSource(view, line, atEnd);
+      },
     );
     follower.current = follow;
     return () => {
       follow.dispose();
       follower.current = null;
     };
-  }, [path, shown, sync, sourceOffsets]);
+  }, [path, tabId, draftView, shown, sync, sourceOffsets]);
 
   useLayoutEffect(() => {
     follower.current?.align();
@@ -1328,6 +1412,7 @@ function MarkdownPreview({
       settled = width;
       root.removeAttribute("data-constrain-blocks");
       root.style.setProperty("--markdown-block-width", `${width}px`);
+      syncBalancedTableColumns(root, width);
       const follow = follower.current;
       if (initial && follow) follow.align();
       else restorePosition();
@@ -1571,7 +1656,9 @@ function MarkdownPreview({
       setPreviewHighlight(FIND_HIGHLIGHT, root, current ? ranges.filter((r) => r !== current) : ranges);
       setPreviewHighlight(FIND_CURRENT_HIGHLIGHT, root, current ? [current] : []);
     };
+    let editorSelectionShown = false;
     const applySelection = () => {
+      editorSelectionShown = false;
       if (!highlightSelection) {
         publishPreviewSelection(path, "");
         setPreviewHighlight(SELECTION_MATCH_HIGHLIGHT, root, []);
@@ -1586,9 +1673,14 @@ function MarkdownPreview({
       publishPreviewSelection(path, "");
       if (editorSelection) {
         setPreviewHighlight(SELECTION_MATCH_HIGHLIGHT, root, selectionMatchesInNode(root, editorSelection, null));
+        editorSelectionShown = true;
         return;
       }
       setPreviewHighlight(SELECTION_MATCH_HIGHLIGHT, root, []);
+    };
+    // Selecting in the source editor fires this too, for each step of a drag.
+    const onSelectionChange = () => {
+      if (!editorSelectionShown || previewSelectionOf(root)) applySelection();
     };
     const applyAll = () => {
       applySelection();
@@ -1603,13 +1695,13 @@ function MarkdownPreview({
       timer = setTimeout(applyAll, 120);
     });
     observer.observe(root, { subtree: true, childList: true, characterData: true });
-    document.addEventListener("selectionchange", applySelection);
+    document.addEventListener("selectionchange", onSelectionChange);
     root.addEventListener("toggle", applyAll, true);
     return () => {
       if (observer.takeRecords().length) invalidatePreviewIndex(root);
       observer.disconnect();
       clearTimeout(timer);
-      document.removeEventListener("selectionchange", applySelection);
+      document.removeEventListener("selectionchange", onSelectionChange);
       root.removeEventListener("toggle", applyAll, true);
     };
   }, [markup, path, shown, sync, find, editorSelection, highlightSelection, setPreviewHighlight]);
@@ -1708,12 +1800,7 @@ function MarkdownPreview({
   };
 
   const recordPreviewLine = (line: number, userEvent: "select.pointer" | "select.reveal", revealEditor: boolean) => {
-    const view =
-      draftView ??
-      slot?.live ??
-      editorsFor(path).find((ed) => ed.tabId === tabId)?.view ??
-      editorsFor(path)[0]?.view ??
-      null;
+    const view = sourceViewOf(path, tabId, draftView);
     if (!view) return false;
     const targetLine = Math.max(0, Math.min(view.state.doc.lines - 1, Math.floor(line)));
     const pos = view.state.doc.line(targetLine + 1).from;
@@ -1731,8 +1818,8 @@ function MarkdownPreview({
     if (e.defaultPrevented || e.button !== 0) return;
     const root = ref.current;
     const el = e.target instanceof Element ? e.target : e.target instanceof Node ? e.target.parentElement : null;
-    const a = el?.closest<HTMLAnchorElement>("a[href]") ?? null;
-    if (!a) {
+    const link = root ? clickedPreviewLink(e.nativeEvent, root) : null;
+    if (!link) {
       const details = el?.closest("summary")?.parentElement;
       if (details instanceof HTMLDetailsElement && root) {
         toggled.current.set([...root.querySelectorAll("details")].indexOf(details), !details.open);
@@ -1758,11 +1845,15 @@ function MarkdownPreview({
       return;
     }
     e.preventDefault();
-    const rawHref = a.getAttribute("href") ?? "";
+    followLink(link.href, link.element, e.clientY);
+  };
+
+  const followLink = (rawHref: string, source: Element, clientY: number) => {
+    const root = ref.current;
     const target = resolveLink(filePath, rawHref);
     if (!target) return;
     const request = ++linkRequest.current;
-    const originLine = root ? previewLineAtClick(root, blocks.current, a, e.clientY, renderedSource.lines) : null;
+    const originLine = root ? previewLineAtClick(root, blocks.current, source, clientY, renderedSource.lines) : null;
     const scrollTo = (id: string) => {
       if (!root) return;
       const anchor =
@@ -1812,6 +1903,19 @@ function MarkdownPreview({
       })();
   };
 
+  useEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    const onDiagramLink = (event: Event) => {
+      if (!(event instanceof CustomEvent) || typeof event.detail !== "string" || !(event.target instanceof Element))
+        return;
+      event.preventDefault();
+      followLink(event.detail, event.target, event.target.getBoundingClientRect().top);
+    };
+    root.addEventListener(DIAGRAM_LINK_CLICK, onDiagramLink);
+    return () => root.removeEventListener(DIAGRAM_LINK_CLICK, onDiagramLink);
+  });
+
   return (
     <div
       className={styles.previewStack}
@@ -1821,7 +1925,7 @@ function MarkdownPreview({
       }}
     >
       <PreviewFind root={ref} shown={shown} previewOnly={!sync} />
-      <div className={styles.previewPane}>
+      <div ref={previewPaneRef} className={styles.previewPane}>
         <div
           ref={ref}
           className={clsx(styles.preview, hideNativeScrollbar, shown && selectableText)}
@@ -1877,6 +1981,7 @@ function MarkdownPreview({
             </Button>
           </div>
         )}
+        <div ref={tableColHandleRef} {...tableColHandleProps} />
         <Scrollbar target={ref} contentHeight={contentHeight} />
         <MarkdownFontZoomIndicator indicator={zoomIndicator} />
       </div>

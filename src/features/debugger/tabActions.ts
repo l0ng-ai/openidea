@@ -2,19 +2,19 @@ import { registerActions, type ActionContext } from "@/platform/actions";
 import type { MenuItem } from "@/ui";
 import type { DebugSessionId } from "@/platform/ipc";
 import { closeSessionTab, pinSession, useDebug } from "./state";
-import { sessionTabs } from "./ui/sessionTabs";
+import { sessionTabGroups, sessionTabOwner } from "./ui/sessionTabs";
 
-/** The sessions the Debug tabs close: each tab's owner, in tab order. */
+/** The sessions the Debug tabs close: each root tab's owner, in tab order. */
 function owners(): DebugSessionId[] {
-  return [...new Set(sessionTabs(Object.values(useDebug.getState().sessions)).map((t) => t.owner))];
+  return [...new Set(sessionTabGroups(Object.values(useDebug.getState().sessions)).map((g) => g.tab.owner))];
 }
 
-/** The tab owner an action is for: its argument, else the selected tab's. */
+/** The tab owner an action is for: its argument (a child maps to its root tab), else the selected tab's. */
 function target({ arg }: ActionContext): DebugSessionId | null {
   const { sessions, active } = useDebug.getState();
   const id = typeof arg === "number" ? arg : active;
   if (id == null || !sessions[id]) return null;
-  return sessionTabs(Object.values(sessions)).find((t) => t.session.id === id || t.owner === id)?.owner ?? null;
+  return sessionTabOwner(Object.values(sessions), id);
 }
 
 /** `id` and the sessions it runs under: closing one of those would close `id` too. */

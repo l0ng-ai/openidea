@@ -22,8 +22,15 @@ impl Syntax {
     /// Class definitions of `text` with their base names, in source order.
     /// Only Python is supported; every other language returns an empty vector.
     pub fn class_bases(&self, lang: &LanguageId, text: &str) -> Vec<ClassBases> {
-        self.analyze(lang, text, |g, tree, text| (g.spec.name == "python").then(|| extract(tree, text)))
-            .unwrap_or_default()
+        self.with_parsed(lang, text, &|| false, |tree| tree.python_class_bases()).unwrap_or_default()
+    }
+}
+
+impl super::ParsedTree<'_> {
+    /// Class definitions of this parsed text with their base names, in source order.
+    /// Only the Python grammar has class bases; other grammars return an empty vector.
+    pub fn python_class_bases(&self) -> Vec<ClassBases> {
+        if self.grammar == "python" { extract(self.tree, self.text) } else { Default::default() }
     }
 }
 
@@ -117,6 +124,13 @@ mod tests {
         bases(src).into_iter().map(|c| (c.name, c.line, c.col, c.bases)).collect()
     }
 
+    fn parsed(src: &str) -> Vec<ClassBases> {
+        static S: std::sync::OnceLock<Syntax> = std::sync::OnceLock::new();
+        S.get_or_init(Syntax::new)
+            .with_parsed(&LanguageId::new("python"), src, &|| false, |tree| tree.python_class_bases())
+            .unwrap()
+    }
+
     #[test]
     fn no_bases() {
         assert_eq!(shape("class A: pass"), vec![("A".to_owned(), 0, 6, vec![])]);
@@ -187,5 +201,26 @@ class Real(Base): pass
         static S: std::sync::OnceLock<Syntax> = std::sync::OnceLock::new();
         let s = S.get_or_init(Syntax::new);
         assert!(s.class_bases(&LanguageId::new("rust"), "struct A;").is_empty());
+        let parsed =
+            s.with_parsed(&LanguageId::new("rust"), "struct A;", &|| false, |tree| tree.python_class_bases()).unwrap();
+        assert!(parsed.is_empty());
+    }
+
+    /// A cached tree answers exactly like a fresh parse, including on source with syntax errors.
+    #[test]
+    fn parsed_tree_matches_class_bases() {
+        let cases = [
+            "class A: pass",
+            "class B(A, C, metaclass=Meta): pass",
+            "class D(pkg.mod.Base): pass",
+            "class E(Generic[T]): pass",
+            "class F(\n    A,\n    B,\n):\n    pass",
+            "class Outer:\n    class Inner(Y):\n        pass",
+            "class Broken(Base:\n    def m(self): pass\n",
+            "class Good(A):\n    pass\nclass Bad(:\n",
+        ];
+        for src in cases {
+            assert_eq!(parsed(src), bases(src), "{src:?}");
+        }
     }
 }

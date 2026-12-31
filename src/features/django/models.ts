@@ -1,14 +1,16 @@
 /**
- * Django field lookups in Python code: in `Coffee.objects.filter(` (and `exclude`, `get`, `Q(`
- * inside them, …) the keyword completes the model's fields, `__` follows a relation to its model's
- * fields, and after a field come its lookups (`name__icontains`). Models are read from the
- * project's `models.py` files; fields and managers on instances come from basedpyright with
- * django-types.
+ * Django field lookups in Python code: in `Coffee.objects.filter(` (and `exclude`, `get`, `create`,
+ * `update`, …) the keyword completes the model's fields, `__` follows a relation to its model's
+ * fields, and after a field come its lookups (`name__icontains`). In the string arguments of
+ * `order_by`, `values`, `select_related` and similar methods, fields and relation paths complete.
+ * Models are read from the project's `models.py` files and `models` packages; fields and managers
+ * on instances come from basedpyright with django-types.
  */
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { EditorState, type Extension } from "@codemirror/state";
 import type { EditorDocContext } from "@/editor/api";
 import { call, commands } from "@/platform/ipc";
+import { ipcPath } from "@/platform/paths";
 import { callArgs, masks, pyString } from "./pyscan";
 
 export interface ModelField {
@@ -23,10 +25,11 @@ export interface ModelField {
 }
 
 export interface Model {
-  /** `app.Model`, the app being the folder of its models.py. */
+  /** `app.Model`, the app being the folder of its models.py or `models` package. */
   key: string;
   name: string;
   app: string;
+  /** Names without their module (`Named`); of a class imported from Django, `django.Model`. */
   bases: string[];
   abstract: boolean;
   fields: ModelField[];
@@ -56,25 +59,70 @@ const LOOKUPS = [
 const RELATION_LOOKUPS = ["exact", "in", "isnull", "gt", "gte", "lt", "lte"];
 const DATE_LOOKUPS = ["date", "year", "iso_year", "month", "day", "week", "week_day", "iso_week_day", "quarter"];
 const TIME_LOOKUPS = ["time", "hour", "minute", "second"];
-const QUERIES = new Set(["filter", "exclude", "get", "get_or_create", "update_or_create"]);
+const QUERIES = new Set(["filter", "exclude", "get", "get_or_create", "update_or_create", "create", "update"]);
+/** Query methods whose string arguments name fields or relation paths. */
+const STRING_QUERIES = new Set([
+  "order_by",
+  "values",
+  "values_list",
+  "only",
+  "defer",
+  "distinct",
+  "select_related",
+  "prefetch_related",
+]);
+/** String-argument methods that take relations and relation paths only. */
+const RELATION_QUERIES = new Set(["select_related", "prefetch_related"]);
 
 const indent = (line: string) => line.length - line.trimStart().length;
+const count = (line: string, chars: RegExp) => line.match(chars)?.length ?? 0;
 
-/** Model classes of a models.py (of app `app`): `class X(…):` and the fields assigned in its body. */
+/** What a file calls the things it imports from Django at its top level: `models`, `Model`, the name after `as`. */
+function djangoNames(bare: string): Set<string> {
+  const names = new Set(["django"]);
+  for (const [, module, wrapped, rest] of bare.matchAll(/^from\s+([\w.]+)\s+import\s*(?:\(([^)]*)\)|(.*))/gm)) {
+    for (const item of (wrapped ?? rest!).split(",")) {
+      const name = item.trim().split(/\s+/).pop()!;
+      // A later import of the name replaces it.
+      if (module!.startsWith("django.")) names.add(name);
+      else names.delete(name);
+    }
+  }
+  return names;
+}
+
+/** Model classes of a models file (of app `app`): `class X(…):` and the fields assigned in its body. */
 export function parseModels(text: string, app = ""): Model[] {
   const { code, bare } = masks(text);
+  const django = djangoNames(bare);
   const models: Model[] = [];
   let current: Model | null = null;
   let body = 0;
   let offset = 0;
-  for (const line of code.split("\n")) {
+  // Brackets open in a class's header.
+  let depth = 0;
+  for (const { length } of code.split("\n")) {
     const at = offset;
-    offset += line.length + 1;
-    // Comments are blanked: a comment at column 0 doesn't end a class.
+    offset += length + 1;
+    // Comments and strings are blanked: neither a comment nor a docstring at column 0 ends a class.
+    const line = bare.slice(at, at + length);
     if (!line.trim()) continue;
-    const cls = /^class\s+(\w+)\s*\(([^)]*)\)\s*:/.exec(line);
+    const cls = /^class\s+(\w+)\s*\(/.exec(line);
+    if (cls || depth) {
+      depth = Math.max(0, (cls ? 0 : depth) + count(line, /[([{]/g) - count(line, /[)\]}]/g));
+      if (!cls) continue;
+    }
+    // Nor does the end of a call or of a docstring.
+    if (/^(?:[)\]}]|(?:"""|''')\s*$)/.test(line)) continue;
     if (cls) {
-      const bases = cls[2]!.split(",").map((b) => b.trim().split(".").pop()!);
+      const bases = callArgs(code, bare, at + cls[0].length - 1)
+        .filter((a) => !a.key)
+        .map(({ value }) => {
+          const name = value.split(".").pop()!;
+          return django.has(value.split(".")[0]!) ? `django.${name}` : name;
+        });
+      // From here on the name is this class, not an import.
+      django.delete(cls[1]!);
       current = { key: `${app}.${cls[1]}`, name: cls[1]!, app, bases, abstract: false, fields: [] };
       models.push(current);
       body = 0;
@@ -98,8 +146,8 @@ export function parseModels(text: string, app = ""): Model[] {
       const arg = args.find((a) => a.key === key);
       return (arg && pyString(arg.value)) ?? undefined;
     };
-    const first = args.find((a) => !a.key)?.value;
-    const to = RELATIONS.has(type!) && first ? (pyString(first) ?? (/^[\w.]+$/.test(first) ? first : null)) : null;
+    const target = args.find((a) => !a.key || a.key === "to")?.value;
+    const to = RELATIONS.has(type!) && target ? (pyString(target) ?? (/^[\w.]+$/.test(target) ? target : null)) : null;
     const related = kw("related_name");
     const relatedQuery = kw("related_query_name");
     current.fields.push({
@@ -174,14 +222,15 @@ export function modelFields(models: readonly Model[]): Map<string, ModelField[]>
   return out;
 }
 
-/** The model key a `Model.objects` query in `app` means: that app's own model of the name first. */
-export function modelKey(fields: Map<string, ModelField[]>, name: string, app: string): string | null {
-  if (fields.has(`${app}.${name}`)) return `${app}.${name}`;
+/** The model key a `Model.objects` query in a file of `apps` means: these apps' own models of the name first. */
+export function modelKey(fields: Map<string, ModelField[]>, name: string, apps: readonly string[]): string | null {
+  const own = apps.find((app) => fields.has(`${app}.${name}`));
+  if (own !== undefined) return `${own}.${name}`;
   return [...fields.keys()].find((k) => k.slice(k.lastIndexOf(".") + 1) === name) ?? null;
 }
 
 /** The model of `Model.objects[.method(…)…].query(` whose `(` is at `open` in `bare`. */
-function queryModel(bare: string, open: number): string | null {
+function queryModel(bare: string, open: number, methods: ReadonlySet<string> = QUERIES): string | null {
   let i = open;
   const word = () => {
     const m = /(\w+)\s*$/.exec(bare.slice(0, i));
@@ -194,7 +243,7 @@ function queryModel(bare: string, open: number): string | null {
     if (m) i -= m[0].length;
     return !!m;
   };
-  if (!QUERIES.has(word() ?? "")) return null;
+  if (!methods.has(word() ?? "")) return null;
   for (let steps = 0; steps < 20 && dot(); steps++) {
     while (i > 0 && /\s/.test(bare[i - 1]!)) i--;
     if (bare[i - 1] === ")") {
@@ -214,10 +263,74 @@ function queryModel(bare: string, open: number): string | null {
   return null;
 }
 
-/** The model and the lookup typed so far, when the caret is at a keyword of a query (or of a `Q(` inside one). */
-export function lookupAt(before: string): { model: string; path: string[]; word: string } | null {
+export interface Lookup {
+  model: string;
+  path: string[];
+  word: string;
+  /** Set in a string argument of a query method: the method, and `order_by`'s leading `-`. */
+  string?: { method: string; minus: boolean };
+}
+
+/** The opening quote and text of the single-line string literal `text` ends in, else null. */
+function openString(text: string): { at: number; text: string } | null {
+  for (let i = 0; i < text.length;) {
+    const c = text[i]!;
+    if (c === "#") {
+      const end = text.indexOf("\n", i);
+      if (end < 0) return null;
+      i = end + 1;
+    } else if (c === '"' || c === "'") {
+      const quote = text.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
+      let j = i + quote.length;
+      while (j < text.length && !text.startsWith(quote, j) && (quote.length === 3 || text[j] !== "\n")) {
+        j += text[j] === "\\" ? 2 : 1;
+      }
+      if (j >= text.length) return quote.length === 1 ? { at: i, text: text.slice(i + 1) } : null;
+      i = j + quote.length;
+    } else i++;
+  }
+  return null;
+}
+
+/** The model and typed field path when the caret is in a string argument of a query method's field list. */
+function stringLookup(before: string, bare: string): Lookup | null {
+  const quote = openString(before);
+  if (!quote) return null;
+  // The string must be a whole positional argument, not part of a larger expression or a keyword value.
+  const prev = bare.slice(0, quote.at).trimEnd().at(-1);
+  if (prev !== "(" && prev !== ",") return null;
+  const opens: number[] = [];
+  for (let i = 0; i < quote.at; i++) {
+    const c = bare[i];
+    if (c === "(" || c === "[" || c === "{") opens.push(i);
+    else if (c === ")" || c === "]" || c === "}") opens.pop();
+  }
+  const paren = opens.at(-1);
+  if (paren === undefined || bare[paren] !== "(") return null;
+  const method = /(\w+)\s*$/.exec(bare.slice(0, paren))?.[1];
+  if (!method || !STRING_QUERIES.has(method)) return null;
+  const model = queryModel(bare, paren, STRING_QUERIES);
+  if (!model) return null;
+  const minus = method === "order_by" && quote.text.startsWith("-");
+  const body = minus ? quote.text.slice(1) : quote.text;
+  if (!/^(?:\w+__)*\w*$/.test(body)) return null;
+  const parts = body.split("__");
+  return {
+    model,
+    path: parts.slice(0, -1),
+    word: parts[parts.length - 1]!,
+    string: { method, minus },
+  };
+}
+
+/**
+ * The model and the lookup typed so far, when the caret is at a keyword of a query (or of a `Q(`
+ * inside one), or in a string argument of a query method that names fields.
+ */
+export function lookupAt(before: string): Lookup | null {
+  if (!before.includes("objects")) return null;
   const { bare, inString } = masks(before);
-  if (inString) return null;
+  if (inString) return stringLookup(before, bare);
   const opens: number[] = [];
   const commas: number[] = [];
   let comma = -1;
@@ -243,6 +356,26 @@ export function lookupAt(before: string): { model: string; path: string[]; word:
   if (!model) return null;
   const parts = kw[1]!.split("__");
   return { model, path: parts.slice(0, -1), word: parts[parts.length - 1]! };
+}
+
+const isRelation = (f: ModelField) => f.type === "reverse" || RELATIONS.has(f.type);
+
+/** Fields (or only relations) of the model `path` leads to, for the string arguments of query methods. */
+export function fieldOptions(
+  fields: Map<string, ModelField[]>,
+  key: string,
+  path: readonly string[],
+  relationsOnly = false,
+): Array<{ label: string; detail?: string; field: boolean }> {
+  let current = fields.get(key);
+  for (const name of path) {
+    const field = current?.find((f) => f.name === name);
+    current = field?.to ? fields.get(field.to) : undefined;
+  }
+  if (!current) return [];
+  return current
+    .filter((f) => !relationsOnly || isRelation(f))
+    .map((f) => ({ label: f.name, detail: f.to?.split(".").pop() ?? f.type, field: true }));
 }
 
 /** What may follow `path` on model `key`: fields of the model the path leads to (and the lookups of a relation), or a field's lookups. */
@@ -271,22 +404,89 @@ export function lookupOptions(
   return lookups([...LOOKUPS, ...extra, ...time]);
 }
 
-/** The app a file belongs to: the folder of its models.py (`shop/models.py`, `shop/views.py` → `shop`). */
-export const appOf = (path: string) => path.split("/").at(-2) ?? "";
+/**
+ * Whether a change of `path` can change the models: a models.py, a file of a `models` package,
+ * or such a package's folder (renamed or moved as a whole).
+ */
+export const isModels = (path: string) => /\/models(?:(?:\/[^/.]+)*|(?:\/.+)?\.py)$/.test(path);
 
-let cache: Promise<Map<string, ModelField[]>> | null = null;
+export interface ProjectModels {
+  /** Fields by model key. */
+  fields: Map<string, ModelField[]>;
+  /** The app folder (`/p/shop`) by folder: of a models.py, of a `models` package, and the package itself. */
+  apps: Map<string, string>;
+}
 
-/** Fields of the project's models (read once, until a models.py changes or indexing ends). */
-export function projectModels(): Promise<Map<string, ModelField[]>> {
+const folder = (path: string) => path.slice(0, path.lastIndexOf("/"));
+const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+
+/**
+ * The folders of the apps around a file, the closest first (`shop/models/product.py`,
+ * `shop/models.py`, `shop/api/views.py` → `shop`), then the file's own.
+ */
+function appFolders(path: string, apps: ReadonlyMap<string, string>): string[] {
+  const found: string[] = [];
+  for (let dir = folder(path); dir; dir = folder(dir)) if (apps.has(dir)) found.push(apps.get(dir)!);
+  return [...found, folder(path)];
+}
+
+/**
+ * The classes of `models` packages without those that aren't models but have a model's name: a
+ * package may hold a schema or form called like it.
+ */
+function packageModels(classes: readonly Model[], single: readonly Model[]): Model[] {
+  const names = new Set(["Model", "AbstractUser", "AbstractBaseUser"]);
+  const isModel = (m: Model) => m.fields.length > 0 || m.bases.some((b) => names.has(b.split(".").pop()!));
+  const all = [...single, ...classes];
+  // Until a pass finds no more: a class may come before its base.
+  for (let size = 0; size !== names.size;) {
+    size = names.size;
+    for (const m of all) if (isModel(m)) names.add(m.name);
+  }
+  const taken = new Set([...single, ...classes.filter(isModel)].map((m) => m.name));
+  return classes.filter((m) => isModel(m) || !taken.has(m.name));
+}
+
+const installed = (path: string) => /\/(?:site-packages|node_modules|\.venv|venv)(?:\/|$)/.test(path);
+
+/** Project files of this name, installed packages left out. */
+const named = async (name: string) =>
+  (await call(commands.findFilesNamed(name))).map((p) => ipcPath(String(p))).filter((p) => !installed(p));
+
+/** The Python files of a package, at any depth. */
+async function pythonFiles(dir: string): Promise<string[]> {
+  const entries = await call(commands.fsReadDir(dir)).catch(() => []);
+  const found = entries.map((e) => {
+    const path = `${dir}/${e.name}`;
+    if (e.ignored || e.excluded || installed(path)) return [];
+    if (e.kind === "dir") return pythonFiles(path);
+    return path.endsWith(".py") ? [path] : [];
+  });
+  return (await Promise.all(found)).flat();
+}
+
+let cache: Promise<ProjectModels> | null = null;
+
+/** The project's models (read once, until a models file changes or indexing ends). */
+export function projectModels(): Promise<ProjectModels> {
   const read = (cache ??= (async () => {
-    const paths = (await call(commands.findFilesNamed("models.py")))
-      .map(String)
-      .filter((p) => !/\/(?:site-packages|node_modules|\.venv|venv)\//.test(p));
-    const texts = await Promise.all(paths.map((p) => call(commands.fsReadText(p)).catch(() => "")));
-    return modelFields(texts.flatMap((t, i) => parseModels(t, appOf(paths[i]!))));
-  })().catch(() => new Map<string, ModelField[]>()));
+    const [single, inits] = await Promise.all([named("models.py"), named("__init__.py")]);
+    const packages = inits.map(folder).filter((dir) => dir.endsWith("/models"));
+    const apps = new Map(single.map((p) => [folder(p), folder(p)]));
+    for (const dir of packages) apps.set(folder(dir), folder(dir)).set(dir, folder(dir));
+    const classesOf = async (path: string) => {
+      const app = basename(appFolders(path, apps)[0]!);
+      return parseModels(await call(commands.fsReadText(path)).catch(() => ""), app);
+    };
+    // The last class of a key is kept: the package itself after a build folder's copy of it.
+    const files = new Set((await Promise.all(packages.sort((a, b) => b.length - a.length).map(pythonFiles))).flat());
+    const inSingle = (await Promise.all(single.map(classesOf))).flat();
+    const inPackages = (await Promise.all([...files].filter((p) => !single.includes(p)).map(classesOf))).flat();
+    const models = [...inSingle, ...packageModels(inPackages, inSingle)];
+    return { fields: modelFields([...new Map(models.map((m) => [m.key, m])).values()]), apps };
+  })().catch(() => ({ fields: new Map<string, ModelField[]>(), apps: new Map<string, string>() })));
   // Nothing found (the index may still be building): ask again next time.
-  void read.then((models) => !models.size && cache === read && (cache = null));
+  void read.then(({ fields }) => !fields.size && cache === read && (cache = null));
   return read;
 }
 
@@ -294,18 +494,24 @@ export const forgetModels = () => void (cache = null);
 
 export function lookupCompletion(path: string) {
   return async (ctx: CompletionContext): Promise<CompletionResult | null> => {
+    if (ctx.aborted) return null;
     const at = lookupAt(ctx.state.sliceDoc(Math.max(0, ctx.pos - 1000), ctx.pos));
     if (!at) return null;
-    const fields = await projectModels();
-    const key = modelKey(fields, at.model, appOf(path));
-    const options = key ? lookupOptions(fields, key, at.path) : [];
+    const { fields, apps } = await projectModels();
+    const key = modelKey(fields, at.model, appFolders(ipcPath(path), apps).map(basename));
+    const options = key
+      ? at.string
+        ? fieldOptions(fields, key, at.path, RELATION_QUERIES.has(at.string.method))
+        : lookupOptions(fields, key, at.path)
+      : [];
     if (ctx.aborted || !options.length) return null;
     // The whole keyword (`category__name`), so the list merges with sources completing the word.
     const prefix = at.path.map((p) => `${p}__`).join("");
+    const lead = at.string?.minus ? "-" : "";
     return {
-      from: ctx.pos - prefix.length - at.word.length,
+      from: ctx.pos - (lead + prefix).length - at.word.length,
       options: options.map((o) => ({
-        label: prefix + o.label,
+        label: lead + prefix + o.label,
         detail: o.detail,
         type: o.field ? "property" : "keyword",
         // Above the language server's names (auto-imports) at a query keyword.

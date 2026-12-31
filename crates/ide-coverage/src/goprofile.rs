@@ -7,9 +7,12 @@
 //!
 //! Each block `file:startLine.startCol,endLine.endCol statements count`
 //! covers its lines; a line touched by covered and uncovered blocks is partial.
+//! `go tool covdata textfmt` writes the same format from a covered program's data.
 
 use crate::{Accumulator, MAX_BLOCK_LINES, MAX_RANGE_LEN};
+use ide_core::IpcPath;
 use ide_core::{IdeError, IdeResult};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// File of an import path: below `module` → `module_dir`, absolute paths as they are.
@@ -37,7 +40,33 @@ pub(crate) fn parse(text: &str, module: &str, module_dir: &Path) -> IdeResult<Ac
     Ok(acc)
 }
 
+/// The profile of a whole program, which has the packages of every main module (`go.work`).
+/// Files of other modules (`-coverpkg`) are left out.
+pub(crate) fn parse_modules(text: &str, modules: &BTreeMap<String, IpcPath>) -> IdeResult<Accumulator> {
+    let mut acc = Accumulator::default();
+    read_into(text, &|file| resolve_in(file, modules), &mut acc)?;
+    acc.drop_unanimous_branches();
+    Ok(acc)
+}
+
+/// [`resolve`] against the innermost module holding `file`.
+fn resolve_in(file: &str, modules: &BTreeMap<String, IpcPath>) -> Option<PathBuf> {
+    let p = Path::new(file);
+    if p.is_absolute() {
+        return Some(p.to_path_buf());
+    }
+    modules
+        .iter()
+        .filter_map(|(module, dir)| Some((module.len(), dir.join(file.strip_prefix(module)?.strip_prefix('/')?))))
+        .max_by_key(|(len, _)| *len)
+        .map(|(_, path)| path)
+}
+
 fn parse_into(text: &str, module: &str, module_dir: &Path, acc: &mut Accumulator) -> IdeResult<()> {
+    read_into(text, &|file| Some(resolve(file, module, module_dir)), acc)
+}
+
+fn read_into(text: &str, resolve: &dyn Fn(&str) -> Option<PathBuf>, acc: &mut Accumulator) -> IdeResult<()> {
     for raw in text.trim_start_matches('\u{feff}').lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with("mode:") {
@@ -60,7 +89,7 @@ fn parse_into(text: &str, module: &str, module_dir: &Path, acc: &mut Accumulator
             return Err(IdeError::invalid(crate::TOO_LARGE));
         }
         acc.charge(2 * span)?;
-        let path = resolve(file, module, module_dir);
+        let Some(path) = resolve(file) else { continue };
         acc.declare_file(&path)?;
         for n in first..=last {
             acc.line(&path, n - 1, count);
@@ -167,6 +196,29 @@ mod tests {
         assert_eq!(at(5).hits, 0);
         assert_eq!(at(8).hits, 0);
         assert_eq!((calc.lines_total, calc.lines_covered), (6, 3));
+    }
+
+    #[test]
+    fn maps_files_of_several_modules() {
+        let modules = BTreeMap::from([
+            ("example.com/app".to_owned(), IpcPath::from(PathBuf::from("/w/app"))),
+            ("example.com/app/tools".to_owned(), PathBuf::from("/w/elsewhere").into()),
+            ("example.com/lib".to_owned(), PathBuf::from("/w/lib").into()),
+        ]);
+        let file = if cfg!(windows) { "C:/w/one file/main.go" } else { "/w/one file/main.go" };
+        let text = "mode: set\n\
+                    example.com/app/main.go:1.1,1.5 1 1\n\
+                    example.com/app/tools/t.go:1.1,1.5 1 0\n\
+                    example.com/lib/l.go:1.1,1.5 1 1\n\
+                    example.com/library/x.go:1.1,1.5 1 1\n\
+                    fmt/print.go:1.1,1.5 1 1\n\
+                    FILE:1.1,1.5 1 1\n"
+            .replace("FILE", file);
+        let suite = parse_modules(&text, &modules).unwrap().finish("go");
+        let mut files: Vec<&Path> = suite.files.iter().map(|f| f.path.as_ref()).collect();
+        files.sort_by_key(|f| *f == Path::new(file));
+        assert_eq!(files, ["/w/app/main.go", "/w/elsewhere/t.go", "/w/lib/l.go", file].map(Path::new));
+        assert!(parse_modules("mode: set\nfmt/print.go:x\n", &modules).is_err());
     }
 
     #[test]

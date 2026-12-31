@@ -14,14 +14,18 @@ const PREFIX: &str = "jdtls-maven-settings-";
 /// Points jdtls at a user `settings.xml` activating `profiles` (`-P` entries of the
 /// last Maven sync), combined with Settings profiles and written to `dir`. Through `settings`, so a running server
 /// re-imports its Maven projects instead of restarting. `!id` entries can't be
-/// expressed in `settings.xml` and are left to the POMs' own activation.
+/// expressed in `settings.xml` and are left to the POMs' own activation. A local repository that
+/// only the project's Maven options name reaches m2e the same way.
 pub fn configure_jdtls(cfg: &mut LanguageServerConfig, root: &Path, s: &Settings, profiles: &[String], dir: &Path) {
     if cfg.name != "jdtls" {
         return;
     }
     let profiles = s.languages.java.maven.profiles(profiles);
     let active: Vec<&str> = profiles.iter().map(String::as_str).filter(|p| !p.starts_with(['!', '-'])).collect();
-    let Some(file) = (!active.is_empty()).then(|| write_settings(root, s, &active, dir)).flatten() else {
+    let own_repository = s.languages.java.maven.local_repository.trim().is_empty()
+        && crate::apply::project_maven_repository(root).is_some();
+    let needed = !active.is_empty() || own_repository;
+    let Some(file) = needed.then(|| write_settings(root, s, &active, dir)).flatten() else {
         remove_generated(dir, None);
         return;
     };
@@ -34,15 +38,23 @@ pub fn configure_jdtls(cfg: &mut LanguageServerConfig, root: &Path, s: &Settings
 
 /// Passes the same profiles to java-analyzer, `!id` entries included. Through `settings`, so a
 /// running server re-imports instead of restarting. Servers without the option ignore it.
-pub fn configure_java_analyzer(cfg: &mut LanguageServerConfig, s: &Settings, profiles: &[String]) {
+pub fn configure_java_analyzer(cfg: &mut LanguageServerConfig, root: &Path, s: &Settings, profiles: &[String]) {
     if cfg.name != "java-analyzer" {
         return;
     }
     let profiles = s.languages.java.maven.profiles(profiles);
-    if profiles.is_empty() {
+    let settings = crate::apply::maven_user_settings_for_java_analyzer(root, s);
+    if profiles.is_empty() && settings.is_none() {
         return;
     }
-    let layer = json!({ "maven": { "profiles": profiles } });
+    let mut maven = serde_json::Map::new();
+    if !profiles.is_empty() {
+        maven.insert("profiles".into(), json!(profiles));
+    }
+    if let Some(settings) = settings {
+        maven.insert("settings".into(), json!(settings.to_string_lossy()));
+    }
+    let layer = json!({ "maven": Value::Object(maven) });
     match &mut cfg.settings {
         Some(settings) => merge(settings, layer),
         None => cfg.settings = Some(layer),
@@ -68,7 +80,8 @@ pub fn configure_offline(cfg: &mut LanguageServerConfig, offline: bool) {
 /// configured path changes.
 fn write_settings(root: &Path, s: &Settings, active: &[&str], dir: &Path) -> Option<PathBuf> {
     let (_, base) = crate::apply::m2e_user_settings(root, s, &crate::home_dir().unwrap_or_default());
-    let Some(text) = with_active_profiles(&base, active) else {
+    let text = if active.is_empty() { Some(base) } else { with_active_profiles(&base, active) };
+    let Some(text) = text else {
         tracing::warn!("Maven profiles not passed to jdtls: the user settings.xml has no <settings> element");
         return None;
     };
@@ -253,14 +266,44 @@ mod tests {
         let mut cfg: LanguageServerConfig =
             serde_json::from_value(json!({ "name": "java-analyzer", "command": "java-analyzer" })).unwrap();
         cfg.settings = Some(json!({ "maven": { "useCli": false } }));
-        configure_java_analyzer(&mut cfg, &s, &["test".into(), "!dev".into()]);
+        configure_java_analyzer(&mut cfg, Path::new("/project"), &s, &["test".into(), "!dev".into()]);
         assert_eq!(cfg.settings.unwrap(), json!({ "maven": { "useCli": false, "profiles": ["a", "test", "!dev"] } }));
 
         // Nothing selected leaves the option out: the server goes back to its default.
         let mut cfg = LanguageServerConfig { settings: None, ..jdtls() };
         cfg.name = "java-analyzer".into();
-        configure_java_analyzer(&mut cfg, &Settings::default(), &[]);
+        configure_java_analyzer(&mut cfg, Path::new("/project"), &Settings::default(), &[]);
         assert_eq!(cfg.settings, None);
+    }
+
+    #[test]
+    fn java_analyzer_uses_the_maven_settings_for_dependency_resolution() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = tmp.path().join("custom-settings.xml");
+        std::fs::write(&user, "<settings><mirrors><mirror><id>company</id></mirror></mirrors></settings>").unwrap();
+        let mut s = Settings::default();
+        s.languages.java.maven.user_settings = user.to_string_lossy().into_owned();
+
+        let mut cfg: LanguageServerConfig =
+            serde_json::from_value(json!({ "name": "java-analyzer", "command": "java-analyzer" })).unwrap();
+        configure_java_analyzer(&mut cfg, tmp.path(), &s, &[]);
+        assert_eq!(
+            cfg.settings.as_ref().unwrap().pointer("/maven/settings").and_then(Value::as_str),
+            Some(user.to_string_lossy().as_ref()),
+        );
+
+        // A Settings › Maven local-repository override must not discard mirrors or credentials.
+        let repo = tmp.path().join("custom-repository");
+        s.languages.java.maven.local_repository = repo.to_string_lossy().into_owned();
+        let mut cfg: LanguageServerConfig =
+            serde_json::from_value(json!({ "name": "java-analyzer", "command": "java-analyzer" })).unwrap();
+        configure_java_analyzer(&mut cfg, tmp.path(), &s, &[]);
+        let derived =
+            PathBuf::from(cfg.settings.as_ref().unwrap().pointer("/maven/settings").and_then(Value::as_str).unwrap());
+        assert_ne!(derived, user);
+        let text = std::fs::read_to_string(derived).unwrap();
+        assert!(text.contains("<mirror><id>company</id></mirror>"), "{text}");
+        assert!(text.contains(&format!("<localRepository>{}</localRepository>", repo.to_string_lossy())), "{text}");
     }
 
     #[test]
@@ -283,7 +326,7 @@ mod tests {
 
     #[test]
     fn jdtls_imports_with_the_synced_profiles() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::tests::folder_without_maven_options();
         let user = tmp.path().join("user-settings.xml");
         std::fs::write(&user, "<settings><localRepository>/repo</localRepository></settings>").unwrap();
         let mut s = Settings::default();

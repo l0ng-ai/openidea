@@ -1,6 +1,7 @@
 /**
  * IDEA's Delete to Line Start / End, Cut up to Line End (⌃K on macOS), Cut Line Backward,
- * Kill to Word Start / End and Hungry Backspace. They work on document lines, not on soft-wrapped rows.
+ * Kill to Word Start / End, Kill Selected Region, Save to Kill Ring and Hungry Backspace. They work on
+ * document lines, not on soft-wrapped rows.
  */
 import { deleteCharBackward } from "@codemirror/commands";
 import { EditorSelection, findClusterBreak, type EditorState, type Text } from "@codemirror/state";
@@ -9,6 +10,7 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { clipboardHistory, recordClipboard, removeClipboardEntries } from "../clipboardHistory";
 import { humpLeft, humpRight, wordEndRight, wordStartLeft } from "../model/camelHumps";
 import { deletePairBackward } from "./smartKeys";
+import { isStickySelection, toggleStickySelection } from "./stickySelection";
 
 type Span = { from: number; to: number };
 
@@ -149,6 +151,40 @@ export const killToWordStart = (camelHumps: boolean) => cutTo(toWordStart(camelH
 
 /** IDEA's Kill to Word End: cuts from each caret to the next word end (see `toWordEnd`). */
 export const killToWordEnd = (camelHumps: boolean) => cutTo(toWordEnd(camelHumps), false);
+
+/** The selected text, several selections joined with line breaks; empty without a selection. */
+const selectedText = (state: EditorState) =>
+  state.selection.ranges
+    .filter((r) => !r.empty)
+    .map((r) => state.sliceDoc(r.from, r.to))
+    .join(state.lineBreak);
+
+/**
+ * IDEA's Kill Selected Region: cuts the selections and does nothing without one, where Cut takes the
+ * line. It starts a new entry, which cuts at the caret it leaves add to (see `cutTo`).
+ */
+export const killSelectedRegion: Command = (view) => {
+  const { state } = view;
+  if (state.readOnly) return false;
+  const text = selectedText(state);
+  if (!text) return true;
+  remove(view, state.selection, "delete.cut");
+  lastCut = state.selection.ranges.length === 1 ? { doc: view.state.doc, pos: state.selection.main.from, text } : null;
+  recordClipboard(text);
+  void writeClipboardText(text).catch(() => {});
+  return true;
+};
+
+/** IDEA's Save to Kill Ring: copies the selections, does nothing without one, and ends sticky selection. */
+export const saveToKillRing: Command = (view) => {
+  const text = selectedText(view.state);
+  if (!text) return true;
+  lastCut = null;
+  recordClipboard(text);
+  void writeClipboardText(text).catch(() => {});
+  if (isStickySelection(view.state)) toggleStickySelection(view);
+  return true;
+};
 
 /** Spaces, tabs and line breaks, the whitespace Hungry Backspace removes (IDEA's `StringUtil.isWhiteSpace`). */
 const HUNGRY = /[ \t\n]/;

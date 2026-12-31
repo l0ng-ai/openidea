@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { create } from "zustand";
 import {
   call,
   commands,
@@ -12,19 +11,17 @@ import {
 import { choosePath, choosePaths } from "@/platform/choosePath";
 import { useRemote } from "@/platform/remote";
 import { ask } from "@/workbench/messages";
-import { openRemoteProject } from "@/workbench/projectWindow";
+import { openRemoteProject, requestProjectWindow } from "@/workbench/projectWindow";
 import { confirmProjectTrust } from "@/platform/projectTrust";
 import { basename, dirname, useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
 import { Button, Checkbox, Dialog, Icon, IconButton, Input, T } from "@/ui";
 import { openProjectWithPolicy } from "./windows";
 import styles from "./WorkspaceDialog.module.css";
+import { useWorkspaceDialog } from "./workspaceDialogState";
 
 /** Projects of an existing workspace named in the question about it. */
 const MAX_NAMED_PROJECTS = 5;
-
-const useWorkspaceDialog = create<{ mode: "create" | "manage" | null }>(() => ({ mode: null }));
-export const showWorkspaceDialog = (mode: "create" | "manage") => useWorkspaceDialog.setState({ mode });
 
 export function WorkspaceDialogHost() {
   const mode = useWorkspaceDialog((s) => s.mode);
@@ -191,7 +188,7 @@ function WorkspaceDialog({ mode, onClose }: { mode: "create" | "manage"; onClose
         const remote = useRemote.getState().session;
         if (remote) await openRemoteProject(remote.target, root);
         // Its window comes to the front without the question where to open it.
-        else if (!open || (await call(commands.windowOpenProject(root, false, [], false))).kind !== "focused")
+        else if (!open || (await requestProjectWindow(root, false)).kind !== "focused")
           await openProjectWithPolicy(root);
       } else {
         if (!(await confirmAdded(included, workspace?.projects ?? []))) return;

@@ -20,7 +20,7 @@
   height: var(--visible-height, 100%);
   display: flex;
   flex-direction: column;
-  padding: var(--safe-area-top) var(--safe-area-right) env(safe-area-inset-bottom) var(--safe-area-left);
+  padding: var(--safe-area-top) var(--safe-area-right) var(--safe-area-bottom, 0px) var(--safe-area-left);
   background: var(--bg-frame);
   color: var(--fg);
 }
@@ -510,7 +510,8 @@
 :global(html[data-phone-scanning]) body,
 :global(html[data-phone-scanning]) .panel,
 :global(html[data-phone-scanning]) .gate {
-  background: transparent;
+  /* public/splash.css sets the dark themes' page colour with a more specific selector. */
+  background: transparent !important;
 }
 .scanner {
   flex: 1;

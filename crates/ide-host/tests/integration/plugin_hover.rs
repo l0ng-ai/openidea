@@ -131,3 +131,86 @@ fn rendered_doc_provider_returns_alternate_html_under_editor_read() {
     host.set_capability("test.rendered-doc", "editor.read", false).unwrap();
     assert!(run(&doc).is_none());
 }
+
+#[test]
+fn tab_title_provider_matches_files_and_requires_project_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = host(temp.path());
+    host.install_from_dir(&fixture_dir().with_file_name("editor-tab-title"), &Consent::all()).unwrap();
+    let root = temp.path();
+    let run = |path: &Path| {
+        host.provide_editor_tab_title(
+            root,
+            path,
+            ide_plugin::Invocation { workspace_root: Some(root.to_owned()), ..Default::default() },
+            &ide_core::CancellationToken::new(),
+        )
+    };
+    let module = root.join("module.yaml");
+    assert_eq!(run(&module).unwrap().title.as_deref(), Some("module: app"));
+    assert_eq!(run(&root.join("libs.catalog")).unwrap().title.as_deref(), Some("module: app"));
+    assert!(run(&root.join("other.yaml")).is_none());
+    assert!(run(&root.parent().unwrap().join("module.yaml")).is_none());
+    host.set_capability("test.editor-tab-title", "project.read", false).unwrap();
+    assert!(run(&module).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tab_title_refresh_is_project_scoped_and_old_provider_can_be_disabled() {
+    use ide_host::plugins::{HostWorkspace, PluginEvent};
+    use ide_host::{Host, HostConfig};
+    use parking_lot::Mutex;
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
+    let root = base.join("first");
+    let other = base.join("second");
+    for project in [&root, &other] {
+        std::fs::create_dir(project).unwrap();
+    }
+    let workspace =
+        Arc::new(Host::new(HostConfig { local_data_dir: base.join("local"), ..crate::common::host_config(&base) }));
+    for (window, project) in [("first", &root), ("second", &other)] {
+        workspace.trust.decide(project, true, false).unwrap();
+        workspace.open_project(window, project).unwrap();
+    }
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = {
+        let events = events.clone();
+        Arc::new(move |_: Option<&str>, event: PluginEvent| events.lock().push(event))
+    };
+    let plugins = Arc::new(PluginHost::new(base.join("plugins"), sink, Limits::default()).unwrap());
+    plugins.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(&workspace)))));
+    workspace.set_plugin_host(&plugins);
+    plugins.install_from_dir(&fixture_dir().with_file_name("editor-tab-title"), &Consent::all()).unwrap();
+
+    let run = |project: &Path| {
+        plugins.provide_editor_tab_title(
+            project,
+            &project.join("module.yaml"),
+            ide_plugin::Invocation { workspace_root: Some(project.to_owned()), ..Default::default() },
+            &ide_core::CancellationToken::new(),
+        )
+    };
+    assert_eq!(run(&root).unwrap().title.as_deref(), Some("module: app"));
+    assert_eq!(run(&other).unwrap().title.as_deref(), Some("module: app"));
+    let (p, r) = (plugins.clone(), root.clone());
+    tokio::task::spawn_blocking(move || {
+        let inv =
+            ide_plugin::Invocation { client: Some("first".into()), workspace_root: Some(r), ..Default::default() };
+        p.run_command("test.editor-tab-title", "refresh", None, inv)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(events.lock().iter().any(|event| matches!(event,
+        PluginEvent::TabTitlesChanged { plugin_id, root: ev_root, path: None }
+        if plugin_id == "test.editor-tab-title" && ev_root.0 == ide_core::ipc_path::to_ipc(&root))));
+    assert!(!events.lock().iter().any(|event| matches!(event,
+        PluginEvent::TabTitlesChanged { root: ev_root, .. }
+        if ev_root.0 == ide_core::ipc_path::to_ipc(&other))));
+    assert_eq!(run(&root).unwrap().title.as_deref(), Some("module: refreshed"));
+    let key = ide_host::plugins::local_project_key(&other);
+    plugins.set_enabled_for_project("test.editor-tab-title", &key, Some(false), false).unwrap();
+    assert!(run(&other).is_none());
+}

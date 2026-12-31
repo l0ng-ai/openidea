@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · Azərbaycanca · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a>
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · Azərbaycanca · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a> · <a href="README.uk.md">Українська</a>
 </p>
 
 <p align="center">
@@ -41,15 +41,6 @@ macOS-da Homebrew ilə də quraşdıra bilərsiniz:
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-## Sponsorlar
-
-<table>
-  <tr>
-    <td width="180" align="center"><a href="https://openidea.hualong-ai.com/"><img src=".github/assets/hualong.png" alt="HuaLongAI" width="150"></a></td>
-    <td>Bu layihəyə sponsorluq etdiyi üçün <strong>HuaLongAI</strong>-a təşəkkür edirik!<br>HuaLongAI Codex, DeepSeek və Claude modelləri üçün stabil və səmərəli API ötürmə xidmətidir: rəsmi mənbələrə 100% birbaşa çıxış, keyfiyyəti azaldılmamış modellər və orta hesabla 99,2%-dən yuxarı SLA. Token səviyyəsində, sətir-sətir yoxlanıla bilən şəffaf hesablaşma, həmçinin korporativ müqavilə və hesab-fakturalar təqdim edir. <a href="https://openidea.hualong-ai.com/">OpenIDEA vasitəsilə qeydiyyatdan keçin və 2 ABŞ dolları həcmində pulsuz kredit qazanın.</a></td>
-  </tr>
-</table>
-
 ## Performans müqayisəsi
 
 [freqtrade](https://github.com/freqtrade/freqtrade) layihəsinin (Python, ~770 fayl)
@@ -78,19 +69,20 @@ temalar, ikon temaları və dillər üçün isə ümumiyyətlə kod yazmaq lazı
 
 Plaginləri Ayarlar › Plaginlər (Settings › Plugins) bölməsindən quraşdırın və ya
 `openidea-plugin new` ilə özünüzünkünü yaratmağa başlayın. Ətraflı məlumat üçün
-[OpenIDEA plaginlərinin yazılması](https://openidea.sh/en/plugins) səhifəsinə baxın.
+[OpenIDEA plaginlərinin yazılması](https://openidea.sh/en/plugins/overview) səhifəsinə baxın.
 Plagin API-si hələ ilkin baxış (preview) mərhələsindədir.
 
 ## İcma
 
 - [Discord](https://discord.gg/AsZqMgxZm): suallar, rəylər və yeni buraxılış xəbərləri.
+- [@l0ng_ai](https://x.com/l0ng_ai) X-də OpenIDEA-nın inkişafı ilə bağlı yenilikləri paylaşır.
 - QQ qrupu (ID `959996167`), qoşulmaq üçün kodu skan edin:
 
   <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ qrupunun QR kodu" width="200">
 
-- WeChat qrupu, qoşulmaq üçün kodu skan edin:
+- Qrupa dəvət almaq üçün WeChat-da kodu skan edib bizi dost kimi əlavə edin.
 
-  <img src=".github/assets/wechat-group-9.png" alt="WeChat qrupunun QR kodu" width="200">
+  <img src=".github/assets/wechat-contact.png" alt="WeChat-da dost əlavə etmək üçün QR kodu" width="200">
 
 - Töhfə vermək üçün: [CONTRIBUTING.md](CONTRIBUTING.md) və [töhfəçilər üçün sənədlər](https://openidea.sh/en/contribute/setup).
 

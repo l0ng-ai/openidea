@@ -6,10 +6,21 @@
 let ready: Promise<void> = Promise.resolve();
 let finish: (() => void) | null = null;
 
+/**
+ * Whether the features needed to handle input and open the editor are active
+ * (keymap claims, actions, editor service, overlays). The global dispatcher
+ * and queued early keys wait only for these, not for the rest of the workbench.
+ */
+let interactive: Promise<void> = Promise.resolve();
+let finishInteractive: (() => void) | null = null;
+
 /** Starts a new readiness period (called by `activateFeatures`). */
 export function beginFeaturesReady(): void {
   ready = new Promise<void>((resolve) => {
     finish = resolve;
+  });
+  interactive = new Promise<void>((resolve) => {
+    finishInteractive = resolve;
   });
 }
 
@@ -20,9 +31,21 @@ export function finishFeaturesReady(): void {
   resolve?.();
 }
 
+/** Marks the features on the first-interaction path done. */
+export function finishInteractiveReady(): void {
+  const resolve = finishInteractive;
+  finishInteractive = null;
+  resolve?.();
+}
+
 /** Resolves once every deferred feature finished activating. */
 export function featuresReady(): Promise<void> {
   return ready;
+}
+
+/** Resolves once the features needed to handle early input finished activating. */
+export function interactiveFeaturesReady(): Promise<void> {
+  return interactive;
 }
 
 /** Synchronous check for callers that cannot wait (e.g. a save triggered before activation finishes). */

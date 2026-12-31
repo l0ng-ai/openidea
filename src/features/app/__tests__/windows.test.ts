@@ -89,7 +89,6 @@ vi.mock("@/features/vcs/diffInput", () => ({ openVcsDiff: (data: unknown) => ope
 const {
   openProjectInWindow,
   consumeLaunch,
-  installHibernationGuard,
   installLaunchHandling,
   openFiles,
   openPaths,
@@ -97,6 +96,7 @@ const {
   openProjectWithPolicy,
   windowActions,
 } = await import("../windows");
+const { installHibernationGuard } = await import("../editorWindowGuards");
 const { useProject, startupLaunchHandled, startupLaunchedProject, _resetStartupLaunchForTests, confirmLeaveProject } =
   await import("@/platform/project");
 const { provideEditorService, provideNotificationService } = await import("@/workbench/contributions");
@@ -1077,12 +1077,18 @@ describe("installHibernationGuard", () => {
       expect(blockedCalls().slice(-1)).toEqual([true]);
       clearContext("unsentAgentImages");
       expect(blockedCalls().slice(-1)).toEqual([false]);
+
+      setContext("unsentAgentComments", true);
+      expect(blockedCalls().slice(-1)).toEqual([true]);
+      clearContext("unsentAgentComments");
+      expect(blockedCalls().slice(-1)).toEqual([false]);
     } finally {
       dispose();
       dirtyDocuments.mockReturnValue([]);
       dirtyCustomDocuments.mockReturnValue(0);
       clearContext("unsavedAutomationPrompt");
       clearContext("unsentAgentImages");
+      clearContext("unsentAgentComments");
     }
   });
 

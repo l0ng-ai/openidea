@@ -13,12 +13,20 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import { flushSync } from "react-dom";
 import clsx from "clsx";
 import { create } from "zustand";
 import { useFormFactor } from "@/platform/formFactor";
 import { getAction, isActionEnabled, isActionVisible, executeActionFrom, actionToggled } from "@/platform/actions";
 import { getContext, useContextKeys, type ContextKeys } from "@/platform/context";
-import { hasPrimaryModifier, isModifiedCharacter, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
+import {
+  hasPrimaryModifier,
+  isModifiedCharacter,
+  registerKeyClaim,
+  registerMenuShortcuts,
+  shortcutLabel,
+  useKeymap,
+} from "@/platform/keymap";
 import { Icon, type IconName } from "./icons";
 import { HighlightedText } from "./HighlightedText";
 import { wordMatch } from "./match";
@@ -27,6 +35,7 @@ import { focusedPopupDocument, PopupDocument } from "./popupDocument";
 import { PickerPopup } from "./PickerPopup";
 import { tooltipAttrs } from "./Tooltip";
 import { Popup, type PopupAnchor } from "./Popup";
+import { topPopupElement } from "./popupState";
 import type { Placement } from "@floating-ui/react-dom";
 import styles from "./Menu.module.css";
 import { tx } from "@/platform/i18n";
@@ -71,6 +80,8 @@ export type MenuItem =
       preserveLabelEnd?: boolean;
       icon?: IconName | (string & {});
       shortcut?: string;
+      /** Display and handle this action's binding with the row's own run callback. */
+      shortcutAction?: string;
       disabled?: boolean;
       checked?: boolean;
       current?: boolean;
@@ -113,6 +124,7 @@ interface Resolved {
   preserveLabelEnd?: boolean;
   icon?: string;
   shortcut?: string;
+  shortcutAction?: string;
   disabled?: boolean;
   checked?: boolean;
   current?: boolean;
@@ -154,6 +166,7 @@ export function resolveMenuItems(items: MenuItem[]): Resolved[] {
         label: (item.verbatim ? item.label : tx(item.label)) ?? a.title,
         icon: item.icon === null ? undefined : (item.icon ?? a.icon),
         shortcut: shortcutLabel(item.action),
+        shortcutAction: item.action,
         disabled: !!item.disabled || !isActionEnabled(a, ctx, item.arg),
         checked: item.checked ?? actionToggled(a),
         // A failed `before` (selecting a repository whose server is down) still runs the action.
@@ -169,6 +182,7 @@ export function resolveMenuItems(items: MenuItem[]): Resolved[] {
     }
     out.push({
       ...item,
+      shortcut: item.shortcutAction ? shortcutLabel(item.shortcutAction) : item.shortcut,
       label: item.verbatim ? item.label : tx(item.label),
       kind: "item",
       key: item.id ?? `${i}:${item.label}`,
@@ -325,6 +339,7 @@ export function MenuList({
   // (e.g. editorTextFocus → popupOpen) right after the first render.
   const document = useContext(PopupDocument) ?? globalThis.document;
   useContextKeys();
+  useKeymap();
   const phone = useFormFactor((s) => s.formFactor === "phone");
   const resolved = resolveMenuItems(items);
   const title = resolved.find((item) => item.kind === "title")?.label;
@@ -374,6 +389,8 @@ export function MenuList({
   };
 
   const searching = query !== "";
+  const focusList =
+    searching || (autoFocusFirst && !phone && active < 0 && resolved.some((row) => row.shortcutAction && row.shortcut));
   const activeKey = visible[active]?.key;
   // Follows the active row's key too: filtering can move it to another index or element.
   useLayoutEffect(() => {
@@ -383,20 +400,20 @@ export function MenuList({
     }
     if (active >= 0 && openSub === null) {
       focusMenuItem(itemRefs.current[active]);
-    } else if (active < 0 && searching) {
-      // Nothing matches: the menu itself keeps focus, so typing, Backspace and Escape still reach it.
+    } else if (active < 0 && focusList) {
+      // The list keeps the keyboard when a query misses or only disabled shortcut rows are present.
       menuRef.current?.focus({ preventScroll: true });
     }
-  }, [active, activeKey, openSub, searching]);
+  }, [active, activeKey, openSub, focusList]);
   useEffect(() => () => clearTimeout(hoverTimer.current), []);
 
   // Keys the global keymap leaves to the menu: ⌥ / AltGr characters (AltGr+L is Ctrl+Alt+L,
-  // Reformat Code) and, while a query is typed, Backspace (the view behind deletes on it).
+  // Reformat Code) and deletion keys while a query is typed (the view behind may delete on them).
   const claimsKey = useEffectEvent(
     (event: KeyboardEvent) =>
       event.target instanceof Node &&
       !!menuRef.current?.contains(event.target) &&
-      (isModifiedCharacter(event) || (searching && event.key === "Backspace")),
+      (isModifiedCharacter(event) || (searching && (event.key === "Backspace" || event.key === "Delete"))),
   );
   useEffect(() => {
     if (!speedSearch) {
@@ -404,6 +421,11 @@ export function MenuList({
     }
     return registerKeyClaim((event) => claimsKey(event));
   }, [speedSearch]);
+
+  const cancelHover = () => {
+    clearTimeout(hoverTimer.current);
+    pendingAim.current = null;
+  };
 
   /**
    * Filters the rows by `next`: the first selectable match becomes active, any open submenu
@@ -450,7 +472,12 @@ export function MenuList({
     }
   };
 
-  const activate = (i: number, modifiers?: Pick<KeyboardEvent, "metaKey" | "ctrlKey">, openChild = false) => {
+  const activate = (
+    i: number,
+    modifiers?: Pick<KeyboardEvent, "metaKey" | "ctrlKey">,
+    openChild = false,
+    close = onDone,
+  ) => {
     cancelHover();
     const item = visible[i];
     if (!selectable(item)) return;
@@ -460,15 +487,55 @@ export function MenuList({
       return;
     }
     const row = itemRefs.current[i] ?? undefined;
-    if (!item!.keepOpen) onDone();
+    if (!item!.keepOpen) close();
     if (item!.runWithModifier && modifiers && hasPrimaryModifier(modifiers)) item!.runWithModifier();
     else item!.run?.(row);
   };
 
-  const cancelHover = () => {
-    clearTimeout(hoverTimer.current);
-    pendingAim.current = null;
-  };
+  const reservesShortcutKey = useEffectEvent((event: KeyboardEvent) => {
+    const { key, metaKey, ctrlKey, altKey } = event;
+    return (
+      (key.length === 1 && ((!metaKey && !ctrlKey && !altKey) || isModifiedCharacter(event))) ||
+      key.startsWith("Arrow") ||
+      ["Enter", " ", "Escape", "Tab", "Home", "End"].includes(key) ||
+      (searching && (key === "Backspace" || key === "Delete"))
+    );
+  });
+
+  const matchShortcut = useEffectEvent((exact: readonly string[], prefixes: readonly string[]) => {
+    const matches = (row: Resolved | undefined, ids: readonly string[]) =>
+      !!row?.shortcutAction && ids.includes(row.shortcutAction);
+    const index =
+      selectable(visible[active]) && matches(visible[active], exact)
+        ? active
+        : visible.findIndex((row) => selectable(row) && matches(row, exact));
+    // Finish the close and focus restoration before the action can open another popup.
+    if (index >= 0) return () => activate(index, undefined, false, () => flushSync(onDone));
+    if (visible.some((row) => matches(row, exact))) return "disabled" as const;
+    if (visible.some((row) => matches(row, prefixes))) return "prefix" as const;
+  });
+  const dismissAfterShortcut = useEffectEvent(() => onDone());
+
+  useLayoutEffect(
+    () =>
+      registerMenuShortcuts({
+        ownsEvent: (event) => {
+          const menu = menuRef.current;
+          const target = event.composedPath()[0] as Node | undefined;
+          return (
+            !!menu &&
+            target?.ownerDocument === menu.ownerDocument &&
+            menu.contains(target) &&
+            menu.contains(menu.ownerDocument.activeElement) &&
+            !!topPopupElement()?.contains(menu)
+          );
+        },
+        reservesKey: (event) => reservesShortcutKey(event),
+        match: (exact, prefixes) => matchShortcut(exact, prefixes),
+        dismiss: () => dismissAfterShortcut(),
+      }),
+    [],
+  );
 
   const applyHover = (i: number, immediate = false) => {
     cancelHover();
@@ -668,7 +735,7 @@ export function MenuList({
       aria-label={title ?? aria["aria-label"]}
       className={styles.menu}
       style={searching && widthBeforeSearch ? { minWidth: widthBeforeSearch } : undefined}
-      tabIndex={searching ? -1 : undefined}
+      tabIndex={focusList ? -1 : undefined}
       onKeyDown={onKeyDown}
       // A right-click in an open menu does nothing; without this it reaches whatever is under the
       // menu in the component tree, e.g. the title bar's toolbar menu behind File › Open Recent.
@@ -1002,6 +1069,10 @@ export function ContextMenuHost() {
     return () => window.removeEventListener("mouseup", onUp, true);
   }, [press]);
   if (!menu) return null;
+  // A shortcut can replace this menu in the store before React unmounts it.
+  const close = () => {
+    if (useContextMenuStore.getState().menu?.id === menu.id) hideContextMenu();
+  };
   const label = menu.title ? (menu.verbatimTitle ? menu.title : tx(menu.title)) : tx("Actions");
   const items = phone && menu.title ? menu.items.slice(1) : menu.items;
   return (
@@ -1018,7 +1089,7 @@ export function ContextMenuHost() {
         offset={2}
         role="presentation"
         autoFocus={false}
-        onClose={hideContextMenu}
+        onClose={close}
         className={styles.popup}
       >
         <MenuList
@@ -1026,7 +1097,7 @@ export function ContextMenuHost() {
           numbers={menu.numbers}
           // As in IDEA, typing filters only choosers (titled or numbered); a plain context menu jumps by letter.
           speedSearch={menu.numbers || !!menu.title}
-          onDone={hideContextMenu}
+          onDone={close}
           aria-label={menu.title ? label : "Context menu"}
         />
       </PickerPopup>

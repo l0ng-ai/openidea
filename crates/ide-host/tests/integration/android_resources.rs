@@ -52,7 +52,7 @@ impl Project {
         ops::project::open(&host, WINDOW, &root).await.unwrap();
         let (request, channel) = (RequestId(1), ops::Channel::new(|_| {}));
         let tool = ide_build::BuildTool::Gradle;
-        ops::build::build_sync(&host, WINDOW, tool, request, false, vec![], None, channel, false).await.unwrap();
+        ops::build::build_sync(&host, WINDOW, tool, request, false, vec![], None, channel, false, false).await.unwrap();
         Project { host, root, _tmp: tmp }
     }
 
@@ -75,7 +75,10 @@ impl Project {
     async fn completions(&self, file: &str, needle: &str, skip: u32, trigger: &str) -> Vec<String> {
         let (doc, pos) = self.at(file, needle, skip).await;
         let trigger = (!trigger.is_empty()).then(|| trigger.to_owned());
-        let list = ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(9), doc, pos, trigger).await.unwrap();
+        let list =
+            ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(9), doc, pos, trigger, ops::Channel::new(|_| {}))
+                .await
+                .unwrap();
         list.items.into_iter().map(|i| i.label).collect()
     }
 
@@ -108,8 +111,9 @@ async fn resources_navigate_both_ways_and_complete() {
 
     let (doc, pos) = p.at(STRINGS, "greeting", 2).await;
     let channel = ops::Channel::new(|_| {});
-    let found =
-        ops::lsp::lsp_references(&p.host, WINDOW, RequestId(2), doc, pos, false, true, false, channel).await.unwrap();
+    let found = ops::lsp::lsp_references(&p.host, WINDOW, RequestId(2), doc, pos, false, true, false, false, channel)
+        .await
+        .unwrap();
     let mut found = p.short(found.locations);
     found.sort();
     assert_eq!(
@@ -126,7 +130,10 @@ async fn resources_navigate_both_ways_and_complete() {
     );
 
     let (doc, pos) = p.at(LAYOUT, "@string/greeting", 1).await;
-    let list = ops::lsp::lsp_completion(&p.host, WINDOW, RequestId(3), doc, pos, Some("@".into())).await.unwrap();
+    let list =
+        ops::lsp::lsp_completion(&p.host, WINDOW, RequestId(3), doc, pos, Some("@".into()), ops::Channel::new(|_| {}))
+            .await
+            .unwrap();
     let labels: Vec<_> = list.items.iter().map(|i| i.label.as_str()).collect();
     for label in ["@string/greeting", "@string/app_name", "@color/accent", "@drawable/badge", "@id/greeting"] {
         assert!(labels.contains(&label), "{label}: {labels:?}");
@@ -158,7 +165,9 @@ async fn a_project_without_android_modules_answers_nothing_of_its_own() {
     assert!(p.declaration(SOURCE, "R.string.greeting", 10).await.is_empty());
     assert!(p.declaration(LAYOUT, "@string/greeting", 10).await.is_empty());
     let (doc, pos) = p.at(LAYOUT, "@string/greeting", 1).await;
-    let list = ops::lsp::lsp_completion(&p.host, WINDOW, RequestId(3), doc, pos, Some("@".into())).await;
+    let list =
+        ops::lsp::lsp_completion(&p.host, WINDOW, RequestId(3), doc, pos, Some("@".into()), ops::Channel::new(|_| {}))
+            .await;
     assert!(list.map(|l| l.items).unwrap_or_default().is_empty());
     let all = ide_core::Range::new(Pos::new(0, 0), Pos::new(99, 0));
     assert!(ops::lsp::lsp_inlay_hints(&p.host, WINDOW, doc, all).await.unwrap_or_default().is_empty());

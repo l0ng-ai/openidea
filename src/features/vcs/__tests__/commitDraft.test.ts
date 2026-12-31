@@ -300,7 +300,10 @@ describe("commit message draft (#4423)", () => {
     useVcs.setState({ root: "/p", repo: "/p/api", roots: ["/p/api", "/p/web"], status: [change("web/b.txt")] });
     type("draft");
     await setAmend(true);
-    expect(vcsLog).toHaveBeenCalledWith("/p/web", expect.objectContaining({ branch: "HEAD", limit: 1 }));
+    expect(vcsLog).toHaveBeenCalledWith(
+      "/p/web",
+      expect.objectContaining({ branch: "HEAD", limit: 1, listOnly: true }),
+    );
     expect(message()).toBe("last commit in /p/web");
     await setAmend(false);
 

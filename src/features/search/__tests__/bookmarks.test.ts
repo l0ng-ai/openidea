@@ -103,9 +103,9 @@ describe("mnemonic bookmarks", () => {
   it("F3 on a selection uses it as the description; Rename edits it", () => {
     let list = toggleBookmark([], "/p/a", 0, "let x = 1;", 1, "  important  ");
     expect(bookmarkLabel(list[0]!)).toBe("important");
-    list = describeBookmark(list, "/p/a", 0, "renamed");
+    list = describeBookmark(list, { path: "/p/a", line: 0 }, "renamed");
     expect(bookmarkLabel(list[0]!)).toBe("renamed");
-    list = describeBookmark(list, "/p/a", 0, " ");
+    list = describeBookmark(list, { path: "/p/a", line: 0 }, " ");
     expect(bookmarkLabel(list[0]!)).toBe("let x = 1;");
   });
 });

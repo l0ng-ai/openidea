@@ -4,13 +4,14 @@
 //! walks the whole reactor; compiling one file only needs that file's module
 //! outputs plus its dependency classpath, which is much faster to assemble.
 use super::*;
+use crate::jbuild::{CompilerConfig, SourceSet};
 use serde::{Deserialize, Serialize};
 use std::fs;
 
 // Older records include undeclared reactor test outputs even in runtime classpaths, record
 // reactor modules a module only needs as `provided` (#9537), or lack system-scope jars of
-// upstream reactor modules.
-const CLASSPATH_CACHE_VERSION: u32 = 4;
+// upstream reactor modules, or the jar of a module that only shades its dependencies (#13612).
+const CLASSPATH_CACHE_VERSION: u32 = 5;
 const GRADLE_COMPILE_CP_INIT_SCRIPT: &str = include_str!("../gradle-compile-cp.init.gradle");
 
 pub(super) fn is_java_file(file: &Path) -> IdeResult<String> {
@@ -67,6 +68,8 @@ pub(super) fn build_javac_step(
     encoding: &str,
     sources: &[PathBuf],
     release: Vec<String>,
+    proc_full: bool,
+    extra: &[String],
     file: &Path,
     env: BTreeMap<String, String>,
 ) -> IdeResult<BuildStep> {
@@ -89,6 +92,12 @@ pub(super) fn build_javac_step(
         step.args.push("-implicit:none".into());
     }
     step.args.extend(release);
+    if proc_full {
+        // JDK 23+ disables implicit annotation processing; `-proc:full` re-enables it
+        // (Lombok on the classpath, #13939).
+        step.args.push("-proc:full".into());
+    }
+    step.args.extend(extra.iter().cloned());
     step.args.push(file.to_string_lossy().into_owned());
     step.env = env;
     step.mkdirs = vec![out_dir.to_path_buf()];
@@ -203,7 +212,7 @@ fn launch_maven_projects<'a>(root: &Path, model: &'a BuildModel, module: &Path) 
     let Some(m) = &model.maven else { return Vec::new() };
     let module = if module.is_absolute() { module.to_path_buf() } else { root.join(module) };
     let mut projects: Vec<_> =
-        maven_upstream_projects(root, m, &module, false, true).into_iter().map(|(project, _)| project).collect();
+        maven_upstream_projects(root, m, &module, false, true).into_iter().map(|(project, _, _)| project).collect();
     if projects.is_empty() {
         projects.extend(m.projects.iter().find(|p| root.join(&p.dir) == module));
     }
@@ -323,8 +332,12 @@ pub fn module_classpaths(
             && let Ok(bytes) = fs::read(path)
             && let Ok(cached) = serde_json::from_slice::<CachedClasspath>(&bytes)
             && cached.version == CLASSPATH_CACHE_VERSION
-            && cached.fingerprint.as_ref() == Some(fingerprint)
             && classpath_entries_exist(root, &cached.classpath)
+            // The class path starts with the output folders of the reactor's modules.
+            && cached.fingerprint.as_ref().is_some_and(|recorded| {
+                let dirs: Vec<PathBuf> = std::env::split_paths(&cached.classpath).filter(|p| p.is_dir()).collect();
+                recorded.same_inputs(fingerprint, root, &dirs)
+            })
         {
             if i == 0 {
                 return Ok(with_system_classpath(root, model, &target.module, cached.classpath));
@@ -346,8 +359,10 @@ pub fn module_classpaths(
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
-    for (Probe(_, fingerprint, cache_path), classpath) in probes.into_iter().zip(&classpaths) {
+    for (Probe(target, fingerprint, cache_path), classpath) in probes.into_iter().zip(&classpaths) {
         if let Some(path) = cache_path {
+            let open = model.maven.as_ref().is_some_and(|m| super::reactor_used_open_parent(m, &target.top));
+            let fingerprint = fingerprint.filter(|_| !open);
             let cached =
                 CachedClasspath { version: CLASSPATH_CACHE_VERSION, fingerprint, classpath: classpath.clone() };
             if let Err(error) = cache_classpath(&path, &cached) {
@@ -429,7 +444,7 @@ fn classpaths(
     include_provided: bool,
     cancel: &CancellationToken,
 ) -> IdeResult<Vec<String>> {
-    let probe = run_probe(root, targets, scope, compile_first, cancel)?;
+    let probe = run_probe(root, model, targets, scope, compile_first, cancel)?;
     let provided = include_provided && scope == "runtime";
     let mut classpaths: Vec<String> = targets
         .iter()
@@ -440,7 +455,7 @@ fn classpaths(
     // A failed compile probe must not cost the launch the classpath the runtime probe already
     // resolved (#11244): the run still starts, only without the `provided` additions.
     if provided {
-        let probe = run_probe(root, targets, "compile", compile_first, cancel);
+        let probe = run_probe(root, model, targets, "compile", compile_first, cancel);
         if let Ok(probe) = probe {
             for (target, classpath) in targets.iter().zip(&mut classpaths) {
                 let mut entries: Vec<String> =
@@ -476,7 +491,7 @@ fn classpaths(
         let (indices, system): (Vec<usize>, Vec<&SingleFileTarget>) =
             targets.iter().copied().enumerate().filter(|(_, target)| needs_maven(target)).unzip();
         if !system.is_empty() {
-            let probe = run_probe(root, &system, "system", compile_first, cancel)?;
+            let probe = run_probe(root, model, &system, "system", compile_first, cancel)?;
             for (i, target) in indices.into_iter().zip(system) {
                 let entries = probe_entries(target, &probe)?;
                 classpaths[i] = join_classpath(
@@ -492,6 +507,7 @@ fn classpaths(
 /// module, it wrote that module's dependencies of `scope` to.
 fn run_probe(
     root: &Path,
+    model: &BuildModel,
     targets: &[&SingleFileTarget],
     scope: &str,
     compile_first: bool,
@@ -517,9 +533,7 @@ fn run_probe(
     }
     let output_arg = format!("-Dmdep.outputFile={probe}");
     let scope_arg = format!("-DincludeScope={scope}");
-    // A launch build may only have reached `compile`. Running `compile` in this
-    // same Maven session lets the dependency plugin resolve Reactor siblings from
-    // their target/classes without paying for package-phase plugins.
+    // The dependency plugin needs the reactor outputs in this Maven session too.
     if compile_first {
         args.push("compile");
     }
@@ -530,14 +544,26 @@ fn run_probe(
     );
     args.extend([build_classpath.as_str(), output_arg.as_str(), scope_arg.as_str(), "-q"]);
     let top_dir = subdir(root, &top.dir);
-    let owned_args: Vec<String> = args.into_iter().map(str::to_owned).collect();
-    let out = process::run_bounded(&top.command, &owned_args, &top_dir, &top.env, cancel, |_, _| {}).map_err(|e| {
-        if e.kind == ide_core::error::ErrorKind::Cancelled {
-            e
-        } else {
-            IdeError::internal(format!("cannot resolve the compile classpath: {}", e.message))
-        }
-    })?;
+    let mut step = maven_build_step(&top.command, &args, &top_dir);
+    step.env = top.env.clone();
+    if let Some(m) = &model.maven {
+        offer_local_parents(m, top, &mut step)?;
+        super::linked::enable_if_linked(&mut step)?;
+    }
+    if compile_first && targets.iter().any(|target| has_reactor_test_jar(root, model, &target.module)) {
+        add_test_jar_extension(&mut step)?;
+    }
+    if compile_first && model.maven.as_ref().is_some_and(|m| has_shaded_module(root, m, top)) {
+        add_shaded_jars(&mut step)?;
+    }
+    let out =
+        process::run_bounded(&step.program, &step.args, &step.cwd, &step.env, cancel, |_, _| {}).map_err(|e| {
+            if e.kind == ide_core::error::ErrorKind::Cancelled {
+                e
+            } else {
+                IdeError::internal(format!("cannot resolve the compile classpath: {}", e.message))
+            }
+        })?;
     if !out.success {
         // Maven reports reactor/dependency failures on stdout, not only stderr.
         let tail: Vec<&str> = out.text.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -615,6 +641,8 @@ pub fn javac_step(target: &SingleFileTarget, file: &Path, classpath: &str, javac
         target.source_encoding.as_deref().unwrap_or("UTF-8"),
         &sources,
         release,
+        java_home_major(&target.top.env).is_some_and(|m| m >= 23),
+        &[],
         file,
         target.top.env.clone(),
     )
@@ -705,22 +733,17 @@ struct GradleCompileCp {
     release: Option<u32>,
 }
 
-/// Resolves the compile classpath from Gradle and plans a single-file `javac` step.
-pub fn gradle_compile_file_plan(
+/// The dependencies Gradle compiles the Java sources (or tests) of `project` with, and what else a
+/// single-file compile needs to know.
+fn gradle_compile_cp(
     root: &Path,
-    model: &BuildModel,
-    file: &Path,
-    encoding: &str,
+    gradle: &crate::gradle::GradleModel,
+    project: &crate::gradle::GradleProject,
+    test: bool,
     cache: &Path,
     cancel: &CancellationToken,
-) -> IdeResult<BuildPlan> {
-    let name = is_java_file(file)?;
-    let (gradle, project, module_dir) = gradle_for_file(root, model, file)
-        .ok_or_else(|| IdeError::not_found("no linked Gradle project found for file"))?;
-    let rel = rel_str(&module_dir, file);
-    let test = is_test_source(&rel);
+) -> IdeResult<GradleCompileCp> {
     let scope = if test { "test" } else { "main" };
-
     fs::create_dir_all(cache)?;
     let gradle_dir = subdir(root, &gradle.dir);
     // `per_project`: the build enables Isolated Projects and keeps it, with the configuration cache.
@@ -780,8 +803,46 @@ pub fn gradle_compile_file_plan(
             project.path
         ))
     })?;
-    let cp: GradleCompileCp = serde_json::from_str(&json)
-        .map_err(|e| IdeError::internal(format!("cannot parse Gradle compile classpath: {e}")))?;
+    serde_json::from_str(&json).map_err(|e| IdeError::internal(format!("cannot parse Gradle compile classpath: {e}")))
+}
+
+/// The main (or test) source set of the Gradle module at `module` as Gradle configures it: its source
+/// folders, encoding and compile classpath, `compileOnly` dependencies included.
+pub fn gradle_source_set(
+    root: &Path,
+    model: &BuildModel,
+    module: &Path,
+    test: bool,
+    cache: &Path,
+    cancel: &CancellationToken,
+) -> IdeResult<SourceSet> {
+    let (gradle, project, _) = gradle_for_file(root, model, module)
+        .ok_or_else(|| IdeError::not_found("no linked Gradle project found for module"))?;
+    let cp = gradle_compile_cp(root, gradle, project, test, cache, cancel)?;
+    Ok(SourceSet {
+        source_roots: cp.src_dirs.into_iter().map(PathBuf::from).collect(),
+        classpath: cp.classpath.into_iter().map(PathBuf::from).collect(),
+        compiler: Some(CompilerConfig { encoding: cp.encoding, ..Default::default() }),
+        ..Default::default()
+    })
+}
+
+/// Resolves the compile classpath from Gradle and plans a single-file `javac` step.
+pub fn gradle_compile_file_plan(
+    root: &Path,
+    model: &BuildModel,
+    file: &Path,
+    encoding: &str,
+    cache: &Path,
+    cancel: &CancellationToken,
+) -> IdeResult<BuildPlan> {
+    let name = is_java_file(file)?;
+    let (gradle, project, module_dir) = gradle_for_file(root, model, file)
+        .ok_or_else(|| IdeError::not_found("no linked Gradle project found for file"))?;
+    let rel = rel_str(&module_dir, file);
+    let test = is_test_source(&rel);
+    let scope = if test { "test" } else { "main" };
+    let cp = gradle_compile_cp(root, gradle, project, test, cache, cancel)?;
 
     let out_dir = cp
         .out_dir
@@ -826,6 +887,8 @@ pub fn gradle_compile_file_plan(
         cp.encoding.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(encoding),
         &sources,
         release,
+        java_home_major(&gradle.env).is_some_and(|m| m >= 23),
+        &[],
         file,
         gradle.env.clone(),
     )?;
@@ -984,6 +1047,26 @@ done
         module_classpath(&root, &model, &root.join("app"), false, false, None, &root.join("cache"), &cancel).unwrap();
         let args = fs::read_to_string(root.join("args.txt")).unwrap();
         assert!(args.lines().any(|a| a == "compile"), "{args}");
+
+        // The dependency plugin resolves test artifacts even when it only prints the runtime scope.
+        let pom = fs::read_to_string(root.join("lib/pom.xml")).unwrap();
+        write(
+            &root,
+            "lib/pom.xml",
+            &pom.replace("</dependency>", "<type>test-jar</type><scope>test</scope></dependency>"),
+        );
+        let model = crate::load(&root, &root.join("cache"), None);
+        module_classpath_without_build(&root, &model, &root.join("app"), false, false, &root.join("fresh"), &cancel)
+            .unwrap();
+        let args = fs::read_to_string(root.join("args.txt")).unwrap();
+        assert!(!args.lines().any(|a| a == LAUNCH_TEST_JARS), "{args}");
+        let cp = module_classpath(&root, &model, &root.join("app"), false, false, None, &root.join("cache"), &cancel)
+            .unwrap();
+        let args = fs::read_to_string(root.join("args.txt")).unwrap();
+        assert!(args.lines().any(|a| a == LAUNCH_TEST_JARS), "{args}");
+        assert!(args.lines().any(|a| a == "compile"), "{args}");
+        assert!(args.lines().any(|a| a == "-DincludeScope=runtime"), "{args}");
+        assert!(!cp.contains("shared/target"));
     }
 
     #[cfg(unix)]
@@ -1443,7 +1526,7 @@ done
         fs::create_dir_all(&test_output).unwrap();
         let polluted = std::env::join_paths(std::env::split_paths(&first).chain([test_output])).unwrap();
         let mut calls = "x".to_owned();
-        for version in [None, Some(0), Some(u32::MAX)] {
+        for version in [None, Some(0), Some(4), Some(u32::MAX)] {
             let mut stale = current.clone();
             stale["classpath"] = polluted.to_string_lossy().as_ref().into();
             if let Some(version) = version {
@@ -1553,6 +1636,11 @@ done
         assert!(paths.contains(&root.join("deps/guava.jar")), "{cp}");
         assert!(step.args.windows(2).any(|w| w == ["--release", "17"]), "{:?}", step.args);
         assert!(step.args.iter().any(|a| a == "-implicit:none"), "{:?}", step.args);
+
+        // The dependencies alone, for a tool that adds the module's classes itself.
+        let set = gradle_source_set(root, &model, &root.join("app"), false, &cache, &cancel).unwrap();
+        assert_eq!(set.classpath, [root.join("deps/guava.jar")]);
+        assert_eq!(set.source_roots, [root.join("app/src/main/java")]);
 
         let test_file = root.join("app/src/test/java/demo/AppTest.java");
         let probe = fs::read_to_string(&wrapper).unwrap();

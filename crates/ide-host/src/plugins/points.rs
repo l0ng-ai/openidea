@@ -88,6 +88,7 @@ pub fn register_builtin_points(
     registry.register(Arc::new(super::devices::DevicesPoint::new(devices.clone())))?;
     registry.register(Arc::new(super::project_generators::ProjectGeneratorsPoint))?;
     registry.register(Arc::new(super::navigation::IndexersPoint))?;
+    registry.register(Arc::new(super::providers::TabTitlesPoint::new(providers.clone())))?;
     registry.register(Arc::new(super::providers::ProvidersPoint::new(providers.clone())))?;
     registry.register(Arc::new(UiPoint::new(super::providers::SECRETS_POINT, ui.clone(), super::providers::secret)))?;
     registry.register(Arc::new(UiPoint::new(

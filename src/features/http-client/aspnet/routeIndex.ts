@@ -5,10 +5,13 @@
  * method), so the routes are read from all parsed files together.
  */
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
+import { stripJsonc } from "@/platform/jsonc";
 import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
+import { fileChanges, type FileChange } from "../fileChanges";
 import { aspnetRoutes, mentionsRoutes, parseAspnet, type AspnetFile, type AspnetRoute } from "./routes";
+import { readRouteSources } from "../routeSources";
 
 export const ASPNET_ENDPOINTS = "http.aspnet";
 
@@ -20,8 +23,8 @@ interface Index {
   root: string;
   files: Promise<Map<string, AspnetFile>>;
   routes: EndpointEntry[] | null;
-  /** Files awaiting a read, and the latest read in flight for each file. */
-  pending: Set<string>;
+  /** Changed files not looked at again yet, and the latest read in flight for each file. */
+  pending: Map<string, FileChange>;
   reading: Map<string, Promise<void>>;
   /** Bumped when a file is read again: the gutter's memo is for one version of the files. */
   version: number;
@@ -42,10 +45,9 @@ export function registerAspnetEndpointProvider(): () => void {
   const unsubscribe = onIdeEvent("fsChanged", (e) => {
     const index = cached;
     if (!index) return;
-    const changed = [...e.created, ...e.modified, ...e.removed].map((p) => ipcPath(String(p)));
-    const sources = changed.filter((path) => sourcePath(index.root, path) !== null);
-    if (!sources.length) return;
-    for (const path of sources) index.pending.add(path);
+    const changes = fileChanges(e, (path) => sourcePath(index.root, path) !== null);
+    if (!changes.size) return;
+    for (const [path, change] of changes) index.pending.set(path, change);
     if (index.pending.size > MAX_FILE_UPDATES) cached = null;
     else index.routes = null;
     endpointsChanged();
@@ -91,7 +93,7 @@ export async function aspnetEndpointsOf(root: string, path: string, text: string
 async function settled(index: Index): Promise<Map<string, AspnetFile>> {
   const files = await index.files;
   while (cached === index && (index.pending.size || index.reading.size)) {
-    for (const path of index.pending) readChangedSource(index, files, path);
+    for (const [path, change] of index.pending) readChangedSource(index, files, path, change);
     index.pending.clear();
     // Changes arriving during this read are picked up before publishing the routes.
     // oxlint-disable-next-line no-await-in-loop -- each round drains the latest reads before checking for more changes.
@@ -108,7 +110,7 @@ function current(root: string): Index {
       if (cached?.files === files) cached = null;
       throw error;
     });
-    cached = { key, root, files, routes: null, pending: new Set(), reading: new Map(), version: 0 };
+    cached = { key, root, files, routes: null, pending: new Map(), reading: new Map(), version: 0 };
   }
   return cached;
 }
@@ -119,8 +121,8 @@ const projectOf = (root: string): ProjectInfo | null => {
 };
 
 /** Reads the current version of one file; an earlier read must not overwrite it. */
-function readChangedSource(index: Index, files: Map<string, AspnetFile>, path: string) {
-  const read = call(commands.fsReadText(path))
+function readChangedSource(index: Index, files: Map<string, AspnetFile>, path: string, change: FileChange) {
+  const read = (change === "gone" ? Promise.resolve(null) : call(commands.fsReadText(path)))
     .catch(() => null)
     .then((text) => {
       if (index.reading.get(path) !== read) return;
@@ -147,7 +149,7 @@ function sourcePath(root: string, path: string): string | null {
 
 async function scan(root: string): Promise<Map<string, AspnetFile>> {
   const files = new Map<string, AspnetFile>();
-  for (const source of await call(commands.aspnetRouteSources())) {
+  for (const source of await readRouteSources("aspnetRouteSources")) {
     const path = ipcPath(source.path);
     const rel = sourcePath(root, path);
     if (rel !== null) files.set(path, parseAspnet({ path, rel, text: source.text }));
@@ -194,7 +196,7 @@ export async function aspnetHost(path: string, root: string | null): Promise<str
 export function applicationUrl(text: string): string | null {
   let settings: { profiles?: Record<string, { commandName?: string; applicationUrl?: string }> };
   try {
-    settings = JSON.parse(text);
+    settings = JSON.parse(stripJsonc(text));
   } catch {
     return null;
   }

@@ -331,6 +331,42 @@ describe("EditorController disk conflict notification", () => {
 });
 
 describe("EditorController", () => {
+  it("reports the paths of the custom documents its save wrote, like notebooks", async () => {
+    const dirty = new Set(["notebook:/p/n.ipynb"]);
+    const lifecycle = {
+      isDirty: (input: { key: string }) => dirty.has(input.key),
+      flush: async () => {},
+      save: async (input: { key: string }) => {
+        dirty.delete(input.key);
+      },
+      prepareClose: async () => {},
+      cancelClose: () => {},
+      discard: async () => {},
+      close: async () => {},
+    };
+    const stopKind = registerEditorKind({
+      kind: "save-report-notebook",
+      component: () => null,
+      title: (i) => i.key,
+      document: lifecycle as never,
+    });
+    try {
+      ctrl = new EditorController(createMemoryBackend({}));
+      ctrl.start();
+      await ctrl.openInput({ kind: "save-report-notebook", key: "notebook:/p/n.ipynb", path: "/p/n.ipynb" });
+      const written = new Set<string>();
+      await ctrl.saveAll({ written });
+      expect(written).toEqual(new Set(["/p/n.ipynb"]));
+      // A clean custom document writes nothing and reports nothing.
+      written.clear();
+      await ctrl.openInput({ kind: "save-report-notebook", key: "notebook:/p/clean.ipynb", path: "/p/clean.ipynb" });
+      await ctrl.saveAll({ written });
+      expect(written.size).toBe(0);
+    } finally {
+      stopKind();
+    }
+  });
+
   it("adopts a document a comparison window hands over and shows it in a text tab", async () => {
     const backend = createMemoryBackend({ "/p/n.ipynb": "{}\n" });
     const handed = await backend.open("/p/n.ipynb");
@@ -662,6 +698,33 @@ describe("EditorController", () => {
     } finally {
       setShownLine("/p/a.md", null);
     }
+  });
+
+  it("restarts Last Edit Location from the newest edit once the caret moved", async () => {
+    const text = Array.from({ length: 80 }, (_, i) => `line ${i}`).join("\n");
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": text }));
+    ctrl.start();
+    await ctrl.openFile("/p/a.ts", { focus: false });
+    const slot = ctrl.activeSlot!;
+    const view = slot.mount(document.createElement("div"));
+    const moveTo = (line: number) =>
+      view.dispatch({ selection: EditorSelection.cursor(view.state.doc.line(line + 1).from), userEvent: "select" });
+    for (const line of [10, 40]) {
+      moveTo(line);
+      view.dispatch({ ...view.state.replaceSelection("x"), userEvent: "input.type" });
+    }
+    moveTo(60);
+    await ctrl.lastEditLocation();
+    expect(slot.caret().line).toBe(40);
+    await ctrl.lastEditLocation();
+    expect(slot.caret().line).toBe(10);
+    moveTo(70);
+    await ctrl.lastEditLocation();
+    expect(slot.caret().line).toBe(40);
+    await ctrl.lastEditLocation();
+    expect(slot.caret().line).toBe(10);
+    await ctrl.nextEditLocation();
+    expect(slot.caret().line).toBe(40);
   });
 
   it("goes back to the file whose last tab was just closed, then to the place before it", async () => {
@@ -1316,6 +1379,8 @@ describe("EditorController", () => {
     const items = resolveMenuItems(ctrl.tabMenu(pane.id, pane.tabs[0]!));
     expect(items.find((i) => i.label === "Close Tabs to the Left")?.disabled).toBe(true);
     expect(items.find((i) => i.label === "Close Tabs to the Right")?.disabled).toBe(false);
+    expect(items.find((i) => i.label === "Pin Tab")!.icon).toBeUndefined();
+    expect(items.find((i) => i.label === "Split Right")!.icon).toBe("split");
     const tabMenu = () => ctrl!.tabMenu(pane.id, pane.tabs[0]!);
     const openIn = () => resolveMenuItems(resolveMenuItems(tabMenu()).find((i) => i.label === "Open In")!.submenu!);
     const reveal = "project.revealInFinder|/p/a.ts";
@@ -1377,6 +1442,7 @@ describe("EditorController", () => {
           "vcs.showDiff",
           "vcs.compareWithBranch",
           "vcs.compareWithRevision",
+          "vcs.compareWithLatest",
           "vcs.showHistory",
           "vcs.showCurrentRevision",
           ...(menu === "editor" ? ["vcs.showHistoryForSelection"] : []),

@@ -29,7 +29,7 @@ vi.mock("./store", () => ({
   useTools: { getState: () => ({ loaded: true }) },
 }));
 
-const { cmkOptionsInsertion, cmkState, effectiveCmkState, enable, localExtends, stripJsonc, usesCssModules } =
+const { cmkOptionsInsertion, cmkState, effectiveCmkState, enable, localExtends, usesCssModules } =
   await import("./cssModules");
 
 const insert = (text: string) => {
@@ -41,7 +41,6 @@ describe("CSS Modules Kit hint", () => {
   it("reads cmkOptions from tsconfig.json with comments and trailing commas", () => {
     const tsconfig =
       '{\n  // "cmkOptions": { "enabled": true },\n  "compilerOptions": { "paths": { "@/*": ["./src/*"], }, },\n}\n';
-    expect(JSON.parse(stripJsonc(tsconfig))).toEqual({ compilerOptions: { paths: { "@/*": ["./src/*"] } } });
     expect(cmkState(tsconfig)).toBe("absent");
     expect(cmkState('{ /* on */ "cmkOptions": { "enabled": true } }')).toBe("enabled");
     expect(cmkState('{ "cmkOptions": { "enabled": false } }')).toBe("set");

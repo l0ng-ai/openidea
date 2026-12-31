@@ -4,11 +4,9 @@
  * request lines, headers, `{{variables}}`, `< file` includes and `< {% %}` /
  * `> {% %}` script blocks.
  */
-import { LanguageDescription, LanguageSupport, StreamLanguage, type StreamParser } from "@codemirror/language";
+import { LanguageSupport, StreamLanguage, type StreamParser } from "@codemirror/language";
 import { javascript } from "@codemirror/legacy-modes/mode/javascript";
-import { INLINE_SCRIPT, METHODS, scriptEnd } from "./scriptScan";
-
-export { METHODS };
+import { INLINE_SCRIPT, REQUEST_KINDS, scriptEnd } from "./scriptScan";
 
 const scripts = javascript as StreamParser<ScriptState>;
 type ScriptState = Record<string, unknown>;
@@ -137,7 +135,7 @@ export const httpParser: StreamParser<State> = {
           return "keyword";
         }
         const method =
-          stream.match(new RegExp(`^(${METHODS.join("|")})(?=\\s)`)) ||
+          stream.match(new RegExp(`^(${REQUEST_KINDS.join("|")})(?=\\s)`)) ||
           stream.match(/^[A-Z][A-Z0-9_-]*(?=\s+(?:[\w+.-]+:\/\/|[\w.-]+:\d+(?:[/?#]|\s|$)|\/|\{\{))/);
         if (method) {
           state.part = "url";
@@ -167,6 +165,10 @@ export const httpParser: StreamParser<State> = {
           stream.skipToEnd();
           return "comment";
         }
+        if (stream.match(/^\s*>>!?\s/)) {
+          stream.skipToEnd();
+          return "meta";
+        }
 
         const contentType = /^Content-Type:\s*([^;\s]+)/i.exec(stream.string.slice(stream.pos));
         if (contentType) state.json = /(?:\/|\+)json$/i.test(contentType[1]!);
@@ -187,7 +189,7 @@ export const httpParser: StreamParser<State> = {
     if (state.part === "start") {
       state.part = "rest";
 
-      if (stream.match(/^\s*(<>|>>|>|<)\s/)) {
+      if (stream.match(/^\s*(<>|>>!?|>|<)\s/)) {
         stream.skipToEnd();
         return "meta";
       }
@@ -229,8 +231,4 @@ export const httpParser: StreamParser<State> = {
 
 export const httpLanguage = StreamLanguage.define(httpParser);
 
-export const httpLanguageDescription = LanguageDescription.of({
-  name: "HTTP",
-  extensions: ["http", "rest"],
-  support: new LanguageSupport(httpLanguage),
-});
+export const httpSupport = new LanguageSupport(httpLanguage);

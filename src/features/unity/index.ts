@@ -1,4 +1,5 @@
 /** Controls the running Unity Editor of a Unity project (its OpenIDEA package answers). */
+import { lazyComponent } from "@/ui";
 import { registerActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
@@ -8,7 +9,6 @@ import {
   registerToolWindow,
   toolWindowService,
 } from "@/workbench/contributions";
-import { UnityProjectModelView } from "./UnityProjectModelView";
 import { UnityPipelineStatus, UnityTitleItem } from "./UnityTitleItem";
 import { SCREENSHOT, captureUnityScreenshot, clearUnityScreenshot, saveUnityScreenshot } from "./screenshot";
 import {
@@ -25,6 +25,10 @@ import {
   watchUnityEditor,
   watchUnityPipeline,
 } from "./store";
+
+const UnityProjectModelView = lazyComponent(() =>
+  import("./UnityProjectModelView").then((m) => m.UnityProjectModelView),
+);
 
 const connected = () => {
   const { state } = useUnity.getState();

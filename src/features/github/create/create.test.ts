@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Branch } from "@/platform/ipc";
-import type { GHRemote } from "../data/repository";
+import { useGhRepository, type GHConnection, type GHRemote } from "../data/repository";
+import { openCreateTab, resetTabs } from "../toolwindow/store";
 import {
   baseText,
   checkBranches,
@@ -21,7 +22,21 @@ import {
   trackedHead,
   type Direction,
 } from "./model";
-import { canCreate, selectableReviewers } from "./store";
+import { canCreate, createFromForm, selectableReviewers, useCreatePr } from "./store";
+
+const mocks = vi.hoisted(() => ({
+  runRemote: vi.fn(),
+  createPullRequest: vi.fn(),
+  openPullRequest: vi.fn(),
+  refreshCurrentBranchPullRequest: vi.fn(),
+}));
+vi.mock("@/features/vcs/ops", async (original) => ({
+  ...(await original<typeof import("@/features/vcs/ops")>()),
+  runRemote: mocks.runRemote,
+}));
+vi.mock("../data/operations", () => ({ createPullRequest: mocks.createPullRequest }));
+vi.mock("../reviewMode/state", () => ({ refreshCurrentBranchPullRequest: mocks.refreshCurrentBranchPullRequest }));
+vi.mock("../toolwindow/open", () => ({ openPullRequest: mocks.openPullRequest }));
 
 const branch = (name: string, extra: Partial<Branch> = {}): Branch => ({
   name,
@@ -171,6 +186,58 @@ describe("branches check", () => {
     expect(canCreate({ check: { state: "ok", value: { kind: "alreadyExists", number: 1 } }, creation: null })).toBe(
       false,
     );
+  });
+});
+
+describe("closing the form while it creates a pull request", () => {
+  afterEach(() => {
+    resetTabs();
+    useGhRepository.setState({ connection: null });
+    vi.resetAllMocks();
+  });
+
+  const create = () => {
+    const connection: Partial<GHConnection> = { coordinates: origin, root: "/p", remotes: [origin] };
+    useGhRepository.setState({ connection: connection as GHConnection });
+    openCreateTab();
+    useCreatePr.setState({
+      ready: true,
+      check: { state: "ok", value: { kind: "ok" } },
+      direction: {
+        baseRepo: origin,
+        baseBranch: { remote: "origin", name: "main" },
+        headRepo: origin,
+        headBranch: { kind: "local", name: "feature" },
+      },
+      branches: [branch("feature", { upstream: "origin/feature", commit: "a1" })],
+    });
+    return createFromForm(false);
+  };
+
+  // Choosing another repository closes the form too: the request would go to that repository.
+  it("creates nothing when it closed during the push", async () => {
+    let pushed = (_: boolean) => {};
+    mocks.runRemote.mockReturnValue(new Promise<boolean>((resolve) => (pushed = resolve)));
+    const done = create();
+    await vi.waitFor(() => expect(mocks.runRemote).toHaveBeenCalled());
+    resetTabs();
+    pushed(true);
+    await done;
+    expect(mocks.createPullRequest).not.toHaveBeenCalled();
+    expect(useCreatePr.getState().creation).toBeNull();
+  });
+
+  it("leaves the next form usable when it closed during the request", async () => {
+    mocks.runRemote.mockResolvedValue(true);
+    mocks.createPullRequest.mockImplementation(async (input: { onSettingMetadata: () => void }) => {
+      resetTabs();
+      input.onSettingMetadata();
+      return { number: 1 };
+    });
+    await create();
+    expect(mocks.refreshCurrentBranchPullRequest).toHaveBeenCalled();
+    expect(mocks.openPullRequest).not.toHaveBeenCalled();
+    expect(useCreatePr.getState().creation).toBeNull();
   });
 });
 

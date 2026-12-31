@@ -49,14 +49,18 @@ impl Handler for Client {
         if let Some(desktop) = &self.desktop {
             use ide_host::plugins::remote_host::{AUTH_REQUEST, SECRET_WRITE};
             if method == AUTH_REQUEST {
-                return Ok(
-                    serde_json::to_value(desktop.remote_auth("main", serde_json::from_value(params).unwrap())).unwrap()
-                );
+                return Ok(serde_json::to_value(desktop.remote_auth(
+                    None,
+                    "main",
+                    serde_json::from_value(params).unwrap(),
+                ))
+                .unwrap());
             }
             if method == SECRET_WRITE {
-                return Ok(
-                    serde_json::to_value(desktop.remote_secret_write(serde_json::from_value(params).unwrap())).unwrap()
-                );
+                return Ok(serde_json::to_value(
+                    desktop.remote_secret_write(None, serde_json::from_value(params).unwrap()),
+                )
+                .unwrap());
             }
         }
         Err((ide_jsonrpc::codes::METHOD_NOT_FOUND, method.to_owned()))
@@ -106,6 +110,141 @@ async fn until(what: &str, secs: u64, mut done: impl FnMut() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
+async fn start_server(home: &Path, project: &Path, client: Arc<Client>) -> Peer {
+    let peer = Peer::spawn(
+        env!("CARGO_BIN_EXE_openidea-server"),
+        &["--stdio".into()],
+        home,
+        &[
+            ("OPENIDEA_SERVER_HOME".into(), home.join("server").to_string_lossy().into_owned()),
+            ("OPENIDEA_SKIP_SHELL_ENV".into(), "1".into()),
+            ("PATH".into(), format!("{}/bin:/usr/bin:/bin", home.display())),
+        ],
+        client,
+        Box::new(|line| eprintln!("{line}")),
+    )
+    .unwrap();
+    let _: Value = peer.request("initialize", json!({ "version": rpc::PROTOCOL_VERSION }), None).await.unwrap();
+    invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
+    invoke(&peer, "project_trust_set", json!({ "path": project, "trusted": true, "folder": false })).await.unwrap();
+    peer
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_approval_pins_the_servers_executable_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let project = home.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let bin = home.join("desktop/bin");
+    fake_checkstyle(&bin);
+    let desktop =
+        PluginHost::new(home.join("desktop/plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+    let path = bin.clone().into_os_string();
+    desktop.set_program_path(Arc::new(move || Some(path.clone())));
+    desktop.install_from_dir(&fixture("checkstyle"), &Consent::all()).unwrap();
+    let client = Arc::new(Client::default());
+    let peer = start_server(&home, &project, client.clone()).await;
+    let report = sync(&peer, &desktop, &["test.checkstyle"]).await;
+    assert_eq!(report.installed, ["test.checkstyle"], "{report:?}");
+
+    // Only the desktop had the tool at consent. Approving a late install must
+    // display and pin the server's file, without changing the desktop's pin.
+    let server_bin = home.join("bin");
+    fake_checkstyle(&server_bin);
+    let tool = server_bin.join("checkstyle").canonicalize().unwrap();
+    let source = project.join("Empty.java");
+    std::fs::write(&source, "class Empty {}").unwrap();
+    let args = json!({
+        "pluginId": "test.checkstyle", "commandId": "check", "arg": null,
+        "editor": { "path": source, "language": "java", "selections": [] }
+    });
+    let run = invoke(&peer, "plugin_run_command", args.clone());
+    let approve = async {
+        let prompt = || {
+            client.plugin_events.lock().iter().find_map(|m| match &m.event {
+                PluginEvent::PromptRequested {
+                    prompt_id,
+                    prompt: ide_plugin::Prompt::ProgramPermission { path },
+                    ..
+                } if m.window.as_deref() == Some("main") => Some((prompt_id.clone(), path.clone())),
+                _ => None,
+            })
+        };
+        until("server program approval", 15, || prompt().is_some()).await;
+        let (id, path) = prompt().unwrap();
+        assert_eq!(Path::new(&path), tool);
+        let answer = json!({ "promptId": id, "answer": ["allow"] });
+        assert_eq!(invoke(&peer, "plugin_answer_prompt", answer).await.unwrap(), json!(true));
+    };
+    let (result, ()) = tokio::join!(run, approve);
+    assert_eq!(result.unwrap(), json!("0 problems"));
+    let again = tokio::time::timeout(Duration::from_secs(10), invoke(&peer, "plugin_run_command", args.clone()))
+        .await
+        .expect("the approved command runs without another prompt");
+    assert_eq!(again.unwrap(), json!("0 problems"));
+
+    // A replacement during a command needs a new decision on the desktop.
+    std::fs::write(&tool, "#!/bin/sh\n# updated\necho '<checkstyle/>'\n").unwrap();
+    let run = invoke(&peer, "plugin_run_command", args.clone());
+    let review = async {
+        let prompt = || {
+            client.plugin_events.lock().iter().find_map(|m| {
+                let PluginEvent::PromptRequested {
+                    prompt_id,
+                    prompt: ide_plugin::Prompt::ProgramChanged { change },
+                    ..
+                } = &m.event
+                else {
+                    return None;
+                };
+                assert_eq!(m.window.as_deref(), Some("main"));
+                assert_eq!(Path::new(&change.path), tool);
+                assert_eq!(change.capability, "process:checkstyle");
+                Some(prompt_id.clone())
+            })
+        };
+        until("server replacement approval", 10, || prompt().is_some()).await;
+        // Files that change in the project meanwhile don't end the command. Changes are handled
+        // one batch at a time, so the first one is done once the second is reported.
+        for name in ["First.java", "Second.java"] {
+            let file = project.join(name);
+            std::fs::write(&file, "class Other {}").unwrap();
+            until("the file change", 10, || {
+                client.events.lock().iter().any(|m| {
+                    let IdeEvent::FsChanged { created, modified, .. } = &m.event else { return false };
+                    created.iter().chain(modified).any(|path| Path::new(&path.0) == file)
+                })
+            })
+            .await;
+        }
+        let answer = json!({ "promptId": prompt().unwrap(), "answer": ["allow"] });
+        assert_eq!(invoke(&peer, "plugin_answer_prompt", answer).await.unwrap(), json!(true));
+    };
+    let (result, ()) = tokio::join!(run, review);
+    assert_eq!(result.unwrap(), json!("0 problems"));
+    let again = tokio::time::timeout(Duration::from_secs(10), invoke(&peer, "plugin_run_command", args)).await.unwrap();
+    assert_eq!(again.unwrap(), json!("0 problems"));
+
+    // Settings inspects and renews the server's pin, never the desktop's.
+    std::fs::write(&tool, "#!/bin/sh\necho '<checkstyle/>'\n").unwrap();
+    let selection = json!({ "pluginId": "test.checkstyle", "program": "checkstyle", "scope": "global" });
+    let changed = invoke(&peer, "plugin_program", selection.clone()).await.unwrap();
+    assert_eq!(changed["kind"], "changed");
+    assert_eq!(changed["path"], json!(tool));
+    let mut approval = selection.clone();
+    approval["revision"] = changed["revision"].clone();
+    invoke(&peer, "plugin_reapprove_program", approval).await.unwrap();
+    let ready = invoke(&peer, "plugin_program", selection).await.unwrap();
+    assert_eq!(ready, json!({ "kind": "ready", "path": tool }));
+    assert_eq!(
+        desktop.program_for("test.checkstyle", "checkstyle").unwrap(),
+        bin.join("checkstyle").canonicalize().unwrap()
+    );
+    peer.kill();
+    peer.exited().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remote_line_marker_refresh_reaches_the_editor_without_an_edit() {
     let tmp = tempfile::tempdir().unwrap();
@@ -118,21 +257,7 @@ async fn remote_line_marker_refresh_reaches_the_editor_without_an_edit() {
     desktop.install_from_dir(&fixture("timers"), &Consent::default()).unwrap();
 
     let client = Arc::new(Client::default());
-    let peer = Peer::spawn(
-        env!("CARGO_BIN_EXE_openidea-server"),
-        &["--stdio".into()],
-        &home,
-        &[
-            ("OPENIDEA_SERVER_HOME".into(), home.join("server").to_string_lossy().into_owned()),
-            ("OPENIDEA_SKIP_SHELL_ENV".into(), "1".into()),
-        ],
-        client.clone(),
-        Box::new(|line| eprintln!("{line}")),
-    )
-    .unwrap();
-    let _: Value = peer.request("initialize", json!({ "version": rpc::PROTOCOL_VERSION }), None).await.unwrap();
-    invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
-    invoke(&peer, "project_trust_set", json!({ "path": project, "trusted": true, "folder": false })).await.unwrap();
+    let peer = start_server(&home, &project, client.clone()).await;
     let report = sync(&peer, &desktop, &["timers"]).await;
     assert_eq!(report.installed, ["timers"], "{report:?}");
     let opened = invoke(&peer, "doc_open", json!({ "path": path })).await.unwrap();
@@ -545,9 +670,9 @@ async fn api14_remote_calls_keep_browser_listeners_and_secrets_on_the_desktop() 
     })
     .await;
     invoke(&peer, "plugin_run_command", run("secret", Some("remote-token"))).await.unwrap();
-    assert_eq!(desktop.declared_secret("api14", "token").as_deref(), Some("remote-token"));
+    assert_eq!(desktop.declared_secret(None, "api14", "token").as_deref(), Some("remote-token"));
     invoke(&peer, "plugin_run_command", run("delete-secret", None)).await.unwrap();
-    assert_eq!(desktop.declared_secret("api14", "token"), None);
+    assert_eq!(desktop.declared_secret(None, "api14", "token"), None);
     invoke(&peer, "plugin_run_command", run("window-status", Some("remote"))).await.unwrap();
     let status = invoke(&peer, "plugin_status_items", json!({})).await.unwrap();
     assert!(status.as_array().unwrap().iter().any(|s| s["window"] == true && s["item"]["text"] == "remote"));
@@ -1314,7 +1439,7 @@ async fn remote_sync_recovers_pending_uninstall_without_desktop_secret_access() 
     assert_eq!(sync_once(), PackageSyncReport::default());
     let removed = remote.sync(vec![], Default::default());
     assert_eq!(removed.removed, [id], "{removed:?}");
-    assert_eq!(desktop.declared_secret(id, "api-key").as_deref(), Some("keep"));
+    assert_eq!(desktop.declared_secret(None, id, "api-key").as_deref(), Some("keep"));
     remote.host().shutdown();
 }
 

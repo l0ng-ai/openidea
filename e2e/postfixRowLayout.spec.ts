@@ -9,7 +9,7 @@ test("postfix template descriptions remain inside their rows", async ({ workbenc
   });
   const rows = page.getByRole("list", { name: "Postfix templates" }).getByRole("listitem");
   await expect(rows.first()).toBeVisible();
-  for (const language of ["JavaScript / TypeScript", "Rust", "Python", "Go", "Java", "Kotlin"]) {
+  for (const language of ["JavaScript / TypeScript", "Rust", "Python", "Go", "Java", "Kotlin", "C#", "C", "C++"]) {
     await page.getByRole("tab", { name: language, exact: true }).click();
     for (const width of [1000, 640, 520]) {
       await page.setViewportSize({ width, height: 760 });

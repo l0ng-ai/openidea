@@ -12,6 +12,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{RwLock, watch};
 
+/// The file name of a page of [`WebServer::html_url`].
+const HTML_PAGE: &str = "response.html";
+
 const MAX_HEAD: usize = 16 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -97,6 +100,8 @@ pub struct WebServer {
     primary: tokio::sync::Mutex<Option<PrimaryServer>>,
     /// The home folder, resolved.
     home: Option<PathBuf>,
+    /// The folders of the pages of [`WebServer::html_url`], removed by [`WebServer::remove_html`].
+    html: Mutex<Vec<tempfile::TempDir>>,
 }
 
 impl Default for WebServer {
@@ -111,7 +116,7 @@ impl WebServer {
         if home.is_none() {
             tracing::warn!("built-in web server: no home folder, so files outside a project are served alone");
         }
-        Self { roots: Default::default(), primary: Default::default(), home }
+        Self { roots: Default::default(), primary: Default::default(), home, html: Mutex::default() }
     }
 
     /// Starts or reconfigures the built-in server on `127.0.0.1` starting at `preferred_port`
@@ -171,6 +176,27 @@ impl WebServer {
         let (served, url) = self.locate(root, file).await?;
         served.pages.lock().unwrap_or_else(PoisonError::into_inner).insert(file.to_path_buf());
         Ok(url)
+    }
+
+    /// The URL serving `html`, a page that is no file of its own (an HTTP response). It is
+    /// written to a temporary folder of its own, and so gets an origin of its own.
+    pub async fn html_url(&self, html: String) -> IdeResult<String> {
+        let dir = tokio::task::spawn_blocking(move || {
+            let dir = tempfile::Builder::new().prefix("openidea-page-").tempdir()?;
+            std::fs::write(dir.path().join(HTML_PAGE), html)?;
+            Ok(dir)
+        })
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))?
+        .map_err(|e: std::io::Error| IdeError::unavailable(format!("cannot write the page: {e}")))?;
+        let file = dir.path().join(HTML_PAGE);
+        self.html.lock().unwrap_or_else(PoisonError::into_inner).push(dir);
+        self.url_for(None, &file).await
+    }
+
+    /// Deletes the pages of [`Self::html_url`]. For when the app quits, which drops nothing.
+    pub fn remove_html(&self) {
+        self.html.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
 
     async fn locate(&self, root: Option<&Path>, file: &Path) -> IdeResult<(Arc<Root>, String)> {
@@ -697,6 +723,28 @@ mod tests {
         assert!(get(&url, Some("127.0.0.1.evil.example:80")).await.starts_with("HTTP/1.1 403"));
         // Through a forwarded port of a remote client.
         assert!(get(&url, Some("127.0.0.1:61234")).await.starts_with("HTTP/1.1 200"));
+    }
+
+    #[tokio::test]
+    async fn html_of_no_file_is_served_as_written() {
+        let server = WebServer::new();
+        let html = "<!doctype html><meta charset=latin1><p>Grüße</p><script>go()</script>";
+        let url = server.html_url(html.into()).await.unwrap();
+        let page = get(&url, None).await;
+        // The text is UTF-8 now, whatever its own <meta> says: the header wins.
+        assert!(page.contains("Content-Type: text/html; charset=utf-8") && page.ends_with(html), "{page}");
+
+        // Another page has an origin of its own, and the first one stays.
+        let other = server.html_url("<p>2</p>".into()).await.unwrap();
+        assert_ne!(url.split('/').nth(2), other.split('/').nth(2));
+        assert!(get(&other, None).await.ends_with("<p>2</p>"));
+        assert!(get(&url, None).await.ends_with(html));
+
+        let dirs: Vec<PathBuf> = server.html.lock().unwrap().iter().map(|d| d.path().to_path_buf()).collect();
+        assert!(dirs.len() == 2 && dirs.iter().all(|d| d.is_dir()));
+        server.remove_html();
+        assert!(dirs.iter().all(|d| !d.exists()));
+        assert!(get(&url, None).await.starts_with("HTTP/1.1 404"));
     }
 
     #[cfg(unix)]

@@ -7,6 +7,7 @@ import type { EditorState, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { Tree } from "@lezer/common";
 import type { ContributedIntention } from "@/editor/api";
+import type { CodeAction } from "@/bindings";
 
 /** One decorated range; `source` says which parse-tree pass produced it. */
 export interface SemanticRange {
@@ -46,6 +47,8 @@ export interface ConstructDoc {
 export interface LanguageSemantics {
   /** Classifies identifiers from the parse tree (`"from:to"` → kind). */
   symbolKinds?(tree: Tree, doc: Text): Map<string, string>;
+  /** With `rangesIn`: the `symbolKinds` entry for the identifier at `from..to`, resolved lazily. */
+  symbolKindAt?(tree: Tree, doc: Text, from: number, to: number): string | undefined;
   /** Parse-tree ranges styling what the LSP tokens do not cover; `format` is `editor.docstringFormat`. */
   syntaxRanges?(tree: Tree, doc: Text, symbols: Map<string, string>, format?: string): SemanticRange[];
   /** Fast local guesses shown while the server is pending. */
@@ -59,13 +62,14 @@ export interface LanguageSemantics {
    * `syntaxRanges` and `fallbackRanges` (without symbols), at least those of the nodes overlapping `windows`
    * (sorted line ranges), for a language whose ranges each depend only on their node, its line and the text up to
    * `rangesReach` before it: equal there to the whole-tree passes, so an edit recomputes the lines it touches
-   * instead of the whole file.
+   * instead of the whole file. `format` is `editor.docstringFormat`.
    */
   rangesIn?(
     tree: Tree,
     doc: Text,
     windows: ReadonlyArray<{ from: number; to: number }>,
     rainbow?: (name: string) => string,
+    format?: string,
   ): { syntax: SemanticRange[]; fallback: SemanticRange[] };
   /** With `rangesIn`: how far past an edit (in UTF-16 units) the edited text can change a range. */
   rangesReach?: number;
@@ -79,6 +83,8 @@ export interface LanguageSemantics {
   constructAt?(state: EditorState, pos: number): ConstructDoc | null;
   /** Construct documentation by name (completion item detail). */
   constructDocumentation?(name: string): string | null;
+  /** Keywords that fit where a word starts at `from`, but that the language's servers don't list. */
+  missingKeywords?(state: EditorState, from: number): string[];
   /** Bulb intentions contributed on this language's documents. */
   intentions?(view: EditorView): ContributedIntention[];
   /** Local fixes of the problems at `from..to` on this language's documents (also listed by ⌥↵ at the caret). */
@@ -89,10 +95,22 @@ export interface LanguageSemantics {
   implementMethods?(view: EditorView): Promise<boolean>;
   /** Fallback for the Override Methods action when the server offers no code action. */
   overrideMethods?(view: EditorView): Promise<boolean>;
+  /** Range to ask the server about for Generate when the selection alone misses relevant actions. */
+  generateRange?(state: EditorState): GenerateRange | undefined;
   /** Generate (⌘N) entries when the server offers no code action (or beside its actions, see `generateWithServer`). */
   generate?(view: EditorView): GenerateEntry[];
   /** List the `generate` entries before the server's generate actions instead of only when it has none. */
   generateWithServer?: boolean;
+}
+
+/** A server action with an optional local step before applyCodeAction runs its edit. */
+export type GenerateAction = CodeAction & { run?: () => Promise<void> };
+
+export interface GenerateRange {
+  from: number;
+  to: number;
+  /** Adapt the server's generators to the original invocation site. */
+  prepare?(view: EditorView, actions: CodeAction[]): Promise<GenerateAction[]>;
 }
 
 /** A row of the Generate popup contributed by a language. */
@@ -118,12 +136,19 @@ const modules = {
   go: () => import("./go"),
   java: () => import("./java"),
   javascript: () => import("./javascript"),
+  json: () => import("./json"),
   kotlin: () => import("./kotlin"),
+  markdown: () => import("./markdown"),
   php: () => import("./php"),
+  properties: () => import("./properties"),
   python: () => import("./python"),
   razor: () => import("./razor"),
+  ruby: () => import("./ruby"),
   rust: () => import("./rust"),
   scala: () => import("./scala"),
+  shell: () => import("./shell"),
+  toml: () => import("./toml"),
+  yaml: () => import("./yaml"),
 };
 const loaders: Record<string, keyof typeof modules> = {
   c: "cpp",
@@ -138,12 +163,21 @@ const loaders: Record<string, keyof typeof modules> = {
   typescript: "javascript",
   typescriptreact: "javascript",
   svelte: "javascript",
+  vue: "javascript",
+  json: "json",
+  jsonc: "json",
   kotlin: "kotlin",
+  markdown: "markdown",
   php: "php",
+  properties: "properties",
   python: "python",
   razor: "razor",
+  ruby: "ruby",
   rust: "rust",
   scala: "scala",
+  shellscript: "shell",
+  toml: "toml",
+  yaml: "yaml",
 };
 const loading = new Map<string, Promise<void>>();
 const attempted = new Set<string>();

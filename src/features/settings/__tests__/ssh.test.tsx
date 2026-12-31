@@ -1,11 +1,19 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_SSH_CONFIG, type SshAuthValid } from "@/platform/remoteSettings";
+import { DEFAULT_SSH_CONFIG, type SshAuthValid, type SshConfigValid } from "@/platform/remoteSettings";
+import type { SshConfigHost } from "@/platform/sshConfigHosts";
 import { useProject } from "@/platform/project";
 import { PageContext } from "../components/context";
 import { validateSettings } from "../model/schema";
-import { applySettings, closeSettings, openSettings, resetPage, useSettingsDialog } from "../model/staging";
+import {
+  applySettings,
+  closeSettings,
+  openSettings,
+  resetPage,
+  stagedValue,
+  useSettingsDialog,
+} from "../model/staging";
 import { SettingsFooter } from "../dialog/SettingsDialog";
 import { preloadBuiltinPage } from "../pages/lazyPage";
 import { SSH_PAGES } from "../pages/ssh";
@@ -15,7 +23,9 @@ const mocks = vi.hoisted(() => ({
   test: vi.fn(),
   needsSecret: vi.fn(),
   trust: vi.fn(),
+  saved: vi.fn(),
   list: vi.fn(),
+  loadHosts: vi.fn(),
 }));
 vi.mock("@/platform/ipc", async (original) => {
   const actual = await original<typeof import("@/platform/ipc")>();
@@ -28,9 +38,14 @@ vi.mock("@/platform/ipc", async (original) => {
       sshTest: mocks.test,
       sshNeedsSecret: mocks.needsSecret,
       sshTrustHost: mocks.trust,
+      sshPasswordSaved: mocks.saved,
       remoteList: mocks.list,
     },
   };
+});
+vi.mock("@/platform/sshConfigHosts", async (original) => {
+  const actual = await original<typeof import("@/platform/sshConfigHosts")>();
+  return { ...actual, loadSshConfigHosts: mocks.loadHosts };
 });
 
 const option = SSH_PAGES[0]!.sections![0]!.options[0]!;
@@ -49,6 +64,8 @@ beforeEach(() => {
   mocks.needsSecret.mockResolvedValue({ status: "ok", data: true });
   mocks.test.mockResolvedValue({ status: "ok", data: "Connected" });
   mocks.trust.mockResolvedValue({ status: "ok", data: null });
+  mocks.saved.mockResolvedValue(false);
+  mocks.loadHosts.mockResolvedValue([]);
 });
 afterEach(() => {
   cleanup();
@@ -75,6 +92,70 @@ function mount(auth: SshAuthValid = "password", saveSecret = false, startDirecto
     </PageContext.Provider>,
   );
 }
+
+describe("SSH configuration import from ~/.ssh/config", () => {
+  const host = (alias: string, over: Partial<SshConfigHost> = {}) => ({
+    alias,
+    hostname: `${alias}.example.com`,
+    user: "alice",
+    port: 2222,
+    identityFile: "~/.ssh/id_ed25519",
+    proxyJump: "",
+    ...over,
+  });
+
+  it("lists hosts, skips already imported ones by default and imports aliases through OpenSSH", async () => {
+    mocks.loadHosts.mockResolvedValueOnce([host("prod"), host("127.0.0.1", { hostname: "127.0.0.1", port: null })]);
+    mount("openSsh");
+    fireEvent.click(screen.getByRole("button", { name: "Import from ~/.ssh/config" }));
+    const dialog = await screen.findByRole("dialog", { name: "Import SSH Hosts" });
+    expect(within(dialog).getByText(/Already imported/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("checkbox", { name: /127\.0\.0\.1/ })).not.toBeChecked();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Import" }));
+    const configs = stagedValue(useSettingsDialog.getState(), "global", "ssh.configs") as SshConfigValid[];
+    expect(configs).toHaveLength(2);
+    expect(configs.find((config) => config.name === "prod")).toMatchObject({
+      host: "prod",
+      port: null,
+      user: "",
+      auth: "openSsh",
+      keyFile: "",
+    });
+    expect(configs.some((config) => config.id === "ssh-test")).toBe(true);
+    expect(screen.queryByRole("dialog", { name: "Import SSH Hosts" })).toBeNull();
+  });
+
+  it("updates an existing configuration instead of duplicating it", async () => {
+    mocks.loadHosts.mockResolvedValueOnce([host("127.0.0.1", { hostname: "changed.example.com", port: 2200 })]);
+    mount("openSsh");
+    fireEvent.click(screen.getByRole("button", { name: "Import from ~/.ssh/config" }));
+    const dialog = await screen.findByRole("dialog", { name: "Import SSH Hosts" });
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /127\.0\.0\.1/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Import" }));
+    const configs = stagedValue(useSettingsDialog.getState(), "global", "ssh.configs") as SshConfigValid[];
+    expect(configs).toHaveLength(1);
+    expect(configs[0]).toMatchObject({
+      id: "ssh-test",
+      name: "Test host",
+      host: "127.0.0.1",
+      port: null,
+      user: "",
+      auth: "openSsh",
+      keyFile: "",
+    });
+  });
+
+  it("says when ~/.ssh/config could not be read", async () => {
+    mocks.loadHosts.mockRejectedValueOnce(new Error("Access is denied"));
+    mount("openSsh");
+    fireEvent.click(screen.getByRole("button", { name: "Import from ~/.ssh/config" }));
+    const dialog = await screen.findByRole("dialog", { name: "Import SSH Hosts" });
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("Couldn't read ~/.ssh/config.");
+    expect(alert).toHaveTextContent("Access is denied");
+    expect(within(dialog).getByRole("button", { name: "Import" })).toBeDisabled();
+  });
+});
 
 function enterSecret(label = "Password") {
   const input = screen.getByLabelText(label);
@@ -403,5 +484,50 @@ describe("SSH configuration start directory", () => {
     fireEvent.change(screen.getByLabelText("Host"), { target: { value: " " } });
     expect(browse()).toBeDisabled();
     expect(mocks.list).not.toHaveBeenCalled();
+  });
+});
+
+describe("SSH configuration proxy", () => {
+  const deps = { backend: false, set: vi.fn(), setSecret: vi.fn(), reload: async () => {} };
+  const kind = async (name: string) => {
+    await userEvent.click(screen.getByRole("button", { name: "Proxy" }));
+    await userEvent.click(screen.getByRole("option", { name }));
+  };
+  const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  const proxy = () => validateSettings(useProject.getState().settings).ssh.configs[0]!.proxy;
+
+  it("shows the fields a proxy needs and applies them without its password", async () => {
+    mount("openSsh");
+    expect(screen.queryByLabelText("Proxy host")).toBeNull();
+    await kind("SOCKS5");
+    type("Proxy host", "proxy.test");
+    expect(screen.queryByLabelText("Proxy password")).toBeNull();
+    type("Proxy login", "me");
+    type("Proxy password", typed);
+
+    fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
+    await screen.findByText("Connected");
+    const [config, secret, password] = mocks.test.mock.calls[0]!;
+    expect(config.proxy).toEqual({ kind: "socks", host: "proxy.test", port: null, login: "me" });
+    expect([secret, password === typed]).toEqual([null, true]);
+    expect(mocks.store).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Save proxy password" }));
+    await act(async () => expect(await applySettings(deps)).toBe(true));
+    expect(proxy()).toEqual({ kind: "socks", host: "proxy.test", port: null, login: "me" });
+    expect(mocks.store).toHaveBeenCalledExactlyOnceWith("ssh-proxy:ssh-test", typed, true);
+    expect(JSON.stringify(useProject.getState().settings).includes(typed)).toBe(false);
+    expect(screen.getByLabelText("Proxy password")).toHaveValue("");
+    expect(screen.getByLabelText("Proxy password")).toHaveAttribute("placeholder", "Password already stored");
+  });
+
+  it("never stores the proxy password of a removed configuration", async () => {
+    mount();
+    await kind("HTTP");
+    type("Proxy login", "me");
+    type("Proxy password", typed);
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await act(async () => expect(await applySettings(deps)).toBe(true));
+    expect(mocks.store).not.toHaveBeenCalled();
   });
 });
