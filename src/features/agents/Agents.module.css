@@ -87,7 +87,7 @@
   gap: var(--space-1-5);
   min-width: 0;
   flex: 0 1 auto;
-  border-left: 1px solid var(--border-weak);
+  border-left: 1px solid var(--border-indent-guide);
   padding-left: var(--space-1-5);
   margin-left: var(--space-3);
 }

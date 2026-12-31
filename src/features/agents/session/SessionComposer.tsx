@@ -8,6 +8,7 @@ import type {
   AgentEntry,
   AgentQueued,
   AgentRecordedChange,
+  AgentSubagentStatus,
   AgentTask,
   SendKey,
   SessionSchedule_Serialize as SessionSchedule,
@@ -1601,6 +1602,15 @@ function QueueRow({
   );
 }
 
+/** The status markers of the task tree; a working subagent keeps the subagent icon. */
+const SUBAGENT_STATUS_ICONS: Record<AgentSubagentStatus, IconName> = {
+  running: "toolwindow-hierarchy",
+  needsInput: "warning",
+  done: "check",
+  cancelled: "stop",
+  failed: "close",
+};
+
 /**
  * Opens the task's subagent list above the input: every subagent it started, including the ones
  * that already finished, which the strip of working subagents no longer shows. Reads
@@ -1634,7 +1644,8 @@ function SubagentListButton({ task, onOpen }: { task: AgentTask; onOpen: (id: st
           onClose={() => setOpen(false)}
           items={subs.map((sub) => ({
             label: subagentSummaryTitle(sub),
-            icon: "toolwindow-hierarchy",
+            verbatim: true,
+            icon: SUBAGENT_STATUS_ICONS[sub.status],
             hint: tx(subagentStatusLabel(sub.status)),
             run: () => {
               setOpen(false);
