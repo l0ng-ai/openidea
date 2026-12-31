@@ -25,26 +25,6 @@
 .toolbar > * {
   flex-shrink: 0;
 }
-.sep {
-  width: 1px;
-  height: 14px;
-  margin: 0 4px;
-  background: var(--border-strong);
-}
-.toolbar > .statusTools {
-  flex-shrink: 1;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-0-5);
-  min-inline-size: 0;
-  max-inline-size: 100%;
-  margin-inline-start: auto;
-}
-.statusTools > :not(.count) {
-  flex: none;
-}
 .count {
   min-inline-size: 0;
   max-inline-size: 100%;
@@ -58,25 +38,99 @@
 .count:empty {
   display: none;
 }
-.viewerModes {
-  display: inline-flex;
-  border-radius: var(--radius-control);
-  box-shadow: inset 0 0 0 1px var(--border-button);
+/* The two-pane viewer shares its header surface with the revision titles. */
+.diffToolbar {
+  min-height: var(--h-button);
+  border: 0;
+  background: var(--bg-elev);
 }
-@container diff-editor (max-width: 520px) {
-  .toolbar > .sep,
-  .statusTools > .inlineOption,
-  .toolbar > .leftInlineOption {
+:global(:root[data-touch]) .diffToolbar {
+  --toolbar-icon-button-size: var(--phone-hit, 44px);
+}
+.diffToolbar > *,
+.group > * {
+  max-inline-size: 100%;
+}
+.group {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-0-5);
+  padding-inline-start: var(--space-3);
+}
+.group:empty {
+  display: none;
+}
+.group::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: var(--space-1);
+  width: 1px;
+  height: var(--space-4);
+  background: var(--border-strong);
+}
+/* JBUI.Fonts.toolbarSmallComboBoxFont: 11. */
+.group .select {
+  height: var(--h-control);
+  margin-inline: var(--space-1) var(--space-0-5);
+  background: transparent;
+  color: var(--fg);
+  font-size: var(--fs-tiny);
+}
+.group > .select:first-child {
+  margin-inline-start: 0;
+}
+.diffToolbar .count {
+  flex: 1 0 min(8em, 100%);
+  padding-inline: var(--space-1) 0;
+  color: var(--fg);
+  font-size: var(--fs-chrome);
+}
+.changedFiles {
+  position: relative;
+}
+.changedFiles::after {
+  content: "";
+  position: absolute;
+  top: calc(50% + var(--space-1-5));
+  left: calc(50% + var(--space-1-5));
+  border-bottom: var(--space-1) solid currentColor;
+  border-left: var(--space-1) solid transparent;
+}
+/* The longest policies would wrap the toolbar here; the popup shows them in full. */
+@container diff-editor (max-width: 1040px) {
+  .group .policyPicker {
+    max-inline-size: 11em;
+  }
+}
+@container diff-editor (max-width: 900px) {
+  .group .policyPicker {
+    display: none;
+  }
+}
+@container diff-editor (max-width: 640px) {
+  .group .viewerPicker,
+  .viewerOnly {
+    display: none;
+  }
+}
+@container diff-editor (max-width: 480px) {
+  .group {
+    padding-inline-start: 0;
+  }
+  .group::before,
+  .group .viewToggle {
     display: none;
   }
 }
 .labels {
   flex: none;
   display: flex;
-  height: var(--h-row);
-  border-bottom: 1px solid var(--border);
-  color: var(--fg-secondary);
-  font-size: var(--fs-small);
+  height: var(--h-control-small);
+  background: var(--bg-elev);
+  color: var(--fg);
+  font-size: var(--fs-chrome);
 }
 .label {
   flex: 1;
@@ -84,14 +138,14 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: 0 12px;
+  padding-inline: var(--space-1-5);
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
 }
-.label + .label {
-  border-left: 1px solid var(--border);
+.lock {
+  color: var(--fg-muted);
+  margin-inline-end: calc(-1 * var(--space-1-5));
 }
 /* Side by side, the right label starts at the right pane (`--diff-b-start`, set by the viewer). */
 .labels:not(.unifiedTitles) > .label:first-child:not(:only-child) {
@@ -104,7 +158,6 @@
 .unifiedTitles > .label {
   flex: none;
   height: var(--h-control-small);
-  border-left: 0;
 }
 .inclusionLabel {
   position: relative;
@@ -131,31 +184,19 @@
   outline: 1px solid var(--focus-ring);
   outline-offset: -1px;
 }
+.labelText,
 .labelFile {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--fg-subtle);
-  font-family: var(--font-ui);
 }
-.sourceLabels {
-  font-size: var(--fs-ui);
-}
-.sourceLabels .label {
-  font-family: var(--font-ui);
-}
-.sourceLabels .labelText {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.sourceLabels .labelFile {
+.labelFile {
+  color: var(--fg-muted);
   font-size: var(--fs-small);
 }
-.labelFile.revisionPath {
+.revisionPath {
   display: inline-flex;
-  color: var(--fg-muted);
-  font-size: var(--fs-ui);
+  font-size: var(--fs-chrome);
 }
 .revisionDirectory,
 .revisionFilename {
@@ -524,30 +565,6 @@
   min-height: 0;
 }
 
-/* IntelliJ's files counter between Compare Previous File and Compare Next File ("2/5 files"). */
-.filesCounter {
-  border: 0;
-  padding: 0 var(--space-1);
-  background: none;
-  color: var(--link);
-  font: inherit;
-  font-size: var(--fs-small);
-  border-radius: var(--radius-small);
-  cursor: pointer;
-}
-.filesCounter:hover:not(:disabled),
-.filesCounter[aria-expanded="true"] {
-  color: var(--link-hover);
-  text-decoration: underline;
-}
-.filesCounter:disabled {
-  color: var(--fg-muted);
-  cursor: default;
-}
-.filesCounter:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
-}
 .filesPopup {
   display: flex;
   flex-direction: column;

@@ -30,7 +30,7 @@ fn services_uses_podman_only_for_the_default_connection() {
     let snap = snapshot(&DockerEndpoint::Default);
     assert!(matches!(snap.availability, DockerAvailability::Ready { .. }), "{:?}", snap.availability);
     assert!(snap.errors.is_empty(), "{:?}", snap.errors);
-    assert!(run_env(&DockerEndpoint::Default).contains_key("OPENIDEA_DOCKER"));
+    assert!(run_env(&DockerEndpoint::Default).unwrap().contains_key("OPENIDEA_DOCKER"));
     let saved = DockerEndpoint::Socket { path: "/missing/podman.sock".into() };
-    assert_eq!(run_env(&saved), saved.env_vars());
+    assert_eq!(run_env(&saved).unwrap(), saved.env_vars());
 }

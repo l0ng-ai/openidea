@@ -143,6 +143,16 @@ describe("Select", () => {
     key("Enter");
     expect(changed).toHaveBeenCalledExactlyOnceWith("other/BlueMoon");
   });
+  it("reaches an option by typing its keywords when its label is written another way", () => {
+    const changed = setup(false, [
+      { value: "100", label: "100", keywords: "100" },
+      { value: "1000", label: "1,000", keywords: "1000" },
+      { value: "5000", label: "5,000", keywords: "5000" },
+    ]);
+    for (const digit of "1000") key(digit);
+    key("Enter");
+    expect(changed).toHaveBeenCalledExactlyOnceWith("1000");
+  });
   it("opens a searchable list from a key typed on the closed trigger, with that key as the query", async () => {
     const onChange = vi.fn();
     render(

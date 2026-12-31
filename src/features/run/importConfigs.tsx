@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { tx, txPart } from "@/platform/i18n";
 import { call, commands, type RunConfig, type RunImport, type RunImportSource, type SkipReason } from "@/platform/ipc";
 import { notifications, useRunConfigTypes } from "@/workbench/contributions";
+import { openRunConfigsWindow } from "./runConfigsWindow";
 import { loadConfigs, useRun } from "./store";
 
 /** The dialog's link for `source`. */
@@ -38,6 +39,10 @@ export async function openImport(source: RunImportSource): Promise<void> {
     return;
   }
   if (!useRun.getState().loaded) await loadConfigs();
+  if (await openRunConfigsWindow({ importSource: source })) {
+    useRun.setState({ chooserOpen: false });
+    return;
+  }
   useRun.setState({ editorOpen: true, chooserOpen: false, editTarget: null, editImport: source });
 }
 

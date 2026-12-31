@@ -1,5 +1,6 @@
 mod clickhouse;
 mod common;
+mod database_names;
 mod jdbc;
 mod mongodb;
 mod mysql;

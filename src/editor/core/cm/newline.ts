@@ -1,6 +1,13 @@
 /** The line break of Enter and of the commands built on it. */
 import { insertNewlineAndIndent } from "@codemirror/commands";
-import type { ChangeSpec, StateCommand } from "@codemirror/state";
+import { getIndentation, IndentContext } from "@codemirror/language";
+import type { ChangeSpec, EditorState, Line, StateCommand } from "@codemirror/state";
+
+/** The indent Enter gives the line after the text of `line`; null when the language has no rules for it. */
+export function indentAfter(state: EditorState, { from, text }: Line): number | null {
+  const end = from + text.trimEnd().length;
+  return getIndentation(new IndentContext(state, { simulateBreak: end }), end);
+}
 
 /**
  * CodeMirror's `insertNewlineAndIndent`, but as in IDEA the indent before a caret stays on the line the

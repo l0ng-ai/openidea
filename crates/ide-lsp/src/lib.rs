@@ -24,6 +24,7 @@ mod flutter_outline;
 mod go_mod;
 mod go_scope;
 mod handler;
+mod idle;
 mod injections;
 mod inspect;
 mod java_build_coordinator;
@@ -41,6 +42,7 @@ mod notebook;
 mod phoxite;
 mod plugin_requests;
 mod pull;
+mod pydantic_field;
 mod python_lsp;
 mod razor;
 mod roslyn;
@@ -60,6 +62,7 @@ mod text;
 mod ts_ancestor_modules;
 mod ts_file_moves;
 mod ts_parameter_hints;
+mod ts_rename_check;
 mod tsserver_bridge;
 pub mod types;
 mod unity;
@@ -135,6 +138,10 @@ const USAGES_TIMEOUT: Duration = Duration::from_secs(300);
 const ACCESS_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_ACCESS_FILES: usize = 200;
 
+/// Above this many changes in one edit, sync the full document text instead of replaying every
+/// change through `DocText::apply` and forwarding thousands of incremental LSP events.
+const MAX_INCREMENTAL_CHANGES: usize = 256;
+
 fn did_change_content(
     sync: SyncKind,
     in_sync: bool,
@@ -177,6 +184,10 @@ pub type PrepareFn = dyn Fn(&LanguageServerConfig, &Path, &CancellationToken) + 
 pub type ServersFn = dyn Fn(&LanguageId, &[LanguageServerConfig]) -> Vec<LanguageServerConfig> + Send + Sync;
 /// Whether language servers may see a file edited without a project.
 pub type FileTrustFn = dyn Fn(&Path) -> bool + Send + Sync;
+/// Called before a manual restart of `server_name` (e.g. to clear cached tool probes).
+pub type RestartFn = dyn Fn(&str) + Send + Sync;
+/// Re-probes Dockerfile Buildx availability off the UI thread; returns `true` only on a state flip.
+pub type DockerfileProbeFn = dyn Fn(&Path) -> bool + Send + Sync;
 type JdtRecoveryFn = dyn Fn(DocId, VirtualDocumentContent, &dyn Fn() -> bool) + Send + Sync;
 
 struct Attached {
@@ -532,6 +543,9 @@ pub struct LspManager {
     config_hook: RwLock<Option<ConfigHook>>,
     prepare_hook: RwLock<Option<Arc<PrepareFn>>>,
     servers_hook: RwLock<Option<Arc<ServersFn>>>,
+    restart_hook: RwLock<Option<Arc<RestartFn>>>,
+    dockerfile_probe_hook: RwLock<Option<Arc<DockerfileProbeFn>>>,
+    dockerfile_probe_inflight: Arc<AtomicBool>,
     candidates_hook: RwLock<Option<Arc<CandidateFn>>>,
     excludes_hook: RwLock<Option<Arc<external_project::ExcludesFn>>>,
     /// Script libraries by contributor ([`Self::set_script_libraries`]).
@@ -557,6 +571,9 @@ pub struct LspManager {
     generated_sources: Mutex<HashMap<PathBuf, HashMap<PathBuf, std::time::SystemTime>>>,
     /// `window/showMessage` texts already surfaced; servers repeat them on every restart/reconfigure.
     shown_messages: Mutex<HashSet<(String, String)>>,
+    /// Original text of renames waiting for their post-rename TypeScript check.
+    rename_baselines: Mutex<HashMap<u32, ts_rename_check::PendingBaseline>>,
+    rename_baseline_next: std::sync::atomic::AtomicU32,
     /// go.mod files whose upgrades gopls has been asked to check this session.
     go_mod_checked: Mutex<HashSet<PathBuf>>,
     go_mod_queries: Mutex<go_mod::Queries>,
@@ -981,6 +998,9 @@ impl LspManager {
             config_hook: RwLock::new(None),
             prepare_hook: RwLock::new(None),
             servers_hook: RwLock::new(None),
+            restart_hook: RwLock::new(None),
+            dockerfile_probe_hook: RwLock::new(None),
+            dockerfile_probe_inflight: Arc::new(AtomicBool::new(false)),
             candidates_hook: RwLock::new(None),
             excludes_hook: RwLock::new(None),
             script_libraries: Mutex::default(),
@@ -999,6 +1019,8 @@ impl LspManager {
             configuration_cache: Arc::new(Mutex::new(Default::default())),
             generated_sources: Mutex::new(HashMap::new()),
             shown_messages: Mutex::new(HashSet::new()),
+            rename_baselines: Mutex::new(HashMap::new()),
+            rename_baseline_next: std::sync::atomic::AtomicU32::new(1),
             go_mod_checked: Mutex::new(HashSet::new()),
             go_mod_queries: Mutex::new(go_mod::Queries::default()),
             workspace_revision: Default::default(),
@@ -1984,7 +2006,7 @@ impl LspManager {
             }
             result = tokio::time::timeout(INITIALIZE_TIMEOUT, peer.request::<_, Value>("initialize", init, Some(cancel.clone()))) => result.unwrap_or(Err(RpcError::Timeout)),
         };
-        let caps = match result {
+        let (caps, version) = match result {
             Ok(result) => {
                 tracing::info!(
                     server = ?server.id,
@@ -2003,7 +2025,8 @@ impl LspManager {
                 let mut caps = ServerCaps::parse(caps_val);
                 let cfg = server.effective_config();
                 caps.restrict(caps::Restriction::new(&server.name, &cfg.features, &cfg.code_action_kinds));
-                caps
+                let version = result["serverInfo"]["version"].as_str().and_then(|v| semver::Version::parse(v).ok());
+                (caps, version)
             }
             Err(e) => {
                 tracing::warn!("{}: initialize failed: {e}", server.name);
@@ -2030,6 +2053,7 @@ impl LspManager {
             generation,
             peer: peer.clone(),
             caps: Arc::new(RwLock::new(caps)),
+            version,
             watchers: Default::default(),
             documents: Default::default(),
             opened_projects: Default::default(),
@@ -2566,10 +2590,10 @@ impl LspManager {
         let mut events: HashMap<u8, Vec<Value>> = HashMap::new();
         let text = Arc::make_mut(&mut d.text);
         let mut in_sync = true;
-        if had_swap {
-            // Both the local copy and the servers hold the revision's text.
-            // The workspace has already applied the edit: take its full text
-            // instead of replaying changes against the wrong content.
+        if had_swap || changes.len() > MAX_INCREMENTAL_CHANGES {
+            // Both the local copy and the servers hold the revision's text when `had_swap` is
+            // set; for a huge edit batch, replaying every change into `DocText` and sending
+            // thousands of incremental LSP events is O(E * N) here and in the server.
             text.set(&full_text());
             in_sync = false;
         } else {
@@ -2761,6 +2785,7 @@ impl LspManager {
             }
         }
         let asmdef_path = ide_language::unity_asmdef::kind_for_path(&d.path).is_some().then(|| d.path.clone());
+        let is_dockerfile = d.language.as_str() == "dockerfile";
         drop(docs);
         for (server, generation) in recheck {
             self.resync_documents_except(&server, generation, Some(doc));
@@ -2772,6 +2797,34 @@ impl LspManager {
         self.schedule_pull(doc, None, Duration::ZERO);
         self.pull_dependents(doc);
         self.go_mod_saved(doc);
+        if is_dockerfile {
+            self.refresh_dockerfile_probe_soon();
+        }
+    }
+
+    /// Re-probes Docker/Buildx availability in the background on Dockerfile saves (single-flight);
+    /// reconfigures servers only when the probe reports an online/offline state flip.
+    fn refresh_dockerfile_probe_soon(&self) {
+        let Some(hook) = self.dockerfile_probe_hook.read().clone() else { return };
+        let Some(me) = self.me.upgrade() else { return };
+        if self.dockerfile_probe_inflight.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return;
+        }
+        let inflight = self.dockerfile_probe_inflight.clone();
+        let root = self.project_root.clone();
+        self.runtime.spawn(async move {
+            struct Guard(Arc<AtomicBool>);
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _guard = Guard(inflight);
+            let flipped = tokio::task::spawn_blocking(move || hook(&root)).await.unwrap_or(false);
+            if flipped {
+                me.reconfigure_soon();
+            }
+        });
     }
 
     pub fn did_close(&self, doc: DocId) {
@@ -2808,6 +2861,13 @@ impl LspManager {
             self.notify_svelte_ts_or_js(&d.language, &d.canonical, None);
         }
         for a in &d.servers {
+            {
+                let mut usage = a.server.usage.lock();
+                usage.last = std::time::Instant::now();
+                if d.path.is_absolute() {
+                    usage.file = Some((d.path.clone(), d.language.clone()));
+                }
+            }
             self.forget_pulled(&a.server, &d.path, a.server.running().as_ref());
             let Some(run) = a.server.running() else { continue };
             if a.opened_gen == Some(run.generation)
@@ -2995,6 +3055,7 @@ impl LspManager {
             cancel.cloned()
         };
         let stamp = self.injected_request_stamp(&params);
+        t.server.usage.lock().last = std::time::Instant::now();
         let fut = async {
             let mut value = t.run.peer.request::<Value, Value>(method, params, cancel).await?;
             virtual_doc::normalize_uris(&mut value);
@@ -3968,6 +4029,24 @@ impl LspManager {
         cancel: CancellationToken,
         partial: PartialReferences<'_>,
     ) -> IdeResult<References> {
+        self.references_or_count(doc, pos, include_declaration, project_wide, libraries, false, cancel, partial).await
+    }
+
+    /// [`Self::references_streaming`], except that with `count_only` a server may leave out usages
+    /// that are expensive to find: only for a number that is shown, never to decide whether code
+    /// can be deleted or changed.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn references_or_count(
+        &self,
+        doc: DocId,
+        pos: Pos,
+        include_declaration: bool,
+        project_wide: bool,
+        libraries: bool,
+        count_only: bool,
+        cancel: CancellationToken,
+        partial: PartialReferences<'_>,
+    ) -> IdeResult<References> {
         let snap = self.snapshot(doc)?;
         if snap.language.as_str() != "java"
             && let Some(result) = self.configuration_navigation(&snap, pos, true, include_declaration, &cancel).await?
@@ -3983,8 +4062,16 @@ impl LspManager {
                 Ok(None)
             }
         };
-        let native =
-            self.native_references(doc, pos, include_declaration, project_wide, libraries, cancel.clone(), partial);
+        let native = self.native_references(
+            doc,
+            pos,
+            include_declaration,
+            project_wide,
+            libraries,
+            count_only,
+            cancel.clone(),
+            partial,
+        );
         futures::pin_mut!(configuration, native);
         let (configuration, result) = match futures::future::select(configuration, native).await {
             futures::future::Either::Left((configuration, native)) => (configuration, native.await),
@@ -4017,6 +4104,7 @@ impl LspManager {
         include_declaration: bool,
         project_wide: bool,
         libraries: bool,
+        count_only: bool,
         cancel: CancellationToken,
         partial: PartialReferences<'_>,
     ) -> IdeResult<References> {
@@ -4214,6 +4302,9 @@ impl LspManager {
                 let query = || {
                     let streamed_baseline = &streamed_baseline;
                     async move {
+                        if count_only && java_library_usages::counts_by_module(t) {
+                            return self.java_usages_to_count(snap, t, pos, include_declaration, cancel).await;
+                        }
                         let mut params = snap.pos_params(t, pos);
                         params["context"] = json!({ "includeDeclaration": include_declaration });
                         let timeout = if project_wide && (java || t.server.name == roslyn::NAME) {
@@ -4791,13 +4882,15 @@ impl LspManager {
         query: &str,
         cancel: CancellationToken,
     ) -> IdeResult<Vec<WorkspaceSymbol>> {
+        let resumed = self.resume_for_symbols(&servers, &cancel).await;
+        let timeout = if resumed { idle::RESUMED_TIMEOUT } else { DEFAULT_TIMEOUT };
         let targets = self.ready_targets(&servers, |c| c.has("workspaceSymbolProvider")).await;
         if targets.is_empty() {
             return Err(unsupported(&servers, "workspace symbols"));
         }
         let requests = targets.iter().map(|t| {
             let cancel = &cancel;
-            async move { (t, self.target_symbols(t, query, cancel, DEFAULT_TIMEOUT).await) }
+            async move { (t, self.target_symbols(t, query, cancel, timeout).await) }
         });
         let mut out = Outcome::new();
         for (t, r) in join_all(requests).await {
@@ -5022,21 +5115,26 @@ impl LspManager {
     }
 
     /// Go to Source Definition: the JavaScript implementation of what `pos` refers to, not its
-    /// `.d.ts` declaration (vtsls' `typescript.goToSourceDefinition`).
+    /// `.d.ts` declaration (vtsls' `typescript.goToSourceDefinition`; web-ls and TypeScript 7
+    /// have a request of their own).
     pub async fn source_definition(&self, doc: DocId, pos: Pos, cancel: CancellationToken) -> IdeResult<Vec<Location>> {
-        let (t, result) = self
-            .vtsls_command(
-                doc,
-                "typescript.goToSourceDefinition",
-                |snap, t| Some(json!([snap.uri, snap.position(t, pos)])),
-                Some(&cancel),
-            )
-            .await?;
-        let locs: Vec<lsp::Location> = serde_json::from_value::<Option<_>>(result)
-            .map_err(|e| IdeError::internal(format!("typescript.goToSourceDefinition: {e}")))?
-            .unwrap_or_default();
+        const COMMAND: &str = "typescript.goToSourceDefinition";
+        let by_request =
+            |c: &ServerCaps| c.restriction.definition() && c.has_sub("experimental", "customSourceDefinitionProvider");
+        let by_command = |c: &ServerCaps| c.commands().iter().any(|c| c == COMMAND);
+        let feature = "go to source definition";
+        let (snap, targets) = self.doc_targets(doc, feature, |c| by_request(c) || by_command(c)).await?;
+        let (asked, others): (Vec<_>, Vec<_>) = targets.into_iter().partition(|t| by_request(&t.caps()));
+        if !asked.is_empty() {
+            let method = "custom/textDocument/sourceDefinition";
+            return self.goto_in(&snap, &asked, method, pos, Some(&cancel), None).await;
+        }
+        let t = others.iter().find(|t| t.server.name == "vtsls").ok_or_else(|| unsupported(&snap.servers, feature))?;
+        let params = json!({ "command": COMMAND, "arguments": [snap.uri, snap.position(t, pos)] });
+        let locs: Option<Vec<lsp::Location>> =
+            self.call(t, "workspace/executeCommand", params, Some(&cancel), LONG_TIMEOUT).await?;
         let conv = self.conv(t.enc());
-        Ok(locs.iter().filter_map(|l| conv.location(l)).collect())
+        Ok(locs.iter().flatten().filter_map(|l| conv.location(l)).collect())
     }
 
     /// Opens the `tsconfig.json` / `jsconfig.json` of `doc`'s project, or the TS Server log:
@@ -5847,6 +5945,9 @@ impl LspManager {
             self.configuration_cache.lock().invalidate_paths();
         }
         let servers: Vec<Arc<Server>> = self.servers.lock().clone();
+        for server in &servers {
+            server.idle_files_changed(self.sink(), modified.iter().chain(removed));
+        }
         let reload = if servers.iter().any(|s| s.name == roslyn::NAME) {
             roslyn::projects_under_new_editorconfigs(created)
         } else {
@@ -6232,7 +6333,7 @@ impl LspManager {
             match r {
                 Ok(hints) => {
                     let conv = self.conv(t.enc());
-                    let tsserver = t.server.config.tsserver_project;
+                    let all_parameters = t.server.config.tsserver_project || t.server.name == "web-ls";
                     let text = snap.text.as_str();
                     let acc = out.value.get_or_insert_with(Vec::new);
                     acc.extend(
@@ -6242,7 +6343,7 @@ impl LspManager {
                             .map(|h| convert::inlay_hint(&conv, &snap.path, h))
                             // The TypeScript servers send all parameter names: keep WebStorm's.
                             .filter(|h| {
-                                !tsserver
+                                !all_parameters
                                     || h.kind != InlayKind::Parameter
                                     || ts_parameter_hints::shown_at(&text[snap.text.byte_offset(h.position)..])
                             }),
@@ -7315,6 +7416,14 @@ impl LspManager {
         *self.servers_hook.write() = Some(Arc::from(hook));
     }
 
+    pub fn set_restart_hook(&self, hook: Box<RestartFn>) {
+        *self.restart_hook.write() = Some(Arc::from(hook));
+    }
+
+    pub fn set_dockerfile_probe_hook(&self, hook: Box<DockerfileProbeFn>) {
+        *self.dockerfile_probe_hook.write() = Some(Arc::from(hook));
+    }
+
     /// The server's base configuration with the settings hook applied.
     fn configured(&self, server: &Server) -> LanguageServerConfig {
         let mut cfg = server.config.clone();
@@ -7742,6 +7851,9 @@ impl LspManager {
                     s.root.display()
                 )));
             }
+            if let Some(hook) = self.restart_hook.read().clone() {
+                hook(&s.name);
+            }
             if s.generation() == 0 {
                 return Ok(());
             }
@@ -7752,6 +7864,11 @@ impl LspManager {
             self.detach_shadowed_fallbacks().await;
             s
         };
+        if matches!(s.name.as_str(), dockerfile::LEGACY_SERVER | dockerfile::MODERN_SERVER)
+            && let Some(me) = self.me.upgrade()
+        {
+            me.reconfigure_soon();
+        }
         match s.wait_ready(Duration::from_secs(60)).await {
             Some(_) => Ok(()),
             // Still importing the project: the restart worked, the server is just not ready yet.
@@ -8182,6 +8299,7 @@ mod jdt_origin_tests {
             generation,
             peer: Peer::connect(tokio::io::empty(), tokio::io::sink(), Arc::new(NoopHandler)),
             caps: Arc::new(RwLock::new(ServerCaps::parse(json!({})))),
+            version: None,
             watchers: Default::default(),
             documents: Default::default(),
             opened_projects: Default::default(),
@@ -8395,6 +8513,7 @@ mod stale_generation_state_tests {
             caps: Arc::new(RwLock::new(ServerCaps::parse(json!({
                 "textDocumentSync": { "openClose": true, "change": 1 }
             })))),
+            version: None,
             watchers: Default::default(),
             documents: Default::default(),
             opened_projects: Default::default(),
@@ -8508,6 +8627,7 @@ mod ready_targets_tests {
             generation,
             peer: Peer::connect(tokio::io::empty(), tokio::io::sink(), Arc::new(NoopHandler)),
             caps: Arc::new(RwLock::new(ServerCaps::parse(caps))),
+            version: None,
             watchers: Default::default(),
             documents: Default::default(),
             opened_projects: Default::default(),
