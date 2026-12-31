@@ -399,6 +399,44 @@ fn attached_member_trust_is_required_after_restart_and_revocation() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restricted_project_loads_only_the_folders_the_user_attached() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
+    let [root, listed, picked] = ["primary", "listed", "picked"].map(|name| base.join(name));
+    let nested = root.join("module");
+    for path in [&nested, &listed, &picked] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    // As a cloned repository could bring it.
+    let projects = vec![root.clone(), nested.clone(), listed.clone()];
+    ide_workspace::workspace::Workspace::attach(&root, "Primary", projects).unwrap();
+    let host = host(&base.join("app"), false);
+    let project = host.open_project("main", &root).unwrap();
+    assert!(!project.is_trusted());
+    assert!(project.content_roots().is_empty());
+
+    host.trust.decide(&picked, true, false).unwrap();
+    ops::project::attach_workspace(&host, "main", &picked).unwrap();
+    assert_eq!(project.content_roots(), std::slice::from_ref(&picked));
+    assert!(TrustStore::load(&base.join("app/config"), &host.data_dir).loads(&root, &picked), "kept after a restart");
+    // Saving the workspace approves nothing it already listed.
+    let all = vec![root.clone(), nested, listed.clone(), picked.clone()];
+    ops::project::save_workspace(&host, "main", "Renamed", all).unwrap();
+    assert_eq!(project.content_roots(), std::slice::from_ref(&picked));
+
+    // The listed project keeps the window restricted, but its folder loads now.
+    host.set_project_trust(&root, true, false).await.unwrap();
+    assert!(!project.is_trusted());
+    assert_eq!(project.content_roots(), [listed, picked.clone()]);
+    host.set_project_trust(&root, false, false).await.unwrap();
+    assert_eq!(project.content_roots(), std::slice::from_ref(&picked));
+
+    ops::project::save_workspace(&host, "main", "Primary", vec![root.clone()]).unwrap();
+    assert!(!host.trust.loads(&root, &picked), "detaching forgets it");
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_project_created_with_new_project_is_trusted() {
     let tmp = tempfile::tempdir().unwrap();
     let host = host(&tmp.path().join("app"), false);

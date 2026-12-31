@@ -4,6 +4,7 @@ use ide_core::{IdeError, IdeResult};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Default, Serialize, Deserialize, Type)]
@@ -26,7 +27,13 @@ pub struct TrustStore {
     inherited: Mutex<Vec<PathBuf>>,
     remote_file: PathBuf,
     remote: Mutex<IdeResult<RemoteDecisions>>,
+    attached_file: PathBuf,
+    /// The projects the user attached to each one, or put in each workspace. The workspace file
+    /// can come with a cloned repository, so it doesn't tell.
+    attached: Mutex<Attached>,
 }
+
+type Attached = BTreeMap<PathBuf, BTreeSet<PathBuf>>;
 
 /// This machine's decisions about remote projects, by location (see [`TrustStore::remote_decision`]).
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -83,7 +90,42 @@ impl TrustStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(RemoteDecisions::default()),
             Err(e) => Err(e.into()),
         };
-        Self { file, state: Mutex::new(state), inherited: Mutex::default(), remote_file, remote: Mutex::new(remote) }
+        let attached_file = data.join("attached-projects.json");
+        Self {
+            file,
+            state: Mutex::new(state),
+            inherited: Mutex::default(),
+            remote_file,
+            remote: Mutex::new(remote),
+            attached: Mutex::new(read_attached(&attached_file)),
+            attached_file,
+        }
+    }
+
+    /// Whether the window of `root` loads (indexes, watches, scans) project `member` of its
+    /// workspace file: any in a trusted folder, else those inside it and the ones the user attached.
+    pub fn loads(&self, root: &Path, member: &Path) -> bool {
+        member.starts_with(root)
+            || self.attached.lock().get(root).is_some_and(|members| members.contains(member))
+            || self.trusted(root).unwrap_or(false)
+    }
+
+    /// Records that the user added `added` to the workspace of `root`, which now has `projects`.
+    pub fn attach(&self, root: &Path, projects: &[PathBuf], added: &[PathBuf]) -> IdeResult<()> {
+        let mut state = self.attached.lock();
+        // Another OpenIDEA process may have added some since.
+        let mut next = read_attached(&self.attached_file);
+        let members = next.entry(root.to_path_buf()).or_default();
+        members.extend(added.iter().cloned());
+        members.retain(|m| m != root && projects.contains(m));
+        if members.is_empty() {
+            next.remove(root);
+        }
+        if next != *state || !added.is_empty() {
+            persist(&self.attached_file, &next)?;
+        }
+        *state = next;
+        Ok(())
     }
 
     /// The decision made on this machine for the remote project `root` of `target` (the
@@ -390,6 +432,23 @@ fn project_folder(path: &Path) -> IdeResult<PathBuf> {
     })
 }
 
+/// A file that can't be read records nothing: those projects load once their workspace is trusted.
+fn read_attached(file: &Path) -> Attached {
+    let bytes = match std::fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!("{}: {e}", file.display());
+            }
+            return Attached::new();
+        }
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        tracing::warn!("{}: {e}", file.display());
+        Attached::new()
+    })
+}
+
 fn persist<T: Serialize>(file: &Path, state: &T) -> IdeResult<()> {
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
@@ -397,6 +456,21 @@ fn persist<T: Serialize>(file: &Path, state: &T) -> IdeResult<()> {
     let bytes = serde_json::to_vec_pretty(state).map_err(|e| IdeError::internal(e.to_string()))?;
     ide_vfs::write_atomic(file, &bytes)?;
     Ok(())
+}
+
+/// A store in `dir` that trusts `root`.
+#[cfg(test)]
+pub(crate) fn trusting(dir: &Path, root: &Path) -> TrustStore {
+    let store = TrustStore::load(&dir.join("trust-config"), &dir.join("trust-data"));
+    store.decide(root, true, false).unwrap();
+    store
+}
+
+fn refresh_scope(project: &std::sync::Arc<crate::Project>) {
+    project.refresh_index_scope();
+    let p = project.clone();
+    tokio::task::spawn_blocking(move || p.refresh_repositories());
+    project.sink.emit(ide_core::IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
 }
 
 type McpServers = std::collections::BTreeMap<String, ide_core::settings::AgentMcpServer>;
@@ -527,7 +601,11 @@ impl crate::Host {
                     }
                 }
             }
+            let scope_changed = project.scope_changed();
             if previous == trusted {
+                if scope_changed {
+                    refresh_scope(&project);
+                }
                 // Reconfigure running LSP servers when an attached member or external content
                 // root's trust may have flipped so servers switch between project and bundled SDKs.
                 if member_trust_changed || roots.iter().any(|r| r != &project.root) {
@@ -535,12 +613,10 @@ impl crate::Host {
                 }
                 continue;
             }
-            // Maven reactor modules outside the project are content roots of a trusted project only.
-            if project.content_roots() != roots {
-                project.refresh_index_scope();
-                let p = project.clone();
-                tokio::task::spawn_blocking(move || p.refresh_repositories());
-                project.sink.emit(ide_core::IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
+            // Maven reactor modules and the workspace file's projects outside the project are content
+            // roots of a trusted project only.
+            if scope_changed {
+                refresh_scope(&project);
             } else if !project.vcs_providers.is_empty() {
                 // Non-Git working copies are found in a trusted project only: they show up (or go) now.
                 let p = project.clone();
