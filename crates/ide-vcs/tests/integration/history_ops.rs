@@ -90,6 +90,34 @@ fn diverged() -> Fixture {
 }
 
 #[test]
+fn reword_preserves_legacy_author_on_target_and_descendant() {
+    let fx = Fixture::new();
+    fx.write("f.txt", "base\n");
+    fx.git(&["add", "."]);
+    let tree = fx.git(&["write-tree"]);
+    let mut parent = String::new();
+    let mut root = String::new();
+    for subject in ["first", "deuxième"] {
+        let raw = format!(
+            "tree {tree}\n{parent}author René <test@example.com> 1700000000 +0000\ncommitter Test <test@example.com> 1700000000 +0000\nencoding ISO-8859-1\n\n{subject}\n"
+        );
+        std::fs::write(fx.path(".git/raw"), encoding_rs::WINDOWS_1252.encode(&raw).0).unwrap();
+        let id = fx.git(&["hash-object", "-w", "-t", "commit", ".git/raw"]);
+        if parent.is_empty() {
+            root = id.clone();
+        }
+        parent = format!("parent {id}\n");
+        fx.git(&["update-ref", "HEAD", &id]);
+    }
+    let authors = || fx.git(&["log", "--encoding=UTF-8", "--format=%an"]);
+    assert_eq!(authors(), "René\nRené");
+    fx.repo().reword(&root, "新标题").unwrap();
+    assert_eq!(authors(), "René\nRené");
+    assert_eq!(fx.git(&["log", "--encoding=UTF-8", "--format=%s"]), "deuxième\n新标题");
+    assert_eq!(fx.git(&["log", "--format=%at"]), "1700000000\n1700000000");
+}
+
+#[test]
 fn rebase_conflict_then_continue() {
     let fx = diverged();
     let repo = fx.repo();
