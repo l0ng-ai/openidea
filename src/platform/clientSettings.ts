@@ -123,6 +123,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "vcs.git.inlineBlameClickable",
   "vcs.git.showBranchInProjectView",
   "vcs.git.showSyncDetailsInProjectView",
+  "vcs.git.includeUntrackedInProjectView",
   "vcs.git.showPushDialog",
   "vcs.git.pushDialogOnlyProtected",
   "vcs.git.combineStashAndShelf",

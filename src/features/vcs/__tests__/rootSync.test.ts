@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FileStatus } from "@/bindings";
 
 const ipc = vi.hoisted(() => ({ branchInfo: vi.fn(), commitRefs: vi.fn() }));
 vi.mock("@/platform/ipc", async (original) => {
@@ -12,7 +13,7 @@ vi.mock("@/platform/ipc", async (original) => {
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { getFileDecoration } from "@/workbench/contributions";
-import { installRootSync, rootBranchSuffix, rootSyncSuffix, type RootBranchInfo } from "../rootSync";
+import { changedByRoot, installRootSync, rootBranchSuffix, rootSyncSuffix, type RootBranchInfo } from "../rootSync";
 import { useVcs } from "../store";
 
 const info = (
@@ -75,6 +76,44 @@ describe("rootBranchSuffix", () => {
       label: "Detached HEAD at 6709906a1b2",
     });
     expect(rootBranchSuffix(info(null, null, 0, 0, { headCommit: null }))).toBeNull();
+  });
+});
+
+describe("changedByRoot", () => {
+  const file = (path: string, staged: FileStatus["staged"], unstaged: FileStatus["unstaged"]): FileStatus => ({
+    path,
+    relPath: path,
+    staged,
+    unstaged,
+    renamedFrom: null,
+  });
+  const untracked = Array.from({ length: 50 }, (_, i) => file(`/p/new-${i}.txt`, null, "untracked"));
+
+  it("counts untracked files by default", () => {
+    const out = changedByRoot(
+      [file("/p/a.ts", null, "modified"), file("/p/b.ts", null, "modified"), ...untracked],
+      ["/p"],
+    );
+    expect(out.get("/p")).toBe(52);
+  });
+
+  it("leaves plain untracked files out when asked, keeping staged additions and git rm --cached deletions", () => {
+    const out = changedByRoot(
+      [
+        file("/p/a.ts", null, "modified"),
+        file("/p/b.ts", null, "modified"),
+        // git add: staged addition, nothing unstaged.
+        file("/p/added.ts", "added", null),
+        // git rm --cached on a tracked file: staged deletion plus the file still on disk as untracked.
+        file("/p/removed.ts", "deleted", "untracked"),
+        file("/p/ignored.log", null, "ignored"),
+        ...untracked,
+      ],
+      ["/p"],
+      false,
+    );
+    expect(out.get("/p")).toBe(4);
+    expect(changedByRoot(untracked, ["/p"], false).get("/p")).toBeUndefined();
   });
 });
 
@@ -389,9 +428,13 @@ describe("rootSyncSuffix", () => {
 });
 
 describe("detailed Project view suffix", () => {
-  const both = (on: boolean) =>
+  const both = (on: boolean, includeUntrackedInProjectView = true) =>
     useProject.setState({
-      settings: { vcs: { git: { showBranchInProjectView: true, showSyncDetailsInProjectView: on } } },
+      settings: {
+        vcs: {
+          git: { showBranchInProjectView: true, showSyncDetailsInProjectView: on, includeUntrackedInProjectView },
+        },
+      },
     } as never);
   const file = (path: string, unstaged: string) =>
     ({ path, relPath: path, staged: null, unstaged, renamedFrom: null }) as never;
@@ -522,5 +565,63 @@ describe("detailed Project view suffix", () => {
         { text: "main", color: COLORS.withRemote, ...styleOf("master-with-remote") },
       ]),
     );
+  });
+
+  it("leaves untracked files out when switched off, while the Commit window keeps them", async () => {
+    both(true, false);
+    const untracked = Array.from({ length: 50 }, (_, i) => file(`/p/new-${i}.txt`, "untracked"));
+    useVcs.setState({
+      status: [
+        ...untracked,
+        file("/p/a.ts", "modified"),
+        file("/p/b.ts", "modified"),
+        file("/p/lib/new.ts", "untracked"),
+      ],
+    });
+    dispose = installRootSync();
+    await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix?.at(-1)).toMatchObject({ text: "2 Δ" }));
+    expect(getFileDecoration("/p")?.suffix?.at(-1)).toMatchObject({ label: "2 changed files" });
+    await vi.waitFor(() => expect(getFileDecoration("/p/lib")?.suffix?.at(-1)?.text).toBe("∅"));
+    expect(useVcs.getState().status.filter((f) => f.unstaged === "untracked")).toHaveLength(51);
+  });
+
+  it("counts staged additions and files removed from the index but still on disk when switched off", async () => {
+    both(true, false);
+    useVcs.setState({
+      status: [
+        { path: "/p/added.ts", relPath: "added.ts", staged: "added", unstaged: null, renamedFrom: null },
+        { path: "/p/removed.ts", relPath: "removed.ts", staged: "deleted", unstaged: "untracked", renamedFrom: null },
+        file("/p/new.ts", "untracked"),
+      ] as never,
+    });
+    dispose = installRootSync();
+    await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix?.at(-1)?.text).toBe("2 Δ"));
+  });
+
+  it("refreshes immediately when the untracked count setting is switched off and back on", async () => {
+    both(true, true);
+    useVcs.setState({
+      status: [
+        file("/p/a.ts", "modified"),
+        file("/p/b.ts", "modified"),
+        file("/p/u1.ts", "untracked"),
+        file("/p/u2.ts", "untracked"),
+        file("/p/lib/new.ts", "untracked"),
+      ],
+    });
+    dispose = installRootSync();
+    await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix?.at(-1)?.text).toBe("4 Δ"));
+    expect(getFileDecoration("/p/lib")?.suffix?.at(-1)?.text).toBe("1 Δ");
+    both(true, false);
+    await vi.waitFor(() => {
+      expect(getFileDecoration("/p")?.suffix?.at(-1)?.text).toBe("2 Δ");
+      expect(getFileDecoration("/p/lib")?.suffix?.at(-1)?.text).toBe("∅");
+    });
+    both(true, true);
+    await vi.waitFor(() => {
+      expect(getFileDecoration("/p")?.suffix?.at(-1)?.text).toBe("4 Δ");
+      expect(getFileDecoration("/p/lib")?.suffix?.at(-1)?.text).toBe("1 Δ");
+    });
+    expect(ipc.branchInfo).toHaveBeenCalledTimes(2);
   });
 });

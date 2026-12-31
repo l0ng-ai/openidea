@@ -40,6 +40,8 @@ export interface GitSettingsValid {
   showBranchInProjectView: boolean;
   /** Also show incoming/outgoing commit counts and the working-tree marker beside the branch. */
   showSyncDetailsInProjectView: boolean;
+  /** Count untracked files in the Project view's working-tree marker. */
+  includeUntrackedInProjectView: boolean;
   syncBranchOperations: boolean;
   executable: string;
   cloneSubmodules: boolean;
@@ -369,6 +371,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
       inlineBlameClickable: true,
       showBranchInProjectView: true,
       showSyncDetailsInProjectView: false,
+      includeUntrackedInProjectView: true,
       syncBranchOperations: true,
       executable: "",
       cloneSubmodules: true,
@@ -581,6 +584,7 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
       inlineBlameClickable: bool(g.inlineBlameClickable, d.git.inlineBlameClickable),
       showBranchInProjectView: bool(g.showBranchInProjectView, d.git.showBranchInProjectView),
       showSyncDetailsInProjectView: bool(g.showSyncDetailsInProjectView, d.git.showSyncDetailsInProjectView),
+      includeUntrackedInProjectView: bool(g.includeUntrackedInProjectView, d.git.includeUntrackedInProjectView),
       syncBranchOperations: bool(g.syncBranchOperations, d.git.syncBranchOperations),
       executable: text(g.executable, d.git.executable).trim(),
       cloneSubmodules: bool(g.cloneSubmodules, d.git.cloneSubmodules),
