@@ -114,7 +114,29 @@ impl Repo {
         if starting && self.git_dir.join("rebase-merge").is_dir() {
             fs::write(marker, [])?;
         }
+        self.drop_private_notes()?;
         result
+    }
+
+    /// Removes the comment lines Git left in the message of a stopped commit. Continue in the
+    /// IDE strips them anyway; in a terminal they would no longer be comments and get committed.
+    fn drop_private_notes(&self) -> IdeResult<()> {
+        let path = self.git_dir.join("MERGE_MSG");
+        let message = match fs::read(&path) {
+            Ok(message) => message,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        let kept: Vec<u8> = message
+            .split_inclusive(|b| *b == b'\n')
+            .filter(|l| !l.starts_with(EDITOR_COMMENT.as_bytes()))
+            .flatten()
+            .copied()
+            .collect();
+        if kept.len() != message.len() {
+            fs::write(path, kept)?;
+        }
+        Ok(())
     }
 
     pub fn rebase_editor_operation(
@@ -270,6 +292,9 @@ impl Repo {
                 }
             }
         });
+        if private_comments {
+            self.drop_private_notes()?;
+        }
         if let Some(error) = editor_error.into_inner() {
             return Err(error);
         }

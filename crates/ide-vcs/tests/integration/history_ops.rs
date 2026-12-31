@@ -112,6 +112,28 @@ fn rebase_conflict_then_continue() {
 }
 
 #[test]
+fn continuing_in_a_terminal_leaves_no_conflict_notes_in_the_message() {
+    let options = RebaseOptions::default();
+    for editor in [false, true] {
+        let fx = diverged();
+        let repo = fx.repo();
+        let (cancel, out) = quiet();
+        let result = if editor {
+            repo.rebase_with_editor(Some("main"), &options, &cancel, &out, &|edit| {
+                Some(RebaseEditorReply::from(edit.text))
+            })
+        } else {
+            repo.rebase("main")
+        };
+        assert!(result.is_err());
+        fx.write("f.txt", "resolved\n");
+        fx.git(&["add", "f.txt"]);
+        fx.git(&["-c", "core.editor=true", "rebase", "--continue"]);
+        assert_eq!(fx.git(&["log", "-1", "--format=%B"]), "topic edit");
+    }
+}
+
+#[test]
 fn continue_external_rebase_uses_the_original_comment_character() {
     let fx = diverged();
     let message = "topic edit\n\n# details";
