@@ -5563,10 +5563,10 @@ export type AgentFormOption = {
 	description?: string,
 };
 
-/**  Result of searching across a project's agent conversation history. */
 export type AgentHistorySearchResult = {
+	/**  Best match first. */
 	results: AgentSearchTaskResult[],
-	/**  True while background startup reconciliation is still indexing saved task files. */
+	/**  Changed conversations are still being read: the same search can find more later. */
 	indexing: boolean,
 };
 
@@ -6704,25 +6704,27 @@ export type AgentSample = {
 	cacheCreation?: number | null,
 };
 
-/**  Highlight range in UTF-16 code units within [`AgentSearchHit::snippet`]. */
+/**  A range in UTF-16 units of [`AgentSearchHit::snippet`]. */
 export type AgentSearchHighlight = {
 	start: number,
 	end: number,
 };
 
-/**  One matching entry inside a task's conversation (or one of its subagents). */
+/**  One message that matches. */
 export type AgentSearchHit = {
+	/**  The subagent whose conversation has the message; `None` for the task's own. */
 	subagentId: string | null,
+	/**  Its index in that conversation. */
 	entryIndex: number,
 	kind: AgentSearchHitKind,
 	snippet: string,
 	highlights: AgentSearchHighlight[],
 };
 
-/**  Kind of conversation entry that matched a history search query. */
+/**  Who wrote a message found by a conversation search. */
 export type AgentSearchHitKind = "user" | "agent";
 
-/**  Ranked task group returned by conversation-history search. */
+/**  A task with matching messages, the best few of them in `top_hits`. */
 export type AgentSearchTaskResult = {
 	taskId: string,
 	matchCount: number,
