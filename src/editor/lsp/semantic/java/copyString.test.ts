@@ -87,6 +87,16 @@ describe("Java string values", () => {
     expect(textBlockValue('"""\n\u3000\u3000a\u3000\n\u3000\u3000b\u00a0"""')).toBe("a\nb\u00a0");
   });
 
+  it("translates Unicode escapes before interpreting string escapes", () => {
+    expect(at('class X { String s = "a|\\u005cnb"; }')?.text).toBe("a\nb");
+    expect(unescape("\\u005c\\u006e")).toBe("\n");
+    expect(unescape("\\uuuu005ct\\u005c101")).toBe("\tA");
+    expect(unescape("\\\\u005cn")).toBe("\\u005cn");
+    expect(unescape("\\\\\\u005cn")).toBe("\\\n");
+    expect(unescape("\\u005c\\\\u006e")).toBe("\\n");
+    expect(unescape("\\134n")).toBe("\\n");
+  });
+
   it("interprets escapes", () => {
     expect(unescape("\\101\\0\\u00e9\\\\\\'")).toBe("A\0é\\'");
   });
