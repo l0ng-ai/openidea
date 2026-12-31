@@ -547,6 +547,9 @@ export const PYTHON_LIST_CREATION_PRODUCER = "python-list-creation";
 export const PYTHON_LIST_CREATION_INSPECTION = "builtin:python-list-creation";
 export const PYTHON_INCORRECT_DOCSTRING_PRODUCER = "python-incorrect-docstring";
 export const PYTHON_INCORRECT_DOCSTRING_INSPECTION = "builtin:python-incorrect-docstring";
+/** PyCharm's "Missing or empty docstring" inspection (`features/analysis/pythonMissingDocstring.ts`). */
+export const PYTHON_MISSING_DOCSTRING_PRODUCER = "python-missing-docstring";
+export const PYTHON_MISSING_DOCSTRING_INSPECTION = "builtin:python-missing-docstring";
 export const PYTHON_NESTED_DECORATORS_PRODUCER = "python-nested-decorators";
 export const PYTHON_NESTED_DECORATORS_INSPECTION = "builtin:python-nested-decorators";
 export const PYTHON_DICT_CREATION_PRODUCER = "python-dict-creation";
@@ -1530,6 +1533,17 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports function parameters that have no entry in a structured docstring and docstring parameter entries that are not function parameters. reStructuredText (:param x: and its aliases), Epytext (@param x:), Google (Args:, Arguments:, Parameters:) and NumPy (Parameters, Other Parameters) docstrings are recognised. Functions without a docstring or with a plain docstring, module and class docstrings, and a first parameter named self or cls are left alone. Alt+Enter adds a missing parameter entry or removes an unexpected one in the docstring's format. This is a syntax-only check.",
     defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_MISSING_DOCSTRING_INSPECTION,
+    suppressId: "PyMissingOrEmptyDocstring",
+    producer: PYTHON_MISSING_DOCSTRING_PRODUCER,
+    name: "Missing or empty docstring",
+    group: "Python",
+    description:
+      "Reports public modules, classes and functions that have no docstring, and docstrings with no text. Names that start with an underscore, tests, property setters and deleters, overloads and empty files are left alone, and so are a class and a method when a base class documents them, or may document them because it is defined in another file. Alt+Enter on a function name inserts a docstring stub. The inspection is off by default, as in PyCharm.",
+    defaultLevel: "weakWarning",
+    defaultEnabled: false,
   },
   {
     id: PYTHON_NESTED_DECORATORS_INSPECTION,
