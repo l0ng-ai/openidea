@@ -145,13 +145,8 @@ impl LspManager {
             return Err(IdeError::unavailable("TypeScript rename check needs the vtsls TypeScript language server"));
         };
         let current = self.current_texts(&baseline.files).await?;
-        for (file, text) in baseline.files.iter().zip(&current) {
-            if text != &file.new_text {
-                return Err(IdeError::unavailable(format!(
-                    "{} changed after the rename was applied",
-                    file.path.display()
-                )));
-            }
+        if let Some(path) = changed_file(&baseline.files, &current) {
+            return Err(changed_error(path));
         }
 
         let mut project_files = self.project_files(&t, &snap.path, deadline, &cancel).await?;
@@ -164,6 +159,10 @@ impl LspManager {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
+        // Text typed while the diagnostics were collected: they no longer tell what the rename did.
+        if let Some(path) = changed_file(&baseline.files, &self.current_texts(&baseline.files).await?) {
+            return Err(changed_error(path));
+        }
         // Do not start changing tsserver's memory unless there is time to put the
         // current text back well within the timeout.
         let timeout = remaining(deadline)?;
@@ -171,7 +170,9 @@ impl LspManager {
             return Err(timed_out());
         }
         let opened: Vec<bool> = baseline.files.iter().map(|file| self.opened_on_target(&t, &file.path)).collect();
-        let held: Vec<PathBuf> = baseline.files.iter().map(|file| file.path.clone()).collect();
+        // Files open in the editor keep reporting: an edit or Undo right after the check must reach Problems.
+        let held: Vec<PathBuf> =
+            baseline.files.iter().zip(&opened).filter(|(_, open)| !**open).map(|(file, _)| file.path.clone()).collect();
         for path in &held {
             t.server.hold_transient(path, t.run.generation);
         }
@@ -190,6 +191,9 @@ impl LspManager {
         }
         let before = before?;
         restored?;
+        if let Some(path) = changed_file(&baseline.files, &self.current_texts(&baseline.files).await?) {
+            return Err(changed_error(path));
+        }
         Ok(RenameCheck { errors: new_errors(&before, &after) })
     }
 
@@ -418,6 +422,15 @@ fn parse_ts_errors(path: &Path, body: &Value) -> Vec<TsError> {
             })
         })
         .collect()
+}
+
+/// The first file whose `current` text is no longer the renamed one.
+fn changed_file<'a>(files: &'a [BaselineFile], current: &[String]) -> Option<&'a Path> {
+    files.iter().zip(current).find(|(file, text)| **text != file.new_text).map(|(file, _)| file.path.as_path())
+}
+
+fn changed_error(path: &Path) -> IdeError {
+    IdeError::unavailable(format!("{} changed after the rename was applied", path.display()))
 }
 
 /// Errors of `after` that `before` lacks. A rename keeps the lines but moves columns and changes the
