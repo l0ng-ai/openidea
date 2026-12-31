@@ -77,6 +77,7 @@ async fn indexed_usages_rename_preview_staleness_and_grouped_undo() {
         false,
         false,
         false,
+        false,
         ops::Channel::new(|_| {}),
     )
     .await
@@ -113,6 +114,7 @@ async fn indexed_usages_rename_preview_staleness_and_grouped_undo() {
             false,
             true,
             false,
+            false,
             ops::Channel::new(move |r| captured.lock().push(r)),
         )
         .await
@@ -128,6 +130,7 @@ async fn indexed_usages_rename_preview_staleness_and_grouped_undo() {
             pos,
             true,
             true,
+            false,
             false,
             ops::Channel::new(|_| {}),
         )
@@ -302,6 +305,7 @@ async fn indexed_usages_rename_preview_staleness_and_grouped_undo() {
             RequestId(101),
             doc.id,
             Pos::new(0, 5),
+            false,
             false,
             false,
             false,
