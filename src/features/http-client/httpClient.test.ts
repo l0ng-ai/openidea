@@ -74,6 +74,19 @@ describe("response bodies", () => {
     );
   });
 
+  it("does not end a verbatim HTML element at a longer tag name", () => {
+    for (const element of [
+      '<script>const tag = "</scripture>";</script>',
+      '<style>p::after { content: "</style-guide>"; }</STYLE>',
+      "<textarea>  </textarea2>  more  </textarea >",
+      "<pre><prefix>one</prefix>  two  </pre>",
+    ]) {
+      expect(prettyMarkup(`<div>${element}<p>next</p></div>`, true)).toBe(
+        ["<div>", `  ${element}`, "  <p>next</p>", "</div>"].join("\n"),
+      );
+    }
+  });
+
   it("keeps textarea values verbatim when formatting HTML", () => {
     const field = '<TEXTAREA name="code">  007  \n<b>text</b>  </TEXTAREA>';
     expect(prettyBody("html", `<form>${field}<input></form>`)).toBe(
