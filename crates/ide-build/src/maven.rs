@@ -2253,6 +2253,38 @@ pub fn internal_build_dirs(
     out
 }
 
+/// Whether a project of one of the independent builds inside `root` ([`internal_build_dirs`])
+/// depends on a project of another one, in the version it has there.
+pub fn builds_use_each_other(
+    root: &Path,
+    settings: &ide_core::settings::MavenSettings,
+    skip_dir: impl Fn(&Path) -> bool,
+) -> bool {
+    // The usual project is one build, and needs no model.
+    if internal_build_dirs(root, settings, &skip_dir).len() < 2 {
+        return false;
+    }
+    let model = load_linked_skipping(root, settings, skip_dir);
+    let inside = |p: &&MavenProject| !p.aggregated && !p.dir.starts_with("..") && !Path::new(&p.dir).is_absolute();
+    // By POM, the builds listing it: a module of two builds is no link between them.
+    let mut builds: HashMap<&str, HashSet<&str>> = HashMap::new();
+    let mut artifacts: HashMap<(&str, &str, &str), &str> = HashMap::new();
+    for top in model.projects.iter().filter(inside) {
+        for p in reactor_projects(&model, top) {
+            builds.entry(&p.pom).or_default().insert(&top.pom);
+            artifacts.insert((&p.group_id, &p.artifact_id, &p.version), &p.pom);
+        }
+    }
+    model.projects.iter().filter_map(|p| Some((p, builds.get(p.pom.as_str())?))).any(|(p, own)| {
+        p.dependencies.iter().any(|d| {
+            let Some(version) = d.version.as_deref() else { return false };
+            artifacts
+                .get(&(d.group_id.as_str(), d.artifact_id.as_str(), version))
+                .is_some_and(|pom| builds[pom].is_disjoint(own))
+        })
+    })
+}
+
 /// Directories of linked `pom.xml` files that sit outside `root` (the opened project
 /// stays the root). Callers keep the outermost directory only. Modules a POM declares
 /// outside its own directory are not included: a linked file cannot widen the indexed
@@ -5780,6 +5812,47 @@ fn collect_dependency_versions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builds_use_each_other_only_through_a_dependency_on_the_version_that_is_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        let pom = |dir: &str, artifact: &str, packaging: &str, body: &str| {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            let text = format!(
+                "<project><modelVersion>4.0.0</modelVersion><groupId>com.demo</groupId>\
+                 <artifactId>{artifact}</artifactId><version>1.0</version><packaging>{packaging}</packaging>{body}</project>"
+            );
+            std::fs::write(root.join(dir).join("pom.xml"), text).unwrap();
+        };
+        let depends = |version: &str| {
+            format!(
+                "<dependencies><dependency><groupId>com.demo</groupId><artifactId>module-biz</artifactId>\
+                 <version>{version}</version></dependency></dependencies>"
+            )
+        };
+        let settings = ide_core::settings::MavenSettings::default();
+        let linked = || builds_use_each_other(&root, &settings, |_| false);
+
+        pom("biz", "biz-project", "pom", "<modules><module>module-biz</module></modules>");
+        pom("biz/module-biz", "module-biz", "jar", "");
+        pom("biz/module-web", "module-web", "jar", "");
+        assert!(!linked(), "one build");
+        pom("app", "app-group", "pom", "<modules><module>app-server</module></modules>");
+        pom("app/app-server", "app-server", "jar", "");
+        assert!(!linked(), "independent builds");
+        pom("app/app-server", "app-server", "jar", &depends("2.0"));
+        assert!(!linked(), "a released version from the repository");
+        pom("app/app-server", "app-server", "jar", &depends("1.0"));
+        assert!(linked());
+        assert!(!builds_use_each_other(&root, &settings, |dir| dir.ends_with("biz")), "excluded folder");
+
+        // Inside one build modules may use each other.
+        pom("app/app-server", "app-server", "jar", "");
+        pom("biz", "biz-project", "pom", "<modules><module>module-biz</module><module>module-web</module></modules>");
+        pom("biz/module-web", "module-web", "jar", &depends("1.0"));
+        assert!(!linked());
+    }
 
     #[test]
     fn mvnd_is_told_by_its_launcher_name() {
