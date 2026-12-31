@@ -297,7 +297,7 @@ export async function findHost(
   const profiles = (active ?? (spring ? (setting("spring.profiles.default") ?? "default") : ""))
     .split(",")
     .map((p) => p.trim())
-    .filter((p) => /^[\w.-]+$/.test(p))
+    .filter((p) => /^[\p{L}\p{Nd}_.+@-]+$/u.test(p))
     .reverse();
   const profiled = await read(profiles.flatMap((p) => configCandidates(sourcePath, projectRoot, p)));
   return hostFromConfig([...profiled, ...base]);
