@@ -849,4 +849,174 @@ describe("untouched blocks in Live Preview", () => {
 
     useContextKeys.setState({}, true);
   });
+
+  it("opens the floating Preview Pill on link click with Copy, Edit, Remove, and Escape dismissal", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const { view, rendered } = mountBackedEditor("Visit [OpenIDEA](https://example.com/docs) today.\n");
+    const link = await waitFor(() => {
+      const el = rendered.container.querySelector<HTMLAnchorElement>("a[href]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+
+    fireEvent.click(link);
+    expect(screen.getByRole("button", { name: "https://example.com/docs" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open link" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
+    expect(writeText).toHaveBeenCalledWith("https://example.com/docs");
+    expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
+
+    // Pressing Escape inside the editor dismisses the preview pill without mutating the document.
+    const prose = rendered.container.querySelector<HTMLElement>("[contenteditable='true']")!;
+    fireEvent.keyDown(prose, { key: "Escape" });
+    expect(screen.queryByRole("button", { name: "Edit link" })).toBeNull();
+    expect(view.state.doc.toString()).toBe("Visit [OpenIDEA](https://example.com/docs) today.\n");
+
+    // Re-clicking shows the preview pill again, and Remove strips the link while keeping its text.
+    fireEvent.click(link);
+    fireEvent.click(screen.getByRole("button", { name: "Remove link" }));
+    expect(view.state.doc.toString()).toBe("Visit OpenIDEA today.\n");
+    expect(screen.queryByRole("button", { name: "Remove link" })).toBeNull();
+  });
+
+  it("edits both link text and URL in one place with atomic Undo", async () => {
+    const { view, rendered } = mountBackedEditor("Read [Docs](https://old.example.com) first.\n");
+    const link = await waitFor(() => rendered.container.querySelector<HTMLAnchorElement>("a[href]")!);
+
+    fireEvent.click(link);
+    fireEvent.click(screen.getByRole("button", { name: "Edit link" }));
+
+    const textInput = screen.getByLabelText<HTMLInputElement>("Link text");
+    const urlInput = screen.getByLabelText<HTMLInputElement>("Link URL");
+    expect(textInput.value).toBe("Docs");
+    expect(urlInput.value).toBe("https://old.example.com");
+    // Smart focus selects the existing URL when text is already present.
+    expect(urlInput).toHaveFocus();
+    expect(urlInput.selectionStart).toBe(0);
+    expect(urlInput.selectionEnd).toBe("https://old.example.com".length);
+
+    fireEvent.change(textInput, { target: { value: "API Guide" } });
+    fireEvent.change(urlInput, { target: { value: "https://new.example.com/api" } });
+    fireEvent.keyDown(urlInput, { key: "Enter" });
+
+    expect(view.state.doc.toString()).toBe("Read [API Guide](https://new.example.com/api) first.\n");
+    expect(screen.queryByRole("dialog", { name: "Edit link" })).toBeNull();
+
+    // Single Undo reverts both display text and URL together.
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(view.state.doc.toString()).toBe("Read [Docs](https://old.example.com) first.\n");
+  });
+
+  it("preserves nested inline code marks when editing a link's URL or text+URL", async () => {
+    const { view, rendered } = mountBackedEditor("See [`dash-42`](https://old.example.com/d/42) now.\n");
+    const link = await waitFor(() => rendered.container.querySelector<HTMLAnchorElement>("a[href]")!);
+
+    // URL-only edit keeps nested inline code untouched.
+    fireEvent.click(link);
+    fireEvent.click(screen.getByRole("button", { name: "Edit link" }));
+    const urlInput = screen.getByLabelText<HTMLInputElement>("Link URL");
+    fireEvent.change(urlInput, { target: { value: "https://new.example.com/d/42" } });
+    fireEvent.keyDown(urlInput, { key: "Enter" });
+    expect(view.state.doc.toString()).toBe("See [`dash-42`](https://new.example.com/d/42) now.\n");
+
+    // Text + URL edit preserves uniform inline code mark across the link.
+    const updatedLink = rendered.container.querySelector<HTMLAnchorElement>("a[href]")!;
+    fireEvent.click(updatedLink);
+    fireEvent.click(screen.getByRole("button", { name: "Edit link" }));
+    fireEvent.change(screen.getByLabelText("Link text"), { target: { value: "dash-99" } });
+    const urlInput2 = screen.getByLabelText<HTMLInputElement>("Link URL");
+    fireEvent.change(urlInput2, { target: { value: "https://new.example.com/d/99" } });
+    fireEvent.keyDown(urlInput2, { key: "Enter" });
+    expect(view.state.doc.toString()).toBe("See [`dash-99`](https://new.example.com/d/99) now.\n");
+  });
+
+  it("inserts a new link from a collapsed caret via the Create Link shortcut and falls back to URL when text is empty", () => {
+    const os = usePlatform.getState().os;
+    usePlatform.setState({ os: "macos" });
+    try {
+      const { view, rendered } = mountBackedEditor("Check \n");
+      const editor = richEditor();
+      act(() => {
+        editor.commands.setTextSelection(7);
+      });
+      const prose = rendered.container.querySelector<HTMLElement>("[contenteditable='true']")!;
+
+      // Commit keeps its shortcut here.
+      fireEvent.keyDown(prose, { key: "k", code: "KeyK", metaKey: true });
+      expect(screen.queryByLabelText("Link text")).toBeNull();
+
+      // Create Link opens Insert link and focuses the Text input on a collapsed caret.
+      fireEvent.keyDown(prose, { key: "U", code: "KeyU", metaKey: true, shiftKey: true });
+      const textInput = screen.getByLabelText<HTMLInputElement>("Link text");
+      const urlInput = screen.getByLabelText<HTMLInputElement>("Link URL");
+      expect(textInput).toHaveFocus();
+
+      // Pressing Enter in Text with an empty URL moves focus to the URL input.
+      fireEvent.change(textInput, { target: { value: "Specs" } });
+      fireEvent.keyDown(textInput, { key: "Enter" });
+      expect(urlInput).toHaveFocus();
+
+      fireEvent.change(urlInput, { target: { value: "./specs.md" } });
+      fireEvent.keyDown(urlInput, { key: "Enter" });
+      expect(view.state.doc.toString()).toBe("Check [Specs](./specs.md)\n");
+
+      // Typing right after the link stays outside the link mark, then a blank Text falls back to the URL.
+      act(() => {
+        editor.commands.insertContent(" ");
+      });
+      fireEvent.keyDown(prose, { key: "U", code: "KeyU", metaKey: true, shiftKey: true });
+      const urlInput2 = screen.getByLabelText<HTMLInputElement>("Link URL");
+      fireEvent.change(urlInput2, { target: { value: "https://example.com" } });
+      fireEvent.keyDown(urlInput2, { key: "Enter" });
+      expect(view.state.doc.toString()).toBe("Check [Specs](./specs.md) [https://example.com](https://example.com)\n");
+    } finally {
+      usePlatform.setState({ os });
+    }
+  });
+
+  it("shows an inline validation error when submitting a disallowed URI scheme", async () => {
+    const { rendered } = mountBackedEditor("Check [ok](https://example.com).\n");
+    const link = await waitFor(() => rendered.container.querySelector<HTMLAnchorElement>("a[href]")!);
+
+    fireEvent.click(link);
+    fireEvent.click(screen.getByRole("button", { name: "Edit link" }));
+    const urlInput = screen.getByLabelText<HTMLInputElement>("Link URL");
+    fireEvent.change(urlInput, { target: { value: "javascript:alert(1)" } });
+    fireEvent.keyDown(urlInput, { key: "Enter" });
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Unsupported link URL");
+    expect(urlInput).toHaveAttribute("aria-invalid", "true");
+    expect(rendered.container.querySelector('a[href^="javascript:"]')).toBeNull();
+  });
+
+  it("converts typed [label](url) syntax into a Markdown link without affecting images", () => {
+    const { view } = mountBackedEditor("See \n");
+    const editor = richEditor();
+    const typeChar = (ch: string) => {
+      const end = editor.state.doc.content.size - 1;
+      return editor.view.someProp("handleTextInput", (fn) =>
+        fn(editor.view, end, end, ch, () => editor.state.tr.insertText(ch, end, end)),
+      );
+    };
+
+    act(() => {
+      editor.commands.setContent("See [Guide](./guide.md");
+      expect(typeChar(")")).toBe(true);
+    });
+    expect(view.state.doc.toString()).toBe("See [Guide](./guide.md)\n");
+    expect(editor.getHTML()).toContain('href="./guide.md"');
+
+    // Image syntax (`![alt](src)`) must not be converted into a link mark.
+    act(() => {
+      editor.commands.setContent("See ![Diagram](./diagram.png");
+      expect(typeChar(")")).toBeFalsy();
+    });
+    expect(editor.getHTML()).not.toContain('href="./diagram.png"');
+  });
 });
