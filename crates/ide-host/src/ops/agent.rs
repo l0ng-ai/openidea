@@ -1088,7 +1088,7 @@ pub async fn agent_checkout_branch(
 #[command(trust = trusted)]
 pub async fn agent_prompt(host: &Host, window: &str, task: String, prompt: AgentPrompt, now: bool) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
-    let root = host.project(window).ok().map(|p| p.root);
+    let root = host.project(window).ok().map(|p| p.root.clone());
     crate::ai_policy::require(host, root.as_deref())?;
     host.automations.route_prompt(host, window, task, prompt, now).await
 }

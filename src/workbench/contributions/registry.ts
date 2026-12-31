@@ -52,7 +52,7 @@ export interface ToolWindowContribution {
   useBadge?: () => number | string | null;
   /** Only shown when a project is open (default true). */
   requiresProject?: boolean;
-  /** Hidden while it returns true (e.g. the Agents window while AI features are off). */
+  /** Shown only while it returns true (default true); e.g. the Agents window hides while AI features are off. */
   visible?: () => boolean;
   /**
    * Whether the stripe has a button before the user decides (IDEA): "shown",
