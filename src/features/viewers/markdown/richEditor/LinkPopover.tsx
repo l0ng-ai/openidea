@@ -9,7 +9,17 @@
  *   Link URL together in one place with smart initial focus, keyboard flow,
  *   and inline URI validation.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type RefObject,
+} from "react";
 import { createPortal } from "react-dom";
 import { autoUpdate, flip, offset, shift, useFloating } from "@floating-ui/react-dom";
 import type { Editor } from "@tiptap/react";
@@ -17,6 +27,7 @@ import clsx from "clsx";
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
 import { Icon, Popup } from "@/ui";
+import { queryLinkSuggestions, syncLinkSuggestions, type LinkSuggestion } from "./linkSuggestions";
 import {
   applyLinkEdit,
   classifyLinkDestination,
@@ -191,15 +202,21 @@ function LinkPreviewPill({
 
 function LinkEditCard({
   editor,
+  filePath,
   target,
   anchorEl,
   onClose,
-}: Pick<LinkPopoverProps, "editor" | "anchorEl" | "onClose"> & { target: ActiveLinkRange }) {
+}: Pick<LinkPopoverProps, "editor" | "filePath" | "anchorEl" | "onClose"> & { target: ActiveLinkRange }) {
   const [draftText, setDraftText] = useState(target.text);
   const [draftHref, setDraftHref] = useState(target.href);
   const [urlError, setUrlError] = useState<string | null>(null);
+  const [suggestions, setSuggestions] = useState<LinkSuggestion[]>([]);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
   const textInputRef = useRef<HTMLInputElement>(null);
   const hrefInputRef = useRef<HTMLInputElement>(null);
+  const suggestionReqRef = useRef(0);
+  const listId = useId();
 
   const virtualAnchor = useMemo(
     () => virtualAnchorForRange(editor, target.from, target.to, anchorEl),
@@ -219,6 +236,55 @@ function LinkEditCard({
       textInputRef.current?.focus({ preventScroll: true });
     }
   }, [target]);
+
+  const refreshSuggestions = useCallback(
+    (nextQuery: string, explicitTrigger = false) => {
+      const reqId = ++suggestionReqRef.current;
+      const sync = syncLinkSuggestions(editor.state.doc, nextQuery, explicitTrigger);
+      if (sync !== null) {
+        setSuggestions(sync);
+        setActiveIndex(0);
+        setSuggestionsOpen(sync.length > 0);
+        return;
+      }
+      void queryLinkSuggestions({
+        doc: editor.state.doc,
+        filePath,
+        rawQuery: nextQuery,
+        explicitTrigger,
+      }).then((items) => {
+        if (suggestionReqRef.current !== reqId) return;
+        setSuggestions(items);
+        setActiveIndex(0);
+        setSuggestionsOpen(items.length > 0);
+      });
+    },
+    [editor, filePath],
+  );
+
+  const acceptSuggestion = useCallback(
+    (item: LinkSuggestion) => {
+      setDraftHref(item.value);
+      setUrlError(null);
+      if (item.kind === "folder") {
+        refreshSuggestions(item.value);
+        hrefInputRef.current?.focus();
+        return;
+      }
+      if (!draftText.trim() && item.suggestedText) {
+        setDraftText(item.suggestedText);
+      }
+      suggestionReqRef.current++;
+      setSuggestions([]);
+      setSuggestionsOpen(false);
+      hrefInputRef.current?.focus();
+    },
+    [draftText, refreshSuggestions],
+  );
+
+  const clampedActiveIndex = suggestions.length ? Math.min(activeIndex, suggestions.length - 1) : 0;
+  const showSuggestions = suggestionsOpen && suggestions.length > 0;
+  const activeOptionId = showSuggestions ? `${listId}-opt-${clampedActiveIndex}` : undefined;
 
   const submit = () => {
     const trimmedHref = draftHref.trim();
@@ -293,6 +359,11 @@ function LinkEditCard({
           <input
             ref={hrefInputRef}
             type="text"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={showSuggestions}
+            aria-controls={showSuggestions ? listId : undefined}
+            aria-activedescendant={activeOptionId}
             className={clsx(styles.linkEditInput, urlError && styles.linkEditInputInvalid)}
             value={draftHref}
             placeholder={tx("https://example.com, ./file.md, or #heading")}
@@ -300,10 +371,41 @@ function LinkEditCard({
             aria-invalid={urlError ? "true" : undefined}
             spellCheck={false}
             onChange={(e) => {
-              setDraftHref(e.target.value);
+              const nextValue = e.target.value;
+              setDraftHref(nextValue);
               if (urlError) setUrlError(null);
+              refreshSuggestions(nextValue);
             }}
             onKeyDown={(e) => {
+              if (showSuggestions) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setActiveIndex((i) => (i + 1) % suggestions.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setActiveIndex((i) => (i - 1 + suggestions.length) % suggestions.length);
+                  return;
+                }
+                if (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey)) {
+                  e.preventDefault();
+                  const chosen = suggestions[clampedActiveIndex];
+                  if (chosen) acceptSuggestion(chosen);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.nativeEvent.stopPropagation();
+                  setSuggestionsOpen(false);
+                  return;
+                }
+              } else if (e.key === "ArrowDown") {
+                e.preventDefault();
+                refreshSuggestions(draftHref, true);
+                return;
+              }
               if (e.key === "Enter") {
                 e.preventDefault();
                 submit();
@@ -314,6 +416,38 @@ function LinkEditCard({
         {urlError && (
           <div className={styles.linkEditError} role="alert">
             {urlError}
+          </div>
+        )}
+        {showSuggestions && (
+          <div id={listId} className={styles.linkSuggestions} role="listbox" aria-label={tx("Link suggestions")}>
+            {suggestions.map((item, idx) => {
+              const active = idx === clampedActiveIndex;
+              return (
+                <button
+                  key={`${item.kind}:${item.value}`}
+                  id={`${listId}-opt-${idx}`}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  className={clsx(styles.linkSuggestionItem, active && styles.linkSuggestionItemActive)}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={() => setActiveIndex(idx)}
+                  onClick={() => acceptSuggestion(item)}
+                >
+                  {item.kind === "heading" ? (
+                    <span className={styles.linkSuggestionBadge} aria-hidden="true">
+                      {`H${item.level ?? 1}`}
+                    </span>
+                  ) : (
+                    <span className={styles.linkSuggestionIcon} aria-hidden="true">
+                      <Icon name={item.icon ?? "file"} size={14} />
+                    </span>
+                  )}
+                  <span className={styles.linkSuggestionLabel}>{item.label}</span>
+                  <span className={styles.linkSuggestionDetail}>{item.detail}</span>
+                </button>
+              );
+            })}
           </div>
         )}
         <div className={styles.linkEditActions}>

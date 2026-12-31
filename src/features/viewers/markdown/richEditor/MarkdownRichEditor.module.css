@@ -360,6 +360,88 @@
   line-height: 1.3;
 }
 
+.linkSuggestions {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 180px;
+  overflow-y: auto;
+  padding: 3px;
+  border-radius: var(--radius-control, 4px);
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.linkSuggestionItem {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  width: 100%;
+  min-height: 26px;
+  padding: 0 7px;
+  border: none;
+  border-radius: var(--radius-row, 4px);
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  text-align: left;
+}
+
+.linkSuggestionItem:hover {
+  background: var(--bg-hover);
+}
+
+.linkSuggestionItemActive,
+.linkSuggestionItemActive:hover {
+  background: var(--bg-selected);
+  color: var(--fg-strong);
+}
+
+.linkSuggestionBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 16px;
+  padding: 0 3px;
+  border-radius: var(--radius-small, 3px);
+  background: var(--bg-toolbar-hover);
+  color: var(--fg-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.linkSuggestionIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  flex-shrink: 0;
+  color: var(--fg-secondary);
+}
+
+.linkSuggestionLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.linkSuggestionDetail {
+  max-width: 45%;
+  color: var(--fg-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .linkEditActions {
   display: flex;
   align-items: center;

@@ -1019,4 +1019,91 @@ describe("untouched blocks in Live Preview", () => {
     });
     expect(editor.getHTML()).not.toContain('href="./diagram.png"');
   });
+
+  it("autocompletes in-document #heading anchors with keyboard navigation, auto-fills empty Text, and supports two-step Escape", () => {
+    const source = ["# Overview", "", "## Setup", "", "## Setup", "", "Read ", ""].join("\n");
+    const { view } = mountBackedEditor(source);
+    const editor = richEditor();
+    act(() => {
+      editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Link" }));
+    const textInput = screen.getByLabelText<HTMLInputElement>("Link text");
+    const urlInput = screen.getByLabelText<HTMLInputElement>("Link URL");
+
+    // Typing `#` opens heading suggestions with GitHub-compatible duplicate slugs (`#setup`, `#setup-1`).
+    fireEvent.change(urlInput, { target: { value: "#set" } });
+    const listbox = screen.getByRole("listbox", { name: "Link suggestions" });
+    const options = [...listbox.querySelectorAll<HTMLElement>('[role="option"]')];
+    expect(options).toHaveLength(2);
+    expect(options[0]!.textContent).toContain("#setup");
+    expect(options[1]!.textContent).toContain("#setup-1");
+
+    // First Escape closes only the suggestions list while keeping the Edit dialog open.
+    fireEvent.keyDown(urlInput, { key: "Escape" });
+    expect(screen.queryByRole("listbox", { name: "Link suggestions" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Insert link" })).toBeInTheDocument();
+
+    // ArrowDown re-opens suggestions; ArrowDown + Enter picks `#setup-1` and fills empty Text.
+    fireEvent.keyDown(urlInput, { key: "ArrowDown" });
+    fireEvent.keyDown(urlInput, { key: "ArrowDown" });
+    fireEvent.keyDown(urlInput, { key: "Enter" });
+    expect(urlInput.value).toBe("#setup-1");
+    expect(textInput.value).toBe("Setup");
+    expect(screen.queryByRole("listbox", { name: "Link suggestions" })).toBeNull();
+
+    // Pressing Enter again commits the link cleanly.
+    fireEvent.keyDown(urlInput, { key: "Enter" });
+    expect(view.state.doc.toString()).toContain("Read [Setup](#setup-1)");
+  });
+
+  it("autocompletes relative ./ folders and workspace files without showing suggestions for external URLs", async () => {
+    const { docBackend } = await import("@/editor/core/backend");
+    const mem = docBackend() as { files?: Map<string, string> };
+    const prevKeys = mem.files ? [...mem.files.keys()] : [];
+    mem.files?.set("/project/docs/api.md", "# API\n");
+    mem.files?.set("/project/docs/nested/runbook.md", "# Runbook\n");
+    mem.files?.set("/project/README.md", "# Root\n");
+
+    try {
+      const { view } = mountBackedEditor("See \n");
+      const editor = richEditor();
+      act(() => {
+        editor.commands.setTextSelection(5);
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Link" }));
+      const urlInput = screen.getByLabelText<HTMLInputElement>("Link URL");
+
+      // External URLs do not open local suggestions.
+      fireEvent.change(urlInput, { target: { value: "https://example.com" } });
+      expect(screen.queryByRole("listbox", { name: "Link suggestions" })).toBeNull();
+
+      // Typing `./` lists folders first (`nested/`), then sibling files (`api.md`).
+      fireEvent.change(urlInput, { target: { value: "./" } });
+      const listbox = await screen.findByRole("listbox", { name: "Link suggestions" });
+      const options = [...listbox.querySelectorAll<HTMLElement>('[role="option"]')];
+      expect(options[0]!.textContent).toContain("nested/");
+
+      // Selecting folder `nested/` drills into `./nested/` and keeps suggestions open.
+      fireEvent.click(options[0]!);
+      expect(urlInput.value).toBe("./nested/");
+      await waitFor(() => {
+        expect(screen.getByRole("listbox", { name: "Link suggestions" }).textContent).toContain("runbook.md");
+      });
+
+      // Accepting `runbook.md` populates the href and empty display text, then Enter commits.
+      fireEvent.keyDown(urlInput, { key: "Enter" });
+      expect(urlInput.value).toBe("./nested/runbook.md");
+      fireEvent.keyDown(urlInput, { key: "Enter" });
+      expect(view.state.doc.toString()).toBe("See [runbook.md](./nested/runbook.md)\n");
+    } finally {
+      if (mem.files) {
+        for (const key of [...mem.files.keys()]) {
+          if (!prevKeys.includes(key)) mem.files.delete(key);
+        }
+      }
+    }
+  });
 });
