@@ -53,7 +53,7 @@ The capability table and limits are documented for plugin authors in [Capabiliti
 
 ### Local servers
 
-- **MCP server** (`crates/ide-mcp`): listens on `127.0.0.1` on a random port, requires a random per-run bearer token, and refuses requests whose `Origin` or `Host` doesn't match (DNS rebinding). It opens a folder without a window only when the background-projects setting and the trust store allow it, and an untrusted one opens in Restricted Mode.
+- **MCP server** (`crates/ide-mcp`): listens on `127.0.0.1` on a random port, requires a random per-run bearer token, and refuses requests whose `Origin` or `Host` doesn't match (DNS rebinding). It opens a folder without a window only when the background-projects setting and the trust store allow it, and an untrusted one opens in Restricted Mode. `openidea mcp serve` runs the same server without the desktop app under the same rules, and with no window to ask in, a tool that needs a confirmation fails unless brave mode is on.
 - **Built-in web server** (`crates/ide-web`): serves project files read-only on `127.0.0.1`; every URL starts with a random per-run token and requests with a foreign `Host` are refused.
 - **Tauri MCP bridge** (`tauri-plugin-mcp-bridge`): compiled into debug builds only, bound to `127.0.0.1`.
 
@@ -61,6 +61,7 @@ The capability table and limits are documented for plugin authors in [Capabiliti
 
 - `openidea-server` is started over SSH, `wsl.exe --exec` or `docker exec`. The WSL and dev container transports pass every variable value (paths, versions, ids) as separate arguments; only fixed scripts reach `sh -c`. Keep it that way: never splice values into a shell string.
 - Secrets used by remote plugins stay in the desktop's keychain; the server asks for one when a request needs it.
+- Passwords saved in a remote window whose host has no credential store stay in the desktop's, and the server asks for one when it is first used. The desktop looks only among those of the host it connected to, and refuses in Restricted Mode and for dev containers, whose passwords then last for the session; never write them to the host's disk.
 
 ### Dependencies
 

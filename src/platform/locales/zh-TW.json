@@ -241,7 +241,7 @@
   "menu.file.openFile": "開啟檔案…",
   "menu.remote.connect": "遠端開發…",
   "menu.remote.disconnect": "斷開與遠端主機的連線",
-  "menu.remote.stopBackend": "停止遠端後端",
+  "menu.remote.stopBackend": "停止專案",
   "menu.navigationBar": "導覽列",
   "menu.run.updateApplication": "更新應用程式",
   "menu.ssh.startSession": "啟動 SSH 工作階段…",

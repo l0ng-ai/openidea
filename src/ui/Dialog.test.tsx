@@ -451,6 +451,11 @@ describe("Dialog keyboard", () => {
     fireEvent.keyDown(screen.getByLabelText("Own"), { key: "Enter" });
     fireEvent.keyDown(screen.getByRole("button", { name: "Cancel" }), { key: "Enter" });
     expect(ok).not.toHaveBeenCalled();
+    // Held since it opened the dialog, Enter presses no button of it: `false`, the click was prevented.
+    const enter = (repeat: boolean) =>
+      fireEvent.keyDown(screen.getByRole("button", { name: "OK" }), { key: "Enter", repeat });
+    expect(enter(true)).toBe(false);
+    expect(enter(false)).toBe(true);
     // ⌘Enter submits from a text area.
     fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter", metaKey: true });
     fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter", metaKey: true, repeat: true });

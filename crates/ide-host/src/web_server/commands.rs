@@ -273,7 +273,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
 
     // Project rename & trust locations.
     let s = shell.clone();
-    dispatcher.add("project_rename", TrustClass::Always, move |c| {
+    dispatcher.replace("project_rename", TrustClass::Always, move |c| {
         let s = s.clone();
         async move {
             let name: String = c.arg("name")?;

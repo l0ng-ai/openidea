@@ -265,6 +265,25 @@ async fn a_call_that_arrives_between_the_sweep_and_the_unload_keeps_the_project(
     assert_eq!(f.loaded(), ["inventory"]);
 }
 
+/// A run that lives until something stops it.
+#[cfg(unix)]
+fn serve_stock() -> ide_run::RunConfig {
+    ide_run::RunConfig {
+        id: "serve".into(),
+        name: "serve stock".into(),
+        kind: "shell".into(),
+        command: "sleep 30".into(),
+        args: Vec::new(),
+        cwd: None,
+        env: Default::default(),
+        detected: false,
+        is_test: false,
+        debug_adapter: None,
+        allow_parallel: false,
+        extras: Default::default(),
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_live_run_holds_the_project_and_an_unload_by_hand_stops_it() {
@@ -279,21 +298,7 @@ async fn a_live_run_holds_the_project_and_an_unload_by_hand_stops_it() {
             let _ = exits.lock().send(run);
         }
     });
-    let config = ide_run::RunConfig {
-        id: "serve".into(),
-        name: "serve stock".into(),
-        kind: "shell".into(),
-        command: "sleep 30".into(),
-        args: Vec::new(),
-        cwd: None,
-        env: Default::default(),
-        detected: false,
-        is_test: false,
-        debug_adapter: None,
-        allow_parallel: false,
-        extras: Default::default(),
-    };
-    let run = f.host.processes.start(&root, &config, &Default::default(), sink, Box::new(|_| {})).unwrap();
+    let run = f.host.processes.start(&root, &serve_stock(), &Default::default(), sink, Box::new(|_| {})).unwrap();
     assert_eq!(f.held_by("inventory"), Some(McpBackgroundHold::Run { name: "serve stock".into() }));
     assert_eq!(f.snapshot()[0].unloads_in_seconds, None);
     let days_later = f.used("inventory") + 2 * 24 * 60 * MINUTE;
@@ -856,4 +861,63 @@ async fn retained_project_never_answers_as_an_editor_window() {
     f.list(&[]);
     assert!(registry.target(&root).is_err());
     f.host.close_project(&holder);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retiring_server_gives_up_each_project_once_nothing_holds_it_and_opens_no_other() {
+    let f = Fixture::new();
+    let call = f.call("inventory");
+    f.open("billing");
+    let serves = |name: &str| serving_root(&f.host, &f.root(name).join("parts"), None).is_some();
+    assert!(!f.background().retire(&f.host), "the call still runs");
+    assert_eq!(f.loaded(), ["inventory"]);
+    assert!(serves("inventory") && !serves("billing") && !serves("orders"));
+    assert!(f.refused("billing").contains("is not served in the background"));
+    // The held project answers further calls.
+    drop(f.call("inventory"));
+    assert!(refusal(&f.host, &f.root("billing")).contains("another OpenIDEA"));
+    drop(call);
+    assert!(f.background().retire(&f.host));
+    assert!(f.loaded().is_empty() && !serves("inventory"));
+    assert!(f.refused("inventory").contains("is not served in the background"));
+
+    // The other server went away first.
+    f.background().resume();
+    assert!(serves("billing"));
+    f.open("billing");
+    assert_eq!(f.loaded(), ["billing"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retiring_waits_for_the_project_that_is_being_opened() {
+    let f = Fixture::new();
+    let warm_up = f.hold_warm_up();
+    let open = f.open_in_flight("inventory");
+    wait_until("the open has read its settings", || f.an_open_has_read_its_decisions());
+    let host = f.host.clone();
+    let retired = tokio::task::spawn_blocking(move || host.mcp_background.retire(&host));
+    tokio::time::sleep(A_MOMENT).await;
+    assert!(!retired.is_finished(), "the open is not over");
+    drop(warm_up);
+    open.await.unwrap();
+    // The call that opened it may or may not be over by now; nothing holds the project after it.
+    retired.await.unwrap();
+    assert!(f.background().retire(&f.host));
+    assert!(f.loaded().is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retiring_server_keeps_a_project_until_its_run_ends() {
+    let f = Fixture::new();
+    let root = f.root("inventory");
+    f.open("inventory");
+    let sink: ide_core::SharedSink = Arc::new(ide_core::NullSink);
+    f.host.processes.start(&root, &serve_stock(), &Default::default(), sink, Box::new(|_| {})).unwrap();
+    assert!(!f.background().retire(&f.host));
+    assert_eq!(f.loaded(), ["inventory"]);
+    assert!(!f.host.processes.running_in(&root).is_empty(), "the run goes on");
+    f.host.processes.kill_project(&root);
+    wait_until("the run ends", || f.host.processes.running_in(&root).is_empty());
+    assert!(f.background().retire(&f.host));
 }

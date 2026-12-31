@@ -79,6 +79,7 @@ beforeEach(() => {
     foldersLoaded: true,
     folders: [],
     connected: new Set(),
+    unencrypted: new Set(),
     sources: [{ id: "pg", name: "PostgreSQL", driver: "postgres", options: { singleDatabase: true } }],
     schemas: { pg: { status: "ok", value: ["public"] } },
     tables: { [tablesKey("pg", "public")]: { status: "ok", value: [] } },
@@ -102,6 +103,15 @@ beforeEach(() => {
     serverObjects: {},
     treeExpanded: new Set(["pg", "pg/public", "pg/public/routines"]),
   });
+});
+
+it("marks a connected source whose connection lost TLS", () => {
+  useDatabase.setState({ connected: new Set(["pg"]), unencrypted: new Set(["pg"]) });
+  render(<DatabaseView />);
+  const mark = screen.getByRole("img", { name: "Not encrypted" });
+  expect(mark).toHaveAttribute("title", "The TLS handshake failed, so this connection is not encrypted.");
+  act(() => useDatabase.setState({ connected: new Set() }));
+  expect(screen.queryByRole("img", { name: "Not encrypted" })).toBeNull();
 });
 
 describe("data source folders", () => {
@@ -1864,7 +1874,7 @@ describe("details, query files and virtual objects", () => {
     vi.restoreAllMocks();
   });
 
-  it("lists virtual foreign keys after the keys, and can go to their table but not drop them", async () => {
+  it("lists virtual foreign keys after the keys, and can go to their table or remove them", async () => {
     useDatabase.setState({
       treeExpanded: new Set([...useDatabase.getState().treeExpanded, `${items}/virtualForeignKeys`]),
     });
@@ -1877,13 +1887,13 @@ describe("details, query files and virtual objects", () => {
       "routines3",
     ]);
     fireEvent.mouseDown(tree().getByText("foreign-key #1"), { button: 0 });
-    await act(() => executeAction("db.drop"));
-    expect(useDatabase.getState().dialog).toBeNull();
     const menu = nodeMenu(useDatabase.getState().selectedNode);
     expect(menu.flatMap((item) => ("submenu" in item ? item.submenu! : [item]))).toMatchObject([
       { action: "db.refresh" },
       { kind: "separator" },
       { action: "db.goToReferencedTable" },
+      { kind: "separator" },
+      { action: "db.drop", label: "Remove Virtual Foreign Key…" },
     ]);
 
     await act(() => executeAction("db.showVirtualObjects"));

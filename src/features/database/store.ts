@@ -333,6 +333,8 @@ export type DialogState =
   | { kind: "dropDatabase"; id: string; databases: string[] }
   /** Modify Table (`table` null: New › Table); `focusColumn` selects a column, `addColumn` starts a new one. */
   | { kind: "modifyTable"; id: string; schema: string; table: string | null; focusColumn?: string; addColumn?: boolean }
+  /** New › Virtual Foreign Key of a table; `column` is the one it was opened on. */
+  | { kind: "virtualKey"; id: string; schema: string; table: string; column?: string }
   /** Quick Documentation of a tree node, shown at `anchor` (client coordinates). */
   | { kind: "quickDoc"; node: DbNode; anchor: { x: number; y: number } }
   | { kind: "password"; source: DataSource; resolve: (ok: boolean) => void }
@@ -388,6 +390,8 @@ interface DatabaseState extends ViewOptions {
   foldersLoaded: boolean;
   /** Connected targets (see `splitTarget`). */
   connected: Set<string>;
+  /** Connected targets whose TLS handshake failed (SSL mode Prefer goes on without it). */
+  unencrypted: ReadonlySet<string>;
   /** Targets or whole sources deactivated until the next deliberate database operation. */
   pausedConsoleMetadata: ReadonlySet<string>;
   /** Data source id → databases of its server (PostgreSQL). */
@@ -519,6 +523,7 @@ export const useDatabase = create<DatabaseState>(() => ({
   loaded: false,
   foldersLoaded: false,
   connected: new Set(),
+  unencrypted: new Set(),
   pausedConsoleMetadata: new Set(),
   databases: {},
   catalogs: {},
@@ -604,7 +609,7 @@ export const tablesKey = (id: string, schema: string, catalog?: string) => catal
 export const detailsKey = (id: string, schema: string, table: string, catalog?: string) =>
   catalogKey(`${id}\u0000${schema}\u0000${table}`, catalog);
 
-function message(e: unknown): string {
+export function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
@@ -752,6 +757,7 @@ export async function loadSources(): Promise<void> {
         : s.completion;
       return { sources, connected: new Set(live), completion, loaded: true };
     });
+    if (useDatabase.getState().connected.size) void loadUnencrypted();
     void reportSkippedSources(current);
   } catch (e) {
     if (request !== sourcesRequest || !current()) return;
@@ -1120,6 +1126,13 @@ function applyConnectDefaults(id: string) {
     void setManualCommit(id, true).catch(() => {});
 }
 
+/** An older server of a remote window doesn't tell. */
+async function loadUnencrypted() {
+  const current = projectRequest();
+  const targets = await call(commands.dbUnencrypted()).catch(() => null);
+  if (targets && current()) useDatabase.setState({ unencrypted: new Set(targets) });
+}
+
 /** Runs `op`, asking for passwords / host key trust and retrying when the connection needs them. */
 export async function withConnection<T>(id: string, op: () => Promise<T>): Promise<T> {
   const current = databaseRequest(id);
@@ -1141,7 +1154,10 @@ export async function withConnection<T>(id: string, op: () => Promise<T>): Promi
           connected: fresh ? new Set(state.connected).add(id) : state.connected,
           pausedConsoleMetadata,
         });
-        if (fresh) applyConnectDefaults(id);
+        if (fresh) {
+          applyConnectDefaults(id);
+          void loadUnencrypted();
+        }
       }
       return r;
     } catch (e) {
@@ -1334,6 +1350,7 @@ export function databaseDropTarget(nodes: readonly DbNode[]) {
 /**
  * Drop never narrows a table/view selection to a subset, crosses schemas or data sources, or writes to read-only
  * sources. Tables and views may be dropped together, views first; materialized views only among themselves.
+ * Drop partitions first because dropping their parent removes them too, so a later DROP TABLE would fail.
  */
 export function tableDropTarget(nodes: readonly DbNode[]) {
   const first = nodes[0];
@@ -1361,8 +1378,15 @@ export function tableDropTarget(nodes: readonly DbNode[]) {
     seen.add(node.table.name);
     objects.push(object);
   }
-  // A table that a selected view reads cannot be dropped before the view.
-  objects.sort((a, b) => Number(b.kind === "view") - Number(a.kind === "view"));
+  const { id, schema, catalog } = first;
+  const loaded = useDatabase.getState().tables[tablesKey(id, schema, catalog)];
+  const tables = loaded?.status === "ok" ? loaded.value : [];
+  const depths = new Map(objects.map(({ name }) => [name, partitionAncestors(schema, name, tables).length]));
+  // Views first. A table that a selected view reads cannot be dropped before the view.
+  objects.sort(
+    (a, b) =>
+      Number(b.kind === "view") - Number(a.kind === "view") || (depths.get(b.name) ?? 0) - (depths.get(a.name) ?? 0),
+  );
   return objects.length ? { kind: "drop" as const, id: first.id, objects } : null;
 }
 
@@ -3909,23 +3933,38 @@ export async function finishTransaction(id: string, commit: boolean, path?: stri
   const driver = sourceById(id)?.driver;
   if (driver === "clickhouse" || driver === "jdbc") return false;
   const current = databaseRequest(id);
+  const reportError = (body: string) => {
+    log("error", `[${targetLabel(id)}] ${body}`, undefined, path);
+    notifications().notify({ level: "error", title: commit ? "Cannot commit" : "Cannot roll back", body });
+  };
   try {
     if (driver === "postgres" && path && consoleHasPending(useDatabase.getState(), id, path)) {
       await ensureConsoleManual(openConsoleScope(id, path), current);
     }
-    await call(
+    const outcome = await call(
       driver === "postgres" && path
         ? commands.dbFinishConsoleTransaction(id, path, commit)
         : commands.dbFinishTransaction(id, commit),
     );
     if (!current()) return false;
+    // Older servers return null on success, so only explicit non-commit outcomes stop the caller.
+    if (commit && (outcome === "rolledBack" || outcome === "noTransaction")) {
+      reportError(
+        outcome === "rolledBack"
+          ? tx(
+              "The transaction was aborted by an earlier error and has been rolled back. Changes made in it were not saved.",
+            )
+          : tx("There is no open transaction. Check whether your changes were saved."),
+      );
+      setPending(id, false, path);
+      return false;
+    }
     log("statement", commit ? "commit" : "rollback", `${promptOf(id)}>`, path);
     log("result", commit ? "Transaction committed" : "Transaction rolled back", undefined, path);
     setPending(id, false, path);
     return true;
   } catch (e) {
-    log("error", `[${targetLabel(id)}] ${message(e)}`, undefined, path);
-    notifications().notify({ level: "error", title: commit ? "Cannot commit" : "Cannot roll back", body: message(e) });
+    reportError(message(e));
     return false;
   }
 }

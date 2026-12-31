@@ -1582,6 +1582,7 @@ pub async fn android_preview_stream_frames(
     host.require_trust(window)?;
     let project = host.project(window)?;
     let cancel = host.begin_project_request(window, request);
+    host.watch_until_closed(window, request);
 
     let result = blocking(move || {
         project.android_preview.stream_session_frames(session_id, &cancel, |frame| {

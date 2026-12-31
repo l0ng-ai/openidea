@@ -1,8 +1,7 @@
 /**
- * IDEA's custom project icon: an image in the project's config folder shown instead of the
- * coloured initials (title bar project widget, Welcome screen and recent project lists).
- * Read from `.openidea/` (Change Project Icon… writes there) and then from IntelliJ's `.idea/`,
- * `icon_dark.*` first in a dark theme; SVG before PNG. A remote project's
+ * Project icons in the title bar, Welcome screen and recent project lists. Check `.openidea/`
+ * (Change Project Icon… writes there), then IntelliJ's `.idea/`, then images in the project.
+ * Custom icons prefer `icon_dark.*` in a dark theme and SVG before PNG. A remote project's
  * files are read and written over the connection of the window it is open in, and read over the phone
  * app's connections; everywhere else it shows the icon it had when last read. On Windows a WSL
  * project's icon can be changed there too, through the distribution's share.
@@ -35,6 +34,7 @@ export interface ProjectIconSource {
   /** The project's folder on that computer. */
   path: string;
   read: (path: string) => Promise<string>;
+  detect?: (root: string) => Promise<string | null>;
   /** Identifies the connection: a read it failed is tried again on the next one. */
   connection: object;
 }
@@ -53,7 +53,11 @@ function projectFolder(root: string): { path: string; remote: Omit<ProjectIconSo
   if (session && hostSupports("fs_read_image") && remoteLocation(session.target, session.root) === root)
     return {
       path: session.root,
-      remote: { connection: session, read: (path) => call(commands.fsReadImage(path)) },
+      remote: {
+        connection: session,
+        read: (path) => call(commands.fsReadImage(path)),
+        detect: hostSupports("project_detect_icon") ? (path) => call(commands.projectDetectIcon(path)) : undefined,
+      },
     };
   const source = iconSource(root);
   return source && { path: source.path, remote: source };
@@ -151,8 +155,8 @@ export function projectIconCandidates(root: string, darkTheme: boolean): string[
   return FOLDERS.flatMap((folder) => names.map((name) => childPath(root, folder, name)));
 }
 
-/** Per `root|theme`: the icon's data URL and file; `undefined` while it loads, `null` without one. */
-const icons = new Map<string, { url: string; path: string } | null | undefined>();
+/** Per `root|theme`: only a custom icon has a path for Reset Project Icon. */
+const icons = new Map<string, { url?: string; path?: string }>();
 /** The connection an icon could not be read over, per key of {@link icons}. */
 const failed = new Map<string, object>();
 const listeners = new Set<() => void>();
@@ -174,32 +178,49 @@ function subscribe(listener: () => void): () => void {
 
 async function load(root: string, darkTheme: boolean, key: string) {
   const folder = projectFolder(root);
+  if (!folder) return;
+  const pending = {};
+  icons.set(key, pending);
+  const { remote } = folder;
   let unreadable = false;
-  for (const path of folder ? projectIconCandidates(folder.path, darkTheme) : []) {
+  const missing = (e: unknown) => {
+    unreadable ||= !isErrorKind(e, "notFound");
+    return null;
+  };
+  for (const path of projectIconCandidates(folder.path, darkTheme)) {
     // oxlint-disable-next-line no-await-in-loop -- candidates are ordered by preference; the first readable icon wins
     const url = await (
-      folder!.remote ? readRemoteIcon(path, folder!.remote.read) : callDesktop<string>("fs_read_image", { path })
-    ).catch((e: unknown) => {
-      unreadable ||= !isErrorKind(e, "notFound");
-      return null;
-    });
+      remote ? readRemoteIcon(path, remote.read) : callDesktop<string>("fs_read_image", { path })
+    ).catch(missing);
+    if (icons.get(key) !== pending) return;
     if (url) {
-      if (folder!.remote) void rememberIcon(root, url);
+      if (remote) void rememberIcon(root, url);
       icons.set(key, { url, path });
       emit();
       return;
     }
   }
+  const detected = remote
+    ? await remote.detect?.(folder.path).catch(missing)
+    : await callDesktop<string | null>("project_detect_icon", { root: folder.path }).catch(missing);
+  // Change Project Icon… may have replaced the result while detection was running.
+  if (icons.get(key) !== pending) return;
+  const url =
+    typeof detected === "string" &&
+    /^data:image\/(svg\+xml|png|x-icon|webp|gif|jpeg);base64,/.test(detected) &&
+    detected.length <= MAX_ICON_LENGTH
+      ? detected
+      : undefined;
   // A lost connection says nothing about the icon: keep the one seen last.
-  if (folder?.remote && unreadable) failed.set(key, folder.remote.connection);
-  else if (folder?.remote) void rememberIcon(root, null);
-  icons.set(key, null);
+  if (remote && unreadable && !url) failed.set(key, remote.connection);
+  else if (remote) void rememberIcon(root, url ?? null);
+  icons.set(key, { url });
   emit();
 }
 
 /** `root`'s icon if it has one (a data URL), else null; loads on first use. */
 export function useProjectIcon(root: string | null | undefined): string | null {
-  useSyncExternalStore(subscribe, () => version);
+  const revision = useSyncExternalStore(subscribe, () => version);
   const session = useRemote((s) => s.session);
   const folder = root ? projectFolder(root) : null;
   const reachable = folder !== null;
@@ -211,9 +232,8 @@ export function useProjectIcon(root: string | null | undefined): string | null {
   useEffect(() => {
     if (!unknown || (icons.has(key) && !failed.has(key))) return;
     failed.delete(key);
-    icons.set(key, undefined);
     void load(root!, key.endsWith("|dark"), key);
-  }, [unknown, root, key]);
+  }, [unknown, root, key, revision]);
   const remote = !!folder?.remote;
   useEffect(() => {
     if (remote && session) void checkWritable(session);
@@ -226,7 +246,7 @@ export function hasCustomProjectIcon(root: string): boolean {
   const folder = projectFolder(root);
   if (!folder) return false;
   const own = childPath(folder.path, ".openidea", "");
-  return [...icons].some(([key, icon]) => key.startsWith(`${root}|`) && !!icon?.path.startsWith(own));
+  return [...icons].some(([key, icon]) => key.startsWith(`${root}|`) && !!icon.path?.startsWith(own));
 }
 
 /**

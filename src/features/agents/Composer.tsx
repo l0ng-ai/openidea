@@ -880,7 +880,8 @@ export function Composer(props: ComposerProps) {
   };
 
   useEffect(() => {
-    if (props.autoFocus) viewRef.current?.focus();
+    // Arrowing onto New Task should leave focus on the tab, ready for the next arrow.
+    if (props.autoFocus && !document.activeElement?.closest('[data-agent-tabs] [role="tab"]')) viewRef.current?.focus();
   }, [props.autoFocus, id]);
 
   const focus = useAgents((s) => (s.focus?.key === id ? s.focus.seq : 0));

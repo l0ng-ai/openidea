@@ -188,6 +188,42 @@ or row data are exposed. Requests respect cancellation and the host I/O deadline
 missing or invisible tables fail, and each metadata collection is limited to 4096
 entries. Remote projects use the project's existing Database subsystem.
 
+## Database toolbar (API 1.28)
+
+`database.toolbar` adds a button to the toolbar of the Database tool window, before
+**View Options**, with the icon and title of its command. In a narrow tool window the
+buttons that do not fit are in a **More Actions** menu.
+
+```toml
+engines.openidea = "^1.28"
+
+[[contributes.commands]]
+id = "migrate"
+title = "Run Migrations…"
+icon = "database"
+
+[[contributes.menus]]
+menu = "database.toolbar"
+command = "migrate"
+```
+
+The command argument is a JSON string with the selected nodes, in the format of the
+context menus. All four lists are always present:
+
+```json
+{
+  "sources": [{ "sourceId": "pg:inventory", "name": "Inventory", "driver": "postgres", "readOnly": false }],
+  "schemas": [],
+  "tables": [],
+  "columns": []
+}
+```
+
+The `when` keys are those of `database.source.context`, `database.schema.context`,
+`database.table.context` and `database.column.context`, and `when` must hold for every
+selected node. With nothing selected, or with a folder or another object in the selection,
+the lists are empty, `databaseSelectionCount` is `0` and the other keys are `""` or unset.
+
 ## Connected discovery & SQL execution (API 1.21)
 
 With `engines.openidea = "^1.21"`, plugins can discover schemas/tables without waiting for a table context menu click and execute SQL on already-connected sources:

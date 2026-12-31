@@ -967,9 +967,13 @@ for (const [name, caret, scrolled] of [
     await openPath(page, path, `${lines.join("\n")}\n`);
     await expect(page.locator(".cm-content").first()).toBeVisible();
     await caretAt(page, caret, scrolled === "center" ? "center" : "nearest");
-    if (scrolled === "middle") await page.locator(".cm-scroller").evaluate((el) => (el.scrollTop = 1500));
-    await page.waitForTimeout(300);
     const marked = scrolled === "center" ? "value_98 " : scrolled === "middle" ? "value_80 " : "value_0 ";
+    // Moving the caret scrolls to it in a later frame, which can undo a scroll set right after it.
+    await expect(async () => {
+      if (scrolled === "middle") await page.locator(".cm-scroller").evaluate((el) => (el.scrollTop = 1500));
+      await page.waitForTimeout(300);
+      await expect(page.locator(".cm-content > .cm-line", { hasText: marked })).toHaveCount(1, { timeout: 100 });
+    }).toPass();
     const before = await lineTop(page, marked);
     const receive = (...paths: string[]) =>
       page.evaluate(async (paths) => {
