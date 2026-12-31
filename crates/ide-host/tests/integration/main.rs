@@ -80,6 +80,7 @@ mod plugin_input_method;
 mod plugin_install_set;
 mod plugin_language_features;
 mod plugin_merge_editor;
+mod plugin_net_redirects;
 mod plugin_net_start;
 mod plugin_problems_changed;
 mod plugin_project_structure;

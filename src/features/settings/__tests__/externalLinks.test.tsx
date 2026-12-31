@@ -4,7 +4,7 @@ import { useProject } from "@/platform/project";
 import { PageContext } from "../components/context";
 import { DEFAULT_SETTINGS } from "../model/schema";
 import { openSettings, stagedValue, useSettingsDialog } from "../model/staging";
-import { ExternalLinks } from "../pages/execution";
+import { BuiltInServer, ExternalLinks } from "../pages/execution";
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/platform/ipc")>();
@@ -14,10 +14,12 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 const pageId = "build.debugger";
 const contexts = { global: { pageId, scope: "global" }, project: { pageId, scope: "project" } } as const;
 const key = "debugger.allowExternalLinks";
+const serverKey = "debugger.builtInServerEnabled";
 
 function show(scope: "global" | "project") {
   render(
     <PageContext.Provider value={contexts[scope]}>
+      <BuiltInServer />
       <ExternalLinks />
     </PageContext.Provider>,
   );
@@ -34,11 +36,20 @@ afterEach(() => {
 
 it("stages the global switch until Apply", () => {
   show("global");
-  const toggle = screen.getByRole("checkbox");
+  const toggle = screen.getByRole("checkbox", { name: "Allow external applications to open links" });
   expect(toggle).toBeChecked();
   fireEvent.click(toggle);
   expect(stagedValue(useSettingsDialog.getState(), "global", key)).toBe(false);
   expect(useProject.getState().settings?.debugger?.allowExternalLinks).toBe(true);
+});
+
+it("turns off the built-in server, and the links that need it", () => {
+  show("global");
+  const links = screen.getByRole("checkbox", { name: "Allow external applications to open links" });
+  expect(links).toBeEnabled();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Enable built-in server" }));
+  expect(stagedValue(useSettingsDialog.getState(), "global", serverKey)).toBe(false);
+  expect(links).toBeDisabled();
 });
 
 it("does not offer a per-project override", () => {

@@ -101,6 +101,20 @@ A file of an open project opens right away. For any other file, OpenIDEA shows i
 
 A link can also [open a project folder on an SSH host](/en/guide/remote/ssh#open-from-a-link-or-a-terminal).
 
+## Built-in server
+
+While OpenIDEA runs, it listens on this machine only, starting at port 63342. A request opens a file of an open project at a line:
+
+```bash
+curl http://127.0.0.1:63342/api/file/src/main/java/com/example/App.java:42
+```
+
+OpenIDEA asks before it opens the file. You can allow a web page for as long as OpenIDEA runs; an app or a script is asked about each time.
+
+A script can skip the question by sending the token of the current run in the `X-OpenIDEA-Token` header. OpenIDEA writes the token and the port to `built-in-server.json` in its local data folder, readable only by you.
+
+To turn the server off or change its port, open **Settings › Build, Execution, Deployment › Debugger** and look under **Built-in Server**. Previews in a browser keep working without it.
+
 ## Other command-line tools
 
 - `openidea-server` runs OpenIDEA's backend on a remote machine for remote development. See [openidea-server](/en/guide/remote/server).

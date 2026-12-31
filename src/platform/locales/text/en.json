@@ -2081,6 +2081,7 @@
   "Could not load earlier commits": "Could not load earlier commits",
   "Could not load ignored files": "Could not load ignored files",
   "Could not load issue": "Could not load issue",
+  "Could not load local changes": "Could not load local changes",
   "Could not load this view": "Could not load this view",
   "Could not load package information from PyPI.": "Could not load package information from PyPI.",
   "Could not load providers.": "Could not load providers.",
@@ -4166,6 +4167,7 @@
   "Local branch decoration": "Local branch decoration",
   "Local branch has commits not on the remote branch": "Local branch has commits not on the remote branch",
   "Local changes prevented switching branches": "Local changes prevented switching branches",
+  "Local changes were reloaded. Review the commit selection and try again.": "Local changes were reloaded. Review the commit selection and try again.",
   "Local changes were restored with conflicts. A copy stays on the Shelf.": "Local changes were restored with conflicts. A copy stays on the Shelf.",
   "Local limits apply on this machine and are re-applied on start or rebuild without editing devcontainer.json.": "Local limits apply on this machine and are re-applied on start or rebuild without editing devcontainer.json.",
   "Local override": "Local override",
@@ -10806,5 +10808,9 @@
   "'long' literal {0} ends with lowercase 'l'": "'long' literal {0} ends with lowercase 'l'",
   "Replace 'l' with 'L'": "Replace 'l' with 'L'",
   "Reports a 'long' literal that ends with a lowercase 'l', such as '100l', since the letter is easily read as the digit one. Alt+Enter offers 'Replace 'l' with 'L'', which writes '100L'. The check reads only the syntax tree.": "Reports a 'long' literal that ends with a lowercase 'l', such as '100l', since the letter is easily read as the digit one. Alt+Enter offers 'Replace 'l' with 'L'', which writes '100L'. The check reads only the syntax tree.",
+  "Enable built-in server": "Enable built-in server",
+  "Lets web pages and other apps on this computer open files and links in OpenIDEA. It asks for confirmation first.": "Lets web pages and other apps on this computer open files and links in OpenIDEA. It asks for confirmation first.",
+  "an external web page": "an external web page",
+  "an app on this computer": "an app on this computer",
   "Show subagents": "Show subagents"
 }

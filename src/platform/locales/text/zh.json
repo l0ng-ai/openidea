@@ -3335,6 +3335,7 @@
   "Could not load earlier commits": "无法加载更早的提交",
   "Could not load ignored files": "无法加载已忽略文件",
   "Could not load issue": "无法加载议题",
+  "Could not load local changes": "无法加载本地更改",
   "Could not load this view": "无法加载此视图",
   "Could not load package information from PyPI.": "无法从 PyPI 加载软件包信息。",
   "Could not load providers.": "无法加载模型提供商。",
@@ -7000,6 +7001,7 @@
   "Local branch decoration": "本地分支装饰",
   "Local branch has commits not on the remote branch": "本地分支包含远程分支上没有的提交",
   "Local changes prevented switching branches": "本地更改阻止了切换分支",
+  "Local changes were reloaded. Review the commit selection and try again.": "本地更改已重新加载。请检查提交选择后重试。",
   "Local changes were restored with conflicts. A copy stays on the Shelf.": "恢复本地更改时发生冲突。副本已保留在搁置区。",
   "Local checkout": "当前工作区",
   "Local data directory": "本地数据目录",
@@ -17522,5 +17524,9 @@
   "'long' literal {0} ends with lowercase 'l'": "'long' 字面量 {0} 以小写 'l' 结尾",
   "Replace 'l' with 'L'": "将 'l' 替换为 'L'",
   "Reports a 'long' literal that ends with a lowercase 'l', such as '100l', since the letter is easily read as the digit one. Alt+Enter offers 'Replace 'l' with 'L'', which writes '100L'. The check reads only the syntax tree.": "报告以小写 'l' 结尾的 'long' 字面量，例如 '100l'，因为该字母很容易被看成数字一。Alt+Enter 提供“将 'l' 替换为 'L'”，把它写成 '100L'。此检查只读取语法树。",
+  "Enable built-in server": "启用内置服务器",
+  "Lets web pages and other apps on this computer open files and links in OpenIDEA. It asks for confirmation first.": "允许网页和本机上的其他应用在 OpenIDEA 中打开文件和链接，打开前会先询问你。",
+  "an external web page": "外部网页",
+  "an app on this computer": "本机上的应用",
   "Show subagents": "显示子智能体"
 }

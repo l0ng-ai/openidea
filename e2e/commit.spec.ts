@@ -156,6 +156,52 @@ test("the Commit badge clears after committing even when branch information fail
   await expect(badge).toHaveText("1");
 });
 
+test("a failed status read blocks Commit until Retry lists the changes again", async ({ workbench: page }) => {
+  await stubRepository(page);
+  await page.keyboard.press("Meta+k");
+  const panel = page.getByRole("region", { name: "Commit", exact: true });
+  const commit = panel.getByRole("button", { name: "Commit", exact: true });
+  const message = panel.getByRole("textbox", { name: "Commit message" });
+  const file = panel.getByRole("checkbox", { name: "Include build.gradle.kts in commit" });
+  await message.fill("Return order DTOs from create");
+  await expect(commit).toBeEnabled();
+  await page.evaluate(() => {
+    const h = window.__ipc.handlers;
+    const read = h.vcs_status!;
+    let denied = true;
+    h.vcs_status = (args) => {
+      if (denied) throw { kind: "internal", message: "Permission denied", data: null };
+      return read(args);
+    };
+    h.allow_status = () => {
+      denied = false;
+    };
+  });
+
+  await commit.click();
+  const banner = panel.getByRole("status", { name: "Could not load local changes" });
+  await expect(banner).toBeVisible();
+  await expect(commit).toBeDisabled();
+  await expect(panel.getByRole("button", { name: "Commit and Push…" })).toBeDisabled();
+  await message.press("Meta+Enter");
+  await file.press("Meta+Enter");
+  await expect(message).toHaveText("Return order DTOs from create");
+  await expect(file).toBeChecked();
+
+  await banner.getByRole("button", { name: "Retry" }).click();
+  await expect(banner.getByRole("button", { name: "Retry" })).toBeEnabled();
+  await expect(commit).toBeDisabled();
+  expect(await ipcCalls(page, "vcs_commit")).toHaveLength(0);
+
+  await page.evaluate(() => window.__ipc.handlers.allow_status!({}));
+  await banner.getByRole("button", { name: "Retry" }).click();
+  await expect(banner).toBeHidden();
+  await expect(file).toBeChecked();
+  await message.press("Meta+Enter");
+  await expect(page.getByText(/1 file committed: Return order DTOs from create/)).toBeVisible();
+  expect(await ipcCalls(page, "vcs_commit")).toHaveLength(1);
+});
+
 test("commit options align author fields and keep the date editable in a narrow dialog", async ({
   workbench: page,
 }) => {

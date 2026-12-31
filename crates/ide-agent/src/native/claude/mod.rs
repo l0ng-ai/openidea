@@ -31,9 +31,9 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use translate::{Translator, Update};
 
-use crate::SESSION_STATE_UPDATE;
 use crate::provider::ProviderSpec;
 use crate::security;
+use crate::{AgentSubagentType, SESSION_STATE_UPDATE, SUBAGENT_TYPES_UPDATE};
 
 /// How long the CLI gets to answer a control request.
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -98,16 +98,17 @@ pub(crate) fn connect_remote(
     Ok(super::serve(shim, client))
 }
 
-/// What discovery found: ACP `availableCommands`, `configOptions` for the configured model,
-/// and each model's settings (effort, ultracode) by model value.
+/// What discovery found: ACP `availableCommands`, the subagents, `configOptions` for the
+/// configured model, and each model's settings (effort, ultracode) by model value.
 pub(crate) struct Discovered {
     pub commands: Vec<Value>,
+    pub subagent_types: Vec<AgentSubagentType>,
     pub options: Value,
     pub settings: Vec<(String, Vec<Value>)>,
 }
 
-/// Discover the slash commands and the model, mode, effort and ultracode options without a
-/// prompt, ACP session, or pending session file.
+/// Discover the slash commands, the subagents and the model, mode, effort and ultracode options
+/// without a prompt, ACP session, or pending session file.
 pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discovered, String> {
     tokio::time::timeout(DISCOVER_TIMEOUT, async move {
         let spec = tokio::task::spawn_blocking(move || {
@@ -165,6 +166,7 @@ pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discove
         settings.no_bypass = no_bypass;
         Ok(Discovered {
             commands: settings.commands.clone(),
+            subagent_types: settings.subagent_types.clone(),
             options: settings.options(),
             settings: settings.settings_by_model(),
         })
@@ -1231,17 +1233,27 @@ impl Session {
         Ok(())
     }
 
+    /// Reports the slash commands and the subagents.
     fn announce_commands(self: &Arc<Self>) {
         let me = self.clone();
         // After the response that makes the session known.
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(20)).await;
-            let commands = me.st.lock().settings.commands.clone();
+            let (commands, subagent_types) = {
+                let st = me.st.lock();
+                (st.settings.commands.clone(), st.settings.subagent_types.clone())
+            };
             if let Some(shim) = me.shim() {
-                shim.notify(vec![Update {
-                    session: me.id.clone(),
-                    update: json!({ "sessionUpdate": "available_commands_update", "availableCommands": commands }),
-                }]);
+                shim.notify(vec![
+                    Update {
+                        session: me.id.clone(),
+                        update: json!({ "sessionUpdate": "available_commands_update", "availableCommands": commands }),
+                    },
+                    Update {
+                        session: me.id.clone(),
+                        update: json!({ "sessionUpdate": SUBAGENT_TYPES_UPDATE, "subagentTypes": subagent_types }),
+                    },
+                ]);
             }
         });
     }
