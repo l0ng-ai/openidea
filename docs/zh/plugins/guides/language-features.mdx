@@ -385,7 +385,18 @@ path = "snippets/sql.json"
 
 `prefix` 和 `body` 可以是字符串或字符串数组（body 各行以换行连接）。`$1`、`${1:default}` 和结尾的 `$0`
 会成为联动的实时模板字段；`\$` 表示字面量美元符号。嵌套在另一个默认值中的占位符（`${1:range(${2:n})}`）
-按其文本插入，`${1|a,b|}` 默认取第一个选项，`${0:text}` 是最后一个字段。片段会出现在补全中，可按 Tab 展开，并以只读形式按插件分组列在
+按其文本插入，`${1|a,b|}` 默认取第一个选项，`${0:text}` 是最后一个字段。
+
+展开片段时会填入以下 VS Code 变量，它们也可以用在占位符的默认值中（`${1:$TM_FILENAME_BASE}`）：
+
+- `TM_FILENAME`、`TM_FILENAME_BASE`、`TM_DIRECTORY`、`TM_FILEPATH` 和 `CLIPBOARD`
+- `CURRENT_YEAR`、`CURRENT_YEAR_SHORT`、`CURRENT_MONTH`、`CURRENT_MONTH_NAME`、`CURRENT_MONTH_NAME_SHORT`、
+  `CURRENT_DATE`、`CURRENT_DAY_NAME`、`CURRENT_DAY_NAME_SHORT`、`CURRENT_HOUR`、`CURRENT_MINUTE` 和 `CURRENT_SECOND`
+- `TM_SELECTED_TEXT`，始终为空，因此 `${TM_SELECTED_TEXT:$1}` 等同于 `$1`
+
+剪贴板为空时，`${CLIPBOARD:text}` 插入 `text`，其中的占位符按其文本插入。`$` 后的其他名称以及 `${TM_FILENAME/a/b/}` 这样的转换会原样插入。
+
+片段会出现在补全中，可按 Tab 展开，并以只读形式按插件分组列在
 **设置 › 编辑器 › 实时模板** 中。不需要代码或权限。限制：每个文件 1 MiB、1,000 个条目、每条 32 个前缀、每个 body 64 KiB。
 
 ## 测试

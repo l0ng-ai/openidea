@@ -42,6 +42,9 @@ import {
   templateEditorExtension,
   templatesAt,
 } from "../editor";
+import { templateFunctions } from "../editorContext";
+import { expandTemplate } from "../live/model";
+import { snippetTemplates } from "../live/snippets";
 import { templateDoc } from "../target";
 import { promptAbbreviation } from "../emmet/abbreviationPrompt";
 import { loadEmmet } from "../emmet/model";
@@ -50,6 +53,7 @@ import { userNameFromPath } from "../userName";
 import { closeChooser, useChooser } from "../popup/store";
 import { lspDoc } from "@/editor/lsp/lsp";
 import { useProject } from "@/platform/project";
+import { addContributedSnippets } from "@/workbench/contributions";
 import type { Settings } from "@/platform/ipc";
 import { setInvokeRoute } from "@/platform/tauriCore";
 import { completionExtension } from "@/editor/lsp/completion";
@@ -366,6 +370,70 @@ describe("Tab expansion", () => {
       vi.unstubAllGlobals();
       removeTemplate(id);
     }
+  });
+
+  it("fills the variables of a plugin snippet", async () => {
+    const off = addContributedSnippets([
+      {
+        id: "plugin-snippet:test:vars:0",
+        pluginName: "Plugin",
+        language: "typescript",
+        prefixes: ["head"],
+        body: "// $TM_FILENAME $CLIPBOARD\n${1:$TM_FILENAME_BASE}",
+        description: "File header",
+      },
+    ]);
+    const readText = vi.fn(async () => "copied");
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { readText } });
+    try {
+      const v = await editor("typescript", "head");
+      const file = v.state.facet(templateDoc).path.split("/").pop()!;
+      expect(readText).not.toHaveBeenCalled();
+      expect(tab(v)).toBe(true);
+      const base = file.replace(/\.\w+$/, "");
+      await vi.waitFor(() => expect(v.state.doc.toString()).toBe(`// ${file} copied\n${base}`));
+      const { from, to } = v.state.selection.main;
+      expect(v.state.sliceDoc(from, to)).toBe(base);
+      expect(base).not.toBe("");
+    } finally {
+      vi.unstubAllGlobals();
+      off();
+    }
+  });
+
+  it.each([
+    ["run(${1:$CLIPBOARD}) $0", "docker run \\", "run(docker run \\) "],
+    ["[${1:$CLIPBOARD}]{$2}", "C:\\dir\\", "[C:\\dir\\]{}"],
+    ["$CLIPBOARD{$1}", "a\\", "a\\{}"],
+    ["$2 ${1:$CLIPBOARD}", "a\\", " a\\"],
+    ["(${1:$CLIPBOARD})", "{\n  a\n}", "({\n  a\n})"],
+  ])("expands %s with a clipboard that needs care", async (body, clipboard, expected) => {
+    const snippetOf = { id: "plugin-snippet:test:c:0", pluginName: "Plugin", language: "typescript", description: "" };
+    const off = addContributedSnippets([{ ...snippetOf, prefixes: ["care"], body }]);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { readText: async () => clipboard } });
+    try {
+      const v = await editor("typescript", "care");
+      expect(tab(v)).toBe(true);
+      await vi.waitFor(() => expect(v.state.doc.toString()).toBe(expected));
+    } finally {
+      vi.unstubAllGlobals();
+      off();
+    }
+  });
+
+  it("names an unsaved file without its scheme", () => {
+    const state = EditorState.create({ doc: "" });
+    const fns = templateFunctions({ state, pos: 0, path: "untitled:Untitled-1", language: "typescript" });
+    const body = "[$TM_FILENAME] [$TM_FILENAME_BASE] [$TM_FILEPATH] [$TM_DIRECTORY]";
+    const [template] = snippetTemplates({
+      id: "i",
+      pluginName: "Plugin",
+      language: "typescript",
+      prefixes: ["p"],
+      body,
+      description: "",
+    });
+    expect(expandTemplate(template!, { fns }).preview).toBe("[Untitled-1] [Untitled-1] [Untitled-1] []");
   });
 
   it("expands $user$ from a home-style path with either separator", async () => {

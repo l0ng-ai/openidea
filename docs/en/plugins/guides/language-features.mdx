@@ -429,7 +429,21 @@ path = "snippets/sql.json"
 `prefix` and `body` take a string or an array of strings (body lines join with newlines).
 `$1`, `${1:default}` and a final `$0` become linked live-template fields; `\$` is a literal
 dollar. A placeholder inside another one's default (`${1:range(${2:n})}`) is inserted as its
-text, `${1|a,b|}` starts with its first choice, and `${0:text}` is the last field. Snippets show in completion, expand with Tab, and are listed read-only under
+text, `${1|a,b|}` starts with its first choice, and `${0:text}` is the last field.
+
+These VS Code variables are filled in when the snippet expands, also inside a placeholder's default
+(`${1:$TM_FILENAME_BASE}`):
+
+- `TM_FILENAME`, `TM_FILENAME_BASE`, `TM_DIRECTORY`, `TM_FILEPATH` and `CLIPBOARD`
+- `CURRENT_YEAR`, `CURRENT_YEAR_SHORT`, `CURRENT_MONTH`, `CURRENT_MONTH_NAME`,
+  `CURRENT_MONTH_NAME_SHORT`, `CURRENT_DATE`, `CURRENT_DAY_NAME`, `CURRENT_DAY_NAME_SHORT`,
+  `CURRENT_HOUR`, `CURRENT_MINUTE` and `CURRENT_SECOND`
+- `TM_SELECTED_TEXT`, which is always empty, so `${TM_SELECTED_TEXT:$1}` is `$1`
+
+`${CLIPBOARD:text}` inserts `text` when the clipboard is empty; a placeholder in it is inserted as its text. Any other name after a `$`, and a
+transform such as `${TM_FILENAME/a/b/}`, is inserted as written.
+
+Snippets show in completion, expand with Tab, and are listed read-only under
 **Settings › Editor › Live Templates**, grouped by plugin. No code or capability is needed.
 Limits: 1 MiB per file, 1,000 entries, 32 prefixes per entry, 64 KiB per body.
 
