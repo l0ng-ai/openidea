@@ -29,6 +29,7 @@ import { useProject } from "@/platform/project";
 import { Button, Dialog, Icon, IconButton, Input, Select, Spinner, T, Tabs, Toolbar } from "@/ui";
 import type { EditorInput } from "@/workbench/contributions";
 import { executionMarks, trackExecution } from "./executionMarks";
+import { useFloatingPager } from "./floatingPager";
 import { Grid } from "./Grid";
 import { jdbcProfileOption, JdbcDriverProfiles, useJdbcDrivers } from "./JdbcDriverProfiles";
 import { sourceLabel, targetOf } from "./model";
@@ -311,6 +312,7 @@ function readDraft(key: string) {
 
 export function WorkspaceEditor({ input }: { input: EditorInput }) {
   const t = useTx();
+  const [pagerRef, pagerRoom] = useFloatingPager();
   const storageKey = "openidea." + input.key;
   const [draft] = useState(() => readDraft(storageKey));
   const sources = useDatabase((state) => state.sources);
@@ -712,9 +714,10 @@ export function WorkspaceEditor({ input }: { input: EditorInput }) {
                     rowCount={Math.min(PAGE_SIZE, result.data.rows.length - start)}
                     firstRowNumber={first}
                     value={(row, col) => result.data.rows[start + row]?.[col] ?? null}
+                    endRoom={pagerRoom}
                   />
                 </div>
-                <div className={dbStyles.pagerDock}>
+                <div ref={pagerRef} className={dbStyles.pagerFloat}>
                   <Toolbar className={dbStyles.resultPager} aria-label={t("Result pages")}>
                     {result.data.rows.length > PAGE_SIZE ? (
                       <>

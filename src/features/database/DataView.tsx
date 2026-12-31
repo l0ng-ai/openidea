@@ -13,6 +13,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -37,6 +38,7 @@ import {
   T,
   type MenuItem,
 } from "@/ui";
+import { useFloatingPager } from "./floatingPager";
 import { EXPORT_FORMATS, SQL_FORMATS, exportData, selectionWhere, type ExportData, type ExportFormat } from "./export";
 import {
   boundRange,
@@ -384,6 +386,7 @@ export interface DataSearch {
 
 export function DataView(props: DataViewProps) {
   const { columns, rowCount, value, fixedRows = rowCount, panel, onPanelChange } = props;
+  const [pagerRef, pagerRoom] = useFloatingPager();
   const columnKey = columns.map((c) => c.name).join("\u0000");
   // Filter and sort belong to a column set: another one (a re-run query) starts without them.
   const [shaping, setShaping] = useState<Shaping>({ key: columnKey, filter: new Map(), sort: null });
@@ -585,7 +588,10 @@ export function DataView(props: DataViewProps) {
             onClose={() => onSearchOpenChange?.(false)}
           />
         )}
-        <div className={clsx(styles.fill, styles.gridHost)}>
+        <div
+          className={clsx(styles.fill, styles.gridHost)}
+          style={pagerRoom ? ({ "--grid-end-room": `${pagerRoom}px` } as CSSProperties) : undefined}
+        >
           <Grid
             isMatch={test ? (r, c) => matchSet.has(`${r}:${c}`) : undefined}
             currentMatch={currentMatch}
@@ -643,6 +649,7 @@ export function DataView(props: DataViewProps) {
             initialScrollLeft={props.initialScrollLeft}
             onHorizontalScroll={props.onHorizontalScroll}
             onReachEnd={!order ? props.onReachEnd : undefined}
+            endRoom={pagerRoom}
           />
           {filter.size > 0 && (
             <div className={styles.filterPill} role="status">
@@ -653,7 +660,11 @@ export function DataView(props: DataViewProps) {
             </div>
           )}
         </div>
-        {props.pager && <div className={styles.pagerDock}>{props.pager}</div>}
+        {props.pager && (
+          <div ref={pagerRef} className={styles.pagerFloat}>
+            {props.pager}
+          </div>
+        )}
       </SplitPanel>
       {filterAt && (
         <FilterPopup

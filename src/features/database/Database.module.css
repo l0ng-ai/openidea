@@ -1408,7 +1408,8 @@
 .filterPill {
   position: absolute;
   right: 12px;
-  bottom: 12px;
+  /* Above the floating pager, where there is one. */
+  bottom: calc(12px + var(--grid-end-room, 0px));
   display: flex;
   gap: var(--space-2);
   align-items: center;
@@ -1974,6 +1975,7 @@
 
 /* The grid beside the Record / Value / Aggregates panel, under its search bar. */
 .dataMain {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -2013,12 +2015,16 @@
   background: var(--bg-text-search-result-current);
 }
 
-.pagerDock {
-  flex: none;
+/* IDEA's floating pager: over the bottom of the grid, which leaves room for it after its last row
+   (`useFloatingPager`). Above the grid's header, which a very short grid would otherwise draw over it. */
+.pagerFloat {
+  position: absolute;
+  inset: auto 0 var(--space-3);
+  z-index: 2;
   display: flex;
   justify-content: center;
-  padding: var(--space-1) var(--space-2) var(--space-2);
-  background: var(--bg-editor);
+  padding: 0 var(--space-2);
+  pointer-events: none;
 }
 .resultPager {
   display: flex;
@@ -2035,6 +2041,7 @@
   font-size: var(--fs-small);
   box-shadow: var(--shadow-popup, none);
   white-space: nowrap;
+  pointer-events: auto;
 }
 .resultPagerRange {
   padding: 0 6px;
