@@ -1,13 +1,15 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useProject } from "@/platform/project";
-import { PageContext } from "../components/context";
+import { PageContext, type PageContextValue } from "../components/context";
 import { applySettings, openSettings, stagedValue, useSettingsDialog, type PersistDeps } from "../model/staging";
 import { OptionsPage } from "../pages/OptionsPage";
 import type { Settings } from "@/platform/ipc";
 
 import { DEFAULT_SETTINGS, setAt, validateSettings } from "../model/schema";
 import { TOOLS_PAGES } from "../pages/tools";
+
+const MOBILE_PAIRING_CONTEXT: PageContextValue = { pageId: "tools.mobilePairing", scope: "global" };
 
 afterEach(cleanup);
 
@@ -39,7 +41,7 @@ describe("mobile pairing custom relay checkbox", () => {
     useProject.setState({ settings: current, project: null });
     openSettings(page.id);
     render(
-      <PageContext.Provider value={{ pageId: page.id, scope: "global" }}>
+      <PageContext.Provider value={MOBILE_PAIRING_CONTEXT}>
         <OptionsPage spec={page} />
       </PageContext.Provider>,
     );

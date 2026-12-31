@@ -1462,6 +1462,22 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn mobile_custom_relay_checkbox_persists_and_legacy_settings_stay_off() {
+        let config = tempfile::tempdir().unwrap();
+        std::fs::write(config.path().join("settings.toml"), "[mobile]\nrelayUrls = \"https://relay.example.net\"\n")
+            .unwrap();
+        let store = SettingsStore::load(config.path(), None);
+        assert!(!store.effective().mobile.use_only_custom_relays);
+        assert_eq!(store.effective().mobile.relay_urls, "https://relay.example.net");
+        store.set(SettingsScope::Global, "mobile.useOnlyCustomRelays", serde_json::json!(true)).unwrap();
+        assert!(SettingsStore::load(config.path(), None).effective().mobile.use_only_custom_relays);
+        store.set(SettingsScope::Global, "mobile.useOnlyCustomRelays", serde_json::json!(false)).unwrap();
+        let restored = SettingsStore::load(config.path(), None).effective().mobile;
+        assert!(!restored.use_only_custom_relays);
+        assert_eq!(restored.relay_urls, "https://relay.example.net");
+    }
+
+    #[test]
     fn a_reader_reads_each_project_as_its_own_store_would() {
         let tmp = tempfile::tempdir().unwrap();
         let config = tmp.path().join("config");
@@ -2996,22 +3012,6 @@ servers = [{ id = "dev", name = "Preview", sshConfig = "ci" }]
             Hidden
         );
         assert_eq!(std::fs::read_to_string(&global_file).unwrap(), legacy);
-    }
-
-    #[test]
-    fn mobile_custom_relay_checkbox_persists_and_legacy_settings_stay_off() {
-        let config = tempfile::tempdir().unwrap();
-        std::fs::write(config.path().join("settings.toml"), "[mobile]\nrelayUrls = \"https://relay.example.net\"\n")
-            .unwrap();
-        let store = SettingsStore::load(config.path(), None);
-        assert!(!store.effective().mobile.use_only_custom_relays);
-        assert_eq!(store.effective().mobile.relay_urls, "https://relay.example.net");
-        store.set(SettingsScope::Global, "mobile.useOnlyCustomRelays", serde_json::json!(true)).unwrap();
-        assert!(SettingsStore::load(config.path(), None).effective().mobile.use_only_custom_relays);
-        store.set(SettingsScope::Global, "mobile.useOnlyCustomRelays", serde_json::json!(false)).unwrap();
-        let restored = SettingsStore::load(config.path(), None).effective().mobile;
-        assert!(!restored.use_only_custom_relays);
-        assert_eq!(restored.relay_urls, "https://relay.example.net");
     }
 
     #[test]
