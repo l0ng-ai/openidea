@@ -111,6 +111,14 @@ Right-click a link and choose **Copy Link Address** to copy its URL; **Copy** co
 
 To continue with another installed agent, use **Choose Agent for Next Message** in the composer. Choose the incoming agent’s model, effort, and other supported settings before sending your message. If a turn is running, your message waits for it to finish. The new agent works in the same directory and receives the first request, recent messages, and tool names and outcomes within a size limit. Reattach any files or images the new agent needs.
 
+### Subagents
+
+An agent can start subagents of its own while it works; Claude Code, Codex and OpenCode do. OpenIDEA lists the ones still working under the task that started it in the Agents tool window, indented behind a guide line, with a status of its own and the same icons and colours as a task. A row goes away when its subagent ends; a finished subagent stays as the parent row while a subagent it started still works.
+
+A subagent is not a task of its own. It cannot be pinned, put in a group, dragged, archived, found as its own row in **Search Everywhere**, or deleted alone; it goes when its task goes. The button left of the context-window meter in the message box opens the task's subagents above the input, finished ones included; clicking one opens it in a tab when conversations open in the editor, and in place in the tool window.
+
+A subagent's page shows the conversation it had, read-only, and takes no messages: a back button at its foot returns to the conversation it came from, and out of a subagent's own tab to its task. A card in a parent's conversation opens it the same way, read-only too. Agents that keep a subagent's session inside the task's own record and those that keep it in a file of its own are both listed.
+
 ### Permissions
 
 When an agent wants to run a command or call a tool that needs approval, the task shows the request and is listed as **Needs Input**. Choose one of the options the agent offers, such as **Allow Once**, **Allow for This Session**, **Always Allow**, **Decline**, **Always Decline** or **Decline and Stop**. Many agents also have a mode picker that approves edits or everything automatically; use it with care. Codex's **Auto review** mode keeps the workspace sandbox of **Workspace access**, but Codex's reviewer agent answers its requests to go beyond it instead of asking you.
@@ -162,6 +170,8 @@ At the right end of the tabs, **+** starts a new draft and the clock (**Agent Se
 A task's context menu has **Open**, **Rename…**, **Open in Terminal**, **Copy to a New Task**, **Pin** / **Unpin**, **Move to Group**, **Archive** / **Unarchive** and **Delete…**. Deleting a worktree task also removes its worktree.
 
 Pinned tasks sit above every group. **Move to Group** puts a task in a group of your own, and so does dropping it on a group header; **New Group…** in the tool window's options menu (⋯) creates an empty one, and a group's own menu renames or removes it. Groups and pins are kept per project.
+
+A task that started subagents lists the ones still working under it, indented behind a guide line, so dozens of finished ones never push the other tasks out of view. They are not tasks of their own: no pin, group, drag, archive, own search result or own **Delete…**, and New Task never starts one. A chevron on the task's row hides or shows them, and clicking one opens its page.
 
 Tasks are saved per project and survive restarts. When the agent supports resuming sessions, the conversation continues where it left off on the next message; such an agent is also stopped after five idle minutes by default and started again when you send the next message. Adjust **Settings › Agents › General › Stop idle resumable agents after** (`agents.idleReleaseMinutes` in global `settings.toml`, 0 to 1440; `0` disables idle release) to keep idle agents running longer.
 

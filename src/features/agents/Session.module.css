@@ -2356,6 +2356,13 @@
   color: var(--fg-muted);
 }
 
+/* The way out of a subagent's read-only page, at the foot where the composer would be. */
+.subagentFooter {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--space-2) var(--space-2);
+}
 .subagentStrip {
   display: flex;
   flex-wrap: wrap;

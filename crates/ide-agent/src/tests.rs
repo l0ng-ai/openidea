@@ -18328,6 +18328,108 @@ async fn session_close_is_sent_on_archive_and_delete_when_supported() {
     mgr.shutdown();
 }
 
+/// A task that ran a subagent, ended, waiting for the subagent's permission request to be answered.
+async fn task_with_a_subagent(mgr: &AgentManager, provider: &str) -> AgentTask {
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("delegate"),
+            provider: provider.into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(mgr, &task.id, AgentStatus::NeedsInput).await;
+    let id = mgr
+        .entries(&task.id, None)
+        .unwrap()
+        .into_iter()
+        .find_map(|e| match e {
+            AgentEntry::Permission { id, .. } => Some(id),
+            _ => None,
+        })
+        .expect("the subagent's permission request");
+    mgr.respond(&task.id, id, Some("yes".into())).unwrap();
+    wait_for(mgr, &task.id, AgentStatus::Ready).await;
+    task
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_snapshots_the_subagents_it_started() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let task = task_with_a_subagent(&mgr, "claude").await;
+
+    let snap = mgr.task_snapshot(&task.id).unwrap();
+    assert_eq!(snap.subagents.len(), 1);
+    assert_eq!(snap.subagents[0].id, "c1");
+    assert_eq!(snap.subagents[0].title.as_deref(), Some("Explore"));
+    assert_eq!(snap.subagents[0].status, AgentSubagentStatus::Done);
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_task_lists_its_subagents_without_reading_its_conversation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = task_with_a_subagent(&mgr, "claude").await;
+    shut_down(&mgr, &agent).await;
+
+    let restored = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let snap = restored.task_snapshot(&task.id).unwrap();
+    assert_eq!(snap.subagents.len(), 1, "the saved header lists the subagent");
+    assert_eq!(snap.subagents[0].title.as_deref(), Some("Explore"));
+    assert!(!restored.task(&task.id).unwrap().state.lock().history.is_loaded());
+    // Reading the conversation still finds the same subagent.
+    assert!(!restored.entries(&task.id, None).unwrap().is_empty());
+    restored.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_stops_the_subagents_of_the_turn_it_interrupted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let summary = |status| {
+        Box::new(vec![AgentSubagentSummary {
+            id: "c1".into(),
+            parent: None,
+            title: Some("Explore".into()),
+            description: None,
+            status,
+            error: None,
+            activity: None,
+            model: None,
+            started_ms: 1.0,
+            ended_ms: None,
+            cancellable: true,
+        }])
+    };
+    let mut restarted = task.clone();
+    restarted.status = AgentStatus::Running;
+    restarted.subagents = summary(AgentSubagentStatus::Running);
+    restarted.normalize_after_restart(false);
+    assert_eq!(restarted.subagents[0].status, AgentSubagentStatus::Cancelled);
+    assert!(restarted.subagents[0].ended_ms.is_some(), "it stopped when the turn did");
+    assert!(!restarted.subagents[0].cancellable);
+
+    // A worker that still owns the task kept its subagents working.
+    let mut live = task.clone();
+    live.subagents = summary(AgentSubagentStatus::Running);
+    live.normalize_after_restart(true);
+    assert_eq!(live.subagents[0].status, AgentSubagentStatus::Running);
+    mgr.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn v2_session_resume_sends_replay_from_and_initial_config_options() {
     let tmp = tempfile::tempdir().unwrap();

@@ -7092,6 +7092,51 @@ export type AgentSubagentStatus = "running" |
 /**  One of its requests (a permission) waits for an answer. */
 "needsInput" | "done" | "cancelled" | "failed";
 
+/**  A subagent a task started, for lists that must not load its conversation (the task tree). */
+export type AgentSubagentSummary = AgentSubagentSummary_Serialize | AgentSubagentSummary_Deserialize;
+
+/**  A subagent a task started, for lists that must not load its conversation (the task tree). */
+export type AgentSubagentSummary_Deserialize = {
+	/**  The subagent's session id. */
+	id: string,
+	/**  The session it belongs to: another subagent's id, or `None` for the task's own session. */
+	parent: string | null,
+	title: string | null,
+	description: string | null,
+	status: AgentSubagentStatus,
+	error: string | null,
+	/**  Title of its latest tool call. */
+	activity: string | null,
+	/**  The model it runs on, as its agent reports it. */
+	model?: string | null,
+	startedMs: number | null,
+	/**  When it last stopped working; `None` while it works. */
+	endedMs: number | null,
+	/**  Its turn has not ended: it can still be stopped. */
+	cancellable: boolean,
+};
+
+/**  A subagent a task started, for lists that must not load its conversation (the task tree). */
+export type AgentSubagentSummary_Serialize = {
+	/**  The subagent's session id. */
+	id: string,
+	/**  The session it belongs to: another subagent's id, or `None` for the task's own session. */
+	parent: string | null,
+	title: string | null,
+	description: string | null,
+	status: AgentSubagentStatus,
+	error: string | null,
+	/**  Title of its latest tool call. */
+	activity: string | null,
+	/**  The model it runs on, as its agent reports it. */
+	model?: string | null,
+	startedMs: number | null,
+	/**  When it last stopped working; `None` while it works. */
+	endedMs: number | null,
+	/**  Its turn has not ended: it can still be stopped. */
+	cancellable: boolean,
+};
+
 /**  A swarm's roster and state, without its posts. */
 export type AgentSwarm = AgentSwarm_Serialize | AgentSwarm_Deserialize;
 
@@ -7316,6 +7361,11 @@ export type AgentTask_Deserialize = {
 	retry?: AgentRetry_Deserialize | null,
 	/**  What the agent runs in the background (shells, subagents, monitors), oldest first. */
 	background?: AgentBackgroundTask[],
+	/**
+	 *  The subagents it started, oldest first: a projection of its conversation's subagent cards,
+	 *  so lists show them without loading the conversation.
+	 */
+	subagents?: AgentSubagentSummary_Deserialize[],
 	/**  Per-session MCP server enable/disable overrides (`server_name` -> `enabled`), including `"openidea"`. */
 	mcpOverrides?: { [key in string]: boolean },
 	/**  Per-session skill modes (`skill name` -> mode), on top of the settings' policies. */
@@ -7404,6 +7454,11 @@ export type AgentTask_Serialize = {
 	retry: AgentRetry_Serialize | null,
 	/**  What the agent runs in the background (shells, subagents, monitors), oldest first. */
 	background: AgentBackgroundTask[],
+	/**
+	 *  The subagents it started, oldest first: a projection of its conversation's subagent cards,
+	 *  so lists show them without loading the conversation.
+	 */
+	subagents?: AgentSubagentSummary_Serialize[],
 	/**  Per-session MCP server enable/disable overrides (`server_name` -> `enabled`), including `"openidea"`. */
 	mcpOverrides?: { [key in string]: boolean },
 	/**  Per-session skill modes (`skill name` -> mode), on top of the settings' policies. */

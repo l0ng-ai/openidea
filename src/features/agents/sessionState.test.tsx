@@ -25,7 +25,15 @@ import {
 import { originalImages } from "./mobileImages";
 import { conversationRows } from "./session/conversationRows";
 import { ThoughtEntry } from "./session/toolEntries";
-import { CHANGES_KIND, changesKey, entriesKey, SESSION_KIND, sessionKey, type SubagentEntry } from "./model";
+import {
+  CHANGES_KIND,
+  changesKey,
+  entriesKey,
+  SESSION_KIND,
+  sessionKey,
+  subagentKey,
+  type SubagentEntry,
+} from "./model";
 import { ChangesTab } from "./session/ChangesTab";
 import * as ChangesTabMod from "./session/ChangesTab";
 import {
@@ -276,6 +284,11 @@ const input = (id: string) => ({
   kind: SESSION_KIND,
   key: sessionKey(id),
   data: { task: id },
+});
+const childInput = (id: string, sub: string) => ({
+  kind: SESSION_KIND,
+  key: subagentKey(id, sub),
+  data: { task: id, subagent: sub },
 });
 const renderChanges = (id: string) =>
   render(<ChangesTab input={{ kind: CHANGES_KIND, key: changesKey(id), data: { task: id } }} />);
@@ -559,12 +572,70 @@ it("restores the recipient when cancelling an edit of a queued handoff", async (
   expect(replySettings(active, restored)).toMatchObject({ recipient: "codex", handoff: false, choices: [] });
 });
 
+it("opens a subagent from the list beside the context meter", async () => {
+  const active = {
+    ...task("A"),
+    subagents: [
+      {
+        id: "child",
+        parent: null,
+        title: "Explore task A",
+        description: null,
+        status: "done" as const,
+        error: null,
+        activity: null,
+        model: null,
+        startedMs: 0,
+        endedMs: 1,
+        cancellable: false,
+      },
+    ],
+  };
+  useAgents.setState({ tasks: new Map([["A", active]]) });
+  editors.openInput.mockClear();
+  render(<SessionEditor input={input("A")} />);
+  fireEvent.click(screen.getByRole("button", { name: "Subagents" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /Explore task A/ }));
+  expect(editors.openInput).toHaveBeenCalledWith(
+    expect.objectContaining({
+      key: subagentKey("A", "child"),
+      data: expect.objectContaining({ task: "A", subagent: "child" }),
+    }),
+    expect.objectContaining({ focus: true }),
+  );
+});
+
 it("shows the original provider on an archived subagent's reply", async () => {
   const active = { ...task("A"), previousAgents: [{ provider: "claude", endEntry: 2 }] };
   useAgents.setState({ tasks: new Map([["A", active]]), providers: [] });
-  render(<SessionEditor input={input("A")} />);
-  fireEvent.click(screen.getByRole("button", { name: /Explore task A/ }));
+  render(<SessionEditor input={childInput("A", "child")} />);
   expect((await screen.findByText("Child answer")).closest("[data-author]")).toHaveTextContent("claude");
+});
+
+it("opens a subagent's card as its own tab, not in the task's tab", async () => {
+  editors.openInput.mockClear();
+  render(<SessionEditor input={input("A")} />);
+  fireEvent.click(await screen.findByRole("button", { name: /Explore task A/ }));
+  expect(editors.openInput).toHaveBeenCalledWith(
+    expect.objectContaining({
+      key: subagentKey("A", "child"),
+      data: expect.objectContaining({ task: "A", subagent: "child" }),
+    }),
+    expect.objectContaining({ focus: true }),
+  );
+});
+
+it("closes a subagent's own page and opens its task from the back button", async () => {
+  editors.openInput.mockClear();
+  render(<SessionEditor input={childInput("A", "child")} />);
+  await screen.findByText("Child answer");
+  fireEvent.click(screen.getByRole("button", { name: "Back to Task" }));
+  await waitFor(() =>
+    expect(editors.openInput).toHaveBeenCalledWith(
+      expect.objectContaining({ key: sessionKey("A"), data: expect.objectContaining({ task: "A" }) }),
+      expect.anything(),
+    ),
+  );
 });
 
 describe("conversation rows", () => {
@@ -2748,14 +2819,11 @@ describe("conversation loading", () => {
       entries: new Map([["A", backend.entries.get("A")!]]),
     });
     backend.entryError = "No such subagent";
-    render(<SessionEditor input={input("A")} />);
-    fireEvent.click(screen.getByRole("button", { name: /Explore task A/ }));
+    render(<SessionEditor input={childInput("A", "child")} />);
     expect(await screen.findByText("Couldn't load the conversation: No such subagent")).toBeInTheDocument();
     backend.entryError = null;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("Child answer")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    expect(screen.getByText("Answer A")).toBeInTheDocument();
   });
 
   it("reads a restored tab's conversation once the project's agents are connected", async () => {
@@ -3020,13 +3088,16 @@ describe("session state across tasks and hosts", () => {
     const view = render(<SessionEditor input={input("A")} />);
     await screen.findByText("Answer A");
     expect(stream().scrollTop).toBe(120);
-    fireEvent.click(screen.getByRole("button", { name: /Explore task A/ }));
+    view.unmount();
+    const child = render(<SessionEditor input={childInput("A", "child")} />);
     await screen.findByText("Child answer");
     expect(stream().scrollTop).toBe(70);
-    view.rerender(<SessionEditor input={input("B")} />);
+    child.unmount();
+    const other = render(<SessionEditor input={input("B")} />);
     await screen.findByText("Answer B");
     expect(stream().scrollTop).toBe(340);
-    view.rerender(<SessionEditor input={input("A")} />);
+    other.unmount();
+    render(<SessionEditor input={input("A")} />);
     await screen.findByText("Answer A");
     expect(stream().scrollTop).toBe(120);
   });
