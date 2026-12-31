@@ -150,6 +150,16 @@ describe("scriptToCells", () => {
     expect(scriptToCells(notebookToScript(cells))).toEqual(cells);
   });
 
+  it("restores indented cell magics without changing the body or the next cell", () => {
+    for (const source of ["  %%bash\n  echo hi", "\t%%time\nx = 1"]) {
+      const cells = [
+        { cellType: "code", source },
+        { cellType: "code", source: "print(x)" },
+      ];
+      expect(scriptToCells(notebookToScript(cells))).toEqual(cells);
+    }
+  });
+
   it("reads back lines that start with %%", () => {
     for (const source of [
       "```mermaid\n%% the flow\ngraph TD\n  %% indented\n```",
