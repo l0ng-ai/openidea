@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import type { WorkspaceEdit } from "@/bindings";
+import type { RenameCheckError, WorkspaceEdit } from "@/bindings";
 
 function ok<T>(data: T) {
   return Promise.resolve({ status: "ok" as const, data });
 }
 const at = (line: number) => ({ range: { start: { line, col: 0 }, end: { line, col: 1 } }, new_text: "b" });
+const singleFile: WorkspaceEdit = {
+  files: [{ kind: "edit", path: "/p/a.ts", edits: [at(0)] }],
+};
 const multiFile: WorkspaceEdit = {
   files: [
     { kind: "edit", path: "/p/a.ts", edits: [at(0)] },
@@ -15,12 +18,21 @@ const multiFile: WorkspaceEdit = {
   ],
 };
 
+const history = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("@/editor/api", async (orig) => {
+  const actual = await orig<typeof import("@/editor/api")>();
+  return { ...actual, workspaceEditHistory: history };
+});
+
+const notify = vi.hoisted(() => vi.fn());
+const emptyCheck = () => ok<{ errors: RenameCheckError[] }>({ errors: [] });
 const cmd = {
   lspPrepareRename: vi.fn(() => ok({ start: { line: 0, col: 0 }, end: { line: 0, col: 1 } })),
-  lspRename: vi.fn(() => ok({ edit: multiFile, incomplete: null })),
+  lspRename: vi.fn(() => ok({ edit: singleFile, incomplete: null })),
   lspDocumentHighlights: vi.fn(() => ok([])),
-  lspRenameCheck: vi.fn(() => ok({ errors: [] })),
-  applyWorkspaceEdit: vi.fn(() => ok(null)),
+  lspRenameBaseline: vi.fn(() => ok({ token: 7 })),
+  lspRenameCheck: vi.fn(emptyCheck),
+  applyWorkspaceEdit: vi.fn(() => ok(42)),
   cancelRequest: vi.fn(() => ok(null)),
 };
 
@@ -31,14 +43,16 @@ vi.mock("@/platform/ipc", async (orig) => {
 
 const { renameNamePart } = await import("./rename");
 const { lspDoc } = await import("./lsp");
-const { useLspPopup, closePopup } = await import("./popupStore");
+const { closePopup } = await import("./popupStore");
 const { LspPopups } = await import("./Popups");
+const { provideNotificationService } = await import("@/workbench/contributions");
+provideNotificationService({ notify });
 
-async function startRename() {
+async function startRename(language = "typescript") {
   const view = new EditorView({
     state: EditorState.create({
       doc: "a = 1;\n",
-      extensions: lspDoc.of({ doc: 7, path: "/p/a.ts", language: "typescript", uiMode: null, readOnly: false }),
+      extensions: lspDoc.of({ doc: 7, path: "/p/a.ts", language, uiMode: null, readOnly: false }),
     }),
     parent: document.body,
   });
@@ -46,11 +60,19 @@ async function startRename() {
   return view;
 }
 
+const errors: RenameCheckError[] = [
+  { path: "/p/b.ts", line: 4, message: "Conversion of type 'Owner' may be a mistake", code: "2352" },
+];
+
 beforeEach(() => {
   localStorage.clear();
   for (const f of Object.values(cmd)) f.mockClear();
-  cmd.lspRename.mockImplementation(() => ok({ edit: multiFile, incomplete: null }));
-  cmd.lspRenameCheck.mockImplementation(() => ok({ errors: [] }));
+  history.mockClear();
+  notify.mockClear();
+  cmd.lspRename.mockImplementation(() => ok({ edit: singleFile, incomplete: null }));
+  cmd.lspRenameBaseline.mockImplementation(() => ok({ token: 7 }));
+  cmd.lspRenameCheck.mockImplementation(emptyCheck);
+  cmd.applyWorkspaceEdit.mockImplementation(() => ok(42));
   closePopup();
 });
 
@@ -60,86 +82,75 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("TypeScript rename check in the preview", () => {
-  it("waits for the check, then lists new errors and offers Rename Anyway", async () => {
-    let resolveCheck!: (value: unknown) => void;
-    const pending = new Promise<unknown>((resolve) => {
-      resolveCheck = resolve as (value: unknown) => void;
-    });
-    cmd.lspRenameCheck.mockReturnValueOnce(pending as never);
+describe("TypeScript rename error check after applying", () => {
+  it("keeps the preview unchanged and does not check before the rename is applied", async () => {
+    cmd.lspRename.mockReturnValueOnce(ok({ edit: multiFile, incomplete: null }));
     const view = await startRename();
     render(<LspPopups />);
     const confirm = screen.getByRole("button", { name: "Do Refactor" }) as HTMLButtonElement;
-    expect(confirm).toBeDisabled();
-    expect(screen.getByText("Checking for TypeScript errors…")).toBeTruthy();
+    expect(confirm).not.toBeDisabled();
+    expect(screen.queryByText("Checking for TypeScript errors…")).toBeNull();
+    expect(cmd.lspRenameBaseline).not.toHaveBeenCalled();
+    expect(cmd.lspRenameCheck).not.toHaveBeenCalled();
 
-    await act(async () => {
-      resolveCheck(
-        ok({
-          errors: [{ path: "/p/b.ts", line: 4, message: "Conversion of type 'Owner' may be a mistake", code: "2352" }],
-        }),
-      );
-    });
-    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Rename Anyway" })).not.toBeDisabled());
-    expect(screen.getByText("This rename would add TypeScript errors")).toBeTruthy();
-    expect(screen.getByText("b.ts:5")).toBeTruthy();
-    expect(screen.getByText("Conversion of type 'Owner' may be a mistake")).toBeTruthy();
-    expect(useLspPopup.getState().popup).toMatchObject({
-      kind: "preview",
-      renameCheckPending: false,
-      renameCheckFailed: false,
-      renameErrors: [{ path: "/p/b.ts", line: 4, message: "Conversion of type 'Owner' may be a mistake" }],
-    });
+    fireEvent.click(confirm);
+    await vi.waitFor(() => expect(cmd.applyWorkspaceEdit).toHaveBeenCalledWith(multiFile));
+    await vi.waitFor(() => expect(cmd.lspRenameCheck).toHaveBeenCalledWith(7, 7));
+    expect(cmd.lspRenameBaseline).toHaveBeenCalledWith(7, multiFile);
     view.destroy();
   });
 
-  it("shows the same preview and applies normally when no error is added", async () => {
+  it("notifies about added errors with links and Undo restoring the rename", async () => {
+    cmd.lspRenameCheck.mockReturnValueOnce(ok({ errors }));
     const view = await startRename();
-    await vi.waitFor(() => expect(useLspPopup.getState().popup).toMatchObject({ renameCheckPending: false }));
-    const popup = useLspPopup.getState().popup;
-    if (popup?.kind !== "preview") throw new Error("no preview");
-    expect(popup.confirmLabel).toBe("Do Refactor");
-    expect(popup.renameCheckFailed).toBe(false);
-    expect(popup.renameErrors).toEqual([]);
-    render(<LspPopups />);
-    expect(screen.queryByText("This rename would add TypeScript errors")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Do Refactor" }));
-    await vi.waitFor(() => expect(cmd.applyWorkspaceEdit).toHaveBeenCalledWith(multiFile));
+    await vi.waitFor(() => expect(cmd.lspRenameCheck).toHaveBeenCalledWith(7, 7));
+    await vi.waitFor(() => expect(notify).toHaveBeenCalled());
+    const shown = notify.mock.calls[0]![0];
+    expect(shown.title).toBe("Rename added 1 error");
+    expect(shown.actions).toEqual([expect.objectContaining({ label: "Undo" })]);
+
+    render(<>{shown.body}</>);
+    expect(screen.getByRole("button", { name: /b\.ts:5/ })).toBeTruthy();
+    expect(screen.getByText(/Conversion of type 'Owner' may be a mistake/)).toBeTruthy();
+    expect(screen.getByText(/2352/)).toBeTruthy();
+
+    shown.actions[0].run();
+    await vi.waitFor(() => expect(history).toHaveBeenCalledWith(42));
     view.destroy();
   });
 
-  it("says it couldn't check when the check fails, and still applies", async () => {
-    cmd.lspRenameCheck.mockReturnValueOnce(Promise.reject(new Error("no server")));
+  it("does not notify when the rename adds no errors", async () => {
     const view = await startRename();
-    await vi.waitFor(() =>
-      expect(useLspPopup.getState().popup).toMatchObject({
-        renameCheckPending: false,
-        renameCheckFailed: true,
-      }),
-    );
-    render(<LspPopups />);
-    expect(screen.getByText(/Couldn't check for TypeScript errors/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Do Refactor" }));
-    await vi.waitFor(() => expect(cmd.applyWorkspaceEdit).toHaveBeenCalledWith(multiFile));
+    await vi.waitFor(() => expect(cmd.lspRenameCheck).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(notify).not.toHaveBeenCalled();
     view.destroy();
   });
 
-  it("stops waiting after 3 seconds and still applies", async () => {
-    vi.useFakeTimers();
-    cmd.lspRenameCheck.mockReturnValueOnce(new Promise(() => {}));
+  it("stays silent when the check fails or times out", async () => {
+    cmd.lspRenameCheck.mockReturnValueOnce(Promise.reject(new Error("TypeScript rename check timed out")));
     const view = await startRename();
-    act(() => {
-      vi.advanceTimersByTime(3000);
-    });
-    expect(useLspPopup.getState().popup).toMatchObject({
-      renameCheckPending: false,
-      renameCheckFailed: true,
-    });
-    render(<LspPopups />);
-    expect(screen.getByText(/Couldn't check for TypeScript errors/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Do Refactor" }));
-    await vi.waitFor(() => expect(cmd.applyWorkspaceEdit).toHaveBeenCalledWith(multiFile));
-    expect(cmd.cancelRequest).toHaveBeenCalled();
+    await vi.waitFor(() => expect(cmd.lspRenameCheck).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(cmd.applyWorkspaceEdit).toHaveBeenCalledWith(singleFile);
+    expect(notify).not.toHaveBeenCalled();
+    view.destroy();
+  });
+
+  it("stays silent when the baseline cannot be captured and still applies the rename", async () => {
+    cmd.lspRenameBaseline.mockReturnValueOnce(Promise.reject(new Error("no server")));
+    const view = await startRename();
+    expect(cmd.applyWorkspaceEdit).toHaveBeenCalledWith(singleFile);
+    expect(cmd.lspRenameCheck).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    view.destroy();
+  });
+
+  it("does not check non-TypeScript renames", async () => {
+    const view = await startRename("python");
+    expect(cmd.lspRenameBaseline).not.toHaveBeenCalled();
+    expect(cmd.lspRenameCheck).not.toHaveBeenCalled();
+    expect(cmd.applyWorkspaceEdit).toHaveBeenCalledWith(singleFile);
     view.destroy();
   });
 });

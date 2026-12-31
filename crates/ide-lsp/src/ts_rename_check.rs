@@ -1,13 +1,16 @@
-//! TypeScript rename preflight: tries a rename in tsserver's memory, compares
-//! the project's errors before and after, and puts the server's text back.
+//! TypeScript rename error check: after a rename is applied, compares the
+//! project's errors with those from before it by temporarily putting the
+//! renamed files back to their original text in tsserver's memory.
 //!
-//! The trial speaks to tsserver through vtsls' `typescript.tsserverRequest`
-//! (`updateOpen`, `semanticDiagnosticsSync`, `syntacticDiagnosticsSync`)
-//! instead of the document layer, so editors never receive the trial text and
-//! Problems does not publish its diagnostics.
+//! A rename captures its original and renamed text before the edit is applied
+//! (`rename_baseline`). Once the edit is applied, `rename_check_after` collects
+//! the post-rename diagnostics, briefly reverts the edited files through
+//! tsserver's `updateOpen` (without touching editor documents), collects the
+//! earlier diagnostics and puts the current text back. A failed or timed-out
+//! check is reported as an error to the caller, which stays silent.
 
 use crate::ts_file_moves::COMMAND;
-use crate::types::{RenameCheck, RenameCheckError};
+use crate::types::{RenameCheck, RenameCheckBaseline, RenameCheckError};
 use crate::{LspManager, Target};
 use futures::StreamExt;
 use ide_core::error::ErrorKind;
@@ -15,16 +18,24 @@ use ide_core::{CancellationToken, DocId, FileEdit, IdeError, IdeResult, IpcPath,
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// Longest the check may take before the preview gives up.
+/// Longest the post-rename check may take.
 pub(crate) const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 /// Project files diagnosed at the same time.
 const DIAGNOSTIC_CONCURRENCY: usize = 8;
-/// Restoring the server after a trial must not wait forever.
+/// Restoring the server after the in-memory revert must not wait forever.
 const RESTORE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Leave this much of the timeout for the in-memory revert and restore; otherwise
+/// skip the revert so tsserver's documents stay untouched.
+const MIN_REVERT_TIME: Duration = Duration::from_millis(500);
+/// How long a baseline waits for its rename edit to be applied.
+const BASELINE_AGE: Duration = Duration::from_secs(60);
+/// Baselines kept at once; older ones are dropped.
+const MAX_BASELINES: usize = 8;
 
 fn timed_out() -> IdeError {
     IdeError::new(ErrorKind::TimedOut, "TypeScript rename check timed out")
@@ -65,25 +76,67 @@ struct TsDiagnostic {
     category: Option<String>,
 }
 
+/// A file a rename changes: its text before the rename and as renamed.
 #[derive(Clone, Debug)]
-struct TrialFile {
+pub(crate) struct BaselineFile {
     path: PathBuf,
     original: String,
     new_text: String,
-    /// The server already had this file open as a user document.
-    open: bool,
+}
+
+/// A rename captured before its edit was applied, waiting for the post-rename check.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingBaseline {
+    pub(crate) files: Vec<BaselineFile>,
+    pub(crate) created: Instant,
 }
 
 impl LspManager {
-    /// Checks whether applying `edit` would introduce TypeScript errors, without
-    /// changing any open document. Only the project's own `vtsls` tsserver is used;
-    /// other servers and languages are ignored.
-    pub async fn rename_check(
-        &self,
-        doc: DocId,
-        edit: &WorkspaceEdit,
-        cancel: &CancellationToken,
-    ) -> IdeResult<RenameCheck> {
+    /// Captures the text of every file `edit` changes, before the rename is
+    /// applied. Only the project's own `vtsls` tsserver is used; other servers
+    /// and languages are ignored.
+    pub async fn rename_baseline(&self, doc: DocId, edit: WorkspaceEdit) -> IdeResult<RenameCheckBaseline> {
+        let snap = self.snapshot(doc)?;
+        let servers: Vec<_> = snap.servers.iter().filter(|s| s.config.tsserver_project).cloned().collect();
+        let targets =
+            self.doc_ready_now_targets(&snap, &servers, |c| c.commands().iter().any(|command| command == COMMAND));
+        if targets.is_empty() {
+            return Err(IdeError::unavailable("TypeScript rename check needs the vtsls TypeScript language server"));
+        }
+        if edit.files.iter().any(|file| !matches!(file, FileEdit::Edit { .. })) {
+            return Err(IdeError::unavailable("TypeScript rename check only handles text edits"));
+        }
+        let files = self.baseline_files(&edit).await?;
+        let token = self.rename_baseline_next.fetch_add(1, Ordering::Relaxed);
+        let now = Instant::now();
+        let mut baselines = self.rename_baselines.lock();
+        baselines.retain(|_, baseline| now.duration_since(baseline.created) < BASELINE_AGE);
+        while baselines.len() >= MAX_BASELINES {
+            let Some(oldest) = baselines.iter().min_by_key(|(_, baseline)| baseline.created).map(|(key, _)| *key)
+            else {
+                break;
+            };
+            baselines.remove(&oldest);
+        }
+        baselines.insert(token, PendingBaseline { files, created: now });
+        Ok(RenameCheckBaseline { token })
+    }
+
+    /// After the rename `token` was captured for has been applied, returns the
+    /// errors it added. Leaves tsserver holding the current text again.
+    pub async fn rename_check_after(&self, doc: DocId, token: u32) -> IdeResult<RenameCheck> {
+        let baseline = {
+            let mut baselines = self.rename_baselines.lock();
+            baselines.remove(&token)
+        };
+        let Some(baseline) = baseline else {
+            return Err(IdeError::unavailable("the TypeScript rename baseline is no longer available"));
+        };
+        if baseline.files.is_empty() {
+            return Ok(RenameCheck::default());
+        }
+        let cancel = CancellationToken::new();
+        let deadline = Instant::now() + CHECK_TIMEOUT;
         let snap = self.snapshot(doc)?;
         let servers: Vec<_> = snap.servers.iter().filter(|s| s.config.tsserver_project).cloned().collect();
         let targets =
@@ -91,46 +144,51 @@ impl LspManager {
         let Some(t) = targets.first().cloned() else {
             return Err(IdeError::unavailable("TypeScript rename check needs the vtsls TypeScript language server"));
         };
-        if edit.files.iter().any(|file| !matches!(file, FileEdit::Edit { .. })) {
-            return Err(IdeError::unavailable("TypeScript rename check only handles text edits"));
-        }
-        let files = self.trial_files(&t, edit).await?;
-        if files.is_empty() {
-            return Ok(RenameCheck::default());
+        let current = self.current_texts(&baseline.files).await?;
+        for (file, text) in baseline.files.iter().zip(&current) {
+            if text != &file.new_text {
+                return Err(IdeError::unavailable(format!(
+                    "{} changed after the rename was applied",
+                    file.path.display()
+                )));
+            }
         }
 
-        let deadline = Instant::now() + CHECK_TIMEOUT;
-        let mut project_files = self.project_files(&t, &snap.path, deadline, cancel).await?;
-        for file in &files {
+        let mut project_files = self.project_files(&t, &snap.path, deadline, &cancel).await?;
+        for file in &baseline.files {
             if !project_files.contains(&file.path) {
                 project_files.push(file.path.clone());
             }
         }
-        let before = self.diagnostics_for(&t, &project_files, deadline, cancel).await?;
+        let after = self.diagnostics_for(&t, &project_files, deadline, &cancel).await?;
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
-        // The trial request is not cancelled: once sent it must finish so the
-        // following restore knows what the server holds.
+        // Do not start changing tsserver's memory unless there is time to put the
+        // current text back well within the timeout.
         let timeout = remaining(deadline)?;
-        let trial = trial_update(&files);
-        let held: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
+        if timeout < MIN_REVERT_TIME {
+            return Err(timed_out());
+        }
+        let opened: Vec<bool> = baseline.files.iter().map(|file| self.opened_on_target(&t, &file.path)).collect();
+        let held: Vec<PathBuf> = baseline.files.iter().map(|file| file.path.clone()).collect();
         for path in &held {
             t.server.hold_transient(path, t.run.generation);
         }
-        if let Err(error) = self.ts_update_open(&t, trial, timeout).await {
+        if let Err(error) = self.ts_update_open(&t, revert_update(&baseline.files, &opened), timeout).await {
             self.release_trial(&t, &held);
+            // The revert may or may not have reached tsserver; a restart drops it.
+            let _ = self.restart(t.server.id).await;
             return Err(error);
         }
-
-        let after = self.diagnostics_for(&t, &project_files, deadline, cancel).await;
-        let restored = self.restore_trial(&t, &files).await;
+        let before = self.diagnostics_for(&t, &project_files, deadline, &cancel).await;
+        let restored = self.restore_after_check(&t, &baseline.files, &opened).await;
         self.release_trial(&t, &held);
         if restored.is_err() {
-            // The trial text may still be in tsserver; a restart drops it.
+            // The original text may still be in tsserver; a restart drops it.
             let _ = self.restart(t.server.id).await;
         }
-        let after = after?;
+        let before = before?;
         restored?;
         Ok(RenameCheck { errors: new_errors(&before, after) })
     }
@@ -143,19 +201,22 @@ impl LspManager {
         }
     }
 
-    /// Original and trial text of every file the edit changes.
-    async fn trial_files(&self, t: &Target, edit: &WorkspaceEdit) -> IdeResult<Vec<TrialFile>> {
-        let open: Vec<(PathBuf, PathBuf, String, bool)> = self
+    fn opened_on_target(&self, t: &Target, path: &Path) -> bool {
+        self.docs.lock().values().any(|d| {
+            (d.path == path || d.canonical == path)
+                && d.servers
+                    .iter()
+                    .any(|a| a.server.id == t.server.id && a.opened_gen.is_some_and(|g| g == t.run.generation))
+        })
+    }
+
+    /// Original and renamed text of every file the edit changes.
+    async fn baseline_files(&self, edit: &WorkspaceEdit) -> IdeResult<Vec<BaselineFile>> {
+        let open: Vec<(PathBuf, PathBuf, String)> = self
             .docs
             .lock()
             .values()
-            .map(|d| {
-                let opened = d
-                    .servers
-                    .iter()
-                    .any(|a| a.server.id == t.server.id && a.opened_gen.is_some_and(|g| g == t.run.generation));
-                (d.path.clone(), d.canonical.clone(), d.text.as_str().to_owned(), opened)
-            })
+            .map(|d| (d.path.clone(), d.canonical.clone(), d.text.as_str().to_owned()))
             .collect();
         let mut out = Vec::new();
         for file in &edit.files {
@@ -163,31 +224,84 @@ impl LspManager {
             let path: &Path = path.as_ref();
             let known = open
                 .iter()
-                .find(|(open_path, canonical, _, _)| open_path.as_path() == path || canonical.as_path() == path)
+                .find(|(open_path, canonical, _)| open_path.as_path() == path || canonical.as_path() == path)
                 .or_else(|| {
-                    ide_core::canonicalize(path).ok().and_then(|canonical| {
-                        open.iter().find(|(_, open_canonical, _, _)| *open_canonical == canonical)
-                    })
+                    ide_core::canonicalize(path)
+                        .ok()
+                        .and_then(|canonical| open.iter().find(|(_, open_canonical, _)| *open_canonical == canonical))
                 });
-            let (original, opened) = match known {
-                Some((_, _, text, opened)) => (text.clone(), *opened),
+            let original = match known {
+                Some((_, _, text)) => text.clone(),
                 None => {
                     let read_path = path.to_owned();
-                    let text = tokio::task::spawn_blocking(move || std::fs::read_to_string(&read_path))
+                    tokio::task::spawn_blocking(move || std::fs::read_to_string(&read_path))
                         .await
                         .map_err(|e| IdeError::internal(e.to_string()))?
-                        .map_err(|e| IdeError::unavailable(format!("couldn't read {}: {e}", path.display())))?;
-                    (text, false)
+                        .map_err(|e| IdeError::unavailable(format!("couldn't read {}: {e}", path.display())))?
                 }
             };
             let Some(new_text) = apply_edits_to_text(&original, edits) else {
                 return Err(IdeError::invalid(format!("rename edit doesn't apply to {}", path.display())));
             };
             if new_text != original {
-                out.push(TrialFile { path: path.to_owned(), original, new_text, open: opened });
+                out.push(BaselineFile { path: path.to_owned(), original, new_text });
             }
         }
         Ok(out)
+    }
+
+    async fn current_texts(&self, files: &[BaselineFile]) -> IdeResult<Vec<String>> {
+        let open: Vec<(PathBuf, PathBuf, String)> = self
+            .docs
+            .lock()
+            .values()
+            .map(|d| (d.path.clone(), d.canonical.clone(), d.text.as_str().to_owned()))
+            .collect();
+        let mut out = Vec::with_capacity(files.len());
+        for file in files {
+            if let Some((_, _, text)) = open
+                .iter()
+                .find(|(path, canonical, _)| {
+                    path.as_path() == file.path.as_path() || canonical.as_path() == file.path.as_path()
+                })
+                .or_else(|| {
+                    ide_core::canonicalize(&file.path)
+                        .ok()
+                        .and_then(|canonical| open.iter().find(|(_, open_canonical, _)| *open_canonical == canonical))
+                })
+            {
+                out.push(text.clone());
+                continue;
+            }
+            let read_path = file.path.clone();
+            let text = tokio::task::spawn_blocking(move || std::fs::read_to_string(&read_path))
+                .await
+                .map_err(|e| IdeError::internal(e.to_string()))?
+                .map_err(|e| IdeError::unavailable(format!("couldn't read {}: {e}", file.path.display())))?;
+            out.push(text);
+        }
+        Ok(out)
+    }
+
+    async fn restore_after_check(&self, t: &Target, files: &[BaselineFile], opened: &[bool]) -> IdeResult<()> {
+        let open: Vec<(PathBuf, PathBuf, String)> = self
+            .docs
+            .lock()
+            .values()
+            .map(|d| (d.path.clone(), d.canonical.clone(), d.text.as_str().to_owned()))
+            .collect();
+        let latest: Vec<Option<String>> = files
+            .iter()
+            .map(|file| {
+                open.iter()
+                    .find(|(path, canonical, _)| {
+                        path == &file.path || canonical == &file.path || *canonical == file.path
+                    })
+                    .map(|(_, _, text)| text.clone())
+            })
+            .collect();
+        let args = restore_update(files, opened, &latest);
+        self.ts_update_open(t, args, RESTORE_TIMEOUT).await
     }
 
     async fn project_files(
@@ -203,7 +317,7 @@ impl LspManager {
             return Err(IdeError::unavailable("tsserver returned no project files"));
         };
         let mut files: Vec<PathBuf> =
-            names.iter().filter_map(Value::as_str).map(PathBuf::from).filter(|path| is_ts_source(path)).collect();
+            names.iter().filter_map(Value::as_str).map(PathBuf::from).filter(|path| is_project_source(path)).collect();
         files.sort();
         files.dedup();
         Ok(files)
@@ -216,12 +330,12 @@ impl LspManager {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> IdeResult<Vec<TsError>> {
-        let collect = futures::stream::iter(files.iter().map(|path| async move {
+        let collect = futures::stream::iter(files.iter().cloned().map(|path| async move {
             let mut errors = Vec::new();
             for command in ["semanticDiagnosticsSync", "syntacticDiagnosticsSync"] {
                 let timeout = remaining(deadline)?;
-                let body = self.ts_command(t, command, json!({ "file": path }), cancel, timeout).await?;
-                errors.extend(parse_ts_errors(path, &body));
+                let body = self.ts_command(t, command, json!({ "file": &path }), cancel, timeout).await?;
+                errors.extend(parse_ts_errors(&path, &body));
             }
             Ok::<_, IdeError>(errors)
         }))
@@ -261,37 +375,9 @@ impl LspManager {
         let params = json!({ "command": COMMAND, "arguments": ["updateOpen", args] });
         let result: Value = self.call(t, "workspace/executeCommand", params, None, timeout).await?;
         if result.get("success").and_then(Value::as_bool) == Some(false) {
-            return Err(IdeError::unavailable("tsserver couldn't apply the trial text"));
+            return Err(IdeError::unavailable("tsserver couldn't apply the rename check text"));
         }
         Ok(())
-    }
-
-    /// Puts the server's documents back to what the editor shows now. A file the
-    /// user edited during the check gets that text; a trial-opened closed file is
-    /// closed again.
-    async fn restore_trial(&self, t: &Target, files: &[TrialFile]) -> IdeResult<()> {
-        let open: Vec<(PathBuf, PathBuf, String, bool)> = self
-            .docs
-            .lock()
-            .values()
-            .map(|d| {
-                let opened = d
-                    .servers
-                    .iter()
-                    .any(|a| a.server.id == t.server.id && a.opened_gen.is_some_and(|g| g == t.run.generation));
-                (d.path.clone(), d.canonical.clone(), d.text.as_str().to_owned(), opened)
-            })
-            .collect();
-        let current: Vec<Option<String>> = files
-            .iter()
-            .map(|file| {
-                open.iter()
-                    .find(|(path, canonical, _, opened)| *opened && (path == &file.path || canonical == &file.path))
-                    .map(|(_, _, text, _)| text.clone())
-            })
-            .collect();
-        let args = restore_update(files, &current);
-        self.ts_update_open(t, args, RESTORE_TIMEOUT).await
     }
 }
 
@@ -362,6 +448,14 @@ fn is_ts_source(path: &Path) -> bool {
     matches!(script_kind(path), Some("TS" | "TSX" | "JS" | "JSX"))
 }
 
+/// A project's own source: not a library under `node_modules`.
+fn is_project_source(path: &Path) -> bool {
+    is_ts_source(path)
+        && !path
+            .components()
+            .any(|component| matches!(component, Component::Normal(name) if name.eq_ignore_ascii_case("node_modules")))
+}
+
 /// `text` with `edits` applied, or `None` when they overlap or are inverted.
 fn apply_edits_to_text(text: &str, edits: &[TextEdit]) -> Option<String> {
     if edits.is_empty() {
@@ -422,17 +516,20 @@ fn script_kind(path: &Path) -> Option<&'static str> {
     }
 }
 
-fn trial_update(files: &[TrialFile]) -> Value {
+/// `updateOpen` arguments reverting the rename in tsserver's memory: open
+/// documents are changed back with `changedFiles` (`fileName` entries), closed
+/// files are transiently opened with their original text.
+fn revert_update(files: &[BaselineFile], opened: &[bool]) -> Value {
     let mut open_files = Vec::new();
     let mut changed_files = Vec::new();
-    for file in files {
-        if file.open {
+    for (index, file) in files.iter().enumerate() {
+        if opened.get(index).copied().unwrap_or(false) {
             changed_files.push(json!({
-                "file": file.path,
-                "textChanges": full_replace(&file.original, &file.new_text),
+                "fileName": file.path,
+                "textChanges": full_replace(&file.new_text, &file.original),
             }));
         } else {
-            let mut entry = json!({ "file": file.path, "fileContent": file.new_text });
+            let mut entry = json!({ "file": file.path, "fileContent": file.original });
             if let Some(kind) = script_kind(&file.path) {
                 entry["scriptKindName"] = json!(kind);
             }
@@ -449,19 +546,23 @@ fn trial_update(files: &[TrialFile]) -> Value {
     Value::Object(args)
 }
 
-/// `updateOpen` arguments undoing the trial: `current[i]` is the text the editor
-/// shows now when the file is open on the server, `None` when it is not.
-fn restore_update(files: &[TrialFile], current: &[Option<String>]) -> Value {
+/// `updateOpen` arguments putting the current text back after the in-memory
+/// revert: open documents go back to `latest` (or their renamed text), and
+/// files this check opened transiently are closed again.
+fn restore_update(files: &[BaselineFile], opened: &[bool], latest: &[Option<String>]) -> Value {
     let mut changed_files = Vec::new();
     let mut closed_files = Vec::new();
     for (index, file) in files.iter().enumerate() {
-        match current.get(index).and_then(|text| text.as_ref()) {
-            Some(text) if *text != file.new_text => changed_files.push(json!({
-                "file": file.path,
-                "textChanges": full_replace(&file.new_text, text),
-            })),
-            Some(_) => {}
-            None => closed_files.push(json!(file.path)),
+        if opened.get(index).copied().unwrap_or(false) {
+            let current = latest.get(index).and_then(|text| text.as_deref()).unwrap_or(&file.new_text);
+            if current != file.original {
+                changed_files.push(json!({
+                    "fileName": file.path,
+                    "textChanges": full_replace(&file.original, current),
+                }));
+            }
+        } else {
+            closed_files.push(json!(file.path));
         }
     }
     let mut args = serde_json::Map::new();
@@ -522,38 +623,49 @@ mod tests {
     }
 
     #[test]
-    fn builds_update_open_requests_for_edited_and_trial_opened_files() {
+    fn skips_node_modules_library_files() {
+        assert!(is_project_source(Path::new("/p/src/a.ts")));
+        assert!(is_project_source(Path::new("/p/src/A.tsx")));
+        assert!(!is_project_source(Path::new("/p/node_modules/pkg/index.d.ts")));
+        assert!(!is_project_source(Path::new(r"C:\p\NODE_MODULES\pkg\index.js")));
+        assert!(!is_project_source(Path::new("/p/src/a.css")));
+    }
+
+    #[test]
+    fn builds_update_open_requests_with_file_name_entries() {
         let files = vec![
-            TrialFile {
+            BaselineFile {
                 path: PathBuf::from("/p/open.ts"),
                 original: "let telephone = 1;\n".into(),
                 new_text: "let phone = 1;\n".into(),
-                open: true,
             },
-            TrialFile {
+            BaselineFile {
                 path: PathBuf::from("/p/closed.tsx"),
                 original: "telephone();".into(),
                 new_text: "phone();".into(),
-                open: false,
             },
         ];
-        let trial = trial_update(&files);
-        assert_eq!(trial["changedFiles"][0]["file"], json!("/p/open.ts"));
+        let opened = [true, false];
+        let revert = revert_update(&files, &opened);
+        assert_eq!(revert["changedFiles"][0]["fileName"], json!("/p/open.ts"));
+        assert!(revert["changedFiles"][0].get("file").is_none(), "changedFiles entries use fileName");
         assert_eq!(
-            trial["changedFiles"][0]["textChanges"][0],
+            revert["changedFiles"][0]["textChanges"][0],
             json!({
                 "start": { "line": 1, "offset": 1 },
                 "end": { "line": 2, "offset": 1 },
-                "newText": "let phone = 1;\n",
+                "newText": "let telephone = 1;\n",
             })
         );
-        assert_eq!(trial["openFiles"][0]["file"], json!("/p/closed.tsx"));
-        assert_eq!(trial["openFiles"][0]["fileContent"], json!("phone();"));
-        assert_eq!(trial["openFiles"][0]["scriptKindName"], json!("TSX"));
+        assert_eq!(revert["openFiles"][0]["file"], json!("/p/closed.tsx"));
+        assert_eq!(revert["openFiles"][0]["fileContent"], json!("telephone();"));
+        assert_eq!(revert["openFiles"][0]["scriptKindName"], json!("TSX"));
 
-        let restore = restore_update(&files, &[Some("let telephone = 1;\n".into()), None]);
-        assert_eq!(restore["changedFiles"][0]["file"], json!("/p/open.ts"));
+        let restore = restore_update(&files, &opened, &[Some("let phone = 1;\n".into()), None]);
+        assert_eq!(restore["changedFiles"][0]["fileName"], json!("/p/open.ts"));
+        assert!(restore["changedFiles"][0].get("file").is_none(), "changedFiles entries use fileName");
         assert_eq!(restore["changedFiles"][0]["textChanges"][0]["end"], json!({ "line": 2, "offset": 1 }));
+        assert_eq!(restore["changedFiles"][0]["textChanges"][0]["newText"], json!("let phone = 1;\n"));
         assert_eq!(restore["closedFiles"], json!(["/p/closed.tsx"]));
     }
 }

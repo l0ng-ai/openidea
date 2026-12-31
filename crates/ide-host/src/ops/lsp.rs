@@ -3151,20 +3151,25 @@ pub async fn lsp_rename(
     result
 }
 
-/// Checks whether a TypeScript rename would introduce errors, without changing any document.
+/// Captures a TypeScript rename's original text before the rename is applied,
+/// so its new errors can be found afterwards.
 #[command(trust = trusted_file)]
-pub async fn lsp_rename_check(
+pub async fn lsp_rename_baseline(
     host: &Host,
     window: &str,
-    request: RequestId,
     doc: DocId,
     edit: WorkspaceEdit,
-) -> IdeResult<RenameCheck> {
-    let cancel = host.begin_request(request);
+) -> IdeResult<RenameCheckBaseline> {
     let project = host.project(window)?;
-    let result = project.lsp.rename_check(doc, &edit, &cancel).await;
-    host.end_request(request);
-    result
+    project.lsp.rename_baseline(doc, edit).await
+}
+
+/// Lists the TypeScript errors a just-applied rename added compared with the
+/// baseline captured before it. Leaves tsserver holding the current text.
+#[command(trust = trusted_file)]
+pub async fn lsp_rename_check(host: &Host, window: &str, doc: DocId, token: u32) -> IdeResult<RenameCheck> {
+    let project = host.project(window)?;
+    project.lsp.rename_check_after(doc, token).await
 }
 
 async fn indexed_code_identifier(
@@ -3737,12 +3742,13 @@ pub async fn lsp_restart_named(host: &Host, name: String) -> IdeResult<()> {
 }
 
 /// Applies a (previewed) workspace edit, e.g. after rename confirmation.
+/// Returns the history id that undoes it.
 #[command(trust = always)]
-pub async fn apply_workspace_edit(host: &Host, window: &str, edit: WorkspaceEdit) -> IdeResult<()> {
+pub async fn apply_workspace_edit(host: &Host, window: &str, edit: WorkspaceEdit) -> IdeResult<Option<u32>> {
     let project = host.project(window)?;
     blocking(move || {
         record_before_multi_file_edit(&project, &edit);
-        project.documents.apply_workspace_edit(&edit)
+        project.documents.apply_workspace_edit_recorded(&edit)
     })
     .await
 }
@@ -5286,6 +5292,7 @@ ide_command::domain!(
     lsp_rename_policy,
     lsp_references,
     lsp_rename,
+    lsp_rename_baseline,
     lsp_rename_check,
     lsp_resend_diagnostics,
     lsp_resolve_class_file,

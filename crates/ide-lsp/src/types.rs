@@ -530,11 +530,19 @@ pub struct Renamed {
     pub incomplete: Option<ReferencesIncomplete>,
 }
 
-/// TypeScript errors a rename would introduce, checked in tsserver's memory.
+/// A TypeScript rename's original text, captured before the rename is applied.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameCheckBaseline {
+    /// Passed back to the post-rename check.
+    pub token: u32,
+}
+
+/// TypeScript errors a rename added, checked after the rename was applied.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RenameCheck {
-    /// Errors the project does not have before the rename.
+    /// Errors the project did not have before the rename.
     pub errors: Vec<RenameCheckError>,
 }
 
