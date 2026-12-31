@@ -39,6 +39,16 @@ describe("pasting Copy as INSERT into a new row", () => {
     });
   });
 
+  it("round-trips SQL Server Unicode literals from Copy as INSERT", () => {
+    const text = sql("sqlServer", "users", [{ name: "name", type: "nvarchar" }], ["O'林"]);
+    expect(text).toContain("N'O''林'");
+    expect(parse(text, "users", ["name"], "sqlServer")).toEqual({
+      kind: "row",
+      values: new Map([["name", "O'林"]]),
+    });
+    expect(parse(text, "users", ["name"], "sqlite")).toEqual({ kind: "invalid" });
+  });
+
   it("keeps an empty string apart from NULL", () => {
     const text = sql(
       "postgres",
