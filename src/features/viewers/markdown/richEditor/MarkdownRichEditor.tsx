@@ -27,8 +27,15 @@ import { call, commands } from "@/platform/ipc";
 import { openExternalUrl as openPlatformExternalUrl } from "@/platform/openUrl";
 import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
-import { setContext } from "@/platform/context";
+import { setContext, useContextKeys } from "@/platform/context";
 import { tx } from "@/platform/i18n";
+import {
+  bindingsFor,
+  keyboardDispatchSuspended,
+  normalizeBinding,
+  registerKeyClaim,
+  strokeOf,
+} from "@/platform/keymap";
 import { wheelZoomStep } from "@/platform/wheelZoom";
 import { maybeEditorService, notifications, registerFontZoomSurface, usePaneShown } from "@/workbench/contributions";
 import { Scrollbar, hideNativeScrollbar, selectableText } from "@/ui";
@@ -47,6 +54,14 @@ import { PreviewFind } from "../PreviewFind";
 import { headingLine, resolveLink } from "../render";
 import { syncBalancedTableColumns } from "../tableAutoBalance";
 import { useTableColumnResize } from "../tableColumnWidths";
+import { LinkPopover } from "./LinkPopover";
+import {
+  findAnchorElementAtPos,
+  findPreviewLinkRange,
+  getLinkRangeForAnchor,
+  resolveLinkEditTarget,
+  type ActiveLinkRange,
+} from "./linkUtils";
 import {
   matchSourceBlocks,
   minimalTextDiff,
@@ -469,16 +484,21 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
     return () => observer.disconnect();
   }, [editor, path, shown, fontZoom, fontSize]);
 
-  const handleLinkClick = useCallback(
-    (e: MouseEvent<HTMLDivElement>) => {
-      const anchor = (e.target as HTMLElement | null)?.closest("a[href]");
-      if (!anchor) return;
-      e.preventDefault();
-      if (!(e.metaKey || e.ctrlKey) && !readOnly) return;
-      const rawHref = anchor.getAttribute("href") ?? "";
+  const [linkPopover, setLinkPopover] = useState<{
+    mode: "preview" | "edit";
+    target: ActiveLinkRange;
+    anchorEl: HTMLAnchorElement | null;
+  } | null>(null);
+  const dismissedPreviewKeyRef = useRef<string | null>(null);
+  const linkPopoverRef = useRef(linkPopover);
+  useLayoutEffect(() => {
+    linkPopoverRef.current = linkPopover;
+  }, [linkPopover]);
+
+  const openLinkTarget = useCallback(
+    (rawHref: string) => {
       const target = resolveLink(filePath, rawHref);
       if (!target) return;
-      e.stopPropagation();
 
       if (target.kind === "external") {
         openExternalUrl(target.url);
@@ -486,7 +506,7 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
       }
       if (target.kind === "anchor" || (target.path === filePath && target.anchor)) {
         const id = target.kind === "anchor" ? target.id : target.anchor!;
-        const headings = e.currentTarget.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6");
+        const headings = scrollRef.current?.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6") ?? [];
         const want = id.toLowerCase().replace(/\s+/g, "-");
         for (const h of headings) {
           const slug = (h.textContent ?? "")
@@ -514,8 +534,127 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
         });
       })();
     },
-    [filePath, readOnly],
+    [filePath],
   );
+
+  const openLinkEditor = useCallback(() => {
+    if (!editor || readOnlyRef.current) return;
+    const current = linkPopoverRef.current;
+    if (current?.mode === "edit") {
+      setLinkPopover(null);
+      editor.commands.focus();
+      return;
+    }
+    if (current?.mode === "preview") {
+      setLinkPopover({ mode: "edit", target: current.target, anchorEl: current.anchorEl });
+      return;
+    }
+    const target = resolveLinkEditTarget(editor.state);
+    const anchorEl = target.isExistingLink ? findAnchorElementAtPos(editor.view, target.from) : null;
+    setLinkPopover({ mode: "edit", target, anchorEl });
+  }, [editor]);
+
+  const closeLinkPopover = useCallback(
+    (focusEditor: boolean) => {
+      setLinkPopover(null);
+      if (focusEditor && editor && !editor.isDestroyed) {
+        editor.commands.focus();
+      }
+    },
+    [editor],
+  );
+
+  const handleLinkClick = useCallback(
+    (e: MouseEvent<HTMLDivElement>) => {
+      const anchor = (e.target as HTMLElement | null)?.closest<HTMLAnchorElement>("a[href]");
+      if (!anchor) return;
+      e.preventDefault();
+      const rawHref = anchor.getAttribute("href") ?? "";
+      if (e.metaKey || e.ctrlKey || readOnly) {
+        e.stopPropagation();
+        openLinkTarget(rawHref);
+        return;
+      }
+      if (!editor) return;
+      const clicked = getLinkRangeForAnchor(editor.view, anchor);
+      if (!clicked) return;
+      dismissedPreviewKeyRef.current = null;
+      setLinkPopover({ mode: "preview", target: clicked, anchorEl: anchor });
+    },
+    [editor, openLinkTarget, readOnly],
+  );
+
+  useEffect(() => {
+    if (!editor || readOnly) return;
+    const linkKey = (range: ActiveLinkRange) => `${range.from}:${range.to}:${range.href}`;
+    const syncPreview = () => {
+      setLinkPopover((cur) => {
+        if (cur?.mode === "edit") return cur;
+        const preview = findPreviewLinkRange(editor.state);
+        if (!preview) {
+          dismissedPreviewKeyRef.current = null;
+          return null;
+        }
+        const key = linkKey(preview);
+        if (dismissedPreviewKeyRef.current === key) return null;
+        if (
+          cur?.mode === "preview" &&
+          cur.anchorEl?.isConnected &&
+          cur.target.from === preview.from &&
+          cur.target.to === preview.to &&
+          cur.target.href === preview.href &&
+          cur.target.text === preview.text
+        ) {
+          return cur;
+        }
+        const anchorEl = findAnchorElementAtPos(editor.view, preview.from);
+        return { mode: "preview", target: preview, anchorEl };
+      });
+    };
+    editor.on("selectionUpdate", syncPreview);
+    editor.on("transaction", syncPreview);
+    return () => {
+      editor.off("selectionUpdate", syncPreview);
+      editor.off("transaction", syncPreview);
+    };
+  }, [editor, readOnly]);
+
+  useEffect(() => {
+    if (!shown || !editor || readOnly) return;
+    // The source editor's Create Link: the same keys do the same thing in both views.
+    const isLinkStroke = (stroke: string | null) =>
+      bindingsFor("markdown.createLink").some((binding) => normalizeBinding(binding) === stroke);
+    const isOwnEvent = (event: KeyboardEvent) => {
+      if (editorPaneRef.current?.closest("[inert]") || useContextKeys.getState().popupOpen) return false;
+      const target = event.target;
+      return target instanceof Node && editor.view.dom.contains(target);
+    };
+    const releaseClaim = registerKeyClaim((event, stroke) => {
+      if (isLinkStroke(stroke) && isOwnEvent(event)) return true;
+      if (event.key === "Escape" && linkPopoverRef.current?.mode === "preview" && isOwnEvent(event)) return true;
+      return false;
+    });
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (keyboardDispatchSuspended() || event.defaultPrevented || event.isComposing) return;
+      if (!isOwnEvent(event)) return;
+      if (isLinkStroke(strokeOf(event))) {
+        event.preventDefault();
+        event.stopPropagation();
+        openLinkEditor();
+      } else if (event.key === "Escape" && linkPopoverRef.current?.mode === "preview") {
+        event.preventDefault();
+        event.stopPropagation();
+        const cur = linkPopoverRef.current.target;
+        dismissedPreviewKeyRef.current = `${cur.from}:${cur.to}:${cur.href}`;
+        setLinkPopover(null);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      releaseClaim();
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [editor, openLinkEditor, readOnly, shown]);
 
   useEffect(() => {
     const root = proseHostRef.current;
@@ -580,6 +719,8 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
     "--markdown-zoom-scale": zoomScale,
   } as CSSProperties;
 
+  const activeLinkPopover = readOnly ? null : linkPopover;
+
   return (
     <RichEditorHostContext.Provider value={hostContext}>
       <div
@@ -591,7 +732,14 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setShortcutFocus(false);
         }}
       >
-        {editor && <RichToolbar editor={editor} readOnly={readOnly} />}
+        {editor && (
+          <RichToolbar
+            editor={editor}
+            readOnly={readOnly}
+            linkEditorOpen={activeLinkPopover?.mode === "edit"}
+            onOpenLinkEditor={openLinkEditor}
+          />
+        )}
         <PreviewFind root={scrollRef} shown={shown} previewOnly onCloseFocus={focusEditorSurface} />
         <div ref={editorPaneRef} className={styles.editorPane}>
           <div
@@ -601,13 +749,33 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
             onClick={handleLinkClick}
             onFocus={() => setContext("markdownPreviewFocus", true)}
             onBlur={(e) => {
-              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("markdownPreviewFocus", false);
+              const related = e.relatedTarget as Element | null;
+              if (!e.currentTarget.contains(related)) {
+                setContext("markdownPreviewFocus", false);
+                if (!related?.closest?.("[data-link-preview-pill]")) {
+                  setLinkPopover((cur) => (cur?.mode === "preview" ? null : cur));
+                }
+              }
             }}
           >
             <div ref={proseHostRef} className={styles.canvas}>
               <EditorContent editor={editor} />
             </div>
           </div>
+          {editor && (
+            <LinkPopover
+              editor={editor}
+              filePath={filePath}
+              readOnly={readOnly}
+              scrollRef={scrollRef}
+              mode={activeLinkPopover?.mode ?? "closed"}
+              target={activeLinkPopover?.target ?? null}
+              anchorEl={activeLinkPopover?.anchorEl ?? null}
+              onOpenEdit={openLinkEditor}
+              onClose={closeLinkPopover}
+              onOpenLink={openLinkTarget}
+            />
+          )}
           <div ref={tableColHandleRef} {...tableColHandleProps} />
           <Scrollbar target={scrollRef} />
           <MarkdownFontZoomIndicator indicator={zoomIndicator} />

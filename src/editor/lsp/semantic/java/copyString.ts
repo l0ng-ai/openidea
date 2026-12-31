@@ -118,6 +118,7 @@ function literalValue(state: EditorState, operand: SyntaxNode): string | null {
     case "TextBlock":
       return textBlockValue(text);
     case "BooleanLiteral":
+    case "null":
       return text;
     case "IntegerLiteral":
       return /^(0|[1-9][0-9]*)$/.test(text) ? text : null;
@@ -160,10 +161,24 @@ const ESCAPES: Record<string, string> = {
   "\\": "\\",
 };
 
+/** A Unicode escape can supply the backslash of a string escape (JLS 3.3). */
+function translateUnicodeEscapes(text: string): string {
+  if (!text.includes("\\u")) return text;
+  let oddBackslashes = false;
+  let afterUnicode = false;
+  return text.replace(/\\(?:u+([0-9a-fA-F]{4}))?|[^\\]+/g, (raw, hex: string | undefined) => {
+    // A raw backslash after a translated escape is always eligible, even after a translated backslash.
+    const translated = hex && (afterUnicode || !oddBackslashes) ? String.fromCharCode(parseInt(hex, 16)) : null;
+    const value = translated ?? raw;
+    afterUnicode = translated !== null;
+    oddBackslashes = value === "\\" && !oddBackslashes;
+    return value;
+  });
+}
+
 /** Java escape sequences, including octal, unicode and (in text blocks) line continuations. */
 export function unescape(text: string): string {
-  return text.replace(/\\(u+[0-9a-fA-F]{4}|[0-3][0-7]{0,2}|[4-7][0-7]?|\n|.)/g, (all, e: string) => {
-    if (e[0] === "u") return String.fromCharCode(parseInt(e.slice(-4), 16));
+  return translateUnicodeEscapes(text).replace(/\\([0-3][0-7]{0,2}|[4-7][0-7]?|\n|.)/g, (all, e: string) => {
     if (/^[0-7]/.test(e)) return String.fromCharCode(parseInt(e, 8));
     if (e === "\n") return "";
     return ESCAPES[e] ?? all;

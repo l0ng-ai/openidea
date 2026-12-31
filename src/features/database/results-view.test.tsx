@@ -259,6 +259,111 @@ describe("editable result grid", () => {
     }
   });
 
+  it("pastes a copied rectangle from one cell and stages overflow as new rows", async () => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    show(
+      "SELECT * FROM users",
+      [{ name: "id" }, { name: "name" }],
+      [
+        ["1", "North, East"],
+        ["2", 'Line\n"two"'],
+      ],
+    );
+    await act(async () => render(<ResultsView />));
+    const cells = screen.getAllByRole("gridcell");
+    const grid = screen.getByRole("grid");
+    fireEvent.mouseDown(cells[0]!, { button: 0 });
+    fireEvent.mouseEnter(cells[3]!);
+    fireEvent.mouseUp(window);
+    fireEvent.keyDown(grid, { key: "c", ctrlKey: true });
+    expect(writeText).toHaveBeenCalledWith('1,"North, East"\r\n2,"Line\n""two"""');
+    fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[4]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData: { getData: () => writeText.mock.calls[0]![0] } });
+    expect(screen.getAllByRole("gridcell")).toHaveLength(8);
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Submit" })));
+    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
+      {
+        kind: "insert",
+        values: [
+          { column: "id", value: "1" },
+          { column: "name", value: "North, East" },
+        ],
+      },
+      {
+        kind: "insert",
+        values: [
+          { column: "id", value: "2" },
+          { column: "name", value: 'Line\n"two"' },
+        ],
+      },
+    ]);
+  });
+
+  it("pastes one copied CSV row from a single cell without splitting unrelated prose", async () => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    show(
+      "SELECT * FROM users",
+      [{ name: "id" }, { name: "name" }],
+      [
+        ["1", "Ann"],
+        ["2", "Bob"],
+      ],
+    );
+    await act(async () => render(<ResultsView />));
+    const cells = screen.getAllByRole("gridcell");
+    const grid = screen.getByRole("grid");
+    fireEvent.mouseDown(cells[0]!, { button: 0 });
+    fireEvent.mouseEnter(cells[1]!);
+    fireEvent.mouseUp(window);
+    fireEvent.keyDown(grid, { key: "c", ctrlKey: true });
+    fireEvent.mouseDown(cells[2]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData: { getData: () => "North, East" } });
+    expect(cells[2]).toHaveTextContent("North, East");
+    expect(cells[3]).toHaveTextContent("Bob");
+    fireEvent.paste(grid, { clipboardData: { getData: () => writeText.mock.calls[0]![0] } });
+    expect(cells[2]).toHaveTextContent("1");
+    expect(cells[3]).toHaveTextContent("Ann");
+  });
+
+  it("updates visible rows and appends overflow without losing empty TSV cells", async () => {
+    show(
+      "SELECT * FROM users",
+      [{ name: "id" }, { name: "name" }],
+      [
+        ["1", "Ann"],
+        ["2", "Bob"],
+      ],
+    );
+    await act(async () => render(<ResultsView />));
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[2]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => "3\t\r\n4\tDana\r\n" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Submit" })));
+    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
+      {
+        kind: "update",
+        key: [{ column: "id", value: "2" }],
+        values: [
+          { column: "id", value: "3" },
+          { column: "name", value: "" },
+        ],
+      },
+      {
+        kind: "insert",
+        values: [
+          { column: "id", value: "4" },
+          { column: "name", value: "Dana" },
+        ],
+      },
+    ]);
+  });
+
   it("keeps every cell of a pasted row in the submitted edits", async () => {
     show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
     await act(async () => render(<ResultsView />));

@@ -110,12 +110,18 @@ function readDelimited(text: string, sep: string, clipboardCsv: boolean, skipBla
   return rows;
 }
 
-/** Infer CSV for a selected rectangle. Tabs outside CSV quotes indicate TSV. */
-export function parseGridPaste(text: string, selectedColumns: number): string[][] {
-  if (selectedColumns > 1 && text.includes(",")) {
+/** Infer CSV for a selection or a rectangular multi-row paste. A single comma in prose is ambiguous. */
+export function parseGridPaste(text: string, selectedColumns: number, allowMultiRowCsv = false): string[][] {
+  if ((allowMultiRowCsv || selectedColumns > 1) && text.includes(",")) {
     const csv = readDelimited(text, ",", true);
     const width = csv?.[0]?.length ?? 0;
-    if (csv && width > 1 && width <= selectedColumns && csv.every((row) => row.length === width)) return csv;
+    if (
+      csv &&
+      width > 1 &&
+      (width <= selectedColumns || (allowMultiRowCsv && csv.length > 1)) &&
+      csv.every((row) => row.length === width)
+    )
+      return csv;
   }
   return parseDelimited(text, "\t");
 }
@@ -188,6 +194,39 @@ export interface PendingEdits {
 }
 
 export const emptyEdits = (): PendingEdits => ({ updates: new Map(), deletes: new Set(), inserts: [] });
+
+/** One displayed row of a rectangular edit, mapped to its loaded or pending row index. */
+export type GridEditRow = { row: number; values: Cell[] };
+
+/** Stage the whole block together. Missing fields on appended rows keep their database defaults. */
+export function stageGridEdits(
+  edits: PendingEdits,
+  loaded: number,
+  left: number,
+  rows: GridEditRow[],
+  columnName: (col: number) => string | null,
+  original: (row: number, col: number) => Cell,
+): PendingEdits {
+  const updates = new Map(edits.updates);
+  const inserts = [...edits.inserts];
+  for (const { row, values } of rows) {
+    const inserted = row >= loaded;
+    const fields = new Map(inserted ? inserts[row - loaded] : updates.get(row));
+    values.forEach((value, offset) => {
+      const col = left + offset;
+      const name = columnName(col);
+      if (name === null) return; // Computed columns still occupy their clipboard position.
+      if (!inserted && original(row, col) === value) fields.delete(name);
+      else fields.set(name, value);
+    });
+    if (inserted) {
+      if (row - loaded < inserts.length) inserts[row - loaded] = fields;
+      else if (fields.size) inserts.push(fields);
+    } else if (fields.size) updates.set(row, fields);
+    else updates.delete(row);
+  }
+  return { ...edits, updates, inserts };
+}
 
 export function hasEdits(e: PendingEdits): boolean {
   return e.updates.size > 0 || e.deletes.size > 0 || e.inserts.length > 0;
