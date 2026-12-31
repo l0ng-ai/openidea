@@ -211,6 +211,8 @@ pub struct GitSettings {
     pub show_branch_in_project_view: bool,
     /// Also show incoming/outgoing commit counts and the working-tree marker beside the branch.
     pub show_sync_details_in_project_view: bool,
+    /// Count untracked files in the Project view's working-tree marker.
+    pub include_untracked_in_project_view: bool,
     /// Branch operations from the branches popup act on every repository of the project.
     pub sync_branch_operations: bool,
     /// Path to the git executable; empty = auto-detect.
@@ -268,6 +270,7 @@ impl Default for GitSettings {
             inline_blame_clickable: true,
             show_branch_in_project_view: true,
             show_sync_details_in_project_view: false,
+            include_untracked_in_project_view: true,
             sync_branch_operations: true,
             executable: String::new(),
             clone_submodules: true,
@@ -1064,6 +1067,14 @@ mod tests {
         let on: GitSettings = serde_json::from_str(r#"{"showSyncDetailsInProjectView":true}"#).unwrap();
         assert!(!missing.show_sync_details_in_project_view);
         assert!(on.show_sync_details_in_project_view);
+    }
+
+    #[test]
+    fn project_view_counts_untracked_files_and_can_leave_them_out() {
+        let missing: GitSettings = serde_json::from_str("{}").unwrap();
+        let off: GitSettings = serde_json::from_str(r#"{"includeUntrackedInProjectView":false}"#).unwrap();
+        assert!(missing.include_untracked_in_project_view);
+        assert!(!off.include_untracked_in_project_view);
     }
 
     #[test]

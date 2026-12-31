@@ -1914,10 +1914,11 @@ export const commands = {
 	 *  outside the language server's analysis scope; bulk scans over many symbols
 	 *  leave it off. Java, `project_wide`: without `libraries`, the dependencies and the JDK
 	 *  are not searched; with it, those found in the sources arrive on `on_partial` before
-	 *  the slower search for the rest, and the result has them all. Cancel with
-	 *  `cancel_request(request)`.
+	 *  the slower search for the rest, and the result has them all. `count_only` is for a number
+	 *  that is only shown: the server may leave out usages that are expensive to find, so never
+	 *  decide with it whether code can be deleted or changed. Cancel with `cancel_request(request)`.
 	 */
-	lspReferences: (request: RequestId, doc: DocId, pos: Pos, includeDeclaration: boolean, projectWide: boolean, libraries: boolean, onPartial: Channel<References>) => typedError<References, IdeError>(__TAURI_INVOKE("lsp_references", { request, doc, pos, includeDeclaration, projectWide, libraries, onPartial })),
+	lspReferences: (request: RequestId, doc: DocId, pos: Pos, includeDeclaration: boolean, projectWide: boolean, libraries: boolean, countOnly: boolean, onPartial: Channel<References>) => typedError<References, IdeError>(__TAURI_INVOKE("lsp_references", { request, doc, pos, includeDeclaration, projectWide, libraries, countOnly, onPartial })),
 	/**  Computes the rename edit without applying it, so the UI can preview conflicts. */
 	lspRename: (request: RequestId, doc: DocId, pos: Pos, newName: string) => typedError<Renamed, IdeError>(__TAURI_INVOKE("lsp_rename", { request, doc, pos, newName })),
 	/**
@@ -14367,6 +14368,8 @@ export type GitSettings = {
 	showBranchInProjectView?: boolean,
 	/**  Also show incoming/outgoing commit counts and the working-tree marker beside the branch. */
 	showSyncDetailsInProjectView?: boolean,
+	/**  Count untracked files in the Project view's working-tree marker. */
+	includeUntrackedInProjectView?: boolean,
 	/**  Branch operations from the branches popup act on every repository of the project. */
 	syncBranchOperations?: boolean,
 	/**  Path to the git executable; empty = auto-detect. */

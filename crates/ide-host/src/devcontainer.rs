@@ -3,23 +3,28 @@
 
 use ide_core::{IdeError, IdeResult};
 use parking_lot::Mutex;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 
-/// The Dev Containers CLI: the IDE-managed copy (Settings › Languages & Frameworks › Language Servers) or one on `PATH`.
-pub fn cli(data_dir: &Path, downloads: ide_core::settings::ToolDownloadSettings) -> IdeResult<std::process::Command> {
+/// The Dev Containers CLI: the official one, IDE-managed (Settings › Languages & Frameworks › Language Servers)
+/// or on `PATH`, or else `devcontainer-rs`, which needs no Node.js.
+pub fn cli(data_dir: &Path, downloads: ide_core::settings::ToolDownloadSettings) -> IdeResult<Command> {
     let tools = ide_tools::Tools::new(data_dir).with_downloads(downloads);
-    let cli = tools
-        .info("devcontainer", &[])
-        .ok()
-        .and_then(|t| t.path)
-        .map(ide_core::IpcPath::into_path_buf)
-        .ok_or_else(|| {
-            IdeError::unavailable(
-                "The Dev Containers CLI is not installed. Install it in Settings › Languages & Frameworks › Language Servers.",
-            )
-        })?;
-    tools.devcontainer_command(&cli)
+    let path = |name| tools.info(name, &[]).ok().and_then(|t| t.path).map(ide_core::IpcPath::into_path_buf);
+    choose(path("devcontainer").map(|cli| tools.devcontainer_command(&cli)), || path("devcontainer-rs"))
+}
+
+/// `official` is `None` when it is not installed, and an error when its Node.js is missing.
+fn choose(official: Option<IdeResult<Command>>, native: impl FnOnce() -> Option<PathBuf>) -> IdeResult<Command> {
+    let error = match official {
+        Some(Ok(cli)) => return Ok(cli),
+        Some(Err(error)) => error,
+        None => IdeError::unavailable(
+            "The Dev Containers CLI is not installed. Install it in Settings › Languages & Frameworks › Language Servers.",
+        ),
+    };
+    native().map(Command::new).ok_or(error)
 }
 
 /// The containers a window is attached to (Reopen in Container), by id. A container may be held
@@ -70,5 +75,19 @@ mod tests {
         assert!(set.contains(id));
         drop(second);
         assert!(!set.contains(id));
+    }
+
+    #[test]
+    fn the_native_cli_only_stands_in_for_an_official_one_that_cannot_run() {
+        let program = |official, native: Option<&str>| {
+            choose(official, || native.map(PathBuf::from)).map(|cli| cli.get_program().to_owned())
+        };
+        let official = || Ok(Command::new("official"));
+        let no_node = || Err(IdeError::missing_tool("node-runtime"));
+        assert_eq!(program(Some(official()), Some("native")).unwrap(), "official");
+        assert_eq!(program(Some(no_node()), Some("native")).unwrap(), "native");
+        assert_eq!(program(None, Some("native")).unwrap(), "native");
+        assert_eq!(program(Some(no_node()), None).unwrap_err().message, no_node().unwrap_err().message);
+        assert!(program(None, None).unwrap_err().message.contains("not installed"));
     }
 }

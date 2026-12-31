@@ -1984,7 +1984,7 @@ impl LspManager {
             }
             result = tokio::time::timeout(INITIALIZE_TIMEOUT, peer.request::<_, Value>("initialize", init, Some(cancel.clone()))) => result.unwrap_or(Err(RpcError::Timeout)),
         };
-        let caps = match result {
+        let (caps, version) = match result {
             Ok(result) => {
                 tracing::info!(
                     server = ?server.id,
@@ -2003,7 +2003,8 @@ impl LspManager {
                 let mut caps = ServerCaps::parse(caps_val);
                 let cfg = server.effective_config();
                 caps.restrict(caps::Restriction::new(&server.name, &cfg.features, &cfg.code_action_kinds));
-                caps
+                let version = result["serverInfo"]["version"].as_str().and_then(|v| semver::Version::parse(v).ok());
+                (caps, version)
             }
             Err(e) => {
                 tracing::warn!("{}: initialize failed: {e}", server.name);
@@ -2030,6 +2031,7 @@ impl LspManager {
             generation,
             peer: peer.clone(),
             caps: Arc::new(RwLock::new(caps)),
+            version,
             watchers: Default::default(),
             documents: Default::default(),
             opened_projects: Default::default(),
@@ -3968,6 +3970,24 @@ impl LspManager {
         cancel: CancellationToken,
         partial: PartialReferences<'_>,
     ) -> IdeResult<References> {
+        self.references_or_count(doc, pos, include_declaration, project_wide, libraries, false, cancel, partial).await
+    }
+
+    /// [`Self::references_streaming`], except that with `count_only` a server may leave out usages
+    /// that are expensive to find: only for a number that is shown, never to decide whether code
+    /// can be deleted or changed.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn references_or_count(
+        &self,
+        doc: DocId,
+        pos: Pos,
+        include_declaration: bool,
+        project_wide: bool,
+        libraries: bool,
+        count_only: bool,
+        cancel: CancellationToken,
+        partial: PartialReferences<'_>,
+    ) -> IdeResult<References> {
         let snap = self.snapshot(doc)?;
         if snap.language.as_str() != "java"
             && let Some(result) = self.configuration_navigation(&snap, pos, true, include_declaration, &cancel).await?
@@ -3983,8 +4003,16 @@ impl LspManager {
                 Ok(None)
             }
         };
-        let native =
-            self.native_references(doc, pos, include_declaration, project_wide, libraries, cancel.clone(), partial);
+        let native = self.native_references(
+            doc,
+            pos,
+            include_declaration,
+            project_wide,
+            libraries,
+            count_only,
+            cancel.clone(),
+            partial,
+        );
         futures::pin_mut!(configuration, native);
         let (configuration, result) = match futures::future::select(configuration, native).await {
             futures::future::Either::Left((configuration, native)) => (configuration, native.await),
@@ -4017,6 +4045,7 @@ impl LspManager {
         include_declaration: bool,
         project_wide: bool,
         libraries: bool,
+        count_only: bool,
         cancel: CancellationToken,
         partial: PartialReferences<'_>,
     ) -> IdeResult<References> {
@@ -4214,6 +4243,9 @@ impl LspManager {
                 let query = || {
                     let streamed_baseline = &streamed_baseline;
                     async move {
+                        if count_only && java_library_usages::counts_by_module(t) {
+                            return self.java_usages_to_count(snap, t, pos, include_declaration, cancel).await;
+                        }
                         let mut params = snap.pos_params(t, pos);
                         params["context"] = json!({ "includeDeclaration": include_declaration });
                         let timeout = if project_wide && (java || t.server.name == roslyn::NAME) {
@@ -8182,6 +8214,7 @@ mod jdt_origin_tests {
             generation,
             peer: Peer::connect(tokio::io::empty(), tokio::io::sink(), Arc::new(NoopHandler)),
             caps: Arc::new(RwLock::new(ServerCaps::parse(json!({})))),
+            version: None,
             watchers: Default::default(),
             documents: Default::default(),
             opened_projects: Default::default(),
@@ -8395,6 +8428,7 @@ mod stale_generation_state_tests {
             caps: Arc::new(RwLock::new(ServerCaps::parse(json!({
                 "textDocumentSync": { "openClose": true, "change": 1 }
             })))),
+            version: None,
             watchers: Default::default(),
             documents: Default::default(),
             opened_projects: Default::default(),
@@ -8508,6 +8542,7 @@ mod ready_targets_tests {
             generation,
             peer: Peer::connect(tokio::io::empty(), tokio::io::sink(), Arc::new(NoopHandler)),
             caps: Arc::new(RwLock::new(ServerCaps::parse(caps))),
+            version: None,
             watchers: Default::default(),
             documents: Default::default(),
             opened_projects: Default::default(),

@@ -114,6 +114,8 @@ export interface AgentsState {
   docked: string | null;
   /** Subagent the docked session shows, when the list or a card sent it there. */
   dockedSubagent: string | null;
+  /** Desktop tab order, by task id or HOME. Only the selected conversation is mounted. */
+  dockedTabs: string[];
   sessionLocation: SessionLocation;
   lastTask: string | null;
   homeOpen: boolean;
@@ -160,6 +162,7 @@ export const useAgents = create<AgentsState>(() => ({
   focus: null,
   docked: null,
   dockedSubagent: null,
+  dockedTabs: [],
   sessionLocation: load<unknown>(SESSION_LOCATION_KEY, null) === "toolWindow" ? "toolWindow" : "editor",
   lastTask: null,
   homeOpen: false,

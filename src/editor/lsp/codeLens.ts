@@ -772,7 +772,7 @@ class UsagesLensPlugin {
               const references = (target: number, at: Pos) =>
                 lspRequest(() => {
                   this.pending.add(request);
-                  return commands.lspReferences(request, target, at, false, false, false, new Channel());
+                  return commands.lspReferences(request, target, at, false, false, false, true, new Channel());
                 }, wanted);
               const at = { line: t.line, col: t.col };
               const own = await references(doc.doc, at);
