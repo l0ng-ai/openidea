@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { BarButton, Icon, Menu, type MenuItem } from "@/ui";
-import { executeAction } from "@/platform/actions";
+import { executeAction, executeActionFrom } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import {
@@ -91,7 +91,7 @@ function Chooser({ root }: { root: string }) {
         aria-label={tx`Flutter device: ${label}`}
         aria-haspopup="menu"
         aria-expanded={chooserOpen}
-        onClick={() => void executeAction("run.flutterChooseDevice")}
+        onClick={() => void executeActionFrom("toolbar", "run.flutterChooseDevice")}
       >
         <Icon name={problem ? "warning" : "project-flutter"} size={16} />
         <span className={styles.widgetName} data-toolbar-label="">
