@@ -2091,7 +2091,7 @@ impl PluginApi {
     }
 
     /// `request` with its secrets filled in and a redirect policy that checks
-    /// every hop against its grants; the caller sets the timeout.
+    /// every hop against its grants, or follows none; the caller sets the timeout.
     fn http_request(
         &self,
         request: HttpRequest,
@@ -2194,6 +2194,7 @@ impl PluginApi {
                 Err(error) => attempt.error(error),
             }
         });
+        let policy = if request.follow_redirects { policy } else { reqwest::redirect::Policy::none() };
         let client = ide_http::client::build_with_redirect(&ide_core::proxy_settings::proxy(), policy)
             .map_err(|e| HostError::Failed(e.message))?;
         let builder = client.request(method, &request.url).headers(headers);
