@@ -3,6 +3,7 @@ import { ensureSyntaxTree, getIndentUnit, language } from "@codemirror/language"
 import type { SyntaxNode, Tree } from "@lezer/common";
 import { indentedPaste } from "./stringClipboard";
 import type { indentPastedText } from "./prefs";
+import { decodeQuotedYamlKey } from "./yamlKey";
 import { emptyItem, isComplete } from "./yamlSequence";
 
 /** `server.ssl.enabled`, optionally with the colon. Not `app.kubernetes.io/name`, one key, or `10.0.0.1`. */
@@ -62,7 +63,9 @@ function findPair(state: EditorState, mapping: SyntaxNode, key: string): SyntaxN
       if (tag && !STRING_TAGS.has(state.sliceDoc(tag.from, tag.to))) return false;
       name = name.lastChild;
     }
-    return name && state.sliceDoc(name.from, name.to).replace(/^(["'])(.*)\1$/, "$2") === key;
+    if (!name) return false;
+    const raw = state.sliceDoc(name.from, name.to);
+    return (name.name === "QuotedLiteral" ? decodeQuotedYamlKey(raw) : raw) === key;
   });
 }
 
