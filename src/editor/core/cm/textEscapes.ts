@@ -1,7 +1,7 @@
-/** Escape sequences in the strings of languages whose grammar has no nodes for them. */
+/** Escape sequences in regular expressions, and in the strings of languages whose grammar has no nodes for them. */
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
-import { IterMode } from "@lezer/common";
+import { IterMode, type SyntaxNodeRef } from "@lezer/common";
 import { literalKindAt, literalRanges, type LiteralRange } from "./literals";
 import { documentLanguage } from "./renderedDocs";
 import { sqlReadsBackslashes } from "./stringClipboard";
@@ -123,5 +123,62 @@ export function textEscapes(state: EditorState, from: number, to: number): Array
       : !isRaw(state, r, language);
     if (escapes) scan(r.from, r.to);
   }
+  return out;
+}
+
+/** The text before the first argument of a call that takes a regular expression. */
+const PATTERN_CALL: Record<string, RegExp> = {
+  python: /\bre\.(?:compile|search|match|fullmatch|split|findall|finditer|subn?)\(\s*$/,
+  go: /\bregexp\.(?:(?:Must)?Compile(?:POSIX)?|Match(?:String|Reader)?)\(\s*$/,
+  java: /(?:\bPattern\.(?:compile|matches)|\.(?:matches|replaceAll|replaceFirst|split))\(\s*$/,
+};
+const JS_PATTERN_CALL = /\bRegExp\(\s*$/;
+
+/** What can follow the backslash of an escape in an expression. */
+const PATTERN_ESCAPE = String.raw`u\{[\da-fA-F]*\}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|x\{[\da-fA-F]*\}|x[\da-fA-F]{2}|c[a-zA-Z]|[pPN]\{[^{}]*\}|[pP][a-zA-Z]|[^]`;
+/** `(?i)`, `(?s:`, Python's `(?P<`: their letters change the meaning too. */
+const PATTERN_GROUP = String.raw`\(\?[a-zA-Z-]+(?=[:)<=>])`;
+const RAW_PATTERN = new RegExp(String.raw`\\(?:${PATTERN_ESCAPE})|${PATTERN_GROUP}`, "g");
+/** In a string with escapes of its own, `"\\s"` is the expression's `\s`. */
+const QUOTED_PATTERN = new RegExp(String.raw`\\\\(?:\\[^]|${PATTERN_ESCAPE})|\\[^]|${PATTERN_GROUP}`, "g");
+
+const PATTERN_STRING = /^(?:String|FormatString|TemplateString|StringLiteral|TextBlock)$/;
+/** A string made of parts: `r"a" r"b"`, `"a" + "b"`. */
+const STRING_PARTS = /^(?:ContinuedString|BinaryExp(?:ression)?)$/;
+
+/** A JavaScript literal up to its flags; the grammar also has a node for one that is not closed yet. */
+const CLOSED_LITERAL = /^\/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[])+\/(?=[a-z]*$)/;
+
+/** Whether the string is the first argument of a call that takes a regular expression. */
+function isPattern(state: EditorState, { node }: SyntaxNodeRef): boolean {
+  let whole = node;
+  while (whole.parent && STRING_PARTS.test(whole.parent.name)) whole = whole.parent;
+  const before = state.sliceDoc(Math.max(0, whole.from - NEAR), whole.from);
+  return (PATTERN_CALL[state.facet(documentLanguage)] ?? JS_PATTERN_CALL).test(before);
+}
+
+/**
+ * What keeps its case in the regular expressions that overlap `from..to`, in order: `\s` and `\S` are
+ * opposites. Reads JavaScript's literals, and strings in the calls that take an expression.
+ */
+export function regExpEscapes(state: EditorState, from: number, to: number): Array<{ from: number; to: number }> {
+  const out: Array<{ from: number; to: number }> = [];
+  const keep = (start: number, end: number) => {
+    if (start < to && end > from) out.push({ from: start, to: end });
+  };
+  (ensureSyntaxTree(state, to, 50) ?? syntaxTree(state)).iterate({
+    from,
+    to,
+    enter: (n) => {
+      const literal = n.name === "RegExp";
+      if (!literal && !(PATTERN_STRING.test(n.name) && isPattern(state, n))) return;
+      const text = state.sliceDoc(n.from, n.to);
+      const raw = literal || /^[a-z]*r[a-z]*["']/i.test(text) || (n.name === "String" && text.startsWith("`"));
+      for (const m of text.matchAll(raw ? RAW_PATTERN : QUOTED_PATTERN))
+        keep(n.from + m.index, n.from + m.index + m[0].length);
+      const closed = literal && CLOSED_LITERAL.exec(text);
+      if (closed) keep(n.from + closed[0].length, n.to);
+    },
+  });
   return out;
 }

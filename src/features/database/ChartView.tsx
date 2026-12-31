@@ -5,7 +5,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { IconButton, Select, T } from "@/ui";
 import type { DbDriver } from "@/platform/ipc";
-import { displayedBoolean } from "./cellEditors";
+import { displayedCell } from "./cellEditors";
 import { isNumericColumn, type GridColumn } from "./Grid";
 import type { Cell } from "./model";
 import { chartSeries, niceTicks, type ChartAggregate } from "./resultView";
@@ -57,7 +57,7 @@ export function ChartView({
     () =>
       chartSeries(rows, x, y, aggregate).map((p) => ({
         ...p,
-        label: displayedBoolean(p.label, columns[x]?.type ?? "", driver),
+        label: displayedCell(p.label, columns[x]?.type ?? "", driver),
       })),
     [columns, rows, driver, x, y, aggregate],
   );

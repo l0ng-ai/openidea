@@ -8,6 +8,7 @@ import {
   databaseSourceMenuItems,
   databaseTableMenuItems,
   notifications,
+  type DatabaseSelection,
 } from "@/workbench/contributions";
 import { fileSourceName, parseSourceUrl } from "./model";
 import { VENDORS, vendorById, vendorOf, vendorPreset, type DbVendor } from "./vendors";
@@ -26,6 +27,7 @@ import {
   connectedTargets,
   createsDatabases,
   databaseDropTarget,
+  isGenerated,
   moveSourcesToFolder,
   newSchemaTarget,
   openDialog,
@@ -229,6 +231,48 @@ function batchTableDropLabel(objects: readonly DbObjectRef[]): string | undefine
   }
 }
 
+/** `nodes` as contributors (plugins) see them; `null` with a node that is no data source, schema, table or column. */
+export function databaseSelection(nodes: readonly DbNode[]): DatabaseSelection | null {
+  const all: DatabaseSelection = { sources: [], schemas: [], tables: [], columns: [] };
+  for (const node of nodes) {
+    if (node.kind === "source" && node.source.id) {
+      const { name, driver, readOnly } = sourceById(node.source.id) ?? node.source;
+      all.sources.push({ sourceId: node.source.id, name: name ?? "", driver: driver ?? "", readOnly: !!readOnly });
+    } else if (node.kind === "schema" || node.kind === "database") {
+      all.schemas.push({
+        sourceId: node.id,
+        catalog: node.catalog ?? null,
+        schema: node.kind === "schema" ? node.schema : node.name,
+        kind: node.kind,
+        driver: sourceById(node.id)?.driver ?? "",
+      });
+    } else if (node.kind === "table") {
+      all.tables.push({
+        sourceId: node.id,
+        catalog: node.catalog ?? null,
+        schema: node.schema,
+        table: node.table.name,
+        kind: node.table.kind,
+        driver: sourceById(node.id)?.driver ?? "",
+      });
+    } else if (node.kind === "column") {
+      all.columns.push({
+        sourceId: node.id,
+        catalog: node.catalog ?? null,
+        schema: node.schema,
+        table: node.table,
+        column: node.column.name,
+        typeName: node.column.dataType,
+        nullable: node.column.nullable,
+        primaryKey: node.column.primaryKey,
+        foreignKey: node.foreignKey,
+        driver: sourceById(node.id)?.driver ?? "",
+      });
+    } else return null;
+  }
+  return all;
+}
+
 /** Context menu of a tree node (`null`: the empty area). */
 export function nodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): MenuItem[] {
   if (!n) return builtinNodeMenu(null);
@@ -248,72 +292,25 @@ export function nodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
         : item,
     );
   }
-  let plugins: MenuItem[] = [];
-  if (n.kind === "source") {
-    const sources = selected.filter(
-      (node): node is Extract<DbNode, { kind: "source" }> => node.kind === "source" && !!node.source.id,
-    );
-    if (sources.length === selected.length) {
-      plugins = databaseSourceMenuItems(
-        sources.map((node) => ({
-          sourceId: node.source.id!,
-          name: node.source.name ?? "",
-          driver: node.source.driver ?? "",
-          readOnly: !!node.source.readOnly,
-        })),
-      );
-    }
-  } else if (n.kind === "schema" || n.kind === "database") {
-    const schemas = selected.filter(
-      (node): node is Extract<DbNode, { kind: "schema" | "database" }> =>
-        node.kind === "schema" || node.kind === "database",
-    );
-    if (schemas.length === selected.length) {
-      plugins = databaseSchemaMenuItems(
-        schemas.map((node) => ({
-          sourceId: node.id,
-          catalog: node.catalog ?? null,
-          schema: node.kind === "schema" ? node.schema : node.name,
-          kind: node.kind,
-          driver: sourceById(node.id)?.driver ?? "",
-        })),
-      );
-    }
-  } else if (n.kind === "table") {
-    // Mixed selections cannot be represented as a table command; do not silently drop nodes.
-    const tableNodes = selected.filter((node): node is Extract<DbNode, { kind: "table" }> => node.kind === "table");
-    if (tableNodes.length === selected.length) {
-      const tables = tableNodes.map((node) => ({
-        sourceId: node.id,
-        catalog: node.catalog ?? null,
-        schema: node.schema,
-        table: node.table.name,
-        kind: node.table.kind,
-        driver: sourceById(node.id)?.driver ?? "",
-      }));
-      plugins = databaseTableMenuItems(tables);
-    }
-  } else if (n.kind === "column") {
-    const columnNodes = selected.filter((node): node is Extract<DbNode, { kind: "column" }> => node.kind === "column");
-    if (columnNodes.length === selected.length) {
-      plugins = databaseColumnMenuItems(
-        columnNodes.map((node) => ({
-          sourceId: node.id,
-          catalog: node.catalog ?? null,
-          schema: node.schema,
-          table: node.table,
-          column: node.column.name,
-          typeName: node.column.dataType,
-          nullable: node.column.nullable,
-          primaryKey: node.column.primaryKey,
-          foreignKey: node.foreignKey,
-          driver: sourceById(node.id)?.driver ?? "",
-        })),
-      );
-    }
-  }
+  // Each menu takes one kind of node; do not silently drop the others of a mixed selection.
+  const all = databaseSelection(selected);
+  const plugins =
+    all && Object.values(all).filter((nodes) => nodes.length).length === 1
+      ? [
+          ...databaseSourceMenuItems(all.sources),
+          ...databaseSchemaMenuItems(all.schemas),
+          ...databaseTableMenuItems(all.tables),
+          ...databaseColumnMenuItems(all.columns),
+        ]
+      : [];
   return plugins.length ? [...builtin, sep, ...plugins] : builtin;
 }
+
+const virtualKeyItems = (n: DbNode): MenuItem[] => [
+  act("db.goToReferencedTable", n),
+  sep,
+  act("db.drop", n, { label: "Remove Virtual Foreign Key…" }),
+];
 
 function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): MenuItem[] {
   if (!n) return [{ label: "New", icon: "plus", submenu: newMenu() }];
@@ -333,7 +330,8 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
   const newConsole = act("db.newConsole", n, { label: "Query Console", icon: "db-console" });
   const refresh = act("db.refresh", n);
   // Nothing in the database stands behind these rows.
-  if (n.kind === "namespaces" || n.kind === "prefixGroup" || n.kind === "queryFiles") return [refresh];
+  if (n.kind === "namespaces" || n.kind === "prefixGroup" || n.kind === "elementFolder" || n.kind === "queryFiles")
+    return [refresh];
   if (n.kind === "serverObjects" || n.kind === "serverFolder") return [refresh];
   if (n.kind === "serverObject") return [act("db.copyReference", n, { label: "Copy Name" }), refresh];
   if (n.kind === "queryFile") {
@@ -344,12 +342,14 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
     ];
   }
   const quickDoc = act("db.quickDoc", n);
+  const fixed = isGenerated(n);
   const rename = act("db.rename", n, {
-    disabled: !(n.kind === "source" || (o && canRename(driver, o, sourceById(id)?.user))),
+    disabled: !(n.kind === "source" || (o && !fixed && canRename(driver, o, sourceById(id)?.user))),
   });
   const copyRef = act("db.copyReference", n);
   const readOnly = !!sourceById(id)?.readOnly;
-  const drop = act("db.drop", n, { disabled: !o || !canDrop(driver, o) || readOnly });
+  const newVirtualKey = act("db.newVirtualForeignKey", n, { label: "Virtual Foreign Key…" });
+  const drop = act("db.drop", n, { disabled: !o || fixed || !canDrop(driver, o) || readOnly });
   const newSchema = newSchemaTarget(n) ? [act("db.newSchema", n, { disabled: readOnly })] : [];
   const navigation = (extra: MenuItem[] = []): MenuItem => ({
     label: "Navigation",
@@ -366,7 +366,9 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
 
   if (driver === "jdbc" && n.kind !== "source" && n.kind !== "sourceFolder") {
     return [
+      ...(n.kind === "foreignKey" && n.virtual ? virtualKeyItems(n) : []),
       newConsole,
+      ...(n.kind === "table" || n.kind === "column" ? [{ label: "New", icon: "plus", submenu: [newVirtualKey] }] : []),
       ...(t ? [act("db.editData", n)] : []),
       refresh,
       { label: "Copy/Paste", submenu: [copyRef] },
@@ -480,13 +482,14 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
           submenu: [
             newConsole,
             sep,
-            act("db.newColumn", n, { disabled: view || !canModifyTable(driver) }),
+            act("db.newColumn", n, { disabled: view || fixed || !canModifyTable(driver) }),
             act("db.newTable", n),
+            newVirtualKey,
           ],
         },
         act("db.modifyTable", n, {
           label: column ? "Modify Column…" : "Modify Table…",
-          disabled: view || !canModifyTable(driver),
+          disabled: view || fixed || !canModifyTable(driver),
         }),
         { label: "Copy/Paste", submenu: [copyRef] },
         act("db.editData", n),
@@ -526,11 +529,9 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
         sep,
         drop,
       ];
-    case "foreignKey": {
-      // The table's DDL does not name a virtual key.
-      const ddl = n.virtual ? [] : [act("db.goToDdl", n)];
-      return [refresh, sep, { label: "Navigation", submenu: [act("db.goToReferencedTable", n), ...ddl] }];
-    }
+    case "foreignKey":
+      if (n.virtual) return [refresh, sep, ...virtualKeyItems(n)];
+      return [refresh, sep, { label: "Navigation", submenu: [act("db.goToReferencedTable", n), act("db.goToDdl", n)] }];
     case "routine":
     case "package":
     case "sequence":
@@ -550,7 +551,13 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
     case "check":
       return [
         ...(n.kind === "group" && n.group === "columns"
-          ? [{ label: "New", icon: "plus", submenu: [act("db.newColumn", n, { disabled: !canModifyTable(driver) })] }]
+          ? [
+              {
+                label: "New",
+                icon: "plus",
+                submenu: [act("db.newColumn", n, { disabled: fixed || !canModifyTable(driver) })],
+              },
+            ]
           : []),
         refresh,
         sep,

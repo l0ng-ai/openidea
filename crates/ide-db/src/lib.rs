@@ -2,6 +2,7 @@
 //! execution ([`conn`]), introspection, table data paging / editing ([`sql`])
 //! and statement splitting ([`split`]), for SQLite, PostgreSQL and MySQL/MariaDB.
 
+mod agent_queries;
 pub mod catalog;
 mod clickhouse;
 mod console_session;
@@ -31,9 +32,11 @@ pub use watch::SourcesWatch;
 pub mod workspace;
 pub mod workspace_input;
 
+pub use agent_queries::validate_agent_query;
 pub use catalog::{CatalogDatabase, CatalogSchema, SourceCatalog};
 pub use conn::{Held, Pool, QueryResult, ResultColumn, TruncatedCell};
 pub use history::HistoryEntry;
+pub use manual_session::DbTransactionOutcome;
 pub use plan::{PlanNode, PlanProperty};
 pub use source::{
     DataSource, DbAuth, DbColor, DbDriver, DbDuckLake, DbDuckLakeKind, DbExternalTunnel, DbIntrospection, DbOptions,
@@ -226,6 +229,10 @@ pub struct TableInfo {
     #[serde(default)]
     #[specta(optional)]
     pub parent: Option<String>,
+    /// Made by the database itself (Oracle): a materialized view's log or a table of a domain index.
+    #[serde(default)]
+    #[specta(optional)]
+    pub generated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -379,6 +386,20 @@ pub struct TableDetails {
     pub persistence: Option<DbPersistence>,
 }
 
+/// The keys, indexes, checks and triggers of one table or view, as in its [`TableDetails`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+#[serde(rename = "DbTableElements")]
+pub struct TableElements {
+    pub table: String,
+    /// The primary key's columns, in key order; empty when there is none.
+    pub primary_key: Vec<String>,
+    pub indexes: Vec<IndexInfo>,
+    pub foreign_keys: Vec<ForeignKey>,
+    pub triggers: Vec<TriggerInfo>,
+    pub checks: Vec<CheckInfo>,
+}
+
 /// Whether a table's changes are written to the write-ahead log, and whether it outlives the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -529,6 +550,10 @@ pub struct Databases {
     pub names: Vec<String>,
 }
 
+/// Limits of [`DbManager::database_names`]: a list to choose from, read in the background.
+const MAX_NAMES: usize = 10_000;
+const NAMES_TIMEOUT: Duration = Duration::from_secs(20);
+
 /// Connections of one project's data sources, keyed by connection target (see [`split_target`]).
 pub struct DbManager {
     root: PathBuf,
@@ -613,6 +638,72 @@ async fn catalog_rows(pool: &Pool, q: &str) -> IdeResult<Vec<Vec<Option<String>>
         },
         rows => rows,
     }
+}
+
+type Rows = Vec<Vec<Option<String>>>;
+
+/// Rows of catalog query `q`; none without one, or, with `what` in the log, on a server that refuses it.
+async fn optional_rows(pool: &Pool, what: &str, q: Option<&str>) -> Rows {
+    let Some(q) = q else { return Vec::new() };
+    pool.rows(q, MAX_META_ROWS).await.unwrap_or_else(|e| {
+        tracing::warn!("{what}: {}", e.message);
+        Vec::new()
+    })
+}
+
+/// [`sql::indexes`] rows as `(table, index)`.
+fn read_indexes(rows: Rows) -> Vec<(String, IndexInfo)> {
+    let mut out: Vec<(String, IndexInfo)> = Vec::new();
+    // Not only the row before: a catalog that sorts without case mixes the rows of `Orders` and `orders`.
+    let mut known = HashMap::<(String, String), usize>::new();
+    for r in rows {
+        let mut it = r.into_iter();
+        let mut next = || it.next().flatten();
+        let (Some(name), unique, Some(column), key) = (next(), next(), next(), next()) else { continue };
+        let table = next().unwrap_or_default();
+        let at = *known.entry((table.clone(), name.clone())).or_insert(out.len());
+        match out.get_mut(at) {
+            Some((_, index)) => index.columns.push(column),
+            None => out.push((
+                table,
+                IndexInfo {
+                    name,
+                    unique: flag(&unique),
+                    columns: vec![column],
+                    key: DbKeyKind::from_catalog(key.as_deref()),
+                },
+            )),
+        }
+    }
+    out
+}
+
+/// [`sql::triggers`] rows as `(table, trigger)`.
+fn read_triggers(driver: DbDriver, rows: Rows) -> Vec<(String, TriggerInfo)> {
+    rows.into_iter()
+        .filter_map(|r| {
+            let mut it = r.into_iter();
+            let name = it.next().flatten()?;
+            let mut next = || it.next().flatten().unwrap_or_default();
+            let (timing, events) = match driver {
+                DbDriver::Sqlite => sql::sqlite_trigger_event(&next()),
+                _ => (next(), next()),
+            };
+            Some((next(), TriggerInfo { name, timing, events }))
+        })
+        .collect()
+}
+
+/// [`sql::checks`] rows as `(table, check)`.
+fn read_checks(driver: DbDriver, rows: Rows) -> Vec<(String, CheckInfo)> {
+    rows.into_iter()
+        .filter_map(|r| {
+            let mut it = r.into_iter();
+            let name = it.next().flatten()?;
+            let expression = sql::check_expression(driver, &it.next().flatten()?)?;
+            Some((it.next().flatten().unwrap_or_default(), CheckInfo { name, expression }))
+        })
+        .collect()
 }
 
 /// MySQL's [`sql::table_properties`] row and `SHOW CREATE TABLE` into `details`.
@@ -804,6 +895,7 @@ async fn duckdb_catalog(pool: &Pool, database: &str) -> IdeResult<Vec<CatalogSch
                 kind: DbTableKind::from_catalog(values.next().flatten().as_deref()),
                 comment: values.next().flatten().filter(|comment| !comment.is_empty()),
                 parent: None,
+                generated: false,
             });
         }
     }
@@ -933,8 +1025,12 @@ impl DbManager {
 
     /// The project's data sources, then the global ones (a project one wins on the same id).
     pub fn sources(&self) -> IdeResult<Vec<DataSource>> {
+        self.sources_with(self.global_sources())
+    }
+
+    fn sources_with(&self, global: Vec<DataSource>) -> IdeResult<Vec<DataSource>> {
         let mut all = source::load(&self.root)?;
-        let global: Vec<_> = self.global_sources().into_iter().filter(|g| all.iter().all(|s| s.id != g.id)).collect();
+        let global: Vec<_> = global.into_iter().filter(|g| all.iter().all(|s| s.id != g.id)).collect();
         all.extend(global);
         Ok(all)
     }
@@ -958,9 +1054,13 @@ impl DbManager {
         all
     }
 
+    fn load_global_sources(&self) -> IdeResult<Vec<DataSource>> {
+        let Some((dir, _)) = &self.global else { return Ok(Vec::new()) };
+        source::load_global(dir)
+    }
+
     fn global_sources(&self) -> Vec<DataSource> {
-        let Some((dir, _)) = &self.global else { return Vec::new() };
-        source::load_global(dir).unwrap_or_else(|e| {
+        self.load_global_sources().unwrap_or_else(|e| {
             tracing::warn!("global data sources: {}", e.message);
             Vec::new()
         })
@@ -1035,7 +1135,8 @@ impl DbManager {
         }
         let old = {
             let _guard = plugin::EDIT.lock();
-            let old = self.sources().unwrap_or_default();
+            // Validate both files before replacing either list or cleaning up folder membership.
+            let old = self.sources_with(self.load_global_sources()?)?;
             for source in sources.iter_mut().filter(|s| s.driver == DbDriver::Jdbc && s.duck_lake.is_none()) {
                 // Retain the credential scope even when URL-only settings supplied the old authenticator.
                 if let Some(settings) = old.iter().find(|s| s.id == source.id).and_then(Self::non_password_snowflake) {
@@ -1252,7 +1353,7 @@ impl DbManager {
         // The OS may wait for the user to unlock the credential store. A cancelled connection
         // must be able to stop waiting without starting its helper when the prompt is answered.
         let store = Arc::clone(self.store_of(source));
-        tokio::task::spawn_blocking(move || store.get(&key)).await.ok().flatten()
+        tokio::task::spawn_blocking(ide_ssh::secrets::for_caller(move || store.get(&key))).await.ok().flatten()
     }
 
     async fn password(&self, source: &DataSource) -> Option<String> {
@@ -1373,6 +1474,40 @@ impl DbManager {
         self.test_connection(source, password, None, route::RouteUse::ReviewedExternalTest).await
     }
 
+    /// The databases a draft's login sees, over a connection opened like [`test`](Self::test)'s.
+    pub async fn database_names(
+        &self,
+        source: &DataSource,
+        password: Option<String>,
+        ssh_secret: Option<String>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<String>> {
+        let source = &source.resolved()?;
+        let read = async {
+            let password = match password {
+                Some(p) => Some(p),
+                None => self.password(source).await,
+            };
+            let (target, _tunnel) = self.endpoint(source, ssh_secret, route::RouteUse::Test, None).await?;
+            let pool = self.open_pool(&target, password.as_deref(), true, None).await?;
+            let mut names = match source.driver {
+                DbDriver::Mysql => Self::schemas_on(&pool, source.introspection.show_system).await?,
+                _ => Self::databases_on(&pool, source).await?.names,
+            };
+            pool.close().await;
+            names.truncate(MAX_NAMES);
+            Ok(names)
+        };
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(IdeError::cancelled()),
+            () = tokio::time::sleep(NAMES_TIMEOUT) => {
+                Err(IdeError::new(ErrorKind::TimedOut, "the database names took too long"))
+            }
+            names = Box::pin(read) => names,
+        }
+    }
+
     async fn test_connection(
         &self,
         source: &DataSource,
@@ -1431,6 +1566,9 @@ impl DbManager {
         let rows = if strict { result? } else { result.unwrap_or_default() };
         let v = rows.into_iter().next().and_then(|r| r.into_iter().next().flatten());
         let mut message = v.unwrap_or_else(|| "Connected".into());
+        if pool.tls_dropped() {
+            message.push_str("\nThe TLS handshake failed, so this connection is not encrypted.");
+        }
         if pool.transaction_read_only() {
             message.push_str(
                 "\nRead-only queries use BEGIN READ ONLY because this endpoint rejected the startup setting.",
@@ -1560,11 +1698,15 @@ impl DbManager {
     pub async fn databases(&self, id: &str) -> IdeResult<Databases> {
         let id = split_target(id).0;
         let source = self.source(id)?;
+        let pool = self.pool(id).await?;
+        Self::databases_on(&pool, &source).await
+    }
+
+    async fn databases_on(pool: &Pool, source: &DataSource) -> IdeResult<Databases> {
         let introspection = &source.introspection;
         let system = introspection.show_system;
-        let pool = self.pool(id).await?;
-        if let Pool::Jdbc(p) = &*pool
-            && is_duckdb(&source)
+        if let Pool::Jdbc(p) = pool
+            && is_duckdb(source)
         {
             let mut current = String::new();
             let mut names = Vec::new();
@@ -1788,6 +1930,7 @@ impl DbManager {
                     kind: DbTableKind::from_catalog(it.next().flatten().as_deref()),
                     comment: it.next().flatten().filter(|comment| !comment.is_empty()),
                     parent: it.next().flatten().filter(|parent| !parent.is_empty()),
+                    generated: flag(&it.next().flatten()),
                 })
             })
             .collect())
@@ -1897,47 +2040,21 @@ impl DbManager {
         // (`table_page_on` calls this for the primary key), which is what makes opening a table
         // feel slow on a remote server. Five queries against a pool of four (`conn.rs`'s `MAX`),
         // so one waits — still one round trip rather than five.
-        type Rows = Vec<Vec<Option<String>>>;
         let keys = !matches!(driver, DbDriver::Clickhouse | DbDriver::Snowflake);
-        let (index_q, fk_q, trigger_q) = (
-            sql::indexes(driver, schema, table),
-            sql::table_foreign_keys(driver, schema, table),
-            sql::triggers(driver, schema, table),
+        let (index_q, fk_q, trigger_q, check_q) = (
+            sql::indexes(driver, schema, Some(table)),
+            keys.then(|| sql::table_foreign_keys(driver, schema, Some(table))),
+            keys.then(|| sql::triggers(driver, schema, Some(table))),
+            sql::checks(driver, schema, Some(table)),
         );
         let ddl_q =
             (driver == DbDriver::Mysql).then(|| format!("SHOW CREATE TABLE {}", sql::qualified(driver, schema, table)));
         let (index_rows, fk_rows, trigger_rows, check_rows, comment_rows, property_rows, ddl_rows) = futures::join!(
             pool.rows(&index_q, MAX_META_ROWS),
-            async {
-                if !keys {
-                    return Ok::<Rows, IdeError>(Vec::new());
-                }
-                match pool.rows(&fk_q, MAX_META_ROWS).await {
-                    Ok(rows) => Ok(rows),
-                    Err(e) => {
-                        tracing::warn!("foreign keys: {}", e.message);
-                        Ok(Vec::new())
-                    }
-                }
-            },
-            async {
-                if !keys {
-                    return Ok::<Rows, IdeError>(Vec::new());
-                }
-                match pool.rows(&trigger_q, MAX_META_ROWS).await {
-                    Ok(rows) => Ok(rows),
-                    Err(e) => {
-                        tracing::warn!("triggers: {}", e.message);
-                        Ok(Vec::new())
-                    }
-                }
-            },
-            async {
-                match sql::checks(driver, schema, table) {
-                    Some(q) => pool.rows(&q, MAX_META_ROWS).await,
-                    None => Ok::<Rows, IdeError>(Vec::new()),
-                }
-            },
+            optional_rows(pool, "foreign keys", fk_q.as_deref()),
+            optional_rows(pool, "triggers", trigger_q.as_deref()),
+            // MySQL has no `check_constraints` before 8.0.16.
+            optional_rows(pool, "check constraints", check_q.as_deref()),
             async {
                 // The engines with a `table_properties` query read it there.
                 match sql::table_comment(driver, schema, table) {
@@ -1958,24 +2075,7 @@ impl DbManager {
                 }
             },
         );
-        let mut indexes: Vec<IndexInfo> = Vec::new();
-        for r in index_rows? {
-            let mut it = r.into_iter();
-            let (Some(name), unique, Some(col)) = (it.next().flatten(), it.next().flatten(), it.next().flatten())
-            else {
-                continue;
-            };
-            match indexes.last_mut() {
-                Some(last) if last.name == name => last.columns.push(col),
-                _ => indexes.push(IndexInfo {
-                    name,
-                    unique: flag(&unique),
-                    columns: vec![col],
-                    key: DbKeyKind::from_catalog(it.next().flatten().as_deref()),
-                }),
-            }
-        }
-        let fk_rows = fk_rows?;
+        let indexes = read_indexes(index_rows?).into_iter().map(|(_, index)| index).collect();
         let mut foreign_keys = group_foreign_keys(fk_rows, &[], driver != DbDriver::Sqlite);
         // SQLite keys that reference the primary key implicitly: look it up.
         for k in foreign_keys.iter_mut().filter(|k| k.ref_columns.is_empty()) {
@@ -1988,32 +2088,8 @@ impl DbManager {
                 .collect();
         }
         foreign_keys.retain(|k| k.columns.len() == k.ref_columns.len());
-        let triggers = trigger_rows?
-            .into_iter()
-            .filter_map(|r| {
-                let mut it = r.into_iter();
-                let name = it.next().flatten()?;
-                let (timing, events) = if driver == DbDriver::Sqlite {
-                    sql::sqlite_trigger_event(&it.next().flatten().unwrap_or_default())
-                } else {
-                    (it.next().flatten().unwrap_or_default(), it.next().flatten().unwrap_or_default())
-                };
-                Some(TriggerInfo { name, timing, events })
-            })
-            .collect();
-        // MySQL has no `check_constraints` before 8.0.16.
-        let checks = check_rows
-            .unwrap_or_else(|e| {
-                tracing::warn!("check constraints: {}", e.message);
-                Vec::new()
-            })
-            .into_iter()
-            .filter_map(|r| {
-                let mut it = r.into_iter();
-                let name = it.next().flatten()?;
-                Some(CheckInfo { name, expression: sql::check_expression(driver, &it.next().flatten()?)? })
-            })
-            .collect();
+        let triggers = read_triggers(driver, trigger_rows).into_iter().map(|(_, trigger)| trigger).collect();
+        let checks = read_checks(driver, check_rows).into_iter().map(|(_, check)| check).collect();
         let comment = comment_rows.map_or_else(
             |e| {
                 tracing::warn!("table comment: {}", e.message);
@@ -2054,6 +2130,64 @@ impl DbManager {
             Err(e) => tracing::warn!("table properties: {}", e.message),
         }
         Ok(details)
+    }
+
+    /// The keys, indexes, checks and triggers of every table of `schema` that has some, by table name.
+    /// Empty on the engines whose catalog isn't read here: ClickHouse, Snowflake, MongoDB and JDBC.
+    pub async fn table_elements(&self, id: &str, schema: &str) -> IdeResult<Vec<TableElements>> {
+        let pool = self.pool(id).await?;
+        let driver = pool.driver();
+        if !matches!(
+            driver,
+            DbDriver::Postgres | DbDriver::Mysql | DbDriver::SqlServer | DbDriver::Oracle | DbDriver::Sqlite
+        ) {
+            return Ok(Vec::new());
+        }
+        let (index_q, key_q, fk_q, trigger_q, check_q) = (
+            sql::indexes(driver, schema, None),
+            sql::primary_keys(driver, schema),
+            sql::table_foreign_keys(driver, schema, None),
+            sql::triggers(driver, schema, None),
+            sql::checks(driver, schema, None),
+        );
+        let (index_rows, key_rows, fk_rows, trigger_rows, check_rows) = futures::join!(
+            pool.rows(&index_q, MAX_META_ROWS),
+            optional_rows(&pool, "primary keys", key_q.as_deref()),
+            optional_rows(&pool, "foreign keys", Some(&fk_q)),
+            optional_rows(&pool, "triggers", Some(&trigger_q)),
+            optional_rows(&pool, "check constraints", check_q.as_deref()),
+        );
+        let mut tables = BTreeMap::<String, TableElements>::new();
+        for r in key_rows {
+            if let [Some(table), Some(column)] = r.as_slice() {
+                tables.entry(table.clone()).or_default().primary_key.push(column.clone());
+            }
+        }
+        for (table, index) in read_indexes(index_rows?) {
+            let elements = tables.entry(table).or_default();
+            if key_q.is_none() && index.key == Some(DbKeyKind::Primary) {
+                elements.primary_key = index.columns.clone();
+            }
+            elements.indexes.push(index);
+        }
+        for (table, trigger) in read_triggers(driver, trigger_rows) {
+            tables.entry(table).or_default().triggers.push(trigger);
+        }
+        for (table, check) in read_checks(driver, check_rows) {
+            tables.entry(table).or_default().checks.push(check);
+        }
+        for mut key in group_foreign_keys(fk_rows, &[], driver != DbDriver::Sqlite) {
+            // A SQLite key that names no columns references the primary key.
+            if key.ref_columns.is_empty()
+                && let Some((_, target)) = tables.iter().find(|(name, _)| name.eq_ignore_ascii_case(&key.ref_table))
+            {
+                key.ref_columns = target.primary_key.clone();
+            }
+            if key.columns.len() == key.ref_columns.len() {
+                tables.entry(key.table.clone()).or_default().foreign_keys.push(key);
+            }
+        }
+        Ok(tables.into_iter().map(|(table, elements)| TableElements { table, ..elements }).collect())
     }
 
     /// The server's and the current database's objects that belong to no schema (roles, extensions…);
@@ -2452,11 +2586,13 @@ impl DbManager {
             }
             DbDriver::Oracle => {
                 let (s, n) = (sql::quote_literal(driver, schema), sql::quote_literal(driver, name));
+                // A materialized view comes first: the table that holds its rows has the same name.
                 let kind = pool
                     .rows(
                         &format!(
-                            "SELECT object_type FROM all_objects WHERE owner = {s} AND object_name = {n} \
-                             AND object_type IN ('TABLE', 'VIEW') AND ROWNUM = 1"
+                            "SELECT REPLACE(MIN(object_type), ' ', '_') FROM all_objects \
+                             WHERE owner = {s} AND object_name = {n} \
+                             AND object_type IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW')"
                         ),
                         1,
                     )
@@ -3138,7 +3274,7 @@ impl DbManager {
     }
 
     /// Commits (or rolls back) the open transaction of a manual-commit data source.
-    pub async fn finish_transaction(&self, id: &str, commit: bool) -> IdeResult<()> {
+    pub async fn finish_transaction(&self, id: &str, commit: bool) -> IdeResult<DbTransactionOutcome> {
         if self.source(id).is_ok_and(|s| s.driver == DbDriver::Clickhouse) {
             return Err(IdeError::invalid("ClickHouse manual transactions are unsupported"));
         }
@@ -3146,7 +3282,7 @@ impl DbManager {
             return Err(IdeError::invalid("Custom JDBC manual transactions are unsupported"));
         }
         let session = self.sessions.lock().get(id).cloned();
-        let Some(session) = session else { return Ok(()) };
+        let Some(session) = session else { return Ok(DbTransactionOutcome::NoTransaction) };
         session.finish(commit).await
     }
 
@@ -3173,7 +3309,7 @@ impl DbManager {
         id: &str,
         console: ConsoleId<'_>,
         commit: bool,
-    ) -> IdeResult<()> {
+    ) -> IdeResult<DbTransactionOutcome> {
         let session =
             self.opened_connection(id).and_then(|connection| connection.console_transactions.session(console));
         match session {
@@ -3322,6 +3458,20 @@ impl DbManager {
 
     /// Applies the table editor's pending changes in one transaction.
     pub async fn apply_edits(&self, id: &str, schema: &str, table: &str, edits: &[DbRowEdit]) -> IdeResult<u64> {
+        let statements = self.edit_statements(id, schema, table, edits).await?;
+        let one_row = edits.iter().map(|e| !matches!(e, DbRowEdit::Insert { .. }));
+        let statements: Vec<_> = statements.into_iter().zip(one_row).collect();
+        self.pool(id).await?.transaction(&statements).await
+    }
+
+    /// The statements [`Self::apply_edits`] runs for `edits`, one per edit.
+    pub async fn edit_statements(
+        &self,
+        id: &str,
+        schema: &str,
+        table: &str,
+        edits: &[DbRowEdit],
+    ) -> IdeResult<Vec<String>> {
         let source = self.source(id)?;
         if source.read_only {
             return Err(IdeError::new(ErrorKind::PermissionDenied, "the data source is read-only"));
@@ -3335,14 +3485,10 @@ impl DbManager {
         let pool = self.pool(id).await?;
         let driver = pool.driver();
         let binary = binary_columns(&pool, driver, schema, table, edits).await?;
-        let statements = edits
+        edits
             .iter()
-            .map(|e| {
-                let sql = sql::edit_statement(driver, schema, table, e, &binary).map_err(IdeError::invalid)?;
-                Ok((sql, !matches!(e, DbRowEdit::Insert { .. })))
-            })
-            .collect::<IdeResult<Vec<_>>>()?;
-        pool.transaction(&statements).await
+            .map(|e| sql::edit_statement(driver, schema, table, e, &binary).map_err(IdeError::invalid))
+            .collect()
     }
 
     async fn connection_cancellable(&self, id: &str, cancel: &CancellationToken) -> IdeResult<route::Connection> {
@@ -3628,6 +3774,29 @@ mod tests {
         assert_eq!(files_containing(tmp.path(), "other-pw"), Vec::<PathBuf>::new());
         let other = SecretStore::new(tmp.path().join("data/db-passwords.json"), Path::new("/other"));
         assert_eq!(other.get("s2").as_deref(), Some("other-pw"));
+    }
+
+    #[tokio::test]
+    async fn invalid_data_source_file_blocks_saves_in_both_scopes() -> IdeResult<()> {
+        let tmp = tempfile::tempdir()?;
+        let app = tmp.path().join("app");
+        let db = manager(tmp.path()).with_global_sources(app.clone());
+        let local = db.root.join(".openidea").join(source::FILE);
+        let global = app.join(source::FILE);
+        let new_source = DataSource { id: "new".into(), name: "New".into(), global: true, ..Default::default() };
+        std::fs::create_dir_all(local.parent().unwrap())?;
+        std::fs::create_dir_all(&app)?;
+        let valid = "[[data-source]]\nid = 'old'\nname = 'Old'\ndriver = 'postgres'\n";
+        let broken = "<<<<<<< HEAD\n";
+        for (project_text, global_text) in [(broken, valid), (valid, broken)] {
+            std::fs::write(&local, project_text)?;
+            std::fs::write(&global, global_text)?;
+            let result = db.save_sources(vec![new_source.clone()]).await;
+            assert_eq!(std::fs::read_to_string(&local)?, project_text);
+            assert_eq!(std::fs::read_to_string(&global)?, global_text);
+            assert!(result.unwrap_err().message.contains(source::FILE));
+        }
+        Ok(())
     }
 
     #[tokio::test]

@@ -56,7 +56,8 @@ Turn off **View Options › Show Unversioned Files Separately** to list untracke
 <Steps>
   <Step title="Choose what to commit">
     Check the files to include. Unversioned files and conflicts are not included by default, and only the active
-    changelist is checked. `Space` toggles the selected item. A partially staged file includes only its staged hunks.
+    changelist is checked. `Space` toggles the selected item. A partially staged file includes only its staged hunks;
+    one you edit after **Undo Commit** is included whole while the project stays open.
   </Step>
   <Step title="Write the message">
     Type in the message box. The **Commit Message History** button (or `⌃M` / `Ctrl+M`) offers your last 20 messages.
@@ -87,7 +88,7 @@ The diff toolbar also has **Stage Change (git add hunk)** if you prefer the stag
 
 Changelists group local changes without touching Git. The default list is called **Changes**; new changes go to the active list. Changelists are saved per project in `.openidea/changelists.json`.
 
-- **New Changelist…**, **Edit Changelist…** (`F2` or `⇧F6` / `Shift+F6`), **Delete Changelist**, **Set Active Changelist**.
+- **New Changelist…** (also in the menu below the last row), **Edit Changelist…** (`F2` or `⇧F6` / `Shift+F6`), **Delete Changelist**, **Set Active Changelist**.
 - **Move to Another Changelist…** (`⇧⌘M` / `Alt+Shift+M`), or drag files between lists.
 - Right-click a changelist and choose **Commit…** to commit just that list.
 
@@ -142,11 +143,18 @@ Diffs open in an editor tab.
 | Jump to source             | `F4` or `⌘↓`  | `F4`                       |
 | Diff settings              | `⇧⌘D`         | `Ctrl+Shift+D`             |
 
-The toolbar switches between **Side-by-side Viewer** and **Unified Viewer**, and has **Collapse Unchanged Fragments**. Its **Diff Options** menu sets **Synchronize Scrolling**, **Align Changes In Side-by-Side Diff**, which differences to ignore (trailing and leading, all whitespace, or empty lines too) and what to highlight (lines, words, split changes, characters or nothing). **Appearance** in that menu shows whitespaces, line numbers, indent guides and breadcrumbs, and turns on **Soft-Wrap**, which is off by default and independent of the editor. When the right side is your working file you can edit it; right-click a change for **Stage Change (git add hunk)**. Gutter arrows apply a change from one side to the other, which also reverts it. Where both sides have lines, hold ⌘ (Ctrl on Windows and Linux) and click the arrow to add the lines below the other side's instead of replacing them; comparisons with the staged version always replace.
+Use **Go to Changed File** next to the file arrows to pick a file from the change set. The three lists on the toolbar switch between **Side-by-side viewer** and **Unified viewer**, set which whitespace to ignore and choose what to highlight (lines, words, split changes, characters or nothing).
+
+**Collapse Unchanged Fragments** hides unchanged lines. **Synchronize Scrolling** scrolls both panes together. It appears in the side-by-side viewer when **Align Changes In Side-by-Side Diff** is off.
+
+Open **Settings** (the gear) to align changes, show whitespaces, line numbers or indent guides, and choose where to show **Breadcrumbs**. **Soft-Wrap** is off by default and independent of the editor. In a narrow diff, **Settings** also contains the controls that no longer fit on the toolbar.
+
+A lock marks a read-only side. You can edit your working file on the right. Right-click a change for **Stage Change (git add hunk)**. Gutter arrows apply a change from one side to the other, which also reverts it. Where both sides have lines, hold ⌘ (Ctrl on Windows and Linux) and click the arrow to add the lines below the other side's instead of replacing them; comparisons with the staged version always replace.
 
 Other ways to compare:
 
 - **Compare with Branch or Revision…** and **Compare with Revision…** for the current file, or for folders (a list of changed files).
+- **Compare with Latest Repository Version** in a file's **Git** menu, against the branch yours tracks (such as `origin/main`) as of the last fetch, or against `HEAD` when it tracks none.
 - **Compare With…** (`⌘D` / `Ctrl+D` in the Project view), **Compare Files**, **Compare File with Editor** (the selected file against the active editor's, at its caret), **Compare Directories** (with copy left/right) and **View › Compare with Clipboard**.
 
 ### Compare Directories
@@ -285,6 +293,7 @@ Annotate skips the commits listed in the file `blame.ignoreRevsFile` names — g
 Local history keeps snapshots of your files independent of Git, including deleted files and labelled states such as the one taken before a refactoring.
 
 - **Git › Current File › Local History** (or **Local History › Show History** in the Project view) opens the history of a file or folder. Select a revision and click **Revert** (or **Restore** for a deleted file).
+- **Create Patch…** and **Copy as Patch to Clipboard** in a revision's context menu (**Create Patch…** is also next to **Revert**) write the difference shown on the right as a Git patch: from the revision to the file as it is now, or between the oldest and newest of several selected revisions of one file. The project needs no Git repository.
 - **Local History › Show History for Selection** in the editor context menu lists the revisions in which the selected lines (the caret line without a selection) were different, following them as lines are added or removed above, and diffs the lines then with the lines now.
 - **Put Label…** marks the current state.
 - **Recent Changes** (`⌥⇧C` / `Alt+Shift+C`) lists recent edits across the project.

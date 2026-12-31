@@ -25,7 +25,7 @@ import { findChangedRanges, setFindOpen } from "@/editor/core/cm/find";
 import { ensureSyntaxTree, foldedRanges, foldState, highlightingFor, syntaxTree } from "@codemirror/language";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import { syntaxHighlightField } from "@/editor/core/cm/syntaxHighlight";
-import { LINE_INSET } from "@/editor/core/cm/lineInset";
+import { columnWidth, LINE_INSET } from "@/editor/core/cm/lineInset";
 import {
   closeHoverTooltips,
   Decoration,
@@ -141,6 +141,7 @@ import {
   isNavigationHoverGesture,
   onNavigationModifier,
   navigationModifierHeld,
+  pointerTarget,
 } from "@/platform/navigationModifier";
 import { create } from "zustand";
 import { tx } from "@/platform/i18n";
@@ -1720,8 +1721,14 @@ const linkPlugin = ViewPlugin.fromClass(
     constructor(readonly view: EditorView) {
       // Window-wide, so ⌘/Ctrl over an unfocused editor underlines too; released anywhere clears it.
       const offModifier = onNavigationModifier((held) => {
+        if (held && this.last && !view.dom.contains(pointerTarget())) this.last = null;
         if (!held || this.last) this.show(held);
       });
+      // Switching apps can skip mouseleave, even when no modifier was held.
+      const onBlur = () => {
+        this.last = null;
+      };
+      window.addEventListener("blur", onBlur);
       this.offProviders = onNavigationProvidersChanged(() => {
         if (this.disposed) return;
         this.probeVersion++;
@@ -1741,6 +1748,7 @@ const linkPlugin = ViewPlugin.fromClass(
       view.contentDOM.addEventListener("webkitmouseforcedown", onForceDown);
       this.off = () => {
         offModifier();
+        window.removeEventListener("blur", onBlur);
         view.contentDOM.removeEventListener("webkitmouseforcedown", onForceDown);
       };
     }
@@ -2085,7 +2093,7 @@ function highlightDeco(doc: Text, tabSize: number, items: readonly HighlightItem
     const col = countColumn(first.text.slice(0, i.from - first.from), tabSize);
     const tail = Decoration.line({
       class: i.kind === "write" ? "cm-lsp-occurrence-tail cm-lsp-occurrence-tail-write" : "cm-lsp-occurrence-tail",
-      attributes: { style: `--lsp-occurrence-from: calc(${LINE_INSET}px + ${col}ch)` },
+      attributes: { style: `--lsp-occurrence-from: calc(${LINE_INSET}px + ${columnWidth(col)})` },
     });
     out.push(tail.range(first.from), lineText[i.kind].range(i.from, last.from));
     for (let n = first.number + 1; n < last.number; n++) out.push(fullLines[i.kind].range(doc.line(n).from));

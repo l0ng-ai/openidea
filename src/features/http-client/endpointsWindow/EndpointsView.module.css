@@ -31,6 +31,7 @@
 
 /* Module / Type / Framework filters and details toggle. */
 .filterBar {
+  composes: toolWindowToolbar from "../../../ui/Toolbar.module.css";
   flex: none;
   display: flex;
   flex-wrap: wrap;

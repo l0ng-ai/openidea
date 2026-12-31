@@ -1,5 +1,6 @@
 /** Which registered tool windows are there and shown, apart from the views that draw them. */
 import { useCallback, useMemo } from "react";
+import { useAiEnabled } from "@/platform/aiPolicy";
 import { useProject } from "@/platform/project";
 import { useContributions, type ToolWindowAnchor, type ToolWindowContribution } from "../contributions";
 import {
@@ -21,13 +22,15 @@ export function useToolWindows(): ToolWindowContribution[] {
   const map = useContributions((s) => s.toolWindows);
   const placements = useToolWindowLayout((s) => s.placements);
   const hasProject = useProject((s) => !!s.project);
+  const aiEnabled = useAiEnabled();
   return useMemo(
     () =>
       [...map.values()]
-        .filter((t) => hasProject || t.requiresProject === false)
+        .filter((t) => (hasProject || t.requiresProject === false) && (t.visible?.() ?? true))
         .map((t) => placed(t, placements))
         .sort(byOrder),
-    [map, hasProject, placements],
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- aiEnabled re-evaluates `visible` predicates
+    [map, hasProject, placements, aiEnabled],
   );
 }
 

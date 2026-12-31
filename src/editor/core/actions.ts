@@ -71,8 +71,10 @@ import {
   deleteToLogicalLineEnd,
   deleteToLogicalLineStart,
   hungryBackspace,
+  killSelectedRegion,
   killToWordEnd,
   killToWordStart,
+  saveToKillRing,
 } from "./cm/lineDeletion";
 import {
   emptyStack,
@@ -1288,6 +1290,16 @@ export function registerEditorActions(): () => void {
     }),
     edit("code.killToWordEnd", "Kill to Word End", (v) => killToWordEnd(editorPrefs().smartKeys.camelHumps)(v), {
       category: "Editor Actions",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
+    }),
+    edit("code.killSelectedRegion", "Kill Selected Region", (v) => killSelectedRegion(v), {
+      category: "Editor Actions",
+      keywords: ["cut", "emacs"],
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
+    }),
+    caret("code.saveToKillRing", "Save to Kill Ring", (v) => saveToKillRing(v), {
+      category: "Editor Actions",
+      keywords: ["copy", "emacs"],
       keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit("code.hungryBackspace", "Hungry Backspace", (v) => hungryBackspace(v), {
@@ -2542,11 +2554,11 @@ export function registerEditorActions(): () => void {
       icon: "save",
       category: "File",
       keywords: ["save"],
-      // `{ skipUntitled: true }`: an automatic save, which leaves untitled buffers and files changed on disk alone.
+      // `{ skipUntitled: true }`: a timer's save, which leaves untitled buffers, files changed on disk and the blank lines at the caret alone.
       run: ({ arg }) =>
         ctrl.saveAll(
           typeof arg === "object" && arg !== null && (arg as { skipUntitled?: unknown }).skipUntitled === true
-            ? { skipUntitled: true, keepDiskChanges: true }
+            ? { skipUntitled: true, timed: true }
             : undefined,
         ),
     },

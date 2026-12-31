@@ -26,7 +26,10 @@ mod javac;
 mod model;
 mod old_jdk;
 
-pub use classfile::{ClassFile, ConstantValue, class_file_access, class_file_header, class_file_name, constant_fields};
+pub use classfile::{
+    AnnotationDecl, AnnotationMember, AnnotationUse, ClassFile, ConstantValue, ElementValue, annotation_decl,
+    class_file_access, class_file_header, class_file_name, constant_fields,
+};
 pub(crate) use javac::with_ide_options;
 pub use javac::{JavacPool, Reply, ServerKey};
 
@@ -1331,6 +1334,18 @@ fn javac_options(
     args.extend(
         c.compiler_args.iter().filter(|a| !a.is_empty() && !is_debug_option(a) && !is_launcher_option(a)).cloned(),
     );
+    // Resources can register a processor before its class exists. Keep the output on the
+    // compile classpath, but limit implicit processor discovery to dependencies in that case.
+    if !args.iter().any(|arg| {
+        matches!(
+            arg.split('=').next().unwrap_or_default(),
+            "-processorpath" | "--processor-path" | "--processor-module-path" | "-processor" | "-proc:none"
+        )
+    }) && set.output.join("META-INF/services/javax.annotation.processing.Processor").is_file()
+    {
+        let dependencies = classpath.iter().filter(|p| **p != set.output).map(|p| p.to_string_lossy());
+        args.extend(["-processorpath".into(), dependencies.collect::<Vec<_>>().join(separator)]);
+    }
     if explicit_encoding_arg(&args).is_none()
         && let Some(encoding) = fallback_encoding.map(str::trim).filter(|e| !e.is_empty())
     {
@@ -2419,7 +2434,7 @@ impl JavaBuild<'_> {
                 let reactor = reactor_projects_of(m, top);
                 let mut args = vec!["process-resources".to_owned(), MAVEN_TEST_RESOURCES.to_owned()];
                 // What the linked projects of other reactors resolve to, read by the extension.
-                let mut linked_inputs = Vec::new();
+                let mut linked_inputs = model::LinkedInputs::default();
                 if !workspace.is_empty() {
                     let file = workspace_file(dir);
                     let text: String = workspace
@@ -2435,8 +2450,16 @@ impl JavaBuild<'_> {
                     }
                     without_linked = Some(model::maven_step(self.root, top, self.jar, &out, Some(&model_file), &args));
                     args.push(format!("-Dopenidea.build.workspace={}", file.display()));
-                    linked_inputs.push(file);
-                    linked_inputs.extend(workspace.iter().map(|l| l.pom.clone()));
+                    linked_inputs.files.push(file);
+                    linked_inputs.files.extend(workspace.iter().map(|l| l.pom.clone()));
+                    let modules: HashSet<_> = workspace.iter().map(|l| &l.module).collect();
+                    for project in &m.projects {
+                        if let Some(digest) = project.resolution
+                            && modules.contains(&subdir(self.root, &project.dir))
+                        {
+                            linked_inputs.resolutions.push((project.pom.as_str(), digest));
+                        }
+                    }
                 }
                 let mut step = model::maven_step(self.root, top, self.jar, &out, Some(&model_file), &args);
                 for step in std::iter::once(&mut step).chain(&mut without_linked) {

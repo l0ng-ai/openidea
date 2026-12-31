@@ -13,7 +13,6 @@
  * by another refactoring (functions, classes, parameters, imports, class attributes, ...) return
  * `false` so the language server or companion-server prompt still handles them.
  */
-import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode, Tree } from "@lezer/common";
@@ -25,6 +24,7 @@ import { samePath, useProject } from "@/platform/project";
 import { streamSearch } from "@/platform/textSearch";
 import { cannotPerform, refactoring } from "./catalog";
 import { languageName } from "./query";
+import { quickTree, wholeTree } from "./wholeTree";
 
 export interface PythonInlineEdit {
   from: number;
@@ -119,6 +119,9 @@ interface CompInfo {
   clauses: CompClause[];
   allTargets: Set<string>;
   dict: boolean;
+  /** The iterable of the first `for`, which is evaluated outside the comprehension. */
+  outerFrom: number;
+  outerTo: number;
 }
 
 type AssignKind = "simple" | "annotated-only" | "tuple-assignment" | "chained-assignment" | "unsupported";
@@ -231,6 +234,10 @@ function hasAncestor(node: SyntaxNode, name: string): boolean {
   return false;
 }
 
+function containsNode(node: SyntaxNode, name: RegExp): boolean {
+  return name.test(node.name) || directChildren(node).some((child) => containsNode(child, name));
+}
+
 function containsSyntaxError(node: SyntaxNode): boolean {
   if (node.type.isError || node.name.startsWith("⚠")) return true;
   for (const child of directChildren(node)) {
@@ -280,13 +287,23 @@ function pythonContext(ctx: NonNullable<ReturnType<typeof docOf>>): boolean {
 // ---------------------------------------------------------------------------
 // Scopes and comprehensions
 
+/** The argument list of `sum(v for v in a)` holds the clauses itself, without a node for the generator. */
+function isComprehension(node: SyntaxNode): boolean {
+  return COMPREHENSION_NAMES.has(node.name) || (node.name === "ArgList" && !!node.getChild("for"));
+}
+
+function inComprehension(node: SyntaxNode): boolean {
+  for (let parent = node.parent; parent; parent = parent.parent) if (isComprehension(parent)) return true;
+  return false;
+}
+
 function isScopeNode(node: SyntaxNode): boolean {
   return (
     node.name === "Script" ||
     node.name === "FunctionDefinition" ||
     node.name === "ClassDefinition" ||
     node.name === "LambdaExpression" ||
-    COMPREHENSION_NAMES.has(node.name)
+    isComprehension(node)
   );
 }
 
@@ -307,7 +324,8 @@ function scopeKindFor(node: SyntaxNode): ScopeKind {
 
 /**
  * Scopes enclosing `node`, innermost first. Function/class/lambda scopes only contain their
- * body: defaults, annotations and decorators are evaluated in the enclosing scope.
+ * body: defaults, annotations and decorators are evaluated in the enclosing scope. So is the
+ * iterable of a comprehension's first `for`.
  */
 function scopeChainOf(analysis: InlineAnalysis, node: SyntaxNode): ScopeInfo[] {
   const out: ScopeInfo[] = [];
@@ -319,6 +337,9 @@ function scopeChainOf(analysis: InlineAnalysis, node: SyntaxNode): ScopeInfo[] {
       active = child.name === "Body";
     } else if (parent.name === "LambdaExpression") {
       active = child.name !== "ParamList";
+    } else {
+      const info = analysis.comps.get(key(parent));
+      active = !info || node.from < info.outerFrom || node.to > info.outerTo;
     }
     if (!active) continue;
     const info = analysis.scopes.get(key(parent));
@@ -364,6 +385,7 @@ function parseComprehension(state: EditorState, node: SyntaxNode): CompInfo {
   }
   const openEnd = startIdx > 0 ? children[0]!.to : node.from;
   const clauses: CompClause[] = [];
+  let outerFrom = closeFrom;
   let pending: CompClause | null = null;
   for (let i = startIdx; i <= endIdx; i++) {
     const child = children[i]!;
@@ -392,7 +414,10 @@ function parseComprehension(state: EditorState, node: SyntaxNode): CompInfo {
         targets: targetNodes.map((target) => state.sliceDoc(target.from, target.to)),
         targetNodes,
       };
-      if (inIdx >= 0) i = inIdx;
+      if (inIdx >= 0) {
+        i = inIdx;
+        if (!clauses.length) outerFrom = children[inIdx]!.to;
+      }
     } else if (isToken(state, child, "if")) {
       if (pending) {
         pending.end = child.from;
@@ -414,6 +439,8 @@ function parseComprehension(state: EditorState, node: SyntaxNode): CompInfo {
     clauses,
     allTargets,
     dict: node.name === "DictionaryComprehensionExpression",
+    outerFrom,
+    outerTo: clauses[0]?.end ?? closeFrom,
   };
 }
 
@@ -647,8 +674,7 @@ function allVariableDescendants(node: SyntaxNode, out: SyntaxNode[]): void {
 // ---------------------------------------------------------------------------
 // Analysis
 
-function analyze(state: EditorState): InlineAnalysis {
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+function analyze(state: EditorState, tree: Tree): InlineAnalysis {
   const analysis: InlineAnalysis = {
     state,
     tree,
@@ -671,7 +697,7 @@ function analyze(state: EditorState): InlineAnalysis {
         analysis.scopes.set(info.key, info);
       }
       if (node.name === "VariableName") analysis.variableNames.push(node);
-      if (COMPREHENSION_NAMES.has(node.name)) analysis.comps.set(key(node), parseComprehension(state, node));
+      if (isComprehension(node)) analysis.comps.set(key(node), parseComprehension(state, node));
       if (node.name === "AssignStatement") analysis.assignments.set(key(node), parseAssignStatement(state, node));
     },
   });
@@ -702,6 +728,13 @@ function analyze(state: EditorState): InlineAnalysis {
   tree.iterate({
     enter: (ref) => {
       const node = ref.node;
+      const comprehension = analysis.comps.get(key(node));
+      if (comprehension) {
+        const scope = analysis.scopes.get(key(node));
+        for (const target of comprehension.clauses.flatMap((clause) => clause.targetNodes)) {
+          addEvent(scope, "for-target", target, node);
+        }
+      }
       switch (node.name) {
         case "ParamList": {
           let owner: SyntaxNode | null = node.parent;
@@ -882,18 +915,6 @@ function analyze(state: EditorState): InlineAnalysis {
             const bindings: SyntaxNode[] = [];
             collectPatternBindingNodes(state, child, bindings);
             for (const binding of bindings) addEvent(scope, "match-target", binding, node);
-          }
-          return;
-        }
-        default: {
-          if (COMPREHENSION_NAMES.has(node.name)) {
-            const info = analysis.comps.get(key(node));
-            const scope = analysis.scopes.get(key(node));
-            if (!info) return;
-            for (const clause of info.clauses) {
-              if (clause.kind !== "for") continue;
-              for (const target of clause.targetNodes) addEvent(scope, "for-target", target, node);
-            }
           }
         }
       }
@@ -1143,6 +1164,8 @@ function siteMinPrecedence(analysis: InlineAnalysis, node: SyntaxNode): number {
       return info ? comprehensionUseMin(state, info, node) : PREC_OR;
     }
     case "ArgList": {
+      const info = analysis.comps.get(key(parent));
+      if (info) return comprehensionUseMin(state, info, node);
       if (previousToken(state, node, "**")) return PREC_BOR;
       if (previousToken(state, node, "*")) return PREC_OR;
       if (previousToken(state, node, ":=")) return PREC_OR;
@@ -1176,7 +1199,7 @@ function siteMinPrecedence(analysis: InlineAnalysis, node: SyntaxNode): number {
       return previousToken(state, node, "*") ? PREC_BOR : PREC_LAMBDA;
     case "YieldStatement":
     case "YieldExpression":
-      return PREC_OR;
+      return previousToken(state, node, "*") ? PREC_BOR : PREC_OR;
     case "ExpressionStatement":
       return previousToken(state, node, "*") ? PREC_BOR : PREC_LAMBDA;
     case "AssertStatement":
@@ -1405,13 +1428,12 @@ function changesBefore(target: SyntaxNode, statement: SyntaxNode, use: SyntaxNod
   }
 }
 
-/** Whether `name` at `node` is bound by the generator expression it is in, like `v` in `sum(v for v in a)`. */
-function boundByGenerator(state: EditorState, node: SyntaxNode, name: string): boolean {
-  for (let parent = node.parent; parent; parent = parent.parent) {
-    if (parent.name !== "ArgList" || !parent.getChild("for")) continue;
-    if (parseComprehension(state, parent).allTargets.has(name)) return true;
-  }
-  return false;
+/** Whether `node` in the initializer reads a variable from outside it, not a name of its own lambda or comprehension. */
+function readsOuterName(analysis: InlineAnalysis, node: SyntaxNode): boolean {
+  if (isKeywordArgName(analysis.state, node) || analysis.bindingTargetKeys.has(key(node))) return false;
+  const name = analysis.state.sliceDoc(node.from, node.to);
+  const owner = resolveName(analysis, node, name).scope?.kind;
+  return owner !== "lambda" && owner !== "comprehension";
 }
 
 /** Whether a name, attribute or element the initializer reads gets a new value before one of `uses`. */
@@ -1451,12 +1473,8 @@ function initializerUpdated(
   }
   const names = analysis.scopeEvents.get(scope.key);
   return reads.some((node) => {
-    if (node.name !== "VariableName") return false;
-    if (isKeywordArgName(state, node) || analysis.bindingTargetKeys.has(key(node))) return false;
-    const name = state.sliceDoc(node.from, node.to);
-    const owner = resolveName(analysis, node, name).scope?.kind;
-    if (owner === "lambda" || owner === "comprehension" || boundByGenerator(state, node, name)) return false;
-    return (names?.get(name) ?? []).some(({ kind, node: target, statement }) => {
+    if (node.name !== "VariableName" || !readsOuterName(analysis, node)) return false;
+    return (names?.get(state.sliceDoc(node.from, node.to)) ?? []).some(({ kind, node: target, statement }) => {
       if (kind === "global" || kind === "nonlocal") return false;
       // `with a as (b, c):` is not in the grammar and is read as an annotation, often with an error.
       const isPlain = target.parent?.name === "AssignStatement" && !containsSyntaxError(statement);
@@ -1520,6 +1538,23 @@ function analyzeScopeTarget(
   let fstring = false;
   let unsupported = false;
   const uses: SyntaxNode[] = [];
+  const outerNames = new Set(
+    analysis.variableNames
+      .filter((node) => node.from >= info.rhsFrom && node.to <= info.rhsTo && readsOuterName(analysis, node))
+      .map((node) => state.sliceDoc(node.from, node.to)),
+  );
+  const assigns = analysis.variableNames.some(
+    (node) =>
+      node.from >= info.rhsFrom && node.to <= info.rhsTo && findBindingEventAtNode(analysis, node)?.kind === "walrus",
+  );
+  /** `await`, `yield` and `:=` don't work in a generator, or work differently there. */
+  const staysOutside = assigns || containsNode(def.statement, /^(Await|Yield)Expression$/);
+  /** A generator argument is fine as long as its own names don't take over those of the initializer. */
+  const captures = (entry: ScopeInfo) => {
+    if (entry.kind !== "comprehension") return entry.kind === "function" || entry.kind === "lambda";
+    if (entry.node.name !== "ArgList" || staysOutside) return true;
+    return [...analysis.comps.get(entry.key)!.allTargets].some((target) => outerNames.has(target));
+  };
 
   for (const node of analysis.variableNames) {
     if (state.sliceDoc(node.from, node.to) !== name) continue;
@@ -1538,11 +1573,8 @@ function analyzeScopeTarget(
       useBefore = true;
       continue;
     }
-    if (
-      resolved.crossed.some(
-        (entry) => entry.kind === "function" || entry.kind === "lambda" || entry.kind === "comprehension",
-      )
-    ) {
+    // Python has no `:=` in the iterable of a comprehension either.
+    if (resolved.crossed.some(captures) || (assigns && inComprehension(node))) {
       nestedCapture = true;
       continue;
     }
@@ -1641,8 +1673,8 @@ function variableForSelection(analysis: InlineAnalysis, from: number, to: number
   return hit.from <= from && to <= hit.to ? hit : null;
 }
 
-function pythonInlineOutcome(state: EditorState, fromArg?: number, toArg?: number): PythonInlineOutcome {
-  const analysis = analyze(state);
+function pythonInlineOutcome(state: EditorState, tree: Tree, fromArg?: number, toArg?: number): PythonInlineOutcome {
+  const analysis = analyze(state, tree);
   const selection = state.selection.main;
   let from = fromArg ?? selection.from;
   let to = toArg ?? selection.to;
@@ -1677,7 +1709,7 @@ function pythonInlineOutcome(state: EditorState, fromArg?: number, toArg?: numbe
 
 /** Pure: resolves the variable at the caret/selection in `state` and plans the inline edits. */
 export function pythonInlinePlan(state: EditorState, from?: number, to?: number): PythonInlinePlan | null {
-  return pythonInlineOutcome(state, from, to).plan;
+  return pythonInlineOutcome(state, quickTree(state), from, to).plan;
 }
 
 function refusalText(refusal: PythonInlineRefusal): string {
@@ -1719,7 +1751,7 @@ function refusalText(refusal: PythonInlineRefusal): string {
 export function canInlinePythonVariable(view: EditorView): boolean {
   const ctx = docOf(view);
   if (!ctx || ctx.readOnly || view.state.readOnly || !pythonContext(ctx)) return false;
-  return pythonInlineOutcome(view.state).plan !== null;
+  return pythonInlineOutcome(view.state, quickTree(view.state)).plan !== null;
 }
 
 /** How many other Python files of the project mention `name`; null when they could not be searched. */
@@ -1759,7 +1791,13 @@ export async function inlinePythonVariable(view: EditorView): Promise<boolean> {
     showHint(view, cannotPerform(tx`Inline Variable is not supported for ${lang}`));
     return true;
   }
-  const outcome = pythonInlineOutcome(view.state);
+  const { from, to } = view.state.selection.main;
+  const tree = await wholeTree(view);
+  if (!tree) {
+    showHint(view, cannotPerform("The file changed meanwhile"));
+    return true;
+  }
+  const outcome = pythonInlineOutcome(view.state, tree, from, to);
   if (outcome.plan) {
     const { plan } = outcome;
     const { doc } = view.state;

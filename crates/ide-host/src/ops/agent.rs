@@ -1,25 +1,26 @@
 //! Agents tool window: coding agent tasks of the project (over ACP). In a remote
 //! window they run on the host, next to the project they work on.
-use super::{Channel, blocking, blocking_value};
+use super::{Channel, blocking, blocking_value, fs::KnownText};
 use crate::Host;
 use crate::agent_secrets::{AgentSecrets, Kept};
+use ide_agent::file_version;
 use ide_agent::registry::{AgentRegistry, RegistryPaths};
 use ide_agent::statusline::{input, run};
 use ide_agent::{
     AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentBackgroundOutput, AgentBatchCreated, AgentChange,
     AgentChanges, AgentChangesView, AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand,
-    AgentContextUsage, AgentEntry, AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog,
-    AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog, AgentPluginPreview,
-    AgentPluginSettings, AgentProbe, AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued,
-    AgentRecordedChange, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentStagedAttachment,
-    AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage, AutomationSnapshot, AutomationTrigger,
-    AutomationWorkspace, ClaudeAuthStatus, CopilotAuthStatus, CreateAgentMemoryInput, CreateSessionScheduleInput,
-    CustomAgentInput, ExternalSession, InstallAgentPluginRequest, InstallRemoteSkillRequest, Isolation, LoginLaunch,
-    McpExternalSource, McpImportSelection, McpProbeResult, McpRegistryPage, McpScope, McpServer, McpServerInput,
-    McpTransport, NewAgentBatch, NewAgentBatchTarget, NewAgentTask, ObservabilityCatalog, ObservabilityScope,
-    OtelExportResult, PromoteAgentMemoryInput, RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput,
-    SessionObservabilityReport, SessionSchedule, SessionScope, SkillsPolicy, WorkspaceObservabilityFilter,
-    WorkspaceObservabilityReport,
+    AgentContextUsage, AgentEntry, AgentEvent, AgentHistorySearchResult, AgentLoginEvent, AgentMarketplaceBrowseResult,
+    AgentMemoryCatalog, AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog,
+    AgentPluginPreview, AgentPluginSettings, AgentProbe, AgentPrompt, AgentProvider, AgentProviderMemoryPolicy,
+    AgentQueued, AgentRecordedChange, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy, AgentSkillState,
+    AgentStagedAttachment, AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage, AutomationSnapshot,
+    AutomationTrigger, AutomationWorkspace, ClaudeAuthStatus, CopilotAuthStatus, CreateAgentMemoryInput,
+    CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
+    InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
+    McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentBatch, NewAgentBatchTarget,
+    NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult, PromoteAgentMemoryInput,
+    RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionObservabilityReport, SessionSchedule,
+    SessionScope, SkillsPolicy, WorkspaceObservabilityFilter, WorkspaceObservabilityReport,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -28,7 +29,8 @@ use ide_core::{
     TextEdit, WorkspaceEdit,
 };
 use ide_tools::InstallEvent;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 
 /// Streams the project's agent events to `subscriber`, one of the project's windows (a remote
@@ -212,7 +214,9 @@ pub async fn agent_complete_prompt(
     prompt: String,
 ) -> IdeResult<String> {
     host.require_trust(window)?;
-    let agents = host.project(window)?.agents.clone();
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    let agents = project.agents.clone();
     let (service, model) = host.blocking(move || agents.model_of_service(&service, &model, protocol)).await?;
     service.complete(&model, &prompt).await
 }
@@ -716,6 +720,25 @@ impl Conversation {
     }
 }
 
+/// Searches the messages of the project's saved conversations. `cancel_request(request)` ends it.
+#[command(trust = always)]
+pub async fn agent_search_history(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    query: String,
+    limit: u32,
+) -> IdeResult<AgentHistorySearchResult> {
+    let agents = host.project(window)?.agents.clone();
+    let cancel = host.begin_project_request(window, request);
+    let result = tokio::select! {
+        () = cancel.cancelled() => Err(IdeError::cancelled()),
+        result = agents.search_history(&query, limit.min(100)) => result,
+    };
+    host.end_request(request);
+    result
+}
+
 /// [`agent_entries`] for showing the conversation: its images come as references when there are
 /// too many of them for one response.
 #[command(trust = always)]
@@ -999,7 +1022,9 @@ pub async fn agent_import_session(
     session_id: String,
 ) -> IdeResult<AgentTask> {
     host.require_trust(window)?;
-    let agents = host.project(window)?.agents.clone();
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    let agents = project.agents.clone();
     blocking(move || agents.import_session(&provider, &session_id)).await
 }
 
@@ -1021,7 +1046,9 @@ pub async fn agent_fork_session(
     cwd: String,
 ) -> IdeResult<AgentTask> {
     host.require_trust(window)?;
-    let agents = host.project(window)?.agents.clone();
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    let agents = project.agents.clone();
     blocking(move || agents.fork_session(&provider, &session_id, std::path::Path::new(&cwd))).await
 }
 
@@ -1030,11 +1057,15 @@ pub async fn agent_create(host: &Host, window: &str, request: NewAgentTask) -> I
     host.require_trust(window)?;
     let mut request = request;
     let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
     let root = project.root.clone();
     let requested = request.project_root.take();
     request.project_root = Some(IpcPath(
         host.blocking(move || validate_project_root(&root, requested.as_ref().map(|p| p.0.as_path()))).await?,
     ));
+    if let Some(root) = &request.project_root {
+        crate::ai_policy::require(&root.0)?;
+    }
     project.agents.create(request).await
 }
 
@@ -1043,11 +1074,15 @@ pub async fn agent_create_batch(host: &Host, window: &str, request: NewAgentBatc
     host.require_trust(window)?;
     let mut request = request;
     let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
     let root = project.root.clone();
     let requested = request.project_root.take();
     request.project_root = Some(IpcPath(
         host.blocking(move || validate_project_root(&root, requested.as_ref().map(|p| p.0.as_path()))).await?,
     ));
+    if let Some(root) = &request.project_root {
+        crate::ai_policy::require(&root.0)?;
+    }
     project.agents.create_batch(request).await
 }
 
@@ -1060,7 +1095,9 @@ pub async fn agent_judge_batch(
     target: Option<NewAgentBatchTarget>,
 ) -> IdeResult<AgentTask> {
     host.require_trust(window)?;
-    host.project(window)?.agents.judge_batch(&batch_id, target).await
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    project.agents.judge_batch(&batch_id, target).await
 }
 
 /// Checks out (or creates and checks out) a Git branch in an idle task's working directory.
@@ -1080,6 +1117,9 @@ pub async fn agent_checkout_branch(
 #[command(trust = trusted)]
 pub async fn agent_prompt(host: &Host, window: &str, task: String, prompt: AgentPrompt, now: bool) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
+    if let Ok(project) = host.project(window) {
+        crate::ai_policy::require(&project.root)?;
+    }
     host.automations.route_prompt(host, window, task, prompt, now).await
 }
 
@@ -1093,7 +1133,9 @@ pub async fn agent_stage_attachment(
     data_base64: String,
 ) -> IdeResult<AgentStagedAttachment> {
     host.require_trust(window)?;
-    host.project(window)?.agents.stage_attachment(task.as_deref(), name, data_base64).await
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    project.agents.stage_attachment(task.as_deref(), name, data_base64).await
 }
 
 /// Runs a `!` line of the composer in the task's folder with the user's shell, without
@@ -1137,7 +1179,9 @@ pub fn agent_unqueue(host: &Host, window: &str, task: String, queued: String) ->
 #[command(trust = trusted)]
 pub async fn agent_send_queued_now(host: &Host, window: &str, task: String, queued: String) -> IdeResult<()> {
     host.require_trust(window)?;
-    host.project(window)?.agents.send_queued_now(&task, &queued).await
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    project.agents.send_queued_now(&task, &queued).await
 }
 
 #[command(trust = trusted)]
@@ -1361,6 +1405,13 @@ pub async fn agent_refresh_usage_limits(host: &Host, window: &str, task: String)
     host.project(window)?.agents.refresh_usage_limits(&task).await
 }
 
+/// The account a connected agent is signed in to, when it reports one.
+#[command(trust = trusted)]
+pub async fn agent_account(host: &Host, window: &str, task: String) -> IdeResult<Option<String>> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.account(&task).await
+}
+
 /// Reads the running session's context categories without sending a prompt.
 #[command(trust = trusted)]
 pub async fn agent_context_usage(host: &Host, window: &str, task: String) -> IdeResult<AgentContextUsage> {
@@ -1519,7 +1570,9 @@ pub fn agent_cancel(host: &Host, window: &str, task: String, subagent: Option<St
 #[command(trust = trusted)]
 pub async fn agent_resume_task(host: &Host, window: &str, task: String) -> IdeResult<()> {
     host.require_trust(window)?;
-    let agents = host.project(window)?.agents.clone();
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    let agents = project.agents.clone();
     host.blocking(move || agents.resume(&task)).await
 }
 
@@ -1527,7 +1580,9 @@ pub async fn agent_resume_task(host: &Host, window: &str, task: String) -> IdeRe
 #[command(trust = trusted)]
 pub async fn agent_resume_all_interrupted(host: &Host, window: &str) -> IdeResult<Vec<String>> {
     host.require_trust(window)?;
-    let agents = host.project(window)?.agents.clone();
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    let agents = project.agents.clone();
     host.blocking(move || agents.resume_all_interrupted()).await
 }
 
@@ -1590,7 +1645,9 @@ pub fn agent_poke_network(host: &Host, window: &str) -> IdeResult<()> {
 #[command(trust = trusted)]
 pub async fn agent_reconcile_interrupted(host: &Host, window: &str) -> IdeResult<AgentRecoveryReport> {
     host.require_trust(window)?;
-    let agents = host.project(window)?.agents.clone();
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    let agents = project.agents.clone();
     host.blocking(move || Ok(agents.reconcile_interrupted())).await
 }
 
@@ -1701,18 +1758,23 @@ pub async fn agent_changes(
 ) -> IdeResult<Vec<AgentChange>> {
     host.require_trust(window)?;
     let agents = &host.project(window)?.agents;
-    match view.unwrap_or_default() {
-        AgentChangesView::SinceStart => agents.changes(&task).await,
-        AgentChangesView::Group => Ok(agents.grouped_changes(&task).await?.uncommitted),
-        AgentChangesView::LastTurn => agents.turn_changes(&task).await,
-    }
+    let view = view.unwrap_or_default();
+    let uncommitted = match view {
+        AgentChangesView::SinceStart => agents.changes(&task).await?,
+        AgentChangesView::Group => agents.grouped_changes(&task).await?.uncommitted,
+        AgentChangesView::LastTurn => agents.turn_changes(&task).await?,
+    };
+    let list = AgentChanges { uncommitted, ..Default::default() };
+    Ok(agents.mark_acceptable(&task, list, view).await.uncommitted)
 }
 
 /// The task's uncommitted changes and the commits made since it started.
 #[command(trust = trusted)]
 pub async fn agent_grouped_changes(host: &Host, window: &str, task: String) -> IdeResult<AgentChanges> {
     host.require_trust(window)?;
-    host.project(window)?.agents.grouped_changes(&task).await
+    let agents = &host.project(window)?.agents;
+    let grouped = agents.grouped_changes(&task).await?;
+    Ok(agents.mark_acceptable(&task, grouped, AgentChangesView::Group).await)
 }
 
 /// Content of `path` as `view` compares it (without: when the task started), the left side of its diff.
@@ -1757,15 +1819,35 @@ pub async fn agent_rollback_changes(
 
 /// Accept: copies a worktree task's changed files among `paths` (all without) into the
 /// local checkout, uncommitted; files the checkout changed itself are left alone and reported.
+/// With `versions`, by path, only what the user was shown: of the first one its `text`, if given.
 #[command(trust = trusted)]
 pub async fn agent_accept_changes(
     host: &Host,
     window: &str,
     task: String,
     paths: Option<Vec<String>>,
+    mut versions: Option<BTreeMap<String, String>>,
+    text: Option<KnownText>,
 ) -> IdeResult<AgentAcceptOutcome> {
     host.require_trust(window)?;
-    host.project(window)?.agents.accept_changes(&task, paths).await
+    let project = host.project(window)?;
+    if let (Some(first), Some(versions), Some(shown)) = (paths.iter().flatten().next(), &mut versions, text) {
+        let documents = project.documents.clone();
+        let version = host.blocking(move || {
+            // Read before its text: a write in between is refused.
+            let version = file_version(&shown.path).filter(|version| !version.is_empty());
+            let same = |now: ide_vfs::LoadedText| ide_text::normalize_line_endings(&now.text) == shown.text;
+            Ok(version.filter(|_| documents.load_file_bounded(&shown.path, usize::MAX).is_ok_and(same)))
+        });
+        versions.insert(first.clone(), version.await?.unwrap_or_else(|| "another".to_owned()));
+    }
+    project.agents.accept_changes(&task, paths, versions, unsaved(&project)).await
+}
+
+/// Whether a file is open with edits that are not saved.
+fn unsaved(project: &crate::Project) -> impl Fn(&Path) -> bool + Send + 'static {
+    let documents = project.documents.clone();
+    move |path| documents.by_path(path).is_some_and(|doc| documents.is_dirty(doc).unwrap_or(false))
 }
 
 /// Undo Accept: puts back the bytes `agent_accept_changes` replaced in the local checkout,
@@ -4099,7 +4181,9 @@ pub fn agent_swarm_stop(host: &Host, window: &str, swarm: String) -> IdeResult<(
 #[command(trust = trusted)]
 pub fn agent_swarm_resume(host: &Host, window: &str, swarm: String) -> IdeResult<()> {
     host.require_trust(window)?;
-    host.project(window)?.agents.swarm_resume(&swarm)
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    project.agents.swarm_resume(&swarm)
 }
 
 /// Takes a member off the swarm. Its task and branch stay.
@@ -4141,7 +4225,9 @@ pub async fn agent_swarm_switch_model(
     reason: Option<String>,
 ) -> IdeResult<String> {
     host.require_trust(window)?;
-    host.project(window)?
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    project
         .agents
         .swarm_switch_model(&swarm, &member, agent.as_deref(), model.as_deref(), effort.as_deref(), reason.as_deref())
         .await
@@ -4544,6 +4630,7 @@ ide_command::domain!(
     agent_before_text,
     agent_cancel,
     agent_refresh_usage_limits,
+    agent_account,
     agent_context_usage,
     agent_conversation,
     agent_changes,
@@ -4639,6 +4726,7 @@ ide_command::domain!(
     agent_resume_task,
     agent_rollback,
     agent_rollback_changes,
+    agent_search_history,
     agent_send_queued_now,
     agent_session_observability,
     agent_session_schedule_create,

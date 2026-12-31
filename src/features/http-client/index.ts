@@ -43,7 +43,7 @@ import {
 } from "./editor";
 import { copyResponseBodyAction } from "./copyResponse";
 import { saveResponseBodyAction } from "./saveResponse";
-import { httpLanguageDescription } from "./language";
+import { httpLanguageDescription } from "./languageDescription";
 import { MOVE_REQUESTS, moveRequestsExtension, startMoveRequests, useMoveRequestsDialog } from "./moveRequests";
 import { SERVICE_VIEW, openEnvironmentFile, resetHttpClient, runAll, setEnvironment, useHttpClient } from "./store";
 import {

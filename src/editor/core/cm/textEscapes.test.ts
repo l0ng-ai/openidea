@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
-import { toggleCase } from "./editing";
+import { cycleCase, toggleCase } from "./editing";
 import { languageDescriptionFor, loadSupport } from "./languages";
 import { documentLanguage } from "./renderedDocs";
 import { sqlBackslashEscapes } from "./stringClipboard";
@@ -13,20 +13,37 @@ afterEach(() => {
   view = null;
 });
 
-/** Toggle Case of `selected` (all of `code` by default) in a file of the language. */
-async function toggled(file: string, language: string, code: string, selected = code, dialect = false) {
+async function open(file: string, language: string, code: string, from: number, to: number, dialect = false) {
   const support = await loadSupport((await languageDescriptionFor(file))!);
-  const from = code.indexOf(selected);
   const state = EditorState.create({
     doc: code,
-    selection: { anchor: from, head: from + selected.length },
+    selection: { anchor: from, head: to },
     extensions: [support!, documentLanguage.of(language), sqlBackslashEscapes.of(() => dialect)],
   });
   ensureSyntaxTree(state, code.length, 5000);
   view?.destroy();
   view = new EditorView({ state });
-  toggleCase(view);
-  return view.state.doc.toString();
+  return view;
+}
+
+/** Toggle Case of `selected` (all of `code` by default) in a file of the language. */
+async function toggled(file: string, language: string, code: string, selected = code, dialect = false) {
+  const from = code.indexOf(selected);
+  const v = await open(file, language, code, from, from + selected.length, dialect);
+  toggleCase(v);
+  return v.state.doc.toString();
+}
+
+/** Cycle Identifier Case at the caret `|` or of the selection `‹…›` in `marked`, marked the same way. */
+async function cycled(file: string, language: string, marked: string) {
+  const from = marked.search(/[|‹]/);
+  const to = marked.includes("›") ? marked.indexOf("›") - 1 : from;
+  const v = await open(file, language, marked.replace(/[|‹›]/g, ""), from, to);
+  const changed = cycleCase(v);
+  const { main } = v.state.selection;
+  const text = v.state.doc.toString();
+  const selected = main.empty ? "|" : `‹${text.slice(main.from, main.to)}›`;
+  return { changed, text: text.slice(0, main.from) + selected + text.slice(main.to) };
 }
 
 const raw = String.raw;
@@ -139,5 +156,132 @@ describe("Toggle Case and escape sequences", () => {
 
   it("picks the direction without the letters of escapes", async () => {
     expect(await toggled("A.java", "java", raw`"abc\u00AF"`)).toBe(raw`"ABC\u00AF"`);
+  });
+});
+
+describe("Cycle Identifier Case and escape sequences", () => {
+  it.each([
+    ["a.ts", "typescript", raw`s = "a\nfoo_b|ar";`, raw`s = "a\n‹FOO_BAR›";`],
+    ["a.ts", "typescript", "s = `a\\tfooB|ar`;", "s = `a\\t‹FooBar›`;"],
+    ["a.py", "python", raw`s = "a\nfoo_b|ar"`, raw`s = "a\n‹FOO_BAR›"`],
+    ["a.cpp", "cpp", raw`s = "a\nfoo_b|ar";`, raw`s = "a\n‹FOO_BAR›";`],
+    ["A.java", "java", raw`s = "a\nfoo_b|ar";`, raw`s = "a\n‹FOO_BAR›";`],
+    ["A.java", "java", raw`s = "\u00e9foo_b|ar";`, raw`s = "\u00e9‹FOO_BAR›";`],
+    ["a.kt", "kotlin", raw`s = "a\nfoo_b|ar"`, raw`s = "a\n‹FOO_BAR›"`],
+    ["a.go", "go", raw`s = "a\x1bfoo_b|ar"`, raw`s = "a\x1b‹FOO_BAR›"`],
+    ["a.rs", "rust", raw`s = "a\nfoo_b|ar";`, raw`s = "a\n‹FOO_BAR›";`],
+    ["a.json", "json", raw`{"a": "\tfoo_b|ar"}`, raw`{"a": "\t‹FOO_BAR›"}`],
+    ["a.ps1", "powershell", '$s = "a`nfoo_b|ar"', '$s = "a`n‹FOO_BAR›"'],
+  ])("leaves the escape in front of the name in %s (%s): %s", async (file, language, code, expected) => {
+    expect((await cycled(file, language, code)).text).toBe(expected);
+  });
+
+  it("takes the name on the side of the escape where the caret is", async () => {
+    expect((await cycled("A.java", "java", raw`"a\n|foo_bar"`)).text).toBe(raw`"a\n‹FOO_BAR›"`);
+    expect((await cycled("A.java", "java", raw`"foo_bar|\nb"`)).text).toBe(raw`"‹FOO_BAR›\nb"`);
+  });
+
+  it.each([raw`"foo_bar\n|"`, raw`"a\|nfoo_bar"`, raw`"\u00|e9foo_bar"`])(
+    "does nothing at a caret in or after an escape: %s",
+    async (code) => {
+      expect(await cycled("A.java", "java", code)).toEqual({ changed: false, text: code });
+    },
+  );
+
+  it("takes the letter after a backslash that is no escape", async () => {
+    expect((await cycled("a.go", "go", "s = `c:\\new_f|ile`")).text).toBe("s = `c:\\‹NEW_FILE›`");
+    expect((await cycled("A.java", "java", raw`s = "\\new_f|ile";`)).text).toBe(raw`s = "\\‹NEW_FILE›";`);
+  });
+
+  it("converts the names of a selection around its escapes", async () => {
+    expect((await cycled("A.java", "java", raw`"‹foo_bar\nbaz_qux\t›"`)).text).toBe(raw`"‹FOO_BAR\nBAZ_QUX\t›"`);
+    expect((await cycled("A.java", "java", raw`"\‹nfoo_bar›"`)).text).toBe(raw`"\‹nFOO_BAR›"`);
+    expect((await cycled("a.ts", "typescript", raw`"‹foo_bar\nbaz_qux›"`)).text).toBe(raw`"‹FOO_BAR\nBAZ_QUX›"`);
+    expect(await cycled("A.java", "java", raw`"a‹\n›b"`)).toEqual({ changed: false, text: raw`"a‹\n›b"` });
+  });
+
+  it("keeps the names of a selection in one style", async () => {
+    expect((await cycled("A.java", "java", raw`"‹foo_bar\nid›"`)).text).toBe(raw`"‹FOO_BAR\nID›"`);
+    expect((await cycled("A.java", "java", raw`"‹FOO_BAR\nID›"`)).text).toBe(raw`"‹foo-bar\nid›"`);
+    expect((await cycled("A.java", "java", raw`"‹1\nid\nfooBar›"`)).text).toBe(raw`"‹1\nId\nFooBar›"`);
+  });
+
+  it("takes a name with an escape without letters whole", async () => {
+    expect((await cycled("a.md", "markdown", raw`the ‹user\_name›`)).text).toBe("the ‹USER_NAME›");
+  });
+
+  it.each([
+    ["a.html.j2", "jinja", "{% autoescape true %}{{ ", " }}{% endautoescape %}"],
+    ["a.tsx", "typescriptreact", "x = <b title={a}>{", "}</b>;"],
+    ["a.less", "less", '.a { width: ~"', '"; }'],
+  ])("converts names inside nodes named after escaping in %s (%s)", async (file, language, before, after) => {
+    const code = (name: string) => before + name + after;
+    expect((await cycled(file, language, code("user_n|ame"))).text).toBe(code("‹USER_NAME›"));
+    expect(await toggled(file, language, code("user"), "user")).toBe(code("USER"));
+  });
+});
+
+describe("regular expressions", () => {
+  it.each([
+    ["a.ts", "typescript", raw`/\sfoo_b|ar\d/`, raw`/\s‹FOO_BAR›\d/`],
+    ["a.vue", "vue", raw`<script>x = /\sfoo_b|ar/</script>`, raw`<script>x = /\s‹FOO_BAR›/</script>`],
+    ["a.js", "javascript", raw`new RegExp("\\sfoo_b|ar")`, raw`new RegExp("\\s‹FOO_BAR›")`],
+    ["a.py", "python", raw`re.compile(r"\sfoo_b|ar")`, raw`re.compile(r"\s‹FOO_BAR›")`],
+    ["a.py", "python", raw`re.sub(rf"{x}\sfoo_b|ar", "")`, raw`re.sub(rf"{x}\s‹FOO_BAR›", "")`],
+    ["a.py", "python", raw`re.sub("\\sfoo_b|ar", "")`, raw`re.sub("\\s‹FOO_BAR›", "")`],
+    ["a.py", "python", 're.compile(\n  r"a"\n  r"\\sfoo_b|ar")', 're.compile(\n  r"a"\n  r"\\s‹FOO_BAR›")'],
+    ["a.go", "go", "x = regexp.MustCompile(`\\sfoo_b|ar`)", "x = regexp.MustCompile(`\\s‹FOO_BAR›`)"],
+    ["a.go", "go", raw`x = regexp.MustCompile("\\sfoo_b|ar")`, raw`x = regexp.MustCompile("\\s‹FOO_BAR›")`],
+    ["a.go", "go", "x = regexp.MustCompile(`a` + `\\sfoo_b|ar`)", "x = regexp.MustCompile(`a` + `\\s‹FOO_BAR›`)"],
+    ["a.py", "python", raw`re.compile(rf"{x}\\server_n|ame")`, raw`re.compile(rf"{x}\\‹SERVER_NAME›")`],
+    ["a.ts", "typescript", "x = /foo_b|ar", "x = /‹FOO_BAR›"],
+    ["a.ts", "typescript", raw`x = /[/a\/foo_b|ar`, raw`x = /[/a\/‹FOO_BAR›`],
+    ["A.java", "java", raw`p = Pattern.compile("a" + "\\sfoo_b|ar");`, raw`p = Pattern.compile("a" + "\\s‹FOO_BAR›");`],
+    ["A.java", "java", raw`p = s.split("\\sfoo_b|ar");`, raw`p = s.split("\\s‹FOO_BAR›");`],
+  ])(
+    "Cycle Identifier Case keeps the escape before the name in %s (%s): %s",
+    async (file, language, code, expected) => {
+      expect((await cycled(file, language, code)).text).toBe(expected);
+    },
+  );
+
+  it.each([
+    ["a.ts", "typescript", raw`/a\sb\bc/gi`, raw`/A\sB\bC/gi`],
+    ["a.ts", "typescript", raw`/a\p{Lu}b\cJc\x1bd\u00e9e\u{1f600}f/u`, raw`/A\p{Lu}B\cJC\x1bD\u00e9E\u{1f600}F/u`],
+    ["a.ts", "typescript", raw`/(?<year>\d)\k<year>/`, raw`/(?<YEAR>\d)\k<YEAR>/`],
+    ["a.ts", "typescript", raw`/a[/\s]b/g`, raw`/A[/\s]B/g`],
+    ["a.ts", "typescript", raw`/\\sa/`, raw`/\\SA/`],
+    ["a.py", "python", raw`(?P<year>\d+)(?P=year)(?i:x)`, raw`(?P<YEAR>\d+)(?P=YEAR)(?i:X)`],
+    ["a.py", "python", raw`\(?abc`, raw`\(?ABC`],
+  ])("Toggle Case keeps what is not a letter to match in %s (%s): %s", async (file, language, code, expected) => {
+    const inFile = (text: string) => (language === "python" ? `re.compile(r"${text}")` : text);
+    expect(await toggled(file, language, inFile(code), code)).toBe(inFile(expected));
+  });
+
+  it.each([
+    [raw`\\sa`, raw`\\sA`],
+    [raw`\\\\sa`, raw`\\\\SA`],
+    [raw`\\\"sa`, raw`\\\"SA`],
+    [raw`a\tb\\p{Lu}`, raw`A\tB\\p{Lu}`],
+  ])("reads a string's own escapes first: %s", async (text, expected) => {
+    const code = (pattern: string) => `x = Pattern.compile("${pattern}");`;
+    expect(await toggled("A.java", "java", code(text), text)).toBe(code(expected));
+  });
+
+  it("keeps an escape the selection starts inside", async () => {
+    expect(await toggled("a.ts", "typescript", raw`/\sfoo/`, "sfoo")).toBe(raw`/\sFOO/`);
+    expect(await toggled("a.ts", "typescript", raw`/\\sfoo/`, "sfoo")).toBe(raw`/\\SFOO/`);
+  });
+
+  it.each([
+    ["a.py", "python", raw`x = open(r"c:\new")`, raw`c:\new`],
+    ["a.py", "python", raw`x = re.escape(r"c:\new")`, raw`c:\new`],
+    ["a.py", "python", raw`x = re.sub(p, r"c:\new", s)`, raw`c:\new`],
+    ["a.py", "python", raw`x = regex.search(r"c:\new")`, raw`c:\new`],
+    ["a.rs", "rust", raw`x = re.split(r"c:\new");`, raw`c:\new`],
+    ["a.go", "go", "x = regexp.QuoteMeta(`c:\\new`)", raw`c:\new`],
+    ["A.java", "java", raw`x = f("c:\\new");`, raw`c:\\new`],
+  ])("converts other strings whole in %s (%s): %s", async (file, language, code, text) => {
+    expect(await toggled(file, language, code, text)).toBe(code.replace(text, () => text.toUpperCase()));
   });
 });

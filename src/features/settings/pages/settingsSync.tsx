@@ -8,6 +8,7 @@ import clsx from "clsx";
 import { executeAction, useActions } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { ask } from "@/workbench/messages";
 import { Button, IconButton, Input, Menu, type MenuItem } from "@/ui";
 import { Row, SearchLabel, SettingText } from "../components/Form";
 import { useAppliedSetting, useLabelMatch, useSetting } from "../components/context";
@@ -34,10 +35,44 @@ function SyncNowRow() {
   const disabled = !canSync || pending || !applied;
   const [open, setOpen] = useState(false);
   const chevron = useRef<HTMLButtonElement>(null);
-  const items: MenuItem[] = [
-    { kind: "action", action: "file.syncSettingsReplaceLocal", icon: "download", disabled },
-    { kind: "action", action: "file.syncSettingsReplaceRemote", icon: "export", disabled },
-  ];
+  // Confirm in this window: the action runs in the project window, whose dialog would be hidden
+  // behind the standalone Settings window. The prompt mirrors the action's own confirmation.
+  const confirmOverwrite = async (mode: "replaceLocal" | "replaceRemote") => {
+    const local = mode === "replaceLocal";
+    const { button } = await ask({
+      title: tx("Settings Sync"),
+      body: local
+        ? tx(
+            "Replace the settings on this computer with the ones in the repository? Changes made here since the last sync are lost. Passwords, paths and other machine-specific settings stay on this computer.",
+          )
+        : tx(
+            "Replace the settings in the repository with this computer's? Settings only other computers have are removed from the repository. Those computers keep their values and may push them back on their next sync.",
+          ),
+      buttons: [{ id: "ok", label: local ? tx("Overwrite This Computer") : tx("Overwrite Repository"), primary: true }],
+      focusCancel: true,
+    });
+    if (button === "ok")
+      void executeAction(local ? "file.syncSettingsReplaceLocal" : "file.syncSettingsReplaceRemote", true);
+  };
+  const items: MenuItem[] = isTauri()
+    ? [
+        {
+          label: "Overwrite This Computer's Settings…",
+          icon: "download",
+          disabled,
+          run: () => void confirmOverwrite("replaceLocal"),
+        },
+        {
+          label: "Overwrite Repository Settings…",
+          icon: "export",
+          disabled,
+          run: () => void confirmOverwrite("replaceRemote"),
+        },
+      ]
+    : [
+        { kind: "action", action: "file.syncSettingsReplaceLocal", icon: "download", disabled },
+        { kind: "action", action: "file.syncSettingsReplaceRemote", icon: "export", disabled },
+      ];
   return (
     <div className={clsx(styles.syncRow, matched && formStyles.matched)} data-search-match={matched || undefined}>
       <span className={styles.syncSplit}>

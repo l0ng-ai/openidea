@@ -4,11 +4,11 @@
 use super::McpBackgroundProject;
 use crate::Host;
 use ide_command::command;
-use ide_core::{IdeResult, IpcPath};
+use ide_core::{IdeError, IdeResult, IpcPath};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -70,6 +70,7 @@ impl McpService {
                 tracing::warn!(%error, "applying the background project policy failed");
             }
         });
+        host.claude_ide.apply(host);
         let settings = host.global_settings.effective().mcp_server;
         let mut server = self.server.lock();
         if !settings.enabled {
@@ -154,6 +155,15 @@ impl McpService {
                 *self.error.lock() = Some(e.to_string());
             }
         }
+    }
+
+    /// Where the server listens, or why it doesn't run.
+    pub(crate) fn listening(&self) -> IdeResult<SocketAddr> {
+        if let Some(server) = self.server.lock().as_ref() {
+            return Ok(SocketAddr::new(server.address(), server.port()));
+        }
+        let error = self.error.lock().clone();
+        Err(IdeError::unavailable(error.unwrap_or_else(|| "the MCP server is off".into())))
     }
 
     /// Stops the server on exit (its discovery file goes with it).
@@ -305,10 +315,13 @@ pub async fn mcp_unload_background_project(host: &Arc<Host>, root: IpcPath) -> I
 }
 
 #[command(trust = trusted)]
-pub fn mcp_ui_ready(host: &Host, window: &str, ready: bool) -> IdeResult<()> {
+pub fn mcp_ui_ready(host: &Arc<Host>, window: &str, ready: bool) -> IdeResult<()> {
     let window = host.owner_window(window);
     host.project(window)?;
     host.mcp_requests.set_ready(window, ready);
+    if ready {
+        host.claude_ide.start(host, window);
+    }
     Ok(())
 }
 
@@ -406,6 +419,56 @@ mod tests {
         let refused =
             registry.call(&project_dir, "run_command", r#"{"command":"true"}"#, ide_core::CancellationToken::new());
         assert!(matches!(refused, Err(ide_mcp::ToolCallError::Failed(m)) if m.contains("turned off")));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn noai_refuses_only_that_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let blocked = base.join("blocked");
+        let other = base.join("other");
+        std::fs::create_dir_all(&blocked).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let host = Arc::new(Host::new(crate::HostConfig::for_test(&base)));
+        host.open_project("main", &blocked).unwrap();
+        host.open_project("second", &other).unwrap();
+
+        // The MCP server calls the registry from a blocking thread, not an async worker.
+        let probe = |root: std::path::PathBuf| {
+            let host = host.clone();
+            tokio::task::spawn_blocking(move || {
+                let registry = super::super::Registry::new(host);
+                use ide_mcp::ToolRegistry;
+                let tools = registry.tools(&root).map(|_| ());
+                let call = registry
+                    .call(&root, "get_workspace_roots", "{}", ide_core::CancellationToken::new())
+                    .map(|_| ())
+                    .map_err(|error| match error {
+                        ide_mcp::ToolCallError::Failed(message) | ide_mcp::ToolCallError::UnknownTool(message) => {
+                            message
+                        }
+                    });
+                (tools, call)
+            })
+        };
+
+        // `.noai` in one project refuses its requests while the other project keeps working.
+        std::fs::write(blocked.join(ide_core::ai_policy::NOAI_FILE), "").unwrap();
+        let (tools, call) = probe(blocked.clone()).await.unwrap();
+        let reason = tools.unwrap_err();
+        assert!(reason.contains(".noai"), "{reason}");
+        let reason = call.unwrap_err();
+        assert!(reason.contains(".noai"), "{reason}");
+        let (tools, call) = probe(other.clone()).await.unwrap();
+        assert!(tools.is_ok(), "other projects are not affected");
+        assert!(call.is_ok());
+
+        // Removing `.noai` restores requests live.
+        std::fs::remove_file(blocked.join(ide_core::ai_policy::NOAI_FILE)).unwrap();
+        let (tools, call) = probe(blocked).await.unwrap();
+        assert!(tools.is_ok());
+        assert!(call.is_ok());
+        host.mcp.stop(&host);
     }
 }
 

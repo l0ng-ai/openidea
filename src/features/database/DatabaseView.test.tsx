@@ -23,6 +23,7 @@ import {
   useDatabase,
 } from "./store";
 import { databaseKey, schemaNodeKey, treeIdentifier } from "./model";
+import type { DbNode } from "./nodes";
 import { tableInput } from "./tableInput";
 import { useEditorRegistry } from "@/editor/api";
 import {
@@ -53,11 +54,13 @@ const DEFAULT_VIEW_OPTIONS = {
   groupObjectElements: true,
   groupByPrefix: false,
   separateProceduresAndFunctions: false,
+  elementsUnderSchema: false,
   naturalOrder: true,
   sortSources: true,
   showAllNamespaces: false,
   showEmptyGroups: false,
   showSingleLevels: true,
+  showGenerated: true,
   showVirtualObjects: true,
   showQueryFiles: true,
   showTableComments: true,
@@ -76,6 +79,7 @@ beforeEach(() => {
     foldersLoaded: true,
     folders: [],
     connected: new Set(),
+    unencrypted: new Set(),
     sources: [{ id: "pg", name: "PostgreSQL", driver: "postgres", options: { singleDatabase: true } }],
     schemas: { pg: { status: "ok", value: ["public"] } },
     tables: { [tablesKey("pg", "public")]: { status: "ok", value: [] } },
@@ -95,9 +99,19 @@ beforeEach(() => {
     selectedNodes: [],
     treeReveal: null,
     tableSizes: {},
+    elements: {},
     serverObjects: {},
     treeExpanded: new Set(["pg", "pg/public", "pg/public/routines"]),
   });
+});
+
+it("marks a connected source whose connection lost TLS", () => {
+  useDatabase.setState({ connected: new Set(["pg"]), unencrypted: new Set(["pg"]) });
+  render(<DatabaseView />);
+  const mark = screen.getByRole("img", { name: "Not encrypted" });
+  expect(mark).toHaveAttribute("title", "The TLS handshake failed, so this connection is not encrypted.");
+  act(() => useDatabase.setState({ connected: new Set() }));
+  expect(screen.queryByRole("img", { name: "Not encrypted" })).toBeNull();
 });
 
 describe("data source folders", () => {
@@ -1052,6 +1066,48 @@ describe("view options", () => {
     });
   });
 
+  it("enables the toolbar's DDL button for each row Go to DDL can open", () => {
+    const table = { id: "pg", schema: "public", table: "orders" };
+    const rows: DbNode[] = [
+      { kind: "source", key: "pg", source: { id: "pg", name: "PostgreSQL", driver: "postgres" } },
+      { kind: "schema", key: "pg/public", id: "pg", schema: "public" },
+      {
+        kind: "routine",
+        key: "pg/public/routines/calculate",
+        id: "pg",
+        schema: "public",
+        routine: { name: "calculate", kind: "function", arguments: "", returns: "integer" },
+      },
+      {
+        kind: "index",
+        key: "pg/public/tables/orders/indexes/orders_pkey",
+        ...table,
+        index: { name: "orders_pkey", unique: true, columns: ["id"] },
+      } as DbNode,
+      {
+        kind: "table",
+        key: "pg/archive/public/tables/orders",
+        id: "pg",
+        catalog: "archive",
+        schema: "public",
+        table: { name: "orders", kind: "table" },
+      },
+    ];
+    render(<DatabaseView />);
+    const button = screen.getByRole("button", { name: "Go to DDL" });
+    const enabled = rows.map((node) => {
+      act(() => useDatabase.setState({ selectedNode: node, selectedNodes: [node] }));
+      return [node.kind, !button.hasAttribute("disabled")];
+    });
+    expect(enabled).toEqual([
+      ["source", false],
+      ["schema", false],
+      ["routine", true],
+      ["index", true],
+      ["table", false],
+    ]);
+  });
+
   it("opens the options from the toolbar and toggles the picked one", async () => {
     render(<DatabaseView />);
     fireEvent.click(screen.getByRole("button", { name: "View Options" }));
@@ -1063,6 +1119,7 @@ describe("view options", () => {
       ["Object Elements", "true"],
       ["Schema Objects by Prefix", "false"],
       ["Separate Procedures and Functions", "false"],
+      ["Place Table Elements Under Schema", "false"],
       ["Use Natural Order When Sorting", "true"],
       ["Sort Folders and Data Sources", "true"],
       ["All Namespaces", "false"],
@@ -1203,6 +1260,32 @@ describe("view options", () => {
     await act(async () => fireEvent.click(screen.getByText("Show All")));
     expect(rows()).toContain("    customers");
     expect(eye).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("lists the kinds the data sources can have, and the hidden ones", () => {
+    useDatabase.setState({
+      sources: [
+        { id: "pg", name: "PostgreSQL", driver: "postgres" },
+        { id: "lite", name: "SQLite", driver: "sqlite" },
+      ],
+      hiddenKinds: ["packages"],
+    });
+    render(<DatabaseView />);
+    fireEvent.click(screen.getByRole("button", { name: "View Options" }));
+    const options = screen.getAllByRole("menuitemcheckbox").length;
+    fireEvent.click(screen.getByText("Filter"));
+    const kinds = screen.getAllByRole("menuitemcheckbox").slice(options);
+    expect(kinds.map((item) => item.textContent)).toEqual([
+      "Tables",
+      "Foreign Tables",
+      "Views",
+      "Materialized Views",
+      "Routines",
+      "Packages",
+      "Sequences",
+      "Server Objects",
+      "Database Objects",
+    ]);
   });
 
   it("ignores stored kinds it does not know", async () => {
@@ -1791,7 +1874,7 @@ describe("details, query files and virtual objects", () => {
     vi.restoreAllMocks();
   });
 
-  it("lists virtual foreign keys after the keys, and can go to their table but not drop them", async () => {
+  it("lists virtual foreign keys after the keys, and can go to their table or remove them", async () => {
     useDatabase.setState({
       treeExpanded: new Set([...useDatabase.getState().treeExpanded, `${items}/virtualForeignKeys`]),
     });
@@ -1804,13 +1887,13 @@ describe("details, query files and virtual objects", () => {
       "routines3",
     ]);
     fireEvent.mouseDown(tree().getByText("foreign-key #1"), { button: 0 });
-    await act(() => executeAction("db.drop"));
-    expect(useDatabase.getState().dialog).toBeNull();
     const menu = nodeMenu(useDatabase.getState().selectedNode);
     expect(menu.flatMap((item) => ("submenu" in item ? item.submenu! : [item]))).toMatchObject([
       { action: "db.refresh" },
       { kind: "separator" },
       { action: "db.goToReferencedTable" },
+      { kind: "separator" },
+      { action: "db.drop", label: "Remove Virtual Foreign Key…" },
     ]);
 
     await act(() => executeAction("db.showVirtualObjects"));
@@ -1957,7 +2040,7 @@ describe("details, query files and virtual objects", () => {
   });
 });
 
-describe("server and database objects", () => {
+describe("server objects, table elements and generated tables", () => {
   const tree = () => within(screen.getByRole("tree", { name: "Data sources" }));
   /** The rows without the source and the Query Workspace, indented by level. */
   const rows = () =>
@@ -1968,7 +2051,8 @@ describe("server and database objects", () => {
         return `${"  ".repeat(Number(row.getAttribute("aria-level")) - 2)}${text}`;
       });
   const open = (text: string) => act(async () => fireEvent.doubleClick(tree().getByText(text)));
-  const select = (text: string) => fireEvent.mouseDown(tree().getByText(text), { button: 0 });
+  const select = (text: string, ctrlKey = false) =>
+    fireEvent.mouseDown(tree().getByText(text), { button: 0, ctrlKey, metaKey: ctrlKey });
   const names = (...list: string[]) => list.map((name) => ({ name, detail: null }));
 
   const objects = {
@@ -1978,6 +2062,26 @@ describe("server and database objects", () => {
     ],
     database: [{ kind: "extension" as const, objects: [{ name: "pgcrypto", detail: "1.3" }] }],
   };
+  const elements = [
+    {
+      table: "customers",
+      primaryKey: ["id"],
+      indexes: [{ name: "customers_email", unique: true, columns: ["email"] }],
+      foreignKeys: [],
+      triggers: [],
+      checks: [],
+    },
+    {
+      table: "order_items",
+      primaryKey: [],
+      indexes: [{ name: "by_line", unique: false, columns: ["line"] }],
+      foreignKeys: [
+        { name: "of", columns: ["customer"], refSchema: "public", refTable: "customers", refColumns: ["id"] },
+      ],
+      triggers: [{ name: "touch", timing: "BEFORE", events: "INSERT" }],
+      checks: [],
+    },
+  ];
 
   beforeEach(() => {
     provideToolWindowService({ show: vi.fn() } as never);
@@ -1994,6 +2098,7 @@ describe("server and database objects", () => {
       data: { routines: [], packages: [], sequences: [] },
     });
     vi.spyOn(commands, "dbServerObjects").mockResolvedValue({ status: "ok", data: objects });
+    vi.spyOn(commands, "dbTableElements").mockResolvedValue({ status: "ok", data: elements as never });
     useDatabase.setState({
       dialog: null,
       connected: new Set(["pg", "pg:reporting"]),
@@ -2150,6 +2255,88 @@ describe("server and database objects", () => {
       }),
     );
     expect(rows()).toEqual(["public"]);
+  });
+
+  it("lists the elements of all tables of an open schema, and drops an index as under its table", async () => {
+    const schema = schemaNodeKey("pg", "public");
+    useDatabase.setState({ treeExpanded: new Set([...useDatabase.getState().treeExpanded, schema]) });
+    render(<DatabaseView />);
+    expect(commands.dbTableElements).not.toHaveBeenCalled();
+    await act(() => executeAction("db.elementsUnderSchema"));
+    expect(vi.mocked(commands.dbTableElements).mock.calls).toEqual([["pg", "public"]]);
+    const folders = ["keys", "foreignKeys", "indexes", "triggers"].map((group) => `${schema}/:${group}`);
+    act(() => useDatabase.setState((s) => ({ treeExpanded: new Set([...s.treeExpanded, ...folders]) })));
+    expect(rows().slice(1, -3)).toEqual([
+      "  public",
+      "    tables2",
+      "    keys1",
+      "      key #1customers · (id)",
+      "    foreign keys1",
+      "      foreign-key #1order_items · (customer) → customers (id)",
+      "    indexes2",
+      "      by_lineorder_items · (line)",
+      "      customers_emailcustomers · unique (email)",
+      "    triggers1",
+      "      touchorder_items · BEFORE INSERT",
+    ]);
+
+    select("customers_email");
+    await act(() => executeAction("db.drop"));
+    expect(useDatabase.getState().dialog).toEqual({
+      kind: "drop",
+      id: "pg",
+      objects: [{ kind: "index", schema: "public", name: "customers_email", table: "customers" }],
+    });
+
+    await act(() => executeAction("db.refresh"));
+    expect(commands.dbTableElements).toHaveBeenCalledTimes(2);
+    // Reading the tables again, as after a change to them, reads their elements again too.
+    vi.mocked(commands.dbTables).mockResolvedValue({ status: "ok", data: [{ name: "customers", kind: "table" }] });
+    await act(() => loadTables("pg", "public"));
+    expect(commands.dbTableElements).toHaveBeenCalledTimes(3);
+    expect(rows().slice(3, -3)).toEqual([
+      "    keys1",
+      "      key #1customers · (id)",
+      "    indexes1",
+      "      customers_emailcustomers · unique (email)",
+    ]);
+  });
+
+  it("hides the tables that Oracle made itself, and offers that only with an Oracle data source", async () => {
+    render(<DatabaseView />);
+    const offered = () => {
+      fireEvent.click(screen.getByRole("button", { name: "View Options" }));
+      const items = within(screen.getByRole("menu", { name: "View Options" })).queryAllByText("Generated Objects");
+      act(() => useDatabase.setState({ viewMenuOpen: false }));
+      return items.length;
+    };
+    expect(offered()).toBe(0);
+    const schema = schemaNodeKey("ora", "SHOP");
+    act(() =>
+      useDatabase.setState({
+        sources: [{ id: "ora", name: "Shop", driver: "oracle" }],
+        connected: new Set(["ora"]),
+        schemas: { ora: { status: "ok", value: ["SHOP"] } },
+        tables: {
+          [tablesKey("ora", "SHOP")]: {
+            status: "ok",
+            value: [
+              { name: "CUSTOMERS", kind: "table" },
+              { name: "MLOG$_CUSTOMERS", kind: "table", generated: true },
+            ],
+          },
+        },
+        treeExpanded: new Set(["ora", schema, `${schema}/tables`]),
+      }),
+    );
+    expect(offered()).toBe(1);
+    expect(rows()).toEqual(["SHOP", "  tables2", "    CUSTOMERS", "    MLOG$_CUSTOMERS", "Server Objects"]);
+    select("CUSTOMERS");
+    select("MLOG$_CUSTOMERS", true);
+    await act(() => executeAction("db.drop"));
+    expect(useDatabase.getState().dialog).toBeNull();
+    await act(() => executeAction("db.showGenerated"));
+    expect(rows()).toEqual(["SHOP", "  tables1", "    CUSTOMERS", "Server Objects"]);
   });
 });
 

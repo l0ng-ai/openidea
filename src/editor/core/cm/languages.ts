@@ -282,7 +282,8 @@ const OWN_MODES = [
     load: async () => {
       const { shell } = await import("@codemirror/legacy-modes/mode/shell");
       const { shellInterpolation } = await import("./shellInterpolation");
-      return new LanguageSupport(StreamLanguage.define(shellInterpolation(shell)));
+      const { shellIndent } = await import("./shellIndent");
+      return new LanguageSupport(StreamLanguage.define(shellInterpolation(shell)), shellIndent);
     },
   }),
   LanguageDescription.of({
@@ -443,6 +444,17 @@ const OWN_MODES = [
   LanguageDescription.of({
     name: "Go",
     load: () => import("./go").then((m) => m.go()),
+  }),
+  // Overrides the language-data PHP mode, whose grammar ends the class at PHP 8.4's `private(set)`.
+  LanguageDescription.of({
+    name: "PHP",
+    load: async () => {
+      const [stock, { phpWithSetVisibility }] = await Promise.all([
+        languageData.find((l) => l.name === "PHP")!.load(),
+        import("./php"),
+      ]);
+      return phpWithSetVisibility(stock);
+    },
   }),
   // Overrides the language-data HTML mode so versioned `<script>` types highlight as JavaScript.
   LanguageDescription.of({

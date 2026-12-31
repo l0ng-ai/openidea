@@ -60,6 +60,7 @@ import {
   type TestEvent,
   type TestNode,
   type TestOutputParser,
+  nodeStatus,
 } from "./testing";
 import { PluginTestOutput } from "./testing/plugin";
 import { GoTestOutput } from "./testing/go";
@@ -67,12 +68,14 @@ import { RecordsOutput } from "./testing/records";
 import { SwiftTestOutput } from "./testing/swift";
 import { DotnetReports } from "./testing/dotnet";
 import { XcodeReports, xcresultEvents } from "./testing/xcode";
+import { testResultsXml } from "./testing/export";
 import { moveToReportedClasses } from "./testing/jvm";
 import { RubyTestOutput } from "./testing/ruby";
 import { TeamcityOutput } from "./testing/teamcity";
 import type { TestLocation, TestStdout } from "./testing/types";
 import { flutterMachineOutput, isFlutterMachineRun } from "./flutterMachine";
 import { recordTestStates } from "./testing/states";
+import { clearRecentTests, noteTestSelection, recordRecentTests } from "./recentTests";
 import { packageScript, watchLaunch } from "./testing/watch";
 import { escapeRegExp, failedTestPaths, leafTestPaths, rerunFailedConfigs, testsConfigs } from "./testing/rerun";
 import { testsBySubproject } from "./testing/gradleSubprojects";
@@ -109,7 +112,8 @@ import {
   resetTomcatSessions,
 } from "./tomcatSession";
 import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRun";
-import { openUrl } from "./navigate";
+import { configuredBrowserFor } from "./browserField";
+import { openUrl, runDirectory } from "./navigate";
 import { tx, txPart } from "@/platform/i18n";
 import { needsSudoPassword, promptSudoPassword } from "@/workbench/elevation";
 import { followLaunchBuild } from "@/workbench/contributions";
@@ -209,6 +213,8 @@ interface SessionRuntime {
    * process becomes SIGKILL, which writes no profile), so the first Stop's continuation checks it.
    */
   stopSent?: boolean;
+  /** The output being shown was printed before this window attached: its watch cycles aren't new runs. */
+  replaying?: boolean;
   /** The exit is known and being applied; a second report of it changes nothing. */
   exiting?: boolean;
   /** User input typed into the console, not yet sent (IDEA: Enter sends the line). */
@@ -315,6 +321,7 @@ function writeSelected(root: string, id: string | null) {
 }
 
 let loadConfigsSeq = 0;
+let retainedConfigsVersion = 0;
 
 export async function loadConfigs(): Promise<void> {
   if (useProject.getState().project?.trusted === false) return;
@@ -329,16 +336,33 @@ export async function loadConfigs(): Promise<void> {
     return;
   }
   try {
-    const [saved] = await Promise.all([call(commands.runConfigs()), loadRunTemplates()]);
+    const version = retainedConfigsVersion;
+    // Keep references, not copies of detected commands or their environment.
+    const retained = new Set([...readIds(RECENT_KEY, root), ...readIds(PINNED_KEY, root)]);
+    const keepDependencies = (c: RunConfig) => {
+      for (const id of c.compound ?? []) retained.add(id);
+      for (const task of c.beforeLaunch ?? []) {
+        if ((task.kind === "run" || task.kind === "build") && task.target) retained.add(task.target);
+      }
+    };
+    const temporary = readTemporary(root);
+    temporary.forEach(keepDependencies);
+    const [saved] = await Promise.all([call(commands.runConfigs([...retained])), loadRunTemplates()]);
     if (seq !== loadConfigsSeq || useProject.getState().project?.root !== root) return;
     // Temporary configs survive reloads (and restarts) until saved or evicted; a saved one wins.
     // They are kept without what settings derived: today's toolchains apply to them, as to the others.
-    const kept = readTemporary(root).filter((t) => !saved.some((c) => c.id === t.id));
+    const kept = temporary.filter((t) => !saved.some((c) => c.id === t.id));
     const temps = kept.length ? await call(commands.runApplySettings(kept)).catch(() => kept) : kept;
     if (seq !== loadConfigsSeq || useProject.getState().project?.root !== root) return;
+    // A context run, a deletion or a pin may have changed what the pending request should keep.
+    if (version !== retainedConfigsVersion) return loadConfigs();
     const configs = [...saved, ...temps];
+    const { autoDetectConfigurations, excludedConfigurationTypes } = workflowSettings().run;
     if (useProject.getState().project?.unity) {
-      if (!configs.some((config) => config.kind === UNITY_CONFIG_KIND)) {
+      saved.forEach(keepDependencies);
+      const suggest = (kind: string, id: string) =>
+        retained.has(id) || (autoDetectConfigurations && !excludedConfigurationTypes.includes(kind));
+      if (suggest(UNITY_CONFIG_KIND, "unity-editor") && !configs.some((config) => config.kind === UNITY_CONFIG_KIND)) {
         let id = "unity-editor";
         while (configs.some((config) => config.id === id)) id += "-attach";
         configs.push({
@@ -354,12 +378,16 @@ export async function loadConfigs(): Promise<void> {
           debugAdapter: null,
         });
       }
-      if (!configs.some((config) => config.kind === UNITY_CONSOLE_KIND)) {
+      if (
+        suggest(UNITY_CONSOLE_KIND, UNITY_CONSOLE_ID) &&
+        !configs.some((config) => config.kind === UNITY_CONSOLE_KIND)
+      ) {
         let id = UNITY_CONSOLE_ID;
         while (configs.some((config) => config.id === id)) id += "-console";
         configs.push({ ...unityConsoleConfig(), id });
       }
       for (const mode of ["editMode", "playMode"] as const) {
+        if (!suggest(UNITY_TEST_KIND, unityTestConfigId(mode))) continue;
         if (configs.some((config) => config.kind === UNITY_TEST_KIND && unityTestMode(config) === mode)) continue;
         let id = unityTestConfigId(mode);
         while (configs.some((config) => config.id === id)) id += "-unity";
@@ -469,7 +497,9 @@ async function reattachRemoteRuns(root: string, knownConfigs: readonly RunConfig
         activeSession: s.activeSession ?? sessionId,
       }));
       for (const chunk of attached.buffered) enqueue(sessionId, chunk);
+      rt.replaying = true;
       flush(sessionId);
+      rt.replaying = false;
       // It may have exited between the two answers, before there was a session to finish.
       const exited = pendingExits.get(info.id);
       if (exited !== undefined) {
@@ -572,6 +602,7 @@ export function togglePinned(id: string) {
   const { pinned } = useRun.getState();
   const next = pinned.includes(id) ? pinned.filter((p) => p !== id) : [...pinned, id];
   useRun.setState({ pinned: next });
+  retainedConfigsVersion++;
   writeIds(PINNED_KEY, next);
 }
 
@@ -581,6 +612,7 @@ export function markRecent(id: string) {
   if (id === CURRENT_FILE || recent[0] === id) return;
   const next = [id, ...recent.filter((r) => r !== id)].slice(0, MAX_RECENT);
   useRun.setState({ recent: next });
+  retainedConfigsVersion++;
   writeIds(RECENT_KEY, next);
 }
 
@@ -650,6 +682,7 @@ export function persistTemporary() {
   if (!root) return;
   const { configs, temporary } = useRun.getState();
   const list = temporary.map((id) => configs.find((c) => c.id === id)).filter((c): c is RunConfig => !!c);
+  retainedConfigsVersion++;
   writeTemporary(root, list);
   // A rewrite still pending from an earlier call must not bring back what was removed since.
   const generation = ++persisting;
@@ -1022,6 +1055,12 @@ function createTerminalOutput(rt: SessionRuntime): TerminalOutput {
   });
 }
 
+/** For Recent Tests. */
+function recordRecent(sessionId: string, tests: TestResults, outcome: Parameters<typeof recordRecentTests>[2]) {
+  const session = getSession(sessionId);
+  if (session && !session.backgroundCheck) recordRecentTests(session, tests, outcome);
+}
+
 function newRuntime(config: RunConfig): SessionRuntime {
   const tests = config.isTest ? new TestResults() : null;
   const builtIn = config.isTest ? createTestParser(config) : null;
@@ -1033,10 +1072,13 @@ function newRuntime(config: RunConfig): SessionRuntime {
         })
       : null;
   const parser = pluginTests ? null : builtIn;
-  // A watch cycle's end records the test states like a finished run (gutter icons).
+  // A watch cycle's end records the test states (gutter icons) and the history like a finished run.
   const applyTests = (events: TestEvent[]) => {
     tests!.apply(events);
-    if (events.some((e) => e.type === "end")) recordTestStates(tests!);
+    if (!events.some((e) => e.type === "end")) return;
+    recordTestStates(tests!);
+    for (const [id, rt] of runtimes) if (rt.tests === tests) recordRecent(id, rt.tests!, null);
+    if (!runtime.replaying) recordTestHistory(config, tests!);
   };
   const feed = (line: string) => {
     if (tests && parser) applyTests(parser.feed(line));
@@ -1160,6 +1202,9 @@ const claimedTabs = new Set<string>();
 /** A run is on its way to the tab: its before launch tasks may still be running. */
 export const isTabLaunching = (id: string) => claimedTabs.has(id);
 
+/** Whether the run started with `onExit` is still the one in the tab: closing or rerunning the tab drops it. */
+export const ownsRunTab = (id: string, onExit: StartRunOptions["onExit"]) => runtimes.get(id)?.onExit === onExit;
+
 /** Pins or unpins a session's tab. */
 export function pinSession(id: string, pinned: boolean) {
   patchSession(id, { pinned });
@@ -1200,6 +1245,24 @@ interface StartRunOptions {
   noDevice?: boolean;
 }
 
+/** Keeps the results of a finished run, or watch cycle, for Test History. `failed`: its process failed. */
+function recordTestHistory(config: RunConfig, tests: TestResults, failed = false) {
+  const root = useProject.getState().project?.root;
+  const counts = tests.counts();
+  if (!root || tests.isEmpty || !(counts.passed + counts.failed + counts.skipped)) return;
+  // Written out now: a watcher's next cycle clears the results, maybe in the same batch of output.
+  const xml = testResultsXml(tests, {
+    name: config.name,
+    cwd: runDirectory(config.cwd),
+    date: new Date(),
+    status: failed || tests.roots.some((n) => nodeStatus(n) === "failed") ? "failed" : undefined,
+  });
+  void import("./testHistory").then(
+    (m) => m.recordTestRun(root, xml),
+    (e: unknown) => console.warn("loading the test history failed", e),
+  );
+}
+
 /** Finishes an in-host Unity test session, recording its results for the test tree and gutter. */
 function finishUnityTestSession(
   sessionId: string,
@@ -1220,6 +1283,11 @@ function finishUnityTestSession(
     if (outcome.stopped || outcome.status === "failed") tests.apply([{ type: "end" }]);
     tests.finish(outcome.stopped ? 1 : outcome.status === "finished" ? (outcome.exitCode ?? 0) : 1);
     recordTestStates(tests);
+    recordRecent(sessionId, tests, {
+      exitCode: outcome.exitCode,
+      stopped: !!outcome.stopped || outcome.status === "failed",
+    });
+    if (!outcome.stopped) recordTestHistory(current.config, tests, outcome.status === "failed");
   }
   if (outcome.message) {
     const kind = outcome.status === "failed" ? "stderr" : "system";
@@ -1542,11 +1610,23 @@ async function startRunIn(
         patchSession(sessionId, { httpPort: Number(config.params?.httpPort || "8080"), startupState: "ready" });
         if (!check && !browserOpened && config.params?.openBrowser === "true") {
           browserOpened = true;
-          void openUrl(tomcatBrowserUrl(config));
+          const url = tomcatBrowserUrl(config);
+          const browser = configuredBrowserFor(config);
+          void (browser ? openUrl(url, { browser }) : openUrl(url));
         }
       }
     }
     noteStartedServer(sessionId, generation, line);
+    if (!check && !browserOpened && config.kind !== "tomcat" && config.params?.openBrowser === "true") {
+      const liveSession = getSession(sessionId);
+      if (liveSession?.httpPort) {
+        browserOpened = true;
+        const path = liveSession.httpPath ? `${liveSession.httpPath}/` : "";
+        const url = `http://localhost:${liveSession.httpPort}${path}`;
+        const browser = configuredBrowserFor(config);
+        void (browser ? openUrl(url, { browser }) : openUrl(url));
+      }
+    }
     if (config.kind === "spring-boot") noteSpringBootStartup(sessionId, generation, line);
   });
   rt.onExit = options.onExit;
@@ -1877,6 +1957,8 @@ async function settleOutput(session: RunSession, rt: SessionRuntime, code: numbe
   await rt.pluginTests?.end();
   if (runtimes.get(sessionId) !== rt) return;
   if (rt.tests && (rt.parser || rt.pluginTests)) {
+    // A watcher stopped between two cycles: the last one is in the history already.
+    const inHistory = rt.tests.finished;
     rt.tests.apply(rt.parser?.end?.() ?? []);
     if (rt.dotnetReports) {
       try {
@@ -1906,8 +1988,14 @@ async function settleOutput(session: RunSession, rt: SessionRuntime, code: numbe
       );
     }
     if (runtimes.get(sessionId) !== rt) return;
-    rt.tests.finish(code);
+    // A watcher's last cycle is recorded already, and its tests may have run elsewhere since.
+    const recorded = session.watching && rt.tests.finished;
+    const stopped = !!getSession(sessionId)?.stopped;
+    // A test cut short by Stop hasn't passed, even if the runner then exits with 0.
+    rt.tests.finish(stopped ? 1 : code);
     recordTestStates(rt.tests);
+    if (!recorded) recordRecent(sessionId, rt.tests, { exitCode: code, stopped });
+    if (!inHistory && !stopped) recordTestHistory(session.config, rt.tests, code !== 0);
     // The build's test task succeeded without running a test: say why instead of ending silently.
     const ran = rt.tests.counts();
     if (code === 0 && frameworkFor(session.config) === "jvm" && !(ran.passed + ran.failed + ran.skipped)) {
@@ -2373,7 +2461,7 @@ export function rerunConfig(session: Pick<RunSession, "config" | "baseConfig">):
 }
 
 /** The session's original configuration, as saved now (see {@link rerunConfig}). */
-export function baseConfigOf(session: RunSession): RunConfig {
+export function baseConfigOf(session: Pick<RunSession, "config" | "baseConfig">): RunConfig {
   const base = session.baseConfig ?? session.config;
   return useRun.getState().configs.find((c) => c.id === base.id) ?? base;
 }
@@ -2443,7 +2531,10 @@ export async function rerunFailed(sessionId: string): Promise<boolean> {
   );
   if (getSession(sessionId) !== session || isLive(session)) return false;
   if (!derived.length) return false;
-  derived.forEach((config, index) => void startRun(config, index === 0 ? sessionId : undefined, base));
+  derived.forEach((config, index) => {
+    noteTestSelection(config, base, derived.length === 1 ? paths : []);
+    void startRun(config, index === 0 ? sessionId : undefined, base);
+  });
   return true;
 }
 
@@ -2465,11 +2556,33 @@ export async function runSelectedTests(
   const paths = leafTestPaths(nodes);
   const base = baseConfigOf(session);
   const name = nodes.length === 1 ? nodes[0]!.name : `${paths.length} tests`;
-  const selection = testsConfigs(base, paths, name);
-  const derived = await Promise.all(
-    (selection instanceof Promise ? await selection : selection).map((c) => testsBySubproject(c, paths)),
-  );
+  const derived = await testPathConfigs(base, paths, name);
   if (getSession(sessionId) !== session) return false;
+  return launchTestPaths(derived, base, paths, debug, launch);
+}
+
+/**
+ * Runs / debugs the tests at `paths` of `base`, unless another project was opened meanwhile. False
+ * when the framework can't filter tests.
+ */
+export async function runTestPaths(base: RunConfig, paths: string[][], name: string, debug: boolean): Promise<boolean> {
+  const project = useProject.getState().project?.root;
+  const derived = await testPathConfigs(base, paths, name);
+  if (useProject.getState().project?.root !== project) return true;
+  return launchTestPaths(derived, base, paths, debug);
+}
+
+async function testPathConfigs(base: RunConfig, paths: string[][], name: string): Promise<RunConfig[]> {
+  return Promise.all((await testsConfigs(base, paths, name)).map((c) => testsBySubproject(c, paths)));
+}
+
+async function launchTestPaths(
+  derived: RunConfig[],
+  base: RunConfig,
+  paths: string[][],
+  debug: boolean,
+  launch?: (config: RunConfig, base: RunConfig) => Promise<void>,
+): Promise<boolean> {
   if (!derived.length) return false;
   for (const [index, next] of derived.entries()) {
     const config =
@@ -2479,6 +2592,7 @@ export async function runSelectedTests(
             ...next,
             id: `context:tests:${base.id}:${index}:${paths.map((p) => p.join("/")).join("|")}`,
           });
+    noteTestSelection(config, base, derived.length === 1 ? paths : []);
     if (launch) {
       // oxlint-disable-next-line no-await-in-loop -- derived tests launch in order to keep tab order and shared run state consistent
       await launch(config, base);
@@ -2696,7 +2810,9 @@ export function resetRuns(stopBackend = true) {
   activeUnityRun = null;
   pendingExits.clear();
   reattached = false;
+  pendingModifyCancels.clear();
   resetTomcatSessions();
+  clearRecentTests();
   useRun.setState({
     configs: [],
     loaded: false,
@@ -2719,6 +2835,17 @@ export function resetRuns(stopBackend = true) {
   });
 }
 
+const pendingModifyCancels = new Map<string, () => void>();
+
+/** Settles all pending "Modify Run Configuration…" entries when the standalone window saves or closes. */
+export function settlePendingModify(saved: boolean) {
+  const cancels = [...pendingModifyCancels.values()];
+  pendingModifyCancels.clear();
+  if (!saved) {
+    for (const cancel of cancels) cancel();
+  }
+}
+
 /**
  * "Modify Run Configuration…": `config` becomes the selected temporary
  * configuration and the edit dialog opens on it with pending changes, so OK
@@ -2726,22 +2853,39 @@ export function resetRuns(stopBackend = true) {
  */
 export function modifyTemporary(config: RunConfig) {
   const adopted = adoptTemporary({ ...config, detected: false });
-  const unsub = useRun.subscribe((s, prev) => {
-    if (s.editorOpen || !prev.editorOpen) return;
-    unsub();
-    useRun.setState({ editDirty: false });
-    // Not saved: back to an ordinary (detected) temporary configuration.
+  const revertIfTemporary = () => {
     const st = useRun.getState();
-    if (st.temporary.includes(adopted.id))
+    if (st.temporary.includes(adopted.id)) {
       useRun.setState({ configs: st.configs.map((c) => (c.id === adopted.id ? { ...c, detected: true } : c)) });
+    }
     persistTemporary();
-  });
-  useRun.setState({
-    editorOpen: true,
-    chooserOpen: false,
-    editTarget: adopted.id,
-    editDirty: adopted.detected === false,
-  });
+  };
+  const openInPage = () => {
+    pendingModifyCancels.delete(adopted.id);
+    const unsub = useRun.subscribe((s, prev) => {
+      if (s.editorOpen || !prev.editorOpen) return;
+      unsub();
+      useRun.setState({ editDirty: false });
+      revertIfTemporary();
+    });
+    useRun.setState({
+      editorOpen: true,
+      chooserOpen: false,
+      editTarget: adopted.id,
+      editDirty: adopted.detected === false,
+    });
+  };
+  if (isTauri() && !isRemoteWindow()) {
+    pendingModifyCancels.set(adopted.id, revertIfTemporary);
+    void import("./runConfigsWindow")
+      .then((m) => m.openRunConfigsWindow({ target: adopted.id, dirty: true }))
+      .then((opened) => {
+        if (!opened) openInPage();
+      })
+      .catch(() => openInPage());
+    return;
+  }
+  openInPage();
 }
 
 const SAMPLE_LINES = [

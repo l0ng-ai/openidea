@@ -18,6 +18,7 @@ vi.mock("./ipc", () => ({
     return () => host.listeners.delete(fn);
   },
 }));
+vi.mock("./hostCommands", () => ({ hostSupports: () => true }));
 vi.mock("./project", () => ({
   dirname: (p: string) => p.slice(0, p.lastIndexOf("/")),
   useProject: { getState: () => ({ project: null }) },
@@ -40,6 +41,7 @@ describe(".NET query lifecycle", () => {
       return { id: 7 };
     });
     expect(await dotnet(["msbuild"], "/repo")).toContain('{"ok":true}');
+    expect(host.start.mock.calls[0]![0].params, "no run of the user's for agents").toEqual({ "mcp.helperRun": "true" });
   });
   it("keeps output the channel delivers after the exit event", async () => {
     host.start.mockImplementation(async (_config, channel) => {

@@ -17,11 +17,11 @@ import { useFormFactor } from "@/platform/formFactor";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { reviewActions, reviewContext } from "./context";
-import { holdingCaretLine, hunkAtCaret, reviewField, setPending, setReview } from "./hunks";
+import { holdingCaretLine, hunkAtCaret, reviewField, setElsewhere, setPending, setReview } from "./hunks";
 import { keepInEditor } from "./keep";
 import { arrive, arriveKept, isArriving } from "./navigation";
 import { reviewPanel } from "./panel";
-import { queuedFile, queuePath, setRealPath, useReview } from "./store";
+import { queuedElsewhere, queuedFile, queuePath, setRealPath, useReview } from "./store";
 import { undoInEditor } from "./undo";
 import { hunkWords } from "./words";
 
@@ -48,26 +48,32 @@ class ReviewFetcher implements PluginValue {
         if (this.destroyed || real === path) return;
         setRealPath(path, real);
         this.schedule(0);
-        this.updatePending();
+        this.updateFlags();
       },
       // A file not on disk yet has no other name.
       () => {},
     );
     // Not during a construction or an update, where nothing may be dispatched.
-    this.pendingTimer = setTimeout(() => this.updatePending());
+    this.pendingTimer = setTimeout(() => this.updateFlags());
     this.unsubscribe = useReview.subscribe((s, prev) => {
       const next = queuedFile(path, s.files);
       const last = queuedFile(path, prev.files);
-      if (next?.pending !== last?.pending) this.updatePending();
+      if (s.files !== prev.files) this.updateFlags();
       if (next?.revision === last?.revision) return;
       // The user's own typing changes the revision too: it must not cut the pause short.
       this.schedule(Math.max(30, this.editedAt + EDIT_DELAY - Date.now()));
     });
   }
 
-  private updatePending() {
+  private updateFlags() {
     const pending = !!queuedFile(this.path)?.pending;
-    if (pending !== this.view.state.field(reviewField).pending) this.view.dispatch({ effects: setPending.of(pending) });
+    const elsewhere = queuedElsewhere(this.path);
+    const now = this.view.state.field(reviewField);
+    if (pending === now.pending && elsewhere === now.elsewhere) return;
+    const apply = () => this.view.dispatch({ effects: [setPending.of(pending), setElsewhere.of(elsewhere)] });
+    // The bar of a file without changes comes and goes with the others in the queue.
+    if (elsewhere !== now.elsewhere && !now.hunks.length && !isArriving(this.path)) holdingCaretLine(this.view, apply);
+    else apply();
   }
 
   /** Whether the shortcuts of a hunk have one to act on: in the focused editor, at the caret. */

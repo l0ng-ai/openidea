@@ -169,8 +169,13 @@ export function docComments(state: EditorState): DocComment[] {
       }
       if (blockDocAt(text)) {
         const comment: DocComment = { from: node.from, to: node.to, style: "block", text };
-        if (text.length > 3 && text.trimEnd().endsWith("*/")) finish(comment);
-        else open = comment;
+        const trimmed = text.trimEnd();
+        if (text.length > 3 && trimmed.endsWith("*/")) {
+          // A fresh opener can borrow the next doc comment’s terminator in a non-nesting grammar.
+          // Keep that ambiguous span as source instead of replacing the intervening code.
+          if (/\n[ \t]*\/\*\*/.test(trimmed) && trimmed.indexOf("*/", 3) === trimmed.length - 2) return false;
+          finish(comment);
+        } else open = comment;
         return false;
       }
       if (!lineDocAt(text)) return false;

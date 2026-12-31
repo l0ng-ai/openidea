@@ -21,6 +21,7 @@ import { editorService, notifications, useEditorTabId, type EditorInput } from "
 import { SqlFilterInput } from "./SqlFilterInput";
 import { FilterHistoryMenu } from "./FilterHistoryMenu";
 import { AutoRefreshMenu } from "./AutoRefreshMenu";
+import { EditButtons } from "./EditButtons";
 import { pauseAutoRefresh, useAutoRefreshTimer } from "./autoRefresh";
 import { clearHistory, historyEntries, recordHistory, removeHistory, type FilterHistoryKind } from "./filterHistory";
 import { ColumnsPopup } from "./ColumnsPopup";
@@ -44,6 +45,8 @@ import {
   duplicateRows,
   revertRows,
   rowsHaveEdits,
+  stageGridEdits,
+  type GridEditRow,
   type Cell,
   type PendingEdits,
 } from "./model";
@@ -53,6 +56,7 @@ import {
   openDialog,
   openDdl,
   prefetchDdl,
+  previewChanges,
   sourceById,
   useDatabase,
   withConnection,
@@ -69,7 +73,7 @@ import { relatedRows, type RelatedRows } from "./relatedRows";
 import { declaredKeys, relationModel, virtualKeysOf } from "./virtualKeys";
 import styles from "./Database.module.css";
 import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from "./tableEditorFocus";
-import { tx } from "@/platform/i18n";
+import { tx, txNumber } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { ALL_ROWS, ALL_ROWS_CHUNK, pageWindow, supportsAllRows } from "./resultView";
 import { discardingEdits } from "./unsubmittedEdits";
@@ -461,23 +465,18 @@ export function TableEditor({ input }: { input: EditorInput }) {
     [page, edits],
   );
 
-  const onEdit = (row: number, col: number, v: Cell) => {
-    const name = names[col]!;
-    setEdits((e) => {
-      const next: PendingEdits = { updates: new Map(e.updates), deletes: new Set(e.deletes), inserts: [...e.inserts] };
-      if (row >= loaded) {
-        const ins = new Map(next.inserts[row - loaded]);
-        ins.set(name, v);
-        next.inserts[row - loaded] = ins;
-      } else {
-        const upd = new Map(next.updates.get(row));
-        if ((page?.result.rows[row]?.[col] ?? null) === v) upd.delete(name);
-        else upd.set(name, v);
-        if (upd.size) next.updates.set(row, upd);
-        else next.updates.delete(row);
-      }
-      return next;
-    });
+  const editRows = (left: number, rows: GridEditRow[]) => {
+    if (!editable || busy) return;
+    setEdits((e) =>
+      stageGridEdits(
+        e,
+        loaded,
+        left,
+        rows,
+        (col) => names[col]!,
+        (row, col) => page?.result.rows[row]?.[col] ?? null,
+      ),
+    );
   };
 
   const onResetCell = (row: number, col: number) => {
@@ -531,6 +530,12 @@ export function TableEditor({ input }: { input: EditorInput }) {
     } finally {
       submitting.current = false;
     }
+  };
+
+  const preview = () => {
+    if (!page) return;
+    const list = buildRowEdits(names, page.result.rows, pk, edits);
+    void previewChanges(() => call(commands.dbEditStatements(ref.id, ref.schema, ref.table, list)));
   };
 
   /** Shows the rows `next` describes, which drops the edits of these. */
@@ -640,7 +645,8 @@ export function TableEditor({ input }: { input: EditorInput }) {
   };
 
   // The rows being loaded drop the edits: none can be added meanwhile.
-  const rowsEditable = editable && !busy;
+  // A failed load shows its error in place of the rows.
+  const rowsEditable = editable && !busy && !error;
   // As in IDEA, rows already marked for deletion cannot be deleted again.
   const canDeleteRows = useCallback(
     (rows: number[]) => rowsEditable && rows.length > 0 && !rows.every((r) => edits.deletes.has(r)),
@@ -665,11 +671,15 @@ export function TableEditor({ input }: { input: EditorInput }) {
     dirty: false,
     submit: () => {},
     revert: () => {},
+    preview: () => {},
     showColumns: () => {},
   }).current;
   handle.dirty = editable && dirty && !busy;
   handle.submit = () => {
     if (editable && dirty && !busy) void submit();
+  };
+  handle.preview = () => {
+    if (editable && dirty && !busy) preview();
   };
   handle.revert = () => {
     if (editable && !busy) setEdits(emptyEdits());
@@ -715,6 +725,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
     table: ref.table,
     target,
     driver,
+    rowNumber: (row) => offset + 1 + row,
   });
   const showExport = (at: { x: number; y: number }) =>
     page && showContextMenu(at, exportMenu(exportSource(page), `${ref.schema}.${ref.table}`, extractor));
@@ -781,6 +792,16 @@ export function TableEditor({ input }: { input: EditorInput }) {
           disabled={!busy}
           onClick={() => tableLoadCancel(tabId)?.()}
         />
+        <EditButtons
+          canAdd={rowsEditable}
+          canDelete={rowsEditable && canDeleteSelected}
+          canSubmit={editable && dirty && !busy}
+          onAdd={addRow}
+          onDelete={() => deleteRows(selectedRows.current)}
+          onRevert={() => setEdits(emptyEdits())}
+          onPreview={preview}
+          onSubmit={() => void submit()}
+        />
         <IconButton
           icon="search"
           title="Search"
@@ -797,40 +818,6 @@ export function TableEditor({ input }: { input: EditorInput }) {
         >
           DDL
         </Button>
-        {editable && (
-          <>
-            <span className={styles.toolbarSeparator} />
-            <IconButton
-              icon="plus"
-              title="Add Row"
-              shortcut={shortcutLabel("db.addRow")}
-              disabled={busy}
-              onClick={addRow}
-            />
-            {/* After Add Row, as in IDEA's data editor toolbar. */}
-            <IconButton
-              icon="minus"
-              title="Delete Rows"
-              shortcut={shortcutLabel("db.deleteRows")}
-              disabled={!canDeleteSelected || busy}
-              onClick={() => deleteRows(selectedRows.current)}
-            />
-            <IconButton
-              icon="revert"
-              title="Revert"
-              shortcut={shortcutLabel("db.revertChanges")}
-              disabled={!dirty || busy}
-              onClick={() => setEdits(emptyEdits())}
-            />
-            <IconButton
-              icon="arrow-up"
-              title="Submit"
-              shortcut={shortcutLabel("db.submitChanges")}
-              disabled={!dirty || busy}
-              onClick={() => void submit()}
-            />
-          </>
-        )}
         {busy && <Spinner size={12} />}
         <span className={styles.spacer} />
         <ExtractorSelect value={extractor} onChange={setExtractor} />
@@ -1019,7 +1006,8 @@ export function TableEditor({ input }: { input: EditorInput }) {
             rowState={(r) => (r >= loaded ? "inserted" : edits.deletes.has(r) ? "deleted" : null)}
             isModified={(r, c) => !!edits.updates.get(r)?.has(names[c]!)}
             editable={rowsEditable}
-            onEdit={onEdit}
+            onEdit={(row, col, v) => editRows(col, [{ row, values: [v] }])}
+            onPasteRows={editRows}
             onEditingChange={onEditingChange}
             onResetCell={onResetCell}
             driver={source?.driver}
@@ -1042,9 +1030,9 @@ export function TableEditor({ input }: { input: EditorInput }) {
                     />
                     <span className={styles.resultPagerRange}>
                       {all && hasMore
-                        ? tx`1-${last} loaded`
+                        ? tx`1-${txNumber(last)} loaded`
                         : loaded
-                          ? tx`${first}-${last} of ${total ?? `${last + 1}+`}`
+                          ? tx`${txNumber(first)}-${txNumber(last)} of ${total === null ? `${txNumber(last + 1)}+` : txNumber(total)}`
                           : tx`${loaded} rows`}
                     </span>
                     <IconButton
@@ -1062,14 +1050,14 @@ export function TableEditor({ input }: { input: EditorInput }) {
                   aria-label="Page size"
                   value={String(limit)}
                   options={[
-                    ...PAGE_SIZES.map((v) => ({ value: v, label: v })),
+                    ...PAGE_SIZES.map((v) => ({ value: v, label: txNumber(Number(v)), keywords: v })),
                     {
                       value: String(ALL_ROWS),
                       label: tx`All`,
                       disabled: ref.catalog !== undefined || !supportsAllRows(driver),
                     },
                   ]}
-                  renderValue={singlePage ? () => tx`${loaded} rows` : undefined}
+                  renderValue={singlePage ? () => tx`${txNumber(loaded)} rows` : undefined}
                   onChange={(v) => Number(v) !== limit && showRows({ offset: 0, limit: Number(v) })}
                 />
               </Toolbar>

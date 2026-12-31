@@ -268,10 +268,8 @@ impl PluginHost {
         let granted = plugin.meta.lock().granted.clone();
         let mut out: Vec<Capability> =
             export.uses.iter().filter(|cap| granted.iter().any(|g| g.covers(cap))).cloned().collect();
-        if out.iter().any(|cap| matches!(cap, Capability::NetSetting { .. } | Capability::FsReadSetting(_))) {
+        if out.iter().any(|cap| matches!(cap, Capability::FsReadSetting(_))) {
             let api = api::PluginApi { pkg: plugin.pkg.clone(), shared: self.shared.clone() };
-            let hosts = api.approved_setting_hosts(&plugin.subject());
-            out.extend(hosts.into_iter().filter(|(cap, _)| export.uses.contains(cap)).map(|(_, host)| host));
             let paths = api.approved_setting_fs_paths(&plugin.subject());
             out.extend(paths.into_iter().filter(|(cap, _)| export.uses.contains(cap)).map(|(_, path)| path));
         }

@@ -271,8 +271,18 @@ pub(super) fn junit_report_modules(scope: &workspace::Scope, cwd: &Path, tool: B
 }
 
 /// The JDK `<activation><jdk>` profiles are matched against.
-pub(super) fn maven_jdk_version(root: &Path, settings: &Settings) -> Option<u32> {
-    ide_sdk::apply::maven_jdk(root, settings, None).map(|jdk| jdk.major)
+pub(super) fn maven_jdk_version(root: &Path, settings: &Settings) -> Option<String> {
+    let jdk = ide_sdk::apply::maven_jdk(root, settings, None)?;
+    let release = std::fs::read_to_string(jdk.home.join("release")).unwrap_or_default();
+    if let Some(version) = release.lines().find_map(|line| line.trim().strip_prefix("JAVA_VERSION=")) {
+        let version = version.trim().trim_matches('"');
+        if !version.is_empty() {
+            return Some(version.to_owned());
+        }
+    }
+
+    // Older JDKs may expose only the specification version in `rt.jar`.
+    Some(if jdk.major <= 8 { format!("1.{}", jdk.major) } else { jdk.major.to_string() })
 }
 
 fn sync_options(scope: &workspace::Scope, current: &BuildModel, offline: bool, profiles: &[String]) -> SyncOptions {
@@ -2409,7 +2419,7 @@ fn remote_catalog_options(
 /// How long completion waits for Maven Central before answering from the local repository.
 const CENTRAL_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-type PomContextCacheKey = (PathBuf, [u8; 32], Option<PathBuf>, Vec<String>, Option<u32>);
+type PomContextCacheKey = (PathBuf, [u8; 32], Option<PathBuf>, Vec<String>, Option<String>);
 type PomContextCacheEntry = (PomContextCacheKey, Instant, Arc<ide_build::maven::PomCompletionContext>);
 
 /// Caches the most recent POM parent/BOM completion context briefly so consecutive keystrokes
@@ -2423,7 +2433,7 @@ fn cached_pom_completion_context(
     const TTL: Duration = Duration::from_secs(10);
     let canonical = ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let stamp = ide_build::maven::completion_context_stamp(text);
-    let key = (canonical, stamp, options.local_repo.clone(), options.profiles.clone(), options.jdk_version);
+    let key = (canonical, stamp, options.local_repo.clone(), options.profiles.clone(), options.jdk_version.clone());
     if let Some((cached_key, at, ctx)) = CACHE.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
         && *cached_key == key
         && at.elapsed() < TTL
@@ -2546,7 +2556,9 @@ pub async fn maven_dependency_completion(
             // lookup finishes in the background and fills the cache for the next request.
             // Offline, behind a proxy or rate-limited, a failed fetch never fails completion.
             // Only the configured package registries: the local repository alone.
-            let remote = if !central {
+            let remote = if !central
+                || !super::dependencies::maven_public_lookup_allowed(&project, snap.path.as_ref(), &snap.text)
+            {
                 Vec::new()
             } else {
                 let (cache, target) = (cache.clone(), target.clone());
@@ -2961,7 +2973,7 @@ pub(crate) async fn run_menu_build(
                     None => Target::Project,
                 };
                 if let Some(result) =
-                    service_build_result(&service, target, kind, &clear_all, &sink, &token, &on_event)?
+                    service_build_result(&service, target, kind, &clear_all, reported, &sink, &token, &on_event)?
                 {
                     return Ok(result);
                 }
@@ -3161,6 +3173,11 @@ pub(crate) async fn run_menu_build(
                                     }
                                 }
                                 for (path, items) in compile::diagnostics(&res.messages) {
+                                    let holds = res.success
+                                        && file.is_none()
+                                        && kind == BuildKind::Build
+                                        && items.iter().all(|item| item.severity != ide_core::Severity::Error);
+                                    reported.insert(path.clone(), holds);
                                     sink.emit(IdeEvent::Diagnostics {
                                         path: path.into(),
                                         source: compile::DIAGNOSTICS_SOURCE.into(),
@@ -3402,13 +3419,15 @@ fn run_beside_service(
 }
 
 /// A menu build by the IDE's Java build, as the Build window shows it; `None` when Maven builds.
-/// `clear` clears earlier diagnostics once the service builds; its messages are published.
+/// `clear` clears earlier diagnostics once the service builds; its messages are published and
+/// recorded in `reported`.
 #[allow(clippy::too_many_arguments)]
 fn service_build_result(
     service: &super::java::ServiceBuild,
     target: Target,
     kind: BuildKind,
     clear: &dyn Fn(),
+    reported: &crate::build_problems::ReportedFiles,
     sink: &ide_core::SharedSink,
     token: &CancellationToken,
     on_event: &Channel<BuildEvent>,
@@ -3425,6 +3444,11 @@ fn service_build_result(
     let Some(outputs) = built else { return Ok(None) };
     clear();
     for (path, items) in compile::diagnostics(&outputs.messages) {
+        let holds = outputs.failure.is_none()
+            && matches!(target, Target::Project)
+            && kind == BuildKind::Build
+            && items.iter().all(|item| item.severity != ide_core::Severity::Error);
+        reported.insert(path.clone(), holds);
         sink.emit(IdeEvent::Diagnostics { path: path.into(), source: compile::DIAGNOSTICS_SOURCE.into(), items });
     }
     let count =
@@ -3513,14 +3537,10 @@ pub async fn build_compile_file(
     let compiled = project.clone();
     let result = blocking(move || {
         let clear = || {
+            compiled.reported_files.merge(clear.clone());
             compiled.reported_files.insert(file.clone(), false);
-            for path in clear.iter().chain([&file]) {
-                sink.emit(IdeEvent::Diagnostics {
-                    path: path.clone().into(),
-                    source: compile::DIAGNOSTICS_SOURCE.into(),
-                    items: Vec::new(),
-                });
-            }
+            let targets: HashSet<&Path> = clear.iter().map(PathBuf::as_path).chain([file.as_path()]).collect();
+            compiled.reported_files.clear_where(|path| targets.contains(path), compile::DIAGNOSTICS_SOURCE, &sink);
         };
         {
             if super::java::served_by_service(&scope.root, &model, &scope.settings, &file) {
@@ -3534,7 +3554,16 @@ pub async fn build_compile_file(
                 };
                 let target = Target::File(&file);
                 let kind = BuildKind::Build;
-                if let Some(result) = service_build_result(&service, target, kind, &clear, &sink, &token, &on_event)? {
+                if let Some(result) = service_build_result(
+                    &service,
+                    target,
+                    kind,
+                    &clear,
+                    &compiled.reported_files,
+                    &sink,
+                    &token,
+                    &on_event,
+                )? {
                     return Ok(result);
                 }
             }
@@ -3547,6 +3576,7 @@ pub async fn build_compile_file(
             let _ = on_event.send(e);
         })?;
         for (path, items) in compile::diagnostics(&result.messages) {
+            compiled.reported_files.insert(path.clone(), false);
             sink.emit(IdeEvent::Diagnostics { path: path.into(), source: compile::DIAGNOSTICS_SOURCE.into(), items });
         }
         Ok::<_, IdeError>(result)
@@ -3946,6 +3976,8 @@ mod junit_report_module_tests {
             profile("native", &format!("<activation><os><family>{family}</family></os></activation>")),
             profile("docs", "<activation><file><exists>${basedir}/docs-src</exists></file></activation>"),
             profile("modern", "<activation><jdk>[17,)</jdk></activation>"),
+            profile("current", "<activation><jdk>[21.0.4,21.0.5)</jdk></activation>"),
+            profile("future", "<activation><jdk>21.0.5</jdk></activation>"),
             profile("it", ""),
         ];
         std::fs::create_dir_all(root.join("docs-src")).unwrap();
@@ -3957,7 +3989,7 @@ mod junit_report_module_tests {
             ),
         )
         .unwrap();
-        for module in ["core", "extras", "native", "docs", "modern", "it"] {
+        for module in ["core", "extras", "native", "docs", "modern", "current", "future", "it"] {
             std::fs::create_dir_all(root.join(module)).unwrap();
             std::fs::write(root.join(module).join("pom.xml"), "<project><artifactId>m</artifactId></project>").unwrap();
         }
@@ -3967,7 +3999,7 @@ mod junit_report_module_tests {
         let mut modules = junit_report_modules(&scope, &root, BuildTool::Maven);
         modules.sort();
         let mut expected: Vec<PathBuf> =
-            ["core", "docs", "extras", "it", "modern", "native"].iter().map(|m| root.join(m)).collect();
+            ["core", "current", "docs", "extras", "it", "modern", "native"].iter().map(|m| root.join(m)).collect();
         expected.push(root);
         expected.sort();
         assert_eq!(modules, expected);
@@ -4558,6 +4590,64 @@ mod maven_completion_tests {
     const GROUPS: &str = "maven-central-groups";
     const ARTIFACTS: &str = "maven-central-artifacts-v2";
     const VERSIONS: &str = "maven-central-versions";
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn maven_private_settings_keep_coordinate_completion_local() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (root, repo) = (base.join("project"), base.join("repository"));
+        std::fs::create_dir_all(root.join(".mvn")).unwrap();
+        std::fs::create_dir_all(base.join("config")).unwrap();
+        std::fs::write(
+            base.join("config/settings.toml"),
+            format!("[languages.java.maven]\nlocalRepository = \"{}\"\n", repo.to_string_lossy().replace('\\', "/")),
+        )
+        .unwrap();
+        let local = repo.join("org/synthetic/local/3.0/local-3.0.jar");
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+        std::fs::write(&local, b"").unwrap();
+        std::fs::write(root.join(".mvn/maven.config"), "--settings=.mvn/settings.xml\n").unwrap();
+        std::fs::write(root.join(".mvn/settings.xml"), "<settings><mirrors><mirror><id>corp</id><mirrorOf>*</mirrorOf><url>https://example.invalid/</url></mirror></mirrors></settings>").unwrap();
+        let text = "<project><dependencies><dependency><groupId>org.synthetic</groupId><artifactId>local</artifactId><version></version></dependency><dependency><artifactId>synthetic</artifactId></dependency><dependency><groupId>org.synthetic</groupId><artifactId></artifactId></dependency></dependencies></project>";
+        let path = root.join("pom.xml");
+        std::fs::write(&path, text).unwrap();
+        let host =
+            Host::new(crate::HostConfig { local_data_dir: base.join("local"), ..crate::HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        let token = CancellationToken::new();
+        host.dependency_versions
+            .versions(&FakeSource(GROUPS, vec!["org.synthetic.remote"]), "org.synthetic", &token)
+            .unwrap();
+        host.dependency_versions
+            .versions(&FakeSource(ARTIFACTS, vec!["remote"]), "org.synthetic\u{1}", &token)
+            .unwrap();
+        host.dependency_versions.versions(&FakeSource(VERSIONS, vec!["9.9"]), "org.synthetic:local", &token).unwrap();
+        host.dependency_versions
+            .versions(
+                &FakeSource("maven-central-artifacts-by-name", vec!["org.synthetic\tremote\t9.9"]),
+                "synthetic",
+                &token,
+            )
+            .unwrap();
+        let at = |needle: &str| (text.find(needle).unwrap() + needle.len()) as u32;
+        for (request, needle, forbidden) in [
+            (530, "<groupId>org.synthetic", "org.synthetic.remote"),
+            (531, "<artifactId>", "remote"),
+            (532, "<version>", "9.9"),
+            (533, "<artifactId>synthetic", "remote"),
+        ] {
+            let result = maven_dependency_completion(&host, "main", info.id, at(needle), RequestId(request))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!result.options.iter().any(|option| option.label == forbidden));
+            if request == 532 {
+                assert!(result.options.iter().any(|option| option.label == "3.0"));
+            }
+        }
+        host.close_project("main");
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn completes_dependency_coordinates_from_the_local_repository_then_central() {

@@ -548,6 +548,34 @@ export function notifyBuildCompleted(event: BuildCompletedEvent): void {
   notifyEach(buildCompletedListeners, (listener) => listener(event), "build completed");
 }
 
+/** The moment before or after a Build, Rebuild or Build Artifacts. */
+export interface BuildStep {
+  when: "before" | "after";
+  kind: BuildKind;
+  /** The file or folder whose module is built; `null` for the whole project. */
+  file: string | null;
+  /** Aborted when the build is cancelled. */
+  signal: AbortSignal;
+  onProgress: (message: string) => void;
+}
+
+/** Resolves with false to cancel the build; rejects to fail it. */
+type BuildStepRunner = (step: BuildStep) => Promise<boolean>;
+let buildStepRunner: BuildStepRunner | null = null;
+
+/** Lets the build tools run goals before a build and after a successful one. */
+export function registerBuildStepRunner(runner: BuildStepRunner): () => void {
+  buildStepRunner = runner;
+  return () => {
+    if (buildStepRunner === runner) buildStepRunner = null;
+  };
+}
+
+/** Undefined when nothing runs around builds. */
+export function runBuildStep(step: BuildStep): Promise<boolean> | undefined {
+  return buildStepRunner?.(step);
+}
+
 /** What a JVM the debugger attached to runs, for HotSwap: its launch can't tell. */
 export interface AttachedModule {
   /** Its module's folder (absolute); `null` for the whole project. */

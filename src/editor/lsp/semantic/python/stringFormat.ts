@@ -2,19 +2,23 @@
  * PyCharm's "Convert to f-string literal" and "Replace with str.format() call"
  * on `%`-formatting and `str.format()` calls, and "Convert to f-string literal"
  * on a left-associative `+` chain rooted at a plain string literal whose other
- * operands are string literals, f-strings or `str(...)` calls. A conversion that
+ * operands are string literals, f-strings or `str(...)` calls. "Replace with
+ * str.format() call" also takes a `+` chain of string literals and expressions
+ * known to be a `str`. A conversion that
  * could change what the code does, or produce code an older Python rejects, is
  * not offered. As in PyCharm, a single `%` operand that is not a tuple literal is
  * taken as one value: a variable holding a tuple would format differently after
  * conversion.
  */
-import { syntaxTree } from "@codemirror/language";
-import type { Text } from "@codemirror/state";
+import type { EditorState, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode, Tree } from "@lezer/common";
 import type { ContributedIntention } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
+import { isPrintedAsSource } from "./flipComparison";
+import { isKnownStr, unparenthesized } from "./knownStr";
+import { pythonSyntax } from "./syntax";
 
 export interface StringConversion {
   kind: "fString" | "format";
@@ -102,6 +106,13 @@ export function fStringPrefix(prefix: string): string | null {
   const raw = prefix.match(/[rR]/)?.[0] ?? "";
   return `f${raw}`;
 }
+
+/** A brace written as an escape: `str.format()` sees the brace itself and cannot tell it from a field's. */
+const ESCAPED_BRACE =
+  /(?:^|[^\\])(?:\\\\)*\\(?:x7[bd]|u007[bd]|U0000007[bd]|17[35]|N\{(?:LEFT|RIGHT) CURLY BRACKET\})/i;
+
+/** A percent sign written as an escape: `%` sees the sign itself and may start a field with it. */
+const ESCAPED_PERCENT = /(?:^|[^\\])(?:\\\\)*\\(?:x25|u0025|U00000025|0?45|N\{PERCENT SIGN\})/i;
 
 const PERCENT = /%(?:\((\w+)\))?([#0 +-]*)(\d+)?(?:\.(\d+))?[hlL]?([diouxXeEfFgGrsa%])/y;
 
@@ -202,7 +213,9 @@ function isInt(arg: Arg): boolean {
 /** The argument as a `%d` value: wrapped in `int()` unless it is one already. */
 function asInt(arg: Arg): Arg {
   if (isInt(arg)) return arg;
-  const inner = arg.node?.name === "ParenthesizedExpression" ? arg.text.slice(1, -1) : arg.text;
+  // A `yield` keeps its parentheses: `int(yield)` is a syntax error.
+  const bare = arg.node?.name === "ParenthesizedExpression" && !arg.node.getChild("YieldExpression");
+  const inner = bare ? arg.text.slice(1, -1) : arg.text;
   return { text: "int(" + inner + ")", node: null };
 }
 
@@ -270,6 +283,18 @@ function inline(parts: Part[], positional: Arg[], keyword: Map<string, Arg>, quo
   return out;
 }
 
+/** Whether `node` may give a tuple written in it, as `((a,))` and `(a,) if b else c` do: `%` unpacks it. */
+function mayBeTupleLiteral(doc: Text, node: SyntaxNode): boolean {
+  const inner = unparenthesized(node);
+  if (inner.name === "TupleExpression") return true;
+  if (inner.name === "BinaryExpression") {
+    // A comparison gives a `bool` and a nested `%` a `str`, whatever tuples they hold.
+    const op = inner.firstChild!.nextSibling;
+    if (!op || !/^(?:and|or|\+|\*)$/.test(doc.sliceString(op.from, op.to))) return false;
+  } else if (inner.name !== "ConditionalExpression") return false;
+  return mayBeTupleLiteral(doc, inner.firstChild!) || mayBeTupleLiteral(doc, inner.lastChild!);
+}
+
 /** The `%` operands: positional arguments, or the entries of a dict literal. */
 function percentArgs(doc: Text, rhs: SyntaxNode): { positional: Arg[]; keyword: Map<string, Arg> } | null {
   const keyword = new Map<string, Arg>();
@@ -290,14 +315,16 @@ function percentArgs(doc: Text, rhs: SyntaxNode): { positional: Arg[]; keyword: 
     }
     return { positional: [], keyword };
   }
+  if (mayBeTupleLiteral(doc, rhs)) return null;
   return { positional: [{ text: doc.sliceString(rhs.from, rhs.to), node: rhs }], keyword };
 }
 
 function percentConversions(doc: Text, node: SyntaxNode): StringConversion[] {
   const [str, op, rhs] = [node.firstChild, node.firstChild?.nextSibling, node.lastChild];
   if (str?.name !== "String" || op?.name !== "ArithOp" || doc.sliceString(op.from, op.to) !== "%" || !rhs) return [];
-  if (hasComment(node)) return [];
+  if (hasComment(node) || isPrintedAsSource(node)) return [];
   const lit = literal(doc.sliceString(str.from, str.to));
+  if (lit && !lit.raw && ESCAPED_PERCENT.test(lit.body)) return [];
   const parts = lit && percentParts(lit.body, lit.raw);
   const args = rhs && percentArgs(doc, rhs);
   if (!lit || !parts || !args) return [];
@@ -317,6 +344,7 @@ function percentConversions(doc: Text, node: SyntaxNode): StringConversion[] {
       to: node.to,
       text: `${lit.prefix}f${lit.quote}${inlined}${lit.quote}`,
     });
+  if (!lit.raw && ESCAPED_BRACE.test(lit.body)) return out;
   const body = parts.map((p) => (typeof p === "string" ? p : `{${p.key ?? ""}${p.conv}${p.spec}}`)).join("");
   // `.format(k=…)` needs keys that are not keywords, and a key used as `%d` and as text cannot be both.
   const intKeys = new Set(fields.filter((f) => f.int).map((f) => f.key));
@@ -342,8 +370,9 @@ function formatConversion(doc: Text, call: SyntaxNode): StringConversion[] {
   if (member?.name !== "MemberExpression" || str?.name !== "String" || name?.name !== "PropertyName" || !argList)
     return [];
   if (doc.sliceString(name.from, name.to) !== "format") return [];
-  if (hasComment(call) || hasComment(member) || hasComment(argList)) return [];
+  if (hasComment(call) || hasComment(member) || hasComment(argList) || isPrintedAsSource(call)) return [];
   const lit = literal(doc.sliceString(str.from, str.to));
+  if (lit && !lit.raw && ESCAPED_BRACE.test(lit.body)) return [];
   const parts = lit && formatParts(lit.body, lit.raw);
   if (!lit || !parts) return [];
   const positional: Arg[] = [];
@@ -553,69 +582,115 @@ function concatOperand(doc: Text, node: SyntaxNode, quote: string, raw: boolean)
   return null;
 }
 
-function concatConversions(doc: Text, node: SyntaxNode): StringConversion[] {
+/** The `+` chain `operands` as an f-string; null when it does not start with a plain literal or an operand can't be inlined. */
+function concatFString(doc: Text, operands: SyntaxNode[]): string | null {
+  const root = operands[0]!;
+  if (root.name !== "String") return null;
+  const rootLit = plainLiteral(doc.sliceString(root.from, root.to));
+  if (!rootLit) return null;
+  const prefix = fStringPrefix(rootLit.prefix);
+  if (!prefix) return null;
+  let body = escapedLiteral(rootLit.body, rootLit.raw);
+  for (const operand of operands.slice(1)) {
+    const part = concatOperand(doc, operand, rootLit.quote, rootLit.raw);
+    const joined = part === null ? null : join(body, part, rootLit.raw);
+    if (joined === null) return null;
+    body = joined;
+  }
+  return `${prefix}${rootLit.quote}${body}${rootLit.quote}`;
+}
+
+/**
+ * The `+` chain `operands` as a `str.format()` call; null when it has no literal or no other operand,
+ * or one that may not be a `str`: adding that one raises or calls its own `__radd__`.
+ */
+function concatFormat(state: EditorState, tree: Tree, operands: SyntaxNode[]): string | null {
+  const doc = state.doc;
+  const values = operands.map(unparenthesized);
+  const first = values.find((n) => n.name === "String");
+  const lit = first && plainLiteral(doc.sliceString(first.from, first.to));
+  if (!lit) return null;
+  let body = "";
+  const args: string[] = [];
+  for (const operand of values) {
+    let part: string | null = "{}";
+    if (operand.name === "String") {
+      part = concatOperand(doc, operand, lit.quote, lit.raw);
+    } else {
+      if (operand.name === "FormatString" || !isKnownStr(state, tree, operand)) return null;
+      args.push(doc.sliceString(operand.from, operand.to));
+    }
+    const joined = part === null ? null : join(body, part, lit.raw);
+    if (joined === null) return null;
+    body = joined;
+  }
+  if (!args.length || (!lit.raw && ESCAPED_BRACE.test(body))) return null;
+  return `${lit.prefix}${lit.quote}${body}${lit.quote}.format(${args.join(", ")})`;
+}
+
+function inFString(node: SyntaxNode): boolean {
+  for (let up = node.parent; up; up = up.parent) if (up.name === "FormatString") return true;
+  return false;
+}
+
+function concatConversions(state: EditorState, tree: Tree, node: SyntaxNode): StringConversion[] {
+  const doc = state.doc;
   if (!plusParts(doc, node)) return [];
   const chain = topPlus(doc, node);
   let blocked = false;
   chain.cursor().iterate((n) => {
     if (n.type.isError || n.name === "Comment") blocked = true;
   });
-  if (blocked) return [];
+  if (blocked || isPrintedAsSource(chain)) return [];
   const operands = plusOperands(doc, chain);
   if (!operands || operands.length < 2) return [];
   // A comment between operands would be removed with the chain.
   for (let i = 1; i < operands.length; i++)
     if (doc.sliceString(operands[i - 1]!.to, operands[i]!.from).includes("#")) return [];
-  const root = operands[0]!;
-  if (root.name !== "String") return [];
-  const rootLit = plainLiteral(doc.sliceString(root.from, root.to));
-  if (!rootLit) return [];
-  const prefix = fStringPrefix(rootLit.prefix);
-  if (!prefix) return [];
-  let body = escapedLiteral(rootLit.body, rootLit.raw);
-  for (const operand of operands.slice(1)) {
-    const part = concatOperand(doc, operand, rootLit.quote, rootLit.raw);
-    const joined = part === null ? null : join(body, part, rootLit.raw);
-    if (joined === null) return [];
-    body = joined;
-  }
-  return [
-    {
-      kind: "fString",
-      from: chain.from,
-      to: chain.to,
-      text: `${prefix}${rootLit.quote}${body}${rootLit.quote}`,
-    },
-  ];
+  const out: StringConversion[] = [];
+  const add = (kind: StringConversion["kind"], text: string | null) => {
+    // Before Python 3.12 an f-string field cannot hold a backslash.
+    if (text === null || (text.includes("\\") && inFString(chain))) return;
+    out.push({ kind, from: chain.from, to: chain.to, text });
+  };
+  add("fString", concatFString(doc, operands));
+  add("format", concatFormat(state, tree, operands));
+  return out;
 }
 
-function conversionsAround(tree: Tree, doc: Text, pos: number): StringConversion[] {
+function conversionsAround(state: EditorState, tree: Tree, pos: number): StringConversion[] {
+  const doc = state.doc;
+  // An inner `+` chain that is no f-string does not hide the f-string of an expression around it.
+  let format: StringConversion[] = [];
+  const withFormat = (found: StringConversion[]) =>
+    format.length ? [...found.filter((c) => c.kind === "fString"), ...format] : found;
   for (let n: SyntaxNode | null = tree.resolveInner(pos, 1); n; n = n.parent) {
     if (n.name === "BinaryExpression") {
       const found = percentConversions(doc, n);
-      if (found.length) return found;
-      const concat = concatConversions(doc, n);
-      if (concat.length) return concat;
+      if (found.length) return withFormat(found);
+      const concat = concatConversions(state, tree, n);
+      if (concat.some((c) => c.kind === "fString")) return withFormat(concat);
+      if (!format.length) format = concat;
     } else if (n.name === "CallExpression") {
       const found = formatConversion(doc, n);
-      if (found.length) return found;
+      if (found.length) return withFormat(found);
     } else if (/Statement$|^Body$|^Script$/.test(n.name)) break;
   }
-  return [];
+  return format;
 }
 
 /** Conversions of the `%` expression, `.format()` call or string `+` chain around `pos`, innermost first. */
-export function stringConversions(tree: Tree, doc: Text, pos: number): StringConversion[] {
-  return conversionsAround(tree, doc, pos).map((c) => {
+export function stringConversions(state: EditorState, tree: Tree, pos: number): StringConversion[] {
+  return conversionsAround(state, tree, pos).map((c) => {
     // In `return"…"` a new prefix would run into the keyword.
-    const glued = /^\w/.test(c.text) && /\w/.test(doc.sliceString(Math.max(0, c.from - 1), c.from));
+    const glued = /^\w/.test(c.text) && /\w/.test(state.sliceDoc(Math.max(0, c.from - 1), c.from));
     return glued ? { ...c, text: ` ${c.text}` } : c;
   });
 }
 
 export function pythonStringIntentions(view: EditorView): ContributedIntention[] {
   if (docOf(view)?.uiMode !== "Python" || !view.state.selection.main.empty) return [];
-  return stringConversions(syntaxTree(view.state), view.state.doc, view.state.selection.main.head).map((c) => ({
+  return stringConversions(view.state, pythonSyntax(view.state), view.state.selection.main.head).map((c) => ({
     id: `python.${c.kind}`,
     label: c.kind === "fString" ? tx("Convert to f-string literal") : tx("Replace with str.format() call"),
     icon: "bulb",

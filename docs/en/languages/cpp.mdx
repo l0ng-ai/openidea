@@ -42,7 +42,7 @@ A function declared without a body (in a header, a namespace or a class) that cl
 
 It is the **Function declared but never defined** inspection (C/C++ group of **Settings › Editor › Inspections**, a weak warning by default), so it also shows in the Problems tool window. Its fixes, under `⌥↵` / `Alt+Enter`:
 
-- **Create Definition** writes an empty definition, qualified with its namespaces and classes and without default arguments, at the end of the header's source file (found as **Switch Header/Source** finds it), or of the file itself when it is a source file, and puts the caret in its body. Not offered for templates.
+- **Create Definition** writes an empty definition, qualified with its namespaces and classes (as is a return type this file declares in them) and without default arguments, at the end of the header's source file (found as **Switch Header/Source** finds it), or of the file itself when it is a source file, and puts the caret in its body. Not offered for templates.
 - **Implement Inline** gives the declaration an empty body where it is (adding `inline` to a free function in a header).
 
 ### Xcode projects

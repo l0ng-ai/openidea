@@ -41,6 +41,16 @@ pub struct FileApiRequest {
     pub column: Option<u32>,
 }
 
+/// Outcome of an explicit handoff to one plugin in one project window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UrlOutcome {
+    Opened,
+    Unhandled,
+    Disabled,
+    Cancelled,
+    TimedOut,
+}
+
 /// Callbacks bridging [`crate::WebServer`]'s `/api/file` endpoint to open project windows,
 /// the project filename index, and localized confirmation dialogs.
 pub trait FileApiHandler: Send + Sync + 'static {
@@ -60,6 +70,9 @@ pub trait FileApiHandler: Send + Sync + 'static {
         file: PathBuf,
         line: Option<u32>,
     ) -> Pin<Box<dyn Future<Output = bool> + Send>>;
+
+    /// Offer a validated HTTPS link. Only an explicit choice in the IDE may dispatch it.
+    fn offer_url(&self, url: url::Url) -> Pin<Box<dyn Future<Output = UrlOutcome> + Send>>;
 
     /// Focuses the window holding `project_root` and opens `file` at 1-based `line` / `column`.
     fn open_file(&self, project_root: PathBuf, file: PathBuf, line: Option<u32>, column: Option<u32>) -> IdeResult<()>;

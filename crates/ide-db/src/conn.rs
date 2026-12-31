@@ -4,6 +4,7 @@
 //! MySQL's text protocol), so every value arrives as text and is shown as is,
 //! whatever its type.
 
+use crate::DbTransactionOutcome;
 use crate::source::{DataSource, DbAuth, DbDriver, DbSslMode};
 use bb8::ManageConnection;
 use bb8::Pool as Bb8Pool;
@@ -356,6 +357,8 @@ sqlx_pool!(MysqlManager, MysqlHandle, MySqlConnectOptions, MySqlConnection, init
 pub struct ServerPool<M: ManageConnection> {
     inner: Bb8Pool<M>,
     transaction_read_only: bool,
+    /// The TLS handshake failed and SSL mode Prefer went on without it.
+    tls_dropped: bool,
     closed: AtomicBool,
 }
 
@@ -858,15 +861,56 @@ enum ReadOnly {
 /// Whether re-running `sql` only reads, using the same lexical rules as the client's
 /// `isReadOnlyQuery` (comments, literals and quoted identifiers are skipped).
 pub(crate) fn read_only_query(sql: &str, driver: DbDriver) -> bool {
-    read_only_kind(sql, driver).is_some()
+    read_only_kind(sql, driver, &[]).is_some()
+}
+
+/// T-SQL words that start a statement, which needs no `;` before it, or send SQL to another server.
+const SQLSERVER_STATEMENTS: &[&str] = &[
+    "ALTER",
+    "BACKUP",
+    "BEGIN",
+    "BULK",
+    "CHECKPOINT",
+    "COMMIT",
+    "CREATE",
+    "DBCC",
+    "DECLARE",
+    "DENY",
+    "DROP",
+    "GRANT",
+    "KILL",
+    "OPENDATASOURCE",
+    "OPENQUERY",
+    "OPENROWSET",
+    "RECONFIGURE",
+    "RESTORE",
+    "REVERT",
+    "REVOKE",
+    "ROLLBACK",
+    "SAVE",
+    "SET",
+    "SETUSER",
+    "SHUTDOWN",
+    "TRUNCATE",
+    "UPDATETEXT",
+    "USE",
+    "WAITFOR",
+    "WRITETEXT",
+];
+
+/// [`read_only_query`] for a session that wouldn't refuse a write.
+pub(crate) fn agent_query(sql: &str, driver: DbDriver) -> bool {
+    let words = if driver == DbDriver::SqlServer { SQLSERVER_STATEMENTS } else { &[] };
+    read_only_kind(sql, driver, words) == Some(ReadOnly::Query)
 }
 
 /// Whether `sql` is a SQLite metadata PRAGMA from the read-only whitelist.
 pub(crate) fn sqlite_read_only_pragma(sql: &str) -> bool {
-    read_only_kind(sql, DbDriver::Sqlite) == Some(ReadOnly::SqlitePragma)
+    read_only_kind(sql, DbDriver::Sqlite, &[]) == Some(ReadOnly::SqlitePragma)
 }
 
-fn read_only_kind(sql: &str, driver: DbDriver) -> Option<ReadOnly> {
+/// `also_forbidden`: words refused besides the ones that write everywhere.
+fn read_only_kind(sql: &str, driver: DbDriver, also_forbidden: &[&str]) -> Option<ReadOnly> {
     if driver == DbDriver::Mysql && crate::split::mysql_guard(sql).is_err() {
         return None;
     }
@@ -1001,8 +1045,9 @@ fn read_only_kind(sql: &str, driver: DbDriver) -> Option<ReadOnly> {
                 | "CALL"
                 | "EXEC"
                 | "EXECUTE"
-        ) || (driver == DbDriver::Snowflake
-            && (word.starts_with("SYSTEM$") || word == "LAST_QUERY_ID" || word == "RESULT_SCAN"))
+        ) || also_forbidden.contains(&word.as_str())
+            || (driver == DbDriver::Snowflake
+                && (word.starts_with("SYSTEM$") || word == "LAST_QUERY_ID" || word == "RESULT_SCAN"))
     });
     if first == "PRAGMA" {
         if driver != DbDriver::Sqlite || has_equals || forbidden {
@@ -1331,6 +1376,14 @@ impl Pool {
         matches!(self, Pool::Postgres(p) if p.transaction_read_only)
     }
 
+    pub(crate) fn tls_dropped(&self) -> bool {
+        match self {
+            Pool::Postgres(p) => p.tls_dropped,
+            Pool::Mysql(p) => p.tls_dropped,
+            _ => false,
+        }
+    }
+
     pub fn driver(&self) -> DbDriver {
         match self {
             Pool::Sqlite(_) => DbDriver::Sqlite,
@@ -1485,6 +1538,7 @@ impl Pool {
                 };
                 let mut fallback = fallback;
                 let mut try_plain = source.ssl == DbSslMode::Prefer;
+                let mut tls_dropped = false;
                 let first = loop {
                     let mut login_failed = false;
                     let result = tokio::time::timeout(timeout, async {
@@ -1498,6 +1552,7 @@ impl Pool {
                         Err(e) if login_failed && try_plain && tls_failed(&e) => {
                             tracing::info!("TLS handshake failed, connecting without TLS (SSL mode Prefer): {e}");
                             try_plain = false;
+                            tls_dropped = true;
                             manager.options.connection =
                                 manager.options.connection.clone().ssl_mode(PgSslMode::Disable);
                             fallback = fallback.map(|opts| opts.ssl_mode(PgSslMode::Disable));
@@ -1536,7 +1591,12 @@ impl Pool {
                 let transaction_read_only = manager.options.read_only == PgReadOnly::Transaction;
                 let pool = Bb8Pool::builder().max_size(MAX).connection_timeout(timeout).build_unchecked(manager);
                 let _ = pool.add(first);
-                Ok(Pool::Postgres(ServerPool { inner: pool, transaction_read_only, closed: AtomicBool::new(false) }))
+                Ok(Pool::Postgres(ServerPool {
+                    inner: pool,
+                    transaction_read_only,
+                    tls_dropped,
+                    closed: AtomicBool::new(false),
+                }))
             }
             DbDriver::Mysql => {
                 let mut opts = MySqlConnectOptions::new()
@@ -1590,7 +1650,8 @@ impl Pool {
                 let mut manager = MysqlManager { options: opts.set_names(false), init, timeout };
                 // Open once directly so authentication failures retain their database error.
                 let mut first = manager.connect().await;
-                if source.ssl == DbSslMode::Prefer && first.as_ref().is_err_and(tls_failed) {
+                let tls_dropped = source.ssl == DbSslMode::Prefer && first.as_ref().is_err_and(tls_failed);
+                if tls_dropped {
                     if let Err(e) = &first {
                         tracing::info!("TLS handshake failed, connecting without TLS (SSL mode Prefer): {e}");
                     }
@@ -1607,6 +1668,7 @@ impl Pool {
                 Ok(Pool::Mysql(ServerPool {
                     inner: pool,
                     transaction_read_only: false,
+                    tls_dropped,
                     closed: AtomicBool::new(false),
                 }))
             }
@@ -1721,15 +1783,23 @@ impl Pool {
 
     /// Runs `sql` (no row limit beyond `max`), for introspection: cells are text (see [`Cells::Text`]).
     pub async fn rows(&self, sql: &str, max: usize) -> IdeResult<Vec<Vec<Option<String>>>> {
-        if let Pool::Jdbc(p) = self {
-            return Ok(p.query(sql, 0, max, &CancellationToken::new()).await?.rows);
+        let cancel = CancellationToken::new();
+        let result = match self {
+            Pool::Jdbc(p) => p.query(sql, 0, max, &cancel).await.map(|r| (r.rows, r.has_more)),
+            Pool::Clickhouse(p) => p.execute(sql, max, &cancel).await.map(|r| (r.rows, r.has_more)),
+            Pool::Snowflake(p) => p.metadata().execute(sql, max, &cancel).await.map(|r| (r.rows, r.has_more)),
+            _ => self.pooled_rows(sql, max).await,
+        };
+        let (rows, has_more) = result?;
+        // A caller that asks for one row means only the first.
+        if has_more && max > 1 {
+            tracing::warn!("only the first {max} rows were read of: {sql}");
         }
-        if let Pool::Clickhouse(p) = self {
-            return Ok(p.execute(sql, max, &CancellationToken::new()).await?.rows);
-        }
-        if let Pool::Snowflake(p) = self {
-            return Ok(p.metadata().execute(sql, max, &CancellationToken::new()).await?.rows);
-        }
+        Ok(rows)
+    }
+
+    /// [`Pool::rows`] of the databases whose connections are held here, and whether there are more.
+    async fn pooled_rows(&self, sql: &str, max: usize) -> IdeResult<(Vec<Vec<Option<String>>>, bool)> {
         let mut conn = Held::acquire(self).await?;
         conn.apply_context(None).await?;
         let owned = conn.begin_read_only().await?;
@@ -1743,7 +1813,7 @@ impl Pool {
             // Unread rows stay on the wire; the next borrower must not inherit them.
             conn.discard().await;
         }
-        Ok(fetched.1)
+        Ok((fetched.1, fetched.3))
     }
 
     pub(crate) async fn read_workspace_postgres(
@@ -2426,11 +2496,23 @@ impl Held {
         self.run_command(begin_statement(driver)).await
     }
 
-    pub(crate) async fn finish_manual(&mut self, commit: bool) -> IdeResult<()> {
+    pub(crate) async fn finish_manual(&mut self, mut commit: bool) -> IdeResult<DbTransactionOutcome> {
         if matches!(self, Self::Postgres(c) if c.options.read_only == PgReadOnly::Transaction) {
-            return self.end_read_only(commit).await;
+            self.end_read_only(commit).await?;
+        } else {
+            // PostgreSQL silently rolls back an aborted transaction on COMMIT, so check before sending it.
+            if commit
+                && let Self::Postgres(c) = self
+                && let Err(error) = sqlx::raw_sql("SELECT 1").execute(&mut ****c).await
+            {
+                if error.as_database_error().and_then(|e| e.code()).as_deref() != Some("25P02") {
+                    return Err(db_err(error));
+                }
+                commit = false;
+            }
+            self.run_command(if commit { "COMMIT" } else { "ROLLBACK" }).await?;
         }
-        self.run_command(if commit { "COMMIT" } else { "ROLLBACK" }).await
+        Ok(if commit { DbTransactionOutcome::Committed } else { DbTransactionOutcome::RolledBack })
     }
 
     /// A `COMMIT` in SQL Server ends only the innermost `BEGIN TRAN`. Unknown counts as open.
@@ -3569,7 +3651,12 @@ echo finished
     }
 
     /// A MySQL server that accepts any login and answers every query, passing its text on.
-    async fn fake_mysql(mut socket: tokio::net::TcpStream, queries: tokio::sync::mpsc::UnboundedSender<String>) {
+    /// With `broken_tls` it offers TLS and fails the handshake.
+    async fn fake_mysql(
+        mut socket: tokio::net::TcpStream,
+        queries: tokio::sync::mpsc::UnboundedSender<String>,
+        broken_tls: bool,
+    ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         fn packet(sequence: u8, body: &[u8]) -> Vec<u8> {
@@ -3589,10 +3676,17 @@ echo finished
 
         // PROTOCOL_41, SECURE_CONNECTION and PLUGIN_AUTH.
         let mut hello = b"\x0a5.7.25-OceanBase-v3.2.4.7\0\x01\0\0\x0012345678\0\x00\x82\x2d\x02\0\x08\0\x15".to_vec();
+        hello[b"\x0a5.7.25-OceanBase-v3.2.4.7\0\x01\0\0\x0012345678\0\x00".len()] |= if broken_tls { 0x08 } else { 0 };
         hello.extend([0; 10]);
         hello.extend(b"123456789012\0mysql_native_password\0");
         socket.write_all(&packet(0, &hello)).await.unwrap();
-        read(&mut socket).await.unwrap();
+        // The request for TLS is the login packet without its user name.
+        if read(&mut socket).await.unwrap().len() == 32 {
+            let _ = socket.write_all(b"no TLS here").await;
+            // Closed with the ClientHello unread, Windows resets the connection and the answer is lost.
+            let _ = socket.read_to_end(&mut Vec::new()).await;
+            return;
+        }
         socket.write_all(&packet(2, OK)).await.unwrap();
         while let Ok(command) = read(&mut socket).await {
             let query = String::from_utf8_lossy(&command[1..]).into_owned();
@@ -3614,6 +3708,36 @@ echo finished
         }
     }
 
+    #[tokio::test]
+    async fn a_connection_that_lost_tls_says_so() {
+        let port = |broken_tls| async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                while let Ok((socket, _)) = listener.accept().await {
+                    tokio::spawn(fake_mysql(socket, tokio::sync::mpsc::unbounded_channel().0, broken_tls));
+                }
+            });
+            port
+        };
+        let connect = |port, ssl| async move {
+            let source = DataSource {
+                driver: DbDriver::Mysql,
+                host: "127.0.0.1".into(),
+                port: Some(port),
+                user: "root".into(),
+                ssl,
+                ..Default::default()
+            };
+            Pool::connect(&source, None, None).await
+        };
+        let broken = port(true).await;
+        assert!(connect(broken, DbSslMode::Prefer).await.unwrap().tls_dropped());
+        assert!(!connect(broken, DbSslMode::Disable).await.unwrap().tls_dropped());
+        assert!(connect(broken, DbSslMode::Require).await.is_err());
+        assert!(!connect(port(false).await, DbSslMode::Prefer).await.unwrap().tls_dropped());
+    }
+
     // OceanBase has no `SET a = b, NAMES c` (#14428).
     #[tokio::test]
     async fn mysql_names_are_a_statement_of_their_own() {
@@ -3622,7 +3746,7 @@ echo finished
         let (sender, mut queries) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
-                tokio::spawn(fake_mysql(socket, sender.clone()));
+                tokio::spawn(fake_mysql(socket, sender.clone(), false));
             }
         });
         let source = DataSource {
@@ -3689,7 +3813,12 @@ echo finished
             .connection_timeout(blocked_for)
             .retry_connection(false)
             .build_unchecked(manager);
-        let pool = Pool::Postgres(ServerPool { inner, transaction_read_only: false, closed: AtomicBool::new(false) });
+        let pool = Pool::Postgres(ServerPool {
+            inner,
+            transaction_read_only: false,
+            tls_dropped: false,
+            closed: AtomicBool::new(false),
+        });
         let mut held = Vec::with_capacity(SLOTS as usize);
         for _ in 0..SLOTS {
             held.push(Held::acquire(&pool).await.unwrap_or_else(|e| panic!("checkout: {e}")));
@@ -3723,7 +3852,11 @@ echo finished
 
     /// Fake PostgreSQL that can leave a first page unread: a query tagged `undrained_page`
     /// returns more rows than the page, and every accepted socket is counted.
-    async fn fake_postgres_pages(mut socket: tokio::net::TcpStream) -> std::io::Result<()> {
+    async fn fake_postgres_pages(
+        mut socket: tokio::net::TcpStream,
+        fail_restore: Option<Arc<AtomicBool>>,
+    ) -> std::io::Result<()> {
+        let mut committed = false;
         socket.set_nodelay(true)?;
         let mut len_buf = [0u8; 4];
         socket.read_exact(&mut len_buf).await?;
@@ -3753,6 +3886,20 @@ echo finished
                     let sql = String::from_utf8_lossy(body.strip_suffix(&[0u8]).unwrap_or(&body));
                     let reply = if sql.contains("undrained_page") {
                         pg_text_rows(&["keep", "leftover-a", "leftover-b", "leftover-c"])
+                    } else if sql == "COMMIT" {
+                        committed = true;
+                        let mut reply = pg_msg(b'C', b"COMMIT\0");
+                        reply.extend(pg_msg(b'Z', b"I"));
+                        reply
+                    } else if committed
+                        && sql.starts_with("SET search_path")
+                        && let Some(failed) = &fail_restore
+                    {
+                        failed.store(true, Ordering::SeqCst);
+                        committed = false;
+                        let mut reply = pg_msg(b'E', b"SERROR\0C42501\0Mcannot restore search_path\0\0");
+                        reply.extend(pg_msg(b'Z', b"I"));
+                        reply
                     } else if sql.to_ascii_uppercase().contains("SHOW SEARCH_PATH") {
                         pg_text_row("public")
                     } else if sql.to_ascii_uppercase().starts_with("SET ") {
@@ -3773,7 +3920,7 @@ echo finished
         }
     }
 
-    async fn postgres_page_pool() -> (Pool, Arc<AtomicUsize>, u16) {
+    async fn postgres_page_pool(fail_restore: Option<Arc<AtomicBool>>) -> (Pool, Arc<AtomicUsize>, u16) {
         use tokio::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3784,8 +3931,9 @@ echo finished
             loop {
                 let Ok((socket, _)) = listener.accept().await else { return };
                 opened_task.fetch_add(1, Ordering::SeqCst);
+                let fail_restore = fail_restore.clone();
                 tokio::spawn(async move {
-                    let _ = fake_postgres_pages(socket).await;
+                    let _ = fake_postgres_pages(socket, fail_restore).await;
                 });
             }
         });
@@ -3808,17 +3956,40 @@ echo finished
         };
         let inner = Bb8Pool::builder().max_size(1).connection_timeout(Duration::from_secs(5)).build_unchecked(manager);
         (
-            Pool::Postgres(ServerPool { inner, transaction_read_only: false, closed: AtomicBool::new(false) }),
+            Pool::Postgres(ServerPool {
+                inner,
+                transaction_read_only: false,
+                tls_dropped: false,
+                closed: AtomicBool::new(false),
+            }),
             opened,
             port,
         )
+    }
+
+    #[tokio::test]
+    async fn commit_survives_search_path_restore_failure_and_discards_the_connection() -> IdeResult<()> {
+        let failed = Arc::new(AtomicBool::new(false));
+        let (pool, opened, _) = postgres_page_pool(Some(failed.clone())).await;
+        let session = crate::manual_session::ManualSession::default();
+        let capacity = Arc::new(tokio::sync::Semaphore::new(1));
+        let cancel = CancellationToken::new();
+        session.execute(&pool, &capacity, "SELECT 1", 0, 1, &cancel, None).await?;
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
+        let outcome = session.finish(true).await;
+        assert!(failed.load(Ordering::SeqCst), "expected SET search_path after COMMIT");
+        let next = pool.execute("SELECT 1", 1, &cancel).await?;
+        assert_eq!(next.rows, [[Some("1".into())]]);
+        assert_eq!(opened.load(Ordering::SeqCst), 2);
+        assert_eq!(outcome?, DbTransactionOutcome::Committed);
+        Ok(())
     }
 
     /// After a first page is left unread, the ordinary pool must not hand that connection
     /// to the next borrower (leftover rows or a protocol error from the previous stream).
     #[tokio::test]
     async fn undrained_first_page_is_not_reused_by_the_ordinary_pool() {
-        let (pool, opened, port) = postgres_page_pool().await;
+        let (pool, opened, port) = postgres_page_pool(None).await;
         let cancel = CancellationToken::new();
         let first = pool.execute_from("SELECT 'undrained_page'", 0, 1, &cancel).await.expect("first page");
         assert_eq!(first.rows, vec![vec![Some("keep".into())]]);

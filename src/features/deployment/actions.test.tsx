@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   overwrite: vi.fn(),
   vcsFileAt: vi.fn(),
   uploadRevisions: vi.fn(),
+  commitFiles: vi.fn(),
   compare: vi.fn(),
   probe: vi.fn(),
   entryKind: vi.fn(),
@@ -78,6 +79,7 @@ vi.mock("@/platform/ipc", () => ({
     deployUpload: mocks.upload,
     deployOverwrite: mocks.overwrite,
     vcsFileAt: mocks.vcsFileAt,
+    vcsCommitFiles: mocks.commitFiles,
     deployUploadRevisions: mocks.uploadRevisions,
     deployCompare: mocks.compare,
     fsProbe: mocks.probe,
@@ -116,6 +118,11 @@ beforeEach(() => {
   ];
   mocks.choose.mockResolvedValue(null);
   mocks.upload.mockResolvedValue({ files: 1, skipped: 1, errors: [] });
+  mocks.commitFiles.mockResolvedValue([
+    { path: "src/a.txt", kind: "modified", oldPath: null },
+    { path: "src/gone.txt", kind: "deleted", oldPath: null },
+  ]);
+  mocks.uploadRevisions.mockResolvedValue({ files: 1, skipped: 1, errors: [] });
   mocks.compare.mockResolvedValue([]);
   mocks.probe.mockResolvedValue({ size: 8, binary: false, tooLarge: false });
   mocks.remoteOpen.mockResolvedValue("/cache/a");
@@ -227,6 +234,71 @@ describe("files of a commit", () => {
       await vi.waitFor(() => expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ level: "info" })));
     },
   );
+});
+describe("deploy commit", () => {
+  const arg = { id: "abc123", repo: "/project" };
+
+  it("uploads the files changed in the commit with their commit revisions, skipping deleted ones", async () => {
+    mocks.coverage = [
+      { server: "one", paths: ["/project/src/a.txt", "/project/src/gone.txt"], skipped: [] },
+      { server: "two", paths: [], skipped: [] },
+    ];
+    mocks.choose.mockResolvedValue("one");
+    await mocks.actions.find((action) => action.id === "deployment.deployCommit")!.run({ arg });
+    expect(mocks.commitFiles).toHaveBeenCalledWith("/project", "abc123");
+    expect(mocks.choose).toHaveBeenCalledWith({ title: "Deploy Commit to", items: ["one"] });
+    expect(mocks.uploadRevisions).toHaveBeenCalledExactlyOnceWith(
+      [
+        { path: "/project/src/a.txt", revision: "abc123" },
+        { path: "/project/src/gone.txt", revision: null },
+      ],
+      "one",
+      1,
+    );
+    expect(mocks.upload).not.toHaveBeenCalled();
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Uploaded 1 files to one" }));
+  });
+
+  it("deploys to each server of a chosen group and reports independently, past a failure", async () => {
+    mocks.groups = [{ id: "g", name: "Production", servers: ["one", "two"] }];
+    mocks.coverage = [
+      { server: "one", paths: ["/project/src/a.txt"], skipped: [] },
+      { server: "two", paths: ["/project/src/a.txt"], skipped: [] },
+    ];
+    mocks.choose.mockResolvedValue("Production (group)");
+    mocks.uploadRevisions.mockRejectedValueOnce(new Error("connection refused"));
+    await mocks.actions.find((action) => action.id === "deployment.deployCommit")!.run({ arg });
+    expect(mocks.choose).toHaveBeenCalledWith({
+      title: "Deploy Commit to",
+      items: ["one", "two", "Production (group)"],
+    });
+    expect(mocks.uploadRevisions).toHaveBeenCalledTimes(2);
+    expect(mocks.uploadRevisions.mock.calls.map((call) => call[1])).toEqual(["one", "two"]);
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Cannot upload to one" }));
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Uploaded 1 files to two" }));
+  });
+
+  it("warns when no server is configured", async () => {
+    mocks.servers = [];
+    await mocks.actions.find((action) => action.id === "deployment.deployCommit")!.run({ arg });
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "No deployment server configured" }));
+    expect(mocks.commitFiles).not.toHaveBeenCalled();
+  });
+
+  it("reports when the commit has no files", async () => {
+    mocks.commitFiles.mockResolvedValue([]);
+    await mocks.actions.find((action) => action.id === "deployment.deployCommit")!.run({ arg });
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "No files in the commit to deploy" }));
+    expect(mocks.choose).not.toHaveBeenCalled();
+  });
+
+  it("reports a commit that cannot be read", async () => {
+    mocks.commitFiles.mockRejectedValueOnce(new Error("not a commit"));
+    await mocks.actions.find((action) => action.id === "deployment.deployCommit")!.run({ arg });
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ level: "error", title: "Cannot read the files of the commit" }),
+    );
+  });
 });
 describe("no default server", () => {
   const start = (id: string) => mocks.actions.find((action) => action.id === id)!.run({ arg: ["/project/a"] });
@@ -559,6 +631,7 @@ describe("toolbar customization eligibility", () => {
 
   it("keeps internal actions hidden and Automatic Upload iconless", () => {
     for (const id of [
+      "deployment.deployCommit",
       "deployment.uploadLocalInto",
       "deployment.uploadFiles",
       "deployment.uploadFolder",

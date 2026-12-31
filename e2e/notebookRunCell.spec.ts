@@ -34,6 +34,7 @@ async function openNotebook(page: Page, markdownSource = "## Totals") {
       });
       let runs = 0;
       let added = 0;
+      let clipboard = "";
       const snapshot = {
         id: "run-cells",
         path,
@@ -88,8 +89,18 @@ async function openNotebook(page: Page, markdownSource = "## Totals") {
               1,
             );
           }
+          if (edit.type === "deleteCell") snapshot.cells.splice(at, 1);
+          if (edit.type === "pasteCell") {
+            const copy = (edit as unknown as { copy: ReturnType<typeof cell> }).copy;
+            snapshot.cells.splice(at + 1, 0, { ...copy, id: `added-${++added}` });
+          }
           return answer();
         },
+        clipboard_write_text: ({ text }: { text: string }) => {
+          clipboard = text;
+          return null;
+        },
+        clipboard_text: () => clipboard,
         notebook_execute: ({ cells }: { cells: string[] }) => {
           const run = snapshot.cells.find((c) => c.id === cells[0])!;
           run.executionCount = ++runs;
@@ -145,7 +156,7 @@ test("the run actions are in Find Action and act on the notebook behind it", asy
   await openNotebook(page);
   await text(page, 1).click();
   await page.keyboard.press("Meta+Shift+A");
-  await page.keyboard.type("Run Cell and Insert Below");
+  await page.getByRole("combobox", { name: "Search query" }).fill("Run Cell and Insert Below");
   await page.getByRole("option", { name: /Run Cell and Insert Below/ }).waitFor();
   await page.keyboard.press("Enter");
   await expect(text(page, 2)).toBeFocused();
@@ -180,13 +191,37 @@ test("a cell is split at the caret and merged back from its context menu", async
   await expect(text(page, 1)).toBeFocused();
 });
 
+test("a selected cell is copied, pasted and cut with the keys, with its output", async ({ workbench: page }) => {
+  await openNotebook(page);
+  await text(page, 1).click();
+  // Selects the next cell without editing it.
+  await page.keyboard.press("Shift+Enter");
+  await expect(region(page, 1)).toContainText("ran: orders");
+  await expect(region(page, 2)).toBeFocused();
+
+  await text(page, 1).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy Cell", exact: true }).click();
+  await region(page, 2).getByText("Totals").click();
+  await expect(region(page, 2)).toBeFocused();
+  await page.keyboard.press("Meta+v");
+  await expect(region(page, 3)).toBeFocused();
+  await expect(text(page, 3)).toHaveText("orders = [12, 30, 8]");
+  await expect(region(page, 3)).toContainText("ran: orders");
+
+  await page.keyboard.press("Meta+x");
+  await expect(text(page, 3)).toHaveText("sum(orders)");
+  await expect(region(page, 3)).toBeFocused();
+  await page.keyboard.press("Meta+v");
+  await expect(text(page, 4)).toHaveText("orders = [12, 30, 8]");
+});
+
 test("Run Above Cells and Run Cell and Below run a part of the notebook from Find Action", async ({
   workbench: page,
 }) => {
   await openNotebook(page);
   const find = async (title: string) => {
     await page.keyboard.press("Meta+Shift+A");
-    await page.keyboard.type(title);
+    await page.getByRole("combobox", { name: "Search query" }).fill(title);
     await page.getByRole("option", { name: new RegExp(title) }).waitFor();
     await page.keyboard.press("Enter");
   };

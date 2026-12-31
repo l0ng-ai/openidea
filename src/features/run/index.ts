@@ -3,11 +3,12 @@
  * test runner) and run/debug/stop actions.
  */
 import { registerEditorContribution } from "@/editor/api";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { executeAction, executeActionOrThrow, getAction, registerActions } from "@/platform/actions";
 import { initAndroidModules } from "@/platform/android";
 import { useBuildModel } from "@/platform/buildModel";
 import { getContext, setContext, useContextKeys } from "@/platform/context";
-import { call, commands, onIdeEvent, type RunConfig } from "@/platform/ipc";
+import { call, commands, isTauri, onIdeEvent, type RunConfig } from "@/platform/ipc";
 import { projectFolder, useProject } from "@/platform/project";
 import { watchSavesForAutoRerun } from "./autoRerun";
 import { parseRemoteLocation, projectLocation } from "@/platform/remote";
@@ -151,10 +152,18 @@ import { previewBlockCommands } from "@/platform/markdownCommands";
 import { commandMenuItems, markdownCommandGutter, type CommandEntry } from "./markdownCommands";
 import { gradleDelegation } from "./gradleRun";
 import { activateStackTrace, useStackTraces } from "./stackTrace";
+import { watchCopiedTraces } from "./clipboardTraces";
 import { activateTestImport } from "./importedTests";
 import { activateThreadDumps } from "./threadDump/actions";
 import { activateDotnetDiagnostics } from "./dotnetDiagnostics/actions";
 import { clearRuntimeCache } from "./runtimes";
+import {
+  openRunConfigsWindow,
+  RUN_CONFIGS_CHANGED,
+  RUN_CONFIGS_CLOSED,
+  type RunConfigsChangedPayload,
+  type RunConfigsClosedPayload,
+} from "./runConfigsWindow";
 import {
   adoptTemporary,
   applyConsoleSettings,
@@ -162,6 +171,7 @@ import {
   currentFileSelected,
   prepareLaunch,
   rescheduleConsoleFlushes,
+  settlePendingModify,
   setBeforeLaunchRunner,
   loadConfigs,
   failedTests,
@@ -171,6 +181,7 @@ import {
   rerunConfig,
   rerunSession,
   resetRuns,
+  ownsRunTab,
   runningSessions,
   saveUserConfigs,
   dropStaleContextConfigs,
@@ -188,6 +199,7 @@ import {
   whenStopped,
 } from "./store";
 import { rerunFailedConfigs } from "./testing/rerun";
+import { recentTests, useRecentTests } from "./recentTests";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
 import { startAgentRun, trimAgentArchive, type AgentRunRequest } from "./agentRuns";
 import { selectedTarget } from "./sessionTargets";
@@ -200,6 +212,11 @@ import { registerUnityTestActions } from "./unityActions";
 const ConfigChooserOverlay = lazyWhen(
   () => useRun((s) => s.chooserOpen),
   () => import("./ConfigChooser").then((m) => m.ConfigChooserOverlay),
+);
+
+const RecentTestsOverlay = lazyWhen(
+  () => useRecentTests((s) => s.open),
+  () => import("./RecentTestsPopup").then((m) => m.RecentTestsOverlay),
 );
 
 function trackFailedTestSelection(): () => void {
@@ -712,8 +729,35 @@ function scheduleReload() {
 
 const useEditConfigsOpen = () => useRun((s) => s.editorOpen);
 
+function listenForRunConfigsWindow(): () => void {
+  if (!isTauri()) return () => {};
+  let disposed = false;
+  const unlisteners: Array<() => void> = [];
+  const win = getCurrentWebviewWindow();
+  void win
+    .listen<RunConfigsChangedPayload>(RUN_CONFIGS_CHANGED, async ({ payload }) => {
+      settlePendingModify(true);
+      await loadConfigs();
+      if (payload.selectedId) selectConfig(payload.selectedId);
+      if (payload.launch) {
+        void executeAction(payload.launch.debug ? "run.debugConfig" : "run.runConfig", payload.launch.id);
+      }
+    })
+    .then((u) => (disposed ? u() : unlisteners.push(u)));
+  void win
+    .listen<RunConfigsClosedPayload>(RUN_CONFIGS_CLOSED, ({ payload }) => {
+      settlePendingModify(payload.saved);
+    })
+    .then((u) => (disposed ? u() : unlisteners.push(u)));
+  return () => {
+    disposed = true;
+    unlisteners.forEach((u) => u());
+  };
+}
+
 export function activate(): () => void {
   const disposers: Array<() => void> = [
+    listenForRunConfigsWindow(),
     // The performance harness (`perf/`): a console streaming generated output.
     import.meta.env.DEV || import.meta.env.MODE === "perf"
       ? registerActions([
@@ -845,6 +889,7 @@ export function activate(): () => void {
     registerXcodeFiles(),
     registerPubspecCommands(),
     registerOverlay({ id: "run.chooser", component: ConfigChooserOverlay }),
+    registerOverlay({ id: "run.recentTests", component: RecentTestsOverlay }),
     registerOverlay({
       id: "run.editConfigs",
       component: lazyWhen(useEditConfigsOpen, () => import("./EditConfigsDialog").then((m) => m.EditConfigsOverlay)),
@@ -879,8 +924,10 @@ export function activate(): () => void {
       },
     }),
     onWorkflowSettingsChange((w) => w.console, applyConsoleSettings),
+    onWorkflowSettingsChange((w) => [w.run.autoDetectConfigurations, w.run.excludedConfigurationTypes], scheduleReload),
     registerExternalTools(),
     activateStackTrace(),
+    watchCopiedTraces(),
     activateTestImport(),
     activateThreadDumps(),
     activateDotnetDiagnostics(),
@@ -1277,10 +1324,13 @@ export function activate(): () => void {
         keywords: ["run configuration", "launch"],
         run: async ({ arg }) => {
           await ensureConfigs();
+          const target = typeof arg === "string" ? arg : null;
+          useRun.setState({ chooserOpen: false });
+          if (await openRunConfigsWindow({ target })) return;
           useRun.setState({
             editorOpen: true,
             chooserOpen: false,
-            editTarget: typeof arg === "string" ? arg : null,
+            editTarget: target,
           });
         },
       },
@@ -1333,6 +1383,16 @@ export function activate(): () => void {
               key: "run-rerun-failed",
             });
         },
+      },
+      {
+        id: "run.recentTests",
+        title: "Recent Tests",
+        description: "Rerun a test that failed lately, or tests that passed",
+        category: "Run",
+        when: "projectOpen",
+        keywords: ["rerun", "failed tests"],
+        enabled: () => recentTests().length > 0,
+        run: () => useRecentTests.setState({ open: true }),
       },
       {
         id: "run.expandAllTests",
@@ -1600,14 +1660,44 @@ export function activate(): () => void {
           const config = configFromArg(arg);
           if (!config) return;
           // `{ config, onExit }`: told when the process exits, or right away when it didn't start.
-          const onExit = (arg as { onExit?: (code: number | null, stopped: boolean) => void } | null)?.onExit;
+          // With it, `show: false` leaves the Run window closed, aborting `signal` stops the process, and
+          // runs with the same `launch` keep each other's tabs.
+          const { onExit, show, signal, launch } = (typeof arg === "object" && arg !== null ? arg : {}) as {
+            onExit?: (code: number | null, stopped: boolean) => void;
+            show?: boolean;
+            signal?: AbortSignal;
+            launch?: string;
+          };
           if (typeof onExit !== "function") {
             await startRun(config);
             return;
           }
-          const session = await startRun(config, undefined, undefined, { onExit });
-          if (!session || session.status === "failed") onExit(null, false);
-          else if (session.runId === null && session.status === "finished") onExit(session.exitCode, !!session.stopped);
+          let ended = false;
+          const end = (code: number | null, stopped: boolean) => {
+            if (ended) return;
+            ended = true;
+            onExit(code, stopped);
+          };
+          const session = await startRun(config, undefined, undefined, {
+            onExit: end,
+            show,
+            chain: launch ? [launch] : undefined,
+          });
+          if (!session || session.status === "failed") return end(null, false);
+          if (session.runId === null && session.status === "finished") return end(session.exitCode, !!session.stopped);
+          const { id } = session;
+          // A tab closed or rerun meanwhile takes its exit listener with it.
+          const watch = () => {
+            if (!ended && !ownsRunTab(id, end)) end(null, true);
+            if (ended) unsubscribe();
+          };
+          const unsubscribe = useRun.subscribe(watch);
+          watch();
+          const stop = () => {
+            if (!ended && ownsRunTab(id, end)) void stopSession(id);
+          };
+          if (signal?.aborted) stop();
+          else signal?.addEventListener("abort", stop, { once: true });
         },
       },
       {

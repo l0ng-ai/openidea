@@ -12,7 +12,8 @@ use ide_extension::install_set::InstallSet;
 use ide_host::plugins::intellij::{self, InstalledIntellijTheme, IntellijThemeSource};
 use ide_host::plugins::{
     ActiveTheme, CatalogPlugin, Consent, ConsentedPackage, DownloadWatch, EventKind, HostWorkspace, InstallPreview,
-    PackageFile, PluginEvent, PluginHost, PluginInfo, PluginScreenshot, PluginsSnapshot,
+    PackageFile, PluginEvent, PluginEventSink, PluginHost, PluginHostConfig, PluginInfo, PluginScreenshot,
+    PluginsSnapshot,
 };
 use ide_plugin::Limits;
 use parking_lot::Mutex;
@@ -198,10 +199,22 @@ pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host
         }
         deliver_filtered(Some(&app), client, event);
     };
+    let host = ide_host::plugins::construct(host_config(data_dir, project_host, Arc::new(sink)))?;
+    #[cfg(any(windows, target_os = "macos"))]
+    super::input_method::install_reader(input_app, &host);
+    Ok(host)
+}
+
+/// The plugins under `<app-data>/plugins`, for the projects of `project_host`.
+pub(crate) fn host_config(
+    data_dir: &Path,
+    project_host: &Arc<ide_host::Host>,
+    sink: Arc<dyn PluginEventSink>,
+) -> PluginHostConfig {
     let weak = Arc::downgrade(project_host);
-    let host = ide_host::plugins::construct(ide_host::plugins::PluginHostConfig {
+    PluginHostConfig {
         plugins_dir: data_dir.join("plugins"),
-        sink: Arc::new(sink),
+        sink,
         workspace: Some(Arc::new(HostWorkspace(Arc::downgrade(project_host)))),
         secret_store: {
             #[cfg(target_os = "macos")]
@@ -224,10 +237,7 @@ pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host
         host_wiring: Some(project_host.clone()),
         limits: Limits::default(),
         timing: Default::default(),
-    })?;
-    #[cfg(any(windows, target_os = "macos"))]
-    super::input_method::install_reader(input_app, &host);
-    Ok(host)
+    }
 }
 
 fn join_err(e: impl std::fmt::Display) -> IdeError {

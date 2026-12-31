@@ -192,7 +192,7 @@ pub(crate) async fn resolve_launch(
         let launched = module.clone();
         let mut server = std::pin::pin!(project.lsp.java_launch(&launched, test, false, false, false, cancel));
         let build_task = {
-            let (service, data_dir, scope, model, module, cancel, events) = (
+            let (service, data_dir, scope, model, module, cancel, events, launch_project) = (
                 host.java_build.clone(),
                 host.local_data_dir.clone(),
                 scope.clone(),
@@ -200,6 +200,7 @@ pub(crate) async fn resolve_launch(
                 module.clone(),
                 cancel.clone(),
                 events.clone(),
+                project.clone(),
             );
             tokio::task::spawn_blocking(move || {
                 let on_event = |event: BuildEvent| {
@@ -208,7 +209,7 @@ pub(crate) async fn resolve_launch(
                     }
                 };
                 let kind = build.then_some(build_kind);
-                build_with_service(
+                let built = build_with_service(
                     &service,
                     &data_dir,
                     &scope,
@@ -219,7 +220,19 @@ pub(crate) async fn resolve_launch(
                     include_provided,
                     &cancel,
                     &on_event,
-                )
+                )?;
+                if build && let Some(outputs) = &built {
+                    let covered =
+                        launch_covered_roots(&scope.root, &model, std::slice::from_ref(&module), &outputs.class_paths);
+                    publish_launch_service_diagnostics(
+                        &launch_project.reported_files,
+                        &launch_project.sink,
+                        outputs,
+                        &covered,
+                        test,
+                    );
+                }
+                Ok::<_, IdeError>(built)
             })
         };
         let (built, answer) = alongside(build_task, server.as_mut()).await;
@@ -330,6 +343,10 @@ pub(crate) async fn resolve_launch(
                 &cancel,
             )?;
             drop(waiting);
+            if outputs.failure.is_none() {
+                let covered = launch_covered_roots(root, &model, &probed, &outputs.originals);
+                clear_launch_errors(&project.reported_files, &project.sink, &covered, test);
+            }
             let copies = use_snapshot(&mut info, &outputs.originals, &outputs.snapshot);
             info.output_dirs = outputs.originals.iter().map(|p| p.to_string_lossy().into_owned()).collect();
             apply_external_build_result(&mut info, outputs.failure, outputs.authoritative);
@@ -343,6 +360,9 @@ pub(crate) async fn resolve_launch(
                 }
                 info.build = Some(JavaBuildStatus::Failed);
                 info.hints.push(failure);
+            } else {
+                let covered = launch_covered_roots(root, &model, std::slice::from_ref(&module), &built.class_dirs);
+                clear_launch_errors(&project.reported_files, &project.sink, &covered, test);
             }
             info.output_dirs = built.class_dirs.iter().map(|p| p.to_string_lossy().into_owned()).collect();
             built.class_dirs
@@ -392,6 +412,95 @@ pub(crate) async fn resolve_launch(
     })
     .await
     .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+/// Module folders covered by a launch build: the launched module(s) plus any Maven/Gradle module
+/// whose output directory was part of `class_dirs`.
+fn launch_covered_roots(root: &Path, model: &BuildModel, modules: &[PathBuf], class_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut roots = modules.to_vec();
+    let mut add = |dir: PathBuf| {
+        if !roots.iter().any(|existing| existing == &dir) {
+            roots.push(dir);
+        }
+    };
+    if let Some(maven) = &model.maven {
+        for p in &maven.projects {
+            let dir = if p.dir.is_empty() { root.to_path_buf() } else { root.join(&p.dir) };
+            let target = dir.join("target");
+            if class_dirs.iter().any(|c| c.starts_with(&target)) {
+                add(dir);
+            }
+        }
+    }
+    for g in &model.gradle {
+        for p in &g.projects {
+            let dir = if p.dir.is_empty() { root.to_path_buf() } else { root.join(&p.dir) };
+            let build = dir.join("build");
+            if class_dirs.iter().any(|c| c.starts_with(&build)) {
+                add(dir);
+            }
+        }
+    }
+    roots
+}
+
+fn in_launch_scope(path: &Path, roots: &[PathBuf], include_tests: bool) -> bool {
+    roots.iter().any(|root| {
+        let Ok(rel) = path.strip_prefix(root) else { return false };
+        if include_tests {
+            return true;
+        }
+        let mut comps = rel.components().filter_map(|c| c.as_os_str().to_str());
+        !(matches!(comps.next(), Some("src")) && matches!(comps.next(), Some("test" | "testFixtures" | "androidTest")))
+    })
+}
+
+/// Replaces `"build"` diagnostics for sources compiled (or removed) by a launch's IDE Java build,
+/// clears stale non-holding errors in the covered launch scope when it succeeded, and publishes
+/// any diagnostics the build produced.
+fn publish_launch_service_diagnostics(
+    reported: &crate::build_problems::ReportedFiles,
+    sink: &ide_core::SharedSink,
+    outputs: &LaunchOutputs,
+    covered_roots: &[PathBuf],
+    include_tests: bool,
+) {
+    let succeeded = outputs.failure.is_none();
+    reported.clear_matching(
+        |path, holds| {
+            outputs.compiled_sources.contains(path)
+                || !path.is_file()
+                || (succeeded && !holds && in_launch_scope(path, covered_roots, include_tests))
+        },
+        compile::DIAGNOSTICS_SOURCE,
+        sink,
+    );
+    for (path, items) in compile::diagnostics(&outputs.messages) {
+        let holds = succeeded
+            && outputs.compiled_sources.contains(&path)
+            && items.iter().all(|item| item.severity != ide_core::Severity::Error);
+        reported.insert(path.clone(), holds);
+        sink.emit(ide_core::IdeEvent::Diagnostics {
+            path: path.into(),
+            source: compile::DIAGNOSTICS_SOURCE.into(),
+            items,
+        });
+    }
+}
+
+/// Clears stale `"build"` errors (non-holding entries) in the modules a launch build just compiled
+/// cleanly via Maven, Gradle or Project Structure.
+fn clear_launch_errors(
+    reported: &crate::build_problems::ReportedFiles,
+    sink: &ide_core::SharedSink,
+    covered_roots: &[PathBuf],
+    include_tests: bool,
+) {
+    reported.clear_matching(
+        |path, holds| !path.is_file() || (!holds && in_launch_scope(path, covered_roots, include_tests)),
+        compile::DIAGNOSTICS_SOURCE,
+        sink,
+    );
 }
 
 /// Builds the launch of a Maven module with the IDE's Java build (#4078): javac in a resident
@@ -694,6 +803,21 @@ async fn resolve_launch_without_jdtls(
                     &on_event,
                 ) {
                     Ok(Some(outputs)) => {
+                        if policy != BuildPolicy::NoBuild {
+                            let covered = launch_covered_roots(
+                                &scope.root,
+                                &model,
+                                std::slice::from_ref(&module),
+                                &outputs.class_paths,
+                            );
+                            publish_launch_service_diagnostics(
+                                &structure_project.reported_files,
+                                &structure_project.sink,
+                                &outputs,
+                                &covered,
+                                test,
+                            );
+                        }
                         let built = compile::LaunchBuild {
                             class_dirs: outputs.class_paths,
                             failure: outputs.failure,
@@ -733,6 +857,8 @@ async fn resolve_launch_without_jdtls(
                     before.as_ref().and_then(|current| cache::unchanged_build(root, cache_dir, &module, test, current))
             {
                 tracing::info!(module = %module.display(), "Maven launch build is up to date");
+                let covered = launch_covered_roots(root, &model, std::slice::from_ref(&module), &class_dirs);
+                clear_launch_errors(&structure_project.reported_files, &structure_project.sink, &covered, test);
                 let built = compile::LaunchBuild { class_dirs, failure: None, written_classes: Vec::new() };
                 return (model, Some(Ok(built)), false);
             }
@@ -760,13 +886,31 @@ async fn resolve_launch_without_jdtls(
                         &on_event,
                     );
                     match built {
-                        Some(built) => return (model, Some(built), false),
+                        Some(built) => {
+                            if let Ok(ok) = &built
+                                && ok.failure.is_none()
+                            {
+                                let covered =
+                                    launch_covered_roots(root, &model, std::slice::from_ref(&module), &ok.class_dirs);
+                                clear_launch_errors(
+                                    &structure_project.reported_files,
+                                    &structure_project.sink,
+                                    &covered,
+                                    test,
+                                );
+                            }
+                            return (model, Some(built), false);
+                        }
                         None => Err(e),
                     }
                 }
                 built => built,
             };
             let succeeded = built.as_ref().ok().filter(|b| b.failure.is_none());
+            if let Some(ok) = succeeded {
+                let covered = launch_covered_roots(root, &model, std::slice::from_ref(&module), &ok.class_dirs);
+                clear_launch_errors(&structure_project.reported_files, &structure_project.sink, &covered, test);
+            }
             let class_dirs = succeeded.map(|b| b.class_dirs.clone()).unwrap_or_default();
             let unchanged = succeeded
                 .and(before.as_ref())
@@ -2688,6 +2832,73 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn launch_covered_roots_excludes_aggregator_and_unrelated_modules() {
+        let root = PathBuf::from("/workspace");
+        let project = |dir: &str, artifact: &str| ide_build::maven::MavenProject {
+            pom: if dir.is_empty() { "pom.xml".into() } else { format!("{dir}/pom.xml") },
+            dir: dir.into(),
+            group_id: "t".into(),
+            artifact_id: artifact.into(),
+            version: "1".into(),
+            packaging: if dir.is_empty() { "pom".into() } else { "jar".into() },
+            display_name: artifact.into(),
+            aggregated: !dir.is_empty(),
+            ..Default::default()
+        };
+        let mut maven = ide_build::maven::MavenModel::default();
+        maven.projects =
+            vec![project("", "root"), project("app", "app"), project("core", "core"), project("other", "other")];
+        let model = BuildModel { maven: Some(maven), ..Default::default() };
+        let covered = launch_covered_roots(
+            &root,
+            &model,
+            &[root.join("app")],
+            &[root.join("app/target/classes"), root.join("core/target/classes")],
+        );
+        assert_eq!(covered, [root.join("app"), root.join("core")]);
+        assert!(in_launch_scope(&root.join("core/src/main/java/C.java"), &covered, false));
+        assert!(!in_launch_scope(&root.join("core/src/test/java/CTest.java"), &covered, false));
+        assert!(in_launch_scope(&root.join("core/src/test/java/CTest.java"), &covered, true));
+        assert!(!in_launch_scope(&root.join("other/src/main/java/O.java"), &covered, true));
+    }
+
+    #[test]
+    fn publish_launch_service_diagnostics_clears_compiled_and_keeps_unrelated_warnings() {
+        let temp = tempfile::tempdir().unwrap();
+        let main_file = temp.path().join("app/src/main/java/A.java");
+        let warn_file = temp.path().join("app/src/main/java/W.java");
+        let test_file = temp.path().join("app/src/test/java/ATest.java");
+        for f in [&main_file, &warn_file, &test_file] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "class X {}").unwrap();
+        }
+        let reported = crate::build_problems::ReportedFiles::default();
+        reported.insert(main_file.clone(), false);
+        reported.insert(warn_file.clone(), true);
+        reported.insert(test_file.clone(), false);
+
+        let events: std::sync::Arc<parking_lot::Mutex<Vec<(PathBuf, usize)>>> = std::sync::Arc::default();
+        let seen = events.clone();
+        let sink: ide_core::SharedSink = std::sync::Arc::new(move |event: ide_core::IdeEvent| {
+            if let ide_core::IdeEvent::Diagnostics { path, source, items } = event
+                && source == compile::DIAGNOSTICS_SOURCE
+            {
+                seen.lock().push((path.to_path_buf(), items.len()));
+            }
+        });
+        let outputs = LaunchOutputs {
+            compiled_sources: std::collections::BTreeSet::from([main_file.clone()]),
+            ..Default::default()
+        };
+        let covered = vec![temp.path().join("app")];
+        publish_launch_service_diagnostics(&reported, &sink, &outputs, &covered, false);
+        assert_eq!(*events.lock(), [(main_file.clone(), 0)]);
+        let mut remaining = reported.paths();
+        remaining.sort();
+        assert_eq!(remaining, [warn_file, test_file]);
+    }
 }
 
 /// The compile-time constants of library class `class_name` (`com.acme.Api`, `com.acme.Api$Paths`)
@@ -2736,6 +2947,9 @@ pub async fn java_library_constants(
                     None => std::fs::read(path.join(&entry)).ok(),
                 };
                 let Some(bytes) = bytes else { continue };
+                if let Some(decl) = ide_build::jbuild::annotation_decl(&bytes) {
+                    return Ok(Some(annotation_source(&decl)));
+                }
                 let Some(constants) = ide_build::jbuild::constant_fields(&bytes) else { continue };
                 return Ok(Some(constants_source(&class, &constants)));
             }
@@ -2857,6 +3071,55 @@ fn constants_source(class: &str, constants: &[(String, ide_build::jbuild::Consta
     }
     out.push_str("}\n");
     out
+}
+
+/// `decl` as Java source of the annotation declaration (`@RequestMapping @interface OpenApi { … }`).
+fn annotation_source(decl: &ide_build::jbuild::AnnotationDecl) -> String {
+    let (package, name) = decl.name.rsplit_once('.').unwrap_or(("", &decl.name));
+    let mut out = if package.is_empty() { String::new() } else { format!("package {package};\n") };
+    for meta in &decl.annotations {
+        out.push_str(&format!("@{}\n", annotation_use_source(meta)));
+    }
+    out.push_str(&format!("public @interface {name} {{\n"));
+    for member in &decl.members {
+        for ann in &member.annotations {
+            out.push_str(&format!("  @{}\n", annotation_use_source(ann)));
+        }
+        out.push_str(&format!("  {} {}()", member.ty, member.name));
+        if let Some(default) = &member.default {
+            out.push_str(&format!(" default {}", element_value_source(default)));
+        }
+        out.push_str(";\n");
+    }
+    out.push_str("}\n");
+    out
+}
+
+fn annotation_use_source(ann: &ide_build::jbuild::AnnotationUse) -> String {
+    if ann.values.is_empty() {
+        return ann.ty.clone();
+    }
+    let values: Vec<String> =
+        ann.values.iter().map(|(name, value)| format!("{name} = {}", element_value_source(value))).collect();
+    format!("{}({})", ann.ty, values.join(", "))
+}
+
+fn element_value_source(value: &ide_build::jbuild::ElementValue) -> String {
+    use ide_build::jbuild::ElementValue as V;
+    match value {
+        V::String(s) => java_string_literal(s),
+        V::Integer(n) => n.to_string(),
+        V::Float(f) => format!("{f:?}"),
+        V::Boolean(b) => b.to_string(),
+        V::Char(c) => format!("'{}'", c.escape_default()),
+        V::Enum { ty, name } => format!("{ty}.{name}"),
+        V::Class(ty) => format!("{ty}.class"),
+        V::Annotation(a) => annotation_use_source(a),
+        V::Array(items) => {
+            let items: Vec<String> = items.iter().map(element_value_source).collect();
+            format!("{{{}}}", items.join(", "))
+        }
+    }
 }
 
 fn java_string_literal(s: &str) -> String {

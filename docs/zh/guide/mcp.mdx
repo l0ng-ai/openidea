@@ -76,11 +76,23 @@ stdio 配置大致如下（路径以你机器上的为准）：
 
 请以 **复制 Stdio 配置** 得到的可执行文件路径为准，上面的 macOS 路径只是示例。在 Windows 上，它是安装目录（或便携版目录）中的 `openidea.exe`。
 
-工具只在 OpenIDEA 运行，且项目已在窗口中打开或作为[后台项目](#后台项目)提供服务时可用。客户端可以指定这类项目中的任意目录，服务器会选出包含它的最内层项目，无论该项目在窗口中打开还是作为后台项目提供服务。位于窗口项目之内的后台项目负责它自己的目录，调用中的相对路径以它的根目录为准。例如在 **受信任的项目** 模式下，受信任位置中的仓库（包括 Git 子模块）在调用指定它的目录时会作为单独的后台项目加载，即使外层项目已在窗口中打开。HTTP 客户端通过 `X-OpenIDEA-Project` 请求头或 `?project=` 查询参数指定项目。
+工具只在 OpenIDEA 或 [`openidea mcp serve`](#不打开-openidea-时使用) 运行，且项目已在窗口中打开或作为[后台项目](#后台项目)提供服务时可用。客户端可以指定这类项目中的任意目录，服务器会选出包含它的最内层项目，无论该项目在窗口中打开还是作为后台项目提供服务。位于窗口项目之内的后台项目负责它自己的目录，调用中的相对路径以它的根目录为准。例如在 **受信任的项目** 模式下，受信任位置中的仓库（包括 Git 子模块）在调用指定它的目录时会作为单独的后台项目加载，即使外层项目已在窗口中打开。HTTP 客户端通过 `X-OpenIDEA-Project` 请求头或 `?project=` 查询参数指定项目。
 
 如果客户端在所有项目之外的目录中启动，例如只存放仓库的目录，它仍能拿到工具。此时每次调用都要用 `projectPath` 指定项目，服务器会拒绝没有指定项目的调用。
 
 服务器运行期间，OpenIDEA 会把端口和令牌写入应用数据目录下的 `mcp/server.json`（只有你自己可读），stdio 转发程序从这里读取。
+
+## 终端中的 Claude Code
+
+无论 MCP 服务器是否开启，终端中的 Claude Code 都可以把项目窗口作为它的 IDE 来连接：
+
+- 它的编辑会在编辑器标签页中以差异形式打开。点击 **接受** 后由 Claude Code 写入文件；点击 **拒绝** 或关闭标签页则不采用这次编辑。你也可以直接在终端里回答。
+- 它能看到你在编辑器中打开的文件和选中的文本。
+- 它能读取 **问题** 工具窗口中的错误和警告，并在编辑之后得知新出现的问题。
+
+在[内置终端](/zh/guide/terminal)中，`claude` 会自动连接。在其他终端中，请在项目文件夹里启动它，然后运行 `/ide`。处于受限模式的项目不会提供连接。
+
+只有本机上知道令牌的程序才能连接。项目打开期间，OpenIDEA 会把令牌写入 `~/.claude/ide`（只有你自己可读）。要关闭这项连接，请在设置页中取消勾选 **将 Claude Code 连接到项目窗口**。
 
 ## 工具
 
@@ -126,8 +138,9 @@ stdio 配置大致如下（路径以你机器上的为准）：
 - `reformat_file` 应用代码格式化；`optimize_imports` 只删除未使用的 import 并排序其余 import，不重新格式化。两者都返回最多 200 行的 unified diff；`reformat_file` 传 `optimizeImports: true` 可同时完成两项工作。
 - `apply_patch` 接受 Codex 的 `apply_patch` 格式和 unified diff，路径必须在项目内。在 Windows 上，绝对路径可以用反斜杠（`D:\work\repo\a.txt`）；相对路径请用 `/`。
 - `git_diff` 比较的是磁盘上的文件，不包含编辑器中尚未保存的内容。只传 `filePath` 时，使用该文件所在的最内层仓库。
-- `http_list_requests` 列出项目中 `.http` / `.rest` 文件里的请求。每条记录都有 `kind`：`request` 或 `run`，智能体可以区分 run 指令和请求。`http_run_request` 按索引发送其中一个请求（可选 `env`，来自 `http-client.env.json`），会先询问，并返回状态和截断后的响应体——不含请求头或请求体。`kind` 为 `run` 的记录会在确认之前被拒绝，错误是 `run is not supported in the HTTP client tool; run the requests it points to one by one`，并且不会发送任何请求。对于带有请求前脚本的请求，即使在勇敢模式下，OpenIDEA 也会询问两次。先确认运行脚本，再核对解析后的 URL 并确认发送请求。如果准备失败，工具会返回通用错误，不会发送请求。允许发送后，智能体会在 `preScript.logs` 中收到脚本日志。没有请求前脚本时，`preScript` 为 `null`。核对 URL 期间，带时间戳的签名可能过期。
-- 数据库工具作用于 **数据库** 工具窗口中的项目数据源，并复用它的凭据存储，凭据不会跨 MCP 传递。五个工具都需要项目已被信任：在受限模式下调用会被拒绝，四个只读工具仍会列出，而 `execute_sql_query` 会被隐藏。`list_database_connections` 只返回每个数据源的 id、名称、驱动、数据库、只读标记和全局标记，绝不返回 URL、用户名或密码（`database` 未配置时为空；仅用 URL 配置的数据源的 URL 不会被读取）；全局数据源存储在应用级，会在每个项目中列出，并带有 `"global": true`；插件自己的数据源在首个版本中不会暴露，并且 `connectionId` 必须是列表中的一个 id（带 `:database` 后缀会被拒绝）。`list_database_schemas` 列出架构；在有多个数据库的服务器上（PostgreSQL、SQL Server、Snowflake、DuckDB）还会返回 `databases`，即数据源的内省范围（其 **架构** 选项卡）所显示的数据库。把其中之一作为 `list_database_schemas`、`list_schema_objects`、`get_database_object_description` 或 `execute_sql_query` 的可选参数 `database` 传入，即可在该数据库中操作（在 PostgreSQL 上工具会用数据源的主机和凭据连接到该数据库）；范围之外的数据库会被拒绝，不传 `database` 时使用配置的数据库。`list_schema_objects` 列出表、外部表、视图、物化视图、例程、包和序列；`get_database_object_description` 描述表、外部表、视图或物化视图的列、键、索引、外键和注释，以及数据库报告的属主、表空间、存储选项和分区信息。`execute_sql_query` 在显示完整 SQL 的确认对话框之后执行一条 `SELECT`、`WITH` 或 `EXPLAIN` 语句，并在驱动强制的只读会话中运行，结束后关闭（事务会回滚，SQLite 的 `query_only` 会复位）：隐藏在 CTE 中的写入会被该会话拒绝，多条语句和非只读语句也会被拒绝。它支持 SQLite、PostgreSQL、MySQL/MariaDB 和 Oracle；首个版本会拒绝 SQL Server、ClickHouse、Snowflake 和自定义 JDBC。在 Oracle 上会拒绝 `EXPLAIN`，因为 `EXPLAIN PLAN` 会写入 `PLAN_TABLE`。在 MySQL/MariaDB 及 MySQL 兼容服务器上会拒绝可执行注释（`/*! … */`、`/*M! … */`）和 `INTO OUTFILE`/`INTO DUMPFILE`，查询连接会固定为 `utf8mb4`，使服务器按与语句拆分器相同的方式读取语句；只有当服务器接受 `SET NAMES utf8mb4` 并通过 `transaction_read_only` 或 `tx_read_only` 报告只读事务时该工具才可用，无法验证的服务器、或 `sql_mode` 含 `NO_BACKSLASH_ESCAPES`、`ANSI_QUOTES` 的服务器会被拒绝。在 PostgreSQL 上，只读会话会固定为 `client_encoding` UTF8 和 `standard_conforming_strings = on`，服务器还会在执行前把语句解析为一条命令；报告其他编码或字符串转义设置的服务器会被拒绝。元数据工具不受影响。“只读”意味着语句不会更改表、视图和架构；带服务器端副作用的函数（例如 PostgreSQL 的 `lo_export`、Oracle 的 `UTL_FILE`、MySQL 的 `LOAD_FILE`）不在该保证范围内。建议为智能体访问使用只读权限的数据库账号：IDE 的只读会话是纵深防御，而不是完整的沙箱。结果默认返回 100 行、最多 1000 行，单元格上限为 4096 个 UTF-16 单元，查询超过 30 秒会被取消，并最多再等 5 秒回滚和关闭。
+- `http_list_requests` 列出项目中 `.http` / `.rest` 文件里的请求。每条记录都有 `kind`：`request` 或 `run`，智能体可以区分 run 指令和请求。`http_run_request` 按索引发送其中一个请求（可选 `env`，来自 `http-client.env.json`），会先询问，并返回状态和截断后的响应体——不含请求头或请求体。`kind` 为 `run` 的记录会在确认之前被拒绝，错误是 `run is not supported in the HTTP client tool; run the requests it points to one by one`，并且不会发送任何请求。对于带有请求前脚本的请求，即使在勇敢模式下，OpenIDEA 也会询问两次。先确认运行脚本，再核对解析后的 URL 并确认发送请求。如果准备失败，工具会返回通用错误，不会发送请求。允许发送后，智能体会在 `preScript.logs` 中收到脚本日志。没有请求前脚本时，`preScript` 为 `null`。核对 URL 期间，带时间戳的签名可能过期。对于使用 `{{$auth.token("…")}}` 的请求，如果还没有访问令牌，会先询问再去获取。
+- 数据库工具作用于 **数据库** 工具窗口中的项目数据源，并复用它的凭据存储，凭据不会跨 MCP 传递。五个工具都需要项目已被信任：在受限模式下调用会被拒绝，四个只读工具仍会列出，而 `execute_sql_query` 会被隐藏。`list_database_connections` 只返回每个数据源的 id、名称、驱动、数据库、只读标记和全局标记，绝不返回 URL、用户名或密码（`database` 未配置时为空；仅用 URL 配置的数据源的 URL 不会被读取）；全局数据源存储在应用级，会在每个项目中列出，并带有 `"global": true`；插件自己的数据源在首个版本中不会暴露，并且 `connectionId` 必须是列表中的一个 id（带 `:database` 后缀会被拒绝）。`list_database_schemas` 列出架构；在有多个数据库的服务器上（PostgreSQL、SQL Server、Snowflake、DuckDB）还会返回 `databases`，即数据源的内省范围（其 **架构** 选项卡）所显示的数据库。把其中之一作为 `list_database_schemas`、`list_schema_objects`、`get_database_object_description` 或 `execute_sql_query` 的可选参数 `database` 传入，即可在该数据库中操作（在 PostgreSQL 上工具会用数据源的主机和凭据连接到该数据库）；范围之外的数据库会被拒绝，不传 `database` 时使用配置的数据库。`list_schema_objects` 列出表、外部表、视图、物化视图、例程、包和序列；`get_database_object_description` 描述表、外部表、视图或物化视图的列、键、索引、外键和注释，以及数据库报告的属主、表空间、存储选项和分区信息。`execute_sql_query` 在显示完整 SQL 的确认对话框之后执行一条 `SELECT`、`WITH` 或 `EXPLAIN` 语句，并在驱动强制的只读会话中运行，结束后关闭（事务会回滚，SQLite 的 `query_only` 会复位）：隐藏在 CTE 中的写入会被该会话拒绝，多条语句和非只读语句也会被拒绝。它支持 SQLite、PostgreSQL、MySQL/MariaDB 和 Oracle；会拒绝 SQL Server（除非你允许，见下文）、ClickHouse、Snowflake 和自定义 JDBC。在 Oracle 上会拒绝 `EXPLAIN`，因为 `EXPLAIN PLAN` 会写入 `PLAN_TABLE`。在 MySQL/MariaDB 及 MySQL 兼容服务器上会拒绝可执行注释（`/*! … */`、`/*M! … */`）和 `INTO OUTFILE`/`INTO DUMPFILE`，查询连接会固定为 `utf8mb4`，使服务器按与语句拆分器相同的方式读取语句；只有当服务器接受 `SET NAMES utf8mb4` 并通过 `transaction_read_only` 或 `tx_read_only` 报告只读事务时该工具才可用，无法验证的服务器、或 `sql_mode` 含 `NO_BACKSLASH_ESCAPES`、`ANSI_QUOTES` 的服务器会被拒绝。在 PostgreSQL 上，只读会话会固定为 `client_encoding` UTF8 和 `standard_conforming_strings = on`，服务器还会在执行前把语句解析为一条命令；报告其他编码或字符串转义设置的服务器会被拒绝。元数据工具不受影响。“只读”意味着语句不会更改表、视图和架构；带服务器端副作用的函数（例如 PostgreSQL 的 `lo_export`、Oracle 的 `UTL_FILE`、MySQL 的 `LOAD_FILE`）不在该保证范围内。建议为智能体访问使用只读权限的数据库账号：IDE 的只读会话是纵深防御，而不是完整的沙箱。结果默认返回 100 行、最多 1000 行，单元格上限为 4096 个 UTF-16 单元，查询超过 30 秒会被取消，并最多再等 5 秒回滚和关闭。
+- 对于 SQL Server，以及使用 MySQL 协议但不报告只读事务的服务器（例如 StarRocks），需要先在数据源的 **选项** 选项卡中打开 **允许智能体在未验证只读的会话中运行查询**，`execute_sql_query` 才能使用。该开关默认关闭，智能体不能打开它；它保存在本机，不写入数据源，更改数据源的主机、端口、用户或 URL 后会再次关闭。这类查询在普通会话中运行，只有数据库账号的权限能阻止它更改数据，所以请使用只有读权限的账号。每条查询都会请你确认，即使打开了 **运行工具时不再确认**；含有可写入关键字的语句（`WITH … DELETE`、`SELECT … INTO`）会被拒绝。
 - `list_automations` 列出项目的智能体自动化、近期运行记录、活动会话计划（`Send Later` 与 `/loop`）以及调度器状态（`includeMarkdown: true` 可附带便携 `.automation.md` 文本）；`preview_automation_schedule` 校验触发器并预览后续带时区的触发时间。`save_automation` 创建或更新项目自动化（支持导入 `.automation.md`；非计划项更新默认保留有效的未来智能体覆盖，传入 `clearOverride: true` 可显式清除），`control_automation` 用于启用、暂停（`pause` / `pause_all`）、立即运行或删除自动化。这两个项目级写入工具即使开启勇敢模式也始终在已打开的受信任项目窗口中请求确认，绝不修改开机自启服务或审批上限设置，并拒绝来自无人值守计划运行的调用。当自动化开启 **允许智能体自行安排下一次运行（无人值守）**（`allowAgentSchedule`）时，其正在执行的计划运行（通过每会话不可猜测的能力随机数认证，包括纯对话 `ChatOnly`、无头后台及 `oneShot` 一次性起链运行）可调用 `schedule_next_run`，无需确认即可写入一次性 `nextRunOverrideMs` 与可选 `nextPromptOverride`（`done: true` 会清除覆盖并恢复常规计划，`manual` 自动化保持空闲，`oneShot` 自动化在运行结束且未续排下一次时自动停用），同时强制执行最短 60 秒延迟并遵循 `maxRuns` 与 `disableAfter` 限制。
 - `xdebug_*` 工具把 IDE 的调试器开放给智能体（对应 JetBrains 的 Debugger MCP 工具集）。`xdebug_get_debugger_status` 列出当前会话；把返回的 `id`（会话名，重名时为 `名称#编号`）作为其他工具的 `sessionId`。`xdebug_start_debugger_session` 与 `execute_run_configuration` 使用相同的运行配置和代码运行点，询问后由 IDE 自己的 Debug 操作构建启动配置并在调试工具窗口中打开会话；`xdebug_get_console_output` 返回该会话控制台末尾的输出，会话结束后仍可读取；程序在启动阶段就退出时，结果中会直接带上退出码和最后的输出。此工具需要项目窗口。
 - `xdebug_set_breakpoint` 设置的是编辑器的断点：它们显示在边栏和“查看断点”中，随项目一起持久化，并同步到后端供调试会话使用。`xdebug_list_breakpoints` 读取同一份列表，返回可用于更新和删除的规范 `id`。为兼容而接受 `temporary`、`isLogStack` 和 `suspendPolicy`，但未实现。`RESUME` 之后调用 `xdebug_control_session(action=WAIT_FOR_PAUSE)`，再用 `xdebug_get_stack` / `xdebug_get_frame_values`；上一次暂停得到的帧索引和值路径不能复用。
@@ -139,6 +152,8 @@ stdio 配置大致如下（路径以你机器上的为准）：
 `run_command` 在运行工具窗口的一个标签页中，用 **设置 › 工具 › 终端** 中配置的 shell 执行一条命令行。标签名由智能体指定，OpenIDEA 显示为 `_agent_<名称>`。输出实时可见，你也可以像对待其他运行一样向命令输入、重新运行或停止它。
 
 智能体用 `execute_run_configuration` 启动的运行配置同样会在运行工具窗口中打开一个标签页，和你点击运行时一样：控制台显示输出，停止按钮可以结束它。没有窗口的后台项目中则不打开标签页，前提是你已在项目窗口中允许它们，或开启了勇敢模式。
+
+智能体也能看到你自己启动的运行：开发服务器已在运行时，它会读取其日志，而不是再启动一个。`list_runs` 除智能体标签外，还会列出项目运行配置的运行，每项带有 `runId`、名称、状态、进程号（`pid`）和 `startedBy`（`user`、`agent`，无法确定时为 `unknown`）。正在运行的排在最前。重新启动后的运行有新的 `runId`。`read_run_output` 可传入 `runId`，像读取标签一样分页返回输出；正在运行的和最近结束的 20 个运行各保留最后 1 MB 输出。`stop_run` 只能结束智能体启动的运行，你的运行不受影响。用 **调试** 启动的程序是调试会话，智能体通过 `xdebug_*` 工具访问。受限模式下，这些运行既不会列出，也无法读取。
 
 和 JetBrains 的 IDE 一样，命令通过管道运行，而不是在终端里运行：程序输出的是普通文本行，不会有进度条和屏幕重绘。智能体拿到的输出会去掉控制字符，并截断到 2000 行（`maxLinesCount`）；超出部分默认保留结尾，也可以用 `truncateMode` 改为保留开头或两头。标签页的原始输出日志保持完整。
 
@@ -209,6 +224,22 @@ stdio 配置大致如下（路径以你机器上的为准）：
 - `get_current_file` 和 `get_all_open_file_paths` 描述的同样是窗口。在后台项目中，它们会返回一个错误，说明该项目需要窗口。
 - `execute_run_configuration`、`build_project`、`http_run_request` 和带破坏性标记的插件工具会在你最后使用的项目窗口中询问。对话框中有一行 `后台项目 <文件夹名>`，下面是完整路径，请求在这里排队。对话框不会获得键盘焦点：用鼠标点击它，或先点进对话框再用键盘操作。该窗口关闭或失去信任时，请求会转到另一个打开的项目窗口。没有打开任何项目窗口时，调用会失败，返回 `no project window is available`。勇敢模式下，这些工具无需询问即可运行，有没有窗口都一样。带有请求前脚本的 HTTP 请求除外，需要在窗口中确认两次。
 
+## 不打开 OpenIDEA 时使用
+
+`openidea mcp serve` 在终端中运行 MCP 服务器，也可以由其他程序启动，不打开窗口：
+
+```sh
+openidea mcp serve
+```
+
+它需要 [`openidea` 命令](/zh/reference/cli)、打开 **启用 MCP 服务器**，并把 **无窗口时提供服务** 设为 **受信任的项目** 或 **列表中的项目**。缺少某项设置时，命令会退出并指出是哪一项。它与应用提供相同的[后台项目](#后台项目)，使用相同的设置、信任、令牌和插件，客户端也用同样的配置连接。MCP 设置或信任有变化时，它会在几秒内生效。
+
+- **何时结束。** 按 Ctrl+C 或关闭终端时结束。由其他程序启动时，该程序关闭命令的输入后它也会结束，所以该程序需要让输入保持打开。输入来自 `/dev/null` 时会立即结束。
+- **打开 OpenIDEA 时** 由应用接手。没有调用和运行在使用某个项目后，命令就会卸载它，stdio 客户端转到应用中继续工作。应用不会列出命令启动的运行，两边的 `runId` 也不通用。之后命令会等待，在你退出应用约十秒后重新提供服务，这样重启的应用仍能使用原来的端口。第二个 `openidea mcp serve` 也会等待。自动化后台服务（**在 OpenIDEA 关闭时保持自动化继续运行**）运行时，命令同样会等待，因为该服务有自己的 MCP 服务器。
+- **固定端口。** 打开 OpenIDEA 时如果命令正占用该端口，应用会改用一个空闲端口。stdio 客户端能找到它；HTTP 客户端要等你重启应用后，才能再通过固定端口连接它。
+- **它不显示对话框。** 运行前需要询问的工具会失败，除非打开了勇敢模式。需要输入 SSH 密钥密码的连接也会失败。需要窗口的工具会拒绝调用，与其他后台项目一样。
+- **定时自动化** 不会在其中运行。
+
 ## 安全
 
 - **未受信任的项目** 只开放只读工具；数据库元数据工具会列出，但其调用需要信任。写文件、重命名、重新格式化、构建或运行的工具都要求项目已被信任。在所有项目之外启动的客户端能看到全部工具；没有打开窗口或打开了多个窗口时，未指定项目的客户端也是如此。会写入或运行的工具仍会拒绝你没有信任的项目。
@@ -222,5 +253,5 @@ stdio 配置大致如下（路径以你机器上的为准）：
 
 ## 限制
 
-- 服务器为在窗口中打开的项目提供服务；打开 **无窗口时提供服务** 后，也为它加载的后台项目提供服务。两者都不是的项目不会被提供服务；关闭项目窗口后，除非该设置仍然提供它，否则它的工具就不可用了。后台项目只在 OpenIDEA 运行期间存在。
+- 服务器为在窗口中打开的项目提供服务；打开 **无窗口时提供服务** 后，也为它加载的后台项目提供服务。两者都不是的项目不会被提供服务；关闭项目窗口后，除非该设置仍然提供它，否则它的工具就不可用了。后台项目只在 OpenIDEA 或 `openidea mcp serve` 运行期间存在。
 - 响应是普通 JSON，服务器不通过 SSE 推送流式结果。

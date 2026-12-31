@@ -15,11 +15,14 @@ import { notifications } from "@/workbench/contributions";
 import {
   DEFAULT_EXPORT_OPTIONS,
   EXPORT_FORMATS,
-  SQL_FORMATS,
   exportData,
+  exportFailure,
+  exportOptions,
+  exportOrReport,
   type ExportData,
   type ExportFormat,
   type ExportOptions,
+  type FormatEntry,
 } from "./export";
 import { CodePreview } from "./CodePreview";
 import { SheetPreview } from "./SheetPreview";
@@ -31,12 +34,10 @@ import { cellPreview } from "./cellPreview";
 const PREVIEW_ROWS = 100;
 /** The dialog's formats: the text ones, and Excel, which only a file can hold. */
 type FileFormat = ExportFormat | "xlsx";
-const FILE_FORMATS: ReadonlyArray<{ id: FileFormat; label: string; extension: string }> = [
+const FILE_FORMATS: ReadonlyArray<FormatEntry & { id: FileFormat }> = [
   ...EXPORT_FORMATS,
-  { id: "xlsx", label: "Excel", extension: "xlsx" },
+  { id: "xlsx", label: "Excel", extension: "xlsx", options: DEFAULT_EXPORT_OPTIONS },
 ];
-/** Formats with a tabular layout (the options apply). */
-const TABULAR: ReadonlySet<FileFormat> = new Set<FileFormat>(["csv", "tsv", "markdown", "html", "xlsx"]);
 
 function joinPath(dir: string, name: string): string {
   return `${dir.replace(/[\\/]+$/, "")}/${name}`;
@@ -73,8 +74,10 @@ export function ExportDialog({
   initialFormat?: ExportFormat;
 }) {
   const [format, setFormat] = useState<FileFormat>(initialFormat);
-  const [options, setOptions] = useState<ExportOptions>(DEFAULT_EXPORT_OPTIONS);
-  const ext = FILE_FORMATS.find((f) => f.id === format)!.extension;
+  /** What the user changed; the rest follows the format. */
+  const [options, setOptions] = useState<Partial<ExportOptions>>({});
+  const entry = FILE_FORMATS.find((f) => f.id === format)!;
+  const ext = entry.extension;
   const paired = hasMachineRoute();
   const [dir, setDir] = useState(() => (paired ? (useProject.getState().project?.root ?? null) : lastExportDir()));
   const [file, setFile] = useState(() => (dir ? joinPath(dir, `${data.table}.${ext}`) : `${data.table}.${ext}`));
@@ -95,14 +98,18 @@ export function ExportDialog({
     setFile((path) => path.replace(/\.[^./\\]*$/, `.${next}`));
   };
 
-  const tabular = TABULAR.has(format);
-  const effective = tabular ? options : DEFAULT_EXPORT_OPTIONS;
+  const applies = (k: keyof ExportOptions) => k in (entry.options ?? {});
+  const effective = useMemo(() => exportOptions(entry, options), [entry, options]);
   const preview = useMemo(() => {
     const shown = {
       ...data,
       rows: data.rows.slice(0, PREVIEW_ROWS).map((row) => row.map((v) => (v === null ? null : cellPreview(v)))),
     };
-    return format === "xlsx" ? sheetOf(shown, effective) : exportData(format, shown, effective);
+    try {
+      return format === "xlsx" ? sheetOf(shown, effective) : exportData(format, shown, effective);
+    } catch (e) {
+      return { failure: exportFailure(e) };
+    }
   }, [format, data, effective]);
   const count = data.rows.length - PREVIEW_ROWS;
   const set = (k: keyof ExportOptions) => (v: boolean) => setOptions((o) => ({ ...o, [k]: v }));
@@ -110,8 +117,7 @@ export function ExportDialog({
   const browse = async () => {
     try {
       const { save } = await import("@/platform/dialog");
-      const f = FILE_FORMATS.find((x) => x.id === format)!;
-      const path = await save({ defaultPath: file, filters: [{ name: f.label, extensions: [f.extension] }] });
+      const path = await save({ defaultPath: file, filters: [{ name: entry.label, extensions: [ext] }] });
       if (path) setFile(path);
     } catch {
       // No dialog (tests): keep typing the path.
@@ -122,7 +128,7 @@ export function ExportDialog({
     const path = file.trim();
     if (!path) return;
     const target = /^([a-zA-Z]:)?[\\/]/.test(path) || !dir ? path : joinPath(dir, path);
-    try {
+    await exportOrReport(async () => {
       // The phone has no desktop file writer. Create a new file on the project host without overwriting.
       const contents = format === "xlsx" ? await xlsxFile(data, effective) : exportData(format, data, effective);
       const bytes = () => toBase64(typeof contents === "string" ? new TextEncoder().encode(contents) : contents);
@@ -139,13 +145,7 @@ export function ExportDialog({
         key: "db-export",
       });
       closeDialog();
-    } catch (e) {
-      notifications().notify({
-        level: "error",
-        title: "Cannot export data",
-        body: e instanceof Error ? e.message : String(e),
-      });
-    }
+    });
   };
 
   return (
@@ -162,8 +162,11 @@ export function ExportDialog({
           title: format === "xlsx" ? "An Excel workbook can only be exported to a file" : undefined,
           onClick: () => {
             if (format === "xlsx") return;
-            void writeClipboardText(exportData(format, data, effective));
-            closeDialog();
+            void exportOrReport(() => {
+              const written = writeClipboardText(exportData(format, data, effective));
+              closeDialog();
+              return written;
+            });
           },
         },
         { label: "Export to File", role: "default", disabled: !file.trim(), onClick: () => void toFile() },
@@ -184,16 +187,21 @@ export function ExportDialog({
             options={FILE_FORMATS.map((f) => ({ value: f.id, label: f.label }))}
             onChange={(v) => changeFormat(v as FileFormat)}
           />
-          <Checkbox checked={effective.transpose} disabled={!tabular} onChange={set("transpose")} label="Transpose" />
+          <Checkbox
+            checked={effective.transpose}
+            disabled={!applies("transpose")}
+            onChange={set("transpose")}
+            label="Transpose"
+          />
           <Checkbox
             checked={effective.columnHeader}
-            disabled={!tabular}
+            disabled={!applies("columnHeader")}
             onChange={set("columnHeader")}
             label="Add column header"
           />
           <Checkbox
             checked={effective.rowHeader}
-            disabled={!tabular}
+            disabled={!applies("rowHeader")}
             onChange={set("rowHeader")}
             label="Add row header"
           />
@@ -213,9 +221,13 @@ export function ExportDialog({
             <CodePreview
               className={styles.exportPreviewText}
               aria-label="Export preview"
-              sql={format !== "xlsx" && SQL_FORMATS.has(format)}
+              sql={!!entry.sql}
               text={preview + (count > 0 ? `\n… ${count} more rows` : "")}
             />
+          ) : "failure" in preview ? (
+            <pre className={styles.error} aria-label={tx("Export preview")}>
+              {preview.failure}
+            </pre>
           ) : (
             <>
               <SheetPreview className={styles.exportPreviewText} aria-label={tx("Export preview")} sheet={preview} />

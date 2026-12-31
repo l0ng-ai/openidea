@@ -225,6 +225,39 @@ describe("the session's working state", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("shows explicit progress without shell integration or a command completion", async () => {
+    const onCompletion = vi.fn();
+    session.rebind({ onChange() {}, onFocus() {}, onCompletion });
+    await feed("\x1b]9;4;3\x07", 60_000);
+    expect(session.state).toMatchObject({ working: true, commandRunning: false });
+    await feed("\x1b]9;4;0\x07");
+    expect(session.state.working).toBe(false);
+    await feed("\x1b]9;4;1;");
+    await feed("50\x1b\\");
+    expect(session.state.working).toBe(true);
+    await feed(D);
+    expect(session.state.working).toBe(false);
+    expect(onCompletion).not.toHaveBeenCalled();
+
+    await feed("\x1b]9;4;0\x07");
+    await feed(C);
+    expect(session.state).toMatchObject({ working: true, progress: null });
+    await feed("\x1b]9;4;1;25\x07");
+    await feed(D);
+    expect(session.state.working).toBe(false);
+    expect(onCompletion).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores unknown progress states and never spins after exit", async () => {
+    await feed("\x1b]9;4;5;50\x07");
+    expect(session.state.progress).toBeNull();
+    await feed("\x1b]9;4;3\x07\x1b]9;4;0oops\x07");
+    expect(session.state.working).toBe(true);
+    session.exited(0);
+    await feed("\x1b]9;4;3\x07");
+    expect(session.state.working).toBe(false);
+  });
+
   it("takes the program's own progress report over its output", async () => {
     const PROGRESS = (state: number) => `\x1b]9;4;${state}\x07`;
     // Interactive and silent, but it reports work in flight.

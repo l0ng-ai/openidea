@@ -8,9 +8,17 @@
  * an option adds, so what is expanded, selected and navigated to stays the same.
  * Double-click a table to open its data, a data source to open its query console.
  */
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { DataSource, DbDatabases, DbServerObject, DbServerObjectKind, DbTableDetails } from "@/platform/ipc";
+import clsx from "clsx";
+import type {
+  DataSource,
+  DbDatabases,
+  DbForeignKey,
+  DbServerObject,
+  DbServerObjectKind,
+  DbTableDetails,
+} from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
 import { formatClock, formatDateTime } from "@/platform/dateFormat";
 import { shortcutLabel } from "@/platform/keymap";
@@ -23,6 +31,7 @@ import {
   IconButton,
   Menu,
   registerDropTarget,
+  Spinner,
   Toolbar,
   Tree,
   showContextMenu,
@@ -30,6 +39,8 @@ import {
   type TreeHandle,
   T,
 } from "@/ui";
+import { ContributedToolbar } from "@/workbench/ContributedToolbar";
+import { databaseSelectionWhen, useMenuSlotItems } from "@/workbench/contributions";
 import {
   databaseKey,
   inNaturalOrder,
@@ -45,6 +56,8 @@ import { IntrospectionPicker } from "./IntrospectionPicker";
 import {
   FOLDER_LABELS,
   OBJECT_KINDS,
+  columnIcon,
+  hasDdl,
   nodeSchema,
   nodeTarget,
   objectName,
@@ -69,6 +82,7 @@ import {
   loadServerObjects,
   loadSources,
   loadSourceFolders,
+  loadTableElements,
   loadTableSizes,
   loadTables,
   moveSourcesToFolder,
@@ -85,10 +99,10 @@ import {
 import { DB_COLUMNS_DRAG } from "./columnDrop";
 import { partitionsOf } from "./partitions";
 import { openQueryFiles, useQueryFiles } from "./queryFiles";
-import { routineKey, schemaRows } from "./schemaRows";
+import { elementNodes, elementRows, routineKey, schemaRows } from "./schemaRows";
 import { MANAGED_CONSOLE_PATH } from "./sqlLanguage";
-import { DB_VIEW_FOCUS, databaseTree, openTableData, useViewOptionsMenu } from "./treeActions";
-import { newMenu, nodeMenu } from "./treeMenu";
+import { DB_VIEW_FOCUS, canCompareStructure, databaseTree, openTableData, useViewOptionsMenu } from "./treeActions";
+import { databaseSelection, newMenu, nodeMenu } from "./treeMenu";
 import {
   SERVER_OBJECT_KINDS,
   canHaveFolder,
@@ -98,9 +112,10 @@ import {
   listedWithoutGroups,
   objectScopes,
   onlyNamespace,
+  readsTableElements,
   serverObjectKinds,
 } from "./viewOptions";
-import { declaredKeys, virtualKeysOf } from "./virtualKeys";
+import { listedVirtualKeys } from "./virtualKeys";
 import styles from "./Database.module.css";
 import { formatMessage, tx, useI18n, useTx } from "@/platform/i18n";
 import { databaseRequest } from "./requests";
@@ -147,6 +162,7 @@ const COUNTED = new Set<Node["kind"]>([
   "folder",
   "prefixGroup",
   "group",
+  "elementFolder",
   "serverFolder",
   "queryFiles",
 ]);
@@ -184,7 +200,15 @@ function status<T>(key: string, l: Loaded<T> | undefined, map: (v: T) => Node[])
   return nodes.length ? nodes : [{ kind: "message", key: `${key}/empty`, text: "Empty" }];
 }
 
+/** Rows listed beside others: while they load a row of their own says so, as the others can be there already. */
+function extraRows<T>(key: string, l: Loaded<T> | undefined, map: (v: T) => Node[]): Node[] {
+  if (l?.status === "loading") return [{ kind: "message", key: `${key}/loading`, text: tx("Loading…"), loading: true }];
+  return l?.status === "ok" ? map(l.value) : (status(key, l, map) ?? []);
+}
+
 const primaryKey = (d: DbTableDetails) => d.columns.filter((c) => c.primaryKey).map((c) => c.name);
+
+const relationText = (k: DbForeignKey) => `(${k.columns.join(", ")}) → ${k.refTable} (${k.refColumns.join(", ")})`;
 
 /** How many members the details of a table list in `g`. */
 function groupSize(d: DbTableDetails, g: Exclude<Group, "partitions" | "virtualForeignKeys">): number {
@@ -224,10 +248,12 @@ export function DatabaseView() {
       loaded: s.loaded,
       foldersLoaded: s.foldersLoaded,
       connected: s.connected,
+      unencrypted: s.unencrypted,
       databases: s.databases,
       schemas: s.schemas,
       tables: s.tables,
       tableSizes: s.tableSizes,
+      elements: s.elements,
       serverObjects: s.serverObjects,
       details: s.details,
       objects: s.objects,
@@ -238,11 +264,13 @@ export function DatabaseView() {
       groupObjectElements: s.groupObjectElements,
       groupByPrefix: s.groupByPrefix,
       separateProceduresAndFunctions: s.separateProceduresAndFunctions,
+      elementsUnderSchema: s.elementsUnderSchema,
       naturalOrder: s.naturalOrder,
       sortSources: s.sortSources,
       showAllNamespaces: s.showAllNamespaces,
       showEmptyGroups: s.showEmptyGroups,
       showSingleLevels: s.showSingleLevels,
+      showGenerated: s.showGenerated,
       showVirtualObjects: s.showVirtualObjects,
       showQueryFiles: s.showQueryFiles,
       showTableComments: s.showTableComments,
@@ -323,6 +351,7 @@ export function DatabaseView() {
       naturalOrder: st.naturalOrder,
       separateRoutines: st.separateProceduresAndFunctions,
       byPrefix: st.groupByPrefix,
+      generated: st.showGenerated,
     });
   };
   const detailsOf = (id: string, schema: string, table: string, catalog?: string) => {
@@ -429,6 +458,22 @@ export function DatabaseView() {
     return scopes.flatMap((scope) => serverFolders(id, scope));
   };
 
+  /** *Place Table Elements Under Schema*: the elements of the tables that schema `n` lists. */
+  const elementFolders = (n: Extract<Node, { kind: "schema" }>): Node[] => {
+    const { id, schema } = n;
+    const driver = driverOf(id);
+    if (!st.elementsUnderSchema || !readsTableElements(driver)) return [];
+    return extraRows(`${n.key}/:elements`, st.elements[tablesKey(id, schema)], (elements) =>
+      [...elementRows(n, elements, rowsOf(n)?.tables ?? [], st.hiddenKinds, st.naturalOrder)].flatMap(
+        ([group, members]): Node[] => {
+          const empty = !members.length;
+          if (empty && !(st.showEmptyGroups && canHaveGroup(driver, "table", group))) return [];
+          return [{ kind: "elementFolder", key: `${n.key}/:${group}`, group, members, empty, id, schema }];
+        },
+      ),
+    );
+  };
+
   const queryFileRows = (id: string): Node[] => {
     const files = (st.showQueryFiles && queryFiles[id]) || [];
     return files.length ? [{ kind: "queryFiles", key: `${id}/:files`, id, files }] : [];
@@ -436,7 +481,7 @@ export function DatabaseView() {
 
   const virtualKeys = (n: { id: string; schema: string; catalog?: string }, table: string, d: DbTableDetails) =>
     // They are declared for the databases of a connection, not for a DuckDB catalog.
-    st.showVirtualObjects && n.catalog === undefined ? virtualKeysOf(n.schema, table, d, declaredKeys(n.id)) : [];
+    st.showVirtualObjects && n.catalog === undefined ? listedVirtualKeys(n.id, n.schema, table, d) : [];
 
   /** How many members `group` of `table` has. Only the partitions need the schema's tables, which can be thousands. */
   const sizeOf = (
@@ -481,6 +526,7 @@ export function DatabaseView() {
         }));
       case "namespaces":
       case "prefixGroup":
+      case "elementFolder":
         return n.members;
       case "schema":
         return status(n.key, st.tables[tablesKey(n.id, n.schema, n.catalog)], () => {
@@ -494,7 +540,10 @@ export function DatabaseView() {
             const at = { id: n.id, schema: n.schema, catalog: n.catalog };
             return [{ kind: "folder", key: `${n.key}/${folder}`, folder, empty, ...at }];
           });
-          const shown = st.groupSchemaObjects ? nodes : nodes.flatMap((folder) => children(folder) ?? []);
+          nodes.push(...elementFolders(n));
+          const shown = st.groupSchemaObjects
+            ? nodes
+            : nodes.flatMap((folder) => (folder.kind === "message" ? folder : (children(folder) ?? [])));
           if (!shown.length && listed?.size)
             return [{ kind: "message", key: `${n.key}/filtered`, text: t("Hidden by the filter") }];
           return shown;
@@ -518,7 +567,8 @@ export function DatabaseView() {
       case "group": {
         const d = detailsOf(n.id, n.schema, n.table, n.catalog);
         if (!d) return undefined;
-        const fkCols = new Set(d.foreignKeys.flatMap((k) => k.columns));
+        const used = virtualKeys(n, n.table, d).flatMap((v) => (v.unused ? [] : [v.key]));
+        const fkCols = new Set([...d.foreignKeys, ...used].flatMap((k) => k.columns));
         const at = { id: n.id, schema: n.schema, table: n.table, catalog: n.catalog };
         switch (n.group) {
           case "partitions":
@@ -538,26 +588,17 @@ export function DatabaseView() {
               foreignKey: fkCols.has(column.name),
               ...at,
             }));
-          case "keys":
-            return [{ kind: "key", key: `${n.key}/pk`, columns: primaryKey(d), ...at }];
-          case "foreignKeys":
-            return d.foreignKeys.map((fk, i) => ({ kind: "foreignKey", key: `${n.key}/${i}`, fk, ...at }));
           case "virtualForeignKeys":
-            return virtualKeys(n, n.table, d).map((fk, i) => ({
+            return virtualKeys(n, n.table, d).map((virtual, i) => ({
               kind: "foreignKey",
               key: `${n.key}/${i}`,
-              fk,
-              virtual: true,
+              fk: virtual.key,
+              virtual,
               ...at,
             }));
-          case "indexes":
-            return d.indexes.map((index) => ({ kind: "index", key: `${n.key}/${index.name}`, index, ...at }));
-          case "checks":
-            return (d.checks ?? []).map((check) => ({ kind: "check", key: `${n.key}/${check.name}`, check, ...at }));
-          case "triggers":
-            return d.triggers.map((trigger) => ({ kind: "trigger", key: `${n.key}/${trigger.name}`, trigger, ...at }));
+          default:
+            return elementNodes(n.group, n.key, at, { ...d, primaryKey: primaryKey(d), checks: d.checks ?? [] });
         }
-        return undefined;
       }
       default:
         return undefined;
@@ -712,7 +753,8 @@ export function DatabaseView() {
     isAddedGroup(n) ||
     n.kind === "queryFiles" ||
     n.kind === "table" ||
-    ((n.kind === "folder" || n.kind === "group" || n.kind === "serverFolder") && !n.empty);
+    ((n.kind === "folder" || n.kind === "group" || n.kind === "elementFolder" || n.kind === "serverFolder") &&
+      !n.empty);
 
   /** The shown nodes with keys in `keys`, in tree order. */
   const shownNodes = (keys: ReadonlySet<string>): Node[] => {
@@ -849,9 +891,11 @@ export function DatabaseView() {
     st.groupObjectElements,
     st.groupByPrefix,
     st.separateProceduresAndFunctions,
+    st.elementsUnderSchema,
     st.showAllNamespaces,
     st.showEmptyGroups,
     st.showSingleLevels,
+    st.showGenerated,
     st.showVirtualObjects,
     st.showQueryFiles,
   ].join();
@@ -879,7 +923,7 @@ export function DatabaseView() {
     // What was open or selected may be in a new group or folder now. Once that is open, this runs again.
     const isNew = (n: Node) =>
       isAddedGroup(n) ||
-      (!last.groupSchemaObjects && n.kind === "folder") ||
+      (!last.groupSchemaObjects && (n.kind === "folder" || n.kind === "elementFolder")) ||
       (!last.groupObjectElements && n.kind === "group");
     const groups = groupsHolding(new Set([...treeExpanded, ...keys, key]), isNew);
     if (groups.length) return expand(groups);
@@ -902,13 +946,17 @@ export function DatabaseView() {
   // What only a view option shows of an open row. A refresh forgets it, and this reads it again.
   useEffect(() => {
     for (const { level } of openLevels()) {
-      const { connected, serverObjects } = useDatabase.getState();
+      const { connected, elements, serverObjects } = useDatabase.getState();
       const id = nodeTarget(level) ?? "";
       if (loadedOf(level)?.status !== "ok" || !connected.has(id)) continue;
       if (level.kind !== "schema") {
         if (!serverObjects[id] && serverObjectRows(level).some((row) => st.treeExpanded.has(row.key)))
           void loadServerObjects(id);
-      } else if (level.catalog === undefined && st.showTableSizes) void loadTableSizes(id, level.schema);
+      } else if (level.catalog === undefined) {
+        if (st.showTableSizes) void loadTableSizes(id, level.schema);
+        if (st.elementsUnderSchema && readsTableElements(driverOf(id)) && !elements[tablesKey(id, level.schema)])
+          void loadTableElements(id, level.schema);
+      }
     }
   });
 
@@ -939,6 +987,8 @@ export function DatabaseView() {
       const comment = commentOf(n);
       return comment || st.commentsInsteadOfDetails ? [columnType(n), comment].filter(Boolean).join(" · ") : undefined;
     }
+    if (n.kind === "foreignKey" && n.virtual)
+      return `${relationText(n.fk)}\n${t(n.virtual.unused ?? "Virtual foreign key: saved with the data source, not in the database.")}`;
     // What the row leaves out.
     if (n.kind !== "table") return st.commentsInsteadOfDetails && hasDetails(n) ? detailsOfNode(n) : undefined;
     const comment = commentOf(n) && n.table.comment?.trim();
@@ -987,6 +1037,8 @@ export function DatabaseView() {
         return n.trigger.name;
       case "group":
         return n.group === "columns" && isMongo(n.id) ? t("fields") : t(GROUP_LABELS[n.group]);
+      case "elementFolder":
+        return t(GROUP_LABELS[n.group]);
       case "serverObjects":
         return n.scope === "server" ? t("Server Objects") : t("Database Objects");
       case "serverFolder":
@@ -1015,9 +1067,12 @@ export function DatabaseView() {
 
   /** Grey text after the label. */
   const detail = (n: Node): string | undefined => {
-    if (!st.commentsInsteadOfDetails || !hasDetails(n)) return detailsOfNode(n);
-    const comment = commentOf(n);
-    return comment && n.kind === "column" ? clipComment(comment, 40) : comment;
+    const about = () => {
+      if (!st.commentsInsteadOfDetails || !hasDetails(n)) return detailsOfNode(n);
+      const comment = commentOf(n);
+      return comment && n.kind === "column" ? clipComment(comment, 40) : comment;
+    };
+    return "underSchema" in n && n.underSchema ? [n.table, about()].filter(Boolean).join(" · ") : about();
   };
   /** Counts, column types, key columns. */
   const detailsOfNode = (n: Node): string | undefined => {
@@ -1035,6 +1090,8 @@ export function DatabaseView() {
       case "namespaces":
       case "prefixGroup":
         return String(n.members.length);
+      case "elementFolder":
+        return n.empty ? undefined : String(n.members.length);
       case "serverFolder":
         return n.objects?.length ? String(n.objects.length) : undefined;
       case "serverObject":
@@ -1072,7 +1129,7 @@ export function DatabaseView() {
       case "key":
         return `(${n.columns.join(", ")})`;
       case "foreignKey":
-        return `(${n.fk.columns.join(", ")}) → ${n.fk.refTable} (${n.fk.refColumns.join(", ")})`;
+        return relationText(n.fk);
       case "index":
         return `${n.index.unique ? "unique " : ""}(${n.index.columns.join(", ")})`;
       case "check":
@@ -1100,6 +1157,7 @@ export function DatabaseView() {
         return "db-schema";
       case "namespaces":
       case "folder":
+      case "elementFolder":
       case "serverFolder":
       case "queryFiles":
         return "db-folder";
@@ -1126,7 +1184,8 @@ export function DatabaseView() {
       case "trigger":
         return "db-trigger";
       case "column":
-        return n.column.primaryKey ? "db-column-key" : n.foreignKey ? "db-column-fk" : "db-column";
+        // MongoDB's fields are read off a sample of documents, so none is known to take no null.
+        return columnIcon({ ...n.column, foreignKey: n.foreignKey, nullable: isMongo(n.id) || n.column.nullable });
       case "key":
         return "db-key";
       case "foreignKey":
@@ -1142,6 +1201,7 @@ export function DatabaseView() {
 
   const labelClass = (n: Node) => {
     if (n.kind === "message" && n.error) return styles.treeError;
+    if (n.kind === "foreignKey" && n.virtual?.unused) return clsx(styles.keyLabel, styles.unusedKey);
     if (n.kind === "key" || n.kind === "foreignKey") return styles.keyLabel;
     if (isNamespace(n) && n.leftOut) return styles.leftOutLabel;
     if (st.boldSources && (n.kind === "source" || n.kind === "sourceFolder")) return styles.boldLabel;
@@ -1192,9 +1252,13 @@ export function DatabaseView() {
             const d = detail(n);
             // Under `account_`, `account_users` shows as `users`; search still finds the full name.
             const hidden = n.kind !== "prefixGroup" && "prefix" in n ? (n.prefix?.length ?? 0) : 0;
-            const live = n.kind === "source" && [...st.connected].some((t) => splitTarget(t).id === n.source.id);
+            const targets =
+              n.kind === "source" ? [...st.connected].filter((t) => splitTarget(t).id === n.source.id) : [];
+            const live = targets.length > 0;
+            const unencrypted = targets.some((t) => st.unencrypted.has(t));
             return (
               <span className={styles.nodeRow} title={tooltip(n)}>
+                {n.kind === "message" && n.loading && <Spinner size={12} />}
                 {i && (
                   <span className={styles.nodeIcon}>
                     <Icon name={i} size={16} />
@@ -1207,6 +1271,16 @@ export function DatabaseView() {
                   text={label(n).slice(hidden)}
                   indices={hidden ? state.matches?.flatMap((i) => (i < hidden ? [] : [i - hidden])) : state.matches}
                 />
+                {unencrypted && (
+                  <span
+                    className={styles.treeWarning}
+                    role="img"
+                    aria-label={tx("Not encrypted")}
+                    title={tx("The TLS handshake failed, so this connection is not encrypted.")}
+                  >
+                    <Icon name="warning" size={16} />
+                  </span>
+                )}
                 {n.kind === "source" && n.source.global && (
                   <span className={styles.treeDetail} title={tx("Available in all projects")}>
                     {tx("global")}
@@ -1279,12 +1353,64 @@ export function DatabaseView() {
   );
 }
 
+/** How many plugin buttons fit in `bar` beside its own controls, which keep their places. */
+function useFittingButtons(bar: RefObject<HTMLDivElement | null>): number {
+  const [fitting, setFitting] = useState(Infinity);
+  useLayoutEffect(() => {
+    const el = bar.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const size = (value: string) => parseFloat(value) || 0;
+    const measure = () => {
+      const { columnGap, paddingLeft, paddingRight } = getComputedStyle(el);
+      const gap = size(columnGap);
+      let room = el.clientWidth - size(paddingLeft) - size(paddingRight);
+      if (room <= 0) return;
+      for (const child of el.querySelectorAll<HTMLElement>(":scope > :not([data-plugin-actions])")) {
+        const { marginLeft, marginRight } = getComputedStyle(child);
+        room -= child.offsetWidth + size(marginLeft) + size(marginRight) + gap;
+      }
+      const button = el.querySelector("button")!.offsetWidth + gap;
+      setFitting(Math.max(0, Math.floor(room / button)));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [bar]);
+  return fitting;
+}
+
+/** The buttons plugins add, for the selected nodes. */
+function PluginButtons({ fitting }: { fitting: number }) {
+  const nodes = useDatabase((s) => s.selectedNodes);
+  const sources = useDatabase((s) => s.sources);
+  // The tree reports a selection as it was when it was made: a data source may be gone since.
+  const ids = new Set(sources.map((source) => source.id));
+  const present = nodes.filter((node) => {
+    const target = nodeTarget(node);
+    return !target || ids.has(splitTarget(target).id);
+  });
+  // Nothing while a folder or another node plugins know nothing of is selected.
+  const selection = databaseSelection(present) ?? databaseSelection([])!;
+  return (
+    <div className={styles.dbToolbarPlugins} data-plugin-actions="">
+      <ContributedToolbar
+        slot="database.toolbar"
+        whenContext={databaseSelectionWhen(selection)}
+        defaultArg={JSON.stringify(selection)}
+        fitting={fitting}
+      />
+    </div>
+  );
+}
+
 /**
  * The toolbar row of IDEA's Database tool window, always shown under the
  * title: New ▸, Properties | Refresh, Deactivate | Jump to Query Console,
- * Edit Data, DDL | View Options.
+ * Edit Data, DDL, Compare Structure, plugin actions | View Options.
  */
 function DatabaseToolbar() {
+  const bar = useRef<HTMLDivElement>(null);
   const node = useDatabase((s) => s.selectedNode);
   const selectedNodes = useDatabase((s) => s.selectedNodes);
   const connected = useDatabase((s) => s.connected);
@@ -1307,9 +1433,16 @@ function DatabaseToolbar() {
       )
     : !!target && [...connected].some((t) => splitTarget(t).id === splitTarget(target).id);
   const sql = runsSql(sources.find((s) => !!target && s.id === splitTarget(target).id)?.driver);
+  const fitting = useFittingButtons(bar);
+  const hasPlugins = useMenuSlotItems((s) => !!s.slots["database.toolbar"]?.length);
+  const plugins = hasPlugins && <PluginButtons fitting={fitting} />;
   const button = { size: "small", iconSize: 16 } as const;
   return (
-    <Toolbar className={styles.dbToolbar} aria-label="Database actions">
+    <Toolbar
+      ref={bar}
+      className={hasPlugins ? styles.dbToolbarWithPlugins : styles.dbToolbar}
+      aria-label="Database actions"
+    >
       <IconButton
         ref={plus}
         {...button}
@@ -1350,12 +1483,19 @@ function DatabaseToolbar() {
         type="button"
         className={styles.textTool}
         aria-label={tx("Go to DDL")}
-        disabled={!table || !sql}
+        disabled={!node || !hasDdl(node) || !sql}
         onClick={() => void executeAction("db.goToDdl")}
         {...tooltipAttrs("Go to DDL", shortcutLabel("db.goToDdl"))}
       >
         <T>DDL</T>
       </button>
+      <IconButton
+        {...button}
+        icon="diff"
+        action="db.compareSchemas"
+        disabled={!sources.length || !canCompareStructure()}
+      />
+      {fitting > 0 && plugins}
       <span className={styles.dbToolbarSep} />
       <IconButton
         ref={eye}
@@ -1375,6 +1515,8 @@ function DatabaseToolbar() {
         onClose={() => setViewOpen(false)}
         aria-label="View Options"
       />
+      {/* No room beside the built-in buttons: after them, so that only this one wraps. */}
+      {fitting <= 0 && plugins}
     </Toolbar>
   );
 }

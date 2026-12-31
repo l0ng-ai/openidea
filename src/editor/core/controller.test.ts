@@ -1456,6 +1456,7 @@ describe("EditorController", () => {
           "vcs.showDiff",
           "vcs.compareWithBranch",
           "vcs.compareWithRevision",
+          "vcs.compareWithLatest",
           "vcs.showHistory",
           "vcs.showCurrentRevision",
           ...(menu === "editor" ? ["vcs.showHistoryForSelection"] : []),

@@ -140,7 +140,7 @@ async fn sqlserver_submits_binary_keys_and_values_as_bytes() {
     let edits = [
         ide_db::DbRowEdit::Update {
             key: vec![cell("id", "0x0102")],
-            values: vec![cell("name", "renamed"), cell("data", "0xCAFF")],
+            values: vec![cell("name", "O'林"), cell("data", "0xCAFF")],
         },
         ide_db::DbRowEdit::Delete { key: vec![cell("id", "0x0304")] },
     ];
@@ -154,7 +154,7 @@ async fn sqlserver_submits_binary_keys_and_values_as_bytes() {
         )
         .await
         .unwrap();
-    assert_eq!(r.rows, [["0x0102", "renamed", "0xCAFF"].map(|v| Some(v.to_owned()))]);
+    assert_eq!(r.rows, [["0x0102", "O'林", "0xCAFF"].map(|v| Some(v.to_owned()))]);
     db.execute("s", &format!("DROP TABLE dbo.{table}"), 1, &c).await.unwrap();
 }
 
@@ -285,14 +285,17 @@ async fn sqlserver_introspection_works_under_a_case_sensitive_collation() {
         [("Id", "1"), ("ParentId", "0")]
     );
     let fk = ["dbo", "Child", "FK_Child_Parent", "ParentId", "dbo", "Parent", "Id"];
-    let own = cells(pool.rows(&sql::table_foreign_keys(d, "dbo", "Child"), 100).await.unwrap());
+    let own = cells(pool.rows(&sql::table_foreign_keys(d, "dbo", Some("Child")), 100).await.unwrap());
     assert_eq!(
         (&own[0][..7], &own[0][7..]),
         (&fk.map(String::from)[..], &["NO_ACTION", "NO_ACTION"].map(String::from)[..])
     );
     assert_eq!(cells(pool.rows(sql::foreign_keys(d), 100).await.unwrap()), [fk]);
-    for (_, q) in sql::server_objects(d).into_iter().flatten() {
-        pool.rows(q, 100).await.unwrap_or_else(|e| panic!("{q}: {}", e.message));
+    let mut whole_schema = vec![sql::indexes(d, "dbo", None), sql::triggers(d, "dbo", None)];
+    whole_schema.extend(sql::checks(d, "dbo", None));
+    whole_schema.extend(sql::server_objects(d).into_iter().flatten().map(|(_, q)| (*q).to_owned()));
+    for q in whole_schema {
+        pool.rows(&q, 100).await.unwrap_or_else(|e| panic!("{q}: {}", e.message));
     }
     assert_eq!(cells(pool.rows(&sql::completion_columns(d, sql::CompletionScope::All), 100).await.unwrap()).len(), 4);
     assert_eq!(cells(pool.rows(&sql::routines(d, "dbo").unwrap(), 100).await.unwrap())[0][..2], ["Touch", "procedure"]);
@@ -571,6 +574,45 @@ async fn sqlserver_table_properties_are_read_and_the_compression_changes() {
     ] {
         run(statement).await;
     }
+}
+
+#[tokio::test]
+async fn sqlserver_lists_the_elements_of_every_table_of_a_schema() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return };
+    let c = CancellationToken::new();
+    let schema = format!("oi_elements_{}", std::process::id());
+    let run = async |statements: &[&str]| {
+        for s in statements {
+            db.execute("s", &s.replace("oi_elements", &schema), 1, &c).await.unwrap();
+        }
+    };
+    run(&[
+        "CREATE SCHEMA oi_elements",
+        "CREATE TABLE oi_elements.customers (id int CONSTRAINT customers_key PRIMARY KEY, \
+         email varchar(40) CONSTRAINT customers_email UNIQUE)",
+        "CREATE TABLE oi_elements.order_items (line int, order_id int, customer int, \
+         CONSTRAINT items_key PRIMARY KEY (order_id, line), CONSTRAINT items_line CHECK (line > 0), \
+         CONSTRAINT items_customer FOREIGN KEY (customer) REFERENCES oi_elements.customers (id) ON DELETE CASCADE)",
+        "CREATE INDEX items_by_line ON oi_elements.order_items (line, customer)",
+        "CREATE TRIGGER oi_elements.items_touch ON oi_elements.order_items AFTER INSERT, DELETE AS SET NOCOUNT ON",
+    ])
+    .await;
+    assert_eq!(
+        crate::common::element_lines(&db.table_elements("s", &schema).await.unwrap()),
+        [
+            "customers key (id)",
+            "customers index customers_email (email) unique true Some(Unique)",
+            "customers index customers_key (id) unique true Some(Primary)",
+            "order_items key (order_id, line)",
+            "order_items index items_by_line (line, customer) unique false None",
+            "order_items index items_key (order_id, line) unique true Some(Primary)",
+            "order_items foreign key items_customer (customer) to customers (id) Some(Cascade)",
+            "order_items check items_line ([line]>(0))",
+            "order_items trigger items_touch after insert or delete",
+        ]
+    );
+    run(&["DROP TABLE oi_elements.order_items", "DROP TABLE oi_elements.customers", "DROP SCHEMA oi_elements"]).await;
 }
 
 #[tokio::test]

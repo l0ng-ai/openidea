@@ -101,11 +101,20 @@ export function rootSyncSuffix(info: RootBranchInfo, changed = 0, unfetched = fa
   return [branch, ...counts, separator, workingTree];
 }
 
-/** Changed files per repository root (each file counted once, in its innermost repository). */
-export function changedByRoot(status: readonly FileStatus[], roots: readonly string[]): Map<string, number> {
+/**
+ * Changed files per repository root (each file counted once, in its innermost repository).
+ * With `includeUntracked` off, only untracked files (no staged change) are left out; a file
+ * removed from the index with `git rm --cached` keeps its staged deletion and counts.
+ */
+export function changedByRoot(
+  status: readonly FileStatus[],
+  roots: readonly string[],
+  includeUntracked = true,
+): Map<string, number> {
   const out = new Map<string, number>();
   for (const f of status) {
     if (f.staged === "ignored" || f.unstaged === "ignored") continue;
+    if (!includeUntracked && f.unstaged === "untracked" && f.staged === null) continue;
     const root = rootOf(f.path, roots);
     if (root) out.set(root, (out.get(root) ?? 0) + 1);
   }
@@ -190,9 +199,10 @@ export function installRootSync(): () => void {
     const roots = visibleRoots();
     if (!roots.length) return publish(new Map());
     const s = useVcs.getState();
-    const detailed = workflowSettings().vcs.git.showSyncDetailsInProjectView;
+    const git = workflowSettings().vcs.git;
+    const detailed = git.showSyncDetailsInProjectView;
     // A nested non-Git root still owns its files even though it has no Git decoration.
-    const changed = detailed ? changedByRoot(s.status, s.roots) : null;
+    const changed = detailed ? changedByRoot(s.status, s.roots, git.includeUntrackedInProjectView) : null;
     const next = new Map<string, FileDecoration>();
     for (const root of roots) {
       const info = branches.get(root);
@@ -256,6 +266,7 @@ export function installRootSync(): () => void {
   const offGit = onIdeEvent("vcsChanged", scheduleSoon);
   const offSettings = onWorkflowSettingsChange((s) => s.vcs.git.showBranchInProjectView, schedule);
   const offDetails = onWorkflowSettingsChange((s) => s.vcs.git.showSyncDetailsInProjectView, render);
+  const offUntracked = onWorkflowSettingsChange((s) => s.vcs.git.includeUntrackedInProjectView, render);
   schedule();
   return () => {
     disposed = true;
@@ -264,6 +275,7 @@ export function installRootSync(): () => void {
     offGit();
     offSettings();
     offDetails();
+    offUntracked();
     setFileDecorations(PROVIDER, new Map());
   };
 }

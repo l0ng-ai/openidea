@@ -1,6 +1,6 @@
 use crate::common;
 use ide_agent::{
-    AgentConfigChoice, AgentPrompt, AgentStatus, NewAgentTask,
+    AgentConfigChoice, AgentPrompt, AgentStatus, Isolation, NewAgentTask,
     review::{AgentReviewFile, AgentReviewKeep, AgentReviewLines, AgentReviewTarget},
 };
 use ide_core::{ChangeSet, FileEdit, Pos, Range, RequestId, TextChange, TextEdit, WorkspaceEdit};
@@ -213,6 +213,31 @@ done
         project.agents.notify_vcs_changes(std::slice::from_ref(&self.root), false);
         until(|| project.agents.review_files().len() == count).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ai_policy_refuses_new_agent_tasks_in_noai_project() {
+    let f = Fixture::new();
+    f.host.trust.decide(&f.root, true, false).unwrap();
+    f.host.open_project("main", &f.root).unwrap();
+    let request = || NewAgentTask {
+        provider: "claude-acp".into(),
+        prompt: AgentPrompt { text: "Say hi".into(), ..Default::default() },
+        idle: true,
+        ..Default::default()
+    };
+    // `.noai` in the project root refuses new agent tasks until the marker is removed.
+    fs::write(f.root.join(".noai"), "").unwrap();
+    let err = agent_create(&f.host, "main", request()).await.unwrap_err();
+    assert!(err.message.contains(".noai"), "{}", err.message);
+    // Nor are interrupted ones picked up again.
+    let err = agent_reconcile_interrupted(&f.host, "main").await.map(|_| ()).unwrap_err();
+    assert!(err.message.contains(".noai"), "{}", err.message);
+    let err = agent_resume_all_interrupted(&f.host, "main").await.unwrap_err();
+    assert!(err.message.contains(".noai"), "{}", err.message);
+    fs::remove_file(f.root.join(".noai")).unwrap();
+    let task = agent_create(&f.host, "main", request()).await.unwrap();
+    agent_delete(&f.host, "main", task.id, true, None).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -965,6 +990,49 @@ async fn agent_review_commit_source_slow_hook_allows_reads_and_defers_head() {
     };
     tokio::join!(f.commit_ide(false), read);
     assert!(f.finish(&id).await.is_empty());
+}
+
+/// The queue is compared with Git after every change on disk: a commit does not wait for that.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_commit_does_not_wait_for_an_update_in_the_background() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let tools = f.tmp.path().join("tools");
+    fs::create_dir(&tools).unwrap();
+    // Keeps the first answer about the ignore rules once `hold` is there.
+    let wrapper = tools.join("git");
+    let script = r#"#!/bin/sh
+dir=${0%/*}
+case " $* " in
+    *' info/exclude '*)
+        if mv "$dir/hold" "$dir/held" 2> /dev/null; then
+            n=0
+            while [ -e "$dir/held" ] && [ $n -lt 3000 ]; do sleep 0.01; n=$((n + 1)); done
+        fi ;;
+esac
+exec git "$@"
+"#;
+    fs::write(&wrapper, script).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    f.host.global_settings.set(SettingsScope::Global, "vcs.git.executable", wrapper.to_str().unwrap().into()).unwrap();
+    let path = f.write("a", "base\n");
+    f.commit();
+    let id = f.start().await;
+    f.write("a", "changed\n");
+    f.notify(std::slice::from_ref(&path));
+    f.count(1).await;
+    git(&f.root, &["add", "a"]);
+    let made = f.write("made", "agent\n");
+    fs::write(tools.join("hold"), "").unwrap();
+    f.notify(std::slice::from_ref(&made));
+    until(|| tools.join("held").exists()).await;
+    let committed = tokio::time::timeout(Duration::from_secs(10), f.commit_ide(false)).await;
+    let held = fs::remove_file(tools.join("held")).is_ok();
+    assert!(committed.is_ok(), "the commit waits for the update");
+    assert!(held);
+    let files = f.finish(&id).await;
+    assert_eq!(files.iter().map(|file| file.path.0.as_path()).collect::<Vec<_>>(), [made]);
 }
 
 fn targets(files: &[AgentReviewFile]) -> Vec<AgentReviewTarget> {
@@ -2478,4 +2546,61 @@ async fn agent_review_queue_has_a_total_size() {
     assert_eq!(f.finish(&id).await.len(), 1);
     assert_eq!(hunks(&last).unwrap().hunks[0].old_text, "again\n");
     project.agents.unsubscribe("limit");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accept_copies_the_text_shown_and_leaves_unsaved_files_alone() {
+    let f = Fixture::new();
+    for name in ["a.txt", "b.txt"] {
+        f.write(name, "old\n");
+    }
+    f.commit();
+    f.host.trust.decide(&f.root, true, false).unwrap();
+    f.host.open_project("main", &f.root).unwrap();
+    let new = NewAgentTask {
+        provider: "claude-acp".into(),
+        isolation: Isolation::Worktree,
+        prompt: AgentPrompt { text: "Edit".into(), ..Default::default() },
+        ..Default::default()
+    };
+    let id = agent_create(&f.host, "main", new).await.unwrap().id;
+    until(|| f.tmp.path().join("started").exists()).await;
+    let project = f.host.project("main").unwrap();
+    let worktree = project.agents.task_snapshot(&id).unwrap().cwd.0;
+    // Latin-1 with CRLF: what the diff shows of it are other bytes.
+    fs::write(worktree.join("a.txt"), b"caf\xe9 au lait\r\nnew\r\n").unwrap();
+    fs::write(worktree.join("b.txt"), "new\n").unwrap();
+    f.finish(&id).await;
+
+    let rows = async || agent_changes(&f.host, "main", id.clone(), None).await.unwrap();
+    let accept = async |name: &str, text: Option<&str>| {
+        let row = rows().await.into_iter().find(|row| row.rel_path == name).unwrap();
+        let versions = Some([(name.to_owned(), row.accept.unwrap().version)].into());
+        let text = text.map(|text| KnownText { path: worktree.join(name), text: text.to_owned() });
+        agent_accept_changes(&f.host, "main", id.clone(), Some(vec![name.to_owned()]), versions, text).await.unwrap()
+    };
+    let refused = accept("a.txt", Some("another text\n")).await;
+    assert!(refused.accepted.is_empty() && refused.skipped[0].reason.contains("no longer the same"), "{refused:?}");
+    assert_eq!(fs::read_to_string(f.root.join("a.txt")).unwrap(), "old\n");
+    assert_eq!(accept("a.txt", Some("caf\u{e9} au lait\nnew\n")).await.accepted, ["a.txt"]);
+    assert_eq!(fs::read(f.root.join("a.txt")).unwrap(), fs::read(worktree.join("a.txt")).unwrap());
+
+    // Typing in either file that isn't saved: the disk of both stays as it is.
+    for root in [&f.root, &worktree] {
+        let doc = project.documents.open(&root.join("b.txt")).unwrap();
+        let typed = TextChange { from: 0, to: 0, insert: "typed ".into() };
+        project.documents.edit(doc.id, doc.version, ChangeSet { changes: vec![typed] }).unwrap();
+        let all = agent_accept_changes(&f.host, "main", id.clone(), None, None, None).await.unwrap();
+        for outcome in [all, accept("b.txt", None).await] {
+            assert!(outcome.skipped.len() == 1 && outcome.skipped[0].reason.contains("not saved"), "{outcome:?}");
+        }
+        assert_eq!(fs::read_to_string(f.root.join("b.txt")).unwrap(), "old\n");
+        project.documents.replace_all(doc.id, &fs::read_to_string(root.join("b.txt")).unwrap()).unwrap();
+        project.documents.save(doc.id).unwrap();
+    }
+    assert_eq!(accept("b.txt", None).await.accepted, ["b.txt"]);
+    let rows = [rows().await, agent_grouped_changes(&f.host, "main", id.clone()).await.unwrap().uncommitted];
+    for rows in rows {
+        assert!(rows.len() == 2 && rows.iter().all(|row| row.accept.as_ref().unwrap().accepted), "{rows:?}");
+    }
 }

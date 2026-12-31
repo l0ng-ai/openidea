@@ -450,7 +450,12 @@ pub async fn lsp_inline_completion(
     pos: Pos,
     automatic: bool,
 ) -> IdeResult<Vec<InlineCompletionItem>> {
-    let lsp = host.project(window)?.lsp.clone();
+    let project = host.project(window)?;
+    // The project's `.noai` marker disables inline suggestions for it.
+    if !crate::ai_policy::enabled_for_root(&project.root) {
+        return Ok(Vec::new());
+    }
+    let lsp = project.lsp.clone();
     let cancel = host.begin_request(request);
     // Plugins are asked alongside the servers; cancelled (cooperatively) when the
     // editor cancels the request, or when they are late and the servers have some.
@@ -1986,8 +1991,9 @@ async fn read_internal_class_name(path: &Path) -> IdeResult<String> {
 /// outside the language server's analysis scope; bulk scans over many symbols
 /// leave it off. Java, `project_wide`: without `libraries`, the dependencies and the JDK
 /// are not searched; with it, those found in the sources arrive on `on_partial` before
-/// the slower search for the rest, and the result has them all. Cancel with
-/// `cancel_request(request)`.
+/// the slower search for the rest, and the result has them all. `count_only` is for a number
+/// that is only shown: the server may leave out usages that are expensive to find, so never
+/// decide with it whether code can be deleted or changed. Cancel with `cancel_request(request)`.
 #[allow(clippy::too_many_arguments)]
 #[command(trust = trusted_file)]
 pub async fn lsp_references(
@@ -1999,6 +2005,7 @@ pub async fn lsp_references(
     include_declaration: bool,
     project_wide: bool,
     libraries: bool,
+    #[default] count_only: bool,
     on_partial: super::Channel<References>,
 ) -> IdeResult<References> {
     // The revision pane's document: its `git-revision:` URI never reaches the
@@ -2041,12 +2048,13 @@ pub async fn lsp_references(
             let _ = on_partial.send(merge_indexed_references(References::default(), symbol, include_declaration));
         }
         let result = lsp
-            .references_streaming(
+            .references_or_count(
                 target,
                 pos,
                 include_declaration,
                 project_wide,
                 libraries,
+                count_only,
                 cancel.clone(),
                 Some(&|refs| {
                     let refs = symbol.as_ref().map_or_else(
@@ -3151,6 +3159,27 @@ pub async fn lsp_rename(
     result
 }
 
+/// Captures a TypeScript rename's original text before the rename is applied,
+/// so its new errors can be found afterwards.
+#[command(trust = trusted_file)]
+pub async fn lsp_rename_baseline(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    edit: WorkspaceEdit,
+) -> IdeResult<RenameCheckBaseline> {
+    let project = host.project(window)?;
+    project.lsp.rename_baseline(doc, edit).await
+}
+
+/// Lists the TypeScript errors a just-applied rename added compared with the
+/// baseline captured before it. Leaves tsserver holding the current text.
+#[command(trust = trusted_file)]
+pub async fn lsp_rename_check(host: &Host, window: &str, doc: DocId, token: u32) -> IdeResult<RenameCheck> {
+    let project = host.project(window)?;
+    project.lsp.rename_check_after(doc, token).await
+}
+
 async fn indexed_code_identifier(
     host: &Host,
     window: &str,
@@ -3721,12 +3750,13 @@ pub async fn lsp_restart_named(host: &Host, name: String) -> IdeResult<()> {
 }
 
 /// Applies a (previewed) workspace edit, e.g. after rename confirmation.
+/// Returns the history id that undoes it.
 #[command(trust = always)]
-pub async fn apply_workspace_edit(host: &Host, window: &str, edit: WorkspaceEdit) -> IdeResult<()> {
+pub async fn apply_workspace_edit(host: &Host, window: &str, edit: WorkspaceEdit) -> IdeResult<Option<u32>> {
     let project = host.project(window)?;
     blocking(move || {
         record_before_multi_file_edit(&project, &edit);
-        project.documents.apply_workspace_edit(&edit)
+        project.documents.apply_workspace_edit_recorded(&edit)
     })
     .await
 }
@@ -5270,6 +5300,8 @@ ide_command::domain!(
     lsp_rename_policy,
     lsp_references,
     lsp_rename,
+    lsp_rename_baseline,
+    lsp_rename_check,
     lsp_resend_diagnostics,
     lsp_resolve_class_file,
     lsp_resolve_library_source,

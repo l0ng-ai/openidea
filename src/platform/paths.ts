@@ -133,3 +133,12 @@ export function pathToFileUri(path: string): string {
   if (path.startsWith("/")) return `file://${encode(path)}`;
   return `file:///${encode(path)}`;
 }
+
+/** The absolute path of a stored Git path, which is relative to its repository `root`. */
+export function repositoryPath(root: string | null | undefined, path: string): string {
+  if (!root) return path;
+  const base = ipcPath(root).replace(/\/$/, "");
+  // Backslashes are separators on Windows, but can be literal filename characters on POSIX.
+  const relative = /^[A-Za-z]:\//.test(`${base}/`) || base.startsWith("//") ? path.replace(/\\/g, "/") : path;
+  return `${base}/${relative}`;
+}

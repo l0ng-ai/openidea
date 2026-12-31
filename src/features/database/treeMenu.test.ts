@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getAction } from "@/platform/actions";
 import type { MenuItem } from "@/ui";
 import type { DbNode } from "./nodes";
-import { useDatabase } from "./store";
+import { tablesKey, useDatabase } from "./store";
 import { registerDatabaseTreeActions } from "./treeActions";
 import { nodeMenu } from "./treeMenu";
 
@@ -47,8 +47,64 @@ describe("a foreign table's menu", () => {
   });
 });
 
+describe("the menu of a table that Oracle made itself", () => {
+  const at = { id: "ora", schema: "SHOP" };
+  const log = { name: "MLOG$_CUSTOMERS", kind: "table" as const, generated: true };
+  const column = { name: "ID", dataType: "NUMBER", nullable: false, default: null, primaryKey: false };
+  const nodes: DbNode[] = [
+    { kind: "table", key: "ora/SHOP/tables/MLOG$_CUSTOMERS", table: log, ...at },
+    {
+      kind: "column",
+      key: "ora/SHOP/tables/MLOG$_CUSTOMERS/columns/ID",
+      column,
+      foreignKey: false,
+      table: log.name,
+      ...at,
+    },
+  ];
+  const changes = ["db.newColumn", "db.modifyTable", "db.rename", "db.drop"];
+
+  it.each(nodes)("offers no change to its $kind, from the menu or the keyboard", (node) => {
+    useDatabase.setState({
+      sources: [{ id: "ora", name: "Shop", driver: "oracle" }],
+      tables: { [tablesKey("ora", "SHOP")]: { status: "ok", value: [log] } },
+      selectedNode: node,
+      selectedNodes: [node],
+    });
+    const enabled = flat(nodeMenu(node)).flatMap((item) => ("action" in item && !item.disabled ? [item.action] : []));
+    expect(enabled.filter((action) => changes.includes(action))).toEqual([]);
+    expect(enabled).toContain("db.editData");
+    for (const action of changes) void getAction(action)!.run({} as never);
+    expect(useDatabase.getState().dialog).toBeNull();
+    useDatabase.setState({ tables: {}, selectedNode: null, selectedNodes: [] });
+  });
+
+  it("drops an index added to it, but does not modify the table from there", () => {
+    const index: DbNode = {
+      kind: "index",
+      key: "ora/SHOP/tables/MLOG$_CUSTOMERS/indexes/LOG_IX",
+      index: { name: "LOG_IX", columns: ["ID"], unique: false },
+      table: log.name,
+      ...at,
+    };
+    useDatabase.setState({
+      sources: [{ id: "ora", name: "Shop", driver: "oracle" }],
+      tables: { [tablesKey("ora", "SHOP")]: { status: "ok", value: [log] } },
+      selectedNode: index,
+      selectedNodes: [index],
+    });
+    const opened = ["db.newColumn", "db.modifyTable", "db.drop"].map((action) => {
+      void getAction(action)!.run({} as never);
+      return useDatabase.getState().dialog?.kind;
+    });
+    expect(opened).toEqual([undefined, undefined, "drop"]);
+    useDatabase.setState({ tables: {}, selectedNode: null, selectedNodes: [] });
+  });
+});
+
 describe("the menu of a row with nothing in the database behind it", () => {
-  const schema = { kind: "schema" as const, key: "pg/public", id: "pg", schema: "public" };
+  const inSchema = { id: "pg", schema: "public" };
+  const schema = { kind: "schema" as const, key: "pg/public", ...inSchema };
   const table = {
     kind: "table" as const,
     key: "pg/public/tables/order_items",
@@ -77,6 +133,10 @@ describe("the menu of a row with nothing in the database behind it", () => {
     [
       "one kind of server objects",
       { kind: "serverFolder", key: "pg/:server/role", id: "pg", objectKind: "role", objects: [], empty: true },
+    ],
+    [
+      "one kind of table elements",
+      { kind: "elementFolder", key: "pg/public/:keys", group: "keys", members: [], empty: true, ...inSchema },
     ],
   ];
 

@@ -128,6 +128,10 @@
 .small {
   width: 64px;
 }
+.excludedType {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* Editable tables / lists. */
 .tableBox {
@@ -318,6 +322,24 @@
 }
 .toolName {
   flex: 1;
+}
+/* The machine whose entries follow; it stays in sight while they scroll. */
+.listHeader {
+  position: sticky;
+  top: 0;
+  padding: var(--space-1) 8px var(--space-0-5);
+  overflow: hidden;
+  background: var(--bg-dialog, var(--bg-elev));
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.listGroup + .listGroup > .listHeader {
+  padding-top: var(--space-2);
+}
+.listGroup > .toolRow {
+  padding-inline-start: 20px;
 }
 .toolRow.empty {
   height: auto;

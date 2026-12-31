@@ -64,6 +64,7 @@ const shared = [
   [
     "code.deleteLine",
     "db.duplicateSource",
+    "db.compareSchemas",
     "db.duplicateRows",
     "project.compareWith",
     "vcs.showDiff",
@@ -75,8 +76,8 @@ const shared = [
   // Only while Parameter Info lists several signatures.
   ["code.moveStatementUp", "code.previousMethodOverload"],
   ["code.nextMethodOverload", "code.moveStatementDown", "find.field.recentSearches", "find.popup.recentSearches"],
-  ["code.foldAll", "project.collapseAll", "run.collapseAllTests"],
-  ["project.expandAll", "run.expandAllTests"],
+  ["code.foldAll", "project.collapseAll", "run.collapseAllTests", "find.collapseAll", "usages.collapseAll"],
+  ["project.expandAll", "run.expandAllTests", "find.expandAll", "usages.expandAll"],
   ["refactor.rename", "project.rename", "db.rename", "vcs.changelist.edit", "vcs.log.editMessage", "vcs.shelf.rename"],
   ["refactor.changeSignature", "db.modifyTable"],
   ["refactor.move", "project.move"],
