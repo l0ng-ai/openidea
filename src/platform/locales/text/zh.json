@@ -17430,5 +17430,9 @@
   "Opened in the system default browser instead.": "已改用系统默认浏览器打开。",
   "Default Browser ({0})": "默认浏览器 ({0})",
   "Follows Settings › Tools › Web Browsers and Preview when set to Default.": "设为“默认”时，跟随“设置 › 工具 › Web 浏览器和预览”中的默认浏览器。",
-  "Run `deepcode --plus` in a terminal and sign in.": "在终端中运行 `deepcode --plus` 并登录。"
+  "Run `deepcode --plus` in a terminal and sign in.": "在终端中运行 `deepcode --plus` 并登录。",
+  "In Conversations": "对话内容",
+  "Indexing conversations…": "正在索引对话…",
+  "Indexing…": "正在索引…",
+  "+{extraMatches} more": "还有 {extraMatches} 条"
 }

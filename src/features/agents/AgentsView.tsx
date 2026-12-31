@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import type { AgentSubagentSummary, AgentTask } from "@/bindings";
+import type { AgentSearchHit, AgentSearchTaskResult, AgentSubagentSummary, AgentTask } from "@/bindings";
 import { isWorktreeSession } from "./worktreePath";
 import {
   EDITOR_TAB_MIME,
@@ -101,6 +101,7 @@ import { attemptDisplayLabel, comparisonBatchIdFromKey, comparisonRowKey, summar
 import { automationsGroupMenu, canArchive, groupMenu, taskMenu } from "./taskActions";
 import { notifyTaskListSelectionChanged, setFocusedTaskList } from "./taskListFocus";
 import { useTaskList } from "./useTaskList";
+import { highlightRangesToIndices, hitKindLabel, jumpToHistoryHit, useHistorySearch } from "./historySearch";
 import { SessionEditor } from "./SessionEditor";
 import { TaskStatusMark } from "./TaskStatusMark";
 import { HomeEditor } from "./HomeEditor";
@@ -143,6 +144,16 @@ export function AgentsHeaderActions() {
 
 type ListedTask = AgentTask & TaskListState;
 
+interface HistoryTaskItem {
+  task: ListedTask;
+  result: AgentSearchTaskResult;
+}
+
+const HISTORY_SECTION_KEY = "h:conversations";
+const isHistoryKey = (key: string) => key === HISTORY_SECTION_KEY || key.startsWith("ht:");
+const historyTaskKey = (taskId: string) => `ht:${taskId}`;
+const historyHitKey = (taskId: string, hit: AgentSearchHit) => `hh:${taskId}:${hit.subagentId ?? ""}:${hit.entryIndex}`;
+
 type Node =
   | { kind: "pinned"; tasks: ListedTask[] }
   | { kind: "custom"; group: OrganizeGroup; tasks: ListedTask[] }
@@ -150,7 +161,10 @@ type Node =
   | { kind: "project"; root: string; tasks: ListedTask[] }
   | { kind: "comparison"; key: string; batchId: string; title: string; members: ListedTask[] }
   | { kind: "task"; task: ListedTask; inComparison?: boolean }
-  | { kind: "subagent"; task: ListedTask; sub: AgentSubagentSummary };
+  | { kind: "subagent"; task: ListedTask; sub: AgentSubagentSummary }
+  | { kind: "historySection"; items: HistoryTaskItem[]; indexing: boolean }
+  | { kind: "historyTask"; key: string; task: ListedTask; result: AgentSearchTaskResult }
+  | { kind: "historyHit"; key: string; taskId: string; hit: AgentSearchHit };
 
 function nodeKey(n: Node): string {
   switch (n.kind) {
@@ -168,6 +182,11 @@ function nodeKey(n: Node): string {
       return n.task.id;
     case "subagent":
       return subagentSection(n.task.id, n.sub.id);
+    case "historySection":
+      return HISTORY_SECTION_KEY;
+    case "historyTask":
+    case "historyHit":
+      return n.key;
   }
 }
 
@@ -256,17 +275,20 @@ function GroupRow({
   label,
   count,
   actions,
+  trailing,
 }: {
   icon?: string;
   label: ReactNode;
   count: number;
   actions?: ReactNode;
+  trailing?: ReactNode;
 }) {
   return (
     <span className={styles.row}>
       {icon && <Icon name={icon} size={14} className={styles.groupIcon} />}
       <span className={styles.groupLabel}>{label}</span>
       <span className={styles.count}>{count}</span>
+      {trailing && <span className={styles.groupTrailing}>{trailing}</span>}
       {actions && <span className={styles.rowActions}>{actions}</span>}
     </span>
   );
@@ -375,6 +397,27 @@ function AgentsDesktopView() {
   const error = useAgents((s) => s.error);
   const [query, setQuery] = useState("");
   const { tasks, unread, organize, matches, pinned, custom, groups, swarmMembers } = useTaskList(query);
+  const history = useHistorySearch(query, loaded && tasks.size > 0);
+  const historyItems = useMemo<HistoryTaskItem[]>(() => {
+    if (!matches) return [];
+    const out: HistoryTaskItem[] = [];
+    for (const result of history.results) {
+      const task = tasks.get(result.taskId);
+      if (task) out.push({ task, result });
+    }
+    return out;
+  }, [matches, history.results, tasks]);
+  const historyTargets = useMemo(() => {
+    const map = new Map<string, { taskId: string; hit: AgentSearchHit }>();
+    for (const item of historyItems) {
+      const first = item.result.topHits[0];
+      if (first) map.set(historyTaskKey(item.task.id), { taskId: item.task.id, hit: first });
+      for (const hit of item.result.topHits) {
+        map.set(historyHitKey(item.task.id, hit), { taskId: item.task.id, hit });
+      }
+    }
+    return map;
+  }, [historyItems]);
   const providers = useAgents((s) => s.providers);
   const docked = useAgents((s) => s.docked);
   const dockedTabs = useAgents((s) => s.dockedTabs);
@@ -486,19 +529,31 @@ function AgentsDesktopView() {
       ...(pinned.length ? [{ kind: "pinned", tasks: pinned } as const] : []),
       ...custom.map(({ group, tasks }) => ({ kind: "custom", group, tasks }) as const),
     ];
-    if (!rootOf) return [...top, ...groups.map((group) => ({ kind: "group", group }) as const)];
+    const historyNode: Node[] =
+      matches !== null && (historyItems.length > 0 || history.indexing)
+        ? [{ kind: "historySection", items: historyItems, indexing: history.indexing }]
+        : [];
+    if (!rootOf) return [...top, ...groups.map((group) => ({ kind: "group", group }) as const), ...historyNode];
     const split = projectGroups(groups, workspaceProjects, rootOf);
     return [
       ...top,
       ...split.projects.map((p) => ({ kind: "project", ...p }) as const),
       ...split.rest.map((group) => ({ kind: "group", group }) as const),
+      ...historyNode,
     ];
-  }, [pinned, custom, groups, rootOf, workspaceProjects]);
+  }, [pinned, custom, groups, rootOf, workspaceProjects, matches, historyItems, history.indexing]);
   const expanded = useMemo(() => {
     const keys = roots.flatMap((r) => {
       const rk = nodeKey(r);
+      if (r.kind === "historySection") {
+        return [rk, ...r.items.map((item) => historyTaskKey(item.task.id))];
+      }
       const children =
-        r.kind === "task" || r.kind === "comparison" || r.kind === "subagent"
+        r.kind === "task" ||
+        r.kind === "comparison" ||
+        r.kind === "subagent" ||
+        r.kind === "historyTask" ||
+        r.kind === "historyHit"
           ? []
           : sectionChildren(rk, r.kind === "group" ? r.group.tasks : r.tasks);
       return [rk, ...children.filter((c) => c.kind === "comparison").map(nodeKey)];
@@ -510,7 +565,9 @@ function AgentsDesktopView() {
       return [...(listed.length ? [t.id] : []), ...listed.map((sub) => subagentSection(t.id, sub.id))];
     });
     const withMembers = [...swarmMembers.byCoordinator.keys()];
-    return new Set([...keys, ...withMembers, ...withSubagents].filter((k) => matches || !collapsed.has(k)));
+    return new Set(
+      [...keys, ...withMembers, ...withSubagents].filter((k) => (matches && !isHistoryKey(k)) || !collapsed.has(k)),
+    );
   }, [roots, collapsed, matches, swarmMembers, tasks]);
   const searchingRef = useRef(false);
   useEffect(() => {
@@ -705,6 +762,13 @@ function AgentsDesktopView() {
     if (inline) showTask(task);
     else void executeAction("agents.openTask", { task, focus: false });
   };
+  const openHistoryKey = (key: string, focus: boolean): boolean => {
+    const target = historyTargets.get(key);
+    if (!target) return false;
+    setHistoryOpen(false);
+    jumpToHistoryHit(target.taskId, target.hit, query, { focus: inline ? true : focus });
+    return true;
+  };
   const dragTask = (e: ReactPointerEvent<HTMLElement>, task: string, source: HTMLElement = e.currentTarget) => {
     suppressClickRef.current = false;
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -721,9 +785,9 @@ function AgentsDesktopView() {
                   ? [n.task]
                   : n.kind === "comparison"
                     ? n.members
-                    : n.kind === "subagent"
-                      ? []
-                      : n.tasks,
+                    : n.kind === "pinned" || n.kind === "custom" || n.kind === "project"
+                      ? n.tasks
+                      : [],
             )
             .map((t) => t.id)
             .filter((id, i, all) => current.has(id) && all.indexOf(id) === i)
@@ -761,11 +825,11 @@ function AgentsDesktopView() {
       const members =
         root.kind === "group"
           ? root.group.tasks
-          : root.kind === "task" || root.kind === "subagent"
-            ? []
-            : root.kind === "comparison"
-              ? root.members
-              : root.tasks;
+          : root.kind === "comparison"
+            ? root.members
+            : root.kind === "pinned" || root.kind === "custom" || root.kind === "project"
+              ? root.tasks
+              : [];
       const at = members.findIndex((t) => t.id === task);
       if (at >= 0) return members.slice(at + 1);
     }
@@ -839,6 +903,7 @@ function AgentsDesktopView() {
         if ((e.target as Element).closest("button, input, textarea, [data-tree-toggle]")) return;
         const key = (e.target as Element).closest<HTMLElement>("[data-tree-key]")?.dataset.treeKey;
         if (key && tasks.has(key)) previewTask(key);
+        else if (key && openHistoryKey(key, false)) return;
         else if (key?.startsWith("agent-sub:")) {
           // A subagent row opens its page; it never stands in for a task. The task id is a UUID,
           // so the first colon after the prefix is its end, and the session id may hold more.
@@ -876,6 +941,8 @@ function AgentsDesktopView() {
               if (lead && tasks.has(lead)) {
                 e.preventDefault();
                 showTask(lead);
+              } else if (lead && openHistoryKey(lead, true)) {
+                e.preventDefault();
               }
             } else if (e.key === "Escape" && query) {
               e.preventDefault();
@@ -899,17 +966,23 @@ function AgentsDesktopView() {
                   : tx("Judge")
                 : attemptDisplayLabel(n.task)
               : taskDisplayTitle(n.task)
-            : n.kind === "comparison"
-              ? n.title
-              : n.kind === "subagent"
-                ? `${subagentSummaryTitle(n.sub)} · ${tx(subagentStatusLabel(n.sub.status))}`
-                : n.kind === "pinned"
-                  ? "Pinned"
-                  : n.kind === "custom"
-                    ? n.group.name
-                    : n.kind === "project"
-                      ? basename(n.root)
-                      : n.group.label
+            : n.kind === "historyTask"
+              ? taskDisplayTitle(n.task)
+              : n.kind === "historyHit"
+                ? n.hit.snippet
+                : n.kind === "historySection"
+                  ? tx("In Conversations")
+                  : n.kind === "comparison"
+                    ? n.title
+                    : n.kind === "subagent"
+                      ? `${subagentSummaryTitle(n.sub)} · ${tx(subagentStatusLabel(n.sub.status))}`
+                      : n.kind === "pinned"
+                        ? "Pinned"
+                        : n.kind === "custom"
+                          ? n.group.name
+                          : n.kind === "project"
+                            ? basename(n.root)
+                            : n.group.label
         }
         getChildren={(n) =>
           n.kind === "task"
@@ -919,11 +992,20 @@ function AgentsDesktopView() {
                   ...(swarmMembers.byCoordinator.get(n.task.id)?.map((task) => ({ kind: "task", task }) as Node) ?? []),
                   ...subagentNodes(n.task),
                 ]
-            : n.kind === "comparison"
-              ? n.members.map((task) => ({ kind: "task", task, inComparison: true }) as Node)
-              : n.kind === "subagent"
-                ? subagentChildren(n.task, n.sub.id)
-                : sectionChildren(nodeKey(n), n.kind === "group" ? n.group.tasks : n.tasks)
+            : n.kind === "historySection"
+              ? n.items.map((item) => ({ kind: "historyTask", key: historyTaskKey(item.task.id), ...item }) as Node)
+              : n.kind === "historyTask"
+                ? n.result.topHits.map(
+                    (hit) =>
+                      ({ kind: "historyHit", key: historyHitKey(n.task.id, hit), taskId: n.task.id, hit }) as Node,
+                  )
+                : n.kind === "historyHit"
+                  ? undefined
+                  : n.kind === "comparison"
+                    ? n.members.map((task) => ({ kind: "task", task, inComparison: true }) as Node)
+                    : n.kind === "subagent"
+                      ? subagentChildren(n.task, n.sub.id)
+                      : sectionChildren(nodeKey(n), n.kind === "group" ? n.group.tasks : n.tasks)
         }
         isExpandable={(n) =>
           n.kind === "task"
@@ -931,7 +1013,7 @@ function AgentsDesktopView() {
               (swarmMembers.byCoordinator.has(n.task.id) || listedSubagents(n.task.subagents ?? []).length > 0)
             : n.kind === "subagent"
               ? listedSubagents(n.task.subagents ?? []).some((sub) => sub.parent === n.sub.id)
-              : true
+              : n.kind !== "historyHit"
         }
         expanded={expanded}
         // A click opens a task, a comparison or a subagent; only sections open and close on click.
@@ -954,12 +1036,16 @@ function AgentsDesktopView() {
             if (!inline && lead?.kind === "task" && sel.has(lead.task.id)) previewTask(lead.task.id);
             // A subagent has no task row of its own: showing it is what selecting it means.
             else if (lead?.kind === "subagent") showSubagent(lead.task.id, lead.sub.id, false);
+            else if (!inline && lead?.kind === "historyHit")
+              jumpToHistoryHit(lead.taskId, lead.hit, query, { focus: false });
+            else if (!inline && lead?.kind === "historyTask") openHistoryKey(lead.key, false);
           }
         }}
         onActivate={(n) => {
           if (n.kind === "task") showTask(n.task.id);
           else if (n.kind === "comparison") openComparison(n.batchId);
           else if (n.kind === "subagent") showSubagent(n.task.id, n.sub.id);
+          else if (n.kind === "historyHit" || n.kind === "historyTask") openHistoryKey(n.key, true);
         }}
         onContextMenu={(n, sel, e) => {
           if (!n) return;
@@ -981,6 +1067,10 @@ function AgentsDesktopView() {
             showContextMenu(e, taskMenu(n.members));
             return;
           }
+          if (n.kind === "historyTask") {
+            showContextMenu(e, taskMenu([n.task]));
+            return;
+          }
           if (n.kind === "subagent") {
             showContextMenu(e, subagentMenu(n.task, n.sub));
             return;
@@ -999,6 +1089,54 @@ function AgentsDesktopView() {
         }}
         renderNode={(n) => {
           switch (n.kind) {
+            case "historySection":
+              return (
+                <GroupRow
+                  icon="search"
+                  label={<T>In Conversations</T>}
+                  count={n.items.length}
+                  trailing={
+                    n.indexing ? (
+                      <span className={styles.indexingStatus} title={tx("Indexing conversations…")}>
+                        <Spinner size={11} />
+                        <T>Indexing…</T>
+                      </span>
+                    ) : undefined
+                  }
+                />
+              );
+            case "historyTask": {
+              const displayTitle = taskDisplayTitle(n.task);
+              const extraMatches = n.result.matchCount - n.result.topHits.length;
+              return (
+                <span className={styles.row} title={displayTitle}>
+                  <Icon name={agentIcon(n.task.provider, providers)} size={16} label={providerName(n.task.provider)} />
+                  <span className={styles.title}>{displayTitle}</span>
+                  {n.task.status === "archived" && (
+                    <span className={styles.autoTag}>
+                      <T>Archived</T>
+                    </span>
+                  )}
+                  {extraMatches > 0 ? (
+                    <span className={styles.hitCount}>{tx`+${extraMatches} more`}</span>
+                  ) : n.result.matchCount > 1 ? (
+                    <span className={styles.hitCount}>{n.result.matchCount}</span>
+                  ) : null}
+                  <span className={styles.age}>{n.task.updatedMs != null ? age(n.task.updatedMs) : null}</span>
+                </span>
+              );
+            }
+            case "historyHit": {
+              const kindText = tx(hitKindLabel(n.hit.kind));
+              return (
+                <span className={styles.row} title={`${kindText}: ${n.hit.snippet}`}>
+                  <span className={styles.hitKind}>{kindText}</span>
+                  <span className={styles.hitSnippet}>
+                    <HighlightedText text={n.hit.snippet} indices={highlightRangesToIndices(n.hit.highlights)} />
+                  </span>
+                </span>
+              );
+            }
             case "pinned":
               return <GroupRow label={<T>Pinned</T>} count={n.tasks.length} />;
             case "custom":

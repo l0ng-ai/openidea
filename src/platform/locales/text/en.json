@@ -10714,5 +10714,9 @@
   "Opened in the system default browser instead.": "Opened in the system default browser instead.",
   "Default Browser ({0})": "Default Browser ({0})",
   "Follows Settings › Tools › Web Browsers and Preview when set to Default.": "Follows Settings › Tools › Web Browsers and Preview when set to Default.",
-  "Run `deepcode --plus` in a terminal and sign in.": "Run `deepcode --plus` in a terminal and sign in."
+  "Run `deepcode --plus` in a terminal and sign in.": "Run `deepcode --plus` in a terminal and sign in.",
+  "In Conversations": "In Conversations",
+  "Indexing conversations…": "Indexing conversations…",
+  "Indexing…": "Indexing…",
+  "+{extraMatches} more": "+{extraMatches} more"
 }
