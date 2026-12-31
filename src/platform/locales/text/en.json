@@ -9412,6 +9412,8 @@
   "Automatic upload targets changed": "Automatic upload targets changed",
   "Settings changed on disk. Check the default server and groups in Deployment settings.": "Settings changed on disk. Check the default server and groups in Deployment settings.",
   "Could not load global servers. Reopen Settings to try again.": "Could not load global servers. Reopen Settings to try again.",
+  "Could not load the SSH configurations on {host}. Reopen Settings to try again.": "Could not load the SSH configurations on {host}. Reopen Settings to try again.",
+  "Remote Development and Tools › Start SSH Session connect from this computer. Data source tunnels, deployment servers and run targets of this project connect from {host}, with its own SSH configurations.": "Remote Development and Tools › Start SSH Session connect from this computer. Data source tunnels, deployment servers and run targets of this project connect from {host}, with its own SSH configurations.",
   "Global servers are available in every project unless a project server has the same name.": "Global servers are available in every project unless a project server has the same name.",
   "Server groups": "Server groups",
   "No server groups. Use Add › Server Group to create one.": "No server groups. Use Add › Server Group to create one.",

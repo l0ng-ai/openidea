@@ -189,6 +189,10 @@ describe("remote client settings", () => {
       undefined,
     );
   });
+  it("never writes the host's SSH configurations to this computer (#15775)", async () => {
+    await call(commands.settingsSet("global", "ssh.configs", "[]"));
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "settings_set")).toEqual([]);
+  });
   it("writes the backend idle timeout only on the remote host, regardless of MCP support", async () => {
     const args = { scope: "global", key: "remoteDevelopment.idleTimeoutMinutes", value: "45" };
     await call(commands.settingsSet("global", args.key, args.value));
