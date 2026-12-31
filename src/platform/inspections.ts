@@ -648,6 +648,10 @@ export const CSS_REDUNDANT_UNIT_INSPECTION = "builtin:css-redundant-unit";
 export const CSS_OVERWRITTEN_PROPERTY_PRODUCER = "css-overwritten-property";
 export const CSS_OVERWRITTEN_PROPERTY_INSPECTION = "builtin:css-overwritten-property";
 
+/** JetBrains' "Missing generic font family name" inspection (`features/analysis/cssGenericFontFamily.ts`). */
+export const CSS_GENERIC_FONT_FAMILY_PRODUCER = "css-generic-font-family";
+export const CSS_GENERIC_FONT_FAMILY_INSPECTION = "builtin:css-generic-font-family";
+
 /** IDEA's "Empty element content" inspection (`features/analysis/xmlEmptyTagBody.ts`). */
 export const XML_EMPTY_TAG_BODY_PRODUCER = "xml-empty-tag-body";
 export const XML_EMPTY_TAG_BODY_INSPECTION = "builtin:xml-empty-tag-body";
@@ -1941,6 +1945,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "HTML",
     description:
       "Reports an HTML element that takes a closing tag but is written self-closing, such as <div/>, <script/> or <iframe/>, because browsers ignore the slash and put what follows the tag inside the element. Void elements such as <br/> and <img/>, custom elements (tag names with a hyphen), namespaced names, content inside SVG or MathML, tags that have their closing tag, as in <div/>text</div>, and files in other languages are left alone. Alt+Enter offers 'Expand tag', rewriting <div/> as <div></div> and keeping the tag's attributes. The check reads only the syntax tree.",
+    defaultLevel: "warning",
+  },
+  {
+    id: CSS_GENERIC_FONT_FAMILY_INSPECTION,
+    suppressId: "CssNoGenericFontName",
+    producer: CSS_GENERIC_FONT_FAMILY_PRODUCER,
+    name: "Missing generic font family name",
+    group: "CSS",
+    description:
+      "Reports a 'font-family' or 'font' that names no generic font family, such as 'sans-serif', 'serif' or 'monospace', since the browser's default font shows where none of the listed fonts is installed. Values with variables or functions, '@font-face' and fonts of icons, symbols or emoji are left alone. There is no quick fix. CSS, Sass and Less files are checked, and the styles in HTML, Vue and Svelte files.",
     defaultLevel: "warning",
   },
   {
