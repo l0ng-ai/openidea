@@ -197,6 +197,16 @@ class SearchController {
     );
   });
 
+  it("keeps DTO properties whose names are inherited from Object.prototype", () => {
+    const file = parseSource(`record Payload(String constructor, Details details) {}
+class Details {
+  public int valueOf;
+  public boolean __proto__;
+}`);
+    const body = skeleton("Payload", (name) => file.classes.find((c) => c.name === name) ?? null);
+    expect(JSON.stringify(body)).toBe('{"constructor":"","details":{"valueOf":0,"__proto__":false}}');
+  });
+
   it("renders requests with path variables, query and JSON body", () => {
     const host = "http://localhost:8080";
     expect(renderRequest(byMethod(eps, "list"), { host })).toBe(
