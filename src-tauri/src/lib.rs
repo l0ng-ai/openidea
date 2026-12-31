@@ -389,6 +389,7 @@ pub fn run() {
                 if let Ok(project) = state.host.project(window.label()) {
                     project.agents.unsubscribe(window.label());
                 }
+                state.host.window_closed(window.label());
                 // Any window can be the one a plugin is asking, an auxiliary one included:
                 // without this its prompt survives the window and the plugin waits forever.
                 state.plugins.forget_client(window.label());
