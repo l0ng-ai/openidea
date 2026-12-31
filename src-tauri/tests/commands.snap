@@ -441,6 +441,7 @@ docker_container_stats                       trusted            project_host bin
 docker_container_stats_stream                trusted            project_host bindings async
 docker_container_top                         trusted            project_host bindings async
 docker_create                                trusted            project_host bindings async
+docker_detect                                always             project_host bindings async
 docker_devcontainer_set_limits               trusted            project_host bindings async
 docker_devcontainer_status                   trusted            project_host bindings async
 docker_disconnect                            always             project_host bindings async
@@ -458,6 +459,7 @@ docker_save_settings                         always             project_host bin
 docker_set_registry_password                 always             project_host bindings async
 docker_settings                              always             project_host bindings async
 docker_snapshot                              trusted            project_host bindings async
+docker_test                                  outside_restricted project_host bindings async
 docker_volume_sizes                          trusted            project_host bindings async
 dotnet_counters                              trusted            desktop      bindings async
 dotnet_gcdump                                trusted            desktop      bindings async

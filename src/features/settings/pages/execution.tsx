@@ -21,6 +21,7 @@ import { ToggleNumber } from "./workflowControls";
 import dataViewStyles from "./DebuggerDataViews.module.css";
 import styles from "./Workflow.module.css";
 
+const DockerSettings = lazyPage("build.docker", () => import("./DockerSettings").then((m) => m.DockerSettings));
 const CMakeProfiles = lazyPage("build.cmake", () => import("./cmake").then((m) => m.CMakeProfiles));
 const Toolchains = lazyPage("build.toolchains", () => import("./toolchains").then((m) => m.Toolchains));
 const GradlePage = lazyPage("build.gradle", () => import("../languages/LanguagePages").then((m) => m.GradlePage));
@@ -316,6 +317,25 @@ const BUILD_WINDOW_WHEN = [
 ];
 
 export const EXECUTION_PAGES: PageSpec[] = [
+  {
+    id: "build.docker",
+    title: "Docker",
+    group: BUILD_GROUP,
+    order: 366,
+    keywords: ["podman", "docker", "OPENIDEA_DOCKER"],
+    sections: [
+      {
+        options: [
+          {
+            kind: "custom",
+            label: "Container engine",
+            keywords: ["Auto", "Podman", "Executable", "Test"],
+            component: DockerSettings,
+          },
+        ],
+      },
+    ],
+  },
   {
     id: "build.compiler",
     title: "Compiler",
