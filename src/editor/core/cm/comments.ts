@@ -9,6 +9,7 @@ import {
   Prec,
   countColumn,
   type ChangeSpec,
+  type Line,
   type SelectionRange,
 } from "@codemirror/state";
 import type { Command, EditorView } from "@codemirror/view";
@@ -16,6 +17,7 @@ import { indentString, syntaxTree } from "@codemirror/language";
 import { tsxLanguage } from "@codemirror/lang-javascript";
 import type { SyntaxNode } from "@lezer/common";
 import { toggleBlockComment, toggleBlockCommentByLine, toggleComment } from "@codemirror/commands";
+import { indentAfter } from "./newline";
 import { offsetAtVisibleColumn, visibleColumn } from "./visibleColumn";
 
 /** Code Style › <Language> › Code Generation › Comment Code. */
@@ -201,6 +203,26 @@ export const commentLine: Command = (view) => {
   return true;
 };
 
+/** A line that ends the block above it. */
+const BLOCK_END = /^[ \t]*(?:[)\]}]|(?:end|fi|done|esac)\b(?!\s*[:=.(]))/;
+
+/**
+ * Where a comment on blank lines goes: with the code below them, as in IDEA, or where Enter puts code when
+ * the block ends there. Never left of the indent the first of them has already.
+ */
+function blankIndent(state: EditorState, startLine: number, endLine: number): number {
+  const { doc, tabSize } = state;
+  const indentOf = ({ text }: Line) => countColumn(text.slice(0, leadingWs(text)), tabSize);
+  const own = indentOf(doc.line(startLine));
+  let below = endLine + 1;
+  while (below <= doc.lines && !doc.line(below).text.trim()) below++;
+  if (below > doc.lines) return own;
+  let above = startLine - 1;
+  while (above >= 1 && !doc.line(above).text.trim()) above--;
+  if (above < 1 || !BLOCK_END.test(doc.line(below).text)) return Math.max(own, indentOf(doc.line(below)));
+  return Math.max(own, indentAfter(state, doc.line(above)) ?? indentOf(doc.line(above)));
+}
+
 /** Smallest indent of the non-blank lines, also no deeper than a line comment right above. */
 function minIndent(state: EditorState, startLine: number, endLine: number, token: string): number {
   const doc = state.doc;
@@ -215,12 +237,12 @@ function minIndent(state: EditorState, startLine: number, endLine: number, token
     }
   };
   scan(startLine, endLine);
-  if (min === null && startLine === endLine && startLine < doc.lines) scan(startLine + 1, startLine + 1);
+  min ??= blankIndent(state, startLine, endLine);
   if (startLine > 1) {
     const above = doc.line(startLine - 1).text;
-    if (startsLineComment(above.slice(leadingWs(above)), token)) min = Math.min(min ?? Infinity, indentOf(above));
+    if (startsLineComment(above.slice(leadingWs(above)), token)) min = Math.min(min, indentOf(above));
   }
-  return min ?? 0;
+  return min;
 }
 
 // --- Block comments ---------------------------------------------------------------

@@ -1908,6 +1908,17 @@ async fn full_sync_and_desync_recovery() {
     // A change that does not fit the tracked text forces a full resync from the source of truth.
     h.mgr.did_change(doc, 3, &[change(rng(7, 0, 7, 0), "zz")], &|| "truth".to_owned());
     eventually(|| full.docs.lock()[&uri] == "truth" && inc.docs.lock()[&uri] == "truth").await;
+
+    // A bulk edit with hundreds of changes (e.g. formatting a minified file) falls back to a
+    // full-text notification instead of replaying every edit through `DocText::apply`.
+    let many: Vec<AppliedChange> = (0..300).map(|i| change(rng(0, i, 0, i), "x")).collect();
+    let expected = format!("{}truth", "x".repeat(300));
+    h.mgr.did_change(doc, 4, &many, &|| expected.clone());
+    eventually(|| full.docs.lock()[&uri] == expected && inc.docs.lock()[&uri] == expected).await;
+    let inc_changes = inc.notified("textDocument/didChange");
+    let last = inc_changes.last().unwrap()["contentChanges"].as_array().unwrap();
+    assert_eq!(last.len(), 1);
+    assert!(last[0].get("range").is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -89,6 +89,8 @@ pub struct Project {
     pub(crate) library_files: crate::ops::library_files::Cache,
     pub(crate) library_classes: crate::ops::library_classes::Cache,
     pub(crate) library_roots: crate::ops::java::LibraryRootsCache,
+    /// The runs of run configurations, for the MCP run tools.
+    pub(crate) config_runs: Arc<crate::mcp::run::config_runs::ConfigRuns>,
     /// Undo stack of file move / rename refactorings.
     pub moves: FileMoves,
     /// Per refactoring in [`Self::moves`], where it put Git index entries: its undo moves only these back.
@@ -1570,6 +1572,7 @@ impl Host {
             library_files: Mutex::default(),
             library_classes: Mutex::default(),
             library_roots: Mutex::default(),
+            config_runs: Default::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,
@@ -2134,6 +2137,7 @@ impl Host {
             library_files: Mutex::default(),
             library_classes: Mutex::default(),
             library_roots: Mutex::default(),
+            config_runs: Default::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,
