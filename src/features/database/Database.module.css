@@ -1398,6 +1398,13 @@
 .headerFilterOn {
   color: var(--accent);
 }
+/* A status bar item without an action: a BarButton's text. */
+.gridPosition {
+  padding: 0 4px;
+  color: var(--fg-secondary);
+  font-size: var(--fs-chrome);
+  white-space: pre;
+}
 .filterPill {
   position: absolute;
   right: 12px;

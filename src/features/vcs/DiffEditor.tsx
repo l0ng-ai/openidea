@@ -2257,9 +2257,9 @@ function TwoPaneDiff({
     e.stopPropagation();
   };
 
-  // In the diff dialog the global Find would open the bar of the editor tab behind it: keep the keys here.
+  // Keep Find in the diff: the dialog would search the tab behind it, and Git Log would open Go to Ref.
   useEffect(() => {
-    if (!data.embedded) return;
+    if (!data.embedded && !rootRef.current?.closest("[data-git-log]")) return;
     return registerKeyClaim((e, stroke) => {
       if (!(e.target instanceof Node) || !rootRef.current?.contains(e.target)) return false;
       return ["find.inFile", "find.replaceInFile", "find.next", "find.previous"].some((id) =>

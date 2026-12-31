@@ -3,6 +3,7 @@
  * `application.properties` / `application.yml`, `{var}` → `{{var}}`, query
  * parameters, headers and a JSON skeleton of the `@RequestBody` type.
  */
+import { propertiesEntry } from "@/editor/core/copyReference";
 import type { Endpoint } from "./endpoints";
 import { allClasses, parseSource, type ClassDecl, type SourceFile } from "./source";
 
@@ -31,10 +32,10 @@ export function parseProperties(text: string): Map<string, string> {
       continue;
     }
     while (continues(line) && i + 1 < lines.length) line = line.slice(0, -1) + lines[++i]!.trimStart();
-    const m = /^((?:\\.|[^=:\s])+)\s*[=:\s]\s*(.*)$/.exec(line);
-    if (!m) continue;
-    const key = m[1]!.replace(/\\(.)/g, "$1");
-    if (!earlier?.has(key)) out.set(key, m[2]!.trim());
+    const entry = propertiesEntry(line);
+    // The generated request URL must stay on a single line after decoding escapes.
+    if (entry?.value == null || /[\r\n]/.test(entry.value) || earlier?.has(entry.key)) continue;
+    out.set(entry.key, entry.value.trim());
   }
   return out;
 }
@@ -297,7 +298,7 @@ export async function findHost(
   const profiles = (active ?? (spring ? (setting("spring.profiles.default") ?? "default") : ""))
     .split(",")
     .map((p) => p.trim())
-    .filter((p) => /^[\w.-]+$/.test(p))
+    .filter((p) => /^[\p{L}\p{Nd}_.+@-]+$/u.test(p))
     .reverse();
   const profiled = await read(profiles.flatMap((p) => configCandidates(sourcePath, projectRoot, p)));
   return hostFromConfig([...profiled, ...base]);

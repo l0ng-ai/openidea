@@ -653,6 +653,17 @@ describe("editable result grid", () => {
     expect(screen.getByRole("button", { name: "Submit" }).hasAttribute("disabled")).toBe(true);
     expect(backend.applyEdits).not.toHaveBeenCalled();
   });
+
+  it("takes nothing from the table for a computed column that is named like one of its columns", async () => {
+    show("SELECT id, length(name) AS name FROM users", [{ name: "id" }, { name: "name" }], [["1", "3"]]);
+    backend.details.mockResolvedValue({
+      status: "ok",
+      data: { ...details, columns: [details.columns[0]!, { ...details.columns[1]!, dataType: "varchar(20)" }] },
+    });
+    await act(async () => render(<ResultsView />));
+    const types = screen.getAllByRole("columnheader").flatMap((h) => h.title.split("\n")[0] || []);
+    expect(types).toEqual(["id: int4", "name: text"]);
+  });
 });
 
 describe("pasting Copy as INSERT into result rows", () => {

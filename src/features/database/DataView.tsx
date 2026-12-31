@@ -49,6 +49,7 @@ import {
   type GridRange,
 } from "./Grid";
 import type { Cell } from "./model";
+import { columnIcon } from "./nodes";
 import {
   AGGREGATE_ROWS,
   aggregateText,
@@ -446,6 +447,7 @@ export function DataView(props: DataViewProps) {
     return base.filter((r) => rowMatches(r, columns.length, shownValue, test));
   }, [shaped, test, search.filterRows, rowCount, columns.length, shownValue]);
   const at = (r: number) => (order ? order[r]! : r);
+  const displayedValue = useCallback((r: number, c: number) => value(order ? order[r]! : r, c), [value, order]);
   const { revealCell } = props;
   const gridReveal = useMemo(() => {
     if (!revealCell) return null;
@@ -594,7 +596,7 @@ export function DataView(props: DataViewProps) {
             aria-label={props["aria-label"]}
             columns={columns}
             rowCount={shown}
-            value={(r, c) => value(at(r), c)}
+            value={displayedValue}
             loadedValue={value}
             loadedRowCount={rowCount}
             truncated={props.truncated && ((r, c) => props.truncated!(at(r), c))}
@@ -624,6 +626,7 @@ export function DataView(props: DataViewProps) {
             rowNumber={(r) => (props.firstRowNumber ?? 1) + at(r)}
             loadedRow={at}
             onSelectionChange={setRange}
+            onShowAggregates={() => onPanelChange("aggregates")}
             onFilter={(col, anchor) => setFilterAt({ col, anchor })}
             filtered={(col) => filter.has(col)}
             initialScrollLeft={props.initialScrollLeft}
@@ -1003,7 +1006,7 @@ function RecordField(props: {
     <>
       <label className={styles.recordField}>
         <span className={styles.recordLabel}>
-          <Icon name={c.primaryKey ? "db-column-key" : c.foreignKey ? "db-column-fk" : "db-column"} size={16} />
+          <Icon name={columnIcon(c)} size={16} />
           {c.name}
           {c.type && c.type !== "NULL" && <span className={styles.treeType}>{c.type}</span>}
         </span>

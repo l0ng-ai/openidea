@@ -1139,6 +1139,11 @@ impl Peer {
         self.inner.write_timed_out.load(Ordering::Acquire)
     }
 
+    /// Whether a request sent to the peer has no answer yet.
+    pub fn awaits_reply(&self) -> bool {
+        !self.inner.pending.lock().is_empty()
+    }
+
     /// OS process id when this peer owns (or wraps) a local child process.
     pub fn pid(&self) -> Option<u32> {
         let pid = self.inner.pid.load(Ordering::Acquire);

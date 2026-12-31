@@ -50,7 +50,7 @@ import {
   splitTarget,
   targetOf,
 } from "./model";
-import { isTable } from "./nodes";
+import { columnIcon, isTable } from "./nodes";
 import { runsSql } from "./objects";
 import { loadSavedCatalog, offerIntrospection } from "./introspection";
 import { analyze, templateContexts } from "./sql/analyze";
@@ -857,7 +857,7 @@ const ICONS: Record<CandidateKind, string | null> = {
 
 function iconOf(c: SqlCandidate): string | null {
   if (c.kind !== "column") return ICONS[c.kind];
-  return c.primaryKey ? "db-column-key" : c.foreignKey ? "db-column-fk" : "db-column";
+  return columnIcon(c);
 }
 
 function docNode(text: string): Node {

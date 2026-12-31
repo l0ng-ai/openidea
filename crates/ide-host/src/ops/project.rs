@@ -119,6 +119,12 @@ pub fn project_current(host: &Host, window: &str) -> Option<ProjectInfo> {
     host.project(window).ok().filter(|p| !p.light).map(|p| info(&p))
 }
 
+/// A local image in the project to use when no custom icon is set, as a data URL.
+#[command(trust = always)]
+pub async fn project_detect_icon(root: PathBuf) -> IdeResult<Option<String>> {
+    super::blocking_value(move || ide_workspace::project_icon::detect(&root)).await
+}
+
 /// Whether another window (a desktop window, a paired phone) shows this window's project too:
 /// leaving it then stops none of its processes or agent tasks.
 #[command(trust = always)]
@@ -1125,6 +1131,7 @@ ide_command::domain!(
     gh_set_project_account,
     open_project,
     project_current,
+    project_detect_icon,
     project_roots,
     project_shared,
     project_trust_list,

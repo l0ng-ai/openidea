@@ -89,6 +89,8 @@ pub struct Project {
     pub(crate) library_files: crate::ops::library_files::Cache,
     pub(crate) library_classes: crate::ops::library_classes::Cache,
     pub(crate) library_roots: crate::ops::java::LibraryRootsCache,
+    /// The runs of run configurations, for the MCP run tools.
+    pub(crate) config_runs: Arc<crate::mcp::run::config_runs::ConfigRuns>,
     /// Undo stack of file move / rename refactorings.
     pub moves: FileMoves,
     /// Per refactoring in [`Self::moves`], where it put Git index entries: its undo moves only these back.
@@ -685,6 +687,14 @@ impl Host {
         }
         {
             let settings = settings.clone();
+            lsp.stop_idle_servers_after(move || {
+                let general = settings.effective().general.clone();
+                let minutes = u64::from(general.stop_idle_language_servers_minutes.max(1));
+                general.stop_idle_language_servers.then(|| std::time::Duration::from_secs(minutes * 60))
+            });
+        }
+        {
+            let settings = settings.clone();
             let data_dir = self.local_data_dir.clone();
             let root = root.to_path_buf();
             lsp.set_servers_hook(Box::new(move |language, defined| {
@@ -875,11 +885,19 @@ impl Host {
         lsp.set_java_workspace_projects(workspace_projects(&root));
         lsp.set_java_source_attachments(crate::ops::lsp::load_java_source_attachments(&build_cache));
         let settings = Arc::new(settings);
+        let linked_maven_builds = Arc::new(LinkedMavenBuilds {
+            root: root.clone(),
+            settings: settings.clone(),
+            detected_roots: detected_roots.clone(),
+            external_roots: external_roots.clone(),
+            member_excludes: member_excludes.clone(),
+            found: Mutex::new(None),
+        });
         {
-            let settings = settings.clone();
+            let (settings, linked) = (settings.clone(), linked_maven_builds.clone());
             // Workspace members have independent settings.
             lsp.set_jdtls_shared_hook(Box::new(move || {
-                !is_workspace && settings.effective().languages.java.jdtls_shared
+                !is_workspace && (settings.effective().languages.java.jdtls_shared || linked.found())
             }));
         }
         self.configure_language_servers(
@@ -1002,6 +1020,7 @@ impl Host {
             let runtime = self.runtime.clone();
             let lsp = lsp.clone();
             let trusted = trusted.clone();
+            let linked_maven_builds = linked_maven_builds.clone();
             let trust_store = self.trust.clone();
             let build_cache = build_cache.clone();
             let notify_watch_exhausted = notify_watch_exhausted.clone();
@@ -1044,6 +1063,11 @@ impl Host {
                         || batch.modified.iter().any(|p| ide_build::maven::is_load_input_path(p))
                     {
                         ide_build::maven::invalidate_loads(&root);
+                    }
+                    if changed.iter().chain(&batch.removed).any(|p| ide_build::maven::is_load_input_path(p))
+                        && linked_maven_builds.changed()
+                    {
+                        lsp.reconfigure_soon();
                     }
                     let (ignored, ignored_gone) = ignored_changes(batch);
                     index.ignore_rules_changed(&batch.ignore_rules);
@@ -1548,6 +1572,7 @@ impl Host {
             library_files: Mutex::default(),
             library_classes: Mutex::default(),
             library_roots: Mutex::default(),
+            config_runs: Default::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,
@@ -2112,6 +2137,7 @@ impl Host {
             library_files: Mutex::default(),
             library_classes: Mutex::default(),
             library_roots: Mutex::default(),
+            config_runs: Default::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,
@@ -3790,6 +3816,47 @@ fn linked_java_builds(root: &Path, java: &ide_core::settings::JavaSettings, excl
     }
     linked.extend(gradle);
     linked
+}
+
+/// Whether the project's Maven builds without a common parent depend on each other: one jdtls then
+/// imports them all, since separate ones see each other's modules only as jars.
+struct LinkedMavenBuilds {
+    root: PathBuf,
+    settings: Arc<SettingsStore>,
+    detected_roots: Arc<RwLock<Vec<SourceFolder>>>,
+    external_roots: Arc<RwLock<Vec<SourceFolder>>>,
+    member_excludes: MemberExcludes,
+    /// `None` until a Java language server asks.
+    found: Mutex<Option<bool>>,
+}
+
+impl LinkedMavenBuilds {
+    fn found(&self) -> bool {
+        *self.found.lock().get_or_insert_with(|| self.look())
+    }
+
+    /// Looks again after a POM changed; whether the answer did.
+    fn changed(&self) -> bool {
+        let mut found = self.found.lock();
+        let Some(before) = *found else { return false };
+        let now = self.look();
+        *found = Some(now);
+        now != before
+    }
+
+    fn look(&self) -> bool {
+        let settings = self.settings.effective();
+        let (detected, external, members) = (
+            self.detected_roots.read().clone(),
+            self.external_roots.read().clone(),
+            self.member_excludes.read().clone(),
+        );
+        let matcher =
+            ide_vfs::ExcludeMatcher::new(&project_exclude_globs(&self.root, &settings, &detected, &external, &members));
+        ide_build::maven::builds_use_each_other(&self.root, &settings.languages.java.maven, |dir| {
+            dir.strip_prefix(&self.root).is_ok_and(|rel| matcher.is_excluded(rel))
+        })
+    }
 }
 
 /// The projects of the workspace window at `root`, whether it is a container or the opened
