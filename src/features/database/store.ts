@@ -333,6 +333,8 @@ export type DialogState =
   | { kind: "dropDatabase"; id: string; databases: string[] }
   /** Modify Table (`table` null: New › Table); `focusColumn` selects a column, `addColumn` starts a new one. */
   | { kind: "modifyTable"; id: string; schema: string; table: string | null; focusColumn?: string; addColumn?: boolean }
+  /** New › Virtual Foreign Key of a table; `column` is the one it was opened on. */
+  | { kind: "virtualKey"; id: string; schema: string; table: string; column?: string }
   /** Quick Documentation of a tree node, shown at `anchor` (client coordinates). */
   | { kind: "quickDoc"; node: DbNode; anchor: { x: number; y: number } }
   | { kind: "password"; source: DataSource; resolve: (ok: boolean) => void }
@@ -607,7 +609,7 @@ export const tablesKey = (id: string, schema: string, catalog?: string) => catal
 export const detailsKey = (id: string, schema: string, table: string, catalog?: string) =>
   catalogKey(`${id}\u0000${schema}\u0000${table}`, catalog);
 
-function message(e: unknown): string {
+export function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
