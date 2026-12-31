@@ -139,6 +139,16 @@ impl Discovery {
         out.retain(|d| ide_core::process::process_alive(d.pid));
         out
     }
+
+    /// The server of another process that runs for `path`. Connects to it, so call it from a
+    /// blocking context.
+    pub fn elsewhere(path: &Path) -> Option<Self> {
+        Self::elsewhere_than(path, std::process::id())
+    }
+
+    fn elsewhere_than(path: &Path, pid: u32) -> Option<Self> {
+        Self::candidates(path).into_iter().find(|d| d.pid != pid && d.running())
+    }
 }
 
 fn servers_dir(path: &Path) -> Option<PathBuf> {
@@ -243,6 +253,34 @@ mod tests {
         running.write(&path).unwrap();
         assert_eq!(Discovery::candidates(&path), [running]);
         assert_eq!(sibling_entry_files(&path).len(), 1, "the entry of the ended process is removed");
+    }
+
+    #[test]
+    fn only_a_running_server_of_another_process_is_elsewhere() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = discovery_path(tmp.path());
+        let (ours, another) = (std::process::id(), std::process::id().wrapping_add(1));
+        assert_eq!(Discovery::elsewhere_than(&path, another), None, "no server at all");
+        let listener = std::net::TcpListener::bind((loopback(), 0)).unwrap();
+        let running = Discovery {
+            address: loopback(),
+            port: listener.local_addr().unwrap().port(),
+            token: "t".into(),
+            pid: ours,
+            version: "0.1.0".into(),
+        };
+        running.write(&path).unwrap();
+        // The test's own process stands in for the other one.
+        assert_eq!(Discovery::elsewhere_than(&path, another), Some(running.clone()));
+        assert_eq!(Discovery::elsewhere(&path), None, "this process's own server");
+        // It crashed, and its process id went to a program that does not listen there.
+        drop(listener);
+        assert_eq!(Discovery::elsewhere_than(&path, another), None);
+        // It crashed, and its port went to another program. No process has this id.
+        let taken = std::net::TcpListener::bind((loopback(), 0)).unwrap();
+        let crashed = Discovery { port: taken.local_addr().unwrap().port(), pid: u32::MAX - 1, ..running };
+        crashed.write(&path).unwrap();
+        assert_eq!(Discovery::elsewhere(&path), None);
     }
 
     #[test]

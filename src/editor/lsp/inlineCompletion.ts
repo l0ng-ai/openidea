@@ -81,7 +81,12 @@ export const ghostField = StateField.define<Ghost | null>({
       else if (e.is(cycleGhost) && value && value.items.length > 1)
         value = { ...value, index: (value.index + e.value + value.items.length) % value.items.length };
     }
-    if (!value) return null;
+    // Lookup-only updates and late inline responses can both leave the document unchanged.
+    if (!value || completionStatus(tr.state) === "active") return null;
+    // A deletion invalidates the suggestion at once: the typed prefix shrank,
+    // so the shown text would re-insert characters that are no longer in the
+    // document. The plugin schedules a fresh request for the shorter prefix.
+    if (tr.docChanged && tr.isUserEvent("delete")) return null;
     let items = value.items;
     if (tr.docChanged)
       items = items.map((s) => ({
@@ -90,7 +95,6 @@ export const ghostField = StateField.define<Ghost | null>({
         to: Math.max(tr.changes.mapPos(s.to, 1), tr.changes.mapPos(s.from, -1)),
       }));
     if (!tr.docChanged && !tr.selection && items === value.items) return value;
-    if (completionStatus(tr.state) === "active") return null;
     const current = items[value.index];
     const valid = items.filter((s) => stillValid(tr.state, s));
     if (!valid.length) return null;
@@ -196,7 +200,15 @@ function publish(view: EditorView) {
 }
 
 const typedChange = (u: ViewUpdate) =>
-  u.transactions.some((tr) => tr.isUserEvent("input.type") || tr.isUserEvent("delete"));
+  u.transactions.some(
+    (tr) =>
+      tr.isUserEvent("input.type") ||
+      tr.isUserEvent("delete") ||
+      // Enter / smart newline and (multi-line) paste also end a typing
+      // session worth a suggestion. Accepting a ghost (`input.complete`)
+      // and other commands must not fire another request.
+      (tr.isUserEvent("input") && !tr.isUserEvent("input.type") && !tr.isUserEvent("input.complete")),
+  );
 
 const inlinePlugin = ViewPlugin.fromClass(
   class {

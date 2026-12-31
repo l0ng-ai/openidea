@@ -70,6 +70,7 @@ pub struct Settings {
     /// Tools › SSH Configurations.
     pub ssh: SshSettings,
     pub remote_development: RemoteDevelopmentSettings,
+    pub docker: DockerCliSettings,
     /// Build, Execution, Deployment › Deployment.
     pub deployment: DeploymentSettings,
     /// Build, Execution, Deployment › Run Targets.
@@ -118,8 +119,10 @@ pub struct AgentSettings {
     pub show_claude_status_line: bool,
     /// Streaming text is revealed at a steady pace rather than chunk by chunk.
     pub smooth_text: bool,
-    /// Conversations and the composer expand to the full width of the pane instead of staying in a centred column.
-    pub fit_window_width: bool,
+    /// How wide the column of conversations and the composer is.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = ConversationWidth)]
+    pub conversation_width: ConversationWidth,
     /// The prompt shows the Optimize Prompt button left of Send.
     pub optimize_prompt_button: bool,
     /// The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation).
@@ -244,7 +247,7 @@ impl Default for AgentSettings {
             show_cost: false,
             show_claude_status_line: false,
             smooth_text: true,
-            fit_window_width: false,
+            conversation_width: ConversationWidth::Normal,
             optimize_prompt_button: true,
             dictation_button: true,
             read_aloud_voice: String::new(),
@@ -671,6 +674,19 @@ where
         .collect())
 }
 
+/// How wide the column of a conversation is, in a pane with room for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ConversationWidth {
+    /// `--agent-conversation-width`.
+    #[default]
+    Normal,
+    /// `--agent-conversation-width-wide`.
+    Wide,
+    /// The whole pane.
+    Full,
+}
+
 /// How the agent's reasoning shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -809,6 +825,9 @@ pub enum McpBackgroundProjects {
 pub struct McpServerSettings {
     /// Serve the tools on [`Self::address`] while the IDE runs.
     pub enabled: bool,
+    /// Let `claude` in a terminal connect to the project's window: its edits open in the diff viewer
+    /// and it sees the selection. Independent of [`Self::enabled`].
+    pub claude_code_ide: bool,
     /// Run the tools that change the project or start processes without asking first
     /// (IDEA's brave mode). Read from the IDE's own settings only, never a project's.
     pub run_without_confirmation: bool,
@@ -867,6 +886,7 @@ impl Default for McpServerSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            claude_code_ide: true,
             run_without_confirmation: false,
             agent_tab_limit: 1,
             agent_archive_limit: 999,
@@ -1310,6 +1330,7 @@ impl Default for Settings {
             inspections: InspectionSettings::default(),
             spelling: SpellingSettings::default(),
             ssh: SshSettings::default(),
+            docker: DockerCliSettings::default(),
             remote_development: RemoteDevelopmentSettings::default(),
             deployment: DeploymentSettings::default(),
             run_targets: Vec::new(),
@@ -1998,6 +2019,8 @@ pub struct EditorSettings {
     pub font_weight: u16,
     /// Typography Settings › Bold font weight: wherever the editor renders bold.
     pub bold_font_weight: u16,
+    /// Editor › Font › Round character width to whole pixels (IDEA's integer font metrics).
+    pub whole_pixel_width: bool,
     pub general: EditorGeneralSettings,
     pub appearance: EditorAppearanceSettings,
     pub breadcrumbs: BreadcrumbsSettings,
@@ -2059,6 +2082,7 @@ impl Default for EditorSettings {
             fallback_font: String::new(),
             font_weight: 400,
             bold_font_weight: 700,
+            whole_pixel_width: false,
             general: EditorGeneralSettings::default(),
             appearance: EditorAppearanceSettings::default(),
             breadcrumbs: BreadcrumbsSettings::default(),
@@ -2734,6 +2758,7 @@ pub struct JavaSettings {
     /// (VS Code's `java.jdt.ls.vmargs`).
     pub jdtls_vm_args: String,
     /// Share one JDT LS across builds in an ordinary project window; other windows remain separate.
+    /// Maven builds that depend on each other share one either way.
     pub jdtls_shared: bool,
     /// JDK homes added by hand (Platform Settings › SDKs › Add JDK from Disk…), listed with the
     /// detected ones.
@@ -2902,7 +2927,11 @@ impl MavenSettings {
     /// Anything else is dropped: a bad `-T` would make every Maven run fail.
     pub fn thread_count(&self) -> Option<&str> {
         let value = self.threads.trim();
-        let number = value.strip_suffix('C').unwrap_or(value);
+        let Some(number) = value.strip_suffix('C') else {
+            // Maven parses a fixed thread count with Integer.parseInt.
+            let valid = value.bytes().all(|b| b.is_ascii_digit()) && value.parse::<i32>().is_ok_and(|n| n > 0);
+            return valid.then_some(value);
+        };
         let mut decimal = number.split('.');
         let well_formed = number.parse::<f64>().is_ok_and(|n| n > 0.0)
             && decimal.clone().count() <= 2
@@ -3772,15 +3801,14 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"agents":{"showCost":true,"foldTurns":true}}"#).unwrap();
         assert!(old.agents.show_cost);
         assert!(old.agents.show_context_usage && old.agents.show_work_time && old.agents.show_usage_limits);
-        assert!(!old.agents.fit_window_width);
+        assert_eq!(old.agents.conversation_width, ConversationWidth::Normal);
         assert!(!Settings::default().agents.show_cost);
-        assert!(!Settings::default().agents.fit_window_width);
         let mut settings = Settings::default();
         settings.agents.show_usage_limits = false;
-        settings.agents.fit_window_width = true;
+        settings.agents.conversation_width = ConversationWidth::Wide;
         let json = serde_json::to_value(&settings).unwrap();
         assert_eq!(json["agents"]["showUsageLimits"], false);
-        assert_eq!(json["agents"]["fitWindowWidth"], true);
+        assert_eq!(json["agents"]["conversationWidth"], "wide");
         let restored: Settings = serde_json::from_value(json).unwrap();
         assert_eq!(restored.agents, settings.agents);
     }
@@ -3838,6 +3866,15 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"editor":{"fontWeight":300,"boldFontWeight":600}}"#).unwrap();
         assert_eq!((s.editor.font_weight, s.editor.bold_font_weight), (300, 600));
         assert_eq!(s.editor.font_size, 13.0);
+    }
+
+    #[test]
+    fn whole_pixel_character_width_defaults_off_and_round_trips() {
+        let json = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(json["editor"]["wholePixelWidth"], false);
+        let s: Settings = serde_json::from_str(r#"{"editor":{"wholePixelWidth":true}}"#).unwrap();
+        assert!(s.editor.whole_pixel_width);
+        assert_eq!(serde_json::to_value(s).unwrap()["editor"]["wholePixelWidth"], true);
     }
 
     #[test]
@@ -4145,12 +4182,16 @@ mod maven_linkage_tests {
         // A thread count, and a core multiplier whose fraction may be decimal.
         assert_eq!(threads("4").as_deref(), Some("4"));
         assert_eq!(threads(" 2 ").as_deref(), Some("2"));
+        assert_eq!(threads("2147483647").as_deref(), Some("2147483647"));
         assert_eq!(threads("1C").as_deref(), Some("1C"));
         assert_eq!(threads("2.0C").as_deref(), Some("2.0C"));
         assert_eq!(threads("0.5C").as_deref(), Some("0.5C"));
         // Everything else a `-T` would make every Maven run reject is dropped.
         assert_eq!(threads("abc").as_deref(), None);
         assert_eq!(threads("4x").as_deref(), None);
+        assert_eq!(threads("2.5").as_deref(), None);
+        assert_eq!(threads("2.0").as_deref(), None);
+        assert_eq!(threads("2147483648").as_deref(), None);
         assert_eq!(threads("0").as_deref(), None);
         assert_eq!(threads("-4").as_deref(), None);
         assert_eq!(threads("1e3").as_deref(), None);

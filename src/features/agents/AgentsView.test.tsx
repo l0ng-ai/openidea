@@ -3,6 +3,8 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@te
 import type { AgentSubagentSummary, AgentTask } from "@/bindings";
 import * as actions from "@/platform/actions";
 import { registerActions } from "@/platform/actions";
+import { commands } from "@/platform/ipc";
+import { useConversationJump } from "./historySearch";
 import { getContext, setContext } from "@/platform/context";
 import { EDITOR_TAB_MIME, type EditorInput } from "@/workbench/contributions";
 import { ask, confirm, showError } from "@/workbench/messages";
@@ -1373,6 +1375,78 @@ it("uses the shared pinned, custom and status order on the phone, and finds filt
   fireEvent.change(screen.getByLabelText("Search tasks"), { target: { value: "auto-1" } });
   expect(screen.getAllByRole("listitem")).toHaveLength(1);
   expect(screen.getByRole("listitem")).toHaveTextContent("auto-1");
+});
+
+describe("searching past conversations", () => {
+  const found = {
+    taskId: "two",
+    matchCount: 5,
+    topHits: [
+      {
+        subagentId: "sub-9",
+        entryIndex: 14,
+        kind: "agent" as const,
+        snippet: "Updated retry_backoff_ms to 500ms",
+        highlights: [{ start: 14, end: 21 }],
+      },
+    ],
+  };
+  const answer = (results: (typeof found)[], indexing = false) =>
+    vi.spyOn(commands, "agentSearchHistory").mockResolvedValue({ status: "ok", data: { indexing, results } });
+  const seed = () =>
+    useAgents.setState({
+      loaded: true,
+      tasks: new Map([
+        ["one", { ...task("one"), title: "Deployment checklist" }],
+        ["two", { ...task("two", "archived"), title: "Auth cleanup" }],
+      ]),
+      unread: new Set(),
+      organize: { groups: [], groupOf: {}, pinned: [] },
+    });
+  const type = (value: string) => fireEvent.change(screen.getByLabelText("Search tasks"), { target: { value } });
+  const jumped = { task: "two", subagent: "sub-9", entryIndex: 14 };
+
+  beforeEach(() => {
+    vi.spyOn(commands, "cancelRequest").mockResolvedValue(undefined as never);
+    seed();
+  });
+  afterEach(() => {
+    useConversationJump.setState({ jump: null, queries: {} });
+    vi.restoreAllMocks();
+  });
+
+  it("lists the messages below their task and opens the one clicked", async () => {
+    const search = answer([found, { ...found, taskId: "deleted" }]);
+    render(<AgentsView />);
+    type("backoff");
+    await screen.findByText("In Conversations");
+    expect(search).toHaveBeenCalledWith(expect.any(Number), "backoff", 30);
+    expect(screen.getByText("Auth cleanup")).toBeInTheDocument();
+    expect(screen.getByText("+4 more")).toBeInTheDocument();
+    const row = screen.getAllByRole("treeitem").find((item) => item.textContent?.includes("Updated retry_"))!;
+    expect([...row.querySelectorAll("mark")].map((m) => m.textContent).join("")).toBe("backoff");
+
+    fireEvent.click(row);
+    expect(openTask).toHaveBeenCalledWith("two", { focus: false });
+    expect(useConversationJump.getState()).toMatchObject({ jump: jumped, queries: { two: "backoff" } });
+  });
+
+  it("shows matching titles at once, and that conversations are still being indexed", async () => {
+    answer([], true);
+    render(<AgentsView />);
+    type("deploy");
+    expect(treeRows().some((text) => text.includes("Deployment checklist"))).toBe(true);
+    expect(await screen.findByText("Indexing…")).toBeInTheDocument();
+  });
+
+  it("opens a message from the phone's task list", async () => {
+    answer([found]);
+    const { AgentsPhone } = await import("./AgentsPhone");
+    render(<AgentsPhone />);
+    type("backoff");
+    fireEvent.click(await screen.findByRole("button", { name: /Updated retry_backoff_ms/ }));
+    expect(useConversationJump.getState().jump).toMatchObject(jumped);
+  });
 });
 
 const subagent = (id: string, overrides: Partial<AgentSubagentSummary> = {}): AgentSubagentSummary => ({

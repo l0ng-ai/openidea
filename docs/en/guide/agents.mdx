@@ -15,6 +15,7 @@ These agents are built in. Use **Install CLI** in [Coding Agents](#manage-agents
 | ------------------ | --------------------------- | --------------------- |
 | Claude Code        | `claude`                    | `claude`              |
 | Codex              | `codex app-server`          | `codex login`         |
+| Deep Code          | `deepcode acp`              | `deepcode --plus`     |
 | Gemini CLI         | `gemini --experimental-acp` | `gemini`              |
 | GitHub Copilot     | `copilot --acp`             | `copilot login`       |
 | Cursor             | `cursor-agent acp`          | `cursor-agent login`  |
@@ -131,6 +132,8 @@ Click **Show changes** in the task header to list the files the task changed. A 
 
 For a task in the project's own checkout, each file it can still roll back has **Rollback…** and **Keep** in the header of its diff. **Keep** folds the file, checks it off in the list and goes to the next file you haven't answered; it writes nothing. A folded file is shown first, as only what you can see is kept. **Undo Keep** takes it back. When an agent edits a kept file again, the file is unanswered again. The answers last until the task's last **Changes** tab is closed. With [Review edits in the editor](#review-edits-in-the-editor) on, **Keep** here and **Keep File** in the editor are the same answer: a file kept in one place is kept in the other. That answer can't be taken back, so there is no **Undo Keep** then.
 
+In a worktree task the button is **Accept…** instead of **Keep**: after a confirmation it copies that file into the local checkout, uncommitted, and goes to the next file. Copying brings over everything the task changed in the file, so the button is only where the diff shows all of that: not on the files of a commit, nor on a file that an earlier commit, or in **Last Turn** an earlier turn, changed too, nor on one that already had uncommitted changes when the task started in an existing worktree. To go through the committed files too, choose **Whole Task** and turn off **Commit** under **Group By** in the view options. A file is **Accepted** while the worktree and the local checkout have the same version of it, so an edit on either side brings the button back. **Undo Accept** takes back everything you accepted from the task, not only the last file. A file you changed yourself in the local checkout, or have open with unsaved edits, is left alone and the message says why.
+
 Drag the pane's left edge to resize it. The width applies to every task and is remembered across restarts.
 
 #### Review edits in the editor
@@ -210,7 +213,7 @@ When **Claude Code** is signed in, **Sign In** shows the account its sessions us
 
 For **GitHub Copilot**, **Sign In › GitHub account** selects which GitHub account's Copilot subscription is used for AI model requests—either Copilot CLI's own default login (**Sign In…**) or any account signed into GitHub CLI (**Add account…**). When an agent or `gh` prints an OAuth device verification code during in-IDE sign-in (including on remote hosts), the sign-in dialog surfaces the one-time code above the terminal with **Copy** and **Copy Code & Open Browser** so you can authorize in your local browser in one click. **New Tasks** model options load automatically for the selected authenticated account, and **Apply** / **OK** saves the selection for new sessions.
 
-Click the context ring in the message box to open **Session Info**. The ring shows how much of this conversation’s context window is in use. If the agent reports subscription limits, the popover shows them separately with their reset times.
+Click the context ring in the message box to open **Session Info**. The ring shows how much of this conversation’s context window is in use. If the agent reports subscription limits, the popover shows them separately with their reset times. For Claude Code, Codex and GitHub Copilot it also shows the account the session is signed in to.
 
 Claude Code, Codex and GitHub Copilot can update limits during a session. When you open **Session Info**, OpenIDEA can also check limits for local Cursor, Gemini CLI, Kimi CLI, OpenCode, Antigravity, Hermes, OMP and Jcode sessions using the agent’s existing login or usage command. macOS may ask for access to Cursor’s Keychain entry. Remote sessions never use your local login.
 

@@ -72,7 +72,7 @@ The data source dialog has a name, an optional **Color:** (tints the tree and co
   <Accordion title="General">
     **Driver:**, **Host:**, **Port:**, **User:**, **Password:** with **Save password**, **Database:** and **URL:**. Editing the URL fills in the fields, and the other way round. Set **Connection type:** to **URL only** to connect with the URL alone. For SQLite there is a **File:** field instead; the file must exist.
 
-    **Test Connection** shows the server version or the error.
+    **Test Connection** shows the server version or the error. After it succeeds on MySQL, MariaDB, PostgreSQL or SQL Server, choose a database with the list button beside **Database:** (`Alt+↓`), or keep typing a name yourself. There is no list with **URL only**, a password file or an external tunnel.
 
   </Accordion>
   <Accordion title="Options">
@@ -103,13 +103,13 @@ The data source dialog has a name, an optional **Color:** (tints the tree and co
 - Data source folders: `.openidea/data-source-folders.toml` in the project; folders that hold a global data source are also saved in `data-source-folders.toml` in the IDE's data directory and shared by every project. Each file lists only its own data sources.
 - Global data sources: `data-sources.toml` in the IDE's data directory (see [Data directories](/en/reference/data-directories)).
 - You can edit these files by hand or have a coding agent edit them while the project is open: the Database tool window picks up the change, and connections of data sources whose settings changed or that were removed are closed.
-- Passwords are never written to these files. Saved passwords go to the OS credential store (Keychain, Windows Credential Manager or Secret Service). Unsaved ones are kept in memory for the session; OpenIDEA asks for them when it connects.
+- Passwords are never written to these files. Saved passwords go to the OS credential store (Keychain, Windows Credential Manager or Secret Service); in a remote window whose host has none, to this computer's, except for a dev container, where they are kept in memory for the session. Unsaved ones are kept in memory for the session; OpenIDEA asks for them when it connects.
 
 A project that has a JetBrains `.idea/dataSources.xml` offers its data sources when it opens: **Import** adds the ones this project doesn't have yet as project data sources (user names from `.idea/dataSources.local.xml`, `$PROJECT_DIR$` paths resolved). Passwords stay in the JetBrains credential store, so OpenIDEA asks for each one at the first connection. **Ignore** stops offering those sources for this project.
 
 ## Browse the database
 
-The tree shows data source › database (PostgreSQL) › schema › `tables`, `foreign tables` (PostgreSQL, or a JDBC driver that reports them), `views`, `materialized views`, `routines` and `sequences`. Tables contain `columns`, `keys`, `foreign keys`, `indexes` and `triggers`. Nodes load when you expand them.
+The tree shows data source › database (PostgreSQL) › schema › `tables`, `foreign tables` (PostgreSQL, or a JDBC driver that reports them), `views`, `materialized views`, `routines` and `sequences`. Tables contain `columns`, `keys`, `foreign keys`, `indexes` and `triggers`. Nodes load when you expand them. A small ring on the icon of a column, also in the data grid and in SQL completion, means it does not accept `NULL`.
 
 **View Options** (the eye button in the toolbar) sets what the tree shows. The tool window's options menu also has **Separate Procedures and Functions**, **Show Table Comments** and **Show Table Sizes**.
 
@@ -165,6 +165,8 @@ Drag one or more column rows into a text editor: their names are inserted at the
 
 These keys work while the Database tree has focus. The context menu also has **Truncate…**, **Run SQL Script…** (runs every statement of a `.sql` file), **Import Data from File…**, **Go to Referenced Table** (on foreign keys), SQL templates (select, insert, update, delete) and **Remove Data Source…**.
 
+**New › Virtual Foreign Key…** on a table, view or column relates it to another table when the database has no foreign key for it. **Go to Related Rows**, `JOIN` completion and diagrams (dotted links) follow a virtual key like a real one; the database, its DDL and **Modify Table…** never see it. It is listed under the table in `virtual foreign keys`, where **Remove Virtual Foreign Key…** removes it, and saved with its data source, so a project data source shares it with the team. A key whose table or column is not found stays saved, struck through and unused.
+
 **Diagrams › Show Diagram** opens an ER diagram of the selected tables, or of every table of a selected schema (up to 50), in an editor tab; **Show Diagram Popup** shows it over the window. Columns carry key icons and `UK` (unique key) / `IX` (index) markers, and the foreign keys between the shown tables are drawn as links (dashed when the column is nullable). Drag tables to arrange them (`⌘`/`Ctrl`/`Shift`-click selects several), drag the background or scroll to pan, and zoom with `⌘`/`Ctrl`+wheel or the toolbar. A table's chevron collapses it to its header; its context menu hides it or jumps to it in the Database tree (also double-click, `Enter` or `F4`). The arrangement, hidden and collapsed tables are remembered for that set of tables; **Apply Layout** lays them out again, and **Export to Image…** saves a PNG or SVG.
 
 **Compare Structure…** (also a button in the toolbar) compares the tables, columns, indexes and foreign keys of two schemas, of one data source or two, and writes the SQL that makes the target match the source. Select both schemas to compare them at once: the one you select last is the target. With one selected, it is the source and you pick the target. Nothing is run: copy the script or open it in a query console of the target. JDBC and MongoDB data sources can't be compared.
@@ -189,7 +191,7 @@ The console toolbar has:
 
 Statements are split on `;`, respecting strings, comments and PostgreSQL dollar quoting. Oracle PL/SQL blocks are kept whole, and a line with only `/` ends a statement. Snowflake `$$` bodies and Snowflake Scripting blocks (`BEGIN … END`, `DECLARE …`) are kept whole too. Parameters such as `:id`, `?`, `$1` or `@name` open a **Parameters** dialog; values are inserted as SQL text, so quote strings.
 
-SQL completion knows the connected schema: tables after `FROM`/`JOIN` (with join conditions from foreign keys), columns in scope, and each dialect's keywords and functions. Unresolved tables and columns are flagged, and Go to Declaration, Quick Documentation and Reformat Code work in the console. See [SQL](/en/languages/sql) for SQL files in general.
+SQL completion knows the connected schema: tables after `FROM`/`JOIN` (with join conditions from foreign keys), columns in scope, and each dialect's keywords and functions. It also works inside the `$$` body of a PostgreSQL function, procedure or `DO` block written in SQL or PL/pgSQL. Unresolved tables and columns are flagged, and Go to Declaration, Quick Documentation and Reformat Code work in the console. See [SQL](/en/languages/sql) for SQL files in general.
 
 In a DuckDB console, syntax highlighting, completion, and formatting understand DuckDB SQL, including `FROM`-first queries, `QUALIFY`, and star modifiers such as `EXCLUDE`.
 
@@ -228,6 +230,7 @@ Closing a selected result activates its left neighbor, or its right neighbor if 
 - A cell longer than 8,192 characters of a read-only query shows its start with a **truncated** tag. Copying it, editing it, opening it in the side panel (**Load whole value**) or exporting the page reads the whole value first. Local filter, search and sort see only the start.
 - **Search in results** and a per-column local filter on the loaded rows.
 - A side panel with **Record**, **Value** and **Aggregates** (count, distinct, nulls, sum, average, median, min, max).
+- The status bar shows what is selected in the grid that has the focus: the number of cells and rows, the first selected row and column, and an aggregate, the **Sum** at first (the count when the values are not numbers). Click the aggregate to copy it, to choose another one or to open the **Aggregates** panel.
 - JSON values get a JSON editor with **Reformat** and **Open in Window**. In a read-only grid, double-click a JSON cell or press `Enter` to view it.
 - **Alternate row colors** under **Settings** → **Tools** → **Database** shades every second row of every data grid, including query workspaces and CSV tables. **Alternate Row Colors** in Find Action toggles the same switch. It is off by default.
 - **Table Coloring Options** in the toolbar of a query result or a table shades cells by value, in every data grid, including query workspaces and CSV tables. It is off by default, and its choices are also in Find Action:

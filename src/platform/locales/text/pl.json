@@ -2803,6 +2803,7 @@
   "go to declaration": "przejdź do deklaracji",
   "go to type definition": "przejdź do definicji typu",
   "go to implementation": "przejdź do implementacji",
+  "go to source definition": "przejdź do definicji źródłowej",
   "find references": "znajdź referencje",
   "document highlights": "podświetlenia w dokumencie",
   "code actions": "akcje kodu",

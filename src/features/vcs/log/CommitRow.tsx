@@ -22,7 +22,7 @@ import { GraphCell, type GraphContinuation } from "./GraphCell";
 import { RootCell, type RootSegment } from "./RootCell";
 import { RowResizeHandle } from "./RowResizeHandle";
 import { authorLabel } from "../model";
-import { commitMenu } from "./commitMenu";
+import { commitMenu, loadMenuBranches } from "./commitMenu";
 import { SUBJECT_COLUMN, columnSequence, type LogColumn } from "./shared";
 import { columnPrev, useRepositoryWidth } from "./useColumnResize";
 
@@ -288,7 +288,10 @@ function CommitRowView({
         }}
         onContextMenu={(e) => {
           e.preventDefault();
-          showContextMenu(e, commitMenu(c, selectedCommits(), fileHistoryTarget));
+          const show = () => showContextMenu(e, commitMenu(c, selectedCommits(), fileHistoryTarget));
+          const branches = loadMenuBranches(c);
+          if (branches) void branches.then(show);
+          else show();
         }}
       >
         {repository && (

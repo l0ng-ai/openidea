@@ -1716,6 +1716,7 @@ function AttributeEditor({
       if (next[k] === undefined || next[k] === inherited[k]) delete next[k];
     onChange(Object.keys(next).length ? next : undefined);
   };
+  const statementPreview = attr.id === "sqlStatementToExecute";
   // IDEA's panel is fixed: every channel renders for every attribute, disabled when the
   // attribute cannot carry it (ColorAndFontDescriptionPanel.kt). Capability is declared,
   // not inferred: `fontStyle` marks attributes whose renderer applies font style/effects.
@@ -1747,10 +1748,12 @@ function AttributeEditor({
         </div>
       )}
       <ColorRow
-        label="Foreground"
-        value={v.foreground}
-        inherited={inherited.foreground}
-        onChange={attr.fg ? (c) => set({ foreground: c }) : undefined}
+        label={statementPreview ? tx("Border") : "Foreground"}
+        value={statementPreview ? v.effectColor : v.foreground}
+        inherited={statementPreview ? inherited.effectColor : inherited.foreground}
+        onChange={
+          statementPreview ? (c) => set({ effectColor: c }) : attr.fg ? (c) => set({ foreground: c }) : undefined
+        }
       />
       <ColorRow
         label="Background"
@@ -1766,7 +1769,7 @@ function AttributeEditor({
           onChange={(c) => set({ errorStripeColor: c })}
         />
       )}
-      {!attr.italicOnly && !attr.stripe && (
+      {!statementPreview && !attr.italicOnly && !attr.stripe && (
         <>
           <ColorRow
             label="Effects"

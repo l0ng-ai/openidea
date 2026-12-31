@@ -7,6 +7,7 @@ import { missortedModifiersExtension } from "./missortedModifiers";
 import { textLabelInSwitchStatementExtension } from "./textLabelInSwitchStatement";
 import { unnecessaryLabelOnBreakStatementExtension } from "./unnecessaryLabelOnBreakStatement";
 import { forLoopReplaceableByWhileExtension } from "./forLoopReplaceableByWhile";
+import { cStyleArrayDeclarationExtension } from "./cStyleArrayDeclaration";
 
 export const javaInspections = (): Extension => [
   unnecessaryBlockStatementExtension(),
@@ -16,4 +17,5 @@ export const javaInspections = (): Extension => [
   textLabelInSwitchStatementExtension(),
   unnecessaryLabelOnBreakStatementExtension(),
   forLoopReplaceableByWhileExtension(),
+  cStyleArrayDeclarationExtension(),
 ];

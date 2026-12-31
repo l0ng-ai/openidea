@@ -444,6 +444,17 @@ const OWN_MODES = [
     name: "Go",
     load: () => import("./go").then((m) => m.go()),
   }),
+  // Overrides the language-data PHP mode, whose grammar ends the class at PHP 8.4's `private(set)`.
+  LanguageDescription.of({
+    name: "PHP",
+    load: async () => {
+      const [stock, { phpWithSetVisibility }] = await Promise.all([
+        languageData.find((l) => l.name === "PHP")!.load(),
+        import("./php"),
+      ]);
+      return phpWithSetVisibility(stock);
+    },
+  }),
   // Overrides the language-data HTML mode so versioned `<script>` types highlight as JavaScript.
   LanguageDescription.of({
     name: "HTML",

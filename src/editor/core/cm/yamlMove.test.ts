@@ -91,6 +91,13 @@ describe("Move Statement in YAML", () => {
     }
   });
 
+  it("moves whitespace-only content with a block scalar", () => {
+    const before = "a: |\n  x\n   \n^b: 1\n";
+    const after = "^b: 1\na: |\n  x\n   \n";
+    expect(move(before, "u")).toBe(after);
+    expect(move(after, "d")).toBe(before);
+  });
+
   it("keeps the blank lines that a block scalar's `+` makes part of its value", () => {
     expect(move("a: |+\n  x\n\n\n^b: 1\n", "u")).toBe("^b: 1\na: |+\n  x\n\n\n");
     expect(move("a: 1\n^b: |+\n  x\n", "u")).toBe("^b: |+\n  x\na: 1\n");

@@ -285,7 +285,8 @@ class InclusionSpacer extends GutterMarker {
 
 const emptySpacer = new InclusionSpacer("");
 const checkboxSpacer = new InclusionSpacer("cm-include-spacer");
-const spacer = (state: EditorState) => (state.field(shownField).length ? checkboxSpacer : emptySpacer);
+export const hasInclusionColumn = (state: EditorState) => !!state.field(shownField, false)?.length;
+const spacer = (state: EditorState) => (hasInclusionColumn(state) ? checkboxSpacer : emptySpacer);
 
 const theme = EditorView.baseTheme({
   ".cm-include-spacer": { minWidth: "var(--h-control-small)" },
@@ -418,7 +419,7 @@ export function inclusionGutter(
         const lines = this.view.state.doc.lines;
         const blocks = hunks.map((h, i) => ({ ...h, line: Math.min(h.start, lines - 1), key: keys[i]! }));
         const { state } = this.view;
-        const columnChanges = state.field(shownField).length > 0 !== blocks.length > 0;
+        const columnChanges = hasInclusionColumn(state) !== !!blocks.length;
         this.view.dispatch({ effects: setBlocks.of(blocks), ...(columnChanges ? redrawCaret(state) : {}) });
       }
       destroy() {

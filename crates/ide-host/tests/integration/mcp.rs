@@ -1910,7 +1910,7 @@ async fn a_configuration_left_running_is_stopped_by_its_run_id() {
     };
     ide_run::save_user_configs(&h.root, &[config]).unwrap();
     h.host.mcp_requests.set_ready("main", true);
-    let _tabs = config_run_window(&h);
+    let tabs = config_run_window(&h);
     let run = h.json("execute_run_configuration", json!({"configurationName":"Server","waitForExit":false}));
     let allow = async {
         let id = h.request().await;
@@ -1922,9 +1922,332 @@ async fn a_configuration_left_running_is_stopped_by_its_run_id() {
 
     let user_run = id + 1000;
     assert!(h.error("stop_run", json!({"runId": user_run})).await.contains("started by execute_run_configuration"));
+    let listed = h.json("list_runs", json!({})).await["runs"][0].clone();
+    assert_eq!((&listed["runId"], &listed["startedBy"]), (&json!(id), &json!("agent")), "{listed}");
     let stopped = h.json("stop_run", json!({"runId": id, "force": true, "timeout": 10000})).await;
     assert_eq!(stopped["state"], "stopped", "{stopped}");
+    assert_eq!(h.json("read_run_output", json!({"runId": id})).await["state"], "stoppedByAgent");
     assert!(h.error("stop_run", json!({"runId": id})).await.contains("started by execute_run_configuration"));
+
+    // A rerun from the tab is the user's: the agent reads it and leaves it running.
+    let config = tabs.lock().unwrap()[0].clone();
+    let rerun = user_start(&h, "main", config).await;
+    let runs = h.json("list_runs", json!({})).await;
+    assert_eq!((&runs["total"], &runs["runs"][0]["startedBy"]), (&json!(2), &json!("user")), "{runs}");
+    assert!(h.error("stop_run", json!({"runId": rerun.0})).await.contains("the user started run"));
+    ide_host::ops::run::run_stop(&h.host, "main", rerun).unwrap();
+}
+
+/// A shell configuration in the folder `dir` of the project.
+#[cfg(unix)]
+fn shell_config(id: &str, name: &str, command: &str, dir: Option<&str>) -> ide_run::RunConfig {
+    ide_run::RunConfig {
+        id: id.into(),
+        name: name.into(),
+        command: command.into(),
+        cwd: dir.map(|d| PathBuf::from(d).into()),
+        ..windowless_config()
+    }
+}
+
+/// Starts `config` as Run in `window` does.
+async fn user_start(h: &Harness, window: &str, config: ide_run::RunConfig) -> ide_core::RunId {
+    ide_host::ops::run::run_start(&h.host, window, config, ide_host::ops::Channel::new(|_| {}), None).await.unwrap().id
+}
+
+/// `read_run_output` of `run` once `done`.
+#[cfg(unix)]
+async fn read_until(h: &Harness, run: ide_core::RunId, done: impl Fn(&Value) -> bool) -> Value {
+    let mut read = Value::Null;
+    for _ in 0..1000 {
+        read = h.json("read_run_output", json!({"runId": run.0})).await;
+        if done(&read) {
+            return read;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{read}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_reads_the_runs_the_user_started_and_leaves_them_running() {
+    let h = Harness::new();
+    h.trust().await;
+    std::fs::create_dir_all(h.root.join("web")).unwrap();
+    let serve = "echo Listening on 5173; read line; echo got $line; sleep 60";
+    let server = shell_config("web", "dev", serve, Some("web"));
+    let web = user_start(&h, "main", server.clone()).await;
+    let api = user_start(&h, "main", shell_config("api", "dev", "echo api; exit 3", None)).await;
+
+    // Two runs of the same name, the running one first, each with its own id.
+    read_until(&h, api, |r| r["state"] == "failed").await;
+    let runs = h.json("list_runs", json!({})).await["runs"].clone();
+    let pid = h.host.processes.pid(web).unwrap();
+    assert_eq!((&runs[0]["runId"], &runs[1]["runId"]), (&json!(web.0), &json!(api.0)), "{runs}");
+    assert_eq!((&runs[0]["name"], &runs[0]["state"], &runs[0]["pid"]), (&json!("dev"), &json!("running"), &json!(pid)));
+    assert_eq!((&runs[1]["name"], &runs[1]["exitCode"], &runs[1]["pid"]), (&json!("dev"), &json!(3), &Value::Null));
+    assert_eq!((&runs[0]["startedBy"], &runs[1]["startedBy"]), (&json!("user"), &json!("user")));
+    assert_eq!(h.json("list_runs", json!({"state": "running"})).await["runs"][0]["runId"], web.0);
+    assert_eq!(h.json("list_runs", json!({"state": "error"})).await["runs"][0]["runId"], api.0);
+    assert_eq!(h.json("list_runs", json!({"paths": ["web"]})).await["total"], 1);
+
+    // The output without the console's own lines, read on from `nextOffset`.
+    let up = read_until(&h, web, |r| r["output"] != "").await;
+    assert_eq!((&up["output"], &up["workingDirectory"]), (&json!("Listening on 5173\n"), &json!("web")), "{up}");
+    ide_host::ops::run::run_stdin(&h.host, web, "GET /\n".into()).unwrap();
+    read_until(&h, web, |r| r["outputLength"].as_u64() > up["nextOffset"].as_u64()).await;
+    let next = h.json("read_run_output", json!({"runId": web.0, "offset": up["nextOffset"]})).await;
+    assert_eq!(next["output"], "got GET /\n", "{next}");
+
+    let refused = h.error("stop_run", json!({"runId": web.0, "force": true})).await;
+    assert!(refused.contains("the user started run") && refused.contains("`dev`"), "{refused}");
+    assert_eq!(h.host.processes.pid(web), Some(pid), "still running");
+    assert!(h.error("read_run_output", json!({"runId": web.0, "name": "x"})).await.contains("not both"));
+    assert!(h.error("read_run_output", json!({})).await.contains("`name`"));
+
+    // The user stops and starts it again: a new run, and the old one stays readable.
+    ide_host::ops::run::run_stop(&h.host, "main", web).unwrap();
+    read_until(&h, web, |r| r["state"] == "stoppedByUser").await;
+    let again = user_start(&h, "main", server).await;
+    let running = h.json("list_runs", json!({"state": "running"})).await;
+    assert_eq!((&running["total"], &running["runs"][0]["runId"]), (&json!(1), &json!(again.0)), "{running}");
+    let old = h.json("read_run_output", json!({"runId": web.0})).await;
+    assert!(old["output"].as_str().unwrap().contains("got GET /"), "{old}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_join_the_agent_tabs_newest_first() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    h.set("runWithoutConfirmation", json!(true));
+    let _started = run_tool_window(&h);
+    let tab = |name: &str| json!({"name": name, "command": "true", "timeout": 10000});
+    h.json("run_command", tab("first")).await;
+    let run = user_start(&h, "main", shell_config("dev", "dev", "echo up", None)).await;
+    read_until(&h, run, |r| r["state"] == "succeeded").await;
+    h.json("run_command", tab("last")).await;
+
+    let runs = h.json("list_runs", json!({})).await["runs"].clone();
+    let names: Vec<_> = runs.as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["_agent_last", "dev", "_agent_first"], "{runs}");
+    assert!(runs[0].get("runId").is_none() && runs[0].get("startedBy").is_none(), "a tab is listed as before: {runs}");
+    let page = h.json("list_runs", json!({"limit": 1, "offset": 1})).await;
+    assert_eq!((&page["runs"][0]["runId"], &page["total"], &page["nextOffset"]), (&json!(run.0), &json!(3), &json!(2)));
+}
+
+/// Runs a short configuration for each of `tests` to its end.
+#[cfg(unix)]
+async fn short_runs(h: &Harness, tests: std::ops::Range<usize>) {
+    for i in tests {
+        let run = user_start(h, "main", shell_config(&format!("test {i}"), "test", "echo ok", None)).await;
+        read_until(h, run, |r| r["state"] == "succeeded").await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn what_still_runs_is_listed_first() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    h.set("runWithoutConfirmation", json!(true));
+    let _started = run_tool_window(&h);
+    user_start(&h, "main", shell_config("web", "dev server", "sleep 60", None)).await;
+    h.json("run_command", json!({"name": "watch", "command": "sleep 60", "timeout": 0})).await;
+    short_runs(&h, 0..10).await;
+    let runs = h.json("list_runs", json!({})).await;
+    let first: Vec<_> = (0..3).map(|i| &runs["runs"][i]["name"]).collect();
+    assert_eq!(first, [&json!("_agent_watch"), &json!("dev server"), &json!("test")], "{runs}");
+    assert_eq!((&runs["total"], runs["runs"].as_array().unwrap().len()), (&json!(12), 10));
+    h.json("stop_run", json!({"name": "watch", "force": true, "timeout": 10000})).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_crashed_last_stays_readable_longest() {
+    let h = Harness::new();
+    h.trust().await;
+    let serve = "while [ ! -f crash ]; do sleep 0.05; done; echo out of handles; exit 7";
+    let server = user_start(&h, "main", shell_config("web", "dev server", serve, None)).await;
+    short_runs(&h, 0..19).await;
+    std::fs::write(h.root.join("crash"), "").unwrap();
+    read_until(&h, server, |r| r["state"] == "failed").await;
+    short_runs(&h, 19..38).await;
+    let crash = h.json("read_run_output", json!({"runId": server.0})).await;
+    assert_eq!((&crash["output"], &crash["exitCode"]), (&json!("out of handles\n"), &json!(7)));
+    short_runs(&h, 38..39).await;
+    let gone = h.error("read_run_output", json!({"runId": server.0})).await;
+    assert!(gone.contains("the last 20 are kept"), "{gone}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_last_finished_runs_are_kept_when_many_end_at_once() {
+    let h = Harness::new();
+    h.trust().await;
+    let wait = "while [ ! -f gate ]; do sleep 0.05; done";
+    let mut runs = Vec::new();
+    for i in 0..25 {
+        runs.push(user_start(&h, "main", shell_config(&format!("test {i}"), "test", wait, None)).await);
+    }
+    assert_eq!(h.json("list_runs", json!({"state": "running"})).await["total"], 25);
+    std::fs::write(h.root.join("gate"), "").unwrap();
+    for run in runs {
+        while h.host.processes.pid(run).is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+    let mut left = Value::Null;
+    for _ in 0..200 {
+        left = h.json("list_runs", json!({"state": "running"})).await["total"].clone();
+        if left == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!((left, &h.json("list_runs", json!({})).await["total"]), (json!(0), &json!(20)));
+}
+
+/// Starts what `xdebug_start_debugger_session` asks the window to debug, as Debug does for .NET tests
+/// and Maven: through Run, after the configuration `before`. Returns the runs of both.
+#[cfg(unix)]
+async fn debug_through_run(h: &Harness, before: ide_run::RunConfig) -> (ide_core::RunId, ide_run::RunConfig, u32) {
+    let (id, request) = h.request_in("main").await;
+    let McpUiRequest::DebugConfiguration { config } = request else { panic!("{request:?}") };
+    let before = user_start(h, "main", before).await;
+    let config: ide_run::RunConfig = serde_json::from_value(config).unwrap();
+    user_start(h, "main", config.clone()).await;
+    (before, config, id)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_stops_what_its_debugger_started_and_nothing_it_may_not_have() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    h.set("runWithoutConfirmation", json!(true));
+    ide_run::save_user_configs(&h.root, &[shell_config("tests", "Unit tests", "sleep 60", None)]).unwrap();
+    let call = h.error("xdebug_start_debugger_session", json!({"configurationName": "Unit tests"}));
+    let window = async {
+        let started = debug_through_run(&h, shell_config("dev", "dev", "sleep 60", None)).await;
+        h.host.mcp_requests.answer("main", started.2, false, Some("no debugger here".into())).unwrap();
+        started
+    };
+    let (_, (dev, config, _)) = tokio::join!(call, window);
+    let runs = h.json("list_runs", json!({})).await["runs"].clone();
+    assert_eq!((&runs[0]["name"], &runs[0]["startedBy"]), (&json!("Unit tests"), &json!("agent")), "{runs}");
+    assert_eq!((&runs[1]["runId"], &runs[1]["startedBy"]), (&json!(dev.0), &json!("unknown")), "{runs}");
+    let refused = h.error("stop_run", json!({"runId": dev.0})).await;
+    assert!(refused.contains("it is not certain who started run"), "{refused}");
+    let stopped = h.json("stop_run", json!({"runId": runs[0]["runId"], "force": true, "timeout": 10000})).await;
+    assert_eq!(stopped["state"], "stopped", "{stopped}");
+    // The user's rerun of the same tab.
+    let rerun = user_start(&h, "main", config).await;
+    assert_eq!(read_until(&h, rerun, |_| true).await["startedBy"], "user");
+    assert!(h.error("stop_run", json!({"runId": rerun.0})).await.contains("the user started run"));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_stops_what_runs_before_its_launch() {
+    let h = Harness::new();
+    h.trust().await;
+    h.set("runWithoutConfirmation", json!(true));
+    let mut app = shell_config("app", "App", "echo app", None);
+    app.extras.before_launch = serde_json::from_value(json!([{"kind": "run", "target": "first"}])).unwrap();
+    ide_run::save_user_configs(&h.root, &[shell_config("first", "Prepare", "sleep 60", None), app]).unwrap();
+    let call = h.error("execute_run_configuration", json!({"configurationName": "App"}));
+    let agent = async {
+        let mut runs = Value::Null;
+        while runs["total"] != 1 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            runs = h.json("list_runs", json!({})).await;
+        }
+        let run = &runs["runs"][0];
+        assert_eq!((&run["name"], &run["startedBy"]), (&json!("Prepare"), &json!("agent")), "{run}");
+        let stop = json!({"runId": run["runId"], "force": true, "timeout": 10000});
+        h.call_at(&h.root, "stop_run", stop).await
+    };
+    let limit = std::time::Duration::from_secs(20);
+    let (failed, stopped) = tokio::time::timeout(limit, async { tokio::join!(call, agent) }).await.unwrap();
+    assert!(stopped.unwrap().contains("\"stopped\""));
+    assert!(failed.contains("'Prepare' failed"), "{failed}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_output_is_read_in_pages_from_the_oldest_kept() {
+    let h = Harness::new();
+    h.trust().await;
+    // 300 000 numbered lines, 2 MB.
+    let lines = shell_config("lines", "lines", "seq 100001 400000", None);
+    let run = user_start(&h, "main", lines).await;
+    let end = read_until(&h, run, |r| r["state"] == "succeeded").await;
+    assert_eq!((&end["outputLength"], &end["nextOffset"]), (&json!(2_100_000), &json!(2_100_000)));
+    let output = end["output"].as_str().unwrap();
+    assert!(output.starts_with("<<<...content truncated...>>>\n398001\n"), "the last 2000 lines by default");
+    assert!(output.ends_with("\n400000\n"));
+
+    let head = json!({"runId": run.0, "offset": 0, "maxLinesCount": 3, "truncateMode": "END"});
+    let head = h.json("read_run_output", head).await;
+    // The start is gone: what is left begins with a whole line.
+    assert_eq!(head["outputStart"], 1_051_428, "{head}");
+    assert!(head["output"].as_str().unwrap().starts_with("250205\n"), "{head}");
+    let late = h.json("read_run_output", json!({"runId": run.0, "offset": 2_099_986})).await;
+    assert_eq!((&late["output"], &late["outputStart"]), (&json!("399999\n400000\n"), &json!(2_099_986)));
+    let past = h.json("read_run_output", json!({"runId": run.0, "offset": 9_999_999})).await;
+    assert_eq!((&past["output"], &past["nextOffset"]), (&json!(""), &json!(2_100_000)));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_is_seen_only_in_its_trusted_project() {
+    let h = Harness::new();
+    h.trust().await;
+    let second = h.open_second();
+    let attached = h.root.join("module");
+    std::fs::create_dir_all(&attached).unwrap();
+    h.host.set_project_trust(&attached, true, false).await.unwrap();
+    ide_host::ops::project::attach_workspace(&h.host, "main", &attached).unwrap();
+    let own = user_start(&h, "main", shell_config("own", "own", "echo own; sleep 60", None)).await;
+    let module = user_start(&h, "main", shell_config("m", "module", "echo m; sleep 60", Some("module"))).await;
+    let ids = |listed: Result<String, String>| -> Vec<u64> {
+        let listed: Value = serde_json::from_str(&listed.unwrap()).unwrap();
+        listed["runs"].as_array().unwrap().iter().map(|r| r["runId"].as_u64().unwrap()).collect()
+    };
+    let (own_id, module_id) = (u64::from(own.0), u64::from(module.0));
+    assert_eq!(ids(h.call_at(&h.root, "list_runs", json!({})).await), [module_id, own_id]);
+
+    // Another window's project, trusted or not, has its own runs only.
+    for trusted in [false, true] {
+        h.host.set_project_trust(&second, trusted, false).await.unwrap();
+        assert!(ids(h.call_at(&second, "list_runs", json!({})).await).is_empty());
+        let other = h.call_at(&second, "read_run_output", json!({"runId": own.0})).await.unwrap_err();
+        assert!(!trusted || other.contains("no run"), "{other}");
+    }
+    // A project attached to the window's sees the runs in its folder.
+    assert_eq!(ids(h.call_at(&attached, "list_runs", json!({})).await), [module_id]);
+    let read = h.call_at(&attached, "read_run_output", json!({"runId": module.0})).await.unwrap();
+    assert!(read.contains("\"runId\""), "{read}");
+    assert!(h.call_at(&attached, "read_run_output", json!({"runId": own.0})).await.unwrap_err().contains("no run"));
+
+    // Without trust, nothing of them. A project that is opened again starts with none.
+    h.host.set_project_trust(&attached, false, false).await.unwrap();
+    for (root, run) in [(&h.root, own), (&attached, module)] {
+        assert!(ids(h.call_at(root, "list_runs", json!({})).await).is_empty());
+        let refused = h.call_at(root, "read_run_output", json!({"runId": run.0})).await.unwrap_err();
+        assert!(refused.contains("Restricted Mode"), "{refused}");
+    }
+    h.host.set_project_trust(&attached, true, false).await.unwrap();
+    assert_eq!(ids(h.call_at(&h.root, "list_runs", json!({})).await), [module_id, own_id]);
+    h.host.close_project("main");
+    h.host.open_project("main", &h.root).unwrap();
+    h.trust().await;
+    assert_eq!(h.json("list_runs", json!({})).await["total"], 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

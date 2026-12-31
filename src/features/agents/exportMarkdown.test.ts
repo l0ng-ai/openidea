@@ -535,6 +535,15 @@ describe("formatConversationMarkdown", () => {
     expect(md).toContain("## user\n\nPartial snippet:\n```ts\nconst x = 1;\n```\n\n## You\n\nContinue please");
   });
 
+  it("keeps the first line of an indented Markdown code block inside the block", () => {
+    const md = formatConversationMarkdown(makeTask(), [
+      { type: "user", text: "    # sample\n    x = 1", attachments: [] },
+      { type: "agent", text: "\r\n    # response\r\n    y = 2\r\n" },
+    ]);
+    expect(md).toContain("## You\n\n    # sample\n    x = 1");
+    expect(md).toContain("\n\n    # response\n    y = 2\n");
+  });
+
   it("returns null when there are no exportable messages or tool calls", () => {
     const task = makeTask();
     expect(formatConversationMarkdown(task, [])).toBeNull();

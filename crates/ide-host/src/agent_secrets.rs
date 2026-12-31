@@ -33,7 +33,7 @@ pub enum Kept {
 impl AgentSecrets {
     pub fn new(data_dir: &Path) -> Self {
         Self::with_store(
-            SecretFile::new(data_dir.join("agent-secrets.json")),
+            SecretFile::without_fallback(data_dir.join("agent-secrets.json")),
             data_dir.join("agent-secrets.local.json"),
         )
     }
