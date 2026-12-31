@@ -60,6 +60,7 @@ mod text;
 mod ts_ancestor_modules;
 mod ts_file_moves;
 mod ts_parameter_hints;
+mod ts_rename_check;
 mod tsserver_bridge;
 pub mod types;
 mod unity;
@@ -557,6 +558,9 @@ pub struct LspManager {
     generated_sources: Mutex<HashMap<PathBuf, HashMap<PathBuf, std::time::SystemTime>>>,
     /// `window/showMessage` texts already surfaced; servers repeat them on every restart/reconfigure.
     shown_messages: Mutex<HashSet<(String, String)>>,
+    /// Original text of renames waiting for their post-rename TypeScript check.
+    rename_baselines: Mutex<HashMap<u32, ts_rename_check::PendingBaseline>>,
+    rename_baseline_next: std::sync::atomic::AtomicU32,
     /// go.mod files whose upgrades gopls has been asked to check this session.
     go_mod_checked: Mutex<HashSet<PathBuf>>,
     go_mod_queries: Mutex<go_mod::Queries>,
@@ -999,6 +1003,8 @@ impl LspManager {
             configuration_cache: Arc::new(Mutex::new(Default::default())),
             generated_sources: Mutex::new(HashMap::new()),
             shown_messages: Mutex::new(HashSet::new()),
+            rename_baselines: Mutex::new(HashMap::new()),
+            rename_baseline_next: std::sync::atomic::AtomicU32::new(1),
             go_mod_checked: Mutex::new(HashSet::new()),
             go_mod_queries: Mutex::new(go_mod::Queries::default()),
             workspace_revision: Default::default(),

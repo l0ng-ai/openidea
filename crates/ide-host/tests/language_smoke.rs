@@ -1938,6 +1938,47 @@ async fn typescript_restart() {
     restart_recovers("typescript", TYPESCRIPT, "vtsls", "typescript_restart").await;
 }
 
+/// Renaming a property breaks an assignment from a type that keeps the old name; the error that was
+/// there before is not reported.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs vtsls"]
+async fn typescript_rename_check() {
+    const FILES: &[(&str, &str)] = &[
+        ("src/owner.ts", "export interface Owner {\n  telephone: string;\n}\n"),
+        (
+            "src/owners.ts",
+            "import type { Owner } from \"./owner.ts\";\n\nconst stored: Record<\"telephone\", string> = JSON.parse(\"{}\");\n\
+             export const owner: Owner = stored;\nexport const typo = owner.telephon;\nexport const number = owner.telephone;\n",
+        ),
+    ];
+    let smoke = Smoke::open("typescript", "ts-app", FILES, Duration::from_secs(120)).await;
+    let smoke = smoke.named("typescript_rename_check");
+    let rename = async |symbol: At, to: &str| {
+        let (doc, pos) = smoke.locate(symbol).await;
+        let renamed = smoke
+            .retry("rename", smoke.warm_up, || async {
+                let renamed = ops::lsp::lsp_rename(&smoke.host, WINDOW, RequestId(5), doc, pos, to.into()).await;
+                renamed
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| (r.edit.files.len() == 2).then_some(r).ok_or("one file".into()))
+            })
+            .await;
+        let baseline = ops::lsp::lsp_rename_baseline(&smoke.host, WINDOW, doc, renamed.edit.clone()).await.unwrap();
+        ops::lsp::apply_workspace_edit(&smoke.host, WINDOW, renamed.edit).await.unwrap();
+        let started = Instant::now();
+        let check = ops::lsp::lsp_rename_check(&smoke.host, WINDOW, doc, baseline.token).await;
+        eprintln!("checked in {:?}: {check:?}", started.elapsed());
+        check.unwrap_or_else(|e| smoke.fail("rename check", e)).errors
+    };
+    let errors = rename(at("src/owner.ts", "telephone: string", "telephone"), "phone").await;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].path.ends_with("src/owners.ts") && errors[0].line == 3, "{errors:?}");
+    // The server holds the renamed text again: the way back starts from it.
+    let errors = rename(at("src/owner.ts", "phone: string", "phone"), "telephone").await;
+    assert!(errors.is_empty(), "{errors:?}");
+    smoke.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "language smoke: needs vtsls"]
 async fn typescript_external_change() {
