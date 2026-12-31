@@ -508,6 +508,7 @@ impl WorkingCopy {
                     unstaged: Some(kind),
                     renamed_from: e.moved_from.as_deref().map(|from| self.rel(Path::new(from))),
                     dir,
+                    staged_version: None,
                 })
             })
             .collect();
@@ -591,6 +592,7 @@ impl WorkingCopy {
             unstaged: Some(ChangeKind::Untracked),
             renamed_from: None,
             dir,
+            staged_version: None,
         }
     }
 
@@ -786,6 +788,7 @@ impl WorkingCopy {
                     },
                     old_path: source.map(|from| self.rel_of_repo_path(from)),
                     link: None,
+                    version: None,
                 }
             })
             .collect();
@@ -846,6 +849,7 @@ impl WorkingCopy {
                 },
                 old_path: None,
                 link: None,
+                version: None,
             })
             .collect();
         files.sort_by(|a, b| a.path.cmp(&b.path));

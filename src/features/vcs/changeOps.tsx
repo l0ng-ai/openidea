@@ -17,6 +17,7 @@ import {
   commitTargetsGit,
   contributedCheckProblems,
   currentPlan,
+  followStaging,
   selectionOf,
   type CommitPress,
 } from "./commitSelection";
@@ -535,7 +536,11 @@ async function prepareAndCommit(
         const replaced = amend && checkRoot ? (useVcs.getState().heads[checkRoot]?.headCommit ?? null) : null;
         committing = true;
         // oxlint-disable-next-line no-await-in-loop -- commits are ordered per repository: each reads its head just before committing, and results are collected in order
-        const id = await commitWithRequest(root, message, repo.options);
+        const id = await commitWithRequest(
+          root,
+          message,
+          projectIsOpen() ? followStaging(repo.options, plan) : repo.options,
+        );
         committing = false;
         commits.push({ repo: root, id });
         remaining.shift();

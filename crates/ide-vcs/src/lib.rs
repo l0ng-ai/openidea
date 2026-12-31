@@ -38,6 +38,11 @@ pub struct FileStatus {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[specta(optional)]
     pub dir: bool,
+    /// The staged copy as `mode:id`, which changes with whatever is staged next. Absent without
+    /// one: nothing staged, a staged deletion, or a system without an index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub staged_version: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -537,6 +542,11 @@ pub struct ChangedFile {
     #[serde(default)]
     #[specta(optional)]
     pub link: Option<LinkTarget>,
+    /// The file after the change as `mode:id`, like `FileStatus::staged_version`. Only the files of
+    /// one commit have it, except deleted ones.
+    #[serde(default)]
+    #[specta(optional)]
+    pub version: Option<String>,
 }
 
 /// What a symbolic link in a revision points to, resolved inside that revision's tree.

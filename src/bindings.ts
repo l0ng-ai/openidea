@@ -3992,6 +3992,11 @@ export const commands = {
 	oldPath: string | null,
 	/**  Set when the entry is a symbolic link (git mode `120000`); only revision diffs fill it. */
 	link?: LinkTarget | null,
+	/**
+	 *  The file after the change as `mode:id`, like `FileStatus::staged_version`. Only the files of
+	 *  one commit have it, except deleted ones.
+	 */
+	version?: string | null,
 } | null, IdeError>(__TAURI_INVOKE("vcs_commit_file_change", { repo, commit, path })),
 	vcsCommitFiles: (repo: string | null, commit: string) => typedError<ChangedFile[], IdeError>(__TAURI_INVOKE("vcs_commit_files", { repo, commit })),
 	vcsCommitLargeFiles: (repo: string, paths: string[], options: CommitOptions_Deserialize, limit: number, request: RequestId) => typedError<LargeCommitFile[], IdeError>(__TAURI_INVOKE("vcs_commit_large_files", { repo, paths, options, limit, request })),
@@ -9344,6 +9349,11 @@ export type ChangedFile = {
 	oldPath: string | null,
 	/**  Set when the entry is a symbolic link (git mode `120000`); only revision diffs fill it. */
 	link?: LinkTarget | null,
+	/**
+	 *  The file after the change as `mode:id`, like `FileStatus::staged_version`. Only the files of
+	 *  one commit have it, except deleted ones.
+	 */
+	version?: string | null,
 };
 
 export type Changelist = {
@@ -13983,6 +13993,11 @@ export type FileStatus_Deserialize = {
 	renamedFrom: string | null,
 	/**  True when the entry itself is a directory (e.g. a Subversion folder with property changes). */
 	dir?: boolean,
+	/**
+	 *  The staged copy as `mode:id`, which changes with whatever is staged next. Absent without
+	 *  one: nothing staged, a staged deletion, or a system without an index.
+	 */
+	stagedVersion?: string | null,
 };
 
 export type FileStatus_Serialize = {
@@ -13995,6 +14010,11 @@ export type FileStatus_Serialize = {
 	renamedFrom: string | null,
 	/**  True when the entry itself is a directory (e.g. a Subversion folder with property changes). */
 	dir?: boolean,
+	/**
+	 *  The staged copy as `mode:id`, which changes with whatever is staged next. Absent without
+	 *  one: nothing staged, a staged deletion, or a system without an index.
+	 */
+	stagedVersion?: string | null,
 };
 
 /**  One language's file name and hashbang patterns on top of its definition. */
