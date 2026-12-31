@@ -12851,6 +12851,15 @@ impl Task {
             return;
         }
         if kind == "session_info_update" {
+            // OpenCode's `/goal` slash command answers `session/prompt` at once while the goal keeps
+            // working in the background. Its goal state tells whether that work is still running.
+            if !self.replaying.load(Ordering::Acquire)
+                && let Some(goal) = update.get("_meta").and_then(|meta| meta.get("opencode/goal"))
+                && self.state.lock().session_id.as_deref() == session
+            {
+                let running = goal.get("status").and_then(Value::as_str) == Some("active");
+                self.set_autonomous(running, epoch);
+            }
             let depth = update.pointer("/_meta/hermes/sessionProvenance/compressionDepth").and_then(Value::as_u64);
             if let Some(depth) = depth.and_then(|d| u32::try_from(d).ok()) {
                 let changed = {

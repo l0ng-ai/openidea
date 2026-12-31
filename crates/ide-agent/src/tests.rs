@@ -741,6 +741,19 @@ impl Handler for FakeAgent {
                 if text == "silent" {
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
+                if text == "/goal ship it" || text == "/goal done" {
+                    let goal = |status: &str| {
+                        json!({"sessionUpdate": "session_info_update",
+                            "_meta": {"opencode/goal": {"status": status}}})
+                    };
+                    self.update(&session, goal("active"));
+                    if text == "/goal ship it" {
+                        self.say(&session, "Great.");
+                    } else {
+                        self.update(&session, goal("complete"));
+                    }
+                    return Ok(json!({"stopReason": "end_turn"}));
+                }
                 if text == "again" || text == "@build-01 again" {
                     if self.v2 {
                         self.update(&session, json!({"sessionUpdate": "state_update", "state": "running"}));
@@ -10930,6 +10943,78 @@ async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     let _ = release_tx.send(());
     tokio::time::sleep(Duration::from_millis(250)).await;
     assert!(live(&mgr, &task.id), "stale timer returning from hook after disable must not kill the session");
+    mgr.shutdown();
+}
+
+/// OpenCode's `/goal` command answers the prompt at once while the goal keeps working: its
+/// goal state must keep the task running as an autonomous turn, not let the idle release stop it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opencode_goal_keeps_working_after_its_slash_command_returns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    // A goal that ends before the slash command's prompt settles still ends normally.
+    let done = mgr
+        .create(NewAgentTask { prompt: text("/goal done"), provider: "opencode".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &done.id, AgentStatus::Ready).await;
+    assert!(!mgr.task(&done.id).unwrap().state.lock().busy);
+
+    let task = mgr
+        .create(NewAgentTask { prompt: text("/goal ship it"), provider: "opencode".into(), ..Default::default() })
+        .await
+        .unwrap();
+    let live = mgr.task(&task.id).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while live.state.lock().task.status != AgentStatus::Running || !live.state.lock().busy {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        mgr.entries(&task.id, None)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "Great."))
+    );
+
+    agent.update(
+        "s1",
+        json!({"sessionUpdate": "session_info_update", "_meta": {"opencode/goal": {"status": "complete"}}}),
+    );
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(!live.state.lock().busy);
+    mgr.shutdown();
+}
+
+/// A goal started or resumed from another OpenCode client reaches this connection as a goal
+/// state change; it starts an autonomous turn and ends it when the goal stops.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opencode_goal_started_while_idle_runs_until_it_ends() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask { prompt: text("silent"), provider: "opencode".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    agent.update(
+        "s1",
+        json!({"sessionUpdate": "session_info_update",
+        "_meta": {"opencode/goal": {"status": "active"}}}),
+    );
+    wait_for(&mgr, &task.id, AgentStatus::Running).await;
+    assert!(mgr.task(&task.id).unwrap().state.lock().busy);
+    agent.update(
+        "s1",
+        json!({"sessionUpdate": "session_info_update",
+        "_meta": {"opencode/goal": {"status": "paused"}}}),
+    );
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(!mgr.task(&task.id).unwrap().state.lock().busy);
     mgr.shutdown();
 }
 
