@@ -129,3 +129,33 @@ test("a Vue style block below a long template doesn't shift the code, idle or sc
   await expect(swatches).toHaveCount(2);
   expect((await content.boundingBox())!.x).toBe(left);
 });
+
+test("Alt+Enter converts a CSS color between hex, rgb() and hsl()", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const contributionsPath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(contributionsPath);
+    const source = "/dev/acme-api/colors.css";
+    docBackend().files.set(source, "a { color: #66339980; }\n");
+    await editorService().openFile(source, { selection: { line: 0, col: 13 }, focus: true });
+  });
+  await stubDesktop(page);
+  await page.evaluate(() => {
+    window.__ipc.handlers.lsp_code_actions = () => [];
+  });
+  const editor = page.locator(".cm-content");
+  await expect(editor).toBeFocused();
+  for (const [name, text] of [
+    ["Convert color to hsl()", "a { color: hsla(270, 50%, 40%, 0.5); }"],
+    ["Convert color to rgb()", "a { color: rgba(102, 51, 153, 0.5); }"],
+    ["Convert color to hex", "a { color: #66339980; }"],
+  ] as const) {
+    await page.keyboard.press("Alt+Enter");
+    await page.getByRole("option", { name }).click();
+    await expect(editor).toContainText(text);
+    await expect(editor).toBeFocused();
+  }
+  await page.keyboard.press("Meta+z");
+  await expect(editor).toContainText("a { color: rgba(102, 51, 153, 0.5); }");
+});

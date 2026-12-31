@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { Compartment, EditorState, RangeSet } from "@codemirror/state";
+import { Compartment, EditorState, RangeSet, type Extension } from "@codemirror/state";
 import { EditorView, GutterMarker, lineNumberMarkers } from "@codemirror/view";
 import type { EditorSettings } from "@/platform/ipc";
+import { relativeLineNumberMode, relativeLineNumbers } from "./relativeLineNumbers";
 import { lineNumbersExtension } from "./setup";
 
 function numbers(mode: string, caretLine: number): string[] {
@@ -22,6 +23,16 @@ function numbers(mode: string, caretLine: number): string[] {
   parent.remove();
   return out;
 }
+
+describe("relative line number mode", () => {
+  const mode = (extensions: Extension[]) => relativeLineNumberMode(EditorState.create({ doc: "a\nb", extensions }));
+
+  it("reports relative and hybrid modes, and null for absolute numbers", () => {
+    expect(mode([])).toBeNull();
+    expect(mode([relativeLineNumbers(false)])).toBe("relative");
+    expect(mode([relativeLineNumbers(true)])).toBe("hybrid");
+  });
+});
 
 describe("line number modes", () => {
   it("absolute numbers lines from 1", () => {

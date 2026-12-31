@@ -85,4 +85,41 @@ describe("goModParser", () => {
       { text: "../bar", token: "string" },
     ]);
   });
+
+  it("highlights both versions of a retracted range", () => {
+    const range = [
+      { text: "[", token: "squareBracket" },
+      { text: "v1.0.0", token: "number" },
+      { text: ",", token: "separator" },
+      { text: "v1.9.9", token: "number" },
+      { text: "]", token: "squareBracket" },
+    ];
+    const state = initialGoModState();
+    for (const line of ["retract [v1.0.0, v1.9.9]", "retract [v1.0.0,v1.9.9]", "retract [ v1.0.0 , v1.9.9 ]"]) {
+      expect(tokenize(line, state), line).toEqual([{ text: "retract", token: "keyword" }, ...range]);
+    }
+
+    tokenize("retract (", state);
+    expect(tokenize("\t[v1.0.0, v1.9.9] // broken", state)).toEqual([
+      ...range,
+      { text: "// broken", token: "comment" },
+    ]);
+    expect(tokenize("\tv0.9.0-rc.1", state)).toEqual([{ text: "v0.9.0-rc.1", token: "number" }]);
+    tokenize(")", state);
+    expect(tokenize("go 1.27.0", state)[0]).toEqual({ text: "go", token: "keyword" });
+  });
+
+  it("highlights a pre-release Go version", () => {
+    const state = initialGoModState();
+    for (const version of ["1.26rc1", "1.9beta2", "1.21.0rc3"]) {
+      expect(tokenize(`go ${version}`, state)).toEqual([
+        { text: "go", token: "keyword" },
+        { text: version, token: "number" },
+      ]);
+    }
+    // Paths that only start like a version
+    for (const path of ["1.26rc1.example.com/x", "1.26rc", "3rdparty"]) {
+      expect(tokenize(`use ${path}`, state)[1], path).toEqual({ text: path, token: "string" });
+    }
+  });
 });

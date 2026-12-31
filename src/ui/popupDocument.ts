@@ -14,6 +14,11 @@ export function registerPopupDocument(doc: Document) {
   };
 }
 
+/** The main window's document and those of detached tool windows. */
+export function workbenchDocuments(): Document[] {
+  return [document, ...secondary];
+}
+
 /** Context menus can be opened asynchronously with only screen-local coordinates. */
 export function focusedPopupDocument() {
   for (const doc of secondary) if (doc.hasFocus()) return doc;

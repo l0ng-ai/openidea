@@ -43,6 +43,11 @@ html[data-os="windows"] {
   --ui-platform-fonts:
     "Windows UI Kana", "Windows UI Bopomofo", "Microsoft YaHei UI", "Microsoft YaHei", "Microsoft JhengHei UI",
     "Microsoft JhengHei", "Yu Gothic UI", Meiryo, "Malgun Gothic", var(--ui-system-fonts);
+  /* On Chinese Windows `monospace` is NSimSun, whose bitmap glyphs look ragged in italic comments.
+     Consolas first: the CJK faces have proportional Latin letters. */
+  --font-mono:
+    "JetBrains Mono", "JetBrains Mono Variable", Consolas, "Windows UI Kana", "Windows UI Bopomofo", "Microsoft YaHei",
+    "Microsoft JhengHei", "Yu Gothic UI", Meiryo, "Malgun Gothic", monospace;
 }
 :root {
   /* Appearance › Glass. Solidity 0 is translucent, 1 is opaque. */
@@ -103,6 +108,8 @@ html[data-os="windows"] {
   --border-popup: #33353b;
   --border-strong: #40434a;
   --border-window: #40434a;
+  /* Outline of the editor and tool window islands; the built-in themes draw none. */
+  --border-island: transparent;
   --control-off: #5f6269;
 
   /* text */
@@ -180,6 +187,7 @@ html[data-os="windows"] {
   /* syntax (Islands Dark scheme) */
   --syn-keyword: #cf8e6d;
   --syn-string: #6aab73;
+  --syn-yaml-value: var(--fg-editor);
   --syn-type: #bcbec4;
   --syn-function: #56a8f5;
   --syn-function-call: #bcbec4;
@@ -542,6 +550,8 @@ html[data-os="windows"] {
   --border-tab-selected: #2e4d89;
   --bg-tab-selected-inactive: #26282c;
   --border-tab-selected-inactive: #40434a;
+  --tab-underline-selected: transparent;
+  --tab-underline-selected-inactive: transparent;
   --bg-tab-hover: #ffffff17;
   --border-editor-tabs: #26282c;
   --bg-tree-selected: #2a4371;
@@ -688,6 +698,7 @@ html[data-os="windows"] {
   --border-popup: #d1d3d9;
   --border-strong: #d1d3d9;
   --border-window: #d1d3d9;
+  --border-island: transparent;
   --control-off: #c3c5cb;
 
   /* text */
@@ -762,6 +773,7 @@ html[data-os="windows"] {
   /* syntax (Light scheme + Default / Python defaults) */
   --syn-keyword: #0033b3;
   --syn-string: #067d17;
+  --syn-yaml-value: var(--fg-editor);
   --syn-type: #000000;
   --syn-function: #00627a;
   --syn-function-call: #080808;
@@ -971,6 +983,8 @@ html[data-os="windows"] {
   --border-tab-selected: #a7c5ff;
   --bg-tab-selected-inactive: #e9eaee;
   --border-tab-selected-inactive: #d1d3d9;
+  --tab-underline-selected: transparent;
+  --tab-underline-selected-inactive: transparent;
   --bg-tab-hover: #00000012;
   --border-editor-tabs: #e9eaee;
   --bg-tree-selected: #d0dffe;
@@ -1050,6 +1064,7 @@ html[data-os="windows"] {
   --border-popup: #55585f;
   --border-strong: #6f737a;
   --border-window: #6f737a;
+  --border-island: transparent;
   --control-off: #8b8e94;
 
   --fg-strong: #ffffff;
@@ -1116,6 +1131,7 @@ html[data-os="windows"] {
 
   --syn-keyword: #e8a885;
   --syn-string: #8ccc94;
+  --syn-yaml-value: var(--fg-editor);
   --syn-type: #e3e4e8;
   --syn-function: #7cc0ff;
   --syn-function-call: #e3e4e8;
@@ -1303,6 +1319,8 @@ html[data-os="windows"] {
   --border-tab-selected: #8fb3ff;
   --bg-tab-selected-inactive: #26282c;
   --border-tab-selected-inactive: #6f737a;
+  --tab-underline-selected: transparent;
+  --tab-underline-selected-inactive: transparent;
   --bg-tab-hover: #ffffff24;
   --border-editor-tabs: #45474d;
   --bg-tree-selected: #1f3a73;
@@ -1426,6 +1444,7 @@ html[data-os="windows"] {
   --border-tab-selected-inactive: var(--palette-border);
   --border-button: var(--palette-border);
   --border-window: var(--palette-border);
+  --border-island: transparent;
   --border-popup: var(--palette-border);
   --border-tooltip: var(--palette-border);
   --border-strong: var(--palette-muted);
@@ -1546,6 +1565,7 @@ html[data-os="windows"] {
   --traffic-glyph: #4d0000;
   --syn-keyword: var(--palette-keyword);
   --syn-string: var(--palette-green);
+  --syn-yaml-value: var(--fg-editor);
   --syn-type: var(--palette-type);
   --syn-function: var(--palette-blue);
   --syn-function-call: var(--palette-blue);

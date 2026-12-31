@@ -117,6 +117,23 @@ describe("locating a reference", () => {
       end: { line: 1, col: 20 },
     });
   });
+  it("skips references inside comments and CDATA", () => {
+    const text = `<Project>
+  <!-- <PackageReference Include="Demo.Pkg" Version="0.9.0" /> -->
+  <!--
+    <PackageReference Include="Demo.Pkg" Version="0.8.0" />
+  -->
+  <Script><![CDATA[ <PackageReference Include="Demo.Pkg" /> ]]></Script>
+  <!-- 😀 --> <PackageReference Include="Demo.Pkg" Version="1.0.0" />
+  <!-- <PackageReference Include="Old.Pkg" /> -->
+</Project>`;
+    const start = { line: 6, col: 14 };
+    expect(findReference(text, "Demo.Pkg", ["PackageReference"])!.start).toEqual(start);
+    expect(findReference(text, null, ["PackageReference"])!.start).toEqual(start);
+    expect(findReference(text, "Old.Pkg", ["PackageReference"])).toBeNull();
+    const opener = `<Script><![CDATA[ <!-- ]]></Script>\n<PackageReference Include="Demo.Pkg" />\n<!-- note -->`;
+    expect(findReference(opener, "Demo.Pkg", ["PackageReference"])!.start).toEqual({ line: 1, col: 0 });
+  });
 });
 
 describe("Problems for an audit", () => {
@@ -151,6 +168,21 @@ describe("Problems for an audit", () => {
     const deprecated = out.find((d) => d.code === "NuGetDeprecated")!;
     expect(deprecated).toMatchObject({ severity: "warning", range: { start: { line: 3 } } });
     expect(deprecated.message).toContain("New.Pkg");
+  });
+  it("reports at the active entry when an older one is commented out above it", () => {
+    const commented = (tag: string) => `<!-- <${tag} Include="Demo.Pkg" Version="0.9.0" /> -->\n`;
+    const text = commented("PackageReference") + csproj;
+    const own = auditDiagnostics(audit, { ...base, text }).get("/r/App.csproj")!;
+    // Demo.Pkg, the transitive Deep.Pkg on the first reference, then the deprecated Other.Pkg.
+    expect(own.map((d) => d.range.start.line)).toEqual([3, 3, 4]);
+
+    const props = "/r/Directory.Packages.props";
+    const central = auditDiagnostics(audit, {
+      ...base,
+      central: { "demo.pkg": { file: props } },
+      texts: { [props]: `${commented("PackageVersion")}<PackageVersion Include="Demo.Pkg" Version="1.0.0" />` },
+    }).get(props)!;
+    expect(central.map((d) => d.range.start.line)).toEqual([1]);
   });
   it("puts a transitive package on the project's first reference unless it is pinned", () => {
     const out = auditDiagnostics(audit, base).get("/r/App.csproj")!;

@@ -276,7 +276,7 @@ impl Default for GitSettings {
             auto_update_on_push_rejected: false,
             warn_crlf: true,
             warn_detached_head: true,
-            incoming_check: "auto".into(),
+            incoming_check: "check".into(),
             incoming_check_interval: 15,
             fetch_tags_mode: FetchTagsMode::Auto,
             protected_branches: "master; main".into(),
@@ -315,6 +315,8 @@ pub struct CommitSettings {
     pub cleanup: bool,
     /// Apply Ruff's safe lint fixes before composing the commit, independently of formatting.
     pub fix_on_commit: bool,
+    /// Apply the fixes `go fix` suggests to Go files before composing the commit.
+    pub go_fix: bool,
     pub blank_line_after_subject: bool,
     pub limit_subject: bool,
     pub subject_limit: u32,
@@ -334,8 +336,10 @@ pub struct CommitSettings {
     /// Team conventions for Generate Commit Message with Agent, added to its prompt.
     pub agent_instructions: String,
     /// The coding agent Generate Commit Message with Agent uses; empty follows the latest task's agent.
+    /// `service:<id>` asks a model of that provider directly, without an agent.
     pub agent: String,
     /// That agent's model for commit messages; empty keeps the model the agent would use.
+    /// `<protocol>:<model>` for a provider.
     pub agent_model: String,
     /// That model's thinking level for commit messages; empty keeps the agent's.
     pub agent_effort: String,
@@ -357,6 +361,7 @@ impl Default for CommitSettings {
             optimize_imports: false,
             cleanup: false,
             fix_on_commit: false,
+            go_fix: false,
             blank_line_after_subject: true,
             limit_subject: true,
             subject_limit: 72,
@@ -381,6 +386,8 @@ impl Default for CommitSettings {
 pub struct VcsConfirmationSettings {
     /// `ask` | `silently` | `never`.
     pub on_create: String,
+    /// Add files created outside OpenIDEA when `on_create` is `silently`.
+    pub apply_to_external_files: bool,
     pub on_delete: String,
     /// Update Project opens its options dialog first.
     pub show_update_options: bool,
@@ -393,6 +400,7 @@ impl Default for VcsConfirmationSettings {
     fn default() -> Self {
         Self {
             on_create: "ask".into(),
+            apply_to_external_files: false,
             on_delete: "ask".into(),
             show_update_options: true,
             confirm_drop_commits: true,
@@ -590,6 +598,8 @@ pub struct BuildSettings {
     /// Maximum heap (MB) for the IDE's resident javac server. Unset keeps the project's JVM options.
     #[specta(optional)]
     pub javac_heap_mb: Option<u32>,
+    /// JVM options for the IDE's resident javac server, after the project's `.mvn/jvm.config`.
+    pub javac_vm_options: String,
     /// Build an Xcode project in the background when xcode-build-server has no build log to read
     /// yet, so cross-file code insight works before the first Run.
     pub xcode_index_build: bool,
@@ -604,6 +614,7 @@ impl Default for BuildSettings {
             open_tool_window: "onError".into(),
             focus_tool_window: "never".into(),
             javac_heap_mb: None,
+            javac_vm_options: String::new(),
             xcode_index_build: true,
             javac_options: String::new(),
         }
@@ -661,6 +672,8 @@ pub struct DebuggerSettings {
     pub show_on_breakpoint: bool,
     pub focus_app_on_breakpoint: bool,
     pub hide_on_termination: bool,
+    /// Mute Breakpoints goes off once the last debug session ends.
+    pub unmute_on_finish: bool,
     /// A breakpoint or exception hit brings the Debug tool window's Threads & Variables tab to the front.
     pub variables_on_breakpoint: bool,
     pub breakpoints_any_file: bool,
@@ -669,6 +682,8 @@ pub struct DebuggerSettings {
     pub inline_values: bool,
     /// Data Views: list variables by name instead of the adapter's order.
     pub sort_values: bool,
+    /// Data Views: leave null elements out of arrays and collections.
+    pub hide_null_elements: bool,
     /// Data Views: evaluate watches while the program runs, where the debugger can (JavaScript).
     pub live_watches: bool,
     pub value_tooltip: bool,
@@ -695,11 +710,13 @@ impl Default for DebuggerSettings {
             show_on_breakpoint: true,
             focus_app_on_breakpoint: false,
             hide_on_termination: false,
+            unmute_on_finish: false,
             variables_on_breakpoint: true,
             breakpoints_any_file: false,
             run_to_cursor_inlay: true,
             inline_values: true,
             sort_values: false,
+            hide_null_elements: false,
             live_watches: false,
             value_tooltip: true,
             value_tooltip_on_selection: true,
@@ -721,11 +738,12 @@ impl Default for DebuggerSettings {
 pub struct PythonDebuggerSettings {
     pub attach_subprocess: bool,
     pub gevent: bool,
+    pub show_return_values: bool,
 }
 
 impl Default for PythonDebuggerSettings {
     fn default() -> Self {
-        Self { attach_subprocess: true, gevent: false }
+        Self { attach_subprocess: true, gevent: false, show_return_values: false }
     }
 }
 
@@ -743,6 +761,10 @@ pub struct CppDebuggerSettings {
 pub struct RunSettings {
     /// Target for configurations without an explicit target. Empty = local.
     pub default_target: String,
+    /// Whether to populate the run configuration list from project files.
+    pub auto_detect_configurations: bool,
+    /// Stable configuration kind ids. Saved configurations are never filtered.
+    pub excluded_configuration_types: Vec<String>,
     pub confirm_rerun: bool,
     /// Ask before closing a Run tab whose process is still running.
     pub confirm_terminate: bool,
@@ -753,10 +775,18 @@ pub struct RunSettings {
     pub termination_timeout_ms: u32,
 }
 
+impl RunSettings {
+    pub fn detects(&self, kind: &str) -> bool {
+        self.auto_detect_configurations && !self.excluded_configuration_types.iter().any(|excluded| excluded == kind)
+    }
+}
+
 impl Default for RunSettings {
     fn default() -> Self {
         Self {
             default_target: String::new(),
+            auto_detect_configurations: true,
+            excluded_configuration_types: Vec::new(),
             confirm_rerun: true,
             confirm_terminate: true,
             show_on_start: true,
@@ -775,6 +805,7 @@ pub struct TerminalSettings {
     pub env: BTreeMap<String, String>,
     /// Shell command line; empty = the login shell.
     pub shell_path: String,
+    /// Name of new tabs; empty = "Local", or the host's name in a remote window.
     pub tab_name: String,
     /// Title a program sets (OSC 0/2) as the tab's name: `running` (while a command runs),
     /// `always`, or `off`.
@@ -795,6 +826,8 @@ pub struct TerminalSettings {
     pub highlight_hyperlinks: bool,
     /// Highlights typed commands the IDE recognises; Run Highlighted Command runs them with it.
     pub run_commands_using_ide: bool,
+    /// When the completion popup opens by itself at a prompt: `parameters` | `always` | `never`.
+    pub completion_popup: String,
     pub option_as_meta: bool,
     /// Escape moves focus to the editor instead of reaching the shell.
     pub escape_to_editor: bool,
@@ -820,7 +853,7 @@ impl Default for TerminalSettings {
             start_directory: String::new(),
             env: BTreeMap::new(),
             shell_path: String::new(),
-            tab_name: "Local".into(),
+            tab_name: String::new(),
             app_title_as_tab_name: "running".into(),
             keep_ssh_tab_name: false,
             audible_bell: true,
@@ -835,6 +868,7 @@ impl Default for TerminalSettings {
             use_project_sdks: false,
             highlight_hyperlinks: true,
             run_commands_using_ide: true,
+            completion_popup: "parameters".into(),
             option_as_meta: false,
             escape_to_editor: false,
             cursor_shape: "block".into(),
@@ -876,6 +910,8 @@ pub struct ExternalTool {
     pub working_directory: String,
     pub synchronize_after: bool,
     pub open_console: bool,
+    /// Regular expressions with `$FILE_PATH$`, `$LINE$` and `$COLUMN$`: matching output links to the file.
+    pub output_filters: Vec<String>,
 }
 
 impl Default for ExternalTool {
@@ -891,6 +927,7 @@ impl Default for ExternalTool {
             working_directory: "$ProjectFileDir$".into(),
             synchronize_after: true,
             open_console: true,
+            output_filters: Vec::new(),
         }
     }
 }
@@ -927,6 +964,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn python_show_return_values_defaults_off_and_round_trips() {
+        let old: PythonDebuggerSettings = serde_json::from_str(r#"{"attachSubprocess":false}"#).unwrap();
+        assert!(!old.attach_subprocess);
+        assert!(!old.gevent);
+        assert!(!old.show_return_values);
+        assert_eq!(serde_json::to_value(&old).unwrap()["showReturnValues"], false);
+        let on: PythonDebuggerSettings = serde_json::from_str(r#"{"showReturnValues":true}"#).unwrap();
+        assert!(on.show_return_values);
+        assert!(on.attach_subprocess);
+        assert_eq!(serde_json::to_value(&on).unwrap()["showReturnValues"], true);
+    }
+
+    #[test]
     fn javac_heap_is_opt_in_and_can_be_cleared() {
         let old: BuildSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(old.javac_heap_mb, None);
@@ -956,6 +1006,14 @@ mod tests {
         assert!(!old.use_project_sdks);
         let on: TerminalSettings = serde_json::from_str(r#"{"useProjectSdks":true}"#).unwrap();
         assert_eq!(serde_json::to_value(on).unwrap()["useProjectSdks"], true);
+    }
+
+    #[test]
+    fn a_typed_local_tab_name_differs_from_the_default() {
+        let missing: TerminalSettings = serde_json::from_str("{}").unwrap();
+        let typed: TerminalSettings = serde_json::from_str(r#"{"tabName":"Local"}"#).unwrap();
+        assert_eq!(serde_json::to_value(&missing).unwrap()["tabName"], "");
+        assert_eq!(serde_json::to_value(&typed).unwrap()["tabName"], "Local");
     }
 
     #[test]

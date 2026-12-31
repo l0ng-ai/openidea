@@ -7,6 +7,7 @@ import { create } from "zustand";
 import type { UnrealProjectInfo, UnityProjectInfo } from "@/bindings";
 import { call } from "@/platform/ipc";
 import { commands, type FileEntry, type OutlineItem } from "@/bindings";
+import { isLibraryPath } from "@/editor/api";
 import { withDocument } from "@/editor/lsp/files";
 import { fromBase64 } from "@/platform/base64";
 import { IpcError } from "@/platform/ipc";
@@ -38,12 +39,12 @@ import {
   type ProjectViewPaneId,
 } from "@/workbench/projectViewPanes";
 import { editorPrefs } from "@/platform/editorSettings";
-import { validateProjectStructure } from "@/platform/languageSettings";
+import { libraryClassEntry, validateProjectStructure } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { useProjectRoots } from "@/platform/projectRoots";
 import { webResourceRoots } from "@/platform/projectFacets";
 import { isConfiguredLibraryDirectory } from "./addLibrary";
-import { ipcPath, isArchiveEntryPath, isArchiveFilePath } from "@/platform/paths";
+import { ipcPath, isArchiveFilePath, isArchivePath } from "@/platform/paths";
 import { projectLocation } from "@/platform/remote";
 import {
   DEFAULT_TREE_OPTIONS,
@@ -79,8 +80,15 @@ import {
   type TreeOptions,
 } from "./model";
 import { projectFs } from "./fs";
+import { isFlattened, packageRoots, withFlatPackages, type PackageRoots } from "./flattenPackages";
 import { useFileNesting, withFileNesting, type FileNestingConfig } from "./fileNesting";
-import { ancestorsInTree, projectNativeTree, projectionInput, type DirectoryProjection } from "./projectViewProjection";
+import {
+  ancestorsInTree,
+  inlinedFoldersOf,
+  projectNativeTree,
+  projectionInput,
+  type DirectoryProjection,
+} from "./projectViewProjection";
 import { PROJECT_TYPES, type ProjectType } from "@/ui/projectType";
 import {
   projectViewRoots,
@@ -89,7 +97,16 @@ import {
   type ProjectViewRootContribution,
   type ProjectViewRootEntry,
 } from "@/workbench/contributions";
-import { ancestorsWithin, insideAnyOf, isInside, isSameOrInside, nameOf, parentOf, type PackageKind } from "./paths";
+import {
+  ancestorsWithin,
+  insideAnyOf,
+  isInside,
+  isSameOrInside,
+  joinPath,
+  nameOf,
+  parentOf,
+  type PackageKind,
+} from "./paths";
 
 export interface ViewOptions extends TreeOptions {
   showUnityMetaWarnings: boolean;
@@ -217,6 +234,8 @@ interface ProjectTreeState {
   dropTarget: string | null;
   mode: ViewMode;
   projectViewProjections: ReadonlyMap<string, CachedDirectoryProjection>;
+  /** Folders the active plugin pane shows as their contents. */
+  inlinedFolders: ReadonlySet<string>;
   /** Files open in editor tabs (Open Files mode). */
   openFiles: readonly string[];
   /** Files with VCS changes (All Changed Files mode). */
@@ -232,7 +251,10 @@ interface ProjectTreeState {
 }
 
 const EMPTY_UNAVAILABLE: ReadonlySet<string> = new Set();
-const EMPTY_PROJECTIONS: ProjectTreeState["projectViewProjections"] = new Map();
+const NO_PROJECTIONS: Pick<ProjectTreeState, "projectViewProjections" | "inlinedFolders"> = {
+  projectViewProjections: new Map(),
+  inlinedFolders: new Set(),
+};
 
 const OPTIONS_KEY = "openidea.projectTree.options";
 const MODE_KEY = "openidea.projectTree.mode";
@@ -280,7 +302,7 @@ export const useProjectTree = create<ProjectTreeState>(() => ({
   revealRequest: null,
   dropTarget: null,
   mode: readMode(),
-  projectViewProjections: EMPTY_PROJECTIONS,
+  ...NO_PROJECTIONS,
   openFiles: [],
   changedFiles: [],
   scope: readJson<string>(SCOPE_KEY),
@@ -292,6 +314,9 @@ export const useProjectTree = create<ProjectTreeState>(() => ({
 function readMode(): ViewMode {
   const m = readJson<string>(MODE_KEY);
   if (m === "scope" && readJson<string>(SCOPE_KEY)) return "scope";
+  // A plugin pane's id is kept too: the pane may only register later in the
+  // session, and `startProjectViewPanes` falls back to Project until then.
+  if (m && isPluginProjectViewPane(m)) return m;
   return VIEW_MODES.find(([id]) => id === m)?.[0] ?? "project";
 }
 
@@ -310,6 +335,7 @@ let memo: {
   memberNames: ProjectTreeState["memberNames"];
   projectTypes: ProjectTreeState["projectTypes"];
   listings: ProjectTreeState["listings"];
+  inlinedFolders: ReadonlySet<string>;
   options: ViewOptions;
   individualFolders: ProjectTreeState["individualFolders"];
   editing: Editing | null;
@@ -319,8 +345,15 @@ let memo: {
   facets: unknown;
   attached: unknown;
   nesting: FileNestingConfig;
+  flat: PackageRoots | null;
   model: TreeModel;
 } | null = null;
+
+/** The source roots whose packages the pane flattens, if it does. */
+const flatRootsOf = (s: ProjectTreeState) =>
+  s.root && s.mode === "project" && s.options.flattenPackages ? packageRoots(s.root) : null;
+
+let flatOptions: { base: TreeOptions; flat: PackageRoots; options: TreeOptions } | undefined;
 
 const EMPTY_MODEL: TreeModel = { roots: [], children: new Map(), byKey: new Map(), keyOfPath: new Map() };
 
@@ -382,6 +415,7 @@ const withAllFiles = <T extends ProjectViewRootEntry>(entry: T): T => {
   const all: T = { ...entry, ...(entry.children && { children: entry.children.map(withAllFiles) }) };
   delete all.excludeNames;
   delete all.includeNames;
+  delete all.includePrefixes;
   return all;
 };
 
@@ -423,6 +457,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
   const facets = useProject.getState().settings?.projectStructure?.facets;
   const attached = useProjectRoots.getState().attached;
   const nesting = useFileNesting.getState().config;
+  const flat = flatRootsOf(s);
   if (
     memo &&
     memo.unity === s.unity &&
@@ -433,6 +468,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     memo.memberNames === s.memberNames &&
     memo.projectTypes === s.projectTypes &&
     memo.listings === s.listings &&
+    memo.inlinedFolders === s.inlinedFolders &&
     memo.options === s.options &&
     memo.individualFolders === s.individualFolders &&
     memo.editing === s.editing &&
@@ -441,6 +477,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     memo.facets === facets &&
     memo.attached === attached &&
     memo.nesting === nesting &&
+    memo.flat === flat &&
     memo.extras === useProjectViewRoots.getState().roots
   )
     return memo.model;
@@ -453,6 +490,13 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     ...attached.flatMap((p) => webResourceRoots(p.root, p.structure.facets)),
   ];
   if (webRoots.length) options = { ...options, resourceRoots: new Set(webRoots) };
+  if (s.inlinedFolders.size) options = { ...options, inlinedFolders: s.inlinedFolders };
+  if (flat) {
+    // The same object while nothing changes: file rows are reused by their options.
+    if (flatOptions?.base !== options || flatOptions.flat !== flat)
+      flatOptions = { base: options, flat, options: { ...options, flatRoots: flat.packages } };
+    options = flatOptions.options;
+  }
   const all = projectViewRoots(extras);
   const contributed = paneViewRoots(s, all);
   const unityRoot = s.mode === "unity" && s.unity && s.root ? s.root : null;
@@ -555,6 +599,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
       !isPluginProjectViewPane(s.mode)
     )
       model = withFileNesting(model, nesting.rules);
+    if (flat) model = withFlatPackages(model, flat, options);
   }
   memo = {
     unity: s.unity,
@@ -565,6 +610,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     memberNames: s.memberNames,
     projectTypes: s.projectTypes,
     listings: s.listings,
+    inlinedFolders: s.inlinedFolders,
     options: s.options,
     individualFolders: s.individualFolders,
     editing: s.editing,
@@ -573,6 +619,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     facets,
     attached,
     nesting,
+    flat,
     extras,
     model,
   };
@@ -594,7 +641,7 @@ export function selectModel(s: ProjectTreeState): TreeModel {
   if (!isPluginProjectViewPane(mode) || !projections.size) return native;
   if (projectionMemo?.native === native && projectionMemo.mode === mode && projectionMemo.projections === projections)
     return projectionMemo.model;
-  const model = projectNativeTree(native, mode, projections);
+  const model = projectNativeTree(native, mode, projections, s.inlinedFolders);
   projectionMemo = { native, mode, projections, model };
   return model;
 }
@@ -732,7 +779,7 @@ export function initProjectTree(
     unreal,
     dotnet: null,
     mode,
-    projectViewProjections: EMPTY_PROJECTIONS,
+    ...NO_PROJECTIONS,
     root,
     name,
     members,
@@ -844,18 +891,28 @@ export function showSolutionOnFirstOpen() {
   if (s.mode === "project") setViewMode("solution");
 }
 
-/** Switches the pane ("Project ▾"), remembered across sessions. */
-export function setViewMode(mode: ViewMode) {
+/**
+ * Switches the pane ("Project ▾"), remembered across sessions. Plugin panes are remembered
+ * too; with `persist: false` the store changes without touching what a restart restores.
+ */
+export function setViewMode(mode: ViewMode, persist = true) {
   const s = get();
-  if (!modeAvailable(s, mode) || s.mode === mode) return;
+  if (!modeAvailable(s, mode)) return;
+  if (s.mode === mode) {
+    // Choosing Project while it stands in for a plugin pane that isn't loaded drops that pane.
+    if (persist) writeJson(MODE_KEY, mode);
+    return;
+  }
   cancelExpansion();
   if (!isPluginProjectViewPane(s.mode) || useProjectViewPanes.getState().panes.has(s.mode))
     modeExpanded.set(s.mode, s.expanded);
   autoExpanded.clear();
-  if (!isPluginProjectViewPane(mode)) writeJson(MODE_KEY, mode);
+  // Plugin panes are persisted as well; the fallback in `startProjectViewPanes` passes
+  // `persist: false` so a pane that loads later can still be restored.
+  if (persist) writeJson(MODE_KEY, mode);
   set({
     mode,
-    projectViewProjections: EMPTY_PROJECTIONS,
+    ...NO_PROJECTIONS,
     expanded: modeExpanded.get(mode) ?? initialExpanded(s.root, mode, s.members, s.unity),
     selected: new Set(),
     selectedSegments: new Map(),
@@ -872,6 +929,7 @@ export function startProjectViewPanes(): () => void {
   type Pending = { abort: AbortController; signature: string; options: ViewOptions };
   const pending = new Map<string, Pending>();
   const invalidated = new Set<string>();
+  const inlineReads = new Set<string>();
   let pane: ProjectViewPane | undefined;
   let projectGeneration = generation;
   let scheduled = false;
@@ -898,14 +956,28 @@ export function startProjectViewPanes(): () => void {
     if (active !== pane || generation !== projectGeneration) {
       for (const [key, request] of pending) abort(key, request);
       invalidated.clear();
+      inlineReads.clear();
       pane = active;
       projectGeneration = generation;
       if (projectViewProjections.size) {
-        set({ projectViewProjections: EMPTY_PROJECTIONS });
+        set(NO_PROJECTIONS);
         return;
       }
     }
-    if (!active && isPluginProjectViewPane(mode)) setViewMode("project");
+    if (!active && isPluginProjectViewPane(mode)) {
+      // The plugin pane is not (yet) loaded: show Project until it registers, without
+      // dropping the stored pane, and restore it as soon as the pane is available again.
+      setViewMode("project", false);
+    } else {
+      const stored = readJson<string>(MODE_KEY);
+      if (
+        stored &&
+        stored !== mode &&
+        isPluginProjectViewPane(stored) &&
+        useProjectViewPanes.getState().panes.has(stored)
+      )
+        setViewMode(stored, false);
+    }
     if (!active || !root) return;
     const native = selectNativeModel(s);
     const inputFor = (key: string) => projectPaneInput(native, s, key);
@@ -935,7 +1007,18 @@ export function startProjectViewPanes(): () => void {
       }
     }
 
-    for (const key of new Set([...revealAncestors, ...invalidated, ...expanded])) {
+    const inlinedKeys: string[] = [];
+    for (const path of s.inlinedFolders) {
+      const key = native.keyOfPath.get(path);
+      if (key === undefined) continue;
+      inlinedKeys.push(key);
+      // A folder that cannot be read keeps its row; expanding it reports the error.
+      if (native.children.has(key) || inlineReads.has(path)) continue;
+      inlineReads.add(path);
+      void loadDir(path);
+    }
+
+    for (const key of new Set([...revealAncestors, ...invalidated, ...expanded, ...inlinedKeys])) {
       if (pending.size >= 4) break;
       const input = inputFor(key);
       if (!input) {
@@ -1034,14 +1117,19 @@ function projectPaneInput(model: TreeModel, s: ProjectTreeState, key: string) {
 
 function applyDirectoryProjection(s: ProjectTreeState, key: string, answer: CachedDirectoryProjection) {
   const projectViewProjections = new Map(s.projectViewProjections).set(key, answer);
+  const inlined = inlinedFoldersOf(selectNativeModel(s), projectViewProjections);
+  const sameInlined =
+    inlined.size === s.inlinedFolders.size && [...inlined].every((path) => s.inlinedFolders.has(path));
+  // The same set while nothing changes: the native tree is rebuilt for another one.
+  const answers = { projectViewProjections, inlinedFolders: sameInlined ? s.inlinedFolders : inlined };
   if (!s.selected.size && ![...s.expanded].some(isGroupKey)) {
-    set({ projectViewProjections });
+    set(answers);
     return;
   }
   const previous = selectModel(s);
-  const model = selectModel({ ...s, projectViewProjections });
+  const model = selectModel({ ...s, ...answers });
   if (model === previous) {
-    set({ projectViewProjections });
+    set(answers);
     return;
   }
   const visibleBefore = s.selected.size ? visibleInfo(previous, s.expanded).visible : null;
@@ -1059,7 +1147,7 @@ function applyDirectoryProjection(s: ProjectTreeState, key: string, answer: Cach
     }
   }
   set({
-    projectViewProjections,
+    ...answers,
     expanded: expanded ?? s.expanded,
     selected: selected ?? s.selected,
     lead: selected && s.lead && !selected.has(s.lead) ? null : s.lead,
@@ -1335,6 +1423,9 @@ function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Ex
   const reload = listings.has(path);
   const request: InflightRead = { promise: Promise.resolve(), batch, expansion, started: false, reread: false };
   const isCurrent = () => gen === generation && (!request.expansion || request.expansion === activeExpansion);
+  const flat = flatRootsOf(s);
+  // Expanding a source root reads every package below it, not only what the user opened.
+  const packageRead = batch === "visible" && !!flat && isFlattened(path, flat);
   const timer = reload
     ? undefined
     : setTimeout(() => {
@@ -1347,7 +1438,7 @@ function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Ex
         request.started = true;
         return projectFs(root).readDir(path);
       };
-      const entries = await (batch === "reload" || expansion ? withReadSlot(read) : read());
+      const entries = await (batch === "reload" || expansion || packageRead ? withReadSlot(read) : read());
       if (!entries || !isCurrent()) return;
       const recovered = get().unavailableRoots.has(path);
       if (recovered) clearRootUnavailable(path);
@@ -1383,6 +1474,13 @@ function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Ex
         if (isPathUnavailable(path, s.unavailableRoots)) return;
         const listings = new Map(s.listings);
         dropListings(listings, [path]);
+        // Flattened packages are read as soon as a listing names them: this one would be read again at once.
+        const parent = flat && isFlattened(path, flat) ? listings.get(parentOf(path)) : undefined;
+        if (parent)
+          listings.set(
+            parentOf(path),
+            parent.filter((entry) => entry.path !== path),
+          );
         const expanded = new Set([...s.expanded].filter((k) => !isSameOrInside(pathOfKey(k), path) || k === s.root));
         set({ listings, expanded });
         if (path === s.root) set({ listings: new Map(listings).set(path, []) });
@@ -1689,9 +1787,19 @@ type RevealTarget =
 
 function excludedInFolder(
   path: string,
-  folder: { path?: string; excludeNames?: readonly string[]; includeNames?: readonly string[] },
+  folder: {
+    path?: string;
+    excludeNames?: readonly string[];
+    includeNames?: readonly string[];
+    includePrefixes?: readonly string[];
+  },
 ): boolean {
-  if ((!folder.excludeNames?.length && !folder.includeNames) || !folder.path || path === folder.path) return false;
+  if (
+    (!folder.excludeNames?.length && !folder.includeNames && !folder.includePrefixes) ||
+    !folder.path ||
+    path === folder.path
+  )
+    return false;
   const first = path.slice(folder.path.length + 1).split("/")[0];
   return !!first && !entryListsName(folder, first);
 }
@@ -2187,7 +2295,11 @@ function revealTarget(resolved: RevealTarget, focus: boolean, explain: boolean, 
   // An archive's root folder (`<archive>!`) below the root shows as the archive file's row.
   const rowOf = (folder: string) =>
     folder !== root && folder.endsWith("!") && isArchiveFilePath(folder.slice(0, -1)) ? folder.slice(0, -1) : folder;
-  const ancestors = [...groupAncestors(model, rootKey), ...folders.map((a) => keyLike(rootKey, rowOf(a)))];
+  // A flattened package is no child of the packages around it: only the row holding `path` opens, once read.
+  const flat = flatRootsOf(get());
+  const flatRoot = flat ? folders.findIndex((a) => flat.packages.has(a)) : -1;
+  const opened = flatRoot < 0 ? folders : folders.filter((a, i) => i <= flatRoot || (expand && a === path));
+  const ancestors = [...groupAncestors(model, rootKey), ...opened.map((a) => keyLike(rootKey, rowOf(a)))];
   const next = new Set(expanded);
   let changed = false;
   for (const a of ancestors)
@@ -2209,13 +2321,13 @@ function revealTarget(resolved: RevealTarget, focus: boolean, explain: boolean, 
     focus,
     seq: ++revealSeq,
     ...(explain ? { explain } : {}),
-    ...(pluginPane ? { projectionPending: "listings" as const } : {}),
+    ...(pluginPane || flatRoot >= 0 ? { projectionPending: "listings" as const } : {}),
   };
   set({ revealRequest: request });
-  if (pluginPane) {
+  if (request.projectionPending) {
     void Promise.all(folders.map((a) => loadDir(a))).then(() => {
       if (get().revealRequest?.seq === request.seq)
-        set({ revealRequest: { ...request, projectionPending: "providers" } });
+        set({ revealRequest: { ...request, projectionPending: pluginPane ? "providers" : undefined } });
     });
   } else for (const a of folders) void loadDir(a);
   return true;
@@ -2233,13 +2345,14 @@ function memberRootOf(path: string): string | null {
 
 /** The contributed folder (scratches, a library root…) containing `path`, if any. */
 function extraRootOf(path: string, folders: readonly ExtraRoot[]): string | null {
-  for (const r of folders) if (r.path !== undefined && isSameOrInside(path, r.path)) return r.path;
+  for (const r of folders)
+    if (r.path !== undefined && isSameOrInside(path, r.path) && !excludedInFolder(path, r)) return r.path;
   return null;
 }
 
 const inScratches = (path: string) =>
   projectViewRoots(useProjectViewRoots.getState().roots).some(
-    (r) => isScratchRoot(r) && r.path !== undefined && isSameOrInside(path, r.path),
+    (r) => isScratchRoot(r) && r.path !== undefined && isSameOrInside(path, r.path) && !excludedInFolder(path, r),
   );
 
 /** A scratch the Project pane leaves out (Show Scratches and Consoles off); ones inside the project stay. */
@@ -2265,7 +2378,9 @@ export function modeShows(path: string, mode = get().mode): boolean {
         return false;
       if (state.root && unityViewRootFor(state.root, path)) return true;
       const contributed = paneViewRoots(state, projectViewRoots(useProjectViewRoots.getState().roots));
-      return extraFolders(contributed).some((r) => r.path !== undefined && isSameOrInside(path, r.path));
+      return extraFolders(contributed).some(
+        (r) => r.path !== undefined && isSameOrInside(path, r.path) && !excludedInFolder(path, r),
+      );
     }
     case "unreal":
       return !!state.unreal && unrealPathVisible(path, treeOptions({ ...state, mode })) && !hiddenScratch(path, state);
@@ -2299,14 +2414,31 @@ export function modeShows(path: string, mode = get().mode): boolean {
 
 /** Whether `path` lies in read-only library sources, an archive or an unavailable root. */
 export function isReadOnlyPath(path: string): boolean {
-  if (isGroupKey(path) || isArchiveEntryPath(path)) return true;
+  if (isGroupKey(path) || isArchivePath(path)) return true;
   if (isLibKey(path)) {
     const node = currentModel().byKey.get(path);
     return node ? !!node.readOnly : true;
   }
   if (isPathUnavailable(path, get().unavailableRoots)) return true;
-  return extraFolders(projectViewRoots(useProjectViewRoots.getState().roots)).some(
-    (r) => r.readOnly && r.path !== undefined && isSameOrInside(path, r.path),
+  const root = get().root;
+  const configured = root ? validateProjectStructure(useProject.getState().settings?.projectStructure).libraries : [];
+  if (
+    extraFolders(projectViewRoots(useProjectViewRoots.getState().roots)).some(
+      (r) =>
+        r.readOnly &&
+        r.path !== undefined &&
+        isSameOrInside(path, r.path) &&
+        !(root && isSameOrInside(r.path, root) && isConfiguredLibraryDirectory(r.path, root, configured)),
+    )
+  )
+    return true;
+  if (!isLibraryPath(path)) return false;
+  if (!root || !configured.length || !isSameOrInside(path, root)) return true;
+  return !configured.some((lib) =>
+    lib.classes.some((raw) => {
+      const entry = libraryClassEntry(raw, root);
+      return !!entry && !!entry.path && isSameOrInside(path, joinPath(root, entry.path));
+    }),
   );
 }
 
@@ -2380,6 +2512,9 @@ export async function expandAll(from?: string, limit = 400) {
   const queue = [from ?? model.roots[0]?.key ?? root];
   if (isPluginProjectViewPane(mode)) return expandProjectedFolders(queue, limit);
   const toExpand = new Set(get().expanded);
+  const flat = flatRootsOf(get());
+  // The packages inside a flattened one are rows beside it.
+  const onePackage = !!flat && !!from && isFlattened(pathOfKey(from), flat);
   let count = 0;
   const gen = generation;
   while (queue.length && count < limit) {
@@ -2396,7 +2531,8 @@ export async function expandAll(from?: string, limit = 400) {
     if (gen !== generation) return;
     const s = get();
     for (const e of visibleEntries(s.listings.get(path) ?? [], treeOptions(s)))
-      if (isDirEntry(e) && !e.ignored && e.kind !== "symlink") queue.push(keyLike(dir, e.path));
+      if (isDirEntry(e) && !e.ignored && e.kind !== "symlink" && !(onePackage && isFlattened(e.path, flat)))
+        queue.push(keyLike(dir, e.path));
   }
   setExpanded(toExpand);
 }
@@ -2428,21 +2564,23 @@ export function expandSelected(): Promise<void> {
   return new Promise((resolve) => {
     const expansion: Expansion = { paths: new Set(), opened: new Map(), cancel: resolve };
     activeExpansion = expansion;
-    const queue: string[] = [];
-    const visited = new Set<string>();
+    const flat = flatRootsOf(get());
+    const queue: { key: string; onePackage: boolean }[] = [];
+    // Selected on its own, a flattened package opens without the packages inside it: they are rows beside it.
+    const visited = new Map<string, boolean>();
     let cursor = 0;
     let running = 0;
 
-    const enqueue = (key: string) => {
-      if (visited.has(key)) return;
-      visited.add(key);
-      queue.push(key);
+    const enqueue = (key: string, onePackage: boolean) => {
+      if (visited.get(key) === false || visited.get(key) === onePackage) return;
+      visited.set(key, onePackage);
+      queue.push({ key, onePackage });
       if (!isGroupKey(key)) expansion.paths.add(pathOfKey(key));
     };
 
-    const visit = async (key: string) => {
+    const visit = async ({ key, onePackage }: { key: string; onePackage: boolean }) => {
       if (isGroupKey(key)) {
-        for (const child of model.children.get(key) ?? []) if (isExpandableFolder(child)) enqueue(child.key);
+        for (const child of model.children.get(key) ?? []) if (isExpandableFolder(child)) enqueue(child.key, false);
         expansion.opened.set(key, null);
       } else {
         const path = pathOfKey(key);
@@ -2452,7 +2590,8 @@ export function expandSelected(): Promise<void> {
         const entries = pending.get(path)?.entries ?? state.listings.get(path);
         if (!entries) return;
         for (const child of visibleEntries(entries, treeOptions(state)))
-          if (isRecursiveFolder(child)) enqueue(keyLike(key, child.path));
+          if (isRecursiveFolder(child) && !(onePackage && flat && isFlattened(child.path, flat)))
+            enqueue(keyLike(key, child.path), onePackage);
         expansion.opened.set(key, path);
       }
       scheduleVisibleListings();
@@ -2473,7 +2612,7 @@ export function expandSelected(): Promise<void> {
       resolve();
     };
 
-    for (const key of roots) enqueue(key);
+    for (const key of roots) enqueue(key, !!flat && isFlattened(pathOfKey(key), flat));
     pump();
   });
 }

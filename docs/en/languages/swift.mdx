@@ -127,7 +127,7 @@ A `.swift` file can be run with **Run Context Configuration** (`⌃⇧R` / `Ctrl
 
 ### SwiftPM packages
 
-Each executable product in `Package.swift` gets a **swift run \<product\>** run configuration. Its before launch task runs `swift build --product <product>`, then **Run** starts `swift run --skip-build <product>` in the package folder. Tests under `Tests/` get gutter icons that run `swift test --filter`.
+Each executable product in `Package.swift` gets a **swift run \<product\>** run configuration. Its before launch task runs `swift build --product <product>`, then **Run** starts `swift run --skip-build <product>` in the package folder. Tests under `Tests/` get gutter icons that run `swift test --filter`. For a failed `XCTAssertEqual` or `#expect(a == b)`, **Show Diff** in the test tree opens the two values side by side, labelled **Left** and **Right**; in Xcode tests it is there for `XCTAssertEqual`.
 
 ### Xcode schemes
 

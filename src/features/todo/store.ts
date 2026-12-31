@@ -6,6 +6,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import { call, cancelRequestSafe, commands, isTauri, nextRequestId, onIdeEvent } from "./ipc";
 import type { RequestId, SearchEvent, SearchQuery, SearchScope } from "@/platform/ipc";
+import { insideAnyOf } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { onEditorEvent } from "@/editor/api";
 import { buildTodoQuery, itemsFromMatches, useTodoSettings, type TodoItem } from "@/platform/todo";
@@ -37,11 +38,28 @@ export const useTodos = create<TodoState>(() => ({
   scopedScanning: false,
 }));
 
+/** Content equality for live lists; a new TodoItem field must be compared here too. */
+function sameTodoItems(a: readonly TodoItem[], b: readonly TodoItem[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((x, i) => {
+      const y = b[i]!;
+      return x.path === y.path && x.line === y.line && x.col === y.col && x.keyword === y.keyword && x.text === y.text;
+    })
+  );
+}
+
 export function setLiveTodos(path: string, items: TodoItem[] | null) {
   useTodos.setState((s) => {
+    if (items) {
+      // `has` matters: the first [] for an opened file must still mask the backend scan.
+      if (s.live.has(path) && sameTodoItems(s.live.get(path)!, items)) return s;
+      const live = new Map(s.live);
+      live.set(path, items);
+      return { live };
+    }
     const live = new Map(s.live);
-    if (items) live.set(path, items);
-    else if (!live.delete(path)) return s;
+    if (!live.delete(path)) return s;
     return { live };
   });
 }
@@ -112,6 +130,7 @@ export async function scanProject(): Promise<void> {
   }
   const seq = ++scanSeq;
   pending.clear();
+  pendingRemoved.clear();
   useTodos.setState({ scanning: true, error: null });
   const found = new Map<string, TodoItem[]>();
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -152,7 +171,8 @@ export async function rescanFiles(paths: string[], removed: string[] = []): Prom
   const gen = projectGen;
   const found = new Map<string, TodoItem[]>();
   try {
-    await run(query, (path, items) => found.set(path, items));
+    // Cancelled: a scan of the whole project took over.
+    if (!(await run(query, (path, items) => found.set(path, items)))) return;
   } catch {
     return;
   }
@@ -172,12 +192,11 @@ function dropPaths(paths: string[]) {
   useTodos.setState((s) => {
     const scanned = new Map(s.scanned);
     let changed = false;
-    for (const p of paths) {
-      for (const k of [...scanned.keys()]) {
-        if (k === p || k.startsWith(`${p}/`)) {
-          scanned.delete(k);
-          changed = true;
-        }
+    const gone = insideAnyOf(paths);
+    for (const k of [...scanned.keys()]) {
+      if (gone(k)) {
+        scanned.delete(k);
+        changed = true;
       }
     }
     return changed ? { scanned } : s;

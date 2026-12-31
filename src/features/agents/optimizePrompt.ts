@@ -57,9 +57,15 @@ export interface OptimizationTarget {
 
 type Optimizer = CommitAgent & { projectRoot: string };
 
+/**
+ * Claude Code has no mode called read-only: `plan`, offered next to `acceptEdits`, is the one that
+ * edits nothing. The host accepts the same modes (`is_read_only_mode`).
+ */
 export function readOnlyChoice(config: readonly AgentConfigOption[]) {
   const mode = modeOption(config);
-  const value = mode?.values.find((v) => /^read-?only$/i.test(v.value));
+  const value =
+    mode?.values.find((v) => /^read-?only$/i.test(v.value)) ??
+    (mode?.values.some((v) => v.value === "acceptEdits") && mode.values.find((v) => v.value === "plan"));
   return mode && value ? { id: mode.id, value: value.value } : null;
 }
 

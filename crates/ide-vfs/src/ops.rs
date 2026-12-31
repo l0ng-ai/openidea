@@ -1,7 +1,7 @@
 //! Create / rename / delete / copy.
 
 use ide_core::error::{ErrorData, ErrorKind};
-use ide_core::{IdeError, IdeResult};
+use ide_core::{CancellationToken, IdeError, IdeResult};
 use std::fs;
 use std::path::Path;
 
@@ -65,6 +65,47 @@ pub(crate) fn create_file_bytes(path: &Path, data: &[u8]) -> IdeResult<()> {
     let mut file = fs::OpenOptions::new().write(true).create_new(true).open(path)?;
     file.write_all(data)?;
     Ok(())
+}
+
+/// Written beside `path` and renamed over it, so a failed write leaves the old file and nothing else.
+pub(crate) fn replace_file_bytes(path: &Path, data: &[u8]) -> IdeResult<()> {
+    use std::io::Write;
+    // A link's own metadata: the link is replaced, never the file it points to.
+    let Ok(existing) = fs::symlink_metadata(path) else { return create_file_bytes(path, data) };
+    if existing.is_dir() {
+        return Err(IdeError::invalid(format!("{} is a directory", path.display())));
+    }
+    // Not named after `path`: the longest names leave no room for a suffix.
+    let tmp = crate::encoding::temp_path_for(&path.with_file_name("export"));
+    // Windows doesn't rename over a read-only file.
+    let locked = cfg!(windows) && existing.is_file() && existing.permissions().readonly();
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if existing.is_file() {
+        // Not readable by others before the old file's mode is copied.
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    let mut file = options.open(&tmp)?;
+    let result = (|| {
+        file.write_all(data)?;
+        crate::encoding::sync(&file, path)?;
+        drop(file);
+        if existing.is_file() {
+            fs::set_permissions(&tmp, existing.permissions())?;
+        }
+        if locked {
+            set_writable(path, true)?;
+        }
+        Ok(ide_core::replace::rename_over(&tmp, path)?)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+        if locked {
+            let _ = set_writable(path, false);
+        }
+    }
+    result
 }
 
 /// IDEA's "Toggle Read-only Attribute": read-only clears every write bit,
@@ -139,7 +180,7 @@ pub(crate) fn rename(from: &Path, to: &Path) -> IdeResult<()> {
     match fs::rename(from, to) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
-            copy_recursive(from, to)?;
+            copy_recursive(from, to, &mut |_| Ok(()))?;
             remove_permanently(from)
         }
         Err(e) => Err(e.into()),
@@ -182,6 +223,19 @@ pub(crate) fn delete_with(
     remove_permanently(path)
 }
 
+/// Whether `path` is a drive's trash folder or inside one: `.Trash-<user id>` or `.Trash`, which Linux
+/// makes at the root of a drive other than the home folder's.
+#[cfg(not(target_os = "android"))]
+fn in_trash_folder(path: &Path) -> bool {
+    path.components().any(|part| {
+        let name = part.as_os_str().to_string_lossy();
+        name.strip_prefix(".Trash").is_some_and(|rest| {
+            rest.is_empty()
+                || rest.strip_prefix('-').is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        })
+    })
+}
+
 #[cfg(target_os = "android")]
 fn move_to_trash(_path: &Path) -> Result<(), String> {
     Err("this system has no Trash".into())
@@ -189,6 +243,10 @@ fn move_to_trash(_path: &Path) -> Result<(), String> {
 
 #[cfg(not(target_os = "android"))]
 fn move_to_trash(path: &Path) -> Result<(), String> {
+    // It would get another trash folder, inside this one.
+    if in_trash_folder(path) {
+        return Err("it is in the Trash already".into());
+    }
     #[allow(unused_mut)]
     let mut ctx = trash::TrashContext::default();
     #[cfg(target_os = "macos")]
@@ -207,6 +265,12 @@ fn move_to_trash(path: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn copy(from: &Path, to: &Path) -> IdeResult<()> {
+    copy_with(from, to, &mut |_| Ok(()))
+}
+
+/// [`copy`] that calls `before` with every item inside a copied folder. An error from it stops the
+/// copy; when that error is a cancellation, what was copied so far is removed again.
+pub(crate) fn copy_with(from: &Path, to: &Path, before: &mut dyn FnMut(&Path) -> IdeResult<()>) -> IdeResult<()> {
     let meta = fs::symlink_metadata(from).map_err(|_| not_found(from))?;
     validate_destination(to)?;
     if exists(to) {
@@ -220,19 +284,43 @@ pub(crate) fn copy(from: &Path, to: &Path) -> IdeResult<()> {
         }
     }
     ensure_parent(to)?;
-    copy_recursive(from, to)
+    let result = copy_recursive(from, to, before);
+    // `before` first runs once the destination folder was created here, so it is ours to remove.
+    if matches!(&result, Err(e) if e.kind == ErrorKind::Cancelled) {
+        remove_permanently(to)?;
+    }
+    result
 }
 
-fn copy_recursive(from: &Path, to: &Path) -> IdeResult<()> {
+pub(crate) fn count_items(path: &Path, cancel: &CancellationToken) -> IdeResult<u32> {
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return Ok(0);
+    }
+    let mut count = 0;
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        count += 1;
+        if entry.file_type()?.is_dir() {
+            count += count_items(&entry.path(), cancel)?;
+        }
+    }
+    Ok(count)
+}
+
+fn copy_recursive(from: &Path, to: &Path, before: &mut dyn FnMut(&Path) -> IdeResult<()>) -> IdeResult<()> {
     let meta = fs::symlink_metadata(from)?;
     let ft = meta.file_type();
     if ft.is_symlink() {
-        copy_symlink(from, to)
+        copy_symlink(from, to, before)
     } else if ft.is_dir() {
         fs::create_dir(to)?;
         for entry in fs::read_dir(from)? {
             let entry = entry?;
-            copy_recursive(&entry.path(), &to.join(entry.file_name()))?;
+            before(&entry.path())?;
+            copy_recursive(&entry.path(), &to.join(entry.file_name()), before)?;
         }
         fs::set_permissions(to, meta.permissions())?;
         Ok(())
@@ -243,16 +331,16 @@ fn copy_recursive(from: &Path, to: &Path) -> IdeResult<()> {
 }
 
 #[cfg(unix)]
-fn copy_symlink(from: &Path, to: &Path) -> IdeResult<()> {
+fn copy_symlink(from: &Path, to: &Path, _before: &mut dyn FnMut(&Path) -> IdeResult<()>) -> IdeResult<()> {
     let target = fs::read_link(from)?;
     std::os::unix::fs::symlink(target, to)?;
     Ok(())
 }
 
 #[cfg(not(unix))]
-fn copy_symlink(from: &Path, to: &Path) -> IdeResult<()> {
+fn copy_symlink(from: &Path, to: &Path, before: &mut dyn FnMut(&Path) -> IdeResult<()>) -> IdeResult<()> {
     if fs::metadata(from)?.is_dir() {
-        copy_recursive(&fs::canonicalize(from)?, to)
+        copy_recursive(&fs::canonicalize(from)?, to, before)
     } else {
         fs::copy(from, to)?;
         Ok(())

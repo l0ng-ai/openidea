@@ -4,6 +4,7 @@
  * `ide-core::workflow_settings` defaults). Normalisation never throws.
  */
 import type {
+  AiModel,
   EmptyCherryPickAction,
   FetchTagsMode,
   GitAnnotateMovement,
@@ -21,6 +22,8 @@ export type IncomingCheck = "auto" | "always" | "check" | "never";
 export type BuildToolWindowWhen = "always" | "onError" | "never";
 export type VcsConfirm = "ask" | "silently" | "never";
 export type PatchCreated = "ask" | "no" | "reveal";
+/** When the terminal's completion popup opens by itself. */
+export type CompletionPopupMode = "parameters" | "always" | "never";
 export type CursorShape = "block" | "underline" | "bar";
 
 export interface IssueLinkValid {
@@ -77,6 +80,8 @@ export interface CommitSettingsValid {
   cleanup: boolean;
   /** Apply Ruff's safe lint fixes before composing the commit, independently of formatting. */
   fixOnCommit: boolean;
+  /** Apply the fixes `go fix` suggests to Go files before composing the commit. */
+  goFix: boolean;
   blankLineAfterSubject: boolean;
   limitSubject: boolean;
   subjectLimit: number;
@@ -90,9 +95,12 @@ export interface CommitSettingsValid {
   doubleClickOpensDiff: boolean | null;
   /** Team conventions for Generate Commit Message with Agent, added to its prompt. */
   agentInstructions: string;
-  /** The agent Generate Commit Message with Agent uses; empty follows the latest task's agent. */
+  /**
+   * The agent Generate Commit Message with Agent uses; empty follows the latest task's agent.
+   * `service:<id>` asks a model of that provider directly, without an agent (`commitProviderOf`).
+   */
   agent: string;
-  /** That agent's model for commit messages; empty keeps the model the agent would use. */
+  /** That agent's model for commit messages; empty keeps the model the agent would use. `<protocol>:<model>` for a provider. */
   agentModel: string;
   /** That model's thinking level for commit messages; empty keeps the agent's. */
   agentEffort: string;
@@ -113,6 +121,7 @@ export interface VcsSettingsValid {
   commit: CommitSettingsValid;
   confirmation: {
     onCreate: VcsConfirm;
+    applyToExternalFiles: boolean;
     onDelete: VcsConfirm;
     showUpdateOptions: boolean;
     confirmDropCommits: boolean;
@@ -151,6 +160,8 @@ export interface BuildSettingsValid {
   openToolWindow: BuildToolWindowWhen;
   focusToolWindow: BuildToolWindowWhen;
   javacHeapMb?: number;
+  /** JVM options for the IDE's resident javac server. */
+  javacVmOptions: string;
   /** Build an Xcode project in the background until it has a build log for code insight. */
   xcodeIndexBuild: boolean;
   /** Extra javac arguments for projects built from their Project Structure. */
@@ -170,11 +181,13 @@ export interface DebuggerSettingsValid {
   showOnBreakpoint: boolean;
   focusAppOnBreakpoint: boolean;
   hideOnTermination: boolean;
+  unmuteOnFinish: boolean;
   variablesOnBreakpoint: boolean;
   breakpointsAnyFile: boolean;
   runToCursorInlay: boolean;
   inlineValues: boolean;
   sortValues: boolean;
+  hideNullElements: boolean;
   liveWatches: boolean;
   valueTooltip: boolean;
   valueTooltipOnSelection: boolean;
@@ -184,12 +197,14 @@ export interface DebuggerSettingsValid {
   flutterHotReloadOnSave: boolean;
   hotSwapAfterCompile: HotSwapPolicy;
   builtInServerPort: number;
-  python: { attachSubprocess: boolean; gevent: boolean };
+  python: { attachSubprocess: boolean; gevent: boolean; showReturnValues: boolean };
   cpp: { gdbExecutable: string; lldbDapExecutable: string };
 }
 
 export interface RunSettingsValid {
   defaultTarget: string;
+  autoDetectConfigurations: boolean;
+  excludedConfigurationTypes: string[];
   confirmRerun: boolean;
   confirmTerminate: boolean;
   showOnStart: boolean;
@@ -223,6 +238,7 @@ export interface TerminalSettingsValid {
   startDirectory: string;
   env: Record<string, string>;
   shellPath: string;
+  /** Empty = "Local", or the host's name in a remote window. */
   tabName: string;
   appTitleAsTabName: TerminalAppTitle;
   keepSshTabName: boolean;
@@ -240,6 +256,7 @@ export interface TerminalSettingsValid {
   useProjectSdks: boolean;
   highlightHyperlinks: boolean;
   runCommandsUsingIde: boolean;
+  completionPopup: CompletionPopupMode;
   optionAsMeta: boolean;
   escapeToEditor: boolean;
   cursorShape: CursorShape;
@@ -275,6 +292,8 @@ export interface ExternalToolValid {
   workingDirectory: string;
   synchronizeAfter: boolean;
   openConsole: boolean;
+  /** Regular expressions with `$FILE_PATH$`, `$LINE$` and `$COLUMN$` (`outputFilters.ts`). */
+  outputFilters: string[];
 }
 
 export interface AgentSecurityValid {
@@ -331,6 +350,7 @@ export const DEFAULT_EXTERNAL_TOOL: ExternalToolValid = {
   workingDirectory: "$ProjectFileDir$",
   synchronizeAfter: true,
   openConsole: true,
+  outputFilters: [],
 };
 
 export const DEFAULT_WORKFLOW: WorkflowSettings = {
@@ -357,7 +377,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
       autoUpdateOnPushRejected: false,
       warnCrlf: true,
       warnDetachedHead: true,
-      incomingCheck: "auto",
+      incomingCheck: "check",
       incomingCheckInterval: 15,
       fetchTagsMode: "auto",
       protectedBranches: "master; main",
@@ -386,6 +406,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
       optimizeImports: false,
       cleanup: false,
       fixOnCommit: false,
+      goFix: false,
       blankLineAfterSubject: true,
       limitSubject: true,
       subjectLimit: 72,
@@ -403,6 +424,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     },
     confirmation: {
       onCreate: "ask",
+      applyToExternalFiles: false,
       onDelete: "ask",
       showUpdateOptions: true,
       confirmDropCommits: true,
@@ -417,6 +439,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     openToolWindow: "onError",
     focusToolWindow: "never",
     xcodeIndexBuild: true,
+    javacVmOptions: "",
     javacOptions: "",
   },
   console: {
@@ -444,11 +467,13 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     showOnBreakpoint: true,
     focusAppOnBreakpoint: false,
     hideOnTermination: false,
+    unmuteOnFinish: false,
     variablesOnBreakpoint: true,
     breakpointsAnyFile: false,
     runToCursorInlay: true,
     inlineValues: true,
     sortValues: false,
+    hideNullElements: false,
     liveWatches: false,
     valueTooltip: true,
     valueTooltipOnSelection: true,
@@ -459,10 +484,12 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     hotSwapAfterCompile: "ask",
     builtInServerPort: 63342,
     cpp: { gdbExecutable: "", lldbDapExecutable: "" },
-    python: { attachSubprocess: true, gevent: false },
+    python: { attachSubprocess: true, gevent: false, showReturnValues: false },
   },
   run: {
     defaultTarget: "",
+    autoDetectConfigurations: true,
+    excludedConfigurationTypes: [],
     confirmRerun: true,
     confirmTerminate: true,
     showOnStart: true,
@@ -473,7 +500,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     startDirectory: "",
     env: {},
     shellPath: "",
-    tabName: "Local",
+    tabName: "",
     appTitleAsTabName: "running",
     keepSshTabName: false,
     audibleBell: true,
@@ -488,6 +515,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     useProjectSdks: false,
     highlightHyperlinks: true,
     runCommandsUsingIde: true,
+    completionPopup: "parameters",
     optionAsMeta: false,
     escapeToEditor: false,
     cursorShape: "block",
@@ -590,6 +618,7 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
       optimizeImports: bool(c.optimizeImports, d.commit.optimizeImports),
       cleanup: bool(c.cleanup, d.commit.cleanup),
       fixOnCommit: bool(c.fixOnCommit, d.commit.fixOnCommit),
+      goFix: bool(c.goFix, d.commit.goFix),
       blankLineAfterSubject: bool(c.blankLineAfterSubject, d.commit.blankLineAfterSubject),
       limitSubject: bool(c.limitSubject, d.commit.limitSubject),
       subjectLimit: num(c.subjectLimit, d.commit.subjectLimit, L.messageLimit, true),
@@ -607,6 +636,7 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
     },
     confirmation: {
       onCreate: oneOf(conf.onCreate, confirm, d.confirmation.onCreate),
+      applyToExternalFiles: bool(conf.applyToExternalFiles, d.confirmation.applyToExternalFiles),
       onDelete: oneOf(conf.onDelete, confirm, d.confirmation.onDelete),
       showUpdateOptions: bool(conf.showUpdateOptions, d.confirmation.showUpdateOptions),
       confirmDropCommits: bool(conf.confirmDropCommits, d.confirmation.confirmDropCommits),
@@ -661,6 +691,7 @@ export function validateBuild(raw: unknown): BuildSettingsValid {
     focusToolWindow: oneOf(v.focusToolWindow, when, d.focusToolWindow),
     javacHeapMb: javacHeapMb(v.javacHeapMb) ?? undefined,
     xcodeIndexBuild: bool(v.xcodeIndexBuild, d.xcodeIndexBuild),
+    javacVmOptions: text(v.javacVmOptions, d.javacVmOptions),
     javacOptions: text(v.javacOptions, d.javacOptions),
   };
 }
@@ -696,11 +727,13 @@ export function validateDebugger(raw: unknown): DebuggerSettingsValid {
     showOnBreakpoint: bool(v.showOnBreakpoint, d.showOnBreakpoint),
     focusAppOnBreakpoint: bool(v.focusAppOnBreakpoint, d.focusAppOnBreakpoint),
     hideOnTermination: bool(v.hideOnTermination, d.hideOnTermination),
+    unmuteOnFinish: bool(v.unmuteOnFinish, d.unmuteOnFinish),
     variablesOnBreakpoint: bool(v.variablesOnBreakpoint, d.variablesOnBreakpoint),
     breakpointsAnyFile: bool(v.breakpointsAnyFile, d.breakpointsAnyFile),
     runToCursorInlay: bool(v.runToCursorInlay, d.runToCursorInlay),
     inlineValues: bool(v.inlineValues, d.inlineValues),
     sortValues: bool(v.sortValues, d.sortValues),
+    hideNullElements: bool(v.hideNullElements, d.hideNullElements),
     liveWatches: bool(v.liveWatches, d.liveWatches),
     valueTooltip: bool(v.valueTooltip, d.valueTooltip),
     valueTooltipOnSelection: bool(v.valueTooltipOnSelection, d.valueTooltipOnSelection),
@@ -713,6 +746,7 @@ export function validateDebugger(raw: unknown): DebuggerSettingsValid {
     python: {
       attachSubprocess: bool(py.attachSubprocess, d.python.attachSubprocess),
       gevent: bool(py.gevent, d.python.gevent),
+      showReturnValues: bool(py.showReturnValues, d.python.showReturnValues),
     },
     cpp: {
       gdbExecutable: text(cpp.gdbExecutable, d.cpp.gdbExecutable),
@@ -726,6 +760,8 @@ export function validateRun(raw: unknown): RunSettingsValid {
   const v = obj(raw);
   return {
     defaultTarget: text(v.defaultTarget, ""),
+    autoDetectConfigurations: bool(v.autoDetectConfigurations, d.autoDetectConfigurations),
+    excludedConfigurationTypes: strings(v.excludedConfigurationTypes, d.excludedConfigurationTypes),
     confirmRerun: bool(v.confirmRerun, d.confirmRerun),
     confirmTerminate: bool(v.confirmTerminate, d.confirmTerminate),
     showOnStart: bool(v.showOnStart, d.showOnStart),
@@ -773,6 +809,7 @@ export function validateTerminal(raw: unknown): TerminalSettingsValid {
     useProjectSdks: bool(v.useProjectSdks, d.useProjectSdks),
     highlightHyperlinks: bool(v.highlightHyperlinks, d.highlightHyperlinks),
     runCommandsUsingIde: bool(v.runCommandsUsingIde, d.runCommandsUsingIde),
+    completionPopup: oneOf(v.completionPopup, ["parameters", "always", "never"] as const, d.completionPopup),
     optionAsMeta: bool(v.optionAsMeta, d.optionAsMeta),
     escapeToEditor: bool(v.escapeToEditor, d.escapeToEditor),
     cursorShape: oneOf(v.cursorShape, ["block", "underline", "bar"] as const, d.cursorShape),
@@ -820,6 +857,7 @@ export function validateExternalTools(raw: unknown): ExternalToolValid[] {
       workingDirectory: text(t.workingDirectory, d.workingDirectory),
       synchronizeAfter: bool(t.synchronizeAfter, d.synchronizeAfter),
       openConsole: bool(t.openConsole, d.openConsole),
+      outputFilters: strings(t.outputFilters, d.outputFilters),
     });
   });
   return out;
@@ -887,16 +925,28 @@ export async function setConsoleSoftWrap(softWrap: boolean): Promise<void> {
 }
 
 /**
- * Settings › Version Control › Confirmation › Open diff as editor tab, written by the diff
- * viewer's settings menu. Writes the global client layer and updates a conflicting project override
- * so the choice takes effect at once across the main and diff windows.
+ * Writes the global client layer and updates a conflicting project override so the choice takes
+ * effect at once.
  */
-export async function setDiffAsEditorTab(asEditorTab: boolean): Promise<void> {
-  let settings = await call(commands.settingsSet("global", "vcs.diffAsEditorTab", JSON.stringify(asEditorTab)));
-  if (validateWorkflow(settings).vcs.diffAsEditorTab !== asEditorTab) {
-    settings = await call(commands.settingsSet("project", "vcs.diffAsEditorTab", JSON.stringify(asEditorTab)));
+async function writeToggle(key: string, value: boolean, read: (s: WorkflowSettings) => boolean): Promise<void> {
+  let settings = await call(commands.settingsSet("global", key, JSON.stringify(value)));
+  if (read(validateWorkflow(settings)) !== value) {
+    settings = await call(commands.settingsSet("project", key, JSON.stringify(value)));
   }
   useProject.setState({ settings });
+}
+
+/**
+ * Settings › Version Control › Confirmation › Open diff as editor tab, written by the diff
+ * viewer's settings menu for the main and diff windows.
+ */
+export function setDiffAsEditorTab(asEditorTab: boolean): Promise<void> {
+  return writeToggle("vcs.diffAsEditorTab", asEditorTab, (s) => s.vcs.diffAsEditorTab);
+}
+
+/** Settings › Debugger › Unmute breakpoints on session finish, written by the debugger's More menu. */
+export function setUnmuteOnFinish(unmute: boolean): Promise<void> {
+  return writeToggle("debugger.unmuteOnFinish", unmute, (s) => s.debugger.unmuteOnFinish);
 }
 
 /** React hook over one section, e.g. `useWorkflowSettings((s) => s.terminal)`. */
@@ -1009,4 +1059,21 @@ export function agentRunSettings(): AgentRunSettingsValid {
 export function useAgentRunSettings(): AgentRunSettingsValid {
   const raw = useProject((p) => obj(p.settings).mcpServer);
   return validateAgentRuns(raw);
+}
+
+const PROVIDER_PREFIX = "service:";
+
+/** The `vcs.commit.agent` value that asks the provider `service` directly. */
+export const commitProviderValue = (service: string) => `${PROVIDER_PREFIX}${service}`;
+
+/** The provider a `vcs.commit.agent` value names; `null` for an agent. */
+export const commitProviderOf = (agent: string): string | null =>
+  agent.startsWith(PROVIDER_PREFIX) ? agent.slice(PROVIDER_PREFIX.length) : null;
+
+/** The `vcs.commit.agentModel` value of a provider's model: the same name can be offered over several protocols. */
+export const commitModelValue = (model: Pick<AiModel, "id" | "protocol">) => `${model.protocol}:${model.id}`;
+
+export function commitModelOf(value: string): Pick<AiModel, "id" | "protocol"> {
+  const colon = value.indexOf(":");
+  return { protocol: value.slice(0, colon) as AiModel["protocol"], id: value.slice(colon + 1) };
 }

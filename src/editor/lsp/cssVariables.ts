@@ -17,7 +17,8 @@ import { offsetToPos } from "./positions";
 
 export const STYLESHEETS = new Set(["css", "scss", "less"]);
 
-function inVueStyle(state: EditorState, pos: number): boolean {
+/** Whether `pos` is in a `<style>` block of a component. */
+export function inComponentStyle(state: EditorState, pos: number): boolean {
   const tree = ensureSyntaxTree(state, pos, 10) ?? syntaxTree(state);
   for (let node: SyntaxNode | null = tree.resolveInner(pos, -1); node; node = node.parent) {
     // Only a top-level SFC block, not a style attribute or a <style> nested in the template.
@@ -34,7 +35,7 @@ export function cssVariablePrefixAt(ctx: CompletionContext): string | null {
   const line = ctx.state.doc.lineAt(ctx.pos);
   const prefix = cssVariablePrefix(line.text.slice(0, ctx.pos - line.from));
   if (prefix === null) return null;
-  if (language === "vue" && !inVueStyle(ctx.state, ctx.pos)) return null;
+  if (language === "vue" && !inComponentStyle(ctx.state, ctx.pos)) return null;
   return prefix;
 }
 

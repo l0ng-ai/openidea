@@ -26,14 +26,23 @@ const resolved: CodeAction = {
 const runInteractiveCodeAction = vi.fn(async () => false);
 vi.mock("./interactiveCommand", () => ({ runInteractiveCodeAction }));
 const lspCodeActions = vi.fn();
+const lspCodeActionQuery = vi.fn();
 const lspApplyCodeAction = vi.fn();
 const lspResolveCodeAction = vi.fn(async () => ({ status: "ok" as const, data: resolved }));
+const cancelRequest = vi.fn(async () => undefined);
 vi.mock("@/platform/ipc", async (orig) => {
   const actual = await orig<typeof import("@/platform/ipc")>();
   return {
     ...actual,
     isTauri: () => true,
-    commands: { ...actual.commands, lspResolveCodeAction, lspCodeActions, lspApplyCodeAction },
+    commands: {
+      ...actual.commands,
+      lspResolveCodeAction,
+      lspCodeActionQuery,
+      lspCodeActions,
+      lspApplyCodeAction,
+      cancelRequest,
+    },
   };
 });
 
@@ -48,6 +57,7 @@ const {
   changedLines,
   indentUnderBrace,
   intentionPreview,
+  intentionsExtension,
   lightsBulb,
   listedCodeActions,
   listedIntentions,
@@ -55,7 +65,7 @@ const {
   withInspectionControls,
 } = await import("./intentions");
 const { useLspPopup, closePopup } = await import("./popupStore");
-const { asyncIntentionProviders, inspectionControlProviders } = await import("@/editor/api");
+const { asyncIntentionProviders, inspectionControlProviders, intentionProviders } = await import("@/editor/api");
 const { setFileDiagnostics, toLintDiagnostics } = await import("./diagnostics");
 const { lspDoc } = await import("./lsp");
 const { inForeground } = await import("./foreground");
@@ -67,6 +77,7 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.useRealTimers();
 });
+const queryAnswer = (data: CodeAction[]) => ({ status: "ok" as const, data: { actions: data, advertisedKinds: null } });
 
 describe("⌥↵ popup timing", () => {
   const editor = (doc: string, caret: number, path = "/p/a.ts") => {
@@ -80,13 +91,11 @@ describe("⌥↵ popup timing", () => {
     views.push(view);
     return view;
   };
-  const answer = (data: CodeAction[]) => ({ status: "ok" as const, data });
-
   it("shows the popup while the server is still answering, then fills it", async () => {
     vi.useFakeTimers();
     const view = editor("f(1);\n", 0);
     let resolve!: (v: unknown) => void;
-    lspCodeActions.mockImplementation(
+    lspCodeActionQuery.mockImplementation(
       () =>
         new Promise((r) => {
           resolve = r;
@@ -96,7 +105,7 @@ describe("⌥↵ popup timing", () => {
     await vi.advanceTimersByTimeAsync(INTENTIONS_POPUP_DELAY_MS);
     const popup = useLspPopup.getState().popup;
     expect(popup).toMatchObject({ kind: "list", title: "Intentions", busy: true, items: [] });
-    resolve(answer([{ ...resolved, edit: null }]));
+    resolve(queryAnswer([{ ...resolved, edit: null }]));
     await shown;
     expect(useLspPopup.getState().popup).toMatchObject({ kind: "list", busy: false });
     expect((useLspPopup.getState().popup as { items: { label: string }[] }).items.map((i) => i.label)).toEqual([
@@ -107,7 +116,7 @@ describe("⌥↵ popup timing", () => {
   it("shows the answer at once when it beats the delay", async () => {
     vi.useFakeTimers();
     const view = editor("f(1);\n", 0);
-    lspCodeActions.mockResolvedValue(answer([{ ...resolved, edit: null }]));
+    lspCodeActionQuery.mockResolvedValue(queryAnswer([{ ...resolved, edit: null }]));
     await showIntentions(view);
     const popup = useLspPopup.getState().popup;
     expect(popup).toMatchObject({ kind: "list", busy: false });
@@ -127,11 +136,13 @@ describe("⌥↵ popup timing", () => {
     };
     view.dispatch(setDiagnostics(view.state, toLintDiagnostics(view.state.doc, [error])));
     const fix = { ...resolved, title: "Create class 'Order'", kind: "quickfix", edit: null };
-    lspCodeActions.mockImplementation(async (_doc: number, range: { start: { col: number } }) =>
-      answer(range.start.col === 11 ? [fix] : []),
+    lspCodeActionQuery.mockImplementation(async (_request: number, _doc: number, range: { start: { col: number } }) =>
+      queryAnswer(range.start.col === 11 ? [fix] : []),
     );
     await showIntentions(view);
-    expect(lspCodeActions).toHaveBeenCalledTimes(2);
+    expect(lspCodeActionQuery).toHaveBeenCalledTimes(2);
+    const onlys = lspCodeActionQuery.mock.calls.map((c) => c[3]);
+    expect(onlys).toEqual(expect.arrayContaining([[], ["quickfix"]]));
     expect((useLspPopup.getState().popup as { items: { label: string }[] }).items.map((i) => i.label)).toEqual([
       "Create class 'Order'",
     ]);
@@ -142,7 +153,7 @@ describe("⌥↵ popup timing", () => {
     vi.useFakeTimers();
     const view = editor("f(1);\n", 0);
     let reject!: (e: unknown) => void;
-    lspCodeActions.mockImplementation(
+    lspCodeActionQuery.mockImplementation(
       () =>
         new Promise((_, r) => {
           reject = r;
@@ -160,7 +171,7 @@ describe("⌥↵ popup timing", () => {
     vi.useFakeTimers();
     const view = editor("f(1);\n", 0);
     let resolve!: (v: unknown) => void;
-    lspCodeActions.mockImplementation(
+    lspCodeActionQuery.mockImplementation(
       () =>
         new Promise((r) => {
           resolve = r;
@@ -170,7 +181,7 @@ describe("⌥↵ popup timing", () => {
     await vi.advanceTimersByTimeAsync(INTENTIONS_POPUP_DELAY_MS);
     expect(useLspPopup.getState().popup).not.toBeNull();
     view.dispatch({ changes: { from: 0, insert: "g();\n" } });
-    resolve(answer([{ ...resolved, edit: null }]));
+    resolve(queryAnswer([{ ...resolved, edit: null }]));
     await shown;
     expect(useLspPopup.getState().popup).toBeNull();
   });
@@ -179,7 +190,7 @@ describe("⌥↵ popup timing", () => {
     vi.useFakeTimers();
     const view = editor("f(1);\n", 0);
     let resolve!: (v: unknown) => void;
-    lspCodeActions.mockImplementation(
+    lspCodeActionQuery.mockImplementation(
       () =>
         new Promise((r) => {
           resolve = r;
@@ -191,10 +202,40 @@ describe("⌥↵ popup timing", () => {
     // Something else (a chooser, another ⌥↵) replaced it.
     const other = { kind: "list" as const, anchor: { x: 0, y: 0 }, title: "Other", items: [] };
     useLspPopup.setState((s) => ({ popup: other, seq: s.seq + 1 }));
-    resolve(answer([{ ...resolved, edit: null }]));
+    resolve(queryAnswer([{ ...resolved, edit: null }]));
     await shown;
     expect(useLspPopup.getState().popup).toBe(other);
     expect(mine).not.toBe(other);
+  });
+});
+
+describe("actions of the caret line's gutter mark", () => {
+  it("are not listed, so not selected, until the server's fixes are there", async () => {
+    vi.useFakeTimers();
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "f(1);\n",
+        extensions: [
+          lspDoc.of({ doc: 1, path: "/p/a.ts", language: "typescript", uiMode: null, readOnly: false }),
+          intentionProviders.of(() => [
+            { id: "remove", label: "Remove Breakpoint", gutter: true, run: () => {} },
+            { id: "split", label: "Split", run: () => {} },
+          ]),
+        ],
+      }),
+    });
+    views.push(view);
+    const popup = () => useLspPopup.getState().popup as { busy: boolean; items: { label: string }[] };
+    const labels = () => popup().items.map((i) => i.label);
+    let resolve!: (v: unknown) => void;
+    lspCodeActionQuery.mockImplementation(() => new Promise((r) => (resolve = r)));
+    const shown = showIntentions(view);
+    await vi.advanceTimersByTimeAsync(INTENTIONS_POPUP_DELAY_MS);
+    expect(popup().busy).toBe(true);
+    expect(labels()).toEqual(["Split"]);
+    resolve(queryAnswer([{ ...resolved, title: "Fix it", kind: "quickfix", edit: null }]));
+    await shown;
+    expect(labels()).toEqual(["Fix it", "Split", "Remove Breakpoint"]);
   });
 });
 
@@ -218,7 +259,7 @@ describe("context actions a feature finds through the language server", () => {
   it("waits for them and lists them with the server's actions", async () => {
     let answer!: (v: ReturnType<typeof intention>[]) => void;
     const view = editor(() => new Promise((r) => (answer = r)));
-    lspCodeActions.mockResolvedValue({ status: "ok", data: [{ ...resolved, edit: null }] });
+    lspCodeActionQuery.mockResolvedValue(queryAnswer([{ ...resolved, edit: null }]));
     const shown = showIntentions(view);
     await Promise.resolve();
     answer([intention("Create exception breakpoint on Failure")]);
@@ -230,7 +271,7 @@ describe("context actions a feature finds through the language server", () => {
 
   it("lists them alone when the server has nothing", async () => {
     const view = editor(async () => [intention("Disable exception breakpoint on Failure")]);
-    lspCodeActions.mockResolvedValue({ status: "ok", data: [] });
+    lspCodeActionQuery.mockResolvedValue(queryAnswer([]));
     await showIntentions(view);
     expect(labels()).toEqual(["Disable exception breakpoint on Failure"]);
   });
@@ -243,7 +284,7 @@ describe("context actions a feature finds through the language server", () => {
       },
       async () => [intention("Enable exception breakpoint on Failure")],
     );
-    lspCodeActions.mockResolvedValue({ status: "ok", data: [] });
+    lspCodeActionQuery.mockResolvedValue(queryAnswer([]));
     await showIntentions(view);
     expect(labels()).toEqual(["Enable exception breakpoint on Failure"]);
     error.mockRestore();
@@ -259,15 +300,12 @@ describe("context actions a feature finds through the language server", () => {
     const create = { ...intention("Create class 'Widget'"), quickFix: true };
     const view = editor(async () => [create, fallback]);
     const fix = (title: string) => ({ ...resolved, title, kind: "quickfix", edit: null });
-    lspCodeActions.mockResolvedValue({ status: "ok", data: [fix("Ignore 'Widget'")] });
+    lspCodeActionQuery.mockResolvedValue(queryAnswer([fix("Ignore 'Widget'")]));
     await showIntentions(view);
     expect(labels().slice(0, 3)).toEqual(["Import 'Widget' from 'lib'", "Create class 'Widget'", "Ignore 'Widget'"]);
 
     closePopup();
-    lspCodeActions.mockResolvedValue({
-      status: "ok",
-      data: [fix("Ignore 'Widget'"), fix("Import 'Widget' from 'own'")],
-    });
+    lspCodeActionQuery.mockResolvedValue(queryAnswer([fix("Ignore 'Widget'"), fix("Import 'Widget' from 'own'")]));
     await showIntentions(view);
     expect(labels()).not.toContain("Import 'Widget' from 'lib'");
     expect(labels()).toContain("Import 'Widget' from 'own'");
@@ -321,6 +359,16 @@ describe("inspection controls in ⌥↵ (issue #42)", () => {
     expect(withInspectionControls(view, [])).toEqual([]);
   });
 
+  it("puts the options row before the actions of a gutter mark", () => {
+    setFileDiagnostics("/p/gutter-options.py", "ruff", [unused]);
+    const items = withInspectionControls(editorAt("/p/gutter-options.py"), [
+      { id: "refactor", label: "Extract method", run: vi.fn() },
+      { id: "remove", label: "Remove Breakpoint", gutter: true, run: vi.fn() },
+    ]);
+    expect(labels(items)).toEqual(["Extract method", "Inspection 'ruff F401' options", "Remove Breakpoint"]);
+    setFileDiagnostics("/p/gutter-options.py", "ruff", []);
+  });
+
   it("adds the rows features contribute for the inspection", () => {
     setFileDiagnostics("/p/three.py", "ruff", [unused]);
     const suppress = vi.fn();
@@ -361,6 +409,39 @@ describe("inspection controls in ⌥↵ (issue #42)", () => {
       setFileDiagnostics(path, "ruff", []);
     },
   );
+
+  it("lists the actions of a gutter mark after the others, in their own section", () => {
+    const items = listedIntentions(editorAt("/p/gutter.py"), [
+      { id: "remove", label: "Remove Breakpoint", gutter: true, run: vi.fn() },
+      { id: "edit", label: "Edit Breakpoint", gutter: true, run: vi.fn() },
+      { id: "refactor", label: "Extract method", run: vi.fn() },
+      { id: "fix", label: "Local fix", quickFix: true, run: vi.fn() },
+      { id: "off", label: "Unavailable", disabled: "No", run: vi.fn() },
+    ]);
+    expect(items.map((i) => [i.id, i.section?.id])).toEqual([
+      ["fix", "quick-fixes"],
+      ["refactor", "intentions"],
+      ["remove", "gutter"],
+      ["edit", "gutter"],
+      ["off", "unavailable"],
+    ]);
+  });
+
+  it("gives the red bulb only to the fixes of an error, not to every fix of its line", () => {
+    const path = "/p/error-and-typo.py";
+    const view = editorAt(path);
+    view.dispatch(setDiagnostics(view.state, [{ from: 7, to: 9, severity: "error", message: "broken" }]));
+    const items = listedIntentions(view, [
+      { id: "typo", label: "Save 'os' to dictionary", quickFix: true, errorFix: false, run: vi.fn() },
+      { id: "error", label: "Fix it", quickFix: true, errorFix: true, run: vi.fn() },
+      { id: "unknown", label: "Local fix", quickFix: true, run: vi.fn() },
+    ]);
+    expect(Object.fromEntries(items.map((i) => [i.id, i.icon]))).toEqual({
+      typo: "bulb",
+      error: "bulb-fix",
+      unknown: "bulb-fix",
+    });
+  });
 });
 
 describe("silent code actions", () => {
@@ -372,10 +453,9 @@ describe("silent code actions", () => {
       }),
     });
     views.push(view);
-    lspCodeActions.mockResolvedValueOnce({
-      status: "ok",
-      data: [{ ...resolved, kind: "source.fixAll", server: 0, edit: null }],
-    });
+    lspCodeActionQuery.mockResolvedValueOnce(
+      queryAnswer([{ ...resolved, kind: "source.fixAll", server: 0, edit: null }]),
+    );
     expect(await applyKindSilently(view, "source.fixAll")).toBe(false);
     expect(lspApplyCodeAction).not.toHaveBeenCalled();
     expect(lspResolveCodeAction).not.toHaveBeenCalled();
@@ -407,12 +487,12 @@ describe("fix-all from every server", () => {
     const ts = fixAll(1, "Fix all fixable JS/TS issues");
     const eslint = fixAll(2, "Fix all fixable ESLint issues");
     const eslintAfter = { ...eslint, data: '{"version":2}' };
-    lspCodeActions
-      .mockResolvedValueOnce({ status: "ok", data: [ts, eslint] })
-      .mockResolvedValueOnce({ status: "ok", data: [{ ...ts, data: '{"again":true}' }, eslintAfter] });
+    lspCodeActionQuery
+      .mockResolvedValueOnce(queryAnswer([ts, eslint]))
+      .mockResolvedValueOnce(queryAnswer([{ ...ts, data: '{"again":true}' }, eslintAfter]));
     lspApplyCodeAction.mockResolvedValue({ status: "ok", data: null });
     expect(await applyKindSilently(view, "source.fixAll")).toBe(true);
-    expect(lspCodeActions).toHaveBeenCalledTimes(2);
+    expect(lspCodeActionQuery).toHaveBeenCalledTimes(2);
     expect(lspApplyCodeAction.mock.calls.map((c) => (c as unknown[])[1])).toEqual([ts, eslintAfter]);
   });
 
@@ -420,7 +500,7 @@ describe("fix-all from every server", () => {
     const view = editor();
     const ts = fixAll(1, "Fix all fixable JS/TS issues");
     const eslint = fixAll(2, "Fix all fixable ESLint issues");
-    lspCodeActions.mockResolvedValue({ status: "ok", data: [ts, eslint] });
+    lspCodeActionQuery.mockResolvedValue(queryAnswer([ts, eslint]));
     lspApplyCodeAction
       .mockResolvedValueOnce({ status: "error", error: { kind: "internal", message: "boom" } })
       .mockResolvedValueOnce({ status: "ok", data: null });
@@ -432,7 +512,7 @@ describe("fix-all from every server", () => {
     const view = editor();
     const a = { ...fixAll(1, "Organize Imports"), kind: "source.organizeImports" };
     const b = { ...fixAll(2, "Organize Imports"), kind: "source.organizeImports" };
-    lspCodeActions.mockResolvedValueOnce({ status: "ok", data: [a, b] });
+    lspCodeActionQuery.mockResolvedValueOnce(queryAnswer([a, b]));
     lspApplyCodeAction.mockResolvedValue({ status: "ok", data: null });
     expect(await applyKindSilently(view, "source.organizeImports")).toBe(true);
     expect(lspApplyCodeAction).toHaveBeenCalledTimes(1);
@@ -474,7 +554,7 @@ describe("intention preview", () => {
       }),
     });
     views.push(view);
-    lspCodeActions.mockResolvedValue({ status: "ok", data: [{ ...resolved, edit: null }] });
+    lspCodeActionQuery.mockResolvedValue(queryAnswer([{ ...resolved, edit: null }]));
     await showIntentions(view);
     const popup = useLspPopup.getState().popup;
     if (popup?.kind !== "list") throw new Error("no popup");
@@ -565,6 +645,130 @@ describe("lightsBulb", () => {
   it("lights for fixes and refactorings only", () => {
     expect([null, "quickfix", "refactor.extract", "quickassist"].map(kinds)).toEqual([true, true, true, true]);
     expect(["source.organizeImports", "source.doc", "gopls.doc.features"].map(kinds)).toEqual([false, false, false]);
+  });
+});
+
+describe("lightbulb lookup cancellation", () => {
+  const mount = (doc = "f(1);\n", caret = 0) => {
+    const view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc,
+        selection: { anchor: caret },
+        extensions: [
+          lspDoc.of({ doc: 1, path: "/p/a.py", language: "python", uiMode: null, readOnly: false }),
+          intentionsExtension(),
+        ],
+      }),
+    });
+    views.push(view);
+    view.focus();
+    if (!view.hasFocus) throw new Error("the jsdom view did not take focus");
+    return view;
+  };
+  const pending = () => {
+    let resolve!: (v: unknown) => void;
+    const promise = new Promise((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  };
+  const startLookup = async () => {
+    await vi.advanceTimersByTimeAsync(600);
+    expect(lspCodeActionQuery).toHaveBeenCalled();
+    return lspCodeActionQuery.mock.calls.at(-1)![0] as number;
+  };
+
+  it("cancels a superseded lookup and asks the new one through the query command", async () => {
+    vi.useFakeTimers();
+    const first = pending();
+    lspCodeActionQuery.mockImplementationOnce(() => first.promise);
+    lspCodeActionQuery.mockResolvedValueOnce(queryAnswer([]));
+    const view = mount();
+    const firstId = await startLookup();
+    expect(lspCodeActionQuery.mock.calls[0]![3]).toEqual([]);
+    expect(cancelRequest).not.toHaveBeenCalled();
+    view.dispatch({ selection: { anchor: 1 } });
+    expect(cancelRequest).toHaveBeenCalledWith(firstId);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(lspCodeActionQuery).toHaveBeenCalledTimes(2);
+    const secondId = lspCodeActionQuery.mock.calls[1]![0] as number;
+    expect(secondId).not.toBe(firstId);
+    expect(lspCodeActionQuery.mock.calls[1]![3]).toEqual([]);
+    first.resolve(queryAnswer([]));
+    await Promise.resolve();
+  });
+
+  it("cancels the lookup when the document changes", async () => {
+    vi.useFakeTimers();
+    const first = pending();
+    lspCodeActionQuery.mockImplementationOnce(() => first.promise);
+    const view = mount();
+    const firstId = await startLookup();
+    view.dispatch({ changes: { from: 0, insert: "g();" } });
+    expect(cancelRequest).toHaveBeenCalledWith(firstId);
+    first.resolve(queryAnswer([]));
+    await Promise.resolve();
+  });
+
+  it("cancels the lookup when the editor is destroyed", async () => {
+    vi.useFakeTimers();
+    const first = pending();
+    lspCodeActionQuery.mockImplementationOnce(() => first.promise);
+    const view = mount();
+    const firstId = await startLookup();
+    view.destroy();
+    views.splice(views.indexOf(view), 1);
+    expect(cancelRequest).toHaveBeenCalledWith(firstId);
+    first.resolve(queryAnswer([]));
+    await Promise.resolve();
+  });
+
+  it("keeps the ⌥↵ and by-kind queries on the cancellable command with their kinds", async () => {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "f(1);\n",
+        selection: { anchor: 0 },
+        extensions: [lspDoc.of({ doc: 1, path: "/p/a.ts", language: "typescript", uiMode: null, readOnly: false })],
+      }),
+    });
+    views.push(view);
+    lspCodeActionQuery.mockResolvedValue(queryAnswer([]));
+    await showIntentions(view);
+    expect(lspCodeActionQuery.mock.calls[0]![3]).toEqual([]);
+    lspCodeActionQuery.mockClear();
+    await runKindAction(view, "refactor", { none: "Nothing", label: "Refactor" });
+    expect(lspCodeActionQuery).toHaveBeenCalledTimes(1);
+    expect(lspCodeActionQuery.mock.calls[0]![3]).toEqual(["refactor"]);
+  });
+
+  it("filters disabled actions and duplicate line fixes from the query result", async () => {
+    vi.useFakeTimers();
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "val order: Order\n",
+        selection: { anchor: 4 },
+        extensions: [lspDoc.of({ doc: 1, path: "/p/a.ts", language: "typescript", uiMode: null, readOnly: false })],
+      }),
+    });
+    views.push(view);
+    const error: Diagnostic = {
+      range: { start: { line: 0, col: 11 }, end: { line: 0, col: 16 } },
+      severity: "error",
+      message: "Unresolved reference: Order",
+      source: "kotlin",
+      code: null,
+    };
+    view.dispatch(setDiagnostics(view.state, toLintDiagnostics(view.state.doc, [error])));
+    const fix = { ...resolved, title: "Create class 'Order'", kind: "quickfix", edit: null };
+    const disabled = { ...resolved, title: "Disabled fix", kind: "quickfix", disabledReason: "Not now", edit: null };
+    lspCodeActionQuery.mockImplementation(async (_request: number, _doc: number, range: { start: { col: number } }) =>
+      queryAnswer(range.start.col === 11 ? [fix] : [fix, disabled]),
+    );
+    await showIntentions(view);
+    const items = (useLspPopup.getState().popup as { items: { label: string }[] }).items;
+    expect(items.map((i) => i.label)).toEqual(["Create class 'Order'"]);
+    setFileDiagnostics("/p/a.ts", "kotlin", []);
   });
 });
 
@@ -694,6 +898,8 @@ describe("code actions the user waits for go before background requests", () => 
   };
   const held = () => {
     let release!: () => void;
+    const pending = () => new Promise((r) => (release = () => r(queryAnswer([{ ...resolved, edit: null }]))));
+    lspCodeActionQuery.mockImplementation(pending);
     lspCodeActions.mockImplementation(
       () => new Promise((r) => (release = () => r({ status: "ok", data: [{ ...resolved, edit: null }] }))),
     );
@@ -712,7 +918,7 @@ describe("code actions the user waits for go before background requests", () => 
     const view = editor();
     const running = run(view);
     await tick();
-    expect(lspCodeActions).toHaveBeenCalled();
+    expect(lspCodeActionQuery).toHaveBeenCalled();
     expect(inForeground()).toBe(true);
     release();
     await running;
@@ -742,9 +948,79 @@ describe("code actions the user waits for go before background requests", () => 
     const release = held();
     const running = applyKindSilently(editor(), "source.fixAll");
     await tick();
-    expect(lspCodeActions).toHaveBeenCalled();
+    expect(lspCodeActionQuery).toHaveBeenCalled();
     expect(inForeground()).toBe(false);
     release();
     await running;
+  });
+});
+
+describe("lightbulb red state", () => {
+  const warning: Diagnostic = {
+    range: { start: { line: 0, col: 7 }, end: { line: 0, col: 9 } },
+    severity: "warning",
+    message: "`os` imported but unused",
+    source: "ruff",
+    code: "F401",
+  };
+  const info: Diagnostic = { ...warning, severity: "info", message: "outdated import", source: "upgrade" };
+  const error: Diagnostic = { ...warning, severity: "error", message: "unresolved reference", source: "pyright" };
+  const fix = (title: string, diagnostics?: Diagnostic[]): CodeAction => ({
+    ...resolved,
+    title,
+    kind: "quickfix",
+    diagnostics,
+  });
+  const mount = async (problems: Diagnostic[], actions: CodeAction[]) => {
+    vi.useFakeTimers();
+    const view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc: "import os\n",
+        selection: { anchor: 8 },
+        extensions: [
+          lspDoc.of({ doc: 1, path: "/p/a.py", language: "python", uiMode: null, readOnly: false }),
+          intentionsExtension(),
+        ],
+      }),
+    });
+    views.push(view);
+    view.dispatch(setDiagnostics(view.state, toLintDiagnostics(view.state.doc, problems)));
+    lspCodeActionQuery.mockResolvedValue(queryAnswer(actions));
+    view.focus();
+    if (!view.hasFocus) throw new Error("the jsdom view did not take focus");
+    await vi.advanceTimersByTimeAsync(600);
+    for (let i = 0; i < 20; i++) {
+      // oxlint-disable-next-line no-await-in-loop -- drain the lookup's promise chain before reading the bulb
+      await Promise.resolve();
+    }
+    return view;
+  };
+  const redBulb = (view: EditorView) => view.dom.querySelector(".cm-lsp-bulb")!.classList.contains("cm-lsp-bulb-fix");
+
+  it("keeps the bulb ordinary when quick fixes match only warning and info diagnostics", async () => {
+    const view = await mount(
+      [warning, info, error],
+      [fix("Remove unused import", [warning]), fix("Upgrade import", [info])],
+    );
+    expect(redBulb(view)).toBe(false);
+  });
+
+  it("lights the red bulb when one of several quick fixes matches an error diagnostic", async () => {
+    const view = await mount(
+      [warning, info, error],
+      [fix("Remove unused import", [warning]), fix("Upgrade import", [info]), fix("Fix reference", [error])],
+    );
+    expect(redBulb(view)).toBe(true);
+  });
+
+  it("keeps the bulb ordinary when a quick fix declares no diagnostics and the line has no error", async () => {
+    const view = await mount([warning], [fix("Local fix")]);
+    expect(redBulb(view)).toBe(false);
+  });
+
+  it("falls back to an error on the caret line when a quick fix declares no diagnostics", async () => {
+    const view = await mount([error], [fix("Local fix")]);
+    expect(redBulb(view)).toBe(true);
   });
 });

@@ -57,4 +57,65 @@ describe("request URL navigation", () => {
     expect(names("PUT", "/api/cockpit/config")).toEqual([]);
     expect(names("GET", "/api/cockpit")).toEqual([]);
   });
+
+  it("matches a path whose % isn't valid percent-encoding", () => {
+    const endpoints = [
+      entry("GET", "/api/discounts/active", "active"),
+      entry("GET", "/api/discounts/{name}", "discount"),
+      entry("GET", "/api/discounts/{name}/items", "items"),
+      entry("GET", "/reports/100%/summary", "summary"),
+      entry("GET", "/a b", "space"),
+    ];
+    const names = (path: string) => endpointsFor(endpoints, "GET", path).map((e) => e.methodName);
+    expect(names("/api/discounts/50%")).toEqual(["discount"]);
+    expect(names("/api/discounts/50%/items")).toEqual(["items"]);
+    expect(names("/shop/api/discounts/50%/items")).toEqual(["items"]);
+    // `%D6%D0` is GBK, not UTF-8.
+    expect(names("/api/discounts/%D6%D0")).toEqual(["discount"]);
+    expect(names("/reports/100%/summary")).toEqual(["summary"]);
+    expect(names("/reports/99%/summary")).toEqual([]);
+    expect(names("/50%/unknown")).toEqual([]);
+    // Valid escapes are still decoded.
+    expect(names("/a%20b")).toEqual(["space"]);
+    expect(names("/%61pi/discounts/active")).toEqual(["active", "discount"]);
+  });
+
+  it("matches path variables that are only a part of their segment", () => {
+    const endpoints = [
+      entry("GET", "/reports/{name}.json", "json"),
+      entry("GET", "/calendar/{year}-{month}/events", "month"),
+      entry("GET", "/archive/{year:\\d{4}}-{month:\\d{2}}", "archive"),
+      entry("GET", "/years/{year:\\d{4}}", "year"),
+      entry("GET", "/tags/{name:[^{]+}", "tag"),
+      entry("GET", "/jobs/{id}:cancel", "cancel"),
+      entry("GET", "/pages/*.html", "page"),
+      entry("GET", "/c++/{id}(draft)", "draft"),
+      entry("GET", "/open/{id", "unclosed"),
+    ];
+    const names = (path: string) => endpointsFor(endpoints, "GET", path).map((e) => e.methodName);
+    expect(names("/reports/sales.json")).toEqual(["json"]);
+    expect(names("/shop/reports/sales.json")).toEqual(["json"]);
+    expect(names("/reports/{{name}}.json")).toEqual(["json"]);
+    expect(names("/reports/{{report}}")).toEqual(["json"]);
+    expect(names("/reports/%D0%B8%D1%8E%D0%BB%D1%8C.json")).toEqual(["json"]);
+    expect(names("/reports/50%.json")).toEqual(["json"]);
+    expect(names("/calendar/2026-12/events")).toEqual(["month"]);
+    expect(names("/archive/2026-12")).toEqual(["archive"]);
+    expect(names("/years/2026")).toEqual(["year"]);
+    expect(names("/tags/java")).toEqual(["tag"]);
+    expect(names("/jobs/42:cancel")).toEqual(["cancel"]);
+    expect(names("/pages/index.html")).toEqual(["page"]);
+    expect(names("/c++/7(draft)")).toEqual(["draft"]);
+    expect(names("/open/{id")).toEqual(["unclosed"]);
+
+    // The text around the variables is literal, and a variable is never empty.
+    expect(names("/reports/sales.xml")).toEqual([]);
+    expect(names("/reports/sales-json")).toEqual([]);
+    expect(names("/reports/sales.json.bak")).toEqual([]);
+    expect(names("/reports/.json")).toEqual([]);
+    expect(names("/reports/2026/sales.json")).toEqual([]);
+    expect(names("/calendar/2026/events")).toEqual([]);
+    expect(names("/ccc/7(draft)")).toEqual([]);
+    expect(names("/open/42")).toEqual([]);
+  });
 });

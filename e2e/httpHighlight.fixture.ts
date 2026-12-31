@@ -4,7 +4,7 @@ import { syntaxHighlighting } from "@codemirror/language";
 import { registerLanguageMode } from "../src/editor/api";
 import { openideaHighlightStyle } from "../src/editor/core/cm/highlight";
 import { findLanguageDescription, loadSupport } from "../src/editor/core/cm/languages";
-import { httpLanguageDescription } from "../src/features/http-client/language";
+import { httpLanguageDescription } from "../src/features/http-client/languageDescription";
 
 const params = new URLSearchParams(location.search);
 document.documentElement.dataset.theme = params.get("theme") ?? "dark";
@@ -42,7 +42,8 @@ POST https://example.test/messages
 
 ### Signed request
 < {%
-/x
+// sign the request
+const secret = "abc";
 %}
 GET https://example.test/signed`,
   extensions: [support!, syntaxHighlighting(openideaHighlightStyle)],

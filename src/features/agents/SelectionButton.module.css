@@ -1,0 +1,29 @@
+.button {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--fg-muted);
+}
+
+/* At the editor's edge, on top of a longer line. */
+.button[data-over-text="true"] {
+  background: var(--bg-editor);
+}
+
+.button[hidden] {
+  display: none;
+}
+
+.button:hover,
+.button[data-over-text="true"]:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}

@@ -1,8 +1,9 @@
-//! `cargo bench -p ide-index --bench startup`: open a persisted 20k-file
-//! project and wait for the index to become idle. This is the full warm-start
-//! path (columnar snapshot, directory/file manifest, lazy redb).
+//! `cargo bench -p ide-index --bench startup`: open a 20k-file project and
+//! wait for the index to become idle, with a persisted index (the full warm-start
+//! path: columnar snapshot, directory/file manifest, lazy redb) and with an empty
+//! cache (the first scan and its writes).
 
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, black_box, criterion_group, criterion_main};
 use ide_core::NullSink;
 use ide_index::ProjectIndex;
 use ide_language::{LanguageRegistry, Syntax};
@@ -28,10 +29,10 @@ fn bench(c: &mut Criterion) {
 
     let languages = Arc::new(LanguageRegistry::load(None).unwrap());
     let syntax = Arc::new(Syntax::new());
-    let open = || {
+    let open = |cache: &Path| {
         ProjectIndex::open(
             &root,
-            &cache,
+            cache,
             Vec::<PathBuf>::new(),
             vec![],
             languages.clone(),
@@ -40,7 +41,7 @@ fn bench(c: &mut Criterion) {
         )
         .unwrap()
     };
-    let first = open();
+    let first = open(&cache);
     assert!(first.wait_idle(Duration::from_secs(30)));
     drop(first);
 
@@ -48,10 +49,24 @@ fn bench(c: &mut Criterion) {
     group.sample_size(10);
     group.bench_function("reopen_wait_idle", |b| {
         b.iter(|| {
-            let index = open();
+            let index = open(&cache);
             assert!(index.wait_idle(Duration::from_secs(30)));
             black_box(index.status().files)
         })
+    });
+    group.bench_function("open_cold_wait_idle", |b| {
+        b.iter_batched(
+            || tempfile::tempdir().unwrap(),
+            |empty| {
+                // Idle only after the scan has written the database and the snapshot.
+                let index = open(empty.path());
+                assert!(index.wait_idle(Duration::from_secs(30)));
+                black_box(index.status().files);
+                // Returned so that closing the index and removing the cache are not timed.
+                (index, empty)
+            },
+            BatchSize::PerIteration,
+        )
     });
     group.finish();
 }

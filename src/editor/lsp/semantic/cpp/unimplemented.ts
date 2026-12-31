@@ -30,7 +30,7 @@ import {
 } from "@/platform/inspections";
 import { call, commands, nextRequestId, type Diagnostic, type Location, type RequestId } from "@/platform/ipc";
 import { onServerSettled, serverBusy } from "../../availability";
-import { setFileDiagnostics } from "../../diagnostics";
+import { holdFileDiagnostics, setFileDiagnostics } from "../../diagnostics";
 import { showHint } from "../../hint";
 import { debounce, docOf, lspRequest } from "../../lsp";
 import { offsetToPos } from "../../positions";
@@ -108,8 +108,12 @@ function scopeOf(header: string, parent: Scope | undefined): Scope {
   if (/^extern\s*"/.test(h)) return { ...other, kind: "namespace" };
   if (/(^|\s)namespace\b/.test(h))
     return { ...other, kind: "namespace", name: /namespace\s+([\w:]+)/.exec(h)?.[1] ?? "" };
-  // The last `class` keyword: `template <class T> class Box` declares `Box`.
-  const record = /^.*\b(class|struct|union)\b\s*(?:\[\[[^\]]*\]\]\s*)*(?:[A-Z_][A-Z0-9_]*\s+)?(\w*)[^(){};=]*$/.exec(h);
+  // The last `class` keyword: `template <class T> class Box` declares `Box`. An upper-case word is a
+  // macro (`class API Box`) only in front of a name: `class URL : Base` declares `URL`.
+  const record =
+    /^.*\b(class|struct|union)\b\s*(?:\[\[[^\]]*\]\]\s*)*(?:[A-Z_][A-Z0-9_]*\s+(?!final\b)(?=\w))?(\w*)[^(){};=]*$/.exec(
+      h,
+    );
   if (record && !/\benum\b/.test(h))
     return { kind: "record", name: record[2] ?? "", signals: false, templated: /\btemplate\s*</.test(h) };
   return other;
@@ -241,8 +245,8 @@ export function onlyItself(locations: readonly Location[], path: string, line: n
 
 // ------------------------------------------------------------------ fixes
 
-const isHeader = (path: string) => /\.(h|hh|hpp|hxx|h\+\+|inl|ipp|tpp)$/i.test(path);
-const isSource = (path: string) => /\.(c|cc|cpp|cxx|c\+\+|m|mm)$/i.test(path);
+const isHeader = (path: string) => /\.(h|hh|hpp|hxx|h\+\+|inl|ipp|tpp|cuh)$/i.test(path);
+const isSource = (path: string) => /\.(c|cc|cpp|cxx|c\+\+|cu|m|mm)$/i.test(path);
 
 /** `[from, to)` of each top-level comma-separated part of `masked[from, to)`. */
 function topLevelParts(masked: string, from: number, to: number): Array<[number, number]> {
@@ -274,29 +278,32 @@ function defaultAt(masked: string, from: number, to: number): number {
   return to;
 }
 
+/** `code` without its `//` comments, which would swallow what follows once its lines are joined. */
+const withoutLineComments = (code: string) =>
+  code.replace(/"(?:\\.|[^"\\\n])*"|\/\*[^]*?\*\/|\/\/[^\n]*/g, (token) => (token.startsWith("//") ? " " : token));
+
 /**
  * The out-of-class definition of `p`, qualified with its namespaces and classes, with an empty body:
  * without default arguments and the specifiers only a declaration takes (`virtual`, `static` of a
- * member, `explicit`, `override`, attributes).
+ * member, `extern "C"`, `explicit`, `override`, attributes).
  */
 export function definitionText(text: string, p: Prototype): string {
   const masked = maskCode(text);
   const drop = p.member
     ? /\b(explicit|virtual|static|inline|extern|friend|Q_INVOKABLE|Q_SCRIPTABLE|Q_SLOT)\b|\[\[[^\]]*\]\]/g
-    : /\b(inline|extern|Q_INVOKABLE)\b|\[\[[^\]]*\]\]/g;
-  const head = text.slice(p.declFrom, p.from).replace(drop, " ").replace(/\s+/g, " ").trim();
+    : /\bextern\s*"[^"]*"|\b(inline|extern|Q_INVOKABLE)\b|\[\[[^\]]*\]\]/g;
+  const code = (from: number, to: number) => withoutLineComments(text.slice(from, to));
+  const head = code(p.declFrom, p.from).replace(drop, " ").replace(/\s+/g, " ").trim();
   const params = topLevelParts(masked, p.open + 1, p.close)
     .map(([from, to]) =>
-      text
-        .slice(from, defaultAt(masked, from, to))
+      code(from, defaultAt(masked, from, to))
         .replace(/\s+/g, " ")
         .trim(),
     )
     .filter(Boolean)
     .join(", ");
-  const tail = text
-    .slice(p.close + 1, p.declTo)
-    .replace(/\b(override|final)\b/g, " ")
+  const tail = code(p.close + 1, p.declTo)
+    .replace(/\b(override|final|Q_DECL_OVERRIDE|Q_DECL_FINAL)\b/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   const name = [...p.scopes, p.name].join("::");
@@ -315,9 +322,11 @@ export function implementInline(view: EditorView, p: Prototype) {
   const inline = !p.member && isHeader(path) && !/\b(inline|constexpr|consteval|template)\b/.test(head);
   const body = ` {\n${indent}${unit}\n${indent}}`;
   const shift = inline ? "inline ".length : 0;
+  // `inline` can't stand in front of `extern "C"` or an attribute.
+  const lead = /^(?:extern\s*"[^"]*"\s*|\[\[[^\]]*\]\]\s*)*/.exec(head)![0].length;
   view.dispatch({
     changes: [
-      ...(inline ? [{ from: p.declFrom, insert: "inline " }] : []),
+      ...(inline ? [{ from: p.declFrom + lead, insert: "inline " }] : []),
       { from: p.declTo, to: p.declTo + 1, insert: body },
     ],
     selection: EditorSelection.cursor(p.declTo + shift + ` {\n${indent}${unit}`.length),
@@ -425,9 +434,11 @@ class UnimplementedPlugin {
   private path: string | null;
   private offSettled: () => void;
   private offProfile: () => void;
+  private release: (() => void) | undefined;
 
   constructor(private view: EditorView) {
     this.path = docOf(view)?.path ?? null;
+    if (this.path) this.release = holdFileDiagnostics(this.path, CPP_UNIMPLEMENTED_PRODUCER);
     this.schedule();
     // Definitions found by indexing that was still running.
     this.offSettled = onServerSettled(() => {
@@ -447,7 +458,7 @@ class UnimplementedPlugin {
     this.offSettled();
     this.offProfile();
     this.cancel();
-    if (this.path) setFileDiagnostics(this.path, CPP_UNIMPLEMENTED_PRODUCER, []);
+    this.release?.();
   }
 
   private cancel() {

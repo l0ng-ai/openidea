@@ -1,9 +1,10 @@
 //! Locating an installed Unreal Engine.
 //!
 //! A launcher install registers its directory per version under `HKLM` and a source build under
-//! `HKCU`, keyed by whatever the `.uproject`'s `EngineAssociation` names.
+//! `HKCU`, keyed by whatever the `.uproject`'s `EngineAssociation` names. A project that names none
+//! lies inside its engine's folder.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A registered engine, keyed by whatever the machine calls it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,14 +21,38 @@ impl EngineInstall {
     }
 }
 
-/// The engine `association` names, following Unreal's own lookup: the association is the key a
-/// registered directory is stored under, so an unknown or empty one locates nothing.
-pub fn locate(association: Option<&str>) -> Option<EngineInstall> {
-    pick(installed(), association)
+/// The engine of `project`, following Unreal's own lookup: `association` is the key a registered
+/// directory is stored under, so an unknown one locates nothing; without one the engine is the
+/// folder the project lies in.
+pub fn locate(project: &Path, association: Option<&str>) -> Option<EngineInstall> {
+    match association {
+        Some(id) => pick(installed(), id),
+        None => enclosing(project),
+    }
 }
 
-fn pick(installs: Vec<EngineInstall>, association: Option<&str>) -> Option<EngineInstall> {
-    let id = association?;
+/// The nearest folder above `project` that holds an engine, by the folders Unreal checks for.
+fn enclosing(project: &Path) -> Option<EngineInstall> {
+    let root = project.ancestors().skip(1).find(|dir| {
+        let engine = dir.join("Engine");
+        engine.join("Binaries").is_dir() && engine.join("Build").is_dir()
+    })?;
+    Some(EngineInstall { id: version(root).unwrap_or_default(), root: root.to_path_buf() })
+}
+
+/// `5.9.1`, from the engine's `Build.version`.
+fn version(root: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(root.join("Engine/Build/Build.version")).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let part = |name: &str| json.get(name)?.as_u64();
+    let (major, minor) = (part("MajorVersion")?, part("MinorVersion")?);
+    Some(match part("PatchVersion") {
+        Some(patch) if patch > 0 => format!("{major}.{minor}.{patch}"),
+        _ => format!("{major}.{minor}"),
+    })
+}
+
+fn pick(installs: Vec<EngineInstall>, id: &str) -> Option<EngineInstall> {
     // A registered directory that is gone is a leftover from an uninstalled engine.
     installs.into_iter().find(|i| i.id.eq_ignore_ascii_case(id) && i.root.is_dir())
 }
@@ -78,15 +103,14 @@ mod tests {
     fn the_association_picks_that_install_and_nothing_else() {
         let temp = tempfile::tempdir().unwrap();
         let installs = vec![install(temp.path(), "5.8"), install(temp.path(), "5.3")];
-        assert_eq!(pick(installs.clone(), Some("5.3")).unwrap().id, "5.3");
-        assert_eq!(pick(installs, Some("4.27")), None);
-        assert_eq!(pick(Vec::new(), None), None);
+        assert_eq!(pick(installs.clone(), "5.3").unwrap().id, "5.3");
+        assert_eq!(pick(installs, "4.27"), None);
     }
 
     #[test]
     fn a_registered_engine_that_was_deleted_is_not_picked() {
         let temp = tempfile::tempdir().unwrap();
         let ghost = EngineInstall { id: "5.8".to_owned(), root: temp.path().join("gone") };
-        assert_eq!(pick(vec![ghost], Some("5.8")), None);
+        assert_eq!(pick(vec![ghost], "5.8"), None);
     }
 }

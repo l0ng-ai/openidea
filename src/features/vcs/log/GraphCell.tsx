@@ -9,6 +9,13 @@ export function x(lane: number) {
   return LANE / 2 + lane * LANE;
 }
 
+/** A hovered edge that joined an existing lane: the lane edge below the join, drawn as its continuation. */
+export interface GraphContinuation {
+  edge: string;
+  fromRow: number;
+  color: number;
+}
+
 /** Straight, also across lanes (IDEA's diagonal edges). */
 function seg(fromX: number, fromY: number, toX: number, toY: number) {
   return `M${fromX} ${fromY}L${toX} ${toY}`;
@@ -16,10 +23,12 @@ function seg(fromX: number, fromY: number, toX: number, toY: number) {
 
 export function GraphCell({
   row,
+  rowIndex,
   head,
   activeColor,
   highlighted,
   highlightedNodes,
+  continuation,
   onHover,
   onNavigate,
   onFragment,
@@ -28,10 +37,12 @@ export function GraphCell({
   interactive = true,
 }: {
   row: GraphRow;
+  rowIndex?: number;
   head?: boolean;
   activeColor?: string | null;
   highlighted?: ReadonlySet<string>;
   highlightedNodes?: ReadonlySet<string>;
+  continuation?: GraphContinuation | null;
   onHover?: (edge: string | null) => void;
   onNavigate?: (index: number, key?: string) => void;
   onFragment?: (target: string, expand: boolean, source?: string) => void;
@@ -42,6 +53,13 @@ export function GraphCell({
   const height = useRowHeight(ROW);
   const cy = height / 2;
   const width = row.width * LANE;
+  // A merged edge only draws the diagonal into the lane it joined; the lane from the join
+  // down belongs to another edge, so follow it to keep the hovered path continuous.
+  const continues = (s: GraphSegment) =>
+    continuation != null && rowIndex != null && rowIndex >= continuation.fromRow && s.edge === continuation.edge;
+  // Hovered and highlighted edges are drawn last so crossings never hide them.
+  const rank = (s: GraphSegment) =>
+    continues(s) || (s.edge != null && activeColor === s.edge) ? 2 : s.edge != null && highlighted?.has(s.edge) ? 1 : 0;
   const draw = (s: GraphSegment, i: number, up: boolean) => {
     const fromX = x(s.fromX ?? s.from);
     const toX = x(s.toX ?? s.to);
@@ -52,8 +70,8 @@ export function GraphCell({
       <path
         key={interactive ? undefined : `${up ? "u" : "d"}${i}`}
         d={path}
-        stroke={laneColor(s.color)}
-        strokeWidth={s.edge != null && (activeColor === s.edge || highlighted?.has(s.edge)) ? 2.8 : 1.4}
+        stroke={continues(s) ? laneColor(continuation!.color) : laneColor(s.color)}
+        strokeWidth={rank(s) > 0 ? 2.8 : 1.4}
         pointerEvents="none"
         strokeLinecap={s.dashed ? "butt" : "square"}
         strokeDasharray={s.dashed ? "2 2" : undefined}
@@ -120,8 +138,12 @@ export function GraphCell({
       aria-label={tx("Commit graph")}
       onMouseLeave={() => onHover?.(null)}
     >
-      {row.up.map((s, i) => draw(s, i, true))}
-      {row.down.map((s, i) => draw(s, i, false))}
+      {[
+        ...row.up.map((s, i) => ({ s, i, up: true, order: i })),
+        ...row.down.map((s, i) => ({ s, i, up: false, order: row.up.length + i })),
+      ]
+        .sort((a, b) => rank(a.s) - rank(b.s) || a.order - b.order)
+        .map(({ s, i, up }) => draw(s, i, up))}
       <g
         role={onNode ? "button" : undefined}
         tabIndex={onNode ? -1 : undefined}

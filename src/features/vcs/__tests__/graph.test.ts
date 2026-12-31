@@ -68,6 +68,23 @@ describe("computeGraph", () => {
     const m2 = rows[1]!;
     expect(m2.down).toContainEqual({ from: m2.lane, to: 0, color: rows[0]!.color });
   });
+
+  // A commit two branches contain takes the higher-ranked one's colour: a remote branch goes before
+  // `main`, any other local branch after it. A colour is the Java hash of the branch's name.
+  const MAIN = 3343801;
+  const REMOTES = ["origin/release/main", "fork"];
+  it.each<[string, string, readonly string[] | undefined, number]>([
+    ["a remote branch", "origin/main", REMOTES, 1685401346],
+    ["a remote branch with a slash in its name", "origin/release/main", REMOTES, -943723766],
+    ["a remote's symbolic HEAD, which is not listed", "origin/HEAD", REMOTES, 1684270889],
+    ["a remote's bare name", "origin", REMOTES, -1008619738],
+    ["a listed name without a slash", "fork", REMOTES, 3148994],
+    ["a local branch whose folder starts like a remote", "originals/x", REMOTES, MAIN],
+    ["any branch when no remote names are loaded", "origin/main", undefined, MAIN],
+  ])("colours a commit on main and on %s", (_, branch, remoteNames, colour) => {
+    const { rows } = computeGraph([{ ...c("a"), remoteNames, containingBranches: ["main", branch] }]);
+    expect(rows.map((r) => r.color)).toEqual([colour]);
+  });
 });
 
 describe("pruneFilteredEdges", () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
-import { TestResults } from "./results";
+import { nodeStatus, TestResults, type TestNode } from "./results";
+import type { TestStatus } from "./types";
 import { useBuildModel } from "@/platform/buildModel";
 import { phpunitParser } from "./phpunit";
 import {
@@ -37,6 +38,68 @@ describe("failedTestPaths", () => {
       { type: "result", path: ["b.test.ts", "ok"], status: "passed" },
     ]);
     expect(failedTestPaths(r)).toEqual([["a.test.ts", "subs"], ["b.test.ts"]]);
+  });
+
+  it("keeps tree order through nested suites and reports failed suites only without failed children", () => {
+    const r = new TestResults();
+    r.apply([
+      { type: "result", path: ["pkg"], status: "failed" },
+      { type: "result", path: ["pkg", "A", "passes"], status: "passed" },
+      { type: "result", path: ["pkg", "A", "fails"], status: "failed" },
+      { type: "result", path: ["pkg", "B", "one"], status: "failed" },
+      { type: "result", path: ["pkg", "B", "two"], status: "passed" },
+      { type: "result", path: ["pkg", "B", "three"], status: "failed" },
+      { type: "result", path: ["pkg", "C"], status: "failed" },
+      { type: "result", path: ["other"], status: "failed" },
+    ]);
+    expect(failedTestPaths(r)).toEqual([
+      ["pkg", "A", "fails"],
+      ["pkg", "B", "one"],
+      ["pkg", "B", "three"],
+      ["pkg", "C"],
+      ["other"],
+    ]);
+  });
+
+  it("memoises per call: repeated calls agree and later changes are reflected", () => {
+    const r = new TestResults();
+    r.apply([
+      { type: "result", path: ["suite", "a"], status: "failed" },
+      { type: "result", path: ["suite", "b"], status: "passed" },
+    ]);
+    const first = failedTestPaths(r);
+    expect(first).toEqual([["suite", "a"]]);
+    expect(failedTestPaths(r)).toEqual([["suite", "a"]]);
+    expect(failedTestPaths(r)).not.toBe(first);
+    r.apply([{ type: "result", path: ["suite", "b"], status: "failed" }]);
+    expect(failedTestPaths(r)).toEqual([
+      ["suite", "a"],
+      ["suite", "b"],
+    ]);
+  });
+
+  it("caches statuses and nulls in a shared nodeStatus memo", () => {
+    const r = new TestResults();
+    r.apply([
+      { type: "result", path: ["suite", "a"], status: "passed" },
+      { type: "result", path: ["suite", "b"], status: "failed" },
+    ]);
+    const memo = new Map<TestNode, TestStatus | null>();
+    const suite = r.get("suite")!;
+    const leafA = r.get(["suite", "a"].join("\u0000"))!;
+    expect(nodeStatus(suite, memo)).toBe("failed");
+    expect(memo.get(suite)).toBe("failed");
+    expect(nodeStatus(leafA, memo)).toBe("passed");
+    expect(memo.get(leafA)).toBe("passed");
+
+    // A memoised `null` is a hit, not a miss: the memo answers without looking at the node again.
+    const empty = r.node(["empty"]);
+    expect(nodeStatus(empty, memo)).toBeNull();
+    expect(memo.has(empty)).toBe(true);
+    expect(memo.get(empty)).toBeNull();
+    empty.own = "passed";
+    expect(nodeStatus(empty, memo)).toBeNull();
+    expect(nodeStatus(empty)).toBe("passed");
   });
 });
 
@@ -450,7 +513,7 @@ describe("withTestReporting", () => {
 });
 
 describe("Go rerun argument boundaries", () => {
-  it.each(["-test.v", "-test.short", "-test.benchmem", "-test.failfast", "-test.fullpath"])(
+  it.each(["-artifacts", "-test.v", "-test.short", "-test.benchmem", "-test.failfast", "-test.fullpath"])(
     "does not retain package targets after the boolean flag %s",
     async (flag) => {
       const config = cfg("go", "go", ["test", flag, "./..."]);
@@ -458,6 +521,37 @@ describe("Go rerun argument boundaries", () => {
       expect(rerun.args).toEqual(["test", flag, "-run", "^TestOnly$", "example.com/selected"]);
     },
   );
+
+  it.each([
+    [["--race"], ["--race"]],
+    [["--test.short"], ["--test.short"]],
+    [
+      ["--tags", "demo"],
+      ["--tags", "demo"],
+    ],
+    [["--count=1"], ["--count=1"]],
+    [["--run", "Old"], []],
+    [["--test.run=Old", "--skip", "New", "--benchmem"], ["--benchmem"]],
+  ])("reads the two-dash flags %j like their one-dash forms", async (flags, kept) => {
+    const config = cfg("go", "go", ["test", ...flags, "./..."]);
+    const rerun = (await rerunFailedConfig(config, [["example.com/selected", "TestOnly"]]))!;
+    expect(rerun.args).toEqual(["test", ...kept, "-run", "^TestOnly$", "example.com/selected"]);
+  });
+
+  it("ends the tool flags at --args and clears two-dash selectors after it", async () => {
+    const config = cfg("go", "go", ["test", ".", "--args", "--test.run", "Old", "--run", "own", "data"]);
+    const rerun = (await rerunFailedConfig(config, [["example.com/selected", "TestOnly"]]))!;
+    expect(rerun.args).toEqual([
+      "test",
+      "-run",
+      "^TestOnly$",
+      "example.com/selected",
+      "--args",
+      "--run",
+      "own",
+      "data",
+    ]);
+  });
 
   it("replaces import-path targets without losing flag values or binary arguments", async () => {
     const config = cfg("go", "go", ["test", "-tags", "demo", "-run", "old", "example.com/old", "-args", "-test.short"]);

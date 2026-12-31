@@ -67,9 +67,9 @@ pub fn save(file: &Path, state: &ChangelistState) -> IdeResult<()> {
     }
     let state = state.clone().normalized();
     let json = serde_json::to_vec_pretty(&state).map_err(|e| ide_core::IdeError::internal(e.to_string()))?;
-    let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, json)?;
-    ide_core::replace::rename_over(&tmp, file)?;
+    // The project watcher skips this writer's temporary file, which Git doesn't ignore. Not synced:
+    // the UI saves on the main thread.
+    ide_vfs::write_atomic_unsynced(file, &json)?;
     Ok(())
 }
 

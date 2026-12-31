@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { DumpThread, ThreadState } from "../parse";
-import { monitorCycles, virtualThreads } from "../parseJson";
+import { monitorCycles, type DumpThread, type ThreadState } from "../parse";
+import { virtualThreads } from "../parseJson";
 import jdk21Vjuc from "../__fixtures__/jdk21-vjuc.json?raw";
 import jdk25Vjuc from "../__fixtures__/jdk25-vjuc.json?raw";
 import jdk25Vsync from "../__fixtures__/jdk25-vsync.json?raw";

@@ -84,13 +84,16 @@ describe("mergedBranchMenu", () => {
     expect(items.filter((l) => l === "Delete")).toHaveLength(1);
   });
 
-  it("updates and deletes the whole selection when several branches are selected", () => {
+  it("offers only selection-wide actions when several branches are selected", () => {
     const selected = [...own, { repo: "/a", branch: branch("solo") }];
     const items = labels(mergedBranchMenu(dev, common("dev"), roots, "main", selected));
-    expect(items).toContain("Update Selected");
+    expect(items).toEqual(
+      expect.arrayContaining(["Compare Branches", "Show File Differences", "Update Selected", "Delete"]),
+    );
     expect(items).not.toContain("Update");
+    expect(items).not.toContain("Checkout");
+    expect(items).not.toContain("Merge 'dev' into Current");
     expect(items.filter((l) => l === "Delete")).toHaveLength(1);
-    expect(items).toContain("Merge 'dev' into Current");
   });
 
   it("deletes a remote branch in each repository", () => {

@@ -1,7 +1,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import type { ChangeSpec, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { readManyFileLines } from "@/editor/lsp/files";
+import { readLinesAt } from "@/editor/lsp/files";
 import { showHint } from "@/editor/lsp/hint";
 import { lspRequest } from "@/editor/lsp/lsp";
 import { posToOffset } from "@/editor/lsp/positions";
@@ -78,7 +78,7 @@ export async function makeMethodStatic(view: EditorView, path: string, doc: numb
     showHint(view, tx`Cannot make '${fix.name}' static: its usages could not be searched`, { tone: "warning" });
     return;
   }
-  const files = await readManyFileLines(usages.map((u) => u.path).filter((p) => p !== path));
+  const files = await readLinesAt(usages.filter((u) => u.path !== path));
   if (view.state.doc !== before) return;
   const own = before.toString().split("\n");
   const breaking = breakingUsages(usages, (p) => (p === path ? own : files.get(p)));

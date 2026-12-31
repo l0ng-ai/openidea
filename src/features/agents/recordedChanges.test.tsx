@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { AgentEntry, AgentRecordedChange, AgentTask } from "@/bindings";
+import type { AgentChange, AgentEntry, AgentRecordedChange, AgentTask } from "@/bindings";
 import { commands } from "@/platform/ipc";
 import { readDiffSide } from "@/features/vcs/diffInput";
 import { deriveRecordedChangesFromEntries } from "./recordedChanges";
@@ -282,6 +282,47 @@ describe("recorded edits UI for committed and expired local tasks", () => {
     expect(openFileMock).toHaveBeenCalledWith("/repo/new.py", { focus: true });
   });
 
+  it("hides the edits of a local task until its next message", () => {
+    const strip = (task: AgentTask, entries: AgentEntry[] | null, live: AgentChange[] = []) => (
+      <SessionComposer
+        task={task}
+        focusRequest={0}
+        focusRoot={{ current: null }}
+        entries={entries}
+        changes={live}
+        recordedChanges={recorded}
+        commits={[]}
+        onOpenChanges={() => {}}
+        onOpenSubagent={() => {}}
+      />
+    );
+    const message = (text: string): AgentEntry => ({ type: "user", text, attachments: [] });
+    const hide = () => screen.queryByRole("button", { name: "Hide Until the Next Message" });
+    const task = makeTask({ id: "hide-edits" });
+    const view = render(strip(makeTask({ id: "hide-edits", status: "running" }), [message("one")]));
+    expect(hide()).toBeNull();
+
+    view.rerender(strip(task, [message("one")]));
+    fireEvent.click(hide()!);
+    expect(screen.queryByRole("button", { name: /edited files/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
+
+    // Committing or editing the files, and opening the task again, keeps them hidden.
+    view.rerender(strip(task, [message("one")], [{ ...recorded[0]!, status: "modified" } as unknown as AgentChange]));
+    expect(screen.queryByRole("button", { name: /changed file/ })).toBeNull();
+    view.unmount();
+    const reopened = render(strip(task, null));
+    expect(screen.queryByRole("button", { name: /edited files/ })).toBeNull();
+
+    reopened.rerender(strip(task, [message("one"), message("two")]));
+    expect(screen.getByRole("button", { name: /2 edited files/ })).toBeInTheDocument();
+
+    // A worktree task's changes are accepted instead.
+    reopened.rerender(strip(makeTask({ id: "hide-edits", isolation: "worktree" }), [message("one")]));
+    expect(screen.getByRole("button", { name: /2 edited files/ })).toBeInTheDocument();
+    expect(hide()).toBeNull();
+  });
+
   it("renders recorded edits in ChangesTab with Before Task diffs and disabled rollback when live changes are empty", async () => {
     const task = makeTask({ expiredCheckpoints: { baseline: true, turns: 1 } });
     useAgents.setState({
@@ -351,7 +392,7 @@ describe("recorded edits UI for committed and expired local tasks", () => {
     );
   });
 
-  it("keeps previously committed recorded files visible alongside live uncommitted changes on partial commit, and does not flash while loading", async () => {
+  it("shows only live files in the composer after a partial commit and keeps recorded edits in Review", async () => {
     const task = makeTask();
     const partialLive = [
       {
@@ -369,38 +410,39 @@ describe("recorded edits UI for committed and expired local tasks", () => {
       { path: "/repo/src/live.py", relPath: "src/live.py", added: 2, removed: 1, hasBefore: true },
     ];
 
-    // While live changes is still loading (`null`), ActivityBar does not flash recorded edits.
-    const { rerender } = render(
+    const composer = (changes: AgentChange[] | null) => (
       <SessionComposer
         task={task}
         focusRequest={0}
         focusRoot={{ current: null }}
         entries={[]}
-        changes={null}
+        changes={changes}
         recordedChanges={allRecorded}
         commits={[]}
         onOpenChanges={() => {}}
         onOpenSubagent={() => {}}
-      />,
+      />
     );
+    const { rerender } = render(composer(null));
     expect(screen.queryByRole("button", { name: /edited file/ })).toBeNull();
 
-    // Once live changes arrives with 1 uncommitted file, the committed file remains visible in its own chip.
-    rerender(
-      <SessionComposer
-        task={task}
-        focusRequest={0}
-        focusRoot={{ current: null }}
-        entries={[]}
-        changes={partialLive}
-        recordedChanges={allRecorded}
-        commits={[]}
-        onOpenChanges={() => {}}
-        onOpenSubagent={() => {}}
-      />,
-    );
-    expect(screen.getByRole("button", { name: /1 changed file/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /1 edited file/ })).toBeInTheDocument();
+    rerender(composer(partialLive));
+    const live = screen.getByRole("button", { name: /1 changed file/ });
+    expect(live).toHaveTextContent("+2");
+    expect(live).toHaveTextContent("−1");
+    expect(screen.queryByRole("button", { name: /edited file/ })).toBeNull();
+    fireEvent.click(live);
+    expect(screen.getByTestId("activity-bar")).toHaveTextContent("live.py");
+    expect(screen.getByTestId("activity-bar")).not.toHaveTextContent("a.py");
+
+    rerender(composer([]));
+    expect(screen.queryByRole("button", { name: /changed file/ })).toBeNull();
+    const history = screen.getByRole("button", { name: /2 edited files/ });
+    expect(history).toHaveTextContent("+7");
+    expect(history).toHaveTextContent("−3");
+    expect(history).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(history);
+    expect(screen.getByTestId("activity-bar")).toHaveTextContent("a.py");
     cleanup();
 
     // ChangesTab shows BOTH Uncommitted (live.py) and Recorded edits (a.py) groups simultaneously.

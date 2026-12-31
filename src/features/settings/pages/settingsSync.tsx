@@ -3,12 +3,13 @@
  * clone URL works too) or a WebDAV collection — and what syncs. Sync Now runs
  * `file.syncSettings` in the project window.
  */
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import clsx from "clsx";
 import { executeAction, useActions } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
-import { Button, Input } from "@/ui";
+import { ask } from "@/workbench/messages";
+import { Button, IconButton, Input, Menu, type MenuItem } from "@/ui";
 import { Row, SearchLabel, SettingText } from "../components/Form";
 import { useAppliedSetting, useLabelMatch, useSetting } from "../components/context";
 import formStyles from "../components/Form.module.css";
@@ -31,11 +32,71 @@ function SyncNowRow() {
   const [folder] = useSetting<string>("settingsSync.repositoryFolder");
   const folderApplied = useAppliedSetting<string>("settingsSync.repositoryFolder");
   const pending = staged.trim() !== applied || (backend !== "webdav" && folder.trim() !== folderApplied.trim());
+  const disabled = !canSync || pending || !applied;
+  const [open, setOpen] = useState(false);
+  const chevron = useRef<HTMLButtonElement>(null);
+  // Confirm in this window: the action runs in the project window, whose dialog would be hidden
+  // behind the standalone Settings window. The prompt mirrors the action's own confirmation.
+  const confirmOverwrite = async (mode: "replaceLocal" | "replaceRemote") => {
+    const local = mode === "replaceLocal";
+    const { button } = await ask({
+      title: tx("Settings Sync"),
+      body: local
+        ? tx(
+            "Replace the settings on this computer with the ones in the repository? Changes made here since the last sync are lost. Passwords, paths and other machine-specific settings stay on this computer.",
+          )
+        : tx(
+            "Replace the settings in the repository with this computer's? Settings only other computers have are removed from the repository. Those computers keep their values and may push them back on their next sync.",
+          ),
+      buttons: [{ id: "ok", label: local ? tx("Overwrite This Computer") : tx("Overwrite Repository"), primary: true }],
+      focusCancel: true,
+    });
+    if (button === "ok")
+      void executeAction(local ? "file.syncSettingsReplaceLocal" : "file.syncSettingsReplaceRemote", true);
+  };
+  const items: MenuItem[] = isTauri()
+    ? [
+        {
+          label: "Overwrite This Computer's Settings…",
+          icon: "download",
+          disabled,
+          run: () => void confirmOverwrite("replaceLocal"),
+        },
+        {
+          label: "Overwrite Repository Settings…",
+          icon: "export",
+          disabled,
+          run: () => void confirmOverwrite("replaceRemote"),
+        },
+      ]
+    : [
+        { kind: "action", action: "file.syncSettingsReplaceLocal", icon: "download", disabled },
+        { kind: "action", action: "file.syncSettingsReplaceRemote", icon: "export", disabled },
+      ];
   return (
     <div className={clsx(styles.syncRow, matched && formStyles.matched)} data-search-match={matched || undefined}>
-      <Button disabled={!canSync || pending || !applied} onClick={() => void executeAction("file.syncSettings")}>
-        <SearchLabel text="Sync Now" />
-      </Button>
+      <span className={styles.syncSplit}>
+        <Button className={styles.syncMain} disabled={disabled} onClick={() => void executeAction("file.syncSettings")}>
+          <SearchLabel text="Sync Now" />
+        </Button>
+        <IconButton
+          ref={chevron}
+          icon="chevron-down"
+          className={styles.syncChevron}
+          disabled={disabled}
+          title="Overwrite Settings"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        />
+        <Menu
+          open={open}
+          onClose={() => setOpen(false)}
+          anchor={chevron}
+          items={items}
+          aria-label={tx("Overwrite Settings")}
+        />
+      </span>
       {(pending || !applied) && (
         <span className={styles.syncHint}>
           {pending

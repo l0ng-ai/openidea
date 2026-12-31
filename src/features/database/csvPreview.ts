@@ -5,7 +5,7 @@
  * rules, and holds incomplete trailing records until the next chunk arrives.
  */
 import type { EditorInput } from "@/workbench/contributions";
-import { detectDelimiter, resolveCsvColumns, type CsvTable } from "./csv";
+import { DELIMITER_SAMPLE_CHARS, detectDelimiter, resolveCsvColumns, type CsvTable } from "./csv";
 
 export const CSV_PREVIEW_KIND = "csv-preview";
 
@@ -20,9 +20,6 @@ export const MAX_OPEN_TEXT_SIZE = 512 * 1024 * 1024;
 
 /** Matches `ide_vfs::SNIFF_LEN` for BOM-less UTF-16 detection. */
 const ENCODING_SNIFF_BYTES = 8 * 1024;
-
-/** Matches `csv.ts`'s `SAMPLE` window for delimiter detection. */
-const DELIMITER_SAMPLE_CHARS = 64 * 1024;
 
 export interface CsvPreviewInputData {
   size: number;
@@ -74,66 +71,39 @@ export function formatPreviewPercent(loaded: number, total: number): string {
 
 export type PreviewEncoding = "utf-8" | "utf-16le" | "utf-16be";
 
-function hasLeadingBom(bytes: Uint8Array): boolean {
+/** True when the opening bytes of `chunks` start with a UTF-8 or UTF-16 BOM. */
+function chunksHaveLeadingBom(chunks: readonly Uint8Array[], totalLen: number): boolean {
+  if (totalLen < 2) return false;
+  let b0 = -1;
+  let b1 = -1;
+  let b2 = -1;
+  for (const chunk of chunks) {
+    for (let i = 0; i < chunk.length; i++) {
+      if (b0 < 0) b0 = chunk[i]!;
+      else if (b1 < 0) b1 = chunk[i]!;
+      else {
+        b2 = chunk[i]!;
+        break;
+      }
+    }
+    if (b2 >= 0) break;
+  }
   return (
-    (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) ||
-    (bytes.length >= 2 && ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff)))
+    (b0 === 0xff && b1 === 0xfe) ||
+    (b0 === 0xfe && b1 === 0xff) ||
+    (totalLen >= 3 && b0 === 0xef && b1 === 0xbb && b2 === 0xbf)
   );
 }
 
-/** True once opening raw bytes have enough structure (BOM, >= 8 KiB, or >= 2 terminated non-empty lines) to detect encoding reliably. */
-function readyForEncodingDetection(bytes: Uint8Array): boolean {
-  if (bytes.length >= ENCODING_SNIFF_BYTES || hasLeadingBom(bytes)) return true;
-  let lines = 0;
-  let nonEmpty = false;
-  let hasNull = false;
-  let lastBreak = -1;
-  for (let i = 0; i < bytes.length; i++) {
-    const b = bytes[i]!;
-    if (b === 0) {
-      hasNull = true;
-      continue;
-    }
-    if (b === 0x0a || b === 0x0d) {
-      if (nonEmpty) {
-        lines++;
-        nonEmpty = false;
-        lastBreak = i;
-      }
-      if (b === 0x0d) {
-        if (bytes[i + 1] === 0x0a) i++;
-        else if (bytes[i + 1] === 0 && bytes[i + 2] === 0x0a) i += 2;
-      }
-    } else if (b !== 0x20 && b !== 0x09) {
-      nonEmpty = true;
-    }
+function concatBytes(chunks: readonly Uint8Array[], totalLen: number): Uint8Array {
+  if (chunks.length === 1) return chunks[0]!;
+  const merged = new Uint8Array(totalLen);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.length;
   }
-  if (lines < 2) return false;
-  // In BOM-less UTF-16LE, a trailing `0x0a` byte still needs its `0x00` partner byte.
-  return !(hasNull && lastBreak === bytes.length - 1);
-}
-
-/** True once decoded text has at least two complete non-empty lines outside quotes for delimiter detection. */
-function hasTwoNonEmptyLines(text: string): boolean {
-  let lines = 0;
-  let nonEmpty = false;
-  let quoted = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!;
-    if (ch === '"') {
-      quoted = !quoted;
-      nonEmpty = true;
-    } else if (!quoted && (ch === "\n" || ch === "\r")) {
-      if (nonEmpty) {
-        if (++lines >= 2) return true;
-        nonEmpty = false;
-      }
-      if (ch === "\r" && text[i + 1] === "\n") i++;
-    } else if (ch !== " " && ch !== "\t") {
-      nonEmpty = true;
-    }
-  }
-  return false;
+  return merged;
 }
 
 /** Detects BOM or BOM-less UTF-16 byte order from the file's opening bytes, defaulting to UTF-8. */
@@ -171,9 +141,11 @@ export class CsvStreamParser {
   private readonly path: string;
   private decoder: TextDecoder | null = null;
   private encoding: PreviewEncoding = "utf-8";
-  private headerBytes: Uint8Array | null = null;
+  private headerChunks: Uint8Array[] = [];
+  private headerByteLen = 0;
   private delimiter: string | null;
-  private delimiterSample = "";
+  private delimiterChunks: string[] = [];
+  private delimiterSampleLen = 0;
   private row: string[] = [];
   private field = "";
   private quoted = false;
@@ -208,20 +180,25 @@ export class CsvStreamParser {
     this.bytesProcessed += bytes.length;
     let payload = bytes;
     if (!this.decoder) {
-      if (this.headerBytes) {
-        const merged = new Uint8Array(this.headerBytes.length + bytes.length);
-        merged.set(this.headerBytes);
-        merged.set(bytes, this.headerBytes.length);
-        payload = merged;
-        this.headerBytes = null;
+      if (bytes.length > 0) {
+        this.headerChunks.push(bytes);
+        this.headerByteLen += bytes.length;
       }
-      if (!eof && !readyForEncodingDetection(payload)) {
-        this.headerBytes = payload;
+      // Match `ide_vfs::encoding::decode`: decide immediately on a BOM, otherwise wait for the full 8 KiB sniff window or EOF.
+      if (
+        !eof &&
+        this.headerByteLen < ENCODING_SNIFF_BYTES &&
+        !chunksHaveLeadingBom(this.headerChunks, this.headerByteLen)
+      ) {
         return 0;
       }
+      payload = this.headerByteLen > 0 ? concatBytes(this.headerChunks, this.headerByteLen) : new Uint8Array(0);
+      this.headerChunks = [];
+      this.headerByteLen = 0;
       const { encoding, bomLength } = detectChunkEncoding(payload);
       this.encoding = encoding;
-      this.decoder = new TextDecoder(encoding, { fatal: false });
+      // Strip the leading BOM once (matching `ide_vfs::encoding::decode`), leaving any subsequent U+FEFF intact.
+      this.decoder = new TextDecoder(encoding, { fatal: false, ignoreBOM: true });
       payload = bomLength > 0 ? payload.subarray(bomLength) : payload;
     }
     const text = this.decoder.decode(payload, { stream: !eof });
@@ -270,12 +247,18 @@ export class CsvStreamParser {
     const before = this.records.length;
     let input = text;
     if (this.delimiter === null) {
-      this.delimiterSample += text;
-      if (!eof && this.delimiterSample.length < DELIMITER_SAMPLE_CHARS && !hasTwoNonEmptyLines(this.delimiterSample)) {
+      if (text.length > 0) {
+        this.delimiterChunks.push(text);
+        this.delimiterSampleLen += text.length;
+      }
+      // Wait strictly past `DELIMITER_SAMPLE_CHARS` (or EOF) so `detectDelimiter`'s `text.length > SAMPLE`
+      // branch and `lastIndexOf("\n", SAMPLE)` see the exact same window as `parseCsv` on the full text.
+      if (!eof && this.delimiterSampleLen <= DELIMITER_SAMPLE_CHARS) {
         return 0;
       }
-      input = this.delimiterSample;
-      this.delimiterSample = "";
+      input = this.delimiterChunks.length === 1 ? this.delimiterChunks[0]! : this.delimiterChunks.join("");
+      this.delimiterChunks = [];
+      this.delimiterSampleLen = 0;
       this.delimiter = detectDelimiter(input, this.path);
     }
     const sep = this.detectedDelimiter;

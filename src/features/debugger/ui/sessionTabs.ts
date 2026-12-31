@@ -26,3 +26,47 @@ export function sessionTabs(sessions: readonly DebugSession[]): SessionTab[] {
       return { session: s, owner: page ? s.parent! : s.id, child: s.parent != null && !page };
     });
 }
+
+export interface SessionTabGroup {
+  tab: SessionTab;
+  /** Child sessions of the tab in tab order; descendants (workers of a child) included. */
+  children: SessionTab[];
+}
+
+/** Root tabs with their child sessions grouped under them. */
+export function sessionTabGroups(sessions: readonly DebugSession[]): SessionTabGroup[] {
+  const tabs = sessionTabs(sessions);
+  const byId = new Map(sessions.map((s) => [s.id, s]));
+  const groups: SessionTabGroup[] = [];
+  const groupByOwner = new Map<number, SessionTabGroup>();
+  for (const tab of tabs) {
+    if (tab.child) continue;
+    const group = { tab, children: [] };
+    groups.push(group);
+    groupByOwner.set(tab.session.id, group);
+    groupByOwner.set(tab.owner, group);
+  }
+  for (const tab of tabs) {
+    if (!tab.child) continue;
+    let group: SessionTabGroup | undefined;
+    let cur: number | null = tab.session.id;
+    for (const seen = new Set<number>(); cur != null && !seen.has(cur); cur = byId.get(cur)?.parent ?? null) {
+      seen.add(cur);
+      group = groupByOwner.get(cur);
+      if (group) break;
+    }
+    if (group) group.children.push(tab);
+    // An orphaned child still gets a row instead of disappearing from the tool window.
+    else groups.push({ tab, children: [] });
+  }
+  return groups;
+}
+
+/** The tab owner an action on session `id` belongs to: its root tab, if any. */
+export function sessionTabOwner(sessions: readonly DebugSession[], id: number): number | null {
+  for (const group of sessionTabGroups(sessions)) {
+    if (group.tab.session.id === id || group.tab.owner === id) return group.tab.owner;
+    if (group.children.some((child) => child.session.id === id || child.owner === id)) return group.tab.owner;
+  }
+  return null;
+}

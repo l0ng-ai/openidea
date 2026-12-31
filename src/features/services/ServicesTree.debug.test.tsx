@@ -8,7 +8,7 @@ import { adoptSession, appendConsole, useDebug } from "@/features/debugger/state
 import { DebugServiceConsole } from "@/features/debugger/ui/DebugConsole";
 import { DebugServiceView } from "@/features/debugger/ui/DebugToolWindow";
 import { registerRunServiceActions, runServiceProvider, useAddedTypes } from "@/features/run/services";
-import { tomcatDebugExtension } from "@/features/run/TomcatSessionPanel";
+import { tomcatDebugExtension } from "@/features/run/tomcatDebug";
 import { onRunExited, runtime, startRun, useRun } from "@/features/run/store";
 import {
   provideToolWindowService,
@@ -18,6 +18,7 @@ import {
   type DebugServiceSession,
   type ToolWindowService,
 } from "@/workbench/contributions";
+import { Icon } from "@/ui/icons";
 import { ServicesTreeView } from "./ServicesTree";
 import { useServicesTree } from "./tree";
 
@@ -138,6 +139,16 @@ it("debugs a service in place without switching to the Debug tool window", async
   } finally {
     disposeAction();
   }
+});
+
+it("shows the debug icon on Rerun while the service is being debugged", () => {
+  useDebugRunSessions.setState({ serviceSessions: [summary(1)] });
+  render(<ServicesTreeView />);
+  select();
+  const paths = (root: Element) => [...root.querySelectorAll("path")].map((path) => path.getAttribute("d"));
+  const shown = paths(toolbar().getByRole("button", { name: "Rerun" }));
+  expect(shown).toEqual(paths(render(<Icon name="restart-debug" />).container));
+  expect(shown).not.toEqual(paths(render(<Icon name="rerun" />).container));
 });
 
 it("reruns a debug service in place from the Services panel", () => {

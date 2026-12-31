@@ -1,0 +1,120 @@
+// Twig templates: the template layer. Tags (`{% … %}`), printed expressions
+// (`{{ … }}`) and comments are parsed here; the text between them is HTML,
+// mounted by `./index.ts`. Block tags of Twig and Symfony nest
+// (`{% if %}…{% elseif %}…{% endif %}`); other tags, custom ones included,
+// stand alone. Regenerate with `pnpm gen:twig-grammar`.
+
+@context blocks from "./tokens"
+
+@top Template { node* }
+
+node {
+  Text |
+  Comment |
+  Interpolation |
+  Tag |
+  Element |
+  VerbatimElement
+}
+
+// A block tag, its middle tags (`elseif`, `else`, `plural`) and its end tag.
+Element { OpenTag node* (MidTag node*)* EndTag }
+
+// `{% verbatim %}…{% endverbatim %}`: the content is HTML whose tags and
+// expressions Twig leaves alone.
+VerbatimElement { VerbatimTag VerbatimBody? EndTag }
+
+@skip { space | LineComment } {
+  OpenTag { OpenTagStart TagName argument* TagEnd }
+  VerbatimTag { VerbatimTagStart TagName argument* TagEnd }
+  MidTag { MidTagStart TagName argument* TagEnd }
+  EndTag { EndTagStart TagName argument* TagEnd }
+  Tag { TagStart TagName argument* TagEnd }
+
+  Interpolation { InterpolationStart argument* InterpolationEnd }
+
+  // Tags take expressions in any arrangement (`{% cache "k" ttl(300) %}`), so only
+  // operands are told apart: a word such as `matches` or `with` joins two of them
+  // after one, and is a name elsewhere. `Keyword` is one right after the tag's name.
+  argument {
+    operand IgnoreMissing? JoiningWord? |
+    Not |
+    Keyword |
+    Operator |
+    CompareOp |
+    AssignOp |
+    "," | ":"
+  }
+
+  operand {
+    VariableName |
+    BuiltinVariable |
+    Member { ("." | "?.") (PropertyName | Number | ParenGroup) } |
+    Filter { "|" FilterName } |
+    String |
+    Number |
+    BooleanLiteral |
+    Null |
+    ParenGroup |
+    BracketGroup { "[" argument* "]" } |
+    Hash
+  }
+
+  ParenGroup { "(" argument* ")" }
+
+  Hash { BraceL argument* BraceR }
+
+  StringInterpolation { StringInterpolationStart argument* BraceR }
+}
+
+@skip {} {
+  String { wholeString | stringStart (stringContent | stringEscape | StringInterpolation)* stringEnd }
+}
+
+// Tried in this order, before the tokens below.
+@external tokens comment from "./tokens" { Comment }
+@external tokens verbatimBody from "./tokens" { VerbatimBody }
+@external tokens text from "./tokens" { Text }
+@external tokens tagStart from "./tokens" {
+  OpenTagStart, VerbatimTagStart, MidTagStart, EndTagStart, TagStart, InterpolationStart
+}
+// `wholeString` is a string without `#{…}`, or one whose closing quote is missing.
+@external tokens string from "./tokens" { wholeString, stringStart }
+// The end of a tag, and the words in it.
+@external tokens inTag from "./tokens" {
+  TagEnd, InterpolationEnd, TagName, PropertyName, FilterName,
+  VariableName, BuiltinVariable, BooleanLiteral, Null, Not, JoiningWord, IgnoreMissing, Keyword
+}
+
+@local tokens {
+  stringEnd { '"' }
+  StringInterpolationStart { "#{" }
+  stringEscape { "\\" _ }
+  @else stringContent
+}
+
+@tokens {
+  space { $[ \t\n\r]+ }
+
+  LineComment { "#" ![\n]* }
+
+  digits { @digit ("_"? @digit)* }
+
+  Number { digits ("." digits)? ($[eE] $[+\-]? digits)? }
+
+  Operator {
+    "+" | "-" | "*" | "/" | "%" | "**" | "//" | "~" | ".." | "..." | "??" | "?:" | "?" | "=>"
+  }
+
+  CompareOp { "==" | "!=" | "===" | "!==" | "<=>" | "<" | "<=" | ">" | ">=" }
+
+  BraceL { "{" }
+
+  BraceR { "}" }
+
+  AssignOp { "=" }
+
+  "." "?." "|" "," ":" "(" ")" "[" "]"
+}
+
+@detectDelim

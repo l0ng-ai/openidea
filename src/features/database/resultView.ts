@@ -3,6 +3,7 @@
  * of loaded rows, search in the grid, paging of console results, the
  * Aggregates of a selection, the series of the chart, and how long a statement took.
  */
+import type { DbDriver } from "@/platform/ipc";
 import type { Cell } from "./model";
 import { charAround } from "@/platform/codePoints";
 
@@ -463,6 +464,16 @@ export function rowMatches(
   return false;
 }
 
+/** Page size/row-limit value selecting every row (and progressive chunks for it). */
+export const ALL_ROWS = 0;
+/** Rows read per request while an All result loads; the grid renders as chunks arrive. */
+export const ALL_ROWS_CHUNK = 5000;
+
+/** Drivers whose backend keeps one cursor snapshot across All-rows chunks. */
+export function supportsAllRows(driver: DbDriver): boolean {
+  return driver === "sqlite" || driver === "postgres" || driver === "mysql";
+}
+
 export interface PageState {
   /** Zero-based page shown. */
   page: number;
@@ -487,6 +498,15 @@ export interface PageWindow {
 
 /** What the pager shows ("1-500 of 501+"). */
 export function pageWindow({ page, pageSize, rows, hasMore, total }: PageState): PageWindow {
+  if (pageSize === ALL_ROWS) {
+    const loaded = total ?? (hasMore ? null : rows);
+    return {
+      first: rows ? 1 : 0,
+      last: rows,
+      total: loaded,
+      lastPage: loaded === null ? null : 0,
+    };
+  }
   const offset = page * pageSize;
   const known = total ?? (hasMore ? null : offset + rows);
   return {
@@ -499,6 +519,7 @@ export function pageWindow({ page, pageSize, rows, hasMore, total }: PageState):
 
 /** A page is read by running the query again: the backend reads past the rows before it and returns only the page. */
 export function pageFetch(page: number, pageSize: number): { maxRows: number; skip: number } {
+  if (pageSize === ALL_ROWS) return { maxRows: ALL_ROWS_CHUNK, skip: page * ALL_ROWS_CHUNK };
   return { maxRows: pageSize, skip: page * pageSize };
 }
 

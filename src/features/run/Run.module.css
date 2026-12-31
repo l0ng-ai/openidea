@@ -343,6 +343,16 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The end of an import path tells packages apart: cut off its start. */
+.testPackage {
+  direction: rtl;
+  text-align: left;
+}
+/* Left-to-right marks keep the path in order. With <bdi>, WebKit draws the ellipsis over the text. */
+.testPackage::before,
+.testPackage::after {
+  content: "\200e";
+}
 .testDuration {
   flex: none;
   padding-right: 8px;
@@ -1442,7 +1452,7 @@ html[data-os="linux"] .formSettings {
   min-width: 0;
   min-height: 0;
   padding: 4px 0 0 8px;
-  background: var(--bg-island);
+  background: var(--bg-console);
 }
 
 /* Tomcat Server configuration tabs, sections, and Application Servers dialog */

@@ -198,7 +198,8 @@ fn compile_glob(glob: &str) -> Option<GlobMatcher> {
         // `a/b.txt` is anchored to the .editorconfig directory as well.
         glob.clone()
     });
-    match GlobBuilder::new(&pattern).literal_separator(true).backslash_escape(true).build() {
+    // globset drops the empty alternative of `*.ts{,x}` unless asked to keep it.
+    match GlobBuilder::new(&pattern).literal_separator(true).backslash_escape(true).empty_alternates(true).build() {
         Ok(g) => Some(g.compile_matcher()),
         Err(e) => {
             tracing::debug!("editorconfig: invalid section [{glob}]: {e}");
@@ -417,6 +418,44 @@ mod tests {
         // Stars in a character class are literal.
         assert!(m("[**].c", "*.c") && !m("[**].c", "{.c") && !m("[**].c", ",.c"));
         assert!(compile_glob("a[**").is_none(), "an unclosed class stays invalid");
+    }
+
+    /// An empty alternative matches nothing at that place (editorconfig-core's `a{b,c,}.d` and
+    /// `a{,b,,c,}.e` tests); `[*.ts{,x}]` is the usual way to name `.ts` and `.tsx`.
+    #[test]
+    fn empty_alternatives_match_the_empty_string() {
+        let m = |g: &str, p: &str| compile_glob(g).unwrap().is_match(p);
+        for p in ["a.d", "ab.d", "ac.d"] {
+            assert!(m("a{b,c,}.d", p), "a{{b,c,}}.d ~ {p}");
+        }
+        assert!(!m("a{b,c,}.d", "a,.d"));
+        for p in ["a.e", "ab.e", "ac.e"] {
+            assert!(m("a{,b,,c,}.e", p), "a{{,b,,c,}}.e ~ {p}");
+        }
+        assert!(!m("a{,b,,c,}.e", "a,.e"));
+        for p in ["a.js", "a.jsx", "src/a.ts", "src/a.tsx"] {
+            assert!(m("*.{j,t}s{,x}", p), "*.{{j,t}}s{{,x}} ~ {p}");
+        }
+        assert!(!m("*.ts{,x}", "a.tsxx") && !m("*.ts{,x}", "a.t"));
+        for p in ["packages/a.js", "packages/web/src/a.jsx"] {
+            assert!(m("packages/**.js{,x}", p), "packages/**.js{{,x}} ~ {p}");
+        }
+    }
+
+    #[test]
+    fn section_with_an_empty_alternative_applies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path().canonicalize().unwrap();
+        write(
+            &r.join(".editorconfig"),
+            "root = true\n[*]\nindent_style = tab\n[*.ts{,x}]\nindent_style = space\nindent_size = 2\n",
+        );
+        let ec = EditorConfig::new();
+        for name in ["a.ts", "a.tsx"] {
+            let props = ec.resolve(&r.join(name)).unwrap();
+            assert_eq!((props.indent_style, props.indent_size), (Some(IndentStyle::Space), Some(2)), "{name}");
+        }
+        assert_eq!(ec.resolve(&r.join("a.txt")).unwrap().indent_style, Some(IndentStyle::Tab));
     }
 
     #[test]

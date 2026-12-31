@@ -11,7 +11,7 @@ import { logLanguage } from "@/editor/core/cm/log";
 import { boundedAppend } from "@/editor/core/cm/logAppend";
 import { caretExtension, fontZoom, setFontZoom, softWrapActive, stepFontZoom } from "@/editor/core/cm/prefs";
 import { fontExtension, heavyExtension, lineNumbersExtension, prefsOf } from "@/editor/core/cm/setup";
-import { openideaTheme } from "@/editor/core/cm/theme";
+import { openideaTheme, textCursorFor } from "@/editor/core/cm/theme";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
 import { executeAction } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
@@ -25,16 +25,11 @@ import { usePlugins } from "../store";
 import { bindLogControls } from "./logActions";
 import type { PluginLogEditorData } from "./logTab";
 import { logTabPtyBackend, webPtyBackend } from "./ptyBackend";
+import { outputChanges } from "./outputDiff";
 import { outputKey, usePluginOutput } from "./outputStore";
 import { ptyBridge } from "./ptyBridge";
 import { wheelZoomStep } from "@/platform/wheelZoom";
-
-export const PLUGIN_LOG_EDITOR_KIND = "pluginLog";
-
-export function pluginLogEditorTitle(input: EditorInput): string {
-  const data = input.data as Partial<PluginLogEditorData> | undefined;
-  return data?.title || input.key;
-}
+import { usePlatform } from "@/platform/platformInfo";
 
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g; // eslint-disable-line no-control-regex
 
@@ -75,6 +70,8 @@ function PluginLogEditorBody({ input, data }: { input: EditorInput; data: Plugin
   const viewRef = useRef<EditorView | null>(null);
   const wrapSlotRef = useRef(new Compartment());
   const stickRef = useRef(true);
+  // The output channel text the document mirrors; null when it mirrors none.
+  const shownRef = useRef<{ key: string; text: string } | null>(null);
   const receivedRef = useRef(false);
   const findOpenRef = useRef(false);
   const findWatchersRef = useRef(new Set<(u: { docChanged: boolean; selectionSet: boolean }) => void>());
@@ -168,6 +165,7 @@ function PluginLogEditorBody({ input, data }: { input: EditorInput; data: Plugin
           fontZoom,
           wheelZoom,
           caretRowHighlight,
+          textCursorFor(usePlatform.getState().os),
           openideaTheme,
           highlightSpecialChars(),
           syntaxHighlighting(openideaHighlightStyle),
@@ -192,6 +190,7 @@ function PluginLogEditorBody({ input, data }: { input: EditorInput; data: Plugin
       }),
     });
     viewRef.current = view;
+    shownRef.current = null;
     setViewGen((g) => g + 1);
 
     const onScroll = () => {
@@ -344,11 +343,18 @@ function PluginLogEditorBody({ input, data }: { input: EditorInput; data: Plugin
       const key = outputKey(data.pluginId, data.key ?? "");
       const update = () => {
         const text = usePluginOutput.getState().channels.get(key) ?? "";
-        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+        const shown = shownRef.current?.key === key ? shownRef.current.text : null;
+        const changes = outputChanges(view.state, shown, text);
+        if (!changes) return;
+        view.dispatch({ changes });
+        shownRef.current = { key, text };
         if (stickRef.current) view.scrollDOM.scrollTop = view.scrollDOM.scrollHeight;
       };
       update();
-      return usePluginOutput.subscribe(update);
+      // Writes to other channels must not refill a tab emptied by Clear.
+      return usePluginOutput.subscribe((state, previous) => {
+        if (state.channels.get(key) !== previous.channels.get(key)) update();
+      });
     }
     receivedRef.current = false;
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: tx("Waiting for output…") } });
@@ -455,6 +461,7 @@ function PluginLogEditorBody({ input, data }: { input: EditorInput; data: Plugin
     const view = viewRef.current;
     if (!view) return;
     receivedRef.current = true;
+    shownRef.current = null;
     view.dispatch({
       changes: { from: 0, to: view.state.doc.length, insert: "" },
     });

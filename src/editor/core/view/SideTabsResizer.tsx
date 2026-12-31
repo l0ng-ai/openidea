@@ -64,19 +64,33 @@ export function SideTabsResizer({ side }: { side: "left" | "right" }) {
     const previous = pane.style.getPropertyValue(LIMIT_VAR);
     const releaseCursor = lockDragCursor("col-resize");
     let next: number | null = null;
+    let written: number | null = null;
+    let frame = 0;
     // Only this pane follows the pointer; every group takes the new width on release.
+    // Pointer moves may outpace frames, so the pane width is written at most once per frame.
     const move = (ev: globalThis.PointerEvent) => {
       if (!(ev.buttons & 1)) return end();
       next = clamp(start + sign * (ev.clientX - origin));
-      pane.style.setProperty(LIMIT_VAR, `${next}px`);
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (next === null || next === written) return;
+        written = next;
+        pane.style.setProperty(LIMIT_VAR, `${next}px`);
+      });
     };
     const end = () => {
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("pointerup", end);
       handle.removeEventListener("pointercancel", end);
       releaseCursor();
-      if (next != null) setSideTabsWidth(next);
-      else if (previous) pane.style.setProperty(LIMIT_VAR, previous);
+      if (next != null) {
+        setSideTabsWidth(next);
+        // The store may already hold this width, so its selector would not re-render the pane.
+        pane.style.setProperty(LIMIT_VAR, `${next}px`);
+      } else if (previous) pane.style.setProperty(LIMIT_VAR, previous);
       else pane.style.removeProperty(LIMIT_VAR);
     };
     handle.addEventListener("pointermove", move);

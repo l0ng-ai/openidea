@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
-const { entries, pythonNear } = vi.hoisted(() => ({
+const { entries, pythonNear, locate } = vi.hoisted(() => ({
+  locate: vi.fn(),
   entries: new Map<string, string[]>(),
   pythonNear: vi.fn(),
 }));
@@ -10,7 +11,7 @@ vi.mock("@/platform/ipc", () => ({
   commands: {
     fsReadDir: async (dir: string) => (entries.get(dir) ?? []).map((name) => ({ name })),
     sdkPythonEffective: pythonNear,
-    sdkLocateTools: async () => ({ compileDir: "/tmp/run", tools: [] }),
+    sdkLocateTools: locate,
   },
 }));
 import { useProject } from "@/platform/project";
@@ -19,6 +20,7 @@ import { clearRuntimeCache, rootMarkers, toolEnv } from "./runtimes";
 beforeEach(() => {
   useProject.setState({ settings: null });
   entries.clear();
+  locate.mockReset().mockResolvedValue({ compileDir: "/tmp/run", tools: [] });
   pythonNear.mockReset().mockResolvedValue("/env/python");
   clearRuntimeCache();
 });
@@ -62,4 +64,10 @@ it("target PHP and Node runs do not require locally installed interpreters", asy
   expect(env.tool("node")).toBeUndefined();
   expect(env.tool("npx")).toBeUndefined();
   expect(env.tool("tsx")).toBeUndefined();
+});
+
+it("a failed lookup is reported and tried again, never replaced with a shared folder", async () => {
+  locate.mockRejectedValueOnce(new Error("no temp folder"));
+  await expect(toolEnv(["rustc"], "/repo/a.rs", "/repo", false)).rejects.toThrow("no temp folder");
+  expect((await toolEnv(["rustc"], "/repo/a.rs", "/repo", false)).compileDir).toBe("/tmp/run");
 });

@@ -36,7 +36,7 @@ import { chooseLogCommit } from "./CommitChooser";
 import { presentLogGraph } from "./logPresentation";
 import { toggleBookmark, updateBookmarks, useBookmarks } from "@/features/search/bookmarks/store";
 import { commitBookmarkPath, parseCommitBookmark } from "./logBookmarks";
-import { authorLabel, stripSlash } from "./model";
+import { authorLabel, baseName, stripSlash } from "./model";
 import { chooseRepositoryRevision } from "./RevisionChooser";
 import { expandLogAuthors, fetchLogUsers, forgetLogUsers } from "./log/logUsers";
 
@@ -134,9 +134,11 @@ function parseFragments(value: unknown): LogFragments {
 /** A log tab of its own (IDEA's "History: file" / "Log: branch" tabs): its own filters and view. */
 export interface LogTab {
   id: string;
-  kind: "history" | "branch" | "log" | "external" | "update";
-  /** What it shows (the file path or the branch); opening the same again selects the tab. */
+  kind: "history" | "folders" | "branch" | "log" | "external" | "update";
+  /** What it shows (the file path, the folders' names or the branch); opening the same again selects the tab. */
   target: string;
+  /** The commit a "history" tab ends at (History Up to Here), while its Branch filter is that commit. */
+  revision?: string;
   repo?: string | null;
   repositories?: string[];
   /**
@@ -339,12 +341,12 @@ export function setLogBranches(branches: readonly string[]) {
   rememberRecentFilters(s.filters);
   const repo = s.shownLog === "log" ? currentRepoRoot() : null;
   useGitLog.setState({
-    filters: {
+    ...filterPatch(s, {
       ...s.filters,
       branches: branches.filter((b) => !b.includes("..")),
       branchTargets: undefined,
       range: ranges.length ? ranges.join("\n") : null,
-    },
+    }),
     ...(repo ? { branchScope: repo } : {}),
   });
   if (repo) rememberLogBranches(repo, branches);
@@ -575,6 +577,33 @@ function comparisonFilters(filters: LogFilters, tab: LogTab | undefined): LogFil
     : filters;
 }
 
+/** The folders a "folders" tab shows: those of its Paths filter, or whole repositories. */
+function shownFolders({ path, paths, repositories }: Partial<LogFilters>): string[] {
+  return path ? [path] : ((paths?.length ? paths : repositories) ?? []);
+}
+
+/** The history of a file or folders without its path is the log; several folders name their tab. */
+function historyTab(tab: LogTab, filters: LogFilters): LogTab {
+  if (tab.kind === "folders") {
+    const shown = shownFolders(filters);
+    const names = shown.length ? shown : useVcs.getState().roots;
+    const target = names.map(baseName).join(", ");
+    return shown.length && target === tab.target ? tab : { ...tab, kind: shown.length ? "folders" : "log", target };
+  }
+  if (tab.kind !== "history") return tab;
+  if (!filters.path && !filters.paths?.length)
+    return { ...tab, kind: "log", target: baseName(tab.repo ?? tab.target), revision: undefined };
+  const upTo = filters.branches.length === 1 && !filters.range && !filters.repoRanges && filters.branches[0];
+  return !tab.revision || upTo === tab.revision ? tab : { ...tab, revision: undefined };
+}
+
+/** New filters for the shown log, with its tab following them. */
+function filterPatch(s: LogState, filters: LogFilters): Pick<LogState, "filters" | "logTabs"> {
+  const tab = s.logTabs.find((t) => t.id === s.shownLog);
+  const next = tab && historyTab(tab, filters);
+  return { filters, logTabs: next === tab ? s.logTabs : s.logTabs.map((t) => (t === tab ? next! : t)) };
+}
+
 /** Selects a content tab of the Git tool window; a log tab brings its own filters and commits. */
 export function selectGitTab(id: string) {
   if (isLogTab(id)) showLogView(id);
@@ -594,7 +623,8 @@ function historyRepo(target: string): string | null {
 
 /**
  * Opens (or selects) a log tab of its own, leaving the main Log and its filters as
- * they are: Show History for a file, Show Git Log for a branch.
+ * they are: Show History for a file, Show Git Log for a branch. With `revision` a file's
+ * history starts at that commit instead of covering every branch.
  */
 export function openLogTab(
   kind: LogTab["kind"],
@@ -602,6 +632,7 @@ export function openLogTab(
   location: LogTab["location"] = "toolWindow",
   repositories?: string[],
   initialFilters?: Partial<LogFilters>,
+  revision?: string,
 ): string {
   const active = useGitLog.getState().logTabs.find((t) => t.id === useGitLog.getState().shownLog);
   repositories ??=
@@ -615,13 +646,27 @@ export function openLogTab(
         ? (historyRepo(target) ??
           active?.repositories?.find((repo) => target === repo || target.startsWith(`${repo}/`)) ??
           (active?.repo && target.startsWith(`${active.repo}/`) ? active.repo : null))
-        : (active?.repo ?? (kind === "log" ? null : currentRepoRoot()));
+        : kind === "folders"
+          ? null // each folder is looked up in the repository that owns it now
+          : (active?.repo ?? (kind === "log" ? null : currentRepoRoot()));
   // In a project of several repositories a branch tab keeps all of them in the Paths filter,
   // preset to the branch's repository, so clearing filters shows the others.
   const branchRepo =
     kind === "branch" && !repositories?.length && !active?.readOnly && repo && useVcs.getState().roots.length > 1
       ? repo
       : undefined;
+  const showsTarget = (id: string) => {
+    const { path, paths } = logState(id).filters;
+    const shown = path ? [path] : paths;
+    return shown?.length === 1 && shown[0] === target;
+  };
+  const foldersKey = (filters: Partial<LogFilters>) => JSON.stringify(shownFolders(filters).toSorted());
+  const reveal = (id: string) => {
+    if (location === "editor" && maybeEditorService()) {
+      showLogView(id);
+      void maybeEditorService()!.openInput({ kind: "git-log", key: `git-log:${id}`, data: { id, label: target } });
+    } else selectGitTab(id);
+  };
   const existing =
     kind !== "log" &&
     kind !== "update" &&
@@ -630,13 +675,17 @@ export function openLogTab(
       .logTabs.find(
         (t) =>
           t.kind === kind &&
-          (kind === "external" && repositories?.length
-            ? JSON.stringify([...(t.repositories ?? (t.repo ? [t.repo] : []))].sort()) ===
-              JSON.stringify([...repositories].sort())
-            : t.target === target && (branchRepo ? t.branchRepo === branchRepo : !t.branchRepo && t.repo === repo)),
+          (t.location ?? "toolWindow") === location &&
+          (kind !== "history" || (showsTarget(t.id) && t.revision === revision)) &&
+          (kind === "folders"
+            ? foldersKey(logState(t.id).filters) === foldersKey(initialFilters ?? {})
+            : kind === "external" && repositories?.length
+              ? JSON.stringify([...(t.repositories ?? (t.repo ? [t.repo] : []))].sort()) ===
+                JSON.stringify([...repositories].sort())
+              : t.target === target && (branchRepo ? t.branchRepo === branchRepo : !t.branchRepo && t.repo === repo)),
       );
   if (existing) {
-    selectGitTab(existing.id);
+    reveal(existing.id);
     return existing.id;
   }
   const id = `${kind}:${++tabSeq}`;
@@ -646,14 +695,14 @@ export function openLogTab(
       : {
           ...emptyFilters(),
           ...(kind === "history"
-            ? { path: target }
+            ? { path: target, branches: revision ? [revision] : [] }
             : kind === "branch"
               ? { branches: [target], ...(branchRepo ? { repositories: [branchRepo] } : {}) }
               : {}),
           ...initialFilters,
         };
   const view = freshView(filters);
-  if (kind === "history") view.options = { ...view.options, showOnlyAffected: true };
+  if (kind === "history" || kind === "folders") view.options = { ...view.options, showOnlyAffected: true };
   parked.set(id, view);
   useGitLog.setState((s) => ({
     logTabs: [
@@ -662,19 +711,24 @@ export function openLogTab(
         id,
         kind,
         target,
+        ...(revision ? { revision } : {}),
         repo: repositories?.length || branchRepo ? null : repo,
         repositories,
         ...(branchRepo ? { branchRepo } : {}),
         location,
-        readOnly: kind === "external" || active?.readOnly === true,
+        readOnly: kind === "external" || (kind !== "folders" && active?.readOnly === true),
       },
     ],
   }));
-  if (location === "editor" && maybeEditorService()) {
-    showLogView(id);
-    void maybeEditorService()!.openInput({ kind: "git-log", key: `git-log:${id}`, data: { id, label: target } });
-  } else selectGitTab(id);
+  reveal(id);
   return id;
+}
+
+/** Show History of several folders, or of several repositories: a log filtered by them, as in IDEA. */
+export function openFoldersHistory(paths: string[]): string {
+  const { roots } = useVcs.getState();
+  const filters = paths.every((path) => roots.includes(path)) ? { repositories: paths } : { paths };
+  return openLogTab("folders", paths.map(baseName).join(", "), "toolWindow", undefined, filters);
 }
 
 /** Closes a log tab; when it was shown, the main Log comes back. */
@@ -901,8 +955,9 @@ function restoreLogSession(root: string | null) {
             typeof tab === "object" &&
             typeof tab.id === "string" &&
             typeof tab.target === "string" &&
-            ["history", "branch", "log", "external", "update"].includes(tab.kind) &&
+            ["history", "folders", "branch", "log", "external", "update"].includes(tab.kind) &&
             (tab.repo == null || typeof tab.repo === "string") &&
+            (tab.revision == null || typeof tab.revision === "string") &&
             (tab.comparison == null ||
               (typeof tab.comparison.from === "string" && typeof tab.comparison.to === "string")),
         )
@@ -930,6 +985,7 @@ function restoreLogSession(root: string | null) {
     for (const tab of tabs) {
       if (tab.comparison && !parked.has(tab.id)) parked.set(tab.id, freshView(comparisonFilters(emptyFilters(), tab)));
     }
+    const logTabs = tabs.map((tab) => historyTab(tab, parked.get(tab.id)?.filters ?? emptyFilters()));
     const id = typeof value.active === "string" && ids.has(value.active) ? value.active : "log";
     const view = parked.get(id) ?? freshView(emptyFilters());
     parked.delete(id);
@@ -941,7 +997,7 @@ function restoreLogSession(root: string | null) {
             Object.entries(value.bookmarks).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
           )
         : {};
-    useGitLog.setState({ ...state, tab: id, shownLog: id, logTabs: tabs, branchScope: root, bookmarks });
+    useGitLog.setState({ ...state, tab: id, shownLog: id, logTabs, branchScope: root, bookmarks });
   } catch {
     /* Invalid or newer state starts with a fresh log. */
   } finally {
@@ -1051,12 +1107,15 @@ export function setLogFilters(patch: Partial<LogFilters>) {
   const kept = selected ? commits.find((c) => commitKey(c) === selected) : undefined;
   useGitLog.setState({ seek: kept ? { repo: commitRepo(kept) ?? currentRepo(), id: kept.id } : null });
   rememberRecentFilters(useGitLog.getState().filters);
-  useGitLog.setState((s) => ({
-    filters: comparisonFilters(
-      { ...s.filters, ...("branches" in patch ? { range: null, branchTargets: undefined } : {}), ...patch },
-      s.logTabs.find((tab) => tab.id === s.shownLog),
+  useGitLog.setState((s) =>
+    filterPatch(
+      s,
+      comparisonFilters(
+        { ...s.filters, ...("branches" in patch ? { range: null, branchTargets: undefined } : {}), ...patch },
+        s.logTabs.find((tab) => tab.id === s.shownLog),
+      ),
     ),
-  }));
+  );
   // History of a file in another repository: that repository's log.
   void reloadLog().then(() => {
     const s = useGitLog.getState();
@@ -1215,8 +1274,16 @@ export function loadNewer(id = useGitLog.getState().shownLog): Promise<void> {
   return loadPage(false, id, true);
 }
 
+/** Shows the newest commits of the current filters, without loading those before the loaded ones. */
+export async function goToLogTop(id = useGitLog.getState().shownLog): Promise<void> {
+  setViewState(id, { seek: null });
+  await reloadLog({}, id);
+  const first = logState(id).commits[0];
+  if (first && useGitLog.getState().shownLog === id) selectCommit(commitKey(first), true);
+}
+
 /** A filter name that is a commit hash: git resolves (or rejects) it; the ref lists cannot tell. */
-const isRevisionLike = (ref: string) => /^[0-9a-f]{7,40}$/i.test(ref);
+const isRevisionLike = (ref: string) => /^[0-9a-f]{7,64}$/i.test(ref);
 
 /**
  * A filter entry naming one concrete branch. Everything else — HEAD, exclusions, ranges, hashes,
@@ -1881,7 +1948,7 @@ export async function revealCommit(id: string, repo = currentRepo(), tab = "log"
   if (!find() && logState(tab).logTabs.find((t) => t.id === tab)?.comparison) return;
   if (!find() && hasFilters(useGitLog.getState().filters)) {
     filters = emptyFilters();
-    useGitLog.setState({ filters, seek: { repo, id } });
+    useGitLog.setState((s) => ({ ...filterPatch(s, filters), seek: { repo, id } }));
     await waitReload();
     if (!valid()) return;
   }
@@ -2062,20 +2129,136 @@ export async function goToRef(rev: string, repository?: string | null): Promise<
     await reload();
   }
   if (!valid()) return false;
-  if (!find() && logTab?.comparison) return false;
+  if (!find() && logTab?.comparison) {
+    useGitLog.setState({ seek: null });
+    return false;
+  }
   if (!find() && hasFilters(useGitLog.getState().filters)) {
-    useGitLog.setState({ filters: emptyFilters(), seek: { repo, id } });
+    useGitLog.setState((s) => ({ ...filterPatch(s, emptyFilters()), seek: { repo, id } }));
     await reload();
     if (!valid()) return false;
   }
   if (!valid()) return false;
   if (!find() && !useGitLog.getState().error) {
-    useGitLog.setState({ filters: { ...emptyFilters(), branches: [id], ...(repo ? { repositories: [repo] } : {}) } });
+    useGitLog.setState((s) => ({
+      ...filterPatch(s, { ...emptyFilters(), branches: [id], ...(repo ? { repositories: [repo] } : {}) }),
+      seek: null,
+    }));
     await reload();
   }
-  if (!valid() || !find()) return false;
+  if (!valid()) return false;
+  if (!find()) {
+    useGitLog.setState({ seek: null });
+    return false;
+  }
   const hit = useGitLog.getState().commits.find((c) => c.id === id && (!commitRepo(c) || commitRepo(c) === repo));
-  if (!hit) return false;
+  if (!hit) {
+    useGitLog.setState({ seek: null });
+    return false;
+  }
   selectCommit(commitKey(hit), true);
+  return true;
+}
+
+/**
+ * Speed search beyond the loaded window: searches within the active log view's
+ * filters and seeks to the first matching commit without clearing those filters.
+ */
+export async function speedSearchLog(
+  query: string,
+  searchFields: string[],
+  id = useGitLog.getState().shownLog,
+  isCurrent: () => boolean = () => true,
+): Promise<boolean> {
+  const s = logState(id);
+  const f = s.filters;
+  const o = id === useGitLog.getState().shownLog ? logOptions() : (parked.get(id)?.options ?? logOptions());
+  const tab = s.logTabs.find((t) => t.id === id);
+  const { repositories: roots, ownerRoots } = logRepositoryScope(s);
+  if (!roots.length) return false;
+  let generation = s.generation;
+  const valid = () => isCurrent() && logState(id).generation === generation && useGitLog.getState().shownLog === id;
+  const results = await Promise.allSettled(
+    roots.map(async (repo) => {
+      const branches: string[] = f.branchTargets?.length
+        ? [
+            ...new Set(
+              f.branchTargets
+                .filter((target) => !target.repo || target.repo === repo)
+                .map((target) => target.fullRef ?? target.ref),
+            ),
+          ]
+        : [...f.branches];
+      if (f.branches.length && !branches.length) return null;
+      const ownAuthors = f.authors.length
+        ? await (async () => {
+            const config = (key: string) => call(commands.vcsConfigGet(repo, key)).catch(() => null);
+            const [userEmail, userName] = await Promise.all([config("user.email"), config("user.name")]);
+            const user = userEmail || userName;
+            const identities = [
+              ...s.commits.filter((c) => commitRepo(c) === repo).map((c) => authorLabel(c.author, c.email)),
+              ...(await fetchLogUsers(repo)),
+            ];
+            return expandLogAuthors(
+              [
+                ...new Set([
+                  ...resolveAuthors(f.authors, user),
+                  ...(f.authors.includes(ME) && userName ? [userName] : []),
+                ]),
+              ],
+              identities,
+            );
+          })()
+        : [];
+      if (f.authors.length && !ownAuthors.length) return null;
+      const [hit] = await call(
+        commands.vcsLog(repo, {
+          skip: 0,
+          limit: 1,
+          summaryOnly: true,
+          speedSearch: query,
+          searchFields,
+          branch: null,
+          branches,
+          authors: ownAuthors,
+          authorsExact: true,
+          path: f.path,
+          paths: f.paths?.filter((path) => logPathRepository(path, ownerRoots) === repo),
+          follow: tab?.kind === "history",
+          author: null,
+          text: f.text.trim() || null,
+          textRegex: f.regex,
+          textMatchCase: f.matchCase,
+          range: null,
+          ranges: ((repo && f.repoRanges?.[repo]) || f.range)?.split(/\s+/).filter(Boolean) ?? [],
+          order: o.sort,
+          firstParent: o.firstParent,
+          noMerges: o.noMerges,
+          sinceMs: f.date?.after ?? null,
+          untilMs: f.date?.before ?? null,
+        }),
+      );
+      return hit ? { ...hit, repo } : null;
+    }),
+  );
+  if (!valid()) return false;
+  const hit = results.flatMap((r) => (r.status === "fulfilled" && r.value ? [r.value] : []))[0];
+  if (!hit) return false;
+  const repo = commitRepo(hit) ?? null;
+  const find = () => logState(id).commits.find((c) => c.id === hit.id && (!commitRepo(c) || commitRepo(c) === repo));
+  let found = find();
+  if (!found) {
+    setViewState(id, { seek: { repo, id: hit.id } });
+    const load = reloadLog({}, id);
+    generation = logState(id).generation;
+    await load;
+    if (!valid()) return false;
+    found = find();
+    if (!found) {
+      setViewState(id, { seek: null });
+      return false;
+    }
+  }
+  selectCommit(commitKey(found), true);
   return true;
 }

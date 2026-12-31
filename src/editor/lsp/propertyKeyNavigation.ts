@@ -38,11 +38,16 @@ export function propertyKeyAt(line: string, col: number): PropertyKeyRef | null 
 }
 
 function keyInLiteral(text: string, col: number): PropertyKeyRef | null {
-  for (const m of text.matchAll(/\$\{([^}:]*)(?::[^}]*)?\}/g)) {
-    const from = m.index + 2;
-    if (col >= m.index && col <= m.index + m[0].length) {
-      const key = m[1]!.trim();
-      return col <= from + m[1]!.length && KEY.test(key) ? { key, placeholder: true } : null;
+  // Braces nest (`${a:${b:1}}`), so the first pair to close around `col` is the innermost placeholder.
+  const open: { from: number; colon: number; placeholder: boolean }[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const top = open.at(-1);
+    if (text[i] === "{") open.push({ from: i + 1, colon: -1, placeholder: text[i - 1] === "$" });
+    else if (text[i] === ":" && top && top.colon < 0) top.colon = i;
+    else if (text[i] === "}" && open.pop()?.placeholder && col >= top!.from - 2 && col <= i) {
+      const end = top!.colon < 0 ? i : top!.colon;
+      const key = text.slice(top!.from, end).trim();
+      return col <= end && KEY.test(key) ? { key, placeholder: true } : null;
     }
   }
   return KEY.test(text) ? { key: text, placeholder: false } : null;

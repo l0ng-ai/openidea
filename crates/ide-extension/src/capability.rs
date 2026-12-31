@@ -73,11 +73,17 @@ pub enum Capability {
     Lsp(String),
     /// Read files outside the project under one path.
     FsRead(String),
+    /// Read files outside the project under the folder set in the `string` setting `key`,
+    /// approved when the user applies its value in Settings (`fs.read:setting:uploadDir`).
+    FsReadSetting(String),
     /// Write files outside the project under one path.
     FsWrite(String),
     /// Load the plugin's Java agent into the JVMs of Java run configurations. Never
     /// declared: it comes from `[[contributes.javaAgents]]`.
     JavaAgent,
+    /// Intercept clicks on `http:`/`https:` links to one host (`*.example.com` matches subdomains).
+    /// Never declared directly: it comes from `[[contributes.urlHandlers]]` (API 1.26).
+    UrlHandle(String),
     /// Fork a recorded native agent session into a new task in the open project (API 1.18).
     Agents,
     /// Read usage limits reported by configured agents (API 1.24).
@@ -86,6 +92,9 @@ pub enum Capability {
     RunOutput,
     /// Query running IDE language servers for symbol types, definitions, references and outlines (API 1.21).
     CodeSemantics,
+    /// Call an API another plugin exposes (API 1.27). Never declared directly: it comes from
+    /// `apis` in `[[depends]]`. Its risk is what that plugin's export says, not [`risk`](Self::risk).
+    PluginApi(String),
 }
 
 /// How a grant is presented (plan 4.2).
@@ -123,6 +132,7 @@ impl Capability {
             | Self::InputEvents
             | Self::Clipboard
             | Self::ClipboardRead
+            | Self::UrlHandle(_)
             | Self::Agents
             | Self::RunOutput => Risk::Medium,
             // A trusted project's own files name the programs the IDE starts (its settings, its
@@ -137,8 +147,11 @@ impl Capability {
             | Self::Process(_)
             | Self::Lsp(_)
             | Self::FsRead(_)
+            | Self::FsReadSetting(_)
             | Self::FsWrite(_)
-            | Self::JavaAgent => Risk::High,
+            | Self::JavaAgent
+            // Whatever the other plugin does for its callers: unknown from here.
+            | Self::PluginApi(_) => Risk::High,
         }
     }
 
@@ -194,14 +207,19 @@ impl Capability {
                 format!("Send requests to the {server} language server, which reads and changes the project's files")
             }
             Self::FsRead(path) => format!("Read files under {path}, outside the project"),
+            Self::FsReadSetting(key) => {
+                format!("Read files under the folder set in the `{key}` setting, outside the project")
+            }
             Self::FsWrite(path) => format!("Change files under {path}, outside the project"),
             Self::JavaAgent => "Run code inside the Java applications you start".into(),
+            Self::UrlHandle(host) => format!("Open {host} links you click inside the IDE instead of the browser"),
             Self::Agents => "Fork a recorded agent session into a new task in the open project".into(),
             Self::AgentsLimits => "Read usage limits reported by configured agents".into(),
             Self::RunOutput => "Read stdout and stderr output from Run and Debug consoles in trusted projects".into(),
             Self::CodeSemantics => {
                 "Query language server symbol definitions, types, references and outlines in trusted projects".into()
             }
+            Self::PluginApi(api) => format!("Use the {api} API of another plugin"),
         }
     }
 
@@ -212,15 +230,23 @@ impl Capability {
         }
         match (self, wanted) {
             (Self::Ipc(pattern), Self::Ipc(path)) => ipc_matches(pattern, path),
-            (Self::Net(pattern), Self::Net(host)) | (Self::NetHttp(pattern), Self::NetHttp(host)) => {
-                host_matches(pattern, host)
-            }
+            (Self::Net(pattern), Self::Net(host))
+            | (Self::NetHttp(pattern), Self::NetHttp(host))
+            | (Self::UrlHandle(pattern), Self::UrlHandle(host)) => host_matches(pattern, host),
             (Self::FsRead(base), Self::FsRead(path)) | (Self::FsWrite(base), Self::FsWrite(path)) => {
-                std::path::Path::new(path).starts_with(std::path::Path::new(base))
+                !has_parent_segment(base)
+                    && !has_parent_segment(path)
+                    && std::path::Path::new(path).starts_with(std::path::Path::new(base))
             }
             _ => self == wanted,
         }
     }
+}
+
+/// Whether a segment of `path` is `..`, with either separator. Path scopes are compared as
+/// written, so one that climbs would name a folder other than the one it appears to be under.
+fn has_parent_segment(path: &str) -> bool {
+    path.split(['/', '\\']).any(|segment| segment.trim_end_matches(' ') == "..")
 }
 
 /// Whether `path` is absolute on Unix or on Windows (`C:\…`, `C:/…`, `\\server\share`),
@@ -231,6 +257,35 @@ fn is_absolute_on_any_platform(path: &str) -> bool {
     let drive =
         bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/');
     drive || path.starts_with('/') || path.starts_with("\\\\") || std::path::Path::new(path).is_absolute()
+}
+
+/// Validates a folder path from a `fs.read:setting:<key>` setting value:
+/// absolute (or `~/…`), no `..` segments, and not a filesystem root (`/` or `C:\`).
+pub fn valid_fs_setting_path(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("choose a folder path".into());
+    }
+    if !is_absolute_on_any_platform(trimmed) && !trimmed.starts_with('~') {
+        return Err(format!("{trimmed:?}: use an absolute folder path (or ~/…)"));
+    }
+    if has_parent_segment(trimmed) {
+        return Err(format!("{trimmed:?}: write the folder's path without `..`"));
+    }
+    if is_filesystem_root(trimmed) {
+        return Err(format!("{trimmed:?}: covers a whole file system; choose a folder"));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Whether `path` names an entire filesystem root (`/` or `C:\` / `C:/`), with either separator.
+fn is_filesystem_root(path: &str) -> bool {
+    let stripped = path.trim_end_matches(['/', '\\']);
+    if stripped.is_empty() {
+        return true;
+    }
+    let bytes = stripped.as_bytes();
+    bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 /// `example.com` matches exactly; `*.example.com` matches any subdomain (not the apex).
@@ -254,6 +309,41 @@ pub fn manifest_host(host: &str) -> Result<String, String> {
             !label.is_empty() && label.len() <= 63 && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         });
     valid.then(|| host.to_ascii_lowercase()).ok_or_else(|| "invalid host".into())
+}
+
+/// Validates a host pattern for `[[contributes.urlHandlers]]` and `url.handle:<host>`
+/// (`example.com` or `*.example.com`, lowercased). Rejects bare wildcards and TLD-only wildcards.
+pub fn valid_url_handler_host(raw: &str) -> Result<String, String> {
+    if raw.is_empty() || raw.len() > 253 {
+        return Err(format!("host pattern {raw:?} must be 1–253 bytes"));
+    }
+    if raw.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
+        return Err(format!("host pattern {raw:?} must not contain whitespace or control characters"));
+    }
+    let host = raw.to_ascii_lowercase();
+    let suffix = if let Some(rest) = host.strip_prefix("*.") {
+        if rest.is_empty() || !rest.contains('.') {
+            return Err(format!("wildcard host {raw:?} must specify a domain such as \"*.example.com\""));
+        }
+        rest
+    } else {
+        host.as_str()
+    };
+    if suffix.contains('*') {
+        return Err(format!(
+            "host pattern {raw:?}: '*' is only allowed as a leading subdomain wildcard (\"*.example.com\")"
+        ));
+    }
+    if suffix.split('.').any(|label| {
+        label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    }) {
+        return Err(format!("host pattern {raw:?} is not a valid domain name"));
+    }
+    Ok(host)
 }
 
 /// Validates a socket path; a grant may use `*` in its last segment only.
@@ -356,12 +446,15 @@ impl fmt::Display for Capability {
             Self::Process(b) => write!(f, "process:{b}"),
             Self::Lsp(s) => write!(f, "lsp:{s}"),
             Self::FsRead(p) => write!(f, "fs.read:{p}"),
+            Self::FsReadSetting(key) => write!(f, "fs.read:setting:{key}"),
             Self::FsWrite(p) => write!(f, "fs.write:{p}"),
             Self::JavaAgent => f.write_str("java.agent"),
+            Self::UrlHandle(h) => write!(f, "url.handle:{h}"),
             Self::Agents => f.write_str("agents"),
             Self::AgentsLimits => f.write_str("agents.limits"),
             Self::RunOutput => f.write_str("run.output"),
             Self::CodeSemantics => f.write_str("code.semantics"),
+            Self::PluginApi(api) => write!(f, "plugin:{api}"),
         }
     }
 }
@@ -420,10 +513,40 @@ impl FromStr for Capability {
                     Ok(Self::Lsp(arg.to_owned()))
                 }
                 "fs.read" | "fs.write" => {
+                    // `fs.read:setting:<key>` names the plugin's `string` setting the
+                    // folder path comes from; the same key rule as `net:setting:<key>`.
+                    if kind == "fs.read"
+                        && let Some(key) = arg.strip_prefix("setting:")
+                    {
+                        let valid_key = !key.is_empty()
+                            && key.len() <= 64
+                            && key.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+                        return if valid_key {
+                            Ok(Self::FsReadSetting(key.to_owned()))
+                        } else {
+                            Err(format!("invalid setting key in {s:?}"))
+                        };
+                    }
                     if !is_absolute_on_any_platform(arg) && !arg.starts_with('~') {
                         return Err(format!("{s:?}: use an absolute path (or ~/…)"));
                     }
+                    if has_parent_segment(arg) {
+                        return Err(format!("{s:?}: write the folder's path without `..`"));
+                    }
                     Ok(if kind == "fs.read" { Self::FsRead(arg.to_owned()) } else { Self::FsWrite(arg.to_owned()) })
+                }
+                "url.handle" => {
+                    valid_url_handler_host(arg).map(Self::UrlHandle).map_err(|_| format!("invalid host in {s:?}"))
+                }
+                "plugin" => {
+                    let id = arg.split('.').all(|part| {
+                        !part.is_empty()
+                            && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b))
+                    });
+                    if !id || !arg.contains('.') {
+                        return Err(format!("{s:?}: use the API's id, \"<plugin id>.<name>\""));
+                    }
+                    Ok(Self::PluginApi(arg.to_owned()))
                 }
                 _ => Err(format!("unknown capability {s:?}")),
             };
@@ -488,6 +611,19 @@ pub struct CapabilityInfo {
     /// `reason` translated by the plugin's `locales/<tag>.json`, by language tag.
     #[serde(default)]
     pub reason_locales: std::collections::BTreeMap<String, String>,
+    /// The API a `plugin:<api>` capability gives access to.
+    #[serde(default)]
+    pub api: Option<CapabilityApi>,
+}
+
+/// An API another plugin exposes, as shown to the user who grants it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityApi {
+    /// The name of the plugin exposing it.
+    pub plugin: String,
+    /// That plugin's words on what the API gives access to.
+    pub description: String,
 }
 
 impl CapabilityInfo {
@@ -500,6 +636,7 @@ impl CapabilityInfo {
             granted,
             reason: None,
             reason_locales: Default::default(),
+            api: None,
         }
     }
 }
@@ -527,6 +664,9 @@ mod tests {
             "lsp:phoxite",
             "lsp:rust-analyzer",
             "java.agent",
+            "url.handle:slack.com",
+            "url.handle:*.slack.com",
+            "plugin:acme.orm.entities",
         ] {
             assert_eq!(s.parse::<Capability>().unwrap().to_string(), s);
         }
@@ -541,6 +681,9 @@ mod tests {
         }
         assert_eq!("project-read".parse::<Capability>().unwrap(), Capability::ProjectRead);
         assert!("net:".parse::<Capability>().is_err());
+        for bad in ["plugin:", "plugin:entities", "plugin:acme..x", "plugin:Acme.x", "plugin:acme.*"] {
+            assert!(bad.parse::<Capability>().is_err(), "{bad}");
+        }
         assert!("net:a b".parse::<Capability>().is_err());
         assert!("process:./evil".parse::<Capability>().is_err());
         assert!("lsp:".parse::<Capability>().is_err());
@@ -548,6 +691,10 @@ mod tests {
         assert!("lsp:phoxite:phoxite/laravel".parse::<Capability>().is_err());
         assert!("fs.read:rel".parse::<Capability>().is_err());
         assert!("fs.write:rel".parse::<Capability>().is_err());
+        assert!("url.handle:".parse::<Capability>().is_err());
+        assert!("url.handle:*".parse::<Capability>().is_err());
+        assert!("url.handle:*.com".parse::<Capability>().is_err());
+        assert!("url.handle:https://slack.com".parse::<Capability>().is_err());
         assert!("network".parse::<Capability>().is_err());
     }
 
@@ -555,6 +702,8 @@ mod tests {
     fn risk_levels() {
         assert_eq!(Capability::ProjectRead.risk(), Risk::Low);
         assert_eq!(Capability::Net("x".into()).risk(), Risk::Medium);
+        assert_eq!(Capability::UrlHandle("slack.com".into()).risk(), Risk::Medium);
+        assert!(!Capability::UrlHandle("slack.com".into()).auto_migrates());
         assert_eq!(Capability::InputEvents.risk(), Risk::Medium);
         assert_eq!("clipboard".parse::<Capability>().unwrap(), Capability::Clipboard);
         assert_eq!(Capability::Clipboard.risk(), Risk::Medium);
@@ -590,8 +739,26 @@ mod tests {
         assert!(!host_matches("*.github.com", "evilgithub.com"));
         let any_gh: Capability = "net:*.github.com".parse().unwrap();
         assert!(any_gh.covers(&"net:api.github.com".parse().unwrap()));
+        let any_slack: Capability = "url.handle:*.slack.com".parse().unwrap();
+        assert!(any_slack.covers(&"url.handle:app.slack.com".parse().unwrap()));
+        assert!(!any_slack.covers(&"url.handle:slack.com".parse().unwrap()));
         assert!(Capability::FsRead("/etc".into()).covers(&Capability::FsRead("/etc/hosts".into())));
         assert!(!Capability::FsRead("/etc".into()).covers(&Capability::FsRead("/etcx".into())));
+    }
+
+    #[test]
+    fn path_scopes_cannot_climb_out_of_a_folder() {
+        for path in ["/srv/app/../../etc", "~/data/../.ssh", "~/data/..", r"C:\data\..\Users", "/srv/.. /etc"] {
+            for kind in ["fs.read", "fs.write"] {
+                assert!(format!("{kind}:{path}").parse::<Capability>().is_err(), "{kind}:{path}");
+            }
+        }
+        assert!("fs.read:/srv/..app/a..b".parse::<Capability>().is_ok());
+        // A scope that did not come from the parser is not covered either.
+        let data = Capability::FsWrite("~/data".into());
+        assert!(data.covers(&Capability::FsWrite("~/data/sub".into())));
+        assert!(!data.covers(&Capability::FsWrite("~/data/../.ssh".into())));
+        assert!(!Capability::FsWrite("~/data/..".into()).covers(&Capability::FsWrite("~/data/../x".into())));
     }
 
     #[test]
@@ -728,6 +895,33 @@ mod net_setting_tests {
         assert!(!literal.covers(&derived));
         assert!(!derived.covers(&"net.http:gitlab.intranet.example".parse().unwrap()));
         assert!(!derived.covers(&"net:setting:other".parse().unwrap()));
+    }
+
+    #[test]
+    fn fs_read_setting_grants_parse_print_and_stay_strict() {
+        let cap: Capability = "fs.read:setting:uploadDir".parse().unwrap();
+        assert_eq!(cap, Capability::FsReadSetting("uploadDir".into()));
+        assert_eq!(cap.to_string(), "fs.read:setting:uploadDir");
+        assert_eq!(cap.risk(), Risk::High);
+        assert!(!cap.auto_migrates());
+        assert!(cap.describe().contains("`uploadDir`"));
+
+        let literal: Capability = "fs.read:/tmp/uploads".parse().unwrap();
+        assert!(!cap.covers(&literal));
+        assert!(!literal.covers(&cap));
+        assert!(!cap.covers(&"fs.read:setting:other".parse().unwrap()));
+        assert!(cap.covers(&cap));
+
+        for bad in ["fs.read:setting:", "fs.read:setting:a b", "fs.read:setting:a:b", "fs.write:setting:uploadDir"] {
+            assert!(bad.parse::<Capability>().is_err(), "{bad}");
+        }
+
+        assert_eq!(valid_fs_setting_path(" ~/Downloads ").unwrap(), "~/Downloads");
+        assert_eq!(valid_fs_setting_path("D:\\test-uploads").unwrap(), "D:\\test-uploads");
+        assert_eq!(valid_fs_setting_path("/Users/me/work").unwrap(), "/Users/me/work");
+        for bad in ["", "relative/path", "/", "\\", "C:\\", "C:/", "/tmp/../etc", "D:\\data\\..\\secret"] {
+            assert!(valid_fs_setting_path(bad).is_err(), "{bad}");
+        }
     }
 
     /// The host of a setting value passes the same rules as a manifest host,

@@ -140,7 +140,8 @@ pub fn build(
     for (index, step) in plan.steps.iter().enumerate() {
         let mut reactor = plan.clone();
         reactor.steps = vec![step.clone()];
-        let result = compile::run(root, &reactor, cancel, &|event| match event {
+        // Its outputs are redirected: launches needn't wait for it.
+        let result = compile::run_sharing_outputs(root, &reactor, cancel, &|event| match event {
             BuildEvent::Output { text, .. } => tracing::debug!("kotlin bridge: {}", text.trim_end()),
             BuildEvent::Progress { message, fraction } => on_progress(&message, fraction),
             _ => {}

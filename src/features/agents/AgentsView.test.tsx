@@ -13,6 +13,8 @@ import { GROUP_DRAG, REGISTRY_PAGE, SESSION_KIND, TASK_DRAG } from "./model";
 import { usePlatform } from "@/platform/platformInfo";
 import { archiveTask, unarchiveTask, deleteTask, dockTask, openTask, useAgents } from "./store";
 import { taskActions, taskMenu, useAgentsHeaderMenu } from "./taskActions";
+import { loadTaskListOptions, useTaskListOptions } from "./taskListOptions";
+import { sortTasksBy } from "./storeOrganize";
 import { EMPTY_AUTOMATION_SNAPSHOT, useAutomations } from "./automationsModel";
 import styles from "./Agents.module.css";
 
@@ -113,6 +115,8 @@ const pointAt = (el: Element) => {
 let dispose: () => void;
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
+  useTaskListOptions.setState({ groupByProject: false, sortBy: "created" });
   vi.spyOn(actions, "executeAction");
   editor.active = undefined;
   editor.tabInput = undefined;
@@ -365,6 +369,27 @@ describe("Agents docked view", () => {
           },
         ],
       },
+      {
+        kind: "item",
+        id: "sort-tasks",
+        label: "Sort By",
+        submenu: [
+          {
+            kind: "action",
+            action: "agents.sortByCreated",
+            label: "Created",
+            icon: "",
+            checked: true,
+          },
+          {
+            kind: "action",
+            action: "agents.sortByUpdated",
+            label: "Updated",
+            icon: "",
+            checked: false,
+          },
+        ],
+      },
       { kind: "separator" },
       { kind: "action", action: "agents.newTaskGroup", label: "New Group…", icon: "plus" },
       { kind: "action", action: "agents.importSessions", icon: "download" },
@@ -555,7 +580,7 @@ describe("Agents task menu", () => {
     expect(menu).toContainEqual(expect.objectContaining({ action: "agents.renameTask" }));
   });
 
-  it("orders the single-task menu: pin, rename, copy session id, unread; fork, show changes, group; archive, archive below, delete", () => {
+  it("orders the single-task menu: pin, rename, copy session id, unread; fork, show changes, export, group; archive, archive below, delete", () => {
     const one = useAgents.getState().tasks.get("one")!;
     const two = useAgents.getState().tasks.get("two")!;
     const menu = taskMenu([{ ...one, capabilities: { fork: true } }], [two]);
@@ -570,6 +595,7 @@ describe("Agents task menu", () => {
       "-",
       "agents.forkTask",
       "changes:open",
+      "agents.exportMarkdown",
       "move-to-group",
       "-",
       "agents.archiveTasks",
@@ -745,6 +771,44 @@ describe("Agents pinned and grouped tasks", () => {
     expect(promptInput).toHaveBeenCalledWith(expect.objectContaining({ title: "New Group" }));
   });
 
+  it("unpins a pinned task and clears its pinned order when creating a new group", async () => {
+    const order = { pinned: ["two", "one"] };
+    useAgents.setState({ organize: { groups: [], groupOf: {}, pinned: ["two", "one"], order } });
+    setup();
+    vi.mocked(promptInput).mockResolvedValueOnce("Docs");
+    const menu = taskMenu([useAgents.getState().tasks.get("two")!]);
+    const move = menu.find((item) => "label" in item && item.label === "Group") as {
+      submenu: { label?: string; run?: () => void }[];
+    };
+    act(() => move.submenu.find((item) => item.label === "New Group…")!.run!());
+    await waitFor(() => expect(useAgents.getState().organize.groups.map((g) => g.name)).toEqual(["Docs"]));
+    const { organize } = useAgents.getState();
+    expect(organize.groupOf.two).toBe(organize.groups[0]!.id);
+    expect(organize.pinned).toEqual(["one"]);
+    expect(organize.order).toEqual({ pinned: ["one"] });
+    const rows = treeRows();
+    expect(rows[0]).toContain("Pinned");
+    expect(rows[1]).toContain("one");
+    expect(rows[2]).toContain("Docs");
+    expect(rows[3]).toContain("two");
+    expect(rows.filter((text) => text.includes("two"))).toHaveLength(1);
+  });
+
+  it("clears previous group order on new group and keeps state intact for an empty group", async () => {
+    const order = { pinned: ["one"], "ug:g1": ["two"] };
+    useAgents.setState({ organize: { groups: [frontend], groupOf: { two: "g1" }, pinned: ["one"], order } });
+    const runNewGroup = taskActions.find((action) => action.id === "agents.newTaskGroup")!.run;
+    vi.mocked(promptInput).mockResolvedValueOnce("Empty");
+    await runNewGroup({ ctx: {} });
+    expect(useAgents.getState().organize).toMatchObject({ groupOf: { two: "g1" }, pinned: ["one"], order });
+
+    vi.mocked(promptInput).mockResolvedValueOnce("Docs");
+    await runNewGroup({ ctx: {}, arg: ["two"] });
+    const { organize } = useAgents.getState();
+    expect(organize.groupOf.two).toBe(organize.groups.find((g) => g.name === "Docs")!.id);
+    expect(organize.order).toEqual({ pinned: ["one"] });
+  });
+
   it("removes a group from its row menu, returning its tasks to the status groups", async () => {
     useAgents.setState({ organize: { groups: [frontend], groupOf: { two: "g1" }, pinned: [] } });
     setup();
@@ -851,6 +915,103 @@ describe("Agents pinned and grouped tasks", () => {
     });
 
     expect(visibleIds()).toEqual(["pin-first", "pin-second", "ready-new", "ready-old"]);
+  });
+
+  it("lets the user sort active tasks by last updated time from the Agents options menu while keeping creation time as default", () => {
+    const tasks = new Map(
+      [
+        { ...task("pin-first"), createdMs: 10, updatedMs: 10 },
+        { ...task("pin-second"), createdMs: 20, updatedMs: 900 },
+        { ...task("grp-old-active"), createdMs: 10, updatedMs: 800 },
+        { ...task("grp-new-quiet"), createdMs: 50, updatedMs: 50 },
+        { ...task("ready-old-active"), createdMs: 30, updatedMs: 700 },
+        { ...task("ready-mid"), createdMs: 40, updatedMs: 400 },
+        { ...task("ready-new-quiet"), createdMs: 60, updatedMs: 60 },
+      ].map((t) => [t.id, t]),
+    );
+    useAgents.setState({
+      tasks,
+      organize: {
+        groups: [frontend],
+        groupOf: { "grp-old-active": "g1", "grp-new-quiet": "g1" },
+        pinned: ["pin-first", "pin-second"],
+      },
+    });
+    setup();
+
+    const visibleIds = () =>
+      Array.from(document.querySelectorAll<HTMLElement>("[data-tree-key]"))
+        .map((el) => el.dataset.treeKey)
+        .filter((k) => k && !k.startsWith("g:") && !k.startsWith("ug:") && k !== "pinned");
+
+    const { result, rerender } = renderHook(() => useAgentsHeaderMenu());
+    const sortSubmenu = () =>
+      (
+        result.current.find((item) => "id" in item && item.id === "sort-tasks") as {
+          submenu: { action?: string; label?: string; checked?: boolean }[];
+        }
+      ).submenu;
+
+    // Default sort is creation time: newer created tasks stay on top in both custom and status groups.
+    expect(sortSubmenu().map((item) => [item.action, item.label, item.checked])).toEqual([
+      ["agents.sortByCreated", "Created", true],
+      ["agents.sortByUpdated", "Updated", false],
+    ]);
+    expect(visibleIds()).toEqual([
+      "pin-first",
+      "pin-second",
+      "grp-new-quiet",
+      "grp-old-active",
+      "ready-new-quiet",
+      "ready-mid",
+      "ready-old-active",
+    ]);
+
+    // Switching to Updated sorts custom and active status groups by updatedMs while preserving Pinned order.
+    act(() => sortTasksBy("updated"));
+    rerender();
+    expect(sortSubmenu().map((item) => [item.action, item.label, item.checked])).toEqual([
+      ["agents.sortByCreated", "Created", false],
+      ["agents.sortByUpdated", "Updated", true],
+    ]);
+    expect(visibleIds()).toEqual([
+      "pin-first",
+      "pin-second",
+      "grp-old-active",
+      "grp-new-quiet",
+      "ready-old-active",
+      "ready-mid",
+      "ready-new-quiet",
+    ]);
+
+    // Dragging in Updated mode captures the visible Updated order rather than the Created order.
+    dropOnRow(row("ready-old-active"), TASK_DRAG, "ready-new-quiet", "before");
+    expect(useAgents.getState().organize.order?.["g:ready"]).toEqual([
+      "ready-new-quiet",
+      "ready-old-active",
+      "ready-mid",
+    ]);
+
+    // Explicitly selecting Sort By › Created clears manual order in governed sections so creation sort applies immediately.
+    act(() => sortTasksBy("created"));
+    expect(useAgents.getState().organize.order?.["g:ready"]).toBeUndefined();
+    expect(visibleIds()).toEqual([
+      "pin-first",
+      "pin-second",
+      "grp-new-quiet",
+      "grp-old-active",
+      "ready-new-quiet",
+      "ready-mid",
+      "ready-old-active",
+    ]);
+
+    // Persists sortBy cleanly and defaults legacy/invalid storage back to created.
+    act(() => sortTasksBy("updated"));
+    expect(loadTaskListOptions()).toEqual({ groupByProject: false, sortBy: "updated" });
+    localStorage.setItem("openidea.agents.taskList.v1", JSON.stringify({ groupByProject: true }));
+    expect(loadTaskListOptions()).toEqual({ groupByProject: true, sortBy: "created" });
+    localStorage.setItem("openidea.agents.taskList.v1", JSON.stringify({ sortBy: "bogus" }));
+    expect(loadTaskListOptions()).toEqual({ groupByProject: false, sortBy: "created" });
   });
 
   it("reorders tasks within a section by dragging before or after a sibling", () => {

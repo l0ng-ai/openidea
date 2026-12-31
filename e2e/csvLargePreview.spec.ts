@@ -2,6 +2,7 @@ import { expect, stubDesktop, test } from "./fixtures";
 
 const EVIDENCE = process.env.CSV_PREVIEW_EVIDENCE;
 
+const PADDING_ROWS = 1700;
 const CHUNK_1 = [
   "id,customer,city,amount,status",
   "1001,Alice Chen,San Francisco,149.50,paid",
@@ -9,16 +10,19 @@ const CHUNK_1 = [
   "1003,Carla Gomez,Austin,320.25,paid",
   "1004,David Kim,New York,45.99,refunded",
   "1005,Elena Rossi,Chicago,512.00,paid",
-  '1006,"Frank ',
+  ...Array.from({ length: PADDING_ROWS }, (_, i) => `${1006 + i},Customer ${1006 + i},Portland,125.00,paid`),
+  `${1006 + PADDING_ROWS},"Frank `,
 ].join("\n");
 
 const CHUNK_2 = [
   'Wright",Denver,210.00,paid',
-  "1007,Grace Lee,Boston,98.40,pending",
-  "1008,Hiro Tanaka,Portland,175.00,paid",
+  `${1007 + PADDING_ROWS},Grace Lee,Boston,98.40,pending`,
+  `${1008 + PADDING_ROWS},Hiro Tanaka,Portland,175.00,paid`,
   "",
 ].join("\n");
 
+const INITIAL_ROWS = 5 + PADDING_ROWS;
+const LOADED_ROWS = INITIAL_ROWS + 3;
 const SIZE_600_MIB = 600 * 1024 * 1024;
 
 for (const theme of ["light", "dark"] as const) {
@@ -64,7 +68,7 @@ for (const theme of ["light", "dark"] as const) {
     const grid = page.getByRole("grid", { name: "Table view of the file" });
     await expect(grid).toBeVisible();
     await expect(page.getByText(/Showing .* of 600 MB \(<1%\) — read-only preview\./)).toBeVisible();
-    await expect(page.getByText("Delimiter: Comma · 5 rows")).toBeVisible();
+    await expect(page.getByText(`Delimiter: Comma · ${INITIAL_ROWS} rows`)).toBeVisible();
     await expect(grid.getByRole("gridcell", { name: "Alice Chen", exact: true })).toBeVisible();
     await expect(grid.getByRole("gridcell", { name: "Elena Rossi", exact: true })).toBeVisible();
     // > 512 MiB files cannot open as text, so Open as Text is omitted.
@@ -74,23 +78,25 @@ for (const theme of ["light", "dark"] as const) {
 
     if (EVIDENCE) await page.screenshot({ path: `${EVIDENCE}/after-csv-large-${theme}.png`, animations: "disabled" });
 
-    // Load More appends the next chunk and completes row 1006 that was split mid-quote across chunk 1/2.
+    // Load More appends the next chunk and completes the row that was split mid-quote across chunk 1/2.
     await page.getByRole("button", { name: "Load More" }).click();
-    await expect(page.getByText("Delimiter: Comma · 8 rows")).toBeVisible();
-    await expect(grid.getByRole("gridcell", { name: "Frank Wright", exact: true })).toBeVisible();
-    await expect(grid.getByRole("gridcell", { name: "Hiro Tanaka", exact: true })).toBeVisible();
+    await expect(page.getByText(`Delimiter: Comma · ${LOADED_ROWS} rows`)).toBeVisible();
 
     // First row is header toggle updates row count cleanly.
     await page.getByRole("checkbox", { name: "First row is header" }).uncheck();
-    await expect(page.getByText("Delimiter: Comma · 9 rows")).toBeVisible();
+    await expect(page.getByText(`Delimiter: Comma · ${LOADED_ROWS + 1} rows`)).toBeVisible();
     await page.getByRole("checkbox", { name: "First row is header" }).check();
-    await expect(page.getByText("Delimiter: Comma · 8 rows")).toBeVisible();
+    await expect(page.getByText(`Delimiter: Comma · ${LOADED_ROWS} rows`)).toBeVisible();
 
-    // ⌘F / Ctrl+F searches the table while active, and does not hijack Find in another tab of the same pane.
+    // ⌘F / Ctrl+F finds the completed split-quote row while active, and does not hijack Find in another tab of the same pane.
     await grid.getByRole("gridcell", { name: "Seattle", exact: true }).click();
     await page.keyboard.press("Meta+f");
     const tableSearch = page.getByRole("search", { name: "Search in results" });
-    await expect(tableSearch.getByRole("textbox", { name: "Search in results" })).toBeFocused();
+    const searchField = tableSearch.getByRole("textbox", { name: "Search in results" });
+    await expect(searchField).toBeFocused();
+    await searchField.fill("Frank Wright");
+    await expect(tableSearch.locator("[aria-live]")).toHaveText("1/1");
+    await expect(grid.getByRole("gridcell", { name: "Frank Wright", exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
 
     // Open a text file in the same pane (leaving the keepAlive CSV preview mounted) and verify Find opens in the text editor.

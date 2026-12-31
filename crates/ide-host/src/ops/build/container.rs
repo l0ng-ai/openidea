@@ -115,9 +115,7 @@ fn exec_for(toolchain: &Toolchain, root: Option<&Path>, data_dir: &Path) -> IdeR
             toolchain.name
         )));
     }
-    let cli = ide_docker::docker_executable().ok_or_else(|| {
-        IdeError::unavailable("docker executable not found; install Docker and make sure it is on PATH")
-    })?;
+    let cli = ide_docker::binary(&endpoint)?;
     Ok(container_of(toolchain, root, &cli.to_string_lossy(), ide_docker::run_env(&endpoint)))
 }
 
@@ -288,6 +286,8 @@ mod tests {
         assert!(err.message.contains("no longer exists"), "{}", err.message);
     }
 
+    // Docker toolchains need a Linux or macOS host.
+    #[cfg(not(windows))]
     #[test]
     fn a_cmake_run_configuration_runs_in_the_container_and_is_stopped_there() {
         let settings = settings(vec![docker()]);

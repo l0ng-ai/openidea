@@ -1,19 +1,23 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { useProject } from "@/platform/project";
 import { resolveMenuItems, type MenuItem } from "@/ui";
 import { registerMenuGroup, type MenuGroupContext } from "@/workbench/contributions";
+import { setOsClipboardForTests } from "./clipboard";
 import { contextMenuItems } from "./contextMenu";
+import { MemoryFs, setProjectFsForTests } from "./fs";
 import { nodeForPath, projectItemMenuItems } from "./itemMenu";
-
-vi.mock("@/platform/ipc", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/platform/ipc")>()),
-  isTauri: () => true,
-}));
+import { initProjectTree, loadDir, setSelection, useProjectTree } from "./store";
 
 const labels = (items: MenuItem[]) => resolveMenuItems(items).map((r) => (r.kind === "separator" ? "-" : r.label));
 
 beforeEach(() => {
   useProject.setState({ project: { root: "/p", name: "p" } as never });
+});
+
+afterEach(() => {
+  setOsClipboardForTests(null);
+  setProjectFsForTests(null);
+  initProjectTree(null);
 });
 
 // #9067: the navigation bar's right-click on a folder or file shows its Project view menu.
@@ -41,4 +45,25 @@ it("hands contributions the context their navigation bar menu was prepared with"
   } finally {
     off();
   }
+});
+
+// #14430: the navigation bar's Cut/Copy must act on the right-clicked item, not the tree selection.
+it.each([
+  ["Cut", true],
+  ["Copy", false],
+])("uses the right-clicked path for %s in the navigation bar menu", async (label, cut) => {
+  const fs = new MemoryFs({ "/p/xxb/GGG": "ggg", "/p/xxb/HHH": "hhh" }, "/p");
+  setProjectFsForTests(fs, "/p");
+  setOsClipboardForTests({ setFiles: async () => true });
+  initProjectTree("/p", "p");
+  await loadDir("/p");
+  await loadDir("/p/xxb");
+  setSelection(new Set(["/p/xxb/GGG"]), "/p/xxb/GGG");
+
+  const menu = await projectItemMenuItems("/p/xxb/HHH", false, { x: 10, y: 20 });
+  const item = resolveMenuItems(menu).find((r) => r.kind === "item" && r.label === label);
+  expect(item?.run).toBeTypeOf("function");
+  item?.run?.();
+
+  expect(useProjectTree.getState().clipboard).toEqual(expect.objectContaining({ paths: ["/p/xxb/HHH"], cut }));
 });

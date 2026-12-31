@@ -52,6 +52,8 @@ version = true
 min = "8.0"
 hint = "Pinned in global.json; later patches and feature bands of the same .NET version also qualify. Automatic lets dotnet choose the SDK."
 
+# "existing" is sent by a solution's Add New Project: only the project, in its own folder. `sdk` is
+# then the one the solution's global.json selects, which the templates are read with.
 [[fields]]
 id = "solution"
 label = "Create solution"
@@ -72,6 +74,7 @@ visible = { solution = "true" }
 [[files]]
 path = "global.json"
 if-set = "sdk"
+when = { solution = ["true", "false"] }
 content = '''
 {
   "sdk": {
@@ -94,7 +97,7 @@ program = "dotnet"
 args = [
     "new", "{{template}}", "--name", "{{name}}",
     { when = { solution = "true" }, args = ["--output", "{{name}}"] },
-    { when = { solution = "false" }, args = ["--output", "."] },
+    { when = { solution = ["false", "existing"] }, args = ["--output", "."] },
     { when = { template = ["console", "classlib", "webapi", "mvc", "xunit"] }, if-set = "lang", args = ["--language", "{{lang}}"] },
     { options = "template" },
 ]
@@ -111,5 +114,6 @@ env = { DOTNET_CLI_TELEMETRY_OPTOUT = "1", DOTNET_NOLOGO = "1" }
 label = "Adding a .gitignore"
 program = "dotnet"
 args = ["new", "gitignore"]
+when = { solution = ["true", "false"] }
 env = { DOTNET_CLI_TELEMETRY_OPTOUT = "1", DOTNET_NOLOGO = "1" }
 optional = true

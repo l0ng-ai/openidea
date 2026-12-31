@@ -73,7 +73,7 @@ fn tps(prev: AgentSample, current: AgentSample, elapsed_ms: f64) -> Option<f64> 
         return None;
     };
     let delta = output.checked_sub(prev_output)?;
-    (delta > 0 && elapsed_ms > 0.0).then(|| delta as f64 / (elapsed_ms / 1000.0))
+    (delta > 0 && elapsed_ms > 0.0).then_some(delta as f64 / (elapsed_ms / 1000.0))
 }
 
 /// `cache_read / (input + cache_read + cache_creation)` of the latest sample that has
@@ -84,7 +84,7 @@ fn cache_hit(sample: &AgentSample) -> Option<f64> {
     let creation = sample.cache_creation.unwrap_or(0);
     let input = sample.input.unwrap_or(0);
     let total = read + creation + input;
-    (total > 0).then(|| read as f64 / total as f64)
+    (total > 0).then_some(read as f64 / total as f64)
 }
 
 /// One `usage_update`: the standard `used`/`size`, with the counters of

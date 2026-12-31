@@ -10,6 +10,7 @@ import {
   type EditorService,
 } from "@/workbench/contributions";
 import { useFormFactor } from "@/platform/formFactor";
+import { emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { setCompactMode, useCompactMode } from "@/ui/density";
 import { isToolWindowVisible, resetToolWindowLayout, showToolWindow } from "@/workbench/toolwindows/store";
@@ -20,11 +21,12 @@ import {
   isBuiltinFileTemplate,
   mergeFileTemplates,
 } from "@/features/templates/files/store";
-import { createMemoryPluginsBackend, setPluginsBackend, webSchemeUrl } from "../backend";
+import { createMemoryPluginsBackend, pluginPageUrl, setPluginsBackend, webSchemeUrl } from "../backend";
 import { defineViewUiPoints } from "../uiPoints";
 import { clearUiContributions, syncUiContributions } from "../projection";
 import { usePlugins } from "../store";
 import * as ptyModule from "../views/ptyBridge";
+import { CustomEditor, customEditorInput } from "../views/customEditor";
 import { clearPendingViewMessages, deliverViewMessage, onViewMessage } from "../views/viewStore";
 import { FRAME_TAG, frameDocument } from "../views/frame";
 import {
@@ -107,6 +109,12 @@ describe("web view helpers", () => {
       "openidea-plugin://localhost/acme.draw/abc/web/index.html",
     );
     expect(webSchemeUrl("p/r/web/a b.html", true)).toBe("http://openidea-plugin.localhost/p/r/web/a%20b.html");
+  });
+
+  it("keeps the absolute URL a Windows host serves over loopback HTTP", () => {
+    const url = "http://127.0.0.1:51234/0123456789abcdef/acme.draw/abc/web/index.html";
+    expect(pluginPageUrl(url)).toBe(url);
+    expect(pluginPageUrl("p/r/web/index.html")).toBe(webSchemeUrl("p/r/web/index.html"));
   });
 });
 
@@ -321,6 +329,49 @@ describe("WebView", () => {
     );
   });
 
+  it("notifies a binary editor once per disk change to its own file", async () => {
+    setPluginsBackend({ ...createMemoryPluginsBackend([]), webPageUrl: async () => "about:blank" });
+    const path = "/project/report.pdf";
+    const input = customEditorInput(
+      "acme.draw",
+      {
+        id: "draw",
+        title: "Draw",
+        patterns: ["*.pdf"],
+        priority: "default",
+        binary: true,
+        web: "web/index.html",
+      },
+      path,
+    );
+    const view = render(<CustomEditor input={input} />);
+    const { posted, send } = await frameOf(view.container);
+    const changes = () => posted.flatMap((message) => (message.document ? [message.document] : []));
+    act(() => {
+      emitLocalIdeEvent({ type: "fsChanged", created: [], modified: ["/project/other.pdf"], removed: [] });
+      emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [path], removed: [] });
+      emitLocalIdeEvent({ type: "fsChanged", created: [path], modified: [], removed: [path] });
+      emitLocalIdeEvent({ type: "fsChanged", created: [path], modified: [path], removed: [] });
+    });
+    expect(changes()).toEqual([
+      { version: 1, text: "" },
+      { version: 2, text: "" },
+      { version: 3, text: "" },
+    ]);
+    send({ call: 1, op: "document.get" });
+    await waitFor(() =>
+      expect(posted.find((event) => event.reply === 1)?.value).toEqual({
+        version: 3,
+        text: "",
+        readOnly: true,
+        name: "report.pdf",
+      }),
+    );
+    view.unmount();
+    emitLocalIdeEvent({ type: "fsChanged", created: [path], modified: [], removed: [] });
+    expect(changes()).toHaveLength(3);
+  });
+
   it("reads only bounded ranges from a binary editor's document", async () => {
     const readRange = vi.fn(async () => Uint8Array.of(80, 65, 82, 49));
     const doc = {
@@ -328,6 +379,7 @@ describe("WebView", () => {
       read: () => ({ version: 0, text: "", readOnly: true, name: "data.parquet" }),
       size: async () => 536870924,
       readRange,
+      resolveLanguage: async () => "xml",
     };
     const { view } = setup(false, doc);
     const { posted, send } = await frameOf(view.container);
@@ -336,7 +388,9 @@ describe("WebView", () => {
     send({ call: 3, op: "document.readRange", args: { offset: 0, length: 1048577 } });
     send({ call: 4, op: "document.readRange", args: { offset: Number.MAX_SAFE_INTEGER, length: 4 } });
     send({ call: 5, op: "document.replace", args: { version: 0, text: "changed" } });
-    await waitFor(() => expect(posted.filter((event) => event.reply)).toHaveLength(5));
+    send({ call: 6, op: "document.resolveLanguage", args: { path: "/ignored" } });
+    await waitFor(() => expect(posted.filter((event) => event.reply)).toHaveLength(6));
+    expect(posted.find((event) => event.reply === 6)?.value).toBe("xml");
     expect(posted.find((event) => event.reply === 1)?.value).toBe(536870924);
     expect(posted.find((event) => event.reply === 2)?.value).toEqual(Uint8Array.of(80, 65, 82, 49));
     expect(posted.find((event) => event.reply === 3)?.error).toBe("invalid byte range (at most 1 MiB per read)");

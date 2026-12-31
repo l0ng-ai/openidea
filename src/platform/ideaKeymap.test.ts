@@ -247,6 +247,15 @@ describe("IntelliJ IDEA keymap import", () => {
     expect(k.unknownActions).toEqual([]);
   });
 
+  it("maps Kill Selected Region and Save to Kill Ring", () => {
+    const k = parseIdeaKeymap(
+      `<keymap name="K" parent="$default"><action id="EditorKillRegion"><keyboard-shortcut first-keystroke="control W"/></action><action id="EditorKillRingSave"><keyboard-shortcut first-keystroke="alt W"/></action></keymap>`,
+    );
+    expect(k.overrides["code.killSelectedRegion"]).toEqual([normalizeBinding("Ctrl+W")]);
+    expect(k.overrides["code.saveToKillRing"]).toEqual([normalizeBinding("Alt+W")]);
+    expect(k.unknownActions).toEqual([]);
+  });
+
   it("maps Hungry Backspace", () => {
     const k = parseIdeaKeymap(
       `<keymap name="H" parent="$default"><action id="EditorHungryBackSpace"><keyboard-shortcut first-keystroke="control alt BACK_SPACE"/></action></keymap>`,
@@ -273,6 +282,15 @@ describe("IntelliJ IDEA keymap import", () => {
       normalizeBinding("Ctrl+Alt+Shift+Left"),
     ]);
     expect(k.overrides["code.deleteToWordStartInDifferentHumpsMode"]).toEqual([normalizeBinding("Ctrl+Alt+Backspace")]);
+    expect(k.unknownActions).toEqual([]);
+  });
+
+  it("maps Next / Previous Emmet Edit Point", () => {
+    const k = parseIdeaKeymap(
+      `<keymap name="E" parent="$default"><action id="EmmetNextEditPoint"><keyboard-shortcut first-keystroke="control alt RIGHT"/></action><action id="EmmetPreviousEditPoint"><keyboard-shortcut first-keystroke="control alt LEFT"/></action></keymap>`,
+    );
+    expect(k.overrides["emmet.nextEditPoint"]).toEqual([normalizeBinding("Ctrl+Alt+Right")]);
+    expect(k.overrides["emmet.previousEditPoint"]).toEqual([normalizeBinding("Ctrl+Alt+Left")]);
     expect(k.unknownActions).toEqual([]);
   });
 
@@ -306,6 +324,15 @@ describe("IntelliJ IDEA keymap import", () => {
     );
     expect(k.overrides["editor.moveToPageTop"]).toEqual([normalizeBinding("Alt+PageUp")]);
     expect(k.overrides["editor.moveToPageBottomWithSelection"]).toEqual([normalizeBinding("Alt+Shift+PageDown")]);
+    expect(k.unknownActions).toEqual([]);
+  });
+
+  it("maps EditorPageDown / EditorPageUp with Ctrl+wheel shortcuts", () => {
+    const k = parseIdeaKeymap(
+      `<keymap name="W" parent="$default"><action id="EditorPageDown"><mouse-shortcut keystroke="control button142"/></action><action id="EditorPageUp"><mouse-shortcut keystroke="control button143"/></action></keymap>`,
+    );
+    expect(k.overrides["editor.pageDown"]).toEqual([normalizeBinding("Ctrl+WheelDown")]);
+    expect(k.overrides["editor.pageUp"]).toEqual([normalizeBinding("Ctrl+WheelUp")]);
     expect(k.unknownActions).toEqual([]);
   });
 

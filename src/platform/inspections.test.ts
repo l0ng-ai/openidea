@@ -4,18 +4,21 @@ import {
   activeProfileId,
   applyProfile,
   applyProfileMixed,
+  applyProfileSeverity,
   copyProfileName,
+  defaultLevelOf,
   effectiveProfileId,
+  inspectionProfile,
   isTypoStyled,
   listProfiles,
   newProfileKey,
   overridesOf,
-  profileLabel,
-  validateProfileName,
-  inspectionProfile,
   producerInspectionId,
+  profileDescription,
+  profileLabel,
   subscribeInspectionProfile,
   validateInspections,
+  validateProfileName,
 } from "./inspections";
 import { useProject } from "./project";
 
@@ -36,12 +39,16 @@ describe("inspection profiles", () => {
       validateInspections({
         profile: "project",
         default: { "lsp:ruff": { enabled: false, severity: "loud" }, empty: {}, x: { severity: "typo" } },
+        defaultDescription: " Team rules ",
         project: 3,
+        projectDescription: "Project rules",
       }),
     ).toEqual({
       profile: "project",
       default: { "lsp:ruff": { enabled: false }, x: { severity: "typo" } },
       project: {},
+      defaultDescription: "Team rules",
+      projectDescription: "Project rules",
       ideProfiles: {},
       projectProfiles: {},
     });
@@ -113,6 +120,26 @@ describe("inspection profiles", () => {
     expect(isTypoStyled(applyProfile({ "lsp:ruff": { severity: "typo" } }, "ruff", [diag("x")])[0]!)).toBe(true);
   });
 
+  it("shows marksman's unresolved-link code (2) as a warning unless a profile changes it", () => {
+    const link = (severity: Diagnostic["severity"] = "error"): Diagnostic => diag("2", severity, "marksman");
+    const other = diag("1", "error", "marksman");
+    expect(defaultLevelOf("lsp:marksman:2")).toBe("warning");
+    expect(applyProfile({}, "marksman", [link()])[0]!.severity).toBe("warning");
+    expect(applyProfile({}, "marksman", [other])[0]!.severity).toBe("error");
+    expect(applyProfileSeverity({}, "marksman", [link()])[0]!.severity).toBe("warning");
+    expect(applyProfile({ "lsp:marksman:2": { severity: "error" } }, "marksman", [link()])[0]!.severity).toBe("error");
+    expect(applyProfileSeverity({ "lsp:marksman:2": { severity: "error" } }, "marksman", [link()])[0]!.severity).toBe(
+      "error",
+    );
+    // A profile's server-level severity still overrides the code's default.
+    expect(applyProfile({ "lsp:marksman": { severity: "error" } }, "marksman", [link()])[0]!.severity).toBe("error");
+    // Settings from the global Default profile reach the diagnostics too.
+    useProject.setState({
+      settings: { inspections: { default: { "lsp:marksman:2": { severity: "error" } } } } as never,
+    });
+    expect(applyProfileMixed(inspectionProfile(), [link()])[0]!.severity).toBe("error");
+  });
+
   it("shows PHPStan results as warnings, each identifier turned off or re-graded on its own", () => {
     const phpstan = (code: string | null): Diagnostic => ({ ...diag(code, "warning", "phpstan"), source: "PHPStan" });
     const items = [phpstan("constant.notFound"), phpstan("return.type"), phpstan(null)];
@@ -137,10 +164,14 @@ describe("inspection profiles", () => {
     const s = validateInspections({
       profile: "ide:strict",
       default: { a: { enabled: false } },
-      ideProfiles: { strict: { name: "Strict", overrides: { b: { severity: "error" } } }, bad: 3 },
+      ideProfiles: {
+        strict: { name: "Strict", description: " Team rules ", overrides: { b: { severity: "error" } } },
+        bad: 3,
+      },
       projectProfiles: { team: { name: "Team", overrides: {} } },
     });
     expect(s.ideProfiles.bad).toEqual({ name: "bad", overrides: {} });
+    expect(s.ideProfiles.strict!.description).toBe("Team rules");
     expect(listProfiles(s, true).map((p) => [p.id, p.label, p.level])).toEqual([
       ["project", "Project Default", "project"],
       ["project:team", "Team", "project"],
@@ -154,6 +185,9 @@ describe("inspection profiles", () => {
     expect(effectiveProfileId({ ...s, profile: "ide:gone" }, true)).toBe("default");
     expect(overridesOf(s, "ide:strict")).toEqual({ b: { severity: "error" } });
     expect(profileLabel(s, "project")).toBe("Project Default");
+    expect(profileDescription(s, "ide:strict")).toBe("Team rules");
+    expect(profileDescription(s, "project:team")).toBe("");
+    expect(profileDescription(s, "default")).toBe("");
     expect(validateProfileName("Strict", "ide", s)).toMatch(/already exists/);
     expect(validateProfileName("Strict", "project", s)).toBeNull();
     expect(validateProfileName("Strict", "ide", s, "ide:strict")).toBeNull();

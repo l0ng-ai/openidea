@@ -16,6 +16,27 @@ struct Decorations {
 impl Plugin for Decorations {
     fn run_command(&mut self, id: &str, _ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
         match id {
+            "notice" => {
+                let path = arg.ok_or_else(|| Error::Invalid("a project file path is required".into()))?;
+                host::set_editor_notice(
+                    path,
+                    "example",
+                    &openidea_plugin::EditorNotice {
+                        text: "This file is outside the sync scope".into(),
+                        level: "warning".into(),
+                        icon: None,
+                        actions: vec![CardAction {
+                            icon: None,
+                            label: "Continue".into(),
+                            tooltip: None,
+                            command: "continue".into(),
+                            argument: Some(path.into()),
+                        }],
+                    },
+                )?;
+                Ok(None)
+            }
+            "clear-notice" => host::clear_editor_notice(arg, "example").map(|()| None),
             "publish" => {
                 let path = arg.ok_or_else(|| Error::Invalid("a project file path is required".into()))?;
                 host::set_markdown_decorations(
@@ -77,7 +98,8 @@ impl Plugin for Decorations {
                 )?;
                 Ok(None)
             }
-            // Publishes an actionable set the host must refuse: `<mode> <path>`.
+            // Publishes an actionable set the host must refuse: `<mode> <path>`. A number as the
+            // mode publishes that many actions, which API 1.26 allows up to 8.
             "actionable-bad" => {
                 let arg = arg.ok_or_else(|| Error::Invalid("expected <mode> <path>".into()))?;
                 let (mode, path) =
@@ -91,7 +113,9 @@ impl Plugin for Decorations {
                 };
                 let actions = match mode {
                     "undeclared" => vec![action("no-such-command", "Go", None)],
-                    "five" => (0..5).map(|i| action("continue", &format!("A{i}"), None)).collect(),
+                    count if count.parse::<usize>().is_ok() => {
+                        (0..count.parse().unwrap()).map(|i| action("continue", &format!("A{i}"), None)).collect()
+                    }
                     "empty-label" => vec![action("continue", "", None)],
                     "big-label" => vec![action("continue", &"x".repeat(65), None)],
                     "control-label" => vec![action("continue", "Go\u{85}", None)],

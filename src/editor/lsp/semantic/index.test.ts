@@ -48,7 +48,7 @@ vi.mock("../availability", async (orig) => {
   };
 });
 
-const { semanticExtension, missingLines, mergeRangeTokens } = await import("./index");
+const { semanticExtension, semanticHighlights, missingLines, mergeRangeTokens } = await import("./index");
 const { lspDoc } = await import("../lsp");
 const { IpcError } = await import("@/platform/ipc");
 
@@ -81,6 +81,31 @@ async function editor(extensions: Extension[], doc = "nasProperties") {
 }
 
 describe("semantic decorations vs the syntax highlighter", () => {
+  it("shares a server mark only for the same style and spelling, keeping each range independent", async () => {
+    vi.useFakeTimers();
+    lspSemanticTokens.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        data: [0, 0, 4, 0, 0, 0, 5, 4, 0, 0, 0, 10, 4, 1, 0, 0, 15, 4, 0, 0],
+        tokenTypes: ["property", "function"],
+        tokenModifiers: [],
+      },
+    });
+    const view = await editor([semanticExtension()], "name name name Name");
+    const marks: Decoration[] = [];
+    semanticHighlights(view.state).between(0, 19, (_from, _to, mark) => void marks.push(mark));
+    expect(marks.map((mark) => mark.spec.symbol)).toEqual(["name", "name", "name", "Name"]);
+    expect(marks[0]).toBe(marks[1]);
+    expect(marks[0]).not.toBe(marks[2]);
+    expect(marks[0]).not.toBe(marks[3]);
+
+    view.dispatch({ changes: { from: 1, to: 2, insert: "o" } });
+    await vi.advanceTimersByTimeAsync(100);
+    const positions: number[] = [];
+    semanticHighlights(view.state).between(0, 19, (from) => void positions.push(from));
+    expect(positions).toEqual([5, 10, 15]);
+  });
+
   it("skips semantic highlighting for documents above the backend's code insight limit", async () => {
     vi.useFakeTimers();
     const view = await editor([semanticExtension({ large: true })]);
@@ -167,6 +192,31 @@ describe("semantic tokens by range", () => {
       start: { line: 0, col: 0 },
       end: { line: 2, col: 4 },
     });
+    lspSemanticTokens.mockReset();
+  });
+
+  it("colours the lines of a later answer too", async () => {
+    vi.useFakeTimers();
+    lspSemanticTokens.mockResolvedValue(byRange);
+    const answer = async (_request: number, _doc: number, range: unknown) => {
+      const { start, end } = range as { start: { line: number }; end: { line: number } };
+      const data: number[] = [];
+      for (let line = start.line; line <= end.line; line++) data.push(line, 0, 13, 0, 0);
+      return { status: "ok" as const, data: { data, tokenTypes: ["property"], tokenModifiers: [], byRange: false } };
+    };
+    lspSemanticTokensRange.mockImplementationOnce(answer).mockImplementationOnce(answer);
+    const view = await editor([semanticExtension()], Array(1000).fill("nasProperties").join("\n"));
+    const coloured = (line: number) => {
+      const { from, to } = view.state.doc.line(line);
+      let found = false;
+      semanticHighlights(view.state).between(from, to, () => void (found = true));
+      return found;
+    };
+    expect([coloured(1), coloured(900)]).toEqual([true, false]);
+    view.dispatch({ effects: EditorView.scrollIntoView(view.state.doc.line(900).from, { y: "center" }) });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(lspSemanticTokensRange).toHaveBeenCalledTimes(2);
+    expect([coloured(1), coloured(900)]).toEqual([true, true]);
     lspSemanticTokens.mockReset();
   });
 

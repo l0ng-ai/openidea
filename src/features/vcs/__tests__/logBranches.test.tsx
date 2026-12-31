@@ -1,6 +1,8 @@
 import type { Branch, BranchInfo, LogQuery } from "@/bindings";
+import { getContext } from "@/platform/context";
 import { isMacHost } from "@/platform/keymap";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const vcsLog = vi.hoisted(() =>
@@ -125,6 +127,14 @@ describe("Git Log branches pane", () => {
     fireEvent.contextMenu(await screen.findByText("origin"));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Manage Remotes…" }));
     await waitFor(() => expect(execute).toHaveBeenCalledWith("vcs.manageRemotes"));
+  });
+
+  it("limits branch shortcuts to tree focus after a single click", async () => {
+    render(<BranchesPanel />);
+    await userEvent.click(screen.getByText("feature"));
+    expect(getContext().vcsLogBranchesFocus).toBe(true);
+    screen.getByLabelText("Filter branches and tags").focus();
+    expect(getContext().vcsLogBranchesFocus).toBe(false);
   });
 
   it("one click only selects the branch", () => {
@@ -1420,7 +1430,7 @@ describe("Git Log branches pane with several repositories", () => {
     }
   });
 
-  it("a multi-selection keeps the menu acting on every selected branch", async () => {
+  it("a multi-selection shows only actions that apply to the whole selection (IDEA)", async () => {
     render(
       <>
         <BranchesPanel />
@@ -1430,10 +1440,15 @@ describe("Git Log branches pane with several repositories", () => {
     fireEvent.mouseDown(await screen.findByText("dev"));
     fireEvent.mouseDown(screen.getByText("solo"), cmd());
     fireEvent.contextMenu(screen.getByText("dev"));
-    expect(await screen.findByRole("menuitem", { name: "Update Selected" })).toBeInTheDocument();
-    // The right-clicked branch's own actions still act in every repository that has it.
-    expect(screen.getByRole("menuitem", { name: "Merge 'dev' into Current" })).toBeInTheDocument();
+    expect(await screen.findByRole("menuitem", { name: "Compare Branches" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Show File Differences" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Update Selected" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Delete" })).toBeInTheDocument();
+    // A single branch's own actions do not appear while several branches are selected.
+    expect(screen.queryByRole("menuitem", { name: "Merge 'dev' into Current" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "Merge 'dev' into 'main'" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Checkout" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Rename…" })).toBeNull();
   });
 
   it("selecting a merged branch targets each repository's own branch", async () => {

@@ -26,6 +26,9 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 pub(crate) const DIFF_FORMAT: [&str; 7] =
     ["--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-U3", "--submodule=short"];
 
+// Git swaps prefixes under -R. Keep a/ then b/ even when the diff header is the only source of paths.
+const REVERSE_DIFF: [&str; 3] = ["-R", "--src-prefix=b/", "--dst-prefix=a/"];
+
 /// `git apply` writing exactly what the patch says, whatever the user's `apply.*` config is.
 pub(crate) const APPLY: [&str; 4] = ["apply", "--binary", "--whitespace=nowarn", "--no-ignore-whitespace"];
 
@@ -69,7 +72,7 @@ pub(crate) fn working_patch_with_prefix(
     diff.push(if detect_renames { "-M" } else { "--no-renames" });
     diff.extend(DIFF_FORMAT);
     if reverse {
-        diff.push("-R");
+        diff.extend(REVERSE_DIFF);
     }
     let prefixes = prefix.map(|prefix| [format!("--src-prefix=a/{prefix}"), format!("--dst-prefix=b/{prefix}")]);
     if let Some(prefixes) = &prefixes {
@@ -194,7 +197,7 @@ pub(crate) fn commits_patch(r: &Repo, commits: &[String], reverse: bool) -> IdeR
         let mut args = vec!["diff", "--binary", "--full-index", "-M"];
         args.extend(DIFF_FORMAT);
         if reverse {
-            args.push("-R");
+            args.extend(REVERSE_DIFF);
         }
         args.extend([parent.as_str(), id.as_str(), "--"]);
         out.push_str(&lossless_diff(r, &args, &[])?);
@@ -234,8 +237,7 @@ pub(crate) fn revisions_patch(
     let mut args = vec!["--literal-pathspecs", "diff", "--binary", "--full-index", "-M"];
     args.extend(DIFF_FORMAT);
     if before.is_none() {
-        // Git swaps the source and destination prefixes under -R.
-        args.extend(["-R", "--src-prefix=b/", "--dst-prefix=a/"]);
+        args.extend(REVERSE_DIFF);
     }
     args.push("--ita-invisible-in-index");
     args.extend(revisions.into_iter().flatten().map(|rev| if rev == EMPTY_TREE { empty_tree.as_str() } else { rev }));
@@ -304,10 +306,11 @@ pub(crate) fn sections(patch: &str) -> Vec<(&str, PatchFile)> {
         let mut lines = patch.split_inclusive('\n').peekable();
         while let Some(line) = lines.next() {
             if old > 0 || new > 0 {
-                match line.as_bytes().first() {
-                    Some(b'-') => old = old.saturating_sub(1),
-                    Some(b'+') => new = new.saturating_sub(1),
-                    Some(b' ') => {
+                match line.as_bytes() {
+                    [b'-', ..] => old = old.saturating_sub(1),
+                    [b'+', ..] => new = new.saturating_sub(1),
+                    // Git also accepts an empty context line without the leading space.
+                    [b' ', ..] | b"\n" | b"\r\n" => {
                         old = old.saturating_sub(1);
                         new = new.saturating_sub(1);
                     }
@@ -424,8 +427,51 @@ fn preview_with_prefix(r: &Repo, patch: &str, prefix: &str) -> IdeResult<Vec<Pat
         if let Some(base) = file.old_path.as_deref().unwrap_or(&file.path).strip_prefix(prefix) {
             file.missing_base = missing_patch_base(r.root(), file, base);
         }
+        file.exists = existing_target(r.root(), file, prefix).is_some();
     }
     Ok(files)
+}
+
+/// Where a file the patch creates is already on disk as a regular file.
+fn existing_target(root: &Path, file: &PatchFile, prefix: &str) -> Option<PathBuf> {
+    let path = Path::new(file.path.strip_prefix(prefix)?);
+    let target = root.join(path);
+    (file.kind == ChangeKind::Added
+        && valid_patch_path(path)
+        && std::fs::symlink_metadata(&target).is_ok_and(|metadata| metadata.is_file()))
+    .then_some(target)
+}
+
+/// Files the patch creates that were already on disk, removed so the patch can create them.
+struct SetAside(Vec<(PathBuf, Vec<u8>, std::fs::Permissions)>);
+
+impl SetAside {
+    fn take(root: &Path, files: &[PatchFile], prefix: &str) -> IdeResult<Self> {
+        let mut set_aside = Self(Vec::new());
+        for target in files.iter().filter_map(|file| existing_target(root, file, prefix)) {
+            let taken = std::fs::read(&target).and_then(|contents| {
+                let permissions = std::fs::metadata(&target)?.permissions();
+                std::fs::remove_file(&target)?;
+                Ok((contents, permissions))
+            });
+            match taken {
+                Ok((contents, permissions)) => set_aside.0.push((target, contents, permissions)),
+                Err(error) => {
+                    set_aside.restore();
+                    return Err(error.into());
+                }
+            }
+        }
+        Ok(set_aside)
+    }
+
+    fn restore(&self) {
+        for (target, contents, permissions) in &self.0 {
+            if std::fs::write(target, contents).is_ok() {
+                let _ = std::fs::set_permissions(target, permissions.clone());
+            }
+        }
+    }
 }
 
 fn valid_patch_path(path: &Path) -> bool {
@@ -468,10 +514,10 @@ pub(crate) fn apply(r: &Repo, patch: &str) -> IdeResult<ApplyOutcome> {
 }
 
 /// Keep complete file sections, including rename metadata and binary payloads.
-pub(crate) fn apply_selected(r: &Repo, patch: &str, paths: &[String]) -> IdeResult<ApplyOutcome> {
+pub(crate) fn apply_selected(r: &Repo, patch: &str, paths: &[String], overwrite: bool) -> IdeResult<ApplyOutcome> {
     let patch = normalized(patch)?;
     let selected: String = selected_sections(&patch, Some(paths))?.into_iter().map(|(section, _)| section).collect();
-    apply_for_review(r, &selected, "")
+    if overwrite { apply_overwriting(r, &selected, "") } else { apply_for_review(r, &selected, "") }
 }
 
 fn selected_sections<'a>(patch: &'a str, paths: Option<&[String]>) -> IdeResult<Vec<(&'a str, PatchFile)>> {
@@ -510,9 +556,14 @@ impl ProjectPatchGroup {
         preview_with_prefix(r, &self.patch, &self.prefix)
     }
 
-    pub fn apply(&self, r: &Repo) -> IdeResult<ApplyOutcome> {
+    /// `overwrite` replaces the files the patch creates that are already on disk.
+    pub fn apply(&self, r: &Repo, overwrite: bool) -> IdeResult<ApplyOutcome> {
         let _scope = r.execution_scope();
-        let outcome = apply_for_review(r, &self.patch, &self.prefix)?;
+        let outcome = if overwrite {
+            apply_overwriting(r, &self.patch, &self.prefix)
+        } else {
+            apply_for_review(r, &self.patch, &self.prefix)
+        }?;
         let based = |paths: Vec<String>| paths.into_iter().map(|path| format!("{}{path}", self.prefix)).collect();
         Ok(ApplyOutcome { applied: based(outcome.applied), conflicts: based(outcome.conflicts) })
     }
@@ -608,6 +659,17 @@ pub(crate) fn apply_with_prefix(r: &Repo, patch: &str, prefix: &str) -> IdeResul
 
 pub(crate) fn apply_for_review(r: &Repo, patch: &str, prefix: &str) -> IdeResult<ApplyOutcome> {
     apply_patch(r, patch, prefix, true)
+}
+
+/// [`apply_for_review`], replacing the files the patch creates that are already on disk;
+/// they are put back when the patch does not apply.
+pub(crate) fn apply_overwriting(r: &Repo, patch: &str, prefix: &str) -> IdeResult<ApplyOutcome> {
+    let set_aside = SetAside::take(r.root(), &parse_patch(&normalized(patch)?), prefix)?;
+    let outcome = apply_patch(r, patch, prefix, true);
+    if outcome.is_err() {
+        set_aside.restore();
+    }
+    outcome
 }
 
 fn apply_patch(r: &Repo, patch: &str, prefix: &str, identify_conflicts: bool) -> IdeResult<ApplyOutcome> {
@@ -763,6 +825,18 @@ fn strip_prefix(p: &str) -> Option<String> {
     Some(p.strip_prefix("a/").or_else(|| p.strip_prefix("b/")).unwrap_or(&p).to_string())
 }
 
+/// Git leaves spaces unquoted. Split at the midpoint for both `a/<path> b/<path>`
+/// and `--no-prefix` headers, even if a directory name ends in " b".
+fn same_path_header(rest: &str) -> Option<&str> {
+    let (old, new) = rest.split_at_checked(rest.len() / 2)?;
+    let new = new.strip_prefix(' ')?;
+    if old == new {
+        return Some(old);
+    }
+    let path = old.strip_prefix("a/")?;
+    (new.strip_prefix("b/")? == path).then_some(path)
+}
+
 /// Files changed by a unified diff (git extended headers or plain `---`/`+++`).
 pub(crate) fn parse_patch(patch: &str) -> Vec<PatchFile> {
     let mut out: Vec<PatchFile> = Vec::new();
@@ -780,6 +854,7 @@ pub(crate) fn parse_patch(patch: &str) -> Vec<PatchFile> {
         binary: false,
         applies: true,
         missing_base: false,
+        exists: false,
     };
     for line in patch.lines() {
         if old_left > 0 || new_left > 0 {
@@ -804,9 +879,9 @@ pub(crate) fn parse_patch(patch: &str) -> Vec<PatchFile> {
         if let Some(rest) = line.strip_prefix("diff --git ") {
             out.extend(cur.take());
             before_path = None;
-            let path = rest
-                .rsplit_once(" \"b/")
-                .map(|(_, b)| git_path(&format!("\"{b}")))
+            let path = same_path_header(rest)
+                .map(git_path)
+                .or_else(|| rest.rsplit_once(" \"b/").map(|(_, b)| git_path(&format!("\"{b}"))))
                 .or_else(|| rest.rsplit_once(" b/").map(|(_, b)| b.to_string()))
                 .unwrap_or_else(|| rest.to_string());
             cur = Some(new_file(path));
@@ -1016,6 +1091,30 @@ diff --git a/gone b/gone\ndeleted file mode 100644\n--- a/gone\n+++ /dev/null\n@
         let files = parse_patch(patch);
         assert_eq!(files[0].path, "a é.txt");
         assert_eq!(files[0].old_path, None);
+    }
+
+    #[test]
+    fn reads_no_prefix_paths_when_no_destination_header_supplies_the_name() {
+        let patch = r#"diff --git gone file.txt gone file.txt
+deleted file mode 100644
+--- gone file.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-gone
+diff --git logo b/image.bin logo b/image.bin
+new file mode 100644
+Binary files /dev/null and logo b/image.bin differ
+diff --git "b/\303\251.sh" "b/\303\251.sh"
+old mode 100644
+new mode 100755
+"#;
+        let files = parse_patch(patch);
+        assert_eq!(
+            files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+            ["gone file.txt", "logo b/image.bin", "b/é.sh"]
+        );
+        assert_eq!(files[0].kind, ChangeKind::Deleted);
+        assert!(files[1].binary);
     }
 
     #[test]

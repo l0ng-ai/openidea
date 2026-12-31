@@ -696,6 +696,24 @@ describe("line-wise paste", () => {
     expect(view.state.doc.lineAt(view.state.selection.main.head).text).toBe("  target");
   });
 
+  it.each(["indentBlock", "indentEachLine"] as const)(
+    "keeps a pasted block's paste column in a language without a mode (#13897)",
+    (mode) => {
+      const view = make(
+        "func a():\n\treturn 1\n\n",
+        [20],
+        [
+          indentUnit.of("\t"),
+          EditorState.tabSize.of(4),
+          EditorState.languageData.of(() => [{ indentFromFallback: true }]),
+          pasteReindentFilter(mode),
+        ],
+      );
+      dispatchPaste(view, "var active: bool:\n    get():\n        return 1");
+      expect(view.state.doc.toString()).toBe("func a():\n\treturn 1\nvar active: bool:\n\tget():\n\t\treturn 1\n");
+    },
+  );
+
   it("preserves paste event annotations for plain-text and normal paste", () => {
     const events: Array<string | undefined> = [];
     const view = make(

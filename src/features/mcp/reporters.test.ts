@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
+  tauri: true,
   kind: "file",
   editorState() {
     return {
@@ -62,6 +63,7 @@ vi.mock("@/platform/remote", () => ({
   },
 }));
 vi.mock("@/platform/ipc", () => ({
+  isTauri: () => state.tauri,
   call: (promise: Promise<unknown>) => promise,
   onIdeEvent: () => () => {},
   ideEventsReady: async () => {},
@@ -92,6 +94,7 @@ describe("MCP editor reports", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
+    state.tauri = true;
     state.kind = "file";
     state.paths = ["/p/a.txt"];
     state.selection = { from: 3, to: 5 };
@@ -105,6 +108,23 @@ describe("MCP editor reports", () => {
     stop();
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+  it("schedules no reports or retries without a Tauri runtime", async () => {
+    stop();
+    state.tauri = false;
+    state.uiReady.mockClear();
+    state.reportOpen.mockClear();
+    state.reportFocused.mockClear();
+    stop = activate();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(state.uiReady).not.toHaveBeenCalled();
+    expect(state.reportOpen).not.toHaveBeenCalled();
+    expect(state.reportFocused).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    window.dispatchEvent(new Event("focus"));
+    state.registryChanged();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(state.reportFocused).not.toHaveBeenCalled();
   });
   it("debounces editor tabs and sends only changes", async () => {
     await vi.advanceTimersByTimeAsync(200);

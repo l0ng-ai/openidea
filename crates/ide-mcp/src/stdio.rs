@@ -91,6 +91,10 @@ where
     let state = Arc::new(Mutex::new(BridgeState::default()));
     let mut lines = input.lines();
     let mut pending = tokio::task::JoinSet::new();
+    // A subscription must follow the chosen server but never hold stdin open on EOF.
+    let mut subscription = tokio::task::JoinSet::new();
+    let mut listening = None;
+    let mut dynamic_tools = false;
     let (sent, mut received) = tokio::sync::mpsc::unbounded_channel::<Value>();
     let mut eof = false;
     loop {
@@ -119,6 +123,7 @@ where
                 }
             }
             Some(message) = received.recv() => Some(message),
+            _ = subscription.join_next(), if !subscription.is_empty() => continue,
             done = pending.join_next(), if !pending.is_empty() => {
                 if let Some(Err(e)) = done {
                     return Err(std::io::Error::other(e));
@@ -127,6 +132,27 @@ where
             }
         };
         if let Some(reply) = reply {
+            if let Some(enabled) = reply.pointer("/result/capabilities/tools/listChanged").and_then(Value::as_bool) {
+                dynamic_tools = enabled;
+            }
+            if dynamic_tools && !eof {
+                let preferred = state.lock().unwrap().preferred.clone();
+                if let Some(info) = preferred
+                    && (listening.as_ref() != Some(&info) || subscription.is_empty())
+                {
+                    subscription.abort_all();
+                    // Establish the stream before returning initialize. A client may list
+                    // tools immediately and rely on notifications from that point on.
+                    if let Ok(Ok(response)) =
+                        tokio::time::timeout(PROBE_WAIT, request(&info, project, None, &scope)).await
+                        && response.status().is_success()
+                    {
+                        listening = Some(info);
+                        let sent = sent.clone();
+                        subscription.spawn(async move { read_answer(response, &sent).await });
+                    }
+                }
+            }
             output.write_all(reply.to_string().as_bytes()).await?;
             output.write_all(b"\n").await?;
             output.flush().await?;
@@ -382,6 +408,15 @@ async fn post_one(
     scope: &str,
     sent: &tokio::sync::mpsc::UnboundedSender<Value>,
 ) -> Result<Answer, String> {
+    read_answer(request(info, project, Some(message), scope).await?, sent).await
+}
+
+async fn request(
+    info: &Discovery,
+    project: &Path,
+    message: Option<&Value>,
+    scope: &str,
+) -> Result<hyper::Response<hyper::body::Incoming>, String> {
     let not_running = || {
         format!(
             "OpenIDEA's MCP server is not running. Start OpenIDEA, open {} in it, and turn on Settings › Agents › MCP Server",
@@ -401,7 +436,7 @@ async fn post_one(
     } else {
         format!("/mcp?project={}", crate::encode_query(&project.to_string_lossy()))
     };
-    let mut builder = Request::post(path)
+    let mut builder = if message.is_some() { Request::post(path) } else { Request::get(path) }
         .header(header::HOST, at.to_string())
         .header(header::AUTHORIZATION, format!("Bearer {}", info.token))
         .header("mcp-session-id", scope)
@@ -414,8 +449,16 @@ async fn post_one(
     {
         builder = builder.header(crate::SESSION_NONCE_HEADER, val);
     }
-    let request = builder.body(Full::new(Bytes::from(message.to_string()))).map_err(|e| e.to_string())?;
-    let response = sender.send_request(request).await.map_err(|e| format!("cannot reach OpenIDEA: {e}"))?;
+    let request = builder
+        .body(Full::new(Bytes::from(message.map(Value::to_string).unwrap_or_default())))
+        .map_err(|e| e.to_string())?;
+    sender.send_request(request).await.map_err(|e| format!("cannot reach OpenIDEA: {e}"))
+}
+
+async fn read_answer(
+    response: hyper::Response<hyper::body::Incoming>,
+    sent: &tokio::sync::mpsc::UnboundedSender<Value>,
+) -> Result<Answer, String> {
     let status = response.status();
     let streamed = response
         .headers()

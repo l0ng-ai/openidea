@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, ipcCalls, stubDesktop, stubSettingsWrites, test } from "./fixtures";
+import { expect, ipcCalls, stubDesktop, stubSettingsWrites, test, testWindows } from "./fixtures";
 
 test.describe("compacted folders", () => {
   test.beforeEach(async ({ workbench: page }) => {
@@ -310,6 +310,38 @@ test("the file deletion form keeps its option and buttons visible in a narrow wi
   await expect(file).toBeVisible();
 });
 
+testWindows("Ctrl+D in the Project menu compares the two selected files", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const root = "/dev/acme-api";
+    const h = window.__ipc.handlers;
+    h.fs_entry_kind = () => "file";
+    h.vcs_compare_scope = () => ({ repositories: [root], skippedPaths: [], singleFile: false });
+    const storePath = "/src/features/vcs/store.ts";
+    const { useVcs } = await import(/* @vite-ignore */ storePath);
+    useVcs.setState({ available: true, root, repo: root, roots: [root] });
+    const contextPath = "/src/platform/context.ts";
+    const { setContext } = await import(/* @vite-ignore */ contextPath);
+    setContext("vcsAvailable", true);
+  });
+  const tree = page.getByRole("tree", { name: "Project", exact: true });
+  const first = tree.getByRole("treeitem", { name: "build.gradle.kts", exact: true });
+  const second = tree.getByRole("treeitem", { name: "settings.gradle.kts", exact: true });
+  await first.click();
+  await second.click({ modifiers: ["Control"] });
+  await second.click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await expect(second).toHaveAttribute("aria-selected", "true");
+  await expect(menu.getByRole("menuitem", { name: /^Compare Files Ctrl\+D$/ })).toBeVisible();
+
+  await page.keyboard.press("Control+d");
+
+  await expect(menu).toBeHidden();
+  await expect(page.getByRole("tab", { name: "build.gradle.kts ↔ settings.gradle.kts", selected: true })).toBeVisible();
+  expect(await ipcCalls(page, "vcs_compare_scope")).toEqual([]);
+});
+
 test("marks both selected directories from the Project tree", async ({ workbench: page }) => {
   const tree = page.getByRole("tree", { name: "Project" });
   const build = tree.getByRole("treeitem", { name: "build", exact: true });
@@ -505,4 +537,57 @@ test("tinted rows don't widen the tree past its vertical scrollbar", async ({ wo
   });
   expect(overflow.tinted).toBeGreaterThan(0);
   expect(overflow.overflow).toBeLessThanOrEqual(0);
+});
+
+test("Flatten Packages lists each package by its qualified name", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const fsModule = "/src/features/project-tree/fs.ts";
+    const storeModule = "/src/features/project-tree/store.ts";
+    const rootsModule = "/src/platform/projectRoots.ts";
+    const { projectFs } = await import(/* @vite-ignore */ fsModule);
+    const { useProjectTree, loadDir, setExpanded } = await import(/* @vite-ignore */ storeModule);
+    const { useProjectRoots } = await import(/* @vite-ignore */ rootsModule);
+    const root = useProjectTree.getState().root;
+    const java = root + "/shop/src/main/java";
+    for (const file of ["App", "orders/Order", "orders/api/OrderApi", "internal/db/Store"])
+      await projectFs(root).createFile(`${java}/com/example/${file}.java`);
+    await loadDir(root, true);
+    useProjectRoots.setState({
+      root,
+      detected: [{ path: "shop/src/main/java", kind: "source", detectedFrom: "shop/pom.xml" }],
+    });
+    setExpanded(new Set([root, root + "/shop", root + "/shop/src", root + "/shop/src/main", java]));
+  });
+  const tree = page.getByRole("tree", { name: "Project" });
+  const row = (name: string) => tree.getByRole("treeitem", { name, exact: true });
+  await expect(row("com.example")).toBeVisible();
+  await expect(row("com.example.orders")).toHaveCount(0);
+
+  const toggle = async (name: string) => {
+    const header = page.locator('[data-toolwindow="project"] header');
+    await header.getByRole("button", { name: "Options", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Appearance", exact: true }).hover();
+    await page.getByRole("menuitemcheckbox", { name, exact: true }).click();
+  };
+  await toggle("Flatten Packages");
+  for (const name of ["com.example", "com.example.internal.db", "com.example.orders", "com.example.orders.api"])
+    await expect(row(name)).toBeVisible();
+  await expect(row("com.example.internal")).toHaveCount(0);
+
+  await page.evaluate(async () => {
+    const storeModule = "/src/features/project-tree/store.ts";
+    const { revealPath, useProjectTree } = await import(/* @vite-ignore */ storeModule);
+    revealPath(useProjectTree.getState().root + "/shop/src/main/java/com/example/orders/api/OrderApi.java");
+  });
+  await expect(row("OrderApi")).toHaveAttribute("aria-selected", "true");
+  await expect(row("com.example.orders")).toHaveAttribute("aria-expanded", "false");
+
+  await row("com.example.orders").click();
+  await page.keyboard.press("ArrowRight");
+  await expect(row("Order")).toBeVisible();
+  await expect(row("com.example.orders.api")).toHaveCount(1);
+
+  await toggle("Hide Empty Middle Packages");
+  await expect(row("com")).toBeVisible();
+  await expect(row("com.example.internal")).toBeVisible();
 });

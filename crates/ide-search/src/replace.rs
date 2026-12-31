@@ -4,7 +4,7 @@
 //! undoable step).
 
 use crate::template::Template;
-use crate::{LiteralRange, Literals, SearchContext, SearchQuery, iter, query};
+use crate::{LineMatch, LiteralRange, Literals, SearchContext, SearchQuery, engine, iter, query};
 use grep_matcher::{Captures, Matcher};
 use ide_core::{CancellationToken, IdeError, IdeResult, Pos, Range, TextEdit};
 use serde::{Deserialize, Serialize};
@@ -28,8 +28,16 @@ pub struct ReplaceTarget {
     #[serde(default)]
     #[specta(optional)]
     pub skip: Option<Vec<Pos>>,
+    /// The search results that `only` comes from. A match whose result the search would no longer
+    /// report there (the file changed since) is left alone and counted in
+    /// [`ReplaceSummary::skipped`]. Lines without a result here go by the positions alone.
+    #[serde(default)]
+    #[specta(optional)]
+    pub found: Option<Vec<LineMatch>>,
 }
 
+/// File events carry the edits in their original coordinates and document order, including
+/// edits still in an open buffer after a save failure.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ReplaceEvent {
@@ -37,12 +45,14 @@ pub enum ReplaceEvent {
     File {
         path: ide_core::IpcPath,
         replacements: u32,
+        edits: Vec<TextEdit>,
         done: u32,
         total: u32,
     },
     Failed {
         path: ide_core::IpcPath,
         message: String,
+        edits: Vec<TextEdit>,
         done: u32,
         total: u32,
     },
@@ -61,6 +71,10 @@ pub struct ReplaceSummary {
     /// Files changed in the editor but not saved because the file changed on disk first;
     /// counted in `files` too.
     pub unsaved: u32,
+    /// Matches left alone because the file changed after the search found them.
+    #[serde(default)]
+    #[specta(optional)]
+    pub skipped: u32,
     pub cancelled: bool,
     pub elapsed_ms: u32,
 }
@@ -76,14 +90,15 @@ pub struct ReplacePreview {
 
 /// Where replacements are applied. `compute` receives the file's current text
 /// (unsaved editor buffer included) and returns the edits for it; the host
-/// applies them atomically and returns how many it applied, and whether they were left
-/// unsaved because the file changed on disk.
+/// applies them atomically and fills `applied` with the edits retained on disk or in
+/// the buffer. Returns whether saving was skipped because the file changed on disk.
 pub trait ReplaceHost: Sync {
     fn edit_file(
         &self,
         path: &Path,
         compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>,
-    ) -> IdeResult<(u32, bool)>;
+        applied: &mut Vec<TextEdit>,
+    ) -> IdeResult<bool>;
 }
 
 /// IDEA's "Preserve case": `FOO` → upper-cases the replacement, `Foo` →
@@ -125,6 +140,43 @@ impl<'a> Lines<'a> {
         let col = self.text[start..byte].encode_utf16().count();
         Pos::new(line as u32, col as u32)
     }
+}
+
+/// The positions of `only` where a search of `text` still reports what it did in `found`: the
+/// same text on the same line. Also how many are left out; those are not looked for elsewhere.
+///
+/// The search reads some closed files unlike their document (a `\r` that a regex matches, an encoding chosen for
+/// the file that its bytes are not in): `closed` is what it reports there reading the file that
+/// way, asked for only when results are missing from `text`.
+pub fn still_found(
+    text: &str,
+    query: &SearchQuery,
+    literals: Option<&[LiteralRange]>,
+    only: &[Pos],
+    found: &[LineMatch],
+    closed: &dyn Fn() -> Vec<LineMatch>,
+) -> IdeResult<(Vec<Pos>, u32)> {
+    let lines: HashSet<u32> = found.iter().map(|m| m.line).collect();
+    // Each match with what shows it: the text of its line, and what it has on further lines.
+    fn shown(m: &LineMatch) -> impl Iterator<Item = (Pos, &str, Option<u32>)> {
+        let last = m.ranges.len().saturating_sub(1);
+        m.ranges
+            .iter()
+            .enumerate()
+            .map(move |(i, r)| (Pos::new(m.line, m.text_offset + r.0), m.text.as_str(), m.rest.filter(|_| i == last)))
+    }
+    let found: HashSet<_> = found.iter().flat_map(shown).collect();
+    let (compared, mut kept): (Vec<Pos>, Vec<Pos>) = only.iter().partition(|p| lines.contains(&p.line));
+    let mut missing: HashSet<Pos> = compared.into_iter().collect();
+    let mut keep = |now: Vec<LineMatch>| {
+        kept.extend(now.iter().flat_map(shown).filter(|m| found.contains(m)).filter_map(|m| missing.take(&m.0)));
+        !missing.is_empty()
+    };
+    let context = literals.map(|l| (query.context, l));
+    if keep(engine::text_matches(&query::compile(query)?, text, &lines, context)) {
+        keep(closed());
+    }
+    Ok((kept, missing.len() as u32))
 }
 
 /// The edits Replace makes in `text`, in document order. With `only`, just the
@@ -176,7 +228,7 @@ fn edits_except(
         buf.clear();
         template.expand(caps, haystack, &mut buf);
         let mut new_text = String::from_utf8_lossy(&buf).into_owned();
-        if preserve {
+        if preserve && !template.changes_case() {
             new_text = preserve_case(&text[m.start()..m.end()], &new_text);
         }
         edits.push(TextEdit { range: Range::new(start, lines.pos(m.end())), new_text });
@@ -237,11 +289,12 @@ pub fn replace_files(
     cancel: &CancellationToken,
     on_event: &dyn Fn(ReplaceEvent),
 ) -> IdeResult<ReplaceSummary> {
-    replace_files_in_context(host, query, replacement, preserve, targets, None, cancel, on_event)
+    replace_files_in_context(host, query, replacement, preserve, targets, None, &|_| Vec::new(), cancel, on_event)
 }
 
 /// [`replace_files`] honouring [`SearchQuery::context`] with the comments and string literals
 /// `literals` finds, as [`crate::search_in_context`] does; without it every match is plain code.
+/// `closed`: what the search reports in a file read as a closed one, see [`still_found`].
 #[allow(clippy::too_many_arguments)]
 pub fn replace_files_in_context(
     host: &dyn ReplaceHost,
@@ -250,6 +303,7 @@ pub fn replace_files_in_context(
     preserve: bool,
     targets: &[ReplaceTarget],
     literals: Option<Literals<'_>>,
+    closed: &dyn Fn(&Path) -> Vec<LineMatch>,
     cancel: &CancellationToken,
     on_event: &dyn Fn(ReplaceEvent),
 ) -> IdeResult<ReplaceSummary> {
@@ -269,26 +323,43 @@ pub fn replace_files_in_context(
         if only.is_some_and(|o| o.is_empty()) {
             continue;
         }
-        let result = host.edit_file(&target.path, &mut |text| {
-            let found = match literals.map(|l| l(&target.path, text)) {
-                // No syntax tree: nothing is in a comment or string, as in the search.
-                Some(None) if query.context.needs_literals() => return Ok(Vec::new()),
-                found => found.map(Option::unwrap_or_default),
-            };
-            edits_except(text, query, replacement, preserve, only, skip, found.as_deref())
-        });
+        let mut edits = Vec::new();
+        let mut skipped = 0;
+        let result = host.edit_file(
+            &target.path,
+            &mut |text| {
+                let found = match literals.map(|l| l(&target.path, text)) {
+                    // No syntax tree: nothing is in a comment or string, as in the search.
+                    Some(None) if query.context.needs_literals() => return Ok(Vec::new()),
+                    found => found.map(Option::unwrap_or_default),
+                };
+                let kept;
+                let only = match (only, target.found.as_deref()) {
+                    (Some(only), Some(results)) => {
+                        let closed = || closed(&target.path);
+                        (kept, skipped) = still_found(text, query, found.as_deref(), only, results, &closed)?;
+                        Some(kept.as_slice())
+                    }
+                    _ => only,
+                };
+                edits_except(text, query, replacement, preserve, only, skip, found.as_deref())
+            },
+            &mut edits,
+        );
         match result {
-            Ok((n, disk_conflict)) => {
+            Ok(disk_conflict) => {
+                summary.skipped += skipped;
+                let n = edits.len() as u32;
                 if n > 0 {
                     summary.files += 1;
                     summary.replacements += n;
                     summary.unsaved += u32::from(disk_conflict);
                 }
-                on_event(ReplaceEvent::File { path: target.path.clone(), replacements: n, done, total });
+                on_event(ReplaceEvent::File { path: target.path.clone(), replacements: n, edits, done, total });
             }
             Err(e) => {
                 summary.failed += 1;
-                on_event(ReplaceEvent::Failed { path: target.path.clone(), message: e.message.clone(), done, total });
+                on_event(ReplaceEvent::Failed { path: target.path.clone(), message: e.message, edits, done, total });
             }
         }
     }

@@ -93,14 +93,6 @@
 .entrySelected:hover {
   background: var(--bg-tree-selected);
 }
-.runningRow {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  height: var(--h-list-row);
-  padding: 0 8px;
-  color: var(--fg-secondary);
-}
 .status {
   font-family: var(--font-mono);
   font-size: var(--fs-small);
@@ -151,6 +143,10 @@
   color: var(--fg-secondary);
   font-size: var(--fs-small);
 }
+.metaError {
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
 .requestLine {
   flex: 1;
   min-width: 0;
@@ -177,6 +173,42 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.savedTo {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-small);
+  color: var(--fg-secondary);
+  min-width: 0;
+}
+.savedToLabel {
+  flex: none;
+}
+.savedToLink {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--link);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  cursor: pointer;
+  text-align: left;
+}
+.savedToLink:hover {
+  color: var(--link-hover);
+  text-decoration: underline;
+}
+.savedToLink:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-small);
+}
 .tabBody {
   flex: 1;
   min-height: 0;
@@ -193,6 +225,19 @@
   font-size: var(--fs-small);
   font-weight: var(--fw-code-bold);
   color: var(--fg-secondary);
+}
+.preview {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+/* A page without colours of its own expects the browser's: black on white, in every theme. */
+.preview iframe {
+  flex: 1;
+  min-height: 0;
+  border: 0;
+  background: white;
+  color-scheme: light;
 }
 .pre {
   margin: 0;
@@ -233,6 +278,28 @@
   padding: 2px 0;
   color: var(--fg);
   word-break: break-all;
+}
+.rawHeaders {
+  margin: var(--space-3) 8px 8px;
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-2);
+}
+.rawHeaders summary {
+  width: fit-content;
+  color: var(--fg-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-small);
+  user-select: none;
+}
+.rawHeaders summary:hover {
+  color: var(--fg);
+}
+.rawHeaders summary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.rawHeadersText {
+  padding: var(--space-2) 0 0;
 }
 .center {
   height: 100%;

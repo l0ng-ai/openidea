@@ -34,6 +34,7 @@ vi.mock("@/ui", async (original) => ({
 }));
 import { StashesPanel } from "../StashesPanel";
 import { useProject } from "@/platform/project";
+import { useProjectRoots } from "@/platform/projectRoots";
 import { useCommit } from "../commitStore";
 import { focusedDiffSource } from "../diffSource";
 import { useVcs } from "../store";
@@ -73,6 +74,8 @@ beforeEach(() => {
   );
   useVcs.setState({ root: "/p", roots: ["/p/front", "/p/back"], repo: "/p/front" });
   useCommit.setState({ diffPreview: false });
+  localStorage.removeItem("openidea.vcs.stash.groupByDir");
+  localStorage.removeItem("openidea.vcs.stash.groupByModule");
 });
 
 it("lists stashes from every root and applies the selected row in its own repository", async () => {
@@ -154,6 +157,112 @@ it("shows the selected stash's files and opens their diff without applying the s
   ] = action.mock.calls[0]!;
   expect(command).toBe("vcs.stash.showDiff");
   expect(change).toMatchObject({ path: "src/app.ts", before: "/p/back-base", after: "/p/back-stash" });
+});
+
+it("switches a stash's file list between flat and directory views", async () => {
+  list.mockResolvedValueOnce({
+    status: "ok",
+    data: [{ index: 0, message: "On main: Folders", timeMs: 0, id: "stash", base: "base", untracked: "untracked" }],
+  });
+  files.mockImplementation(async (_repo, revision) => ({
+    status: "ok",
+    data:
+      revision === "untracked"
+        ? [{ path: "notes/readme.md", kind: "added", oldPath: null }]
+        : [
+            { path: "src/app.ts", kind: "modified", oldPath: null },
+            { path: "src/lib/util.ts", kind: "modified", oldPath: null },
+          ],
+  }));
+  render(<StashesPanel />);
+  const tree = await screen.findByRole("tree", { name: "Changed files" });
+  // Flat by default: files sit directly under their groups, with the folder as a detail.
+  expect(await within(tree).findByText("app.ts")).toBeInTheDocument();
+  expect(within(tree).getByText("util.ts")).toBeInTheDocument();
+  expect(within(tree).getByText("src/lib")).toBeInTheDocument();
+  expect(within(tree).queryByText("lib")).toBeNull();
+  expect(within(tree).getByText("Untracked Files")).toBeInTheDocument();
+  expect(within(tree).getByText("readme.md")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "View Options" }));
+  const directory = menu.mock.calls.at(-1)![1].find((item: { label?: string }) => item.label === "Directory");
+  expect(directory.checked).toBe(false);
+  act(() => directory.run());
+  expect(localStorage.getItem("openidea.vcs.stash.groupByDir")).toBe("true");
+  expect(within(tree).getByText("src")).toBeInTheDocument();
+  expect(within(tree).getByText("lib")).toBeInTheDocument();
+  expect(within(tree).queryByText("src/lib")).toBeNull();
+  expect(within(tree).getByText("notes")).toBeInTheDocument();
+
+  fireEvent.mouseDown(within(tree).getByText("src"), { button: 0 });
+  fireEvent.click(screen.getByRole("button", { name: "Show Diff" }));
+  const [command, request] = action.mock.calls.at(-1)!;
+  expect(command).toBe("vcs.stash.showDiff");
+  expect(request.changes.map((c: { path: string }) => c.path).sort()).toEqual(["src/app.ts", "src/lib/util.ts"]);
+
+  fireEvent.click(screen.getByRole("button", { name: "View Options" }));
+  const off = menu.mock.calls.at(-1)![1].find((item: { label?: string }) => item.label === "Directory");
+  expect(off.checked).toBe(true);
+  act(() => off.run());
+  expect(localStorage.getItem("openidea.vcs.stash.groupByDir")).toBe("false");
+  expect(within(tree).getByText("src/lib")).toBeInTheDocument();
+  expect(within(tree).queryByText("lib")).toBeNull();
+});
+
+it("offers Module grouping alongside Directory", async () => {
+  const previousProject = useProject.getState().project;
+  const previousRoots = useProjectRoots.getState();
+  useProjectRoots.setState({ root: "/p", detected: [], attached: [] });
+  useProject.setState({
+    project: {
+      name: "p",
+      root: "/p",
+      trusted: true,
+      isGit: true,
+      settings: {},
+      workspace: { version: 1, name: "p", projects: ["/p/front", "/p/back"] },
+    } as never,
+  });
+  useVcs.setState({ root: "/p", repo: "/p", roots: ["/p"] });
+  list.mockResolvedValueOnce({
+    status: "ok",
+    data: [{ index: 0, message: "On main: Modules", timeMs: 0, id: "stash", base: "base", untracked: "untracked" }],
+  });
+  files.mockImplementation(async (_repo, revision) => ({
+    status: "ok",
+    data:
+      revision === "untracked"
+        ? [{ path: "notes/readme.md", kind: "added", oldPath: null }]
+        : [
+            { path: "front/src/app.ts", kind: "modified", oldPath: null },
+            { path: "back/src/util.ts", kind: "modified", oldPath: null },
+          ],
+  }));
+  try {
+    render(<StashesPanel />);
+    const tree = await screen.findByRole("tree", { name: "Changed files" });
+    fireEvent.click(screen.getByRole("button", { name: "View Options" }));
+    const moduleItem = menu.mock.calls.at(-1)![1].find((item: { label?: string }) => item.label === "Module");
+    expect(moduleItem.checked).toBe(false);
+    act(() => moduleItem.run());
+    expect(localStorage.getItem("openidea.vcs.stash.groupByModule")).toBe("true");
+    expect(await within(tree).findByText("front")).toBeInTheDocument();
+    expect(within(tree).getByText("back")).toBeInTheDocument();
+    expect(within(tree).getByText("app.ts")).toBeInTheDocument();
+    expect(within(tree).getByText("util.ts")).toBeInTheDocument();
+    // Untracked files outside every module stay at the top level of their group.
+    expect(within(tree).getByText("Untracked Files")).toBeInTheDocument();
+    expect(within(tree).getByText("readme.md")).toBeInTheDocument();
+
+    fireEvent.mouseDown(within(tree).getByText("front"), { button: 0 });
+    fireEvent.click(screen.getByRole("button", { name: "Show Diff" }));
+    const [command, request] = action.mock.calls.at(-1)!;
+    expect(command).toBe("vcs.stash.showDiff");
+    expect(request.changes.map((c: { path: string }) => c.path)).toEqual(["front/src/app.ts"]);
+  } finally {
+    useProject.setState({ project: previousProject });
+    useProjectRoots.setState(previousRoots);
+  }
 });
 
 it("uses the separate saved revision for stashed untracked files", async () => {

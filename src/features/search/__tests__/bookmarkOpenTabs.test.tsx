@@ -51,6 +51,14 @@ describe("fileBookmarksInList", () => {
     expect(d.items).toEqual(start.items);
   });
 
+  it("leaves the bookmark of a folder that had the file's path", () => {
+    const { data: d0, id } = createList(togglePathBookmarks(data(), [{ path: "/p/a", dir: true }], 1), "Tabs");
+    expect(fileBookmarksInList(d0, ["/p/a"], id, 2).paths).toEqual([
+      { path: "/p/a", dir: true, list: DEFAULT_LIST_ID, created: 1 },
+      { path: "/p/a", dir: false, list: id, created: 2 },
+    ]);
+  });
+
   it("changes nothing for an unknown list or no files", () => {
     const d = togglePathBookmarks(data(), [{ path: "/p/a.ts", dir: false }], 1);
     expect(fileBookmarksInList(d, ["/p/b.ts"], "nope")).toBe(d);
@@ -159,9 +167,11 @@ describe("Bookmark Open Tabs…", () => {
       closed: [],
     } as unknown as TabsState;
     useProject.setState({ project: { root: "/p" } as never });
-    const host = { tabsState: () => state, tabText: () => undefined } as unknown as Parameters<
-      typeof buildTabContextMenu
-    >[0];
+    const host = {
+      tabsState: () => state,
+      tabText: () => undefined,
+      canReturnTab: () => false,
+    } as unknown as Parameters<typeof buildTabContextMenu>[0];
     const items = buildTabContextMenu(host, "p1", tab);
     const at = items.findIndex((i) => i.kind === "action" && i.action === "bookmarks.bookmarkOpenTabs");
     expect(at).toBeGreaterThan(-1);

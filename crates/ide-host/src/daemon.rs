@@ -1,9 +1,9 @@
-//! Persistent `openidea-server` daemon over a local Unix domain socket: one per user and server
-//! home on a host, serving every project opened there to every client attached to it
-//! ([`crate::clients`]).
+//! Persistent `openidea-server` daemon over a local socket (a Unix domain socket; on Windows a
+//! loopback port that only the user's processes are let into): one per user and server home on a host,
+//! serving every project opened there to every client attached to it ([`crate::clients`]).
 //!
 //! * `openidea-server --attach <project_path>` connects to the daemon (spawning it detached in a
-//!   new session if none is listening) and bridges its own stdin / stdout to the Unix socket.
+//!   new session if none is listening) and bridges its own stdin / stdout to the socket.
 //!   Closing the desktop window ends the SSH / WSL / `docker exec` attach relay while the daemon
 //!   — and its index, language servers, terminals, runs and agent sessions — keeps running.
 //!   Earlier versions ran a daemon per project: one still serving `<project_path>` is retired
@@ -15,25 +15,23 @@ use crate::Host;
 use crate::clients::{ClientKind, Clients};
 use crate::rpc::{self, Dispatcher, RemoteIdlePolicy};
 use ide_core::CancellationToken;
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::fs::{FlockOperation, flock};
 use std::fs::{File, OpenOptions};
 use std::future::Future;
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::net::Shutdown;
-use std::os::fd::AsFd;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::signal::unix::{SignalKind, signal};
 
-/// Keep socket paths well below macOS (104) and Linux (108) `sun_path` limits.
-const MAX_SUN_PATH: usize = 96;
+#[cfg(unix)]
+#[path = "daemon/unix.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "daemon/windows.rs"]
+mod platform;
+
+pub use platform::{AsyncStream, Stream, bridge, merge_stderr, redirect_log};
+
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 const OUTPUT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -46,6 +44,9 @@ const BUSY: u8 = b'B';
 // Build IDs are 16 ASCII hex digits. An older daemon waits for the remaining bytes and
 // times out without ever seeing a mismatched build that could make it retire.
 const PHONE_ATTACH: u8 = b'M';
+/// Asks the daemon to stop, whatever it still runs (Windows, which has no SIGTERM).
+const STOP: u8 = b'X';
+const SHUTDOWN_POLL: Duration = Duration::from_millis(50);
 const DAEMON_LOG_ENV: &str = "OPENIDEA_DAEMON_LOG";
 const DAEMON_LOG_MAX_ENV: &str = "OPENIDEA_DAEMON_LOG_MAX_BYTES";
 const DEFAULT_DAEMON_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
@@ -70,7 +71,11 @@ pub fn normalize_project_path(raw_path: &str, home: &Path) -> PathBuf {
     };
     let canonical = ide_core::canonicalize(&expanded).unwrap_or(expanded);
     let text = canonical.to_string_lossy();
-    if text.len() > 1 && text.ends_with('/') { PathBuf::from(text.trim_end_matches('/')) } else { canonical }
+    if cfg!(unix) && text.len() > 1 && text.ends_with('/') {
+        PathBuf::from(text.trim_end_matches('/'))
+    } else {
+        canonical
+    }
 }
 
 /// Socket, lock and log paths of the daemon for server home `base`, across builds.
@@ -98,16 +103,7 @@ pub fn paths_for(base: &Path, home: &Path, raw_project_path: &str) -> io::Result
 fn paths_in(base: &Path, kind: &str, key: String) -> io::Result<DaemonPaths> {
     let sock_name = format!("{kind}-{key}.sock");
     let lock_name = format!("{kind}-{key}.lock");
-    let preferred_dir = base.join("run");
-    let run_dir = if preferred_dir.join(&sock_name).as_os_str().len() <= MAX_SUN_PATH {
-        ensure_private_dir(&preferred_dir)?;
-        preferred_dir
-    } else {
-        let uid = rustix::process::geteuid().as_raw();
-        let fallback = PathBuf::from(format!("/tmp/openidea-{uid}"));
-        ensure_private_dir(&fallback)?;
-        fallback
-    };
+    let run_dir = platform::run_dir(base, &sock_name)?;
 
     let log_dir = base.join("logs");
     std::fs::create_dir_all(&log_dir)?;
@@ -119,47 +115,22 @@ fn paths_in(base: &Path, kind: &str, key: String) -> io::Result<DaemonPaths> {
     })
 }
 
-fn ensure_private_dir(dir: &Path) -> io::Result<()> {
-    if !dir.exists() {
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true).mode(0o700);
-        builder.create(dir)?;
-    }
-    let meta = std::fs::symlink_metadata(dir)?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("{} is not a private directory", dir.display()),
-        ));
-    }
-    let uid = rustix::process::geteuid().as_raw();
-    if meta.uid() != uid {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("{} is owned by uid {}, expected {uid}", dir.display(), meta.uid()),
-        ));
-    }
-    if meta.mode() & 0o077 != 0 {
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
-}
-
 /// Computes the 16-byte ASCII hex build identifier of the current `openidea-server` binary.
 pub fn current_build_id() -> Result<(BuildId, String), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate openidea-server: {e}"))?;
-    let mut hasher = blake3::Hasher::new();
-    hasher
-        .update_reader(File::open(&exe).map_err(|e| format!("cannot open openidea-server: {e}"))?)
-        .map_err(|e| format!("cannot identify openidea-server build: {e}"))?;
-    let hex = hasher.finalize().to_hex();
-    let build_str = hex.as_str()[..16].to_owned();
+    let build_str = build_id_of(&exe).map_err(|e| format!("cannot identify openidea-server build: {e}"))?;
     let build: BuildId = build_str.as_bytes().try_into().map_err(|_| "invalid build id length".to_owned())?;
     Ok((build, build_str))
 }
 
+pub(crate) fn build_id_of(exe: &Path) -> io::Result<String> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update_reader(File::open(exe)?)?;
+    Ok(hasher.finalize().to_hex()[..16].to_owned())
+}
+
 /// Connects to the host's running daemon if one is alive for this build; returns `Ok(None)` if not running.
-pub fn connect_existing_host(base: &Path) -> Result<Option<UnixStream>, String> {
+pub fn connect_existing_host(base: &Path) -> Result<Option<Stream>, String> {
     let paths = host_paths(base).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
     let (_, build_str) = current_build_id()?;
     let _lock = lock(&paths)?;
@@ -167,7 +138,7 @@ pub fn connect_existing_host(base: &Path) -> Result<Option<UnixStream>, String> 
 }
 
 /// Connects to the host's running daemon, spawning one detached if none is listening.
-pub fn connect_or_spawn_host(base: &Path, replace: bool) -> Result<UnixStream, String> {
+pub fn connect_or_spawn_host(base: &Path, replace: bool) -> Result<Stream, String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate openidea-server: {e}"))?;
     let paths = host_paths(base).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
     let (_, build_str) = current_build_id()?;
@@ -175,7 +146,7 @@ pub fn connect_or_spawn_host(base: &Path, replace: bool) -> Result<UnixStream, S
 }
 
 /// A phone can start a stopped daemon with consent, but cannot replace an existing one.
-pub fn connect_mobile_host(base: &Path, start: bool) -> Result<Option<UnixStream>, String> {
+pub fn connect_mobile_host(base: &Path, start: bool) -> Result<Option<Stream>, String> {
     let paths = host_paths(base).map_err(|e| e.to_string())?;
     let _lock = lock(&paths)?;
     let mobile = || {
@@ -196,25 +167,10 @@ pub fn connect_mobile_host(base: &Path, start: bool) -> Result<Option<UnixStream
     if !start {
         return Ok(None);
     }
-    remove_stale_socket(&paths.socket).map_err(|e| e.to_string())?;
+    platform::remove_stale(&paths.socket).map_err(|e| e.to_string())?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let (_, build) = current_build_id()?;
     spawn_daemon(&exe, &paths, &build, mobile).map(Some)
-}
-
-/// Unlike a regular desktop attach, a phone has no authority to replace a listener.
-fn remove_stale_socket(path: &Path) -> io::Result<()> {
-    let metadata = match path.symlink_metadata() {
-        Ok(metadata) => metadata,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    if metadata.file_type().is_socket()
-        && UnixStream::connect(path).is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
-    {
-        return std::fs::remove_file(path);
-    }
-    Err(io::ErrorKind::AddrInUse.into())
 }
 
 /// Prepares the host socket for foreground `--serve` mode, removing any stale socket and refusing
@@ -226,7 +182,7 @@ pub fn prepare_foreground_socket(base: &Path, replace: bool) -> Result<(PathBuf,
     match existing_daemon(&paths, &build_str) {
         Ok(Some(_)) => return Err(format!("openidea-server is already serving at {}", paths.socket.display())),
         Ok(None) => {}
-        Err(e) if replace && e.contains(rpc::OTHER_BUILD_BUSY) => stop_daemon(&paths.socket)?,
+        Err(e) if replace && e.contains(rpc::OTHER_BUILD_BUSY) => platform::stop(&paths.socket)?,
         Err(e) => return Err(e),
     }
     match std::fs::remove_file(&paths.socket) {
@@ -237,7 +193,7 @@ pub fn prepare_foreground_socket(base: &Path, replace: bool) -> Result<(PathBuf,
     Ok((paths.socket, build))
 }
 
-/// Connects to the daemon (spawning it if needed) and bridges `input` / `output` to its Unix
+/// Connects to the daemon (spawning it if needed) and bridges `input` / `output` to its
 /// socket. With `replace`, a daemon of another build that refuses to retire is stopped first,
 /// and so is an earlier version's daemon still serving `project_path`.
 pub fn attach(
@@ -245,8 +201,8 @@ pub fn attach(
     home: &Path,
     project_path: &str,
     replace: bool,
-    input: impl Read + Send + 'static,
-    output: impl AsFd,
+    input: std::io::Stdin,
+    output: std::io::Stdout,
 ) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate openidea-server: {e}"))?;
     let legacy = paths_for(base, home, project_path).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
@@ -267,31 +223,25 @@ fn retire_project_daemon(paths: &DaemonPaths, build: &str, replace: bool) -> Res
     match existing_daemon(paths, build) {
         // The same build never runs one; whatever answers keeps running until it is idle.
         Ok(_) => Ok(()),
-        Err(e) if replace && e.contains(rpc::OTHER_BUILD_BUSY) => stop_daemon(&paths.socket),
+        Err(e) if replace && e.contains(rpc::OTHER_BUILD_BUSY) => platform::stop(&paths.socket),
         Err(e) => Err(e),
     }
 }
 
 fn lock(paths: &DaemonPaths) -> Result<File, String> {
-    let lock_file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .mode(0o600)
+    let lock_file = platform::private(OpenOptions::new().create(true).truncate(false).read(true).write(true))
         .open(&paths.lock)
         .map_err(|e| format!("cannot open {}: {e}", paths.lock.display()))?;
-    flock(&lock_file, FlockOperation::LockExclusive)
-        .map_err(|e| format!("cannot lock {}: {e}", paths.lock.display()))?;
+    lock_file.lock().map_err(|e| format!("cannot lock {}: {e}", paths.lock.display()))?;
     Ok(lock_file)
 }
 
-fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str, replace: bool) -> Result<UnixStream, String> {
+fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str, replace: bool) -> Result<Stream, String> {
     let _lock = lock(paths)?;
     match existing_daemon(paths, build) {
         Ok(Some(stream)) => return Ok(stream),
         Ok(None) => {}
-        Err(e) if replace && e.contains(rpc::OTHER_BUILD_BUSY) => stop_daemon(&paths.socket)?,
+        Err(e) if replace && e.contains(rpc::OTHER_BUILD_BUSY) => platform::stop(&paths.socket)?,
         Err(e) => return Err(e),
     }
     match std::fs::remove_file(&paths.socket) {
@@ -306,46 +256,29 @@ fn spawn_daemon(
     exe: &Path,
     paths: &DaemonPaths,
     build: &str,
-    connect: impl Fn() -> Result<Option<UnixStream>, String>,
-) -> Result<UnixStream, String> {
+    connect: impl Fn() -> Result<Option<Stream>, String>,
+) -> Result<Stream, String> {
     rotate_daemon_log(&paths.log, daemon_log_max_bytes())
         .map_err(|e| format!("cannot rotate {}: {e}", paths.log.display()))?;
-    let mut log_file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .read(true)
-        .mode(0o600)
+    let mut log_file = platform::private(OpenOptions::new().create(true).append(true).read(true))
         .open(&paths.log)
         .map_err(|e| format!("cannot open {}: {e}", paths.log.display()))?;
     let log_offset = log_file.metadata().map(|m| m.len()).unwrap_or(0);
-    let stderr_file = log_file.try_clone().map_err(|e| format!("cannot clone log handle: {e}"))?;
-
-    let mut cmd = Command::new(exe);
-    cmd.arg("--daemon").arg(&paths.socket).arg(build).env(DAEMON_LOG_ENV, &paths.log);
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::from(stderr_file));
-    // SAFETY: `setsid` is an async-signal-safe POSIX call that detaches the daemon into
-    // a new session without a controlling terminal, outliving the SSH / WSL / docker exec call.
-    unsafe {
-        cmd.pre_exec(|| {
-            let _ = rustix::process::setsid();
-            Ok(())
-        });
-    }
-    let mut child = cmd.spawn().map_err(|e| format!("cannot spawn openidea-server daemon: {e}"))?;
+    let mut child = platform::spawn(exe, &paths.socket, build, &paths.log, &log_file)
+        .map_err(|e| format!("cannot spawn openidea-server daemon: {e}"))?;
 
     let deadline = Instant::now() + STARTUP_TIMEOUT;
     loop {
         if let Some(stream) = connect()? {
             return Ok(stream);
         }
-        if let Ok(Some(status)) = child.try_wait() {
+        if let Some(status) = child.exited() {
             let tail = read_log_tail(&mut log_file, log_offset);
             let detail = if tail.is_empty() { format!("exited with {status}") } else { tail };
             return Err(format!("openidea-server daemon failed to start: {detail}"));
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            child.kill();
             let tail = read_log_tail(&mut log_file, log_offset);
             let detail = if tail.is_empty() { "timed out waiting for socket".to_owned() } else { tail };
             return Err(format!("openidea-server daemon did not start: {detail}"));
@@ -354,16 +287,12 @@ fn spawn_daemon(
     }
 }
 
-fn connect_socket(socket: &Path) -> Result<Option<UnixStream>, String> {
-    match UnixStream::connect(socket) {
-        Ok(stream) => Ok(Some(stream)),
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => Ok(None),
-        Err(e) => Err(format!("cannot connect to remote backend at {}: {e}", socket.display())),
-    }
+fn connect_socket(socket: &Path) -> Result<Option<Stream>, String> {
+    platform::connect(socket).map_err(|e| format!("cannot connect to remote backend at {}: {e}", socket.display()))
 }
 
-fn existing_daemon(paths: &DaemonPaths, build: &str) -> Result<Option<UnixStream>, String> {
-    let exchange = |mut stream: UnixStream| -> io::Result<Option<UnixStream>> {
+fn existing_daemon(paths: &DaemonPaths, build: &str) -> Result<Option<Stream>, String> {
+    let exchange = |mut stream: Stream| -> io::Result<Option<Stream>> {
         stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
         stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
         stream.write_all(build.as_bytes())?;
@@ -386,71 +315,20 @@ fn existing_daemon(paths: &DaemonPaths, build: &str) -> Result<Option<UnixStream
 
 /// Waits until a retiring daemon closes `stream`, which it keeps open until project cleanup and
 /// socket removal finish.
-fn wait_until_retired(stream: &mut UnixStream) -> io::Result<()> {
+fn wait_until_retired(stream: &mut Stream) -> io::Result<()> {
     match stream.set_read_timeout(Some(rpc::SHUTDOWN_TIMEOUT)) {
         // macOS refuses a timeout on a stream the daemon already closed (EINVAL), which an idle
         // daemon can do before the timeout is set. Reading it then cannot block.
         Err(e) if e.kind() == io::ErrorKind::InvalidInput => {}
         result => result?,
     }
-    if stream.read(&mut [0])? == 0 { Ok(()) } else { Err(io::Error::other("unexpected response from stopping daemon")) }
-}
-
-/// Stops the daemon serving `socket` (another build's, which refused to retire): asks it to
-/// shut down like the remote Stop Backend action does, and kills it if it hasn't after a while.
-fn stop_daemon(socket: &Path) -> Result<(), String> {
-    let pids = daemon_pids(socket)?;
-    if pids.is_empty() {
-        return Err(format!("cannot find the backend serving {}", socket.display()));
+    match stream.read(&mut [0]) {
+        Ok(0) => Ok(()),
+        // How Windows reports a peer that is gone.
+        Err(e) if e.kind() == io::ErrorKind::ConnectionReset => Ok(()),
+        Ok(_) => Err(io::Error::other("unexpected response from stopping daemon")),
+        Err(e) => Err(e),
     }
-    let signal = |sig| {
-        for pid in &pids {
-            if let Some(pid) = rustix::process::Pid::from_raw(*pid) {
-                let _ = rustix::process::kill_process(pid, sig);
-            }
-        }
-    };
-    let alive = || pids.iter().any(|pid| process_exists(*pid));
-    signal(rustix::process::Signal::TERM);
-    let deadline = Instant::now() + rpc::SHUTDOWN_TIMEOUT;
-    while alive() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    if alive() {
-        signal(rustix::process::Signal::KILL);
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    Ok(())
-}
-
-/// Whether `pid` still runs: an exited process its parent hasn't reaped yet (a zombie) doesn't.
-fn process_exists(pid: i32) -> bool {
-    if !rustix::process::Pid::from_raw(pid).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok()) {
-        return false;
-    }
-    Command::new("ps")
-        .args(["-o", "stat=", "-p", &pid.to_string()])
-        .output()
-        .map_or(true, |out| !String::from_utf8_lossy(&out.stdout).trim_start().starts_with('Z'))
-}
-
-/// Processes started as `openidea-server --daemon <socket> <build>`.
-fn daemon_pids(socket: &Path) -> Result<Vec<i32>, String> {
-    let out = Command::new("ps")
-        .args(["-axww", "-o", "pid=", "-o", "args="])
-        .output()
-        .map_err(|e| format!("cannot list processes: {e}"))?;
-    Ok(daemon_pids_in(&String::from_utf8_lossy(&out.stdout), &socket.to_string_lossy()))
-}
-
-fn daemon_pids_in(ps: &str, socket: &str) -> Vec<i32> {
-    ps.lines()
-        .filter_map(|line| {
-            let (pid, args) = line.trim_start().split_once(char::is_whitespace)?;
-            let mut words = args.split_whitespace().skip_while(|w| *w != "--daemon").skip(1);
-            (words.next() == Some(socket)).then(|| pid.parse().ok()).flatten()
-        })
-        .collect()
 }
 
 fn daemon_log_max_bytes() -> u64 {
@@ -502,66 +380,6 @@ fn read_log_tail(file: &mut File, offset: u64) -> String {
     text.trim().to_owned()
 }
 
-/// Copies `input` to `stream` and `stream` to `output`, returning promptly when either
-/// side closes.
-pub fn bridge(mut from_daemon: UnixStream, mut input: impl Read + Send + 'static, output: impl AsFd) -> io::Result<()> {
-    let mut to_daemon = from_daemon.try_clone()?;
-    to_daemon.set_write_timeout(Some(OUTPUT_TIMEOUT))?;
-    // stdout may be an SSH pipe whose reader has disappeared without closing
-    // the descriptor. A blocking write would prevent even stdin EOF from winning.
-    let flags = rustix::fs::fcntl_getfl(&output)?;
-    rustix::fs::fcntl_setfl(&output, flags | rustix::fs::OFlags::NONBLOCK)?;
-    let (eof_tx, eof_rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 16 * 1024];
-        loop {
-            match input.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if to_daemon.write_all(&buf[..n]).is_err() {
-                        break;
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
-            }
-        }
-        let _ = to_daemon.shutdown(Shutdown::Both);
-        let _ = eof_tx.send(());
-    });
-
-    let mut buf = [0u8; 16 * 1024];
-    'relay: loop {
-        let n = match from_daemon.read(&mut buf) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
-        };
-        let mut pending = &buf[..n];
-        let mut last_progress = Instant::now();
-        while !pending.is_empty() {
-            match rustix::io::write(&output, pending) {
-                Err(rustix::io::Errno::INTR) => continue,
-                Err(rustix::io::Errno::AGAIN) => {
-                    if last_progress.elapsed() >= OUTPUT_TIMEOUT || eof_rx.try_recv().is_ok() {
-                        break 'relay;
-                    }
-                    let wait = Timespec { tv_sec: 0, tv_nsec: 100_000_000 };
-                    let _ = poll(&mut [PollFd::new(&output, PollFlags::OUT)], Some(&wait));
-                }
-                Ok(0) | Err(_) => break 'relay,
-                Ok(n) => {
-                    pending = &pending[n..];
-                    last_progress = Instant::now();
-                }
-            }
-        }
-    }
-    let _ = rustix::fs::fcntl_setfl(&output, flags);
-    let _ = from_daemon.shutdown(Shutdown::Both);
-    Ok(())
-}
-
 /// The socket remains bound until cleanup finishes, so an attach can't start a
 /// replacement while the previous backend is still stopping its processes.
 pub async fn serve(
@@ -573,20 +391,8 @@ pub async fn serve(
     shutdown: CancellationToken,
     cleanup: impl Future<Output = ()>,
 ) -> io::Result<()> {
-    let start = || {
-        if let Some(parent) = socket_path.parent() {
-            ensure_private_dir(parent)?;
-        }
-        let terminate = signal(SignalKind::terminate())?;
-        let listener = tokio::net::UnixListener::bind(socket_path)?;
-        if let Err(e) = std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600)) {
-            let _ = std::fs::remove_file(socket_path);
-            return Err(e);
-        }
-        Ok((listener, terminate))
-    };
-    let (listener, mut terminate) = match start() {
-        Ok(started) => started,
+    let (listener, mut termination) = match platform::Listener::bind(socket_path).await {
+        Ok(bound) => bound,
         Err(e) => {
             cleanup.await;
             return Err(e);
@@ -596,6 +402,7 @@ pub async fn serve(
     enum Hello {
         Desktop(BuildId),
         Phone(String),
+        Stop,
     }
     host.automations.start(&host);
     let idle_policy = idle_policy();
@@ -610,18 +417,20 @@ pub async fn serve(
                 host.set_agent_shutdown_reason(ide_agent::AgentShutdownReason::BackendStop);
                 break Ok(());
             }
-            _ = terminate.recv() => {
+            _ = termination.requested() => {
                 host.set_agent_shutdown_reason(ide_agent::AgentShutdownReason::BackendUpgrade);
                 break Ok(());
             }
             accepted = listener.accept() => {
                 let mut stream = match accepted {
-                    Ok((stream, _)) => stream,
+                    Ok(stream) => stream,
                     Err(e) => break Err(e),
                 };
                 // One client that hasn't sent its build yet must not stop accepts.
+                let gate = listener.gate();
                 handshakes.spawn(async move {
                     let ready = async {
+                        gate.admit(&mut stream).await.ok()?;
                         let mut requested_build = [0; 16];
                         requested_build[0] = stream.read_u8().await.ok()?;
                         if requested_build[0] == PHONE_ATTACH {
@@ -630,6 +439,9 @@ pub async fn serve(
                             stream.write_u8(ide_pair::ssh::READY).await.ok()?;
                             stream.write_all(&nonce).await.ok()?;
                             return Some((stream, Hello::Phone(ide_pair::ssh::scope(nonce))));
+                        }
+                        if requested_build[0] == STOP {
+                            return Some((stream, Hello::Stop));
                         }
                         stream.read_exact(&mut requested_build[1..]).await.ok()?;
                         stream.writable().await.ok()?;
@@ -658,6 +470,10 @@ pub async fn serve(
                     Hello::Desktop(_) if matches!(stream.try_write(&[ATTACHED]), Ok(1)) => ClientKind::Pending,
                     Hello::Desktop(_) => continue,
                     Hello::Phone(scope) => ClientKind::Phone(scope),
+                    Hello::Stop => {
+                        host.set_agent_shutdown_reason(ide_agent::AgentShutdownReason::BackendUpgrade);
+                        break Ok(());
+                    }
                 };
                 let (reader, writer) = stream.into_split();
                 let (peer, generation) = rpc::connect_persistent(
@@ -696,7 +512,7 @@ pub async fn serve(
         let _ = tokio::time::timeout(HANDSHAKE_TIMEOUT, peer.flush()).await;
     }
     cleanup.await;
-    if let Err(e) = std::fs::remove_file(socket_path) {
+    if let Err(e) = listener.close() {
         tracing::warn!("cannot remove remote backend socket {}: {e}", socket_path.display());
     }
     for peer in peers {
@@ -755,9 +571,8 @@ fn has_live_work(host: &Host) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{daemon_log_backup, daemon_pids_in, rotate_daemon_log, wait_until_retired};
+    use super::{daemon_log_backup, rotate_daemon_log};
     use std::io::Write;
-    use std::os::unix::net::UnixStream;
 
     #[test]
     fn rotate_daemon_log_keeps_one_backup() {
@@ -775,29 +590,20 @@ mod tests {
         assert_eq!(std::fs::read(&log).unwrap(), b"after", "writes continue at the new end, without a hole");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_daemon_that_closed_before_the_wait_has_retired() {
-        let (mut stream, daemon) = UnixStream::pair().unwrap();
+        let (mut stream, daemon) = super::Stream::pair().unwrap();
         drop(daemon);
-        wait_until_retired(&mut stream).unwrap();
+        super::wait_until_retired(&mut stream).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_daemon_that_answered_more_before_closing_is_an_error() {
-        let (mut stream, mut daemon) = UnixStream::pair().unwrap();
+        let (mut stream, mut daemon) = super::Stream::pair().unwrap();
         daemon.write_all(b"x").unwrap();
         drop(daemon);
-        assert!(wait_until_retired(&mut stream).is_err());
-    }
-
-    #[test]
-    fn finds_the_daemon_of_a_socket_in_the_process_list() {
-        let ps = "    1 /sbin/init\n\
-                  581660 /root/.openidea/server/0.1.51/634a/openidea-server --daemon /root/.openidea/run/s-de2d.sock 634a\n\
-                  141712 /root/.openidea/server/0.1.53/e116/openidea-server --daemon /root/.openidea/run/s-a67f.sock e116\n\
-                  582484 /bin/bash --init-file /tmp/openidea-shell-integration-0.1.51/bash/openidea.bashrc -i\n\
-                  590000 grep --daemon /root/.openidea/run/s-de2d.sock.bak\n";
-        assert_eq!(daemon_pids_in(ps, "/root/.openidea/run/s-de2d.sock"), [581660]);
-        assert!(daemon_pids_in(ps, "/root/.openidea/run/s-none.sock").is_empty());
+        assert!(super::wait_until_retired(&mut stream).is_err());
     }
 }

@@ -55,6 +55,9 @@
   flex-direction: column;
 }
 .list {
+  /* A grid: as a block, WebKit can lay the rows out as if the scrollbar took no width. */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   --nav-child-row: calc(max(16px, 1.2em) + var(--space-0-5));
   --nav-child-list-padding: 5px;
   min-height: 0;
@@ -76,6 +79,25 @@
   color: var(--fg);
   line-height: 1.2;
   white-space: nowrap;
+}
+.sizer {
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+.fontProbe {
+  position: absolute;
+  width: max-content;
+}
+.fontProbe::before {
+  content: "Mm测";
+}
+.rows {
+  position: relative;
+}
+.rows > .row {
+  position: absolute;
+  inset-inline: 0;
 }
 .rowActive {
   background: var(--bg-list-selected);

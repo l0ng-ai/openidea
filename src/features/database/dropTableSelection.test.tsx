@@ -136,6 +136,14 @@ describe("Drop table/view multi-selection", () => {
     });
   });
 
+  it("names foreign tables in the batch label, and drops them together with tables", () => {
+    const remote = ["sales_targets", "monthly_totals"].map((name) => tableNode(name, { kind: "foreignTable" }));
+    expect(menuDrop(remote[0]!, remote)?.label).toBe("Drop 2 Foreign Tables…");
+    const mixed = menuDrop(t1, [t1, remote[0]!])!;
+    expect(mixed.disabled).toBe(false);
+    expect(mixed.label).toBe("Drop 2 Objects…");
+  });
+
   it("drops tables and views together, views first", async () => {
     const item = menuDrop(t1, [t1, v1, t2])!;
     expect(item.disabled).toBe(false);
@@ -221,6 +229,54 @@ describe("Drop table/view multi-selection", () => {
       expect(useDatabase.getState().dialog).toBeNull();
     },
   );
+});
+
+describe("DropDialog for one object", () => {
+  const column = { kind: "column", schema: "app", name: "orders", column: "state" } as const;
+
+  it("shows a failed drop in the dialog without a notification, and clears it on the next try", async () => {
+    let fail = true;
+    vi.spyOn(commands, "dbExecute").mockImplementation(async (_req, _id, statements) => ({
+      status: "ok",
+      data: statements.map((statement) =>
+        fail
+          ? { statement, result: null, error: "a check constraint uses state" }
+          : { statement, result: okResult(statement.text), error: null },
+      ),
+    }));
+    vi.spyOn(commands, "dbSchemas").mockResolvedValue({ status: "ok", data: ["app"] });
+    vi.spyOn(commands, "dbTables").mockResolvedValue({ status: "ok", data: [] });
+    useDatabase.setState({ dialog: { kind: "drop", id: "shop", objects: [column] } });
+    render(<ObjectDialogs />);
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("alter table app.orders drop column state");
+    expect(alert).toHaveTextContent("a check constraint uses state");
+    expect(notify).not.toHaveBeenCalled();
+
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(useDatabase.getState().dialog).toBeNull());
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("notifies when the dialog closed while the statement ran", async () => {
+    let finish = () => {};
+    vi.spyOn(commands, "dbExecute").mockImplementation(async (_req, _id, statements) => {
+      await new Promise<void>((resolve) => (finish = resolve));
+      return { status: "ok", data: [{ statement: statements[0]!, result: null, error: "in use" }] };
+    });
+    useDatabase.setState({ dialog: { kind: "drop", id: "shop", objects: [column] } });
+    render(<ObjectDialogs />);
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(commands.dbExecute).toHaveBeenCalled());
+    useDatabase.setState({ dialog: null });
+    finish();
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ level: "error", body: "in use" })),
+    );
+  });
 });
 
 describe("dropObjects and DropDialog batch execution", () => {

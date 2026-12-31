@@ -8,6 +8,54 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+/// The Podman CLI, including `podman.exe` on Windows.
+pub fn is_podman(cli: &Path) -> bool {
+    cli.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("podman"))
+}
+
+/// Docker provides its own init. Podman on Linux runs the separate `catatonit`, which may be
+/// missing: `--init` would then fail. A Podman machine has it.
+pub fn add_init(args: &mut Vec<String>, cli: &Path) {
+    let missing = || {
+        let folders = ["/usr/libexec/podman", "/usr/lib/podman", "/usr/local/libexec/podman", "/usr/local/lib/podman"];
+        !folders.iter().any(|dir| Path::new(dir).join("catatonit").is_file())
+            && crate::process::host_var_os("PATH")
+                .is_none_or(|path| crate::process::find_executable("catatonit", &path).is_none())
+    };
+    if !(cfg!(target_os = "linux") && is_podman(cli) && missing()) {
+        args.push("--init".into());
+    }
+}
+
+/// Match the Dev Containers CLI on Linux without relabelling files in the project.
+pub fn mount_project(args: &mut Vec<String>, cli: &Path, bind: String) {
+    if cfg!(target_os = "linux") && is_podman(cli) {
+        args.push("--security-opt=label=disable".into());
+    }
+    args.extend(["--volume".into(), bind]);
+}
+
+/// Rootless Podman needs the same user ID inside and outside to write to the bind mount, unless
+/// the user's own `options` choose the user or the mapping: root would no longer be the host user.
+pub fn add_user(args: &mut Vec<String>, cli: &Path, user: Option<(u32, u32)>, options: &[String]) {
+    if let Some((uid, gid)) = user {
+        if cfg!(target_os = "linux") && uid != 0 && is_podman(cli) {
+            // Compose lacks --userns. Root in a rootless container maps to the host user.
+            if args.first().is_some_and(|arg| arg == "compose") {
+                return;
+            }
+            let chosen = ["--user", "--userns", "--uidmap", "--gidmap", "--subuidname", "--subgidname", "--pod"];
+            let chosen = |o: &String| {
+                (o.starts_with("-u") && !o.starts_with("--")) || chosen.contains(&o.split('=').next().unwrap_or(o))
+            };
+            if !options.iter().any(chosen) {
+                args.push("--userns=keep-id".into());
+            }
+        }
+        args.extend(["--user".into(), format!("{uid}:{gid}")]);
+    }
+}
+
 /// One command, as the process layer runs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launched {
@@ -45,17 +93,16 @@ impl ContainerExec {
         user: Option<(u32, u32)>,
         env: BTreeMap<String, String>,
     ) -> Self {
+        let cli = cli.into();
         let mut run_args = Vec::new();
         if let Some(root) = root {
             let root = root.to_string_lossy();
-            run_args.extend(["--volume".to_owned(), format!("{root}:{root}")]);
+            mount_project(&mut run_args, Path::new(&cli), format!("{root}:{root}"));
         }
-        if let Some((uid, gid)) = user {
-            run_args.extend(["--user".to_owned(), format!("{uid}:{gid}")]);
-        }
+        add_user(&mut run_args, Path::new(&cli), user, run_options);
         // The toolchain's options last: they may add to what the mount needs.
         run_args.extend(run_options.iter().cloned());
-        ContainerExec { cli: cli.into(), run_args, image: image.into(), env }
+        ContainerExec { cli, run_args, image: image.into(), env }
     }
 
     /// `<cli> stop <container>` as a shell line, for a stop command that runs on this machine:
@@ -113,7 +160,7 @@ impl ContainerExec {
         let mut out: Vec<String> = ["run", "--rm"].map(String::from).to_vec();
         if init {
             // PID 1 reaps what the build leaves behind; a probe has nothing to reap.
-            out.push("--init".into());
+            add_init(&mut out, Path::new(&self.cli));
         }
         out.extend(self.run_args.iter().cloned());
         // After the toolchain's options: the folder and the program the build planned win.
@@ -190,6 +237,22 @@ mod tests {
         [("PATH".to_owned(), "/usr/local/bin:/usr/bin".to_owned()), ("CFLAGS".to_owned(), "-O1".to_owned())]
             .into_iter()
             .collect()
+    }
+
+    #[test]
+    fn podman_adjusts_the_project_mount_and_user_only_on_linux() {
+        let args =
+            |root| ContainerExec::new("podman.exe", root, "image", &[], Some((1000, 1000)), BTreeMap::new()).run_args;
+        assert!(!args(None).contains(&"--security-opt=label=disable".to_owned()));
+        let mounted = args(Some(Path::new("/w")));
+        for flag in ["--userns=keep-id", "--security-opt=label=disable"] {
+            assert_eq!(mounted.contains(&flag.to_owned()), cfg!(target_os = "linux"));
+        }
+        assert!(mounted.ends_with(&["--user".into(), "1000:1000".into()]));
+        for own in ["--user=root", "-u0", "--uidmap=+0:@1000:1", "--pod=dev"] {
+            let exec = ContainerExec::new("podman", None, "i", &[own.into()], Some((1000, 1000)), BTreeMap::new());
+            assert!(!exec.run_args.contains(&"--userns=keep-id".to_owned()), "{own}");
+        }
     }
 
     #[test]

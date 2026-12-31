@@ -483,10 +483,17 @@ fn read_message(path: &Path, config: &MessageConfig, prepared: bool) -> Option<S
         .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
         .unwrap_or(encoding_rs::UTF_8);
     let (text, _, _) = encoding.decode(&bytes);
-    let comment = config.comment.as_deref().filter(|prefix| !prefix.is_empty() && *prefix != "auto").unwrap_or("#");
+    let comment = match config.comment.as_deref() {
+        // Git chooses a prefix unused in the template. Prepared conflict messages already contain comments.
+        Some(prefix) if prefix.eq_ignore_ascii_case("auto") => prepared.then_some("#"),
+        None | Some("") => Some("#"),
+        other => other,
+    };
     let message = text
         .lines()
-        .filter(|line| !(line.starts_with(comment) || prepared && line.starts_with('\u{1}')))
+        .filter(|line| {
+            !(comment.is_some_and(|prefix| line.starts_with(prefix)) || prepared && line.starts_with('\u{1}'))
+        })
         .collect::<Vec<_>>()
         .join("\n");
     let message = message.trim();
@@ -510,6 +517,24 @@ mod tests {
         let output = Command::new("git").current_dir(root).args(args).output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
         assert!(String::from_utf8_lossy(&output.stdout).contains("CONFLICT"), "{args:?} did not conflict");
+    }
+
+    #[test]
+    fn automatic_comment_selection_preserves_hash_prefixed_template_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let template = tmp.path().join("template");
+        let text = "#123 Fix display\n\n; details\n# more";
+        fs::write(&template, text).unwrap();
+        for setting in ["auto", "AUTO"] {
+            let config = MessageConfig { comment: Some(setting.into()), ..Default::default() };
+            assert_eq!(read_message(&template, &config, false).as_deref(), Some(text));
+        }
+        assert_eq!(read_message(&template, &MessageConfig::default(), false).as_deref(), Some("; details"));
+
+        let config = MessageConfig { comment: Some("auto".into()), ..Default::default() };
+        let prepared = tmp.path().join("MERGE_MSG");
+        fs::write(&prepared, "Merge topic\n\n# Conflicts:\n#\tfile\n").unwrap();
+        assert_eq!(read_message(&prepared, &config, true).as_deref(), Some("Merge topic"));
     }
 
     #[test]

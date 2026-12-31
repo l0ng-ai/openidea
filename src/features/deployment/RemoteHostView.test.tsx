@@ -191,6 +191,23 @@ describe("Remote Host › server groups in the selector", () => {
   });
 });
 
+describe("Remote Host › server selector without groups", () => {
+  it("filters the flat list of servers and SSH hosts, and opens the match", async () => {
+    mocks.servers = [
+      { ...DEFAULT_DEPLOYMENT_SERVER, id: "staging", name: "Staging", rootPath: "/srv/www" },
+      { ...DEFAULT_DEPLOYMENT_SERVER, id: "production", name: "Production", rootPath: "/srv/www" },
+    ];
+    mocks.sshConfigs = [{ id: "box", name: "Box", host: "box.example" }];
+    render(<RemoteHostView />);
+    fireEvent.click(screen.getByRole("button", { name: "Deployment server" }));
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    await userEvent.type(screen.getByRole("textbox"), "prod");
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Production"]);
+    await userEvent.keyboard("{Enter}");
+    expect(useDeployment.getState().remoteServer).toBe("production");
+  });
+});
+
 describe("Remote Host › no default server", () => {
   const selector = () => screen.getByRole("button", { name: "Deployment server" });
 

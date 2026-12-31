@@ -87,6 +87,26 @@ describe("installReorderedTapClick", () => {
     expect(log.filter((l) => l.startsWith("click"))).toEqual(["click:1", "click:1"]);
   });
 
+  it("finishes a reordered tap whose press shares the release's timestamp", () => {
+    // WeType stamps the reordered tap's two halves at the same time step (issue #12101): the strict
+    // timestamp comparison alone misses it.
+    reversedTap(1393, 1393);
+    expect(log.filter((l) => l.startsWith("click"))).toEqual(["click:1"]);
+  });
+
+  it("leaves an equal-stamp press alone when the release closed a page-visible press", () => {
+    // A release that followed a press the page saw is an ordinary click: the next equal-stamp press is its own click.
+    el.dispatchEvent(ev("pointerdown", 10));
+    el.dispatchEvent(ev("mousedown", 10, { detail: 1 }));
+    el.dispatchEvent(ev("pointerup", 20));
+    el.dispatchEvent(ev("mouseup", 20));
+    el.dispatchEvent(ev("click", 20, { detail: 1 }));
+    el.dispatchEvent(ev("pointerdown", 20));
+    el.dispatchEvent(ev("mousedown", 20, { detail: 2 }));
+    vi.runAllTimers();
+    expect(log.filter((l) => l.startsWith("click"))).toEqual(["click:1"]);
+  });
+
   it("leaves a quick double-click alone when its second press shares the first release's timestamp", () => {
     // Fast input (automation, a quick double-click) stamps both at the same time step.
     el.dispatchEvent(ev("pointerdown", 5900.9));

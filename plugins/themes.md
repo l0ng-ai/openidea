@@ -85,6 +85,12 @@ manifest fields are described in [`plugins/README.md`](README.md).
   `--agent-chat-bubble-padding-x`/`-y` and `--agent-chat-code-padding-x`/`-y`
   set the gaps and padding around and inside messages. Their values in
   `tokens.css` are the built-in layout.
+- **Selected tab underline.** The selected tab is a rounded pill by default
+  (`--bg-tab-selected`, `--border-tab-selected` and their `-inactive` variants).
+  A theme that wants only a line under the selected tab, as classic IntelliJ
+  themes draw it, sets those background and border tokens to `transparent` and
+  `--tab-underline-selected` / `--tab-underline-selected-inactive` to the line
+  colour.
 
 ### Background image and glass surfaces
 
@@ -241,6 +247,7 @@ ship no `.icls` at all keep the built-in syntax colours.
 | `--bg-input`, `--bg-field` | `TextField.background` |
 | `--border` | `Borders.color` |
 | `--border-strong`, `--border-window` | `Component.borderColor`, `Borders.ContrastBorderColor` |
+| `--border-island` | `Island.borderColor` |
 | `--fg`, `--fg-emphasis` | `Label.foreground` |
 | `--fg-secondary`, `--fg-muted` | `Label.infoForeground`, `Component.infoForeground` |
 | `--fg-subtle`, `--fg-faint` | `Label.disabledForeground` |
@@ -386,7 +393,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-319 themeable tokens: 152 in the UI theme file, 167 in the editor colour scheme file.
+323 themeable tokens: 155 in the UI theme file, 168 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -414,6 +421,7 @@ a token.
 | `--border-popup` | `#33353b` | `#d1d3d9` |
 | `--border-strong` | `#40434a` | `#d1d3d9` |
 | `--border-window` | `#40434a` | `#d1d3d9` |
+| `--border-island` | `transparent` | `transparent` |
 | `--control-off` | `#5f6269` | `#c3c5cb` |
 
 ### Text (UI theme)
@@ -513,6 +521,7 @@ a token.
 |---|---|---|
 | `--syn-keyword` | `#cf8e6d` | `#0033b3` |
 | `--syn-string` | `#6aab73` | `#067d17` |
+| `--syn-yaml-value` | `var(--fg-editor)` | `var(--fg-editor)` |
 | `--syn-type` | `#bcbec4` | `#000000` |
 | `--syn-function` | `#56a8f5` | `#00627a` |
 | `--syn-function-call` | `#bcbec4` | `#080808` |
@@ -740,6 +749,8 @@ a token.
 | `--border-tab-selected` | `#2e4d89` | `#a7c5ff` |
 | `--bg-tab-selected-inactive` | `#26282c` | `#e9eaee` |
 | `--border-tab-selected-inactive` | `#40434a` | `#d1d3d9` |
+| `--tab-underline-selected` | `transparent` | `transparent` |
+| `--tab-underline-selected-inactive` | `transparent` | `transparent` |
 | `--bg-tab-hover` | `#ffffff17` | `#00000012` |
 | `--border-editor-tabs` | `#26282c` | `#e9eaee` |
 | `--bg-tree-selected` | `#2a4371` | `#d0dffe` |

@@ -90,6 +90,13 @@ describe("Find in Files search context and history", () => {
     expect(describeQuery(q, "/p")).toBe("'x' in Project, except comments");
   });
 
+  it("sends includeExcluded only when the ignored-files toggle is on (#13778)", () => {
+    const base = useFindPopup.getState();
+    expect(buildQuery(base, { kind: "project" }, 0)).not.toHaveProperty("includeExcluded");
+    const q = buildQuery({ ...base, pattern: "x", includeExcluded: true }, { kind: "project" }, 0);
+    expect(q.includeExcluded).toBe(true);
+  });
+
   it("remembers recent strings per field, newest first and unique", () => {
     localStorage.clear();
     rememberFindString("find", "a");

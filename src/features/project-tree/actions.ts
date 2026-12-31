@@ -1,11 +1,12 @@
 /** Actions of the project view (Find Action, keymap, other features via `executeAction`). */
-import { activeEditor, focusedCellEditor, libraryNavigationOrigin } from "@/editor/api";
+import { activeEditor, focusedCellEditor, isLibraryPath, libraryNavigationOrigin } from "@/editor/api";
 import { executeAction, getAction, registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { call, commands } from "@/platform/ipc";
 import { FILE_COLOR_NAMES } from "@/platform/fileColors";
 import { archiveContainerPath, canRevealInFileManager, revealInFileManagerLabel } from "@/platform/fileManager";
 import { dirname, useProject } from "@/platform/project";
+import { isArchivePath } from "@/platform/paths";
 import { isUntitledUri, isVirtualUri } from "@/platform/virtualDocs";
 import { showContextMenu, type MenuItem } from "@/ui";
 import {
@@ -65,6 +66,7 @@ import {
   expandAll,
   expandSelected,
   hasVisibleSelection,
+  isReadOnlyPath,
   isUnavailablePath,
   modeAvailable,
   modeShows,
@@ -104,6 +106,7 @@ function nodesFrom(arg: unknown): ProjectNode[] {
       ignored: false,
       excluded: false,
       symlink: false,
+      ...(isReadOnlyPath(p) && { readOnly: true }),
     };
   });
 }
@@ -158,6 +161,14 @@ const NESTED_CLASS_MARKER = "\u0000class:";
 
 function owningProjectViewContext(ctx: Record<string, unknown>): boolean {
   return !ctx.toolWindowFocus || ctx.activeToolWindow === "project";
+}
+
+/**
+ * `contextTarget` for the copy actions. They also keep the tree's selection while the navigation bar
+ * still shows it, e.g. when Search Everywhere was opened from the tree with its toolbar button.
+ */
+function copyTarget(arg: unknown): unknown {
+  return owningProjectViewContext(getContext()) && projectViewContextLead() ? arg : contextTarget(arg);
 }
 
 /** Filesystem target of a selected Project view key for Select In (excludes placeholders, virtual folders and bare groups). */
@@ -226,9 +237,7 @@ export function selectInTargets(path: string, dir?: boolean): MenuItem[] {
     ...(getAction("navigate.navigationBar") && navBarPath === path
       ? [{ kind: "action" as const, action: "navigate.navigationBar", label: "Navigation Bar" }]
       : []),
-    ...(canRevealInFileManager()
-      ? [{ label: revealLabel(), icon: "external-link", run: () => void revealInFinder(nodesFrom(path)) }]
-      : []),
+    ...(canRevealInFileManager() ? [{ label: revealLabel(), run: () => void revealInFinder(nodesFrom(path)) }] : []),
     ...(getAction("terminal.openAt") && terminalDir
       ? [{ label: "Terminal", icon: "terminal", run: () => void delegate("terminal.openAt", terminalDir) }]
       : []),
@@ -242,8 +251,9 @@ export function selectInTargets(path: string, dir?: boolean): MenuItem[] {
 export function showNewPopupForEditor(orRoot = false): boolean {
   const editor = activeEditor();
   const path = editor && !editor.ctx.virtual ? editor.ctx.path : null;
+  if (path && (isLibraryPath(path) || isArchivePath(path) || isReadOnlyPath(path))) return false;
   const directory = path ? dirname(path) : orRoot ? (useProject.getState().project?.root ?? null) : null;
-  if (!directory) return false;
+  if (!directory || isReadOnlyPath(directory)) return false;
   const coords = path ? editor!.view.coordsAtPos(editor!.view.state.selection.main.head) : null;
   const at = coords
     ? { x: coords.left, y: coords.bottom + 2 }
@@ -313,7 +323,7 @@ export function registerProjectActions(): () => void {
     when: "projectOpen || textEditorActive",
     keyWhen: FOCUS,
     keywords: ["path", "clipboard"],
-    run: ({ arg }) => copyPaths(kind, nodesFrom(arg)),
+    run: ({ arg }) => copyPaths(kind, nodesFrom(copyTarget(arg))),
   });
 
   const toggles: Action[] = OPTION_LABELS.map(([key, label]) => ({
@@ -437,9 +447,11 @@ export function registerProjectActions(): () => void {
         // in an editor (where Generate does not apply) it opens for the file's directory.
         if (arg === undefined && ctx[FOCUS] && showNewPopup()) return;
         if (arg === undefined && ctx.editorFocus && showNewPopupForEditor()) return;
+        const folder = folderFrom(arg);
+        if (!folder || isReadOnlyPath(folder)) return;
         // No focus request: the inline editor takes focus itself.
         showProjectView(false);
-        return beginNew("file", folderFrom(arg));
+        return beginNew("file", folder);
       },
     },
     {
@@ -463,8 +475,10 @@ export function registerProjectActions(): () => void {
       hidden: true,
       when: OPEN,
       run: ({ arg }) => {
+        const folder = folderFrom(arg);
+        if (!folder || isReadOnlyPath(folder)) return;
         showProjectView(false);
-        return beginNew("file", folderFrom(arg));
+        return beginNew("file", folder);
       },
     },
     {
@@ -475,9 +489,11 @@ export function registerProjectActions(): () => void {
       when: OPEN,
       keywords: ["create", "folder", "directory"],
       run: ({ arg }) => {
+        const folder = folderFrom(arg);
+        if (!folder || isReadOnlyPath(folder)) return;
         // No focus request: the inline editor takes focus itself.
         showProjectView(false);
-        return beginNew("dir", folderFrom(arg));
+        return beginNew("dir", folder);
       },
     },
     {
@@ -489,7 +505,7 @@ export function registerProjectActions(): () => void {
         // F4 / ⌘↓ on a module folder opens its settings instead.
         const nodes = selectedNodes();
         const only = nodes.length === 1 ? nodes[0]! : null;
-        if (only && isModuleNode(only)) void executeAction("project.openModuleSettings", only.path);
+        if (only && isModuleNode(only) && !only.menuPath) void executeAction("project.openModuleSettings", only.path);
         else openSelection();
       },
     },
@@ -521,7 +537,6 @@ export function registerProjectActions(): () => void {
       id: "project.rename",
       title: "Rename File…",
       category: "Project View",
-      icon: "edit",
       // Also from editor tabs and Find Action (the active file); ⇧F6 only in the project view.
       when: OPEN,
       keyWhen: FOCUS,
@@ -664,13 +679,12 @@ export function registerProjectActions(): () => void {
       when: OPEN,
       keyWhen: FOCUS,
       keywords: ["fqn", "qualified name", "clipboard"],
-      run: ({ arg }) => copyReferences(nodesFrom(arg)),
+      run: ({ arg }) => copyReferences(nodesFrom(copyTarget(arg))),
     },
     {
       id: "project.revealInFinder",
       title: revealInFileManagerLabel(),
       category: "Project View",
-      icon: "external-link",
       when: OPEN,
       keywords: ["show in explorer", "open in finder"],
       run: ({ arg }) => revealInFinder(nodesFrom(contextTarget(arg))),
@@ -690,7 +704,6 @@ export function registerProjectActions(): () => void {
       id: "project.openWithAssociatedApp",
       title: "Open in Associated Application",
       category: "Project View",
-      icon: "external-link",
       when: OPEN,
       keywords: ["open with", "default application", "system application", "external"],
       run: ({ arg }) => void openWithAssociatedApp(nodesFrom(contextTarget(arg))),
@@ -710,7 +723,6 @@ export function registerProjectActions(): () => void {
       id: "project.findInFolder",
       title: "Find in Folder…",
       category: "Project View",
-      icon: "search",
       when: OPEN,
       run: ({ arg }) => {
         const dir = folderFrom(arg);
@@ -742,6 +754,7 @@ export function registerProjectActions(): () => void {
     {
       id: "project.reformatCode",
       title: "Reformat Code",
+      icon: "reformat-code",
       category: "Project View",
       hidden: true,
       when: FOCUS,
@@ -755,7 +768,8 @@ export function registerProjectActions(): () => void {
       when: FOCUS,
       run: ({ arg }) => {
         const node = nodesFrom(arg)[0];
-        if (node && !node.dir) delegate("code.optimizeImportsFile", { path: node.path });
+        if (node && !node.dir && !node.readOnly && !isReadOnlyPath(node.path))
+          delegate("code.optimizeImportsFile", { path: node.path });
       },
     },
     {

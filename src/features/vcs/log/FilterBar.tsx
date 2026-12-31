@@ -1,3 +1,4 @@
+import { lazyFunction } from "@/platform/lazyFunction";
 import { tx, txPart } from "@/platform/i18n";
 import { useFormFactor } from "@/platform/formFactor";
 import { getAction, isActionEnabled } from "@/platform/actions";
@@ -31,11 +32,12 @@ import {
 import { authorLabel, relTo } from "../model";
 import { branchesByRepo } from "../multiRoot";
 import { LogPathsEditor, chooseLogPaths } from "../PathFilterDialog";
-import { openExternalLog } from "../RevisionBrowser";
 import { currentRepo, repoName, useVcs, useVcsKind } from "../store";
 import { useDropdownMenu, useLogRepositories, useReadOnlyLog } from "./logHooks";
 import { fetchLogUsers, groupLogUsers, knownLogUsers } from "./logUsers";
 import { toggle } from "./shared";
+
+const openExternalLog = lazyFunction(() => import("../RevisionBrowser"), "openExternalLog");
 
 // --- filters ----------------------------------------------------------------
 

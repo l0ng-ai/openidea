@@ -5,8 +5,8 @@ import clsx from "clsx";
 import { memo } from "react";
 import { formatLatencyMs, summarizeProcessEntries, type TurnUsageTarget } from "../observabilityModel";
 import styles from "../Session.module.css";
-import { formatDuration } from "../conversation";
-import { runDuration, summarizeWork, workParts, type WorkSummary } from "../timeline";
+import { formatClockTooltip, formatDuration, formatSentAt } from "../conversation";
+import { runDuration, runTimeRange, summarizeWork, workParts, type WorkSummary } from "../timeline";
 import { liveTool, sameRow, type ProcessRow, type ToolEntryData } from "./conversationRows";
 import { Fold } from "./Folds";
 import { commandTitle, type RowTask, samePropsExcept, shortTitle } from "./shared";
@@ -101,6 +101,8 @@ export const ProcessRun = memo(function ProcessRun({
   const work = summarizeWork(rawEntries);
   const usage = summarizeProcessEntries(rawEntries);
   const elapsed = runDuration(rawEntries);
+  const timeRange = runTimeRange(rawEntries);
+  const clockTooltip = timeRange ? formatClockTooltip(timeRange.startMs, timeRange.endMs) : undefined;
   const { added, removed } = work;
   const working = busy && row.entries.some(({ index }) => index === lastIndex);
   const parts = workSummaryText(work, tx, toolCount, hasPlan);
@@ -200,6 +202,15 @@ export const ProcessRun = memo(function ProcessRun({
           {added > 0 && <span className={styles.added}>+{added}</span>}
           {removed > 0 && <span className={styles.removed}>−{removed}</span>}
           {current && <span className={clsx(styles.processCurrent, styles.shimmer)}>{current}</span>}
+          {!working && !live && timeRange && (
+            <time
+              className={styles.processTime}
+              dateTime={new Date(timeRange.startMs).toISOString()}
+              {...tooltipAttrs(clockTooltip, undefined, true)}
+            >
+              {formatSentAt(timeRange.startMs)}
+            </time>
+          )}
         </summary>
       }
     >
@@ -215,6 +226,7 @@ export const ProcessRun = memo(function ProcessRun({
                 sessionKey={sessionKey}
                 entryIndex={index}
                 text={entry.text}
+                startedMs={entry.startedMs ?? null}
                 took={thinking?.get(index) ?? null}
                 working={busy && index === lastIndex}
                 onDiagramDrawn={onDiagramDrawn}

@@ -202,7 +202,9 @@ export function PushInspectionBanner({ inspection, forceAllowed, onUpdate, onSho
   const text = missing.length
     ? fetchFailed
       ? tx("Could not fetch the remote commits.")
-      : tx("Fetch the remote commits before pushing.")
+      : single
+        ? tx`"${destination}" has new commits that were not fetched.`
+        : tx("The selected destinations have new commits that were not fetched.")
     : single
       ? count === 1
         ? tx`"${destination}" has one commit outside the push source.`
@@ -214,9 +216,9 @@ export function PushInspectionBanner({ inspection, forceAllowed, onUpdate, onSho
         {text}
         {!missing.length && forceAllowed && <> {tx("Force Push replaces these commits.")}</>}
       </span>
-      {fetchFailed && (
+      {missing.length > 0 && (
         <button type="button" className={styles.linkButton} disabled={fetching} onClick={() => void fetch()}>
-          {tx("Retry Fetch")}
+          {fetchFailed ? tx("Retry Fetch") : tx("Fetch")}
         </button>
       )}
       {!missing.length && (

@@ -150,7 +150,7 @@ describe("vcs.rollback targets", () => {
     const unregister = registerVcsActions();
     try {
       useVcs.setState({ status, root: "/r", roots: ["/r"] });
-      setCommitDialogSelection({ paths: ["/r/src/main.tsx"], keys: ["k"] });
+      setCommitDialogSelection({ paths: ["/r/src/main.tsx"], keys: ["k"], unstagedPaths: [] });
       focusDialogTree();
       await getAction("vcs.rollback")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
       expect(mocks.showDialog).toHaveBeenCalledWith([status[1]]);
@@ -163,7 +163,7 @@ describe("vcs.rollback targets", () => {
     const unregister = registerVcsActions();
     try {
       useVcs.setState({ status, root: "/r", roots: ["/r"] });
-      setCommitDialogSelection({ paths: [], keys: [] });
+      setCommitDialogSelection({ paths: [], keys: [], unstagedPaths: [] });
       focusDialogTree();
       await getAction("vcs.rollback")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
       expect(mocks.showDialog).not.toHaveBeenCalled();
@@ -176,7 +176,7 @@ describe("vcs.rollback targets", () => {
     const unregister = registerVcsActions();
     try {
       useVcs.setState({ status, root: "/r", roots: ["/r"] });
-      setCommitDialogSelection({ paths: ["/r/src/main.tsx"], keys: ["k"] });
+      setCommitDialogSelection({ paths: ["/r/src/main.tsx"], keys: ["k"], unstagedPaths: [] });
       focusDialogTree();
       const message = document.createElement("textarea");
       document.body.append(message);

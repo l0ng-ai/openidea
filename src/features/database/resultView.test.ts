@@ -15,6 +15,8 @@ import {
 } from "./model";
 import { dropSql } from "./objects";
 import {
+  ALL_ROWS,
+  ALL_ROWS_CHUNK,
   aggregates,
   cellMatcher,
   findCells,
@@ -498,6 +500,32 @@ describe("result pages", () => {
   it("slices the rows of a page from a fetch of every row up to it", () => {
     expect(pageFetch(0, 500)).toEqual({ maxRows: 500, skip: 0 });
     expect(pageFetch(2, 100)).toEqual({ maxRows: 100, skip: 200 });
+  });
+
+  it("shows every loaded row as one page in All mode", () => {
+    expect(pageWindow({ page: 0, pageSize: ALL_ROWS, rows: 1500, hasMore: true, total: null })).toEqual({
+      first: 1,
+      last: 1500,
+      total: null,
+      lastPage: null,
+    });
+    expect(pageWindow({ page: 0, pageSize: ALL_ROWS, rows: 800000, hasMore: false, total: 800000 })).toEqual({
+      first: 1,
+      last: 800000,
+      total: 800000,
+      lastPage: 0,
+    });
+    expect(pageWindow({ page: 0, pageSize: ALL_ROWS, rows: 0, hasMore: false, total: 0 })).toEqual({
+      first: 0,
+      last: 0,
+      total: 0,
+      lastPage: 0,
+    });
+  });
+
+  it("fetches All results in progressive chunks rather than an unbounded page", () => {
+    expect(pageFetch(0, ALL_ROWS)).toEqual({ maxRows: ALL_ROWS_CHUNK, skip: 0 });
+    expect(pageFetch(2, ALL_ROWS)).toEqual({ maxRows: ALL_ROWS_CHUNK, skip: 2 * ALL_ROWS_CHUNK });
   });
 });
 

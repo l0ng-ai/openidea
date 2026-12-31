@@ -25,6 +25,16 @@ describe("Copy string concatenation text to the clipboard", () => {
     expect(at(`class X { String f(int n) { return "a" +| n; } }`)?.text).toBe("a?");
   });
 
+  it("skips comments before the operator and inside parenthesized operands", () => {
+    expect(at(`class X { String s = "a|" /* first */ /* second */ + "b" + "c"; }`)).toEqual({
+      concatenation: true,
+      text: "abc",
+    });
+    expect(at(`class X { String s = "a" // first line\n + "b|"; }`)?.text).toBe("a\nb");
+    expect(at(`class X { String s = "a|" + (/* label */ "b"); }`)?.text).toBe("ab");
+    expect(at(`class X { boolean b = "a" /* + */ == s|; }`)).toBeNull();
+  });
+
   it("keeps the lines of a concatenation split over lines", () => {
     const code = [
       "class X {",
@@ -64,6 +74,7 @@ describe("Java string values", () => {
     );
     expect(textBlockValue('"""\n    a\n  b"""')).toBe("  a\nb");
     expect(textBlockValue('"""\n  one \\\n  two\\s\n  """')).toBe("one two \n");
+    expect(textBlockValue('"""\n\u3000\u3000a\u3000\n\u3000\u3000b\u00a0"""')).toBe("a\nb\u00a0");
   });
 
   it("interprets escapes", () => {

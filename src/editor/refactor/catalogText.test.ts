@@ -13,6 +13,13 @@ describe("why a refactoring cannot run", () => {
     expect([...new Set(untranslated)]).toEqual([]);
   });
 
+  it("translates the Invert Boolean caret and selection reasons in Chinese", async () => {
+    await setLocale("zh");
+    const r = refactoring("invertBoolean");
+    expect(txTemplate(cannotPerform(r.reason(false)))).toBe("无法执行重构。光标应位于布尔变量、参数、属性或方法上");
+    expect(txTemplate(cannotPerform(r.reason(true)))).toBe("无法执行重构。所选代码应包含布尔变量、参数、属性或方法");
+  });
+
   it("keeps the server's and the error's own words inside the sentence", async () => {
     await setLocale("zh");
     const reason = tx(refactoring("extractConstant").reason(true));

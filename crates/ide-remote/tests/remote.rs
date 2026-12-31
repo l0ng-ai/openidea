@@ -44,7 +44,7 @@ async fn env_throttled(
         port: Some(port),
         user: "dev".into(),
         auth: SshAuth::Password,
-        key_file: String::new(),
+        ..Default::default()
     };
     let session = match Session::connect(&target, Some("secret"), &files).await {
         Err(ide_ssh::ConnectError::UnknownHostKey(k)) => {
@@ -373,7 +373,15 @@ async fn uploads_compares_syncs_and_downloads() {
     let settings = DeploymentSettings::default();
     let map = Mappings::new(&server, &env.project, "/srv");
     let exclude = Excludes::new(&settings, &server, "/srv");
-    let d = Deployment { fs: &fs, map: &map, exclude: &exclude, preserve_time: true, cancel: CancellationToken::new() };
+    let d = Deployment {
+        fs: &fs,
+        map: &map,
+        exclude: &exclude,
+        preserve_time: true,
+        writes: None,
+        versions: None,
+        cancel: CancellationToken::new(),
+    };
 
     let report = d.upload(std::slice::from_ref(&env.project), &mut no_progress()).await;
     assert_eq!((report.files, report.errors.len()), (2, 0), "{report:?}");
@@ -406,12 +414,21 @@ async fn uploads_compares_syncs_and_downloads() {
     assert!(env.server_root.join("srv/app/src/new.py").is_file());
     assert!(!env.server_root.join("srv/app/remote.txt").exists());
     assert_eq!(std::fs::read_to_string(env.project.join("README.md")).unwrap(), "# changed on the server, longer\n");
+    let time = |file: std::path::PathBuf| ide_ssh::sftp::mtime_of(&file).unwrap();
+    assert_eq!(time(env.project.join("README.md")), time(env.server_root.join("srv/app/README.md")));
 
     // Download a folder, then delete it remotely.
     std::fs::remove_dir_all(env.project.join("src")).unwrap();
+    let file = std::fs::File::options().write(true).open(env.server_root.join("srv/app/src/main.py")).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000)).unwrap();
     let report = d.download(&[env.project.join("src")], &mut no_progress()).await;
     assert_eq!((report.files, report.errors.len()), (2, 0), "{report:?}");
-    assert!(env.project.join("src/main.py").is_file());
+    assert_eq!(time(env.project.join("src/main.py")), 1_600_000_000);
+    let again =
+        Deployment { preserve_time: false, writes: None, versions: None, cancel: CancellationToken::new(), ..d };
+    assert_eq!(again.download(&[env.project.join("src/main.py")], &mut no_progress()).await.files, 1);
+    assert!(time(env.project.join("src/main.py")) > 1_600_000_000, "the option is off");
+    let d = Deployment { preserve_time: true, ..again };
     let report = d.delete_remote(&[env.project.join("src")]).await;
     assert_eq!(report.files, 1);
     assert!(!env.server_root.join("srv/app/src").exists());
@@ -471,8 +488,15 @@ async fn compares_with_one_find_over_ssh_and_falls_back_to_listing_folders() {
     for shell in [true, false] {
         let fs = RemoteFs::new(env.session.sftp().await.unwrap());
         let fs = if shell { fs.with_shell(env.session.clone()) } else { fs };
-        let d =
-            Deployment { fs: &fs, map: &map, exclude: &exclude, preserve_time: true, cancel: CancellationToken::new() };
+        let d = Deployment {
+            fs: &fs,
+            map: &map,
+            exclude: &exclude,
+            preserve_time: true,
+            writes: None,
+            versions: None,
+            cancel: CancellationToken::new(),
+        };
         let before = calls.load(std::sync::atomic::Ordering::SeqCst);
         if shell {
             assert_eq!(d.push_changes(&env.project, &mut no_progress()).await.unwrap().files, 2);
@@ -573,7 +597,15 @@ impl Mapped {
     }
 
     fn deployment<'a>(&'a self, fs: &'a RemoteFs, cancel: CancellationToken) -> Deployment<'a> {
-        Deployment { fs, map: &self.map, exclude: &self.exclude, preserve_time: true, cancel }
+        Deployment {
+            fs,
+            map: &self.map,
+            exclude: &self.exclude,
+            preserve_time: true,
+            writes: None,
+            versions: None,
+            cancel,
+        }
     }
 }
 

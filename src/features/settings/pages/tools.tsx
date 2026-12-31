@@ -9,8 +9,10 @@ import { useSettingFocus } from "../components/settingFocus";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { quotePath } from "@/platform/commandLine";
+import { compileOutputFilter } from "@/platform/outputFilters";
 import { choosePath } from "@/platform/choosePath";
 import { commands, isTauri } from "@/platform/ipc";
+import { hostOs, useRemote } from "@/platform/remote";
 import {
   DEFAULT_EXTERNAL_TOOL,
   EXTERNAL_TOOL_MACROS,
@@ -18,7 +20,17 @@ import {
   type ExternalToolValid,
 } from "@/platform/workflowSettings";
 import { Button, Checkbox, IconButton, Input, Menu, type SelectOption, T } from "@/ui";
-import { FormGroup, NumberInput, Row, SearchLabel, Section, Select, SettingSelect, Toggle } from "../components/Form";
+import {
+  FormGroup,
+  GlobListEditor,
+  NumberInput,
+  Row,
+  SearchLabel,
+  Section,
+  Select,
+  SettingSelect,
+  Toggle,
+} from "../components/Form";
 import { useLabelMatch, usePageContext, useSetting, useSettingsFormFor } from "../components/context";
 import { selectPage, setQuery } from "../model/staging";
 import { MirrorPrefixRow } from "./DownloadSources";
@@ -34,6 +46,12 @@ import { DEFAULT_SETTINGS } from "../model/schema";
 import { updateWebSettings, useWebSettings } from "@/features/web/settings";
 
 export const TOOLS_GROUP = "Tools";
+
+const COMPLETION_POPUP_OPTIONS = [
+  { value: "parameters", label: "Only for parameters" },
+  { value: "always", label: "Always" },
+  { value: "never", label: "Never" },
+];
 
 const SEND_KEY_OPTIONS = [
   { value: "enter", label: "Enter" },
@@ -125,6 +143,12 @@ function StartDirectoryRow() {
   );
 }
 
+/** The placeholder is the name an empty field gives new tabs (`defaultTabBase` of the terminal). */
+function TabNameRow() {
+  const host = useRemote((s) => s.session?.host);
+  return <TerminalTextSetting k="terminal.tabName" label="Default Tab name" placeholder={host || "Local"} />;
+}
+
 const ENV_COLUMNS = [
   { key: "name", title: "Name", placeholder: "NAME", mono: true },
   { key: "value", title: "Value", placeholder: "value", mono: true },
@@ -152,6 +176,7 @@ function ShellPathRow() {
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
   const id = useId();
+  const windows = hostOs() === "windows";
   useEffect(() => {
     if (!isTauri()) return;
     void commands.termDefaultShell().then(setDetected, () => undefined);
@@ -159,7 +184,7 @@ function ShellPathRow() {
   }, []);
   const browse = async () => {
     const path = await choosePath({ directory: false, title: "Shell Path" });
-    if (path) set(quotePath(path));
+    if (path) set(quotePath(path, windows));
   };
   return (
     <Row
@@ -205,8 +230,8 @@ function ShellPathRow() {
           id: p,
           verbatim: true,
           label: p,
-          checked: quotePath(p) === value,
-          run: () => set(quotePath(p)),
+          checked: quotePath(p, windows) === value,
+          run: () => set(quotePath(p, windows)),
         }))}
       />
     </Row>
@@ -294,6 +319,12 @@ function TerminalOptions() {
           }
         />
       </div>
+      <SettingSelect
+        k="terminal.completionPopup"
+        label="Show completion popup automatically"
+        hint="In bash, zsh and fish with shell integration. The Basic Completion shortcut opens it at any time."
+        options={COMPLETION_POPUP_OPTIONS}
+      />
       <SettingSelect
         k="terminal.maxFps"
         label="Maximum refresh rate"
@@ -718,6 +749,8 @@ function ExternalToolsEditor() {
   const advancedMatch = useLabelMatch("Advanced options");
   const synchronizeMatch = useLabelMatch("Synchronize files after execution");
   const consoleMatch = useLabelMatch("Open console for tool output");
+  const filtersMatch = useLabelMatch("Output filters");
+  const invalidFilters = current?.outputFilters.filter((f) => !compileOutputFilter(f)) ?? [];
 
   const update = (patch: Partial<ExternalToolValid>) => {
     if (!current) return;
@@ -778,7 +811,11 @@ function ExternalToolsEditor() {
               role="option"
               aria-selected={t.id === selected}
               className={clsx(styles.toolRow, t.id === selected && styles.toolRowSelected)}
-              onMouseDown={() => setSelected(t.id)}
+              onMouseDown={() => {
+                // Save an output filter still being typed: its field goes away with the tool.
+                if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+                setSelected(t.id);
+              }}
             >
               <Checkbox
                 aria-label={tx`Enable ${t.name}`}
@@ -834,7 +871,10 @@ function ExternalToolsEditor() {
               placeholder="$ProjectFileDir$"
             />
           </Section>
-          <details className={styles.toolOptions} open={advancedMatch || synchronizeMatch || consoleMatch || undefined}>
+          <details
+            className={styles.toolOptions}
+            open={advancedMatch || synchronizeMatch || consoleMatch || filtersMatch || undefined}
+          >
             <summary>
               <SearchLabel text="Advanced options" />
             </summary>
@@ -849,6 +889,29 @@ function ExternalToolsEditor() {
                 onChange={(openConsole) => update({ openConsole })}
                 label="Open console for tool output"
               />
+              <Row
+                label="Output filters"
+                stacked
+                hint={
+                  <>
+                    {tx(
+                      "Regular expressions with $FILE_PATH$, $LINE$ and $COLUMN$. Matching output becomes a link to the file.",
+                    )}
+                    {invalidFilters.length > 0 && (
+                      <span className={styles.error}> {tx`Invalid pattern: ${invalidFilters.join(", ")}`}</span>
+                    )}
+                  </>
+                }
+              >
+                <GlobListEditor
+                  key={current.id}
+                  value={current.outputFilters}
+                  onChange={(outputFilters) => update({ outputFilters })}
+                  placeholder="$FILE_PATH$:$LINE$:$COLUMN$.*"
+                  aria-label="Output filters"
+                  fullWidth
+                />
+              </Row>
             </FormGroup>
           </details>
         </>
@@ -955,11 +1018,7 @@ export const TOOLS_PAGES: PageSpec[] = [
         title: "Application Settings",
         options: [
           { kind: "custom", label: "Shell path", component: ShellPathRow },
-          {
-            kind: "custom",
-            label: "Default Tab name",
-            component: () => <TerminalTextSetting k="terminal.tabName" label="Default Tab name" placeholder="Local" />,
-          },
+          { kind: "custom", label: "Default Tab name", component: TabNameRow },
           {
             kind: "select",
             key: "terminal.appTitleAsTabName",
@@ -1116,6 +1175,17 @@ export const TOOLS_PAGES: PageSpec[] = [
         ],
       },
       {
+        title: "Review",
+        options: [
+          {
+            kind: "toggle",
+            key: "agents.reviewEdits",
+            label: "Review edits in the editor",
+            hint: "Highlights the agent's edits so you can keep or undo each one; the agent doesn't wait for you. Works in modes that approve everything, and in Accept edits in Claude Code and Auto Edit in Gemini CLI. Modes that ask before each write are left out: you have already approved the edit.",
+          },
+        ],
+      },
+      {
         title: "Sending",
         options: [
           { kind: "select", key: "agents.sendWith", label: "Send messages with", options: SEND_KEY_OPTIONS },
@@ -1266,6 +1336,7 @@ export const TOOLS_PAGES: PageSpec[] = [
               "Advanced options",
               "Synchronize files after execution",
               "Open console for tool output",
+              "Output filters",
             ],
             component: ExternalToolsEditor,
           },

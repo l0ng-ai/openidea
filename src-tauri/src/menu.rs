@@ -1017,6 +1017,7 @@ mod tests {
                 "window.previous",
                 "window.toggleFullScreen",
                 "view.toggleTheme",
+                "view.togglePresentationMode",
                 "editor.toggleZen",
                 "view.toggleZenMode",
                 "view.toggleToolbar",
@@ -1425,6 +1426,12 @@ mod tests {
         assert_eq!(checked(&on, "view.toggleStatusBar"), Some(false));
         assert_eq!(checked(&on, "view.zoomIn"), None, "plain items stay plain");
         assert_eq!(changed_menus(&render_bar(&entries, &base, &[]), &render_bar(&entries, &on, &[])), ["view"]);
+
+        assert_eq!(checked(&base, "file.togglePowerSave"), Some(false));
+        let mut power_save = base.clone();
+        power_save.checked = vec!["file.togglePowerSave".into()];
+        assert_eq!(checked(&power_save, "file.togglePowerSave"), Some(true));
+        assert_eq!(changed_menus(&render_bar(&entries, &base, &[]), &render_bar(&entries, &power_save, &[])), ["file"]);
     }
 
     #[test]
@@ -1573,6 +1580,7 @@ mod tests {
                     DYNAMIC_TOOL_WINDOWS,
                     DYNAMIC_STATUS_BAR_WIDGETS,
                     DYNAMIC_FLUTTER_BUILD,
+                    DYNAMIC_ANDROID_BUILD,
                     DYNAMIC_XCODE_BUILD,
                     DYNAMIC_CMAKE_BUILD,
                     DYNAMIC_PLUGIN_TOOLS,

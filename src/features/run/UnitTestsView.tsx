@@ -92,7 +92,7 @@ export function UnitTestsView() {
       { kind: "separator" },
       {
         label: "Jump to Source",
-        icon: "external-link",
+        icon: "edit-source",
         shortcut: "F4",
         disabled: node.path.length < 3,
         run: () => void jumpToTest(node),

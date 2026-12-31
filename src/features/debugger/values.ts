@@ -44,11 +44,25 @@ export function inlineValue(value: string, max = 60): string {
   return flat.length > max ? flat.slice(0, max - 1) + "…" : flat;
 }
 
-/** Identifier occurrences in a line, keeping UTF-16 offsets after masking quoted literals. */
-export function identifierOccurrences(text: string): { name: string; offset: number }[] {
+/**
+ * Identifier occurrences in a line, keeping UTF-16 offsets after masking quoted literals.
+ * `quotes` tells whether the quote at an offset can open a literal (not the one of `'static` or `don't`).
+ */
+export function identifierOccurrences(
+  text: string,
+  quotes: (offset: number) => boolean = () => true,
+): { name: string; offset: number }[] {
   // Skip string literal contents roughly so `"total"` doesn't count.
-  const code = text.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, (literal) => " ".repeat(literal.length));
-  return [...code.matchAll(/[A-Za-z_$][\w$]*/g)].map((m) => ({ name: m[0], offset: m.index }));
+  const literal = /(["'`])(?:\\.|(?!\1).)*\1/y;
+  let code = "";
+  for (const { index } of text.matchAll(/["'`]/g)) {
+    if (index < code.length || !quotes(index)) continue;
+    literal.lastIndex = index;
+    const m = literal.exec(text);
+    if (m) code += text.slice(code.length, index) + " ".repeat(m[0].length);
+  }
+  code += text.slice(code.length);
+  return [...code.matchAll(/[\p{L}_$][\p{L}\p{M}\p{N}_$]*/gu)].map((m) => ({ name: m[0], offset: m.index }));
 }
 
 /** Identifiers in a line of code (for matching inline values). */
@@ -65,6 +79,67 @@ const INDEX = /^\[?\d+\]?$/;
 export function sortVariables<T extends { name: string }>(vars: readonly T[]): T[] {
   if (vars.every((v) => INDEX.test(v.name))) return [...vars];
   return [...vars].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+}
+
+const NULL_VALUE = /^(?:null|nil|nullptr|<nil>|<null>)$/;
+const ZERO_POINTER = /^0x0+$/;
+// `Order *`, `Order *const`, `void (*)(int)`.
+const POINTER_TYPE = /\*(?:\s*(?:const|volatile|restrict|__restrict))*\s*$|\(\*\)\s*\(/;
+// A type whose number-named children are keys: `dict`, `HashMap`, `Dictionary<int, string>`, `Object`.
+const KEYED_TYPE = /(?:dict|dictionary|map|hash|object)$/i;
+const BRACKETED_INDEX = /^\[\d+(?:,\s*\d+)*\]$/;
+
+interface ElementNode {
+  name: string;
+  value: string;
+  typeName: string | null;
+  /** Type of the object that holds the row. */
+  ownerType: string | null;
+}
+
+/** Tells elements of a `type` value from entries of a map, whose number keys some debuggers show like indexes. */
+function elementTest(type: string | null, rows: readonly ElementNode[]): (name: string) => boolean {
+  const t = type?.trim().replace(/^[*&]+/, "") ?? "";
+  // `MoreItemsRange`: debugpy's group of a list's items from 100 on.
+  const array = !t.startsWith("map[") && /^\[|\]$|^(?:Array|MoreItemsRange)$/.test(t);
+  if (!array && (t.startsWith("map[") || KEYED_TYPE.test(t.replace(/<.*/s, "").trim()))) return () => false;
+  // Without brackets, a list's rows count from 0; other numbers are the keys of a map type not known here.
+  const counted = array || (!!t && rows.filter((n) => /^\d+$/.test(n.name)).every((n, i) => Number(n.name) === i));
+  return (name) => BRACKETED_INDEX.test(name) || (counted && /^\d+$/.test(name));
+}
+
+/** `error(*main.MyErr)`: a Go interface with a value in it, which isn't nil even if the value is a nil pointer. */
+function isFilledInterface(type: string): boolean {
+  if (!type.endsWith(")")) return false;
+  let open = type.length - 1;
+  for (let depth = 1; depth > 0 && open > 0;) {
+    open--;
+    if (type[open] === ")") depth++;
+    else if (type[open] === "(") depth--;
+  }
+  // Not the parameters or the results of a function type.
+  return !/(?:^|\W)func$|\s$|^$/.test(type.slice(0, open));
+}
+
+const withoutPackagePaths = (type: string) => type.replace(/(?:[\w.%@~-]+\/)+/g, "");
+
+function isNull({ value, typeName }: ElementNode): boolean {
+  if (NULL_VALUE.test(value)) return true;
+  if (!typeName) return false;
+  if (value === "None") return typeName === "NoneType";
+  if (ZERO_POINTER.test(value)) return POINTER_TYPE.test(typeName);
+  // Delve puts the type first, with its package path cut short: `*order.Order nil`.
+  return (
+    value.endsWith(" nil") &&
+    !isFilledInterface(typeName) &&
+    withoutPackagePaths(value.slice(0, -4)) === withoutPackagePaths(typeName)
+  );
+}
+
+/** Data Views › "Hide null elements in arrays and collections": the rows of one object without them. */
+export function withoutNullElements<T extends ElementNode>(rows: readonly T[]): T[] {
+  const isElement = elementTest(rows[0]?.ownerType ?? null, rows);
+  return rows.filter((n) => !(isElement(n.name) && isNull(n)));
 }
 
 /** How a variable's type and value read in the Variables view: the braced label before the value, then the value. */

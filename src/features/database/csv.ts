@@ -8,13 +8,16 @@ export const isCsvPath = (path: string) => /\.(csv|tsv)$/i.test(path);
 
 const DELIMITERS = [",", ";", "\t", "|"];
 /** Enough lines to judge by, cut where a quoted field may run on. */
-const SAMPLE = 64 * 1024;
+export const DELIMITER_SAMPLE_CHARS = 64 * 1024;
 const NUMBER = /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?%?$/i;
 
 /** Tab for `.tsv`; for `.csv` the candidate that splits the first lines into the most equal, widest rows. */
 export function detectDelimiter(text: string, path: string): string {
   if (/\.tsv$/i.test(path)) return "\t";
-  const cut = text.length > SAMPLE ? text.slice(0, text.lastIndexOf("\n", SAMPLE) + 1 || SAMPLE) : text;
+  const cut =
+    text.length > DELIMITER_SAMPLE_CHARS
+      ? text.slice(0, text.lastIndexOf("\n", DELIMITER_SAMPLE_CHARS) + 1 || DELIMITER_SAMPLE_CHARS)
+      : text;
   let best = { delimiter: ",", score: 0 };
   for (const delimiter of DELIMITERS) {
     const rows = parseDelimited(cut, delimiter).filter((r) => r.length > 1 || r[0] !== "");

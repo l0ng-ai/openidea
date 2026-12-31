@@ -89,7 +89,7 @@ describe("Git plugin branch menus", () => {
       const local = { ...remote, name: branch.name, remote: false, current: true };
       const menu = mergedBranchMenu(local, branch, [first, second, svn], branch.name, [
         { repo: first, branch: local },
-        { repo: second, branch: { ...local, name: "another-branch" } },
+        { repo: second, branch: local },
       ]);
       const item = menu.find((i) => i.kind === "action" && i.action === id);
       resolveMenuItems(item ? [item] : [])[0]?.run?.();
@@ -280,7 +280,7 @@ describe("Git plugin commit log menus (git.log.context)", () => {
   });
 });
 
-it("opens a Compare tool window tab for the named Git repository", () => {
+it("opens a Compare tool window tab for the named Git repository", async () => {
   useVcs.setState({ roots: [first, second, svn], repo: first, kinds: { [svn]: "subversion" } });
   mockWindows("main");
   const off = provideRevisionComparisonService(openGitRevisionComparison);
@@ -288,8 +288,8 @@ it("opens a Compare tool window tab for the named Git repository", () => {
     const left = "a".repeat(40);
     const right = "b".repeat(40);
     openRevisionComparison({ repository: second, left, right, leftLabel: "Merge base" });
+    await vi.waitFor(() => expect(useCompareTool.getState().tabs).toHaveLength(1));
     const { tabs, activeId } = useCompareTool.getState();
-    expect(tabs).toHaveLength(1);
     expect(tabs[0]).toMatchObject({
       id: activeId,
       repo: second,

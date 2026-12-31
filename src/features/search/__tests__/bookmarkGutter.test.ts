@@ -94,6 +94,14 @@ describe("bookmark gutter edits", () => {
     expect(useBookmarks.getState().items).toEqual([first]);
   });
 
+  it("keeps two bookmarks of one line, which a rename can leave", async () => {
+    const both = [bookmark(1, "two", { mnemonic: "1" }), bookmark(1, "two", { mnemonic: "2", created: 9 })];
+    const v = editor("one\ntwo", both);
+    v.dispatch({ changes: { from: 0, insert: "new\n" } });
+    await Promise.resolve();
+    expect(useBookmarks.getState().items).toEqual(both.map((b) => ({ ...b, line: 2 })));
+  });
+
   it("publishes a deletion once when the edit is mirrored in another view", async () => {
     const survivor = bookmark(2, "survive", { mnemonic: "3", description: "Review this", list: "custom" });
     const v = editor("first\nremove\nsurvive", [bookmark(1, "remove"), survivor]);

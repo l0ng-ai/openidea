@@ -225,6 +225,14 @@ describe("appearance & behavior settings", () => {
     expect(validateAppearanceExtras({ smoothScrolling: "off" }).smoothScrolling).toBe(true);
   });
 
+  it("keeps the mouse wheel speed at 100% by default and within 10–400%", () => {
+    expect(validateAppearanceExtras({}).mouseWheelSpeed).toBe(100);
+    expect(validateAppearanceExtras({ mouseWheelSpeed: 50 }).mouseWheelSpeed).toBe(50);
+    expect(validateAppearanceExtras({ mouseWheelSpeed: 0 }).mouseWheelSpeed).toBe(10);
+    expect(validateAppearanceExtras({ mouseWheelSpeed: 900 }).mouseWheelSpeed).toBe(400);
+    expect(validateAppearanceExtras({ mouseWheelSpeed: "fast" }).mouseWheelSpeed).toBe(100);
+  });
+
   it("opens Settings in a separate window unless turned off", () => {
     expect(validateAppearanceExtras({}).settingsInSeparateWindow).toBe(true);
     expect(validateAppearanceExtras({ settingsInSeparateWindow: false }).settingsInSeparateWindow).toBe(false);
@@ -286,12 +294,15 @@ describe("appearance & behavior settings", () => {
       validateNotifications({
         groups: { vcs: { display: "weird", log: false } },
         sound: 1,
+        agentSounds: { finished: "rising", input: "siren" },
       }),
     ).toEqual({
       balloons: true,
       sound: false,
+      agentSounds: { finished: "rising", input: "none", failed: "none" },
       systemNotifications: true,
       flashTaskbarOnAgentRequest: true,
+      showAgentTasksOnAppIcon: true,
       terminalCompletion: "longRunning",
       terminalThresholdSeconds: 10,
       groups: { vcs: { display: "balloon", log: false } },

@@ -22,6 +22,7 @@ pub mod env;
 pub mod flutter;
 pub mod fs;
 pub mod github;
+pub mod go_playground;
 pub mod heap;
 pub mod history;
 pub mod host_metrics;
@@ -29,6 +30,7 @@ pub mod http;
 pub mod ios;
 pub mod java;
 pub mod jvm_icons;
+pub(crate) mod library_classes;
 pub(crate) mod library_files;
 pub mod lsp;
 pub mod maven_placeholder;
@@ -50,6 +52,7 @@ pub mod settings_sync;
 pub mod spell;
 pub mod ssh;
 pub mod stream_trace;
+pub mod string_keys;
 pub mod svn;
 pub mod syntax;
 pub mod term;
@@ -112,6 +115,7 @@ ide_command::domains!(
     flutter: crate::ops::flutter,
     fs: crate::ops::fs,
     github: crate::ops::github,
+    go_playground: crate::ops::go_playground,
     heap: crate::ops::heap,
     history: crate::ops::history,
     host_metrics: crate::ops::host_metrics,

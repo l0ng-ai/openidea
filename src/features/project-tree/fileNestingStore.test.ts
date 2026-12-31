@@ -96,6 +96,19 @@ describe("file nesting in the Project view", () => {
     expect(demoLabels()).not.toContain("handler.go");
   });
 
+  it("nests a new file that matches a * rule", async () => {
+    await loadDemo();
+    setFileNestingConfig({ enabled: true, rules: [{ parent: ".tsx", child: ".*.tsx" }] });
+    fs.nodes.set("/p/demo/Button.tablet.stories.tsx", { kind: "file", size: 1 });
+    await applyFsChange({ created: ["/p/demo/Button.tablet.stories.tsx"], modified: [], removed: [] });
+    expect(demoLabels()).not.toContain("Button.tablet.stories.tsx");
+    expect(
+      currentModel()
+        .children.get("/p/demo/Button.tsx")!
+        .map((n) => n.label),
+    ).toEqual(["Button.tablet.stories.tsx", "Button.test.tsx"]);
+  });
+
   it("persists the switch and rules across sessions", () => {
     setFileNestingConfig({ enabled: true, rules: DEFAULT_FILE_NESTING_RULES });
     const stored = JSON.parse(localStorage.getItem("openidea.projectTree.fileNesting")!);

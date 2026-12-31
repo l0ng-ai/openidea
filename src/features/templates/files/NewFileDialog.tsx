@@ -1,6 +1,5 @@
 /** "New ▸ <template>" dialog: template chooser, then name + kind (IDEA's New Class dialog). */
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { create } from "zustand";
 import clsx from "clsx";
 import { relativePath, useProject } from "@/platform/project";
 import { isImeKey } from "@/platform/ime";
@@ -12,25 +11,20 @@ import { availableFileTemplates, useFileTemplates } from "./store";
 import { templateIcon } from "./icon";
 import styles from "./NewFileDialog.module.css";
 import { tx, txPart, VerbatimTextContext } from "@/platform/i18n";
-
-interface Request {
-  directory: string;
-  templateId?: string;
-  /** Prefilled name (e.g. Go to Test › Create New Test…). */
-  name?: string;
-  /** Preselected kind id. */
-  kindId?: string;
-  /** An ad-hoc template contributed by another feature (New › HTTP Request). */
-  template?: FileTemplate;
-}
-
-const useNewFile = create<{ request: Request | null; seq: number }>(() => ({ request: null, seq: 0 }));
-
-export function openNewFileDialog(r: Request) {
-  useNewFile.setState((s) => ({ request: r, seq: s.seq + 1 }));
-}
+import { useNewFile } from "./newFileState";
 
 const close = () => useNewFile.setState({ request: null });
+
+/** Both layouts use the same module template, including any user edits. */
+function withModuleLayout(template: FileTemplate): FileTemplate {
+  if (template.id !== "rust") return template;
+  const kinds = template.kinds.flatMap((kind) =>
+    kind.id === "module" && (kind.extension ?? template.extension) === "rs"
+      ? [kind, { ...kind, id: "module-dir", label: "Module (mod.rs)" }]
+      : kind,
+  );
+  return { ...template, kinds };
+}
 
 export function NewFileDialogHost() {
   const { request, seq } = useNewFile();
@@ -45,7 +39,7 @@ export function NewFileDialogHost() {
     return (
       <NameStep
         key={`${seq}:${template.id}`}
-        template={template}
+        template={withModuleLayout(template)}
         directory={request.directory}
         initialName={request.name ?? template.defaultName}
         initialKind={request.kindId}
@@ -146,7 +140,7 @@ function NameStep({
   const [pkg, setPkg] = useState("");
   const root = useProject((s) => s.project?.root ?? "");
   const effective = withKind(template, template.kinds[kind]);
-  const plan = planFile(effective, directory, name);
+  const plan = planFile(effective, directory, name, template.kinds[kind]?.id);
   const packageStyle = packageStyleFor(effective);
 
   useEffect(() => {
@@ -186,6 +180,7 @@ function NameStep({
         values,
         () => !active.current,
       );
+      if (!created && active.current) close();
     } catch (e) {
       if (created) {
         notifications().notify({

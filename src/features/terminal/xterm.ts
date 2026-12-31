@@ -1,13 +1,45 @@
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { Terminal, type ITerminalInitOnlyOptions, type ITerminalOptions } from "@xterm/xterm";
 import { createFontProbeCanvas } from "@/platform/fonts";
+import { reducedMotion } from "@/platform/motion";
+import { usePlatform } from "@/platform/platformInfo";
+
+/** Milliseconds; the duration VS Code uses for its terminal. */
+const WHEEL_SCROLL_MS = 125;
+/** Milliseconds without output before the wheel is animated. */
+const QUIET_MS = 1000;
 
 export function createXterm(options: ITerminalOptions & ITerminalInitOnlyOptions): Terminal {
   const term = new Terminal({ ...options, allowProposedApi: true });
   term.loadAddon(new Unicode11Addon());
   term.unicode.activeVersion = "11";
   measureOnConnectedCanvases(term);
+  animateWheel(term);
   return term;
+}
+
+/**
+ * Animates mouse wheel scrolling on Windows, where other panes scroll that way; xterm itself leaves
+ * trackpads out. The option also covers keys and search results, so it is only set for the wheel event.
+ * New output stops xterm's animation where it is, so while output arrives the wheel scrolls at once.
+ */
+function animateWheel(term: Terminal) {
+  let lastOutput = -Infinity;
+  const open = term.open.bind(term);
+  term.open = (parent) => {
+    open(parent);
+    term.onWriteParsed(() => (lastOutput = performance.now()));
+    term.element?.addEventListener(
+      "wheel",
+      () => {
+        if (usePlatform.getState().os !== "windows" || reducedMotion()) return;
+        if (performance.now() - lastOutput < QUIET_MS) return;
+        term.options.smoothScrollDuration = WHEEL_SCROLL_MS;
+        setTimeout(() => (term.options.smoothScrollDuration = 0));
+      },
+      { capture: true, passive: true },
+    );
+  };
 }
 
 /**

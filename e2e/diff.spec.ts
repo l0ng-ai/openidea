@@ -415,8 +415,9 @@ test.describe("soft wrapping", () => {
         });
       await expect.poll(topLine).toBeGreaterThan(80);
       const before = await topLine();
-      await toolbar(page).getByRole("button", { name: "Settings", exact: true }).click();
-      const checkbox = page.getByRole("menuitemcheckbox", { name: "Use Soft Wraps", exact: true });
+      await toolbar(page).getByRole("button", { name: "Diff Options", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Appearance", exact: true }).click();
+      const checkbox = page.getByRole("menuitemcheckbox", { name: "Soft-Wrap", exact: true });
       await expect(checkbox).toHaveAttribute("aria-checked", "false");
       await checkbox.click();
       await expect(page.locator(".cm-lineWrapping")).toHaveCount(count);

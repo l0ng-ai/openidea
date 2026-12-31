@@ -209,6 +209,7 @@ enum PgReadOnly {
 #[derive(Clone)]
 struct PostgresOptions {
     connection: PgConnectOptions,
+    pgpass: Option<Arc<crate::pgpass::PgLogin>>,
     read_only: PgReadOnly,
     local_settings: Arc<[String]>,
 }
@@ -217,8 +218,23 @@ const PG_READ_ONLY_HINT: &str = "Read-only requires the pooler to track default_
     For PgBouncer, check track_extra_parameters.";
 
 impl PostgresOptions {
+    async fn login(&self) -> Result<PgConnection, sqlx::Error> {
+        let Some(login) = &self.pgpass else {
+            return self.connection.connect().await;
+        };
+        let password = login.password().await.map_err(|e| sqlx::Error::Configuration(e.message.into()))?;
+        login.check().await.map_err(|e| sqlx::Error::Configuration(e.message.into()))?;
+        // Never keep a resolved password in pool options or return server-supplied login errors.
+        self.connection
+            .clone()
+            .password(&password)
+            .connect()
+            .await
+            .map_err(|_| sqlx::Error::Configuration("PostgreSQL password file login failed".into()))
+    }
+
     async fn connect(&self) -> Result<PgConnection, sqlx::Error> {
-        let mut conn = self.connection.connect().await?;
+        let mut conn = self.login().await?;
         // A pooler can silently discard startup options. Check before giving the startup script a connection.
         self.verify_read_only(&mut conn).await?;
         Ok(conn)
@@ -269,7 +285,14 @@ fn postgres_read_only_hint(read_only: bool, code: Option<&str>, message: &str) -
     }
 }
 
-fn postgres_connect_error(error: sqlx::Error, read_only: bool) -> IdeError {
+fn postgres_connect_error(error: sqlx::Error, read_only: bool, missing_password: bool) -> IdeError {
+    if missing_password
+        && error.as_database_error().is_some_and(|db| matches!(db.code().as_deref(), Some("28P01" | "28000")))
+    {
+        let mut error = db_err(error);
+        error.message.push_str(". Enter a password or choose PostgreSQL password file in the data source.");
+        return error;
+    }
     let hint =
         error.as_database_error().and_then(|db| postgres_read_only_hint(read_only, db.code().as_deref(), db.message()));
     let mut error = db_err(error);
@@ -305,6 +328,12 @@ async fn initialize_postgres(
         return Ok(path);
     }
     Ok(path.map(|v| format!("SET search_path TO {v}")))
+}
+
+/// The character set statements and results are sent in, and the session's collation.
+fn mysql_names(charset: Option<&str>, collation: Option<&str>) -> String {
+    let names = format!("SET NAMES {}", charset.unwrap_or("utf8mb4"));
+    collation.map_or(names.clone(), |collation| format!("{names} COLLATE {collation}"))
 }
 
 async fn initialize_mysql(
@@ -413,6 +442,7 @@ pub enum Pool {
     Jdbc(Box<crate::jdbc::JdbcPool>),
     Oracle(crate::oracle::OraclePool),
     Snowflake(crate::snowflake::SnowflakePool),
+    Mongo(Arc<crate::mongo::MongoPool>),
 }
 
 /// Some servers and proxies (e.g. Aliyun RDS for MySQL 5.6) advertise `CLIENT_DEPRECATE_EOF` but
@@ -584,10 +614,13 @@ fn tiberius_cell(cell: &tiberius::ColumnData<'_>, ty: tiberius::ColumnType) -> O
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
+    // A table rather than `format!`: a page of blobs would allocate a string per byte.
+    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
     let mut s = String::with_capacity(2 + bytes.len() * 2);
     s.push_str("0x");
-    for b in bytes {
-        s.push_str(&format!("{b:02X}"));
+    for &b in bytes {
+        s.push(DIGITS[usize::from(b >> 4)] as char);
+        s.push(DIGITS[usize::from(b & 0x0F)] as char);
     }
     s
 }
@@ -816,6 +849,318 @@ pub(crate) fn cursor_statement(sql: &str) -> bool {
     looks_like_query(sql) && !context_may_change(sql)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadOnly {
+    Query,
+    SqlitePragma,
+}
+
+/// Whether re-running `sql` only reads, using the same lexical rules as the client's
+/// `isReadOnlyQuery` (comments, literals and quoted identifiers are skipped).
+pub(crate) fn read_only_query(sql: &str, driver: DbDriver) -> bool {
+    read_only_kind(sql, driver).is_some()
+}
+
+/// Whether `sql` is a SQLite metadata PRAGMA from the read-only whitelist.
+pub(crate) fn sqlite_read_only_pragma(sql: &str) -> bool {
+    read_only_kind(sql, DbDriver::Sqlite) == Some(ReadOnly::SqlitePragma)
+}
+
+fn read_only_kind(sql: &str, driver: DbDriver) -> Option<ReadOnly> {
+    if driver == DbDriver::Mysql && crate::split::mysql_guard(sql).is_err() {
+        return None;
+    }
+    let statements = crate::split::split(sql, driver);
+    if statements.len() != 1 {
+        return None;
+    }
+    let chars: Vec<char> = statements[0].text.chars().collect();
+    let mut i = 0;
+    let mut first: Option<String> = None;
+    let mut words: Vec<String> = Vec::new();
+    let mut has_equals = false;
+    let mut dots: Vec<usize> = Vec::new();
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        let next = chars.get(i + 1).copied();
+        if c == '-' && next == Some('-') && (driver != DbDriver::Mysql || mysql_dash_comment(chars.get(i + 2).copied()))
+        {
+            i = skip_line_comment(&chars, i + 2);
+            continue;
+        }
+        if c == '#' && driver == DbDriver::Mysql {
+            i = skip_line_comment(&chars, i + 1);
+            continue;
+        }
+        if c == '/' && next == Some('/') && driver == DbDriver::Snowflake {
+            i = skip_line_comment(&chars, i + 2);
+            continue;
+        }
+        if c == '/' && next == Some('*') {
+            i = skip_block_comment(&chars, i + 2, matches!(driver, DbDriver::Postgres | DbDriver::SqlServer));
+            continue;
+        }
+        if c == '$'
+            && driver == DbDriver::Postgres
+            && let Some(end) = dollar_quote_end(&chars, i)
+        {
+            first.as_ref()?;
+            i = end;
+            continue;
+        }
+        if c == '$' && driver == DbDriver::Snowflake && next == Some('$') {
+            first.as_ref()?;
+            i = find_pair(&chars, i + 2, '$', '$').unwrap_or(chars.len());
+            continue;
+        }
+        if (c == 'E' || c == 'e') && driver == DbDriver::Postgres && next == Some('\'') {
+            first.as_ref()?;
+            i = skip_quoted(&chars, i + 1, '\'', true);
+            continue;
+        }
+        if c == '\'' || c == '"' {
+            first.as_ref()?;
+            let backslash = matches!(driver, DbDriver::Mysql | DbDriver::Clickhouse)
+                || (c == '\'' && driver == DbDriver::Snowflake);
+            i = skip_quoted(&chars, i, c, backslash);
+            continue;
+        }
+        if c == '`' && matches!(driver, DbDriver::Mysql | DbDriver::Clickhouse | DbDriver::Sqlite) {
+            first.as_ref()?;
+            i = skip_quoted(&chars, i, '`', driver == DbDriver::Clickhouse);
+            continue;
+        }
+        if c == '[' && matches!(driver, DbDriver::Sqlite | DbDriver::SqlServer) {
+            first.as_ref()?;
+            i = skip_bracket(&chars, i, driver == DbDriver::SqlServer);
+            continue;
+        }
+        if c == '@' && driver == DbDriver::Snowflake && next.is_some_and(is_stage_start) {
+            first.as_ref()?;
+            i = skip_stage(&chars, i);
+            continue;
+        }
+        if c == '(' {
+            i += 1;
+            continue;
+        }
+        if matches!(c, '?' | ':' | '@')
+            && next.is_some_and(|n| n.is_alphabetic() || n == '_')
+            && !(c == ':' && i.checked_sub(1).and_then(|p| chars.get(p)) == Some(&':'))
+        {
+            // A bound parameter's name is not a SQL word (the client lexer reads it as one token).
+            first.as_ref()?;
+            i += 1;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '$') {
+                i += 1;
+            }
+            continue;
+        }
+        if c.is_alphabetic() || c == '_' {
+            let start = i;
+            i += 1;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '$') {
+                i += 1;
+            }
+            if driver == DbDriver::Snowflake && location_follows(&chars, i) {
+                i = skip_stage(&chars, i);
+                first.as_ref()?;
+                continue;
+            }
+            let word: String = chars[start..i].iter().collect::<String>().to_ascii_uppercase();
+            if first.is_none() {
+                first = Some(word.clone());
+            }
+            words.push(word);
+            continue;
+        }
+        first.as_ref()?;
+        if c == '=' {
+            has_equals = true;
+        } else if c == '.' {
+            dots.push(words.len());
+        }
+        i += 1;
+    }
+    let first = first?;
+    let forbidden = words.iter().any(|word| {
+        matches!(
+            word.as_str(),
+            "INSERT"
+                | "UPDATE"
+                | "DELETE"
+                | "MERGE"
+                | "INTO"
+                | "NEXTVAL"
+                | "SETVAL"
+                | "SET_CONFIG"
+                | "CALL"
+                | "EXEC"
+                | "EXECUTE"
+        ) || (driver == DbDriver::Snowflake
+            && (word.starts_with("SYSTEM$") || word == "LAST_QUERY_ID" || word == "RESULT_SCAN"))
+    });
+    if first == "PRAGMA" {
+        if driver != DbDriver::Sqlite || has_equals || forbidden {
+            return None;
+        }
+        let name = if dots.contains(&2) { words.get(2) } else { words.get(1) };
+        return name.filter(|name| sqlite_pragma_is_read_only(name)).map(|_| ReadOnly::SqlitePragma);
+    }
+    let allowed =
+        matches!(first.as_str(), "SELECT" | "WITH" | "VALUES" | "TABLE" | "SHOW" | "DESCRIBE" | "DESC" | "EXPLAIN")
+            || (driver == DbDriver::Snowflake && matches!(first.as_str(), "LIST" | "LS"));
+    (allowed && !forbidden).then_some(ReadOnly::Query)
+}
+
+/// SQLite pragmas that only inspect the database, never change settings or write.
+fn sqlite_pragma_is_read_only(name: &str) -> bool {
+    matches!(
+        name,
+        "TABLE_INFO"
+            | "TABLE_XINFO"
+            | "TABLE_LIST"
+            | "INDEX_LIST"
+            | "INDEX_INFO"
+            | "INDEX_XINFO"
+            | "FOREIGN_KEY_LIST"
+            | "FOREIGN_KEY_CHECK"
+            | "DATABASE_LIST"
+            | "COLLATION_LIST"
+            | "FUNCTION_LIST"
+            | "MODULE_LIST"
+            | "PRAGMA_LIST"
+            | "COMPILE_OPTIONS"
+            | "INTEGRITY_CHECK"
+            | "QUICK_CHECK"
+            | "STATS"
+            | "PAGE_COUNT"
+            | "FREELIST_COUNT"
+    )
+}
+
+fn mysql_dash_comment(next: Option<char>) -> bool {
+    next.is_none_or(|c| c == ' ' || c.is_ascii_control())
+}
+
+fn is_stage_start(c: char) -> bool {
+    c.is_alphabetic() || matches!(c, '_' | '~' | '%' | '"')
+}
+
+fn skip_line_comment(chars: &[char], mut i: usize) -> usize {
+    while i < chars.len() && chars[i] != '\n' {
+        i += 1;
+    }
+    i
+}
+
+fn skip_block_comment(chars: &[char], mut i: usize, nested: bool) -> usize {
+    let mut depth = 1usize;
+    while i < chars.len() {
+        if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+            i += 2;
+            depth -= 1;
+            if depth == 0 {
+                return i;
+            }
+        } else if nested && chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+            depth += 1;
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    i
+}
+
+fn skip_quoted(chars: &[char], start: usize, close: char, backslash: bool) -> usize {
+    let mut i = start + 1;
+    while i < chars.len() {
+        if backslash && chars[i] == '\\' {
+            i += 2;
+        } else if chars[i] == close {
+            if chars.get(i + 1) == Some(&close) {
+                i += 2;
+            } else {
+                return i + 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    chars.len()
+}
+
+fn skip_bracket(chars: &[char], start: usize, doubled: bool) -> usize {
+    let mut i = start + 1;
+    while i < chars.len() {
+        if chars[i] == ']' {
+            if doubled && chars.get(i + 1) == Some(&']') {
+                i += 2;
+            } else {
+                return i + 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    chars.len()
+}
+
+fn dollar_quote_end(chars: &[char], start: usize) -> Option<usize> {
+    let mut i = start + 1;
+    if chars.get(i) == Some(&'$') {
+        return find_pair(chars, i + 1, '$', '$');
+    }
+    let first = *chars.get(i)?;
+    if !(first.is_alphabetic() || first == '_') {
+        return None;
+    }
+    i += 1;
+    while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+        i += 1;
+    }
+    if chars.get(i) != Some(&'$') {
+        return None;
+    }
+    let tag_len = i + 1 - start;
+    let tag: Vec<char> = chars[start..start + tag_len].to_vec();
+    let mut j = i + 1;
+    while j + tag_len <= chars.len() {
+        if chars[j..j + tag_len].iter().copied().eq(tag.iter().copied()) {
+            return Some(j + tag_len);
+        }
+        j += 1;
+    }
+    Some(chars.len())
+}
+
+fn find_pair(chars: &[char], start: usize, first: char, second: char) -> Option<usize> {
+    let mut i = start;
+    while i + 1 < chars.len() {
+        if chars[i] == first && chars[i + 1] == second {
+            return Some(i + 2);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn location_follows(chars: &[char], i: usize) -> bool {
+    chars.get(i) == Some(&':') && chars.get(i + 1) == Some(&'/') && chars.get(i + 2) == Some(&'/')
+}
+
+fn skip_stage(chars: &[char], mut i: usize) -> usize {
+    while i < chars.len() && !(chars[i].is_whitespace() || matches!(chars[i], '(' | ')' | ',' | ';' | '\'')) {
+        i += 1;
+    }
+    i
+}
+
 /// A [`QueryResult`] of what `fetched` read of `sql`, run since `started`.
 pub(crate) fn query_result(sql: &str, fetched: Fetched, started: Instant) -> QueryResult {
     let (columns, rows, affected, has_more, first) = fetched;
@@ -859,7 +1204,7 @@ fn looks_like_query(sql: &str) -> bool {
     )
 }
 
-fn file_setting(path: &str) -> Option<PathBuf> {
+pub(crate) fn file_setting(path: &str) -> Option<PathBuf> {
     let path = path.trim();
     (!path.is_empty()).then(|| ide_ssh::expand(path))
 }
@@ -974,7 +1319,8 @@ impl Setup {
         }
         let script = o.startup_script.trim();
         if !script.is_empty() {
-            s.statements.extend(crate::split::split(script, source.driver).into_iter().map(|st| st.text));
+            let duckdb = crate::is_duckdb(source);
+            s.statements.extend(crate::split::split_for(script, source.driver, duckdb).into_iter().map(|st| st.text));
         }
         Ok(s)
     }
@@ -995,6 +1341,7 @@ impl Pool {
             Pool::Jdbc(_) => DbDriver::Jdbc,
             Pool::Oracle(_) => DbDriver::Oracle,
             Pool::Snowflake(_) => DbDriver::Snowflake,
+            Pool::Mongo(_) => DbDriver::Mongodb,
         }
     }
 
@@ -1004,6 +1351,7 @@ impl Pool {
         match self {
             Pool::Jdbc(p) => p.ping().await,
             Pool::Clickhouse(p) => p.ping().await,
+            Pool::Mongo(p) => Box::pin(p.ping()).await,
             _ => self.rows(self.ping_sql(), 1).await.map(|_| ()),
         }
     }
@@ -1017,7 +1365,24 @@ impl Pool {
 
     /// Opens a pool and one connection (so bad settings fail here).
     pub async fn connect(source: &DataSource, password: Option<&str>, root: Option<&Path>) -> IdeResult<Self> {
+        Self::connect_authorized(source, password, root, None).await
+    }
+
+    pub(crate) async fn connect_authorized(
+        source: &DataSource,
+        password: Option<&str>,
+        root: Option<&Path>,
+        pgpass: Option<Arc<crate::pgpass::PgLogin>>,
+    ) -> IdeResult<Self> {
+        if (source.auth == DbAuth::Pgpass) != pgpass.is_some() {
+            return Err(IdeError::invalid("Review the PostgreSQL password file destination"));
+        }
         const MAX: u32 = 4;
+        if source.driver == DbDriver::Mongodb {
+            // Boxed, here and in `lib.rs`: the driver's futures are large enough to overflow a debug build's stack.
+            let pool = Box::pin(crate::mongo::MongoPool::connect(source, password)).await?;
+            return Ok(Pool::Mongo(Arc::new(pool)));
+        }
         let setup = Setup::of(source)?;
         if source.driver == DbDriver::Clickhouse {
             return crate::clickhouse::ClickhousePool::connect(source, password, setup).await.map(Pool::Clickhouse);
@@ -1071,7 +1436,8 @@ impl Pool {
                 Ok(Pool::Sqlite(pool))
             }
             DbDriver::Postgres => {
-                let mut opts = PgConnectOptions::new()
+                let mut opts = PgConnectOptions::new_without_pgpass()
+                    .password(password.unwrap_or_default())
                     .host(&source.host)
                     .port(source.port.unwrap_or(5432))
                     .username(&source.user)
@@ -1095,9 +1461,6 @@ impl Pool {
                 if !source.database.is_empty() {
                     opts = opts.database(&source.database);
                 }
-                if let Some(p) = password {
-                    opts = opts.password(p);
-                }
                 if let Some(n) = setup.statement_cache {
                     opts = opts.statement_cache_capacity(n);
                 }
@@ -1111,7 +1474,12 @@ impl Pool {
                 }
                 let mode = if source.read_only { PgReadOnly::Session } else { PgReadOnly::Off };
                 let mut manager = PgManager {
-                    options: PostgresOptions { connection: opts, read_only: mode, local_settings: Arc::default() },
+                    options: PostgresOptions {
+                        connection: opts,
+                        pgpass,
+                        read_only: mode,
+                        local_settings: Arc::default(),
+                    },
                     init: init.clone(),
                     timeout,
                 };
@@ -1120,8 +1488,7 @@ impl Pool {
                 let first = loop {
                     let mut login_failed = false;
                     let result = tokio::time::timeout(timeout, async {
-                        let mut conn =
-                            manager.options.connection.connect().await.inspect_err(|_| login_failed = true)?;
+                        let mut conn = manager.options.login().await.inspect_err(|_| login_failed = true)?;
                         manager.options.verify_read_only(&mut conn).await?;
                         manager.initialize(conn).await
                     })
@@ -1153,7 +1520,17 @@ impl Pool {
                                 "PostgreSQL endpoint rejected read-only startup; using read-only transactions"
                             );
                         }
-                        result => break result.map_err(|e| postgres_connect_error(e, source.read_only))?,
+                        result => {
+                            break result.map_err(|e| {
+                                postgres_connect_error(
+                                    e,
+                                    source.read_only,
+                                    login_failed
+                                        && source.auth == DbAuth::UserPassword
+                                        && password.is_none_or(str::is_empty),
+                                )
+                            })?;
+                        }
                     }
                 };
                 let transaction_read_only = manager.options.read_only == PgReadOnly::Transaction;
@@ -1207,7 +1584,10 @@ impl Pool {
                 if !tz.is_empty() {
                     opts = opts.timezone(Some(tz.to_owned()));
                 }
-                let mut manager = MysqlManager { options: opts, init: init.clone(), timeout };
+                // sqlx sends it in the same SET as the time zone, which OceanBase rejects.
+                let names = mysql_names(setup.charset.as_deref(), setup.collation.as_deref());
+                let init = Arc::new(std::iter::once(names).chain(init.iter().cloned()).collect::<Vec<_>>());
+                let mut manager = MysqlManager { options: opts.set_names(false), init, timeout };
                 // Open once directly so authentication failures retain their database error.
                 let mut first = manager.connect().await;
                 if source.ssl == DbSslMode::Prefer && first.as_ref().is_err_and(tls_failed) {
@@ -1263,7 +1643,7 @@ impl Pool {
             }
             DbDriver::Jdbc => Err(IdeError::invalid("An installed JDBC driver profile is required")),
             DbDriver::Clickhouse => unreachable!(),
-            DbDriver::Oracle | DbDriver::Snowflake => unreachable!(),
+            DbDriver::Oracle | DbDriver::Snowflake | DbDriver::Mongodb => unreachable!(),
         }
     }
 
@@ -1273,6 +1653,7 @@ impl Pool {
             Pool::Clickhouse(p) => p.close(),
             Pool::Jdbc(p) => p.close().await,
             Pool::Snowflake(p) => p.close().await,
+            Pool::Mongo(p) => Box::pin(p.close()).await,
             Pool::Sqlite(p) => p.close().await,
             Pool::Postgres(p) => p.closed.store(true, Ordering::Relaxed),
             Pool::Mysql(p) => p.closed.store(true, Ordering::Relaxed),
@@ -1286,6 +1667,7 @@ impl Pool {
             Pool::Clickhouse(p) => p.is_closed(),
             Pool::Jdbc(p) => p.is_closed(),
             Pool::Snowflake(p) => p.is_closed(),
+            Pool::Mongo(p) => p.is_closed(),
             Pool::Sqlite(p) => p.is_closed(),
             Pool::Postgres(p) => p.closed.load(Ordering::Relaxed),
             Pool::Mysql(p) => p.closed.load(Ordering::Relaxed),
@@ -1339,15 +1721,23 @@ impl Pool {
 
     /// Runs `sql` (no row limit beyond `max`), for introspection: cells are text (see [`Cells::Text`]).
     pub async fn rows(&self, sql: &str, max: usize) -> IdeResult<Vec<Vec<Option<String>>>> {
-        if let Pool::Jdbc(p) = self {
-            return Ok(p.query(sql, 0, max, &CancellationToken::new()).await?.rows);
+        let cancel = CancellationToken::new();
+        let result = match self {
+            Pool::Jdbc(p) => p.query(sql, 0, max, &cancel).await.map(|r| (r.rows, r.has_more)),
+            Pool::Clickhouse(p) => p.execute(sql, max, &cancel).await.map(|r| (r.rows, r.has_more)),
+            Pool::Snowflake(p) => p.metadata().execute(sql, max, &cancel).await.map(|r| (r.rows, r.has_more)),
+            _ => self.pooled_rows(sql, max).await,
+        };
+        let (rows, has_more) = result?;
+        // A caller that asks for one row means only the first.
+        if has_more && max > 1 {
+            tracing::warn!("only the first {max} rows were read of: {sql}");
         }
-        if let Pool::Clickhouse(p) = self {
-            return Ok(p.execute(sql, max, &CancellationToken::new()).await?.rows);
-        }
-        if let Pool::Snowflake(p) = self {
-            return Ok(p.metadata().execute(sql, max, &CancellationToken::new()).await?.rows);
-        }
+        Ok(rows)
+    }
+
+    /// [`Pool::rows`] of the databases whose connections are held here, and whether there are more.
+    async fn pooled_rows(&self, sql: &str, max: usize) -> IdeResult<(Vec<Vec<Option<String>>>, bool)> {
         let mut conn = Held::acquire(self).await?;
         conn.apply_context(None).await?;
         let owned = conn.begin_read_only().await?;
@@ -1361,7 +1751,7 @@ impl Pool {
             // Unread rows stay on the wire; the next borrower must not inherit them.
             conn.discard().await;
         }
-        Ok(fetched.1)
+        Ok((fetched.1, fetched.3))
     }
 
     pub(crate) async fn read_workspace_postgres(
@@ -1841,6 +2231,7 @@ impl Held {
     pub async fn acquire(pool: &Pool) -> IdeResult<Self> {
         Ok(match pool {
             Pool::Jdbc(_) => return Err(IdeError::invalid("Custom JDBC manual transactions are unsupported")),
+            Pool::Mongo(_) => return Err(crate::mongo::unsupported()),
             Pool::Sqlite(p) => Held::Sqlite(p.acquire().await.map_err(db_err)?),
             Pool::Postgres(p) => Held::Postgres(Box::new(Lease::Pooled(p.get().await?))),
             Pool::Mysql(p) => Held::Mysql(Box::new(Lease::Pooled(p.get().await?))),
@@ -1939,7 +2330,7 @@ impl Held {
 
     fn after_statement(&mut self, sql: &str) {
         if let Held::Mysql(c) = self
-            && matches!(sql.trim().trim_end_matches(';').trim().to_ascii_uppercase().as_str(), "COMMIT" | "ROLLBACK")
+            && crate::console_session::ends_transaction(sql, DbDriver::Mysql)
         {
             c.in_transaction = false;
         }
@@ -2048,6 +2439,13 @@ impl Held {
             return self.end_read_only(commit).await;
         }
         self.run_command(if commit { "COMMIT" } else { "ROLLBACK" }).await
+    }
+
+    /// A `COMMIT` in SQL Server ends only the innermost `BEGIN TRAN`. Unknown counts as open.
+    pub(crate) async fn in_nested_transaction(&mut self) -> bool {
+        let Held::SqlServer(c) = self else { return false };
+        let count = mssql_fetch(c, "SELECT @@TRANCOUNT", 0, 1).await;
+        !count.is_ok_and(|r| r.1.first().and_then(|row| row.first()).is_some_and(|n| n.as_deref() == Some("0")))
     }
 
     async fn run_command(&mut self, sql: &str) -> IdeResult<()> {
@@ -2225,7 +2623,12 @@ pub fn begin_statement(driver: DbDriver) -> &'static str {
         DbDriver::Mysql => "START TRANSACTION",
         DbDriver::SqlServer => "BEGIN TRAN",
         DbDriver::Oracle => "", // opens implicitly with autocommit off
-        DbDriver::Sqlite | DbDriver::Postgres | DbDriver::Clickhouse | DbDriver::Snowflake | DbDriver::Jdbc => "BEGIN",
+        DbDriver::Sqlite
+        | DbDriver::Postgres
+        | DbDriver::Clickhouse
+        | DbDriver::Snowflake
+        | DbDriver::Mongodb
+        | DbDriver::Jdbc => "BEGIN",
     }
 }
 
@@ -2245,6 +2648,60 @@ mod tests {
 
     fn rows(cells: Vec<Vec<Option<String>>>) -> QueryResult {
         query_result("select", (Vec::new(), cells, None, false, None), Instant::now())
+    }
+    #[test]
+    fn read_only_query_accepts_comments_ctes_and_pragmas_but_rejects_writes() {
+        for (driver, text) in [
+            (DbDriver::Postgres, "-- lead\nWITH x AS (SELECT 1) SELECT * FROM x"),
+            (DbDriver::Postgres, "/* lead set_config */ SELECT 1"),
+            (DbDriver::Postgres, "(SELECT 1) UNION (SELECT 2)"),
+            (DbDriver::Postgres, "SELECT :delete"),
+            (DbDriver::Sqlite, "PRAGMA table_info(items)"),
+            (DbDriver::Sqlite, "PRAGMA /* c */ main.table_xinfo(items)"),
+            (DbDriver::Sqlite, "PRAGMA index_list(items)"),
+            (DbDriver::Sqlite, "PRAGMA foreign_key_list(items)"),
+            (DbDriver::Sqlite, "PRAGMA database_list"),
+            (DbDriver::Sqlite, "PRAGMA compile_options"),
+            (DbDriver::Mysql, "# lead\nSELECT 1"),
+            (DbDriver::Mysql, "WITH x AS (SELECT 1) SELECT * FROM x"),
+            (DbDriver::Mysql, "SELECT '/*! DELETE FROM t */'"),
+            (DbDriver::Mysql, "SELECT \"/*M! DELETE FROM t */\""),
+            (DbDriver::Snowflake, "LIST @my_stage/delete"),
+            (DbDriver::Snowflake, "SELECT src:a::string FROM t // delete"),
+            (DbDriver::Snowflake, "SELECT 'DELETE' FROM t"),
+        ] {
+            assert!(read_only_query(text, driver), "{driver:?}: {text}");
+        }
+        for (driver, text) in [
+            (DbDriver::Postgres, "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d"),
+            (DbDriver::Postgres, "SELECT set_config('x', 'y', true)"),
+            (DbDriver::Postgres, "SELECT nextval('s')"),
+            (DbDriver::Postgres, "SELECT * INTO t2 FROM t"),
+            (DbDriver::Postgres, "UPDATE t SET a = 1"),
+            (DbDriver::Postgres, "SELECT 1; SELECT 2"),
+            (DbDriver::Postgres, "PRAGMA table_info(items)"),
+            (DbDriver::Sqlite, "PRAGMA journal_mode = WAL"),
+            (DbDriver::Sqlite, "PRAGMA journal_mode(WAL)"),
+            (DbDriver::Sqlite, "PRAGMA foreign_keys = ON"),
+            (DbDriver::Sqlite, "PRAGMA user_version = 5"),
+            (DbDriver::Sqlite, "PRAGMA query_only = ON"),
+            (DbDriver::Sqlite, "PRAGMA writable_schema = ON"),
+            (DbDriver::Sqlite, "PRAGMA optimize"),
+            (DbDriver::Sqlite, "PRAGMA wal_checkpoint(TRUNCATE)"),
+            (DbDriver::Sqlite, "PRAGMA main.journal_mode = WAL"),
+            (DbDriver::Sqlite, "PRAGMA journal_mode = WAL; DELETE FROM t"),
+            (DbDriver::Mysql, "SELECT 1 /*! ; DELETE FROM t */"),
+            (DbDriver::Mysql, "SELECT 1 /*M! DELETE FROM t */"),
+            (DbDriver::Mysql, "SELECT /* comment /*! x */ 1 */"),
+            (DbDriver::Mysql, "SELECT * FROM t FOR UPDATE"),
+            (DbDriver::Snowflake, "select system$cancel_query('x')"),
+            (DbDriver::Snowflake, "select * from table(result_scan(last_query_id()))"),
+        ] {
+            assert!(!read_only_query(text, driver), "{driver:?}: {text}");
+        }
+        // The legacy cursor path stays as it was for finite paging.
+        assert!(cursor_statement("SELECT * FROM t"));
+        assert!(!cursor_statement("-- lead\nWITH x AS (SELECT 1) SELECT * FROM x"));
     }
 
     #[test]
@@ -2625,11 +3082,78 @@ mod tests {
         }
     }
 
+    fn hex_by_format(bytes: &[u8]) -> String {
+        let mut s = String::with_capacity(2 + bytes.len() * 2);
+        s.push_str("0x");
+        for b in bytes {
+            s.push_str(&format!("{b:02X}"));
+        }
+        s
+    }
+
+    #[test]
+    fn hex_writes_two_upper_case_digits_per_byte() {
+        assert_eq!(hex(&[]), "0x");
+        assert_eq!(hex(&[0x00, 0x0A, 0xFF]), "0x000AFF");
+        let every: Vec<u8> = (0..=255).collect();
+        assert_eq!(hex(&every), hex_by_format(&every));
+    }
+
+    #[tokio::test]
+    #[ignore = "run for before/after measurements"]
+    async fn hex_benchmark() {
+        use std::hint::black_box;
+
+        fn median(mut times: Vec<std::time::Duration>) -> f64 {
+            times.sort();
+            let mid = times.len() / 2;
+            (times[(times.len() - 1) / 2] + times[mid]).as_secs_f64() * 500.0
+        }
+
+        let data: Vec<u8> = (0..=255).cycle().take(1 << 20).collect();
+        for (name, encode) in [("hex_by_format", hex_by_format as fn(&[u8]) -> String), ("hex", hex)] {
+            let times = (0..20)
+                .map(|_| {
+                    let start = Instant::now();
+                    black_box(encode(black_box(&data)));
+                    start.elapsed()
+                })
+                .collect();
+            println!("1 MiB {name}: {:.2} ms", median(times));
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("blobs.db");
+        std::fs::File::create(&file).unwrap();
+        let source = DataSource { driver: DbDriver::Sqlite, file: Some(file.into()), ..Default::default() };
+        let pool = Pool::connect(&source, None, None).await.unwrap();
+        let cancel = CancellationToken::new();
+        pool.execute("CREATE TABLE t (b BLOB)", 1, &cancel).await.unwrap();
+        pool.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500) \
+             INSERT INTO t SELECT randomblob(100000) FROM n",
+            1,
+            &cancel,
+        )
+        .await
+        .unwrap();
+        let mut times = Vec::new();
+        for _ in 0..5 {
+            let start = Instant::now();
+            let page = pool.execute("SELECT b FROM t", 500, &cancel).await.unwrap();
+            times.push(start.elapsed());
+            assert_eq!(page.rows.len(), 500);
+            assert_eq!(page.rows[0][0].as_ref().map(String::len), Some(200_002));
+        }
+        println!("page 500 x 100 KB: {:.2} ms", median(times));
+    }
+
     /// Speaks enough of the PostgreSQL wire protocol for a checkout (`SHOW search_path`, ping) and
     /// for the cancel statement. No real server: the point is pool slots, not query results.
     async fn fake_postgres(
         mut socket: tokio::net::TcpStream,
         cancel_statements: Arc<AtomicUsize>,
+        expected: Option<&[u8]>,
     ) -> std::io::Result<()> {
         socket.set_nodelay(true)?;
         let mut len_buf = [0u8; 4];
@@ -2640,6 +3164,14 @@ mod tests {
         }
         let mut startup = vec![0u8; startup_len - 4];
         socket.read_exact(&mut startup).await?;
+        if let Some(expected) = expected {
+            socket.write_all(&pg_msg(b'R', &3i32.to_be_bytes())).await?;
+            let mut response = vec![0; expected.len() + 6];
+            socket.read_exact(&mut response).await?;
+            if response != pg_msg(b'p', &[expected, &[0]].concat()) {
+                return Err(std::io::Error::other("unexpected mock login"));
+            }
+        }
         socket.write_all(&pg_startup_ok()).await?;
         socket.flush().await?;
         loop {
@@ -2672,6 +3204,325 @@ mod tests {
                 _ => return Ok(()),
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pgpass_logins() {
+        // Never mutate the test runner's environment or discover a developer's password file.
+        let tmp = tempfile::tempdir().unwrap();
+        for custom in [false, true] {
+            let home = tmp.path().join(if custom { "custom" } else { "default" });
+            std::fs::create_dir(&home).unwrap();
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .env_clear()
+                .env("HOME", &home)
+                .env("TMPDIR", &home)
+                .env("PGHOSTADDR", "192.0.2.1")
+                .env("PGSERVICE", "untrusted")
+                .env("PGSERVICEFILE", home.join("not-a-service"))
+                .env("MOCK_PG_HOME", &home);
+            if custom {
+                command.env("PGPASSFILE", home.join("fixture"));
+            }
+            assert!(
+                command.args(["--exact", "conn::tests::pgpass_login_child", "--ignored"]).status().unwrap().success()
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "only via pgpass_logins with a private environment"]
+    async fn pgpass_login_child() {
+        use crate::{DbManager, DbSsh, DbSshAuth};
+        use std::os::unix::fs::PermissionsExt;
+        let root = PathBuf::from(std::env::var_os("MOCK_PG_HOME").expect("isolated child"));
+        assert_eq!(std::env::home_dir().as_deref(), Some(root.as_path()));
+        let default = root.join(".pgpass");
+        let file = std::env::var_os("PGPASSFILE").map(PathBuf::from).unwrap_or_else(|| default.clone());
+        assert_eq!(file.parent(), Some(root.as_path()));
+        std::fs::File::create_new(&default).unwrap();
+        if file != default {
+            std::fs::File::create_new(&file).unwrap();
+        }
+        let write = |path: &Path, text: &str| {
+            std::fs::write(path, text).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        write(&default, "*:*:*:*:fallback");
+        ide_ssh::secrets::testing::use_memory_store();
+        let trusted = Arc::new(AtomicBool::new(false));
+        let manager = |project: &str| {
+            DbManager::new(
+                root.join(project),
+                root.join("unused"),
+                root.join("history"),
+                Arc::new(ide_ssh::SshManager::with_files(
+                    root.join("ssh"),
+                    ide_ssh::SshFiles {
+                        config: Some(root.join("alias-fixture")),
+                        known_hosts: root.join("unused-hosts"),
+                    },
+                )),
+            )
+            .with_project_trust(trusted.clone())
+            .with_global_sources(root.join("app"))
+            .with_local_external_tunnels(true)
+        };
+        let db = manager("project");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut source = DataSource {
+            id: "pg".into(),
+            name: "sample".into(),
+            driver: DbDriver::Postgres,
+            auth: DbAuth::Pgpass,
+            user: "reader".into(),
+            database: "a:b".into(),
+            host: "127.0.0.1".into(),
+            port: Some(port),
+            ssl: DbSslMode::Disable,
+            ..Default::default()
+        };
+        assert!(db.approve_pgpass(&source, None).await.is_err());
+        trusted.store(true, Ordering::Release);
+        assert!(db.test(&source, None, None).await.is_err());
+        db.approve_pgpass(&source, None).await.unwrap();
+        db.save_sources(vec![source.clone()]).await.unwrap();
+        assert_eq!(db.source("pg").unwrap().auth, DbAuth::Pgpass);
+        assert!(db.pool("pg:other").await.is_err());
+        assert!(manager("other").test(&source, None, None).await.is_err());
+        let mut edited = source.clone();
+        edited.user.push('x');
+        assert!(db.test(&edited, None, None).await.is_err());
+        edited = source.clone();
+        edited.port = Some(port.wrapping_add(1));
+        assert!(db.authorized_pgpass(&edited, None).await.is_err());
+        edited = source.clone();
+        edited.host = "other.invalid".into();
+        assert!(db.authorized_pgpass(&edited, None).await.is_err());
+        edited = source.clone();
+        edited.properties.push(DbProperty { name: "passfile".into(), value: "ignored".into() });
+        assert!(db.approve_pgpass(&edited, None).await.is_err());
+        edited = source.clone();
+        edited.url_only = true;
+        edited.url = "postgres://127.0.0.1/other?host=other.invalid".into();
+        assert!(db.approve_pgpass(&edited, None).await.is_err());
+        edited = source.clone();
+        edited.host = "*".into();
+        assert!(db.approve_pgpass(&edited, None).await.is_err());
+        edited = source.clone();
+        edited.ssh = Some(DbSsh {
+            enabled: true,
+            host: "jump.invalid".into(),
+            user: "proxy".into(),
+            auth: DbSshAuth::Password,
+            ..Default::default()
+        });
+        assert!(db.test_tunnel(&edited, None).await.is_err());
+        let mut ssh = edited.clone();
+        ssh.id = "routed".into();
+        ssh.host = "db.invalid".into();
+        ssh.port = None;
+        db.approve_pgpass(&ssh, Some("jump.invalid")).await.unwrap();
+        write(&file, r"db.invalid:5432:a\:b:reader:routed");
+        let login = db.authorized_pgpass(&ssh, None).await.unwrap().unwrap();
+        assert!(login.password().await.is_ok_and(|value| value.as_str() == "routed"));
+        let mut changed = ssh.clone();
+        let hop = changed.ssh.as_mut().unwrap();
+        hop.auth = DbSshAuth::KeyPair;
+        hop.port = Some(2222);
+        hop.user = "updated".into();
+        changed.options.startup_script = "SELECT 1".into();
+        changed.read_only = true;
+        changed.ssl = DbSslMode::VerifyCa;
+        assert!(db.authorized_pgpass(&changed, None).await.is_ok());
+        changed.ssl_ca_file = root.join("fixture-ca").display().to_string();
+        changed.ssl_cert_file = root.join("fixture-cert").display().to_string();
+        changed.ssl_key_file = root.join("fixture-key").display().to_string();
+        changed.ssh.as_mut().unwrap().key_file = root.join("fixture-identity").display().to_string();
+        assert!(db.authorized_pgpass(&changed, None).await.is_err());
+        db.approve_pgpass(&changed, Some("jump.invalid")).await.unwrap();
+        assert!(db.authorized_pgpass(&changed, None).await.is_ok());
+        changed.ssl_key_file.push_str("-other");
+        assert!(db.authorized_pgpass(&changed, None).await.is_err());
+        let mut config = ide_core::remote_settings::SshConfiguration {
+            id: "shared-hop".into(),
+            host: "jump.invalid".into(),
+            auth: DbSshAuth::KeyPair,
+            ..Default::default()
+        };
+        db.ssh.set_configs(vec![config.clone()]);
+        let mut saved = ssh.clone();
+        saved.ssh.as_mut().unwrap().config = config.id.clone();
+        saved.ssh.as_mut().unwrap().host = "unused.invalid".into();
+        assert!(db.authorized_pgpass(&saved, None).await.is_ok());
+        let aliases = root.join("alias-fixture");
+        write(&aliases, "Host fixture\n  HostName jump.invalid\n");
+        config.host = "fixture".into();
+        config.auth = DbSshAuth::OpenSsh;
+        db.ssh.set_configs(vec![config.clone()]);
+        assert_eq!(db.pgpass_review(&saved).await.unwrap(), (Some("jump.invalid".into()), true, true));
+        write(&aliases, "Host fixture\n  HostName 127.0.0.1\n");
+        assert!(db.approve_pgpass(&saved, Some("jump.invalid")).await.is_err());
+        let target = ide_ssh::SshTarget { port: Some(port), ..ide_ssh::SshTarget::from(&config) };
+        let denied = db.ssh.connect_to("fixture", &target, None, Some(login.as_ref())).await.err().unwrap();
+        assert!(denied.message.contains("changed SSH destination"));
+        trusted.store(false, Ordering::Release);
+        let revoked = ide_ssh::session::DestinationReview::check_host(login.as_ref(), "jump.invalid").await;
+        assert!(revoked.is_err());
+        trusted.store(true, Ordering::Release);
+        config.host = "other.invalid".into();
+        db.ssh.set_configs(vec![config]);
+        assert!(db.authorized_pgpass(&saved, None).await.is_err());
+        assert!(db.test_tunnel(&saved, None).await.is_err());
+        saved.ssh.as_mut().unwrap().config = "missing".into();
+        assert!(db.authorized_pgpass(&saved, None).await.is_err());
+        ssh.ssh.as_mut().unwrap().host = "changed.invalid".into();
+        assert!(db.authorized_pgpass(&ssh, None).await.is_err());
+        let mut shared = source.clone();
+        shared.id = "shared".into();
+        shared.global = true;
+        db.approve_pgpass(&shared, None).await.unwrap();
+        db.save_sources(vec![source.clone(), shared.clone()]).await.unwrap();
+        let other = manager("other");
+        assert!(other.authorized_pgpass(&other.source("shared").unwrap(), None).await.is_ok());
+        shared.global = false;
+        assert!(other.authorized_pgpass(&shared, None).await.is_err());
+        write(&file, "*:*:other:*:decoy");
+        let error = db.test(&source, None, None).await.unwrap_err();
+        assert!(!error.message.contains("decoy") && !error.message.contains("fallback"));
+        assert!(!serde_json::to_string(&db.sources().unwrap()).unwrap().contains("decoy"));
+        write(&file, &format!("# ignored\nmalformed\n127.0.0.1:{port}:a\\:b:reader:first\\:part\\\\end\n*:*:*:*:last"));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(db.pool("pg").await.is_err());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(30), listener.accept()).await.is_err());
+        let server = tokio::spawn(async move {
+            for expected in [b"first:part\\end".as_slice(), b"second", b"third", b"manual"] {
+                let (socket, _) = listener.accept().await.unwrap();
+                tokio::spawn(fake_postgres(socket, Arc::default(), Some(expected)));
+            }
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let len = socket.read_u32().await.unwrap();
+                socket.read_exact(&mut vec![0; len as usize - 4]).await.unwrap();
+                socket.write_all(&pg_msg(b'E', b"SFATAL\0C28P01\0Mauthentication failed\0\0")).await.unwrap();
+            }
+        });
+        source.options.startup_script = "SELECT 1".into();
+        assert!(db.test(&source, None, None).await.is_ok());
+        write(&file, "*:*:*:reader:second");
+        let pool = db.pool("pg").await.unwrap();
+        let mut changed = source.clone();
+        changed.host = "other.invalid".into();
+        crate::source::save(&root.join("project"), &[changed]).unwrap();
+        assert!(db.pool("pg").await.is_err());
+        crate::source::save(&root.join("project"), std::slice::from_ref(&source)).unwrap();
+        use crate::tools::{DbDumpContent, DbDumpFormat, DbDumpStatements, DbPgDumpOptions, DbPsqlOptions, DbToolJob};
+        let script = root.join("fixture.sql");
+        let dump = "--\n-- PostgreSQL database dump\n--\n\n\\restrict DumpKey\n\n\
+                    COPY public.items (id) FROM stdin;\n42\n\\.\n\
+                    --\n-- PostgreSQL database dump complete\n--\n\n\\unrestrict DumpKey\n\n";
+        std::fs::write(&script, dump).unwrap();
+        let jobs = [
+            DbToolJob::PgDump {
+                file: root.join("out.sql").display().to_string(),
+                options: DbPgDumpOptions {
+                    format: DbDumpFormat::Plain,
+                    statements: DbDumpStatements::Copy,
+                    content: DbDumpContent::All,
+                    schemas: vec![],
+                    tables: vec![],
+                    exclude_tables: vec![],
+                    clean: false,
+                    if_exists: false,
+                    create: false,
+                    no_owner: false,
+                    no_privileges: false,
+                    jobs: 1,
+                },
+            },
+            DbToolJob::Psql {
+                file: script.display().to_string(),
+                options: DbPsqlOptions { single_transaction: false, stop_on_error: false },
+            },
+        ];
+        for (i, job) in jobs.iter().enumerate() {
+            let program = root.join(job.tool().program());
+            // Only status codes cross the mock process boundary.
+            write(
+                &program,
+                r#"#!/bin/sh
+[ -z "$PGHOSTADDR$PGSERVICE$PGSERVICEFILE$PGPASSFILE" ] || exit 10
+case "$*" in *"$PGPASSWORD"*) exit 11;; esac
+case "$*" in *--host=127.0.0.1*--username=reader*--dbname=a:b*) ;; *) exit 12;; esac
+case "$0" in
+  */pg_dump) [ "$PGPASSWORD" = tool0 ] || exit 13 ;;
+  */psql) [ "$PGPASSWORD" = tool1 ] || exit 14
+          case "$*" in *--command=*restrict*--no-psqlrc*--file=-*) ;; *) exit 15;; esac
+          while IFS= read -r line; do
+            case "$line" in
+              *restrict*|*connect*) exit 16 ;;
+              42) row=1 ;;
+              '\.') end=1 ;;
+            esac
+          done
+          [ "$row$end" = 11 ] || exit 17 ;;
+esac
+echo finished
+"#,
+            );
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let cancel = CancellationToken::new();
+            write(&file, &format!("127.0.0.1:{port}:a\\:b:reader:tool{i}"));
+            assert!(!db.tool_preview("pg", &program, job).unwrap().contains(&format!("tool{i}")));
+            let mut output = Vec::new();
+            let code = db.run_tool("pg", &program, job, &cancel, |lines| output.extend(lines)).await.unwrap();
+            assert_eq!(code, Some(0));
+            assert!(output.is_empty());
+            let local = root.join("project").join(job.tool().program());
+            std::fs::copy(&program, &local).unwrap();
+            assert!(db.run_tool("pg", &local, job, &cancel, |_| {}).await.is_err());
+            assert!(db.run_tool("pg", Path::new(job.tool().program()), job, &cancel, |_| {}).await.is_err());
+            let alias = root.join("links").join(job.tool().program());
+            std::fs::create_dir_all(alias.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&local, &alias).unwrap();
+            assert!(db.run_tool("pg", &alias, job, &cancel, |_| {}).await.is_err());
+            let mut redirected = source.clone();
+            redirected.host = "unreviewed.invalid".into();
+            crate::source::save(&root.join("project"), &[redirected]).unwrap();
+            assert!(db.run_tool("pg", &program, job, &cancel, |_| {}).await.is_err());
+            crate::source::save(&root.join("project"), std::slice::from_ref(&source)).unwrap();
+            write(&file, "*:*:other:*:decoy");
+            assert!(db.run_tool("pg", &program, job, &cancel, |_| {}).await.is_err());
+            assert!(db.run_tool("pg:other", &program, job, &cancel, |_| {}).await.is_err());
+            write(&file, "*:*:*:*:unused");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(db.run_tool("pg", &program, job, &cancel, |_| {}).await.is_err());
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            trusted.store(false, Ordering::Release);
+            assert!(db.run_tool("pg", &program, job, &cancel, |_| {}).await.is_err());
+            trusted.store(true, Ordering::Release);
+        }
+        write(&file, "*:*:*:*:third");
+        let Pool::Postgres(pg) = pool.as_ref() else { unreachable!() };
+        assert!(pg.inner.dedicated_connection().await.is_ok());
+        assert!(!serde_json::to_string(&db.sources().unwrap()).unwrap().contains("third"));
+        trusted.store(false, Ordering::Release);
+        assert!(db.pool("pg").await.is_err());
+        assert!(pg.inner.dedicated_connection().await.is_err());
+        trusted.store(true, Ordering::Release);
+        db.disconnect("pg").await;
+        source.auth = DbAuth::UserPassword;
+        assert!(db.test(&source, Some("manual".into()), None).await.is_ok());
+        let rejected = db.test(&source, Some("manual".into()), None).await.unwrap_err();
+        assert!(!rejected.message.contains("PostgreSQL password file"));
+        let missing = db.test(&source, None, None).await.unwrap_err();
+        assert!(missing.message.contains("PostgreSQL password file"));
+        server.await.unwrap();
     }
 
     fn pg_msg(tag: u8, body: &[u8]) -> Vec<u8> {
@@ -2725,6 +3576,80 @@ mod tests {
         out
     }
 
+    /// A MySQL server that accepts any login and answers every query, passing its text on.
+    async fn fake_mysql(mut socket: tokio::net::TcpStream, queries: tokio::sync::mpsc::UnboundedSender<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        fn packet(sequence: u8, body: &[u8]) -> Vec<u8> {
+            let mut out = (body.len() as u32).to_le_bytes()[..3].to_vec();
+            out.push(sequence);
+            out.extend_from_slice(body);
+            out
+        }
+        async fn read(socket: &mut tokio::net::TcpStream) -> std::io::Result<Vec<u8>> {
+            let len = socket.read_u32_le().await? & 0xff_ffff;
+            let mut body = vec![0; len as usize];
+            socket.read_exact(&mut body).await?;
+            Ok(body)
+        }
+        const OK: &[u8] = &[0, 0, 0, 2, 0, 0, 0];
+        const EOF: &[u8] = &[0xfe, 0, 0, 2, 0];
+
+        // PROTOCOL_41, SECURE_CONNECTION and PLUGIN_AUTH.
+        let mut hello = b"\x0a5.7.25-OceanBase-v3.2.4.7\0\x01\0\0\x0012345678\0\x00\x82\x2d\x02\0\x08\0\x15".to_vec();
+        hello.extend([0; 10]);
+        hello.extend(b"123456789012\0mysql_native_password\0");
+        socket.write_all(&packet(0, &hello)).await.unwrap();
+        read(&mut socket).await.unwrap();
+        socket.write_all(&packet(2, OK)).await.unwrap();
+        while let Ok(command) = read(&mut socket).await {
+            let query = String::from_utf8_lossy(&command[1..]).into_owned();
+            let reply = if query == "SELECT DATABASE()" {
+                let column = b"\x03def\0\0\0\x0aDATABASE()\0\x0c\x2d\0\0\x01\0\0\xfd\0\0\0\0\0";
+                let null_row: &[u8] = &[0xfb];
+                [&[1][..], column, EOF, null_row, EOF]
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, body)| packet(i as u8 + 1, body))
+                    .collect()
+            } else {
+                packet(1, OK)
+            };
+            let _ = queries.send(query);
+            if socket.write_all(&reply).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    // OceanBase has no `SET a = b, NAMES c` (#14428).
+    #[tokio::test]
+    async fn mysql_names_are_a_statement_of_their_own() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sender, mut queries) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                tokio::spawn(fake_mysql(socket, sender.clone()));
+            }
+        });
+        let source = DataSource {
+            driver: DbDriver::Mysql,
+            host: "127.0.0.1".into(),
+            port: Some(port),
+            user: "root".into(),
+            ssl: DbSslMode::Disable,
+            ..Default::default()
+        };
+        let _pool = Pool::connect(&source, None, None).await.unwrap();
+        let mut sent = Vec::new();
+        while let Ok(query) = queries.try_recv() {
+            sent.push(query);
+        }
+        assert_eq!(sent, ["SET time_zone='+00:00';", "SET NAMES utf8mb4", "SELECT DATABASE()"]);
+        assert_eq!(mysql_names(Some("latin1"), Some("latin1_bin")), "SET NAMES latin1 COLLATE latin1_bin");
+    }
+
     /// Every pool slot is checked out. Cancel must open its own connection (`dedicated_connection`)
     /// and return without waiting out `connection_timeout` on `Pool::get` / `Held::acquire`.
     #[tokio::test]
@@ -2746,7 +3671,7 @@ mod tests {
                 opened_task.fetch_add(1, Ordering::SeqCst);
                 let cancel_statements = Arc::clone(&cancel_task);
                 tokio::spawn(async move {
-                    let _ = fake_postgres(socket, cancel_statements).await;
+                    let _ = fake_postgres(socket, cancel_statements, None).await;
                 });
             }
         });
@@ -2754,7 +3679,8 @@ mod tests {
 
         let manager = PgManager {
             options: PostgresOptions {
-                connection: PgConnectOptions::new()
+                pgpass: None,
+                connection: PgConnectOptions::new_without_pgpass()
                     .host("127.0.0.1")
                     .port(port)
                     .username("postgres")
@@ -2875,7 +3801,8 @@ mod tests {
 
         let manager = PgManager {
             options: PostgresOptions {
-                connection: PgConnectOptions::new()
+                pgpass: None,
+                connection: PgConnectOptions::new_without_pgpass()
                     .host("127.0.0.1")
                     .port(port)
                     .username("postgres")

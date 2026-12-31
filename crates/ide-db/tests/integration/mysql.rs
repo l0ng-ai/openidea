@@ -2,7 +2,10 @@
 //! `OPENIDEA_TEST_MYSQL=host:port:user:password` names a throwaway server.
 
 use ide_core::{CancellationToken, IdeResult};
-use ide_db::{CellValue, DataSource, DbDriver, DbManager, DbOptions, DbProperty, DbReferentialAction, DbRowEdit};
+use ide_db::{
+    CellValue, ConsoleId, DataSource, DbDriver, DbManager, DbOptions, DbProperty, DbReferentialAction, DbRowEdit,
+    QueryResult,
+};
 
 const SCHEMAS: [&str; 2] = ["oi_bin_meta", "oi_数据"];
 
@@ -359,7 +362,7 @@ async fn submits_binary_keys_and_values_as_bytes_and_a_missed_key_fails() -> Ide
     for sql in [
         "DROP DATABASE IF EXISTS oi_binary",
         "CREATE DATABASE oi_binary",
-        "CREATE TABLE oi_binary.files (id BINARY(16) PRIMARY KEY, name VARCHAR(20), data VARBINARY(8))",
+        "CREATE TABLE oi_binary.files (id BINARY(16) PRIMARY KEY, name VARCHAR(20) COLLATE utf8mb4_bin, data VARBINARY(8))",
         "INSERT INTO oi_binary.files VALUES (UUID_TO_BIN('3f06af63-a93c-11e4-9797-00505690773f'), 'a', 0xCAFE), \
          (0x01, 'b', NULL)",
     ] {
@@ -373,17 +376,26 @@ async fn submits_binary_keys_and_values_as_bytes_and_a_missed_key_fails() -> Ide
     let edits = [
         DbRowEdit::Update {
             key: vec![cell("id", &ids[1])],
-            values: vec![cell("name", "renamed"), cell("data", "0xCAFF")],
+            values: vec![cell("name", "0xAB"), cell("data", "0xCAFF")],
         },
         DbRowEdit::Delete { key: vec![cell("id", &ids[0])] },
     ];
+    // Text in a binary collation has the result type of bytes; the declared type tells them apart.
+    assert_eq!(
+        db.edit_statements("m", "oi_binary", "files", &edits).await?,
+        [
+            "UPDATE `oi_binary`.`files` SET `name` = '0xAB', `data` = X'CAFF' \
+             WHERE `id` = X'3F06AF63A93C11E4979700505690773F'",
+            "DELETE FROM `oi_binary`.`files` WHERE `id` = X'01000000000000000000000000000000'",
+        ]
+    );
     assert_eq!(db.apply_edits("m", "oi_binary", "files", &edits).await?, 2);
     let r = db.execute("m", "SELECT HEX(id), name, HEX(data), LENGTH(data) FROM oi_binary.files", 10, &c).await?;
-    let row = ["3F06AF63A93C11E4979700505690773F", "renamed", "CAFF", "2"].map(|v| Some(v.to_owned()));
+    let row = ["3F06AF63A93C11E4979700505690773F", "0xAB", "CAFF", "2"].map(|v| Some(v.to_owned()));
     assert_eq!(r.rows, [row]);
     // The connection counts matched rows: an edit that leaves the row as it is counts it, and a
     // key that matches no row fails instead of reporting 0 rows changed.
-    let same = DbRowEdit::Update { key: vec![cell("id", &ids[1])], values: vec![cell("name", "renamed")] };
+    let same = DbRowEdit::Update { key: vec![cell("id", &ids[1])], values: vec![cell("name", "0xAB")] };
     assert_eq!(db.apply_edits("m", "oi_binary", "files", &[same]).await?, 1);
     let missed = DbRowEdit::Update { key: vec![cell("id", "0x02")], values: vec![cell("name", "lost")] };
     let error = db.apply_edits("m", "oi_binary", "files", &[missed]).await.unwrap_err();
@@ -447,6 +459,78 @@ async fn later_pages_continue_the_result_where_the_previous_page_stopped() -> Id
 }
 
 #[tokio::test]
+async fn all_rows_cursor_smoke_reads_chunks_limit_release_and_rejects_writes() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let path = format!("all-rows-mysql-{}.sql", uuid::Uuid::new_v4().simple());
+    let console = ConsoleId::new("test", &path);
+    let ids = |r: &QueryResult| r.rows.iter().map(|row| row[0].clone().unwrap()).collect::<Vec<_>>();
+
+    // A read-only query continues one cursor across chunks.
+    let query = "WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 12) \
+                 SELECT id, REPEAT('x', 8) AS pad FROM n ORDER BY id";
+    let load = format!("all-{}", uuid::Uuid::new_v4().simple());
+    let first = db.execute_in_console_cursor("m", query, 0, 5, &c, None, Some(console), true, Some(&load)).await?;
+    assert_eq!(ids(&first), vec!["1", "2", "3", "4", "5"]);
+    assert!(first.has_more);
+    assert_eq!(first.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["id", "pad"]);
+    let second = db.execute_in_console_cursor("m", query, 5, 5, &c, None, Some(console), true, Some(&load)).await?;
+    assert_eq!(ids(&second), vec!["6", "7", "8", "9", "10"]);
+    assert!(second.has_more);
+    let third = db.execute_in_console_cursor("m", query, 10, 5, &c, None, Some(console), true, Some(&load)).await?;
+    assert_eq!(ids(&third), vec!["11", "12"]);
+    assert!(!third.has_more);
+
+    // The query's LIMIT is preserved across chunks.
+    let limited = "WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 20) \
+                   SELECT id FROM n ORDER BY id LIMIT 7";
+    let load_limit = format!("limit-{}", uuid::Uuid::new_v4().simple());
+    let first =
+        db.execute_in_console_cursor("m", limited, 0, 3, &c, None, Some(console), true, Some(&load_limit)).await?;
+    assert_eq!(ids(&first), vec!["1", "2", "3"]);
+    assert!(first.has_more);
+    let second =
+        db.execute_in_console_cursor("m", limited, 3, 3, &c, None, Some(console), true, Some(&load_limit)).await?;
+    assert_eq!(ids(&second), vec!["4", "5", "6"]);
+    assert!(second.has_more);
+    let third =
+        db.execute_in_console_cursor("m", limited, 6, 3, &c, None, Some(console), true, Some(&load_limit)).await?;
+    assert_eq!(ids(&third), vec!["7"]);
+    assert!(!third.has_more);
+
+    // Releasing the load closes its cursor; a later chunk fails instead of re-running.
+    let release_query = "WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 12) \
+                         SELECT id FROM n ORDER BY id";
+    let load_release = format!("release-{}", uuid::Uuid::new_v4().simple());
+    let first = db
+        .execute_in_console_cursor("m", release_query, 0, 4, &c, None, Some(console), true, Some(&load_release))
+        .await?;
+    assert_eq!(ids(&first), vec!["1", "2", "3", "4"]);
+    assert!(first.has_more);
+    db.release_console_result("m", release_query, None, None, Some(&load_release));
+    let error = db
+        .execute_in_console_cursor("m", release_query, 4, 4, &c, None, Some(console), true, Some(&load_release))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("no longer open"), "{}", error.message);
+
+    // Writes are rejected before they reach the server.
+    for write in [
+        "INSERT INTO oi_all_rows_write_guard VALUES (1)",
+        "DELETE FROM oi_all_rows_write_guard WHERE 1 = 0",
+        "UPDATE oi_all_rows_write_guard SET id = 2",
+    ] {
+        let error = db
+            .execute_in_console_cursor("m", write, 0, 4, &c, None, Some(console), true, Some("all-write"))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("only available for read-only queries"), "{write}: {}", error.message);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn table_grants_list_table_privileges() -> IdeResult<()> {
     let tmp = tempfile::tempdir().unwrap();
     let Some(db) = manager(&tmp, "").await else { return Ok(()) };
@@ -482,6 +566,36 @@ async fn table_grants_list_table_privileges() -> IdeResult<()> {
     Ok(())
 }
 
+/// Any spelling of a typed COMMIT ends a manual transaction: the toolbar's Commit after it has
+/// nothing to do, also without a default database. Skipped without `OPENIDEA_TEST_MYSQL`.
+#[tokio::test]
+async fn a_typed_commit_ends_a_manual_transaction() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let schema = format!("oi_typed_{}", uuid::Uuid::new_v4().simple());
+    for sql in [format!("CREATE DATABASE `{schema}`"), format!("CREATE TABLE `{schema}`.t (id int)")] {
+        db.execute("m", &sql, 1, &c).await?;
+    }
+    for end in ["COMMIT", "COMMIT WORK", "-- done\nCOMMIT"] {
+        db.set_manual_commit("m", true).await?;
+        for sql in ["INSERT INTO t VALUES (1)", end] {
+            db.execute_from("m", sql, 0, 1, &c, Some(&schema)).await?;
+        }
+        db.finish_transaction("m", true).await?;
+        for sql in ["INSERT INTO t VALUES (2)", end, "INSERT INTO t VALUES (3)"] {
+            db.execute_from("m", sql, 0, 1, &c, Some(&schema)).await?;
+        }
+        db.finish_transaction("m", false).await?;
+        db.set_manual_commit("m", false).await?;
+    }
+    let rows =
+        db.execute("m", &format!("SELECT id, count(*) FROM `{schema}`.t GROUP BY id ORDER BY id"), 9, &c).await?;
+    db.execute("m", &format!("DROP DATABASE `{schema}`"), 1, &c).await?;
+    assert_eq!(rows.rows, [[Some("1".into()), Some("3".into())], [Some("2".into()), Some("3".into())]]);
+    Ok(())
+}
+
 /// The MySQL/MariaDB read-only session: a query runs; writes, executable comments and
 /// `INTO OUTFILE` are refused. Skipped without `OPENIDEA_TEST_MYSQL`.
 #[tokio::test]
@@ -489,9 +603,10 @@ async fn the_read_only_session_refuses_writes_and_server_side_escapes() -> IdeRe
     let tmp = tempfile::tempdir().unwrap();
     let Some(db) = manager(&tmp, "").await else { return Ok(()) };
     let c = CancellationToken::new();
-    let table = format!("openidea_ro_{}", uuid::Uuid::new_v4().simple());
+    let schema = format!("openidea_ro_{}", uuid::Uuid::new_v4().simple());
+    let table = format!("{schema}.orders");
     for stmt in [
-        format!("DROP TABLE IF EXISTS {table}"),
+        format!("CREATE DATABASE {schema}"),
         format!("CREATE TABLE {table} (id INT PRIMARY KEY)"),
         format!("INSERT INTO {table} VALUES (1)"),
     ] {
@@ -539,7 +654,7 @@ async fn the_read_only_session_refuses_writes_and_server_side_escapes() -> IdeRe
 
     let rows = db.execute("m", &format!("SELECT count(*) FROM {table}"), 1, &c).await?;
     assert_eq!(rows.rows, vec![vec![Some("1".into())]], "nothing else was written");
-    db.execute("m", &format!("DROP TABLE {table}"), 1, &c).await?;
+    db.execute("m", &format!("DROP DATABASE {schema}"), 1, &c).await?;
     Ok(())
 }
 
@@ -566,9 +681,10 @@ async fn the_read_only_connection_is_pinned_to_utf8mb4_whatever_the_source_chars
         .await?;
     assert_eq!(charsets.rows, vec![vec![Some("utf8mb4".into()), Some("utf8mb4".into())]]);
 
-    let table = format!("openidea_charset_{}", uuid::Uuid::new_v4().simple());
+    let schema = format!("openidea_charset_{}", uuid::Uuid::new_v4().simple());
+    let table = format!("{schema}.orders");
     for stmt in [
-        format!("DROP TABLE IF EXISTS {table}"),
+        format!("CREATE DATABASE {schema}"),
         format!("CREATE TABLE {table} (id INT)"),
         format!("INSERT INTO {table} VALUES (1)"),
     ] {
@@ -580,7 +696,7 @@ async fn the_read_only_connection_is_pinned_to_utf8mb4_whatever_the_source_chars
     db.execute_read_only_query("m", &payload, 1, &c).await?;
     let rows = db.execute("m", &format!("SELECT count(*) FROM {table}"), 1, &c).await?;
     assert_eq!(rows.rows, vec![vec![Some("1".into())]], "no hidden statement ran");
-    db.execute("m", &format!("DROP TABLE {table}"), 1, &c).await?;
+    db.execute("m", &format!("DROP DATABASE {schema}"), 1, &c).await?;
     Ok(())
 }
 
@@ -699,5 +815,177 @@ async fn foreign_keys_carry_their_name_and_actions() -> IdeResult<()> {
         )]
     );
     db.execute("m", "DROP DATABASE oi_fk", 10, &c).await?;
+    Ok(())
+}
+
+/// Modify Table lists a table's own check constraints, and the statements it generates drop one
+/// by its name and add another.
+#[tokio::test]
+async fn check_constraints_are_listed_dropped_and_added() -> IdeResult<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in [
+        "DROP DATABASE IF EXISTS oi_check",
+        "CREATE DATABASE oi_check",
+        "CREATE TABLE oi_check.lines (id INT PRIMARY KEY, qty INT NOT NULL, state VARCHAR(10), \
+         CONSTRAINT lines_qty_check CHECK (qty > 0), CONSTRAINT lines_state_check CHECK (state IN ('new', 'paid')))",
+        "CREATE TABLE oi_check.other (id INT PRIMARY KEY, CONSTRAINT other_check CHECK (id > 5))",
+    ] {
+        db.execute("m", stmt, 10, &c).await?;
+    }
+    let checks = |d: ide_db::TableDetails| d.checks.into_iter().map(|c| (c.name, c.expression)).collect::<Vec<_>>();
+    let listed = checks(db.table_details("m", "oi_check", "lines").await?);
+    let expected = [
+        ("lines_qty_check".to_owned(), "(`qty` > 0)".to_owned()),
+        ("lines_state_check".to_owned(), "(`state` in (_utf8mb4'new',_utf8mb4'paid'))".to_owned()),
+    ];
+    assert_eq!(listed, expected);
+    for stmt in [
+        "alter table oi_check.lines drop constraint lines_qty_check;",
+        "alter table oi_check.lines add constraint lines_check check (qty < id);",
+    ] {
+        db.execute("m", stmt, 10, &c).await?;
+    }
+    let listed = checks(db.table_details("m", "oi_check", "lines").await?);
+    assert_eq!(listed, [("lines_check".to_owned(), "(`qty` < `id`)".to_owned()), expected[1].clone()]);
+    db.execute("m", "DROP DATABASE oi_check", 10, &c).await?;
+    Ok(())
+}
+
+/// Modify Table's properties: engine, row format, options, tablespace and partition key are read,
+/// and the statements the dialog generates change them.
+#[tokio::test]
+async fn table_details_read_the_storage_properties() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let version = db.execute("m", "SELECT version()", 1, &c).await?.rows[0][0].clone().unwrap_or_default();
+    let mariadb = version.contains("MariaDB");
+    for stmt in [
+        "DROP DATABASE IF EXISTS oi_table_props",
+        "CREATE DATABASE oi_table_props",
+        "CREATE TABLE oi_table_props.packed (id INT PRIMARY KEY) ENGINE=InnoDB ROW_FORMAT=COMPRESSED \
+         KEY_BLOCK_SIZE=8 STATS_PERSISTENT=1 COMMENT='Packed'",
+        "CREATE TABLE oi_table_props.events (id INT, at DATE) ENGINE=InnoDB \
+         PARTITION BY RANGE (year(at)) (PARTITION p0 VALUES LESS THAN MAXVALUE)",
+        "CREATE VIEW oi_table_props.recent AS SELECT id FROM oi_table_props.events",
+    ] {
+        db.execute("m", stmt, 10, &c).await?;
+    }
+    let sorted = |options: &Option<Vec<(String, String)>>| {
+        let mut all: Vec<_> = options.iter().flatten().map(|(name, value)| format!("{name}={value}")).collect();
+        all.sort();
+        all
+    };
+    let packed = db.table_details("m", "oi_table_props", "packed").await?;
+    assert_eq!(packed.comment.as_deref(), Some("Packed"));
+    assert_eq!(packed.access_method.as_deref(), Some("InnoDB"));
+    let engines = packed.engines.unwrap_or_default();
+    assert!(engines.iter().any(|e| e == "InnoDB") && engines.iter().any(|e| e == "MyISAM"), "{engines:?}");
+    let left_out = ["BLACKHOLE", "MRG_MYISAM", "PERFORMANCE_SCHEMA", "SEQUENCE"];
+    assert!(!engines.iter().any(|e| left_out.contains(&e.to_uppercase().as_str())), "{engines:?}");
+    assert_eq!(sorted(&packed.storage_options), ["key_block_size=8", "row_format=compressed", "stats_persistent=1"]);
+    // Empty: none named. MariaDB has no tablespaces to name.
+    assert_eq!(packed.tablespace.as_deref(), (!mariadb).then_some(""));
+    assert_eq!((packed.partitioning, packed.owner, packed.persistence), (None, None, None));
+
+    let events = db.table_details("m", "oi_table_props", "events").await?;
+    assert_eq!(events.partitioning.as_deref(), Some("RANGE (year(`at`))"));
+    assert_eq!(sorted(&events.storage_options), ["row_format=dynamic"]);
+    assert_eq!(events.comment, None);
+
+    let recent = db.table_details("m", "oi_table_props", "recent").await?;
+    assert_eq!((recent.access_method, recent.storage_options, recent.comment), (None, None, None));
+
+    db.execute(
+        "m",
+        "alter table oi_table_props.packed row_format = default, key_block_size = 0, stats_persistent = default, \
+         stats_sample_pages = 40;",
+        10,
+        &c,
+    )
+    .await?;
+    if !mariadb {
+        db.execute("m", "alter table oi_table_props.packed tablespace innodb_file_per_table;", 10, &c).await?;
+    }
+    let packed = db.table_details("m", "oi_table_props", "packed").await?;
+    assert_eq!(sorted(&packed.storage_options), ["row_format=dynamic", "stats_sample_pages=40"]);
+    assert_eq!(packed.tablespace.as_deref(), (!mariadb).then_some("innodb_file_per_table"));
+
+    db.execute("m", "alter table oi_table_props.events remove partitioning", 10, &c).await?;
+    db.execute("m", "alter table oi_table_props.events engine = MyISAM;", 10, &c).await?;
+    let events = db.table_details("m", "oi_table_props", "events").await?;
+    assert_eq!(events.access_method.as_deref(), Some("MyISAM"));
+    assert_eq!((events.tablespace, events.partitioning), (None, None));
+    db.execute("m", "DROP DATABASE oi_table_props", 10, &c).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn lists_the_elements_of_every_table_of_a_schema() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in [
+        "DROP DATABASE IF EXISTS oi_elements",
+        "CREATE DATABASE oi_elements",
+        "CREATE TABLE oi_elements.customers (id INT PRIMARY KEY, email VARCHAR(40), UNIQUE customers_email (email))",
+        "CREATE TABLE oi_elements.order_items (line INT, order_id INT, customer INT, \
+         PRIMARY KEY (order_id, line), CONSTRAINT items_line CHECK (line > 0), \
+         CONSTRAINT items_customer FOREIGN KEY (customer) REFERENCES oi_elements.customers (id) ON DELETE CASCADE)",
+        "CREATE TRIGGER oi_elements.items_touch BEFORE INSERT ON oi_elements.order_items FOR EACH ROW SET @oi = 1",
+        // Its only index has the name of the one listed before it.
+        "CREATE TABLE oi_elements.suppliers (code INT PRIMARY KEY)",
+    ] {
+        db.execute("m", stmt, 1, &c).await?;
+    }
+    // MariaDB prints the condition without the parentheses.
+    let lines: Vec<_> = crate::common::element_lines(&db.table_elements("m", "oi_elements").await?)
+        .into_iter()
+        .map(|line| line.replace("(`line` > 0)", "`line` > 0"))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "customers key (id)",
+            "customers index customers_email (email) unique true Some(Unique)",
+            "customers index PRIMARY (id) unique true Some(Primary)",
+            "order_items key (order_id, line)",
+            "order_items index items_customer (customer) unique false None",
+            "order_items index PRIMARY (order_id, line) unique true Some(Primary)",
+            "order_items foreign key items_customer (customer) to customers (id) Some(Cascade)",
+            "order_items check items_line `line` > 0",
+            "order_items trigger items_touch before insert",
+            "suppliers key (code)",
+            "suppliers index PRIMARY (code) unique true Some(Primary)",
+        ]
+    );
+    db.execute("m", "DROP DATABASE oi_elements", 1, &c).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn lists_the_users_and_collations_the_login_may_read() -> IdeResult<()> {
+    use crate::common::{kinds, objects};
+    use ide_db::DbServerObjectKind as Kind;
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in ["DROP USER IF EXISTS oi_reader", "CREATE USER oi_reader IDENTIFIED BY 'oi'"] {
+        db.execute("m", stmt, 1, &c).await?;
+    }
+    let all = db.server_objects("m").await?;
+    assert_eq!((kinds(&all.server).as_str(), all.database.len()), ("User Collation", 0));
+    let users = objects(&all.server, Kind::User);
+    assert!(users.contains(&"root@%".to_owned()) && users.contains(&"oi_reader@%".to_owned()), "{users:?}");
+    assert!(objects(&all.server, Kind::Collation).contains(&"utf8mb4_bin".to_owned()));
+
+    let mut reader = db.source("m")?;
+    (reader.id, reader.name, reader.user) = ("r".into(), "reader".into(), "oi_reader".into());
+    db.save_sources(vec![db.source("m")?, reader]).await?;
+    db.set_password("r", Some("oi".into()), false).await?;
+    assert_eq!(objects(&db.server_objects("r").await?.server, Kind::User), ["oi_reader@%"]);
+    db.execute("m", "DROP USER oi_reader", 1, &c).await?;
     Ok(())
 }

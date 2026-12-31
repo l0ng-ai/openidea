@@ -20,6 +20,11 @@ describe("diff editor kinds", () => {
     try {
       const kinds = useContributions.getState().editorKinds;
       expect(kinds.get(DIFF_KIND)?.keepAlive).toBe(true);
+      expect(
+        kinds
+          .get(DIFF_KIND)
+          ?.icon?.(diffInput({ path: "/p/a.ts", left: { type: "rev", rev: "HEAD" }, right: { type: "worktree" } })),
+      ).toBe("diff-side-by-side");
       expect(kinds.get(COMBINED_DIFF_KIND)?.keepAlive).toBe(true);
     } finally {
       deactivate();

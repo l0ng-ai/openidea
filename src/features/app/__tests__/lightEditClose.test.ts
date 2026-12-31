@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useProject } from "@/platform/project";
 import { provideEditorService, type EditorInput, type OpenEditorTab } from "@/workbench/contributions";
-import { installLightEditAutoClose } from "../windows";
+import { installLightEditAutoClose } from "../editorWindowGuards";
 
 /** An editor service whose tabs the test drives. */
 function fakeEditor() {

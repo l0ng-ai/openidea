@@ -111,7 +111,7 @@ describe("Debug console links", () => {
     fireEvent.click(link);
 
     expect(nav.openUrl).toHaveBeenCalledTimes(1);
-    expect(nav.openUrl).toHaveBeenCalledWith("https://example.com/guide");
+    expect(nav.openUrl).toHaveBeenCalledWith("https://example.com/guide", true);
   });
 
   it("does not trigger navigation when text is selected", () => {

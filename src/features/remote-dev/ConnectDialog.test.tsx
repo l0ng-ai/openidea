@@ -6,15 +6,18 @@ import { useRemoteProgress } from "@/platform/remote";
 import { ConnectDialog, ConnectHost } from "./ConnectDialog";
 import { closeConnectDialog, openConnectDialog, useConnectDialog } from "./model";
 
-const { list, distros, globalSettings, openRemote, executeAction, readDir, pickFolder } = vi.hoisted(() => ({
-  list: vi.fn(),
-  distros: vi.fn(),
-  globalSettings: vi.fn(),
-  openRemote: vi.fn(),
-  executeAction: vi.fn(),
-  readDir: vi.fn(),
-  pickFolder: vi.fn(),
-}));
+const { list, distros, globalSettings, openRemote, executeAction, readDir, pickFolder, wslResolve, setSetting } =
+  vi.hoisted(() => ({
+    list: vi.fn(),
+    distros: vi.fn(),
+    globalSettings: vi.fn(),
+    openRemote: vi.fn(),
+    executeAction: vi.fn(),
+    readDir: vi.fn(),
+    pickFolder: vi.fn(),
+    wslResolve: vi.fn(),
+    setSetting: vi.fn(),
+  }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -24,10 +27,17 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       ...real.commands,
       remoteBootstrapList: list,
       wslDistros: distros,
+      wslResolve,
       settingsGetGlobal: globalSettings,
+      settingsSet: setSetting,
       fsReadDir: readDir,
     },
   };
+});
+const loadHosts = vi.hoisted(() => vi.fn());
+vi.mock("@/platform/sshConfigHosts", async (original) => {
+  const real = await original<typeof import("@/platform/sshConfigHosts")>();
+  return { ...real, loadSshConfigHosts: loadHosts };
 });
 vi.mock("@/workbench/projectWindow", () => ({ openRemoteProject: openRemote }));
 vi.mock("@/platform/dialog", () => ({ open: pickFolder }));
@@ -60,10 +70,40 @@ beforeEach(() => {
     },
   } as Settings);
   useRemoteProgress.setState({ progress: null, location: null });
+  loadHosts.mockResolvedValue([]);
+  setSetting.mockResolvedValue({ status: "ok", data: { ssh: { configs: [] } } as unknown as Settings });
   openConnectDialog();
 });
 
 afterEach(() => closeConnectDialog());
+
+it("lists local ~/.ssh/config aliases and imports the chosen one when connecting", async () => {
+  loadHosts.mockResolvedValue([
+    {
+      alias: "devbox",
+      hostname: "10.0.0.5",
+      user: "dev",
+      port: 2222,
+      identityFile: "~/.ssh/id_ed25519",
+      proxyJump: "",
+    },
+  ]);
+  globalSettings.mockResolvedValue({ ssh: { configs: [] } } as Settings);
+  openRemote.mockResolvedValue(true);
+  render(<ConnectHost />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Open" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "SSH configuration" }));
+  expect(screen.getByRole("option", { name: /devbox/ })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("option", { name: /devbox/ }));
+  expect(screen.getByRole("button", { name: "Browse" })).toBeDisabled();
+  expect(setSetting).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  await waitFor(() => expect(setSetting).toHaveBeenCalledTimes(1));
+  expect(setSetting).toHaveBeenCalledWith("global", "ssh.configs", expect.stringContaining("devbox"));
+  const saved = JSON.parse(setSetting.mock.calls[0]![2] as string) as Array<Record<string, unknown>>;
+  expect(saved[0]).toMatchObject({ host: "devbox", auth: "openSsh", user: "", port: null, keyFile: "" });
+  await waitFor(() => expect(openRemote).toHaveBeenCalledWith({ kind: "ssh", config: expect.any(String) }, "~"));
+});
 
 it("browses the selected SSH host, navigates folders and opens one without a current project", async () => {
   let finish!: (result: { status: "ok"; data: RemoteEntry[] }) => void;
@@ -304,19 +344,69 @@ it("hands off the selected local dev container configuration from the Welcome wi
   expect(openRemote).not.toHaveBeenCalled();
 });
 
-it("opens a folder of the chosen WSL distribution, without browsing over SFTP", async () => {
+it("browses the chosen WSL distribution's share and fills its Linux project path", async () => {
   const installed = ["Ubuntu-24.04", "Debian"];
   distros.mockResolvedValue({ status: "ok", data: installed });
+  pickFolder.mockResolvedValue("\\\\wsl.localhost\\Ubuntu-24.04\\home\\dev\\app");
+  wslResolve.mockResolvedValue({ target: { kind: "wsl", distro: installed[0] }, path: "/home/dev/app" });
   openRemote.mockResolvedValue(true);
   render(<ConnectHost />);
   fireEvent.click(await screen.findByRole("button", { name: "Connect through" }));
   fireEvent.click(screen.getByRole("option", { name: "WSL" }));
-  expect(screen.queryByRole("button", { name: "Browse" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "WSL distribution" }));
-  fireEvent.click(screen.getByRole("option", { name: installed[1] }));
-  fireEvent.click(screen.getByRole("button", { name: "Open" }));
-  await waitFor(() => expect(openRemote).toHaveBeenCalledWith({ kind: "wsl", distro: installed[1] }, "~"));
+  fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+  await waitFor(() =>
+    expect(pickFolder).toHaveBeenCalledWith({ directory: true, defaultPath: "\\\\wsl.localhost\\Ubuntu-24.04" }),
+  );
+  expect(wslResolve).toHaveBeenCalledWith("\\\\wsl.localhost\\Ubuntu-24.04\\home\\dev\\app");
+  await waitFor(() => expect(screen.getByLabelText("Project directory:")).toHaveValue("/home/dev/app"));
+  expect(screen.getByRole("button", { name: "WSL distribution" })).toHaveTextContent(installed[0]!);
   expect(list).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  await waitFor(() => expect(openRemote).toHaveBeenCalledWith({ kind: "wsl", distro: installed[0] }, "/home/dev/app"));
+});
+
+it("selects the distribution of a WSL folder browsed in another distribution", async () => {
+  const installed = ["Ubuntu-24.04", "Debian"];
+  distros.mockResolvedValue({ status: "ok", data: installed });
+  pickFolder.mockResolvedValue("\\\\wsl.localhost\\Debian\\srv\\app");
+  wslResolve.mockResolvedValue({ target: { kind: "wsl", distro: "Debian" }, path: "/srv/app" });
+  render(<ConnectHost />);
+  fireEvent.click(await screen.findByRole("button", { name: "Connect through" }));
+  fireEvent.click(screen.getByRole("option", { name: "WSL" }));
+  fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+  await waitFor(() => expect(screen.getByLabelText("Project directory:")).toHaveValue("/srv/app"));
+  expect(screen.getByRole("button", { name: "WSL distribution" })).toHaveTextContent("Debian");
+});
+
+it("keeps the typed path and shows an error when the browsed folder is outside WSL", async () => {
+  distros.mockResolvedValue({ status: "ok", data: ["Ubuntu-24.04"] });
+  pickFolder.mockResolvedValue("C:\\work");
+  wslResolve.mockResolvedValue(null);
+  render(<ConnectHost />);
+  fireEvent.click(await screen.findByRole("button", { name: "Connect through" }));
+  fireEvent.click(screen.getByRole("option", { name: "WSL" }));
+  fireEvent.change(screen.getByLabelText("Project directory:"), { target: { value: "/srv/typed" } });
+  fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Choose a folder inside a WSL distribution.");
+  expect(screen.getByLabelText("Project directory:")).toHaveValue("/srv/typed");
+  expect(screen.getByRole("button", { name: "WSL distribution" })).toHaveTextContent("Ubuntu-24.04");
+});
+
+it("keeps the typed path when the WSL folder picker is cancelled or cannot open the share", async () => {
+  distros.mockResolvedValue({ status: "ok", data: ["Ubuntu-24.04"] });
+  pickFolder.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("The network path was not found"));
+  render(<ConnectHost />);
+  fireEvent.click(await screen.findByRole("button", { name: "Connect through" }));
+  fireEvent.click(screen.getByRole("option", { name: "WSL" }));
+  fireEvent.change(screen.getByLabelText("Project directory:"), { target: { value: "/srv/typed" } });
+  fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+  await waitFor(() => expect(pickFolder).toHaveBeenCalledTimes(1));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByLabelText("Project directory:")).toHaveValue("/srv/typed");
+  fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The network path was not found");
+  expect(screen.getByLabelText("Project directory:")).toHaveValue("/srv/typed");
+  expect(wslResolve).not.toHaveBeenCalled();
 });
 
 it("in its own window, hands the connection to its project window and shows its failure", async () => {

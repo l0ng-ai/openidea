@@ -6,6 +6,8 @@ const results: LibraryGroup[][] = [];
 const streamed: LibraryGroup[][] = [];
 /** The next request never answers (discovery still running). */
 let hang = false;
+/** The next request fails. */
+let fail = false;
 let refreshLsp: ((event: { kind: string }) => void) | undefined;
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -23,6 +25,7 @@ vi.mock("@/platform/ipc", () => ({
   call: (request: [string, { onmessage: (v: unknown) => void }]) => {
     for (const batch of streamed.splice(0)) request[1].onmessage(batch);
     if (hang) return new Promise(() => {});
+    if (fail) return Promise.reject(new Error("no answer"));
     return Promise.resolve(results.shift() ?? []);
   },
   isCancelled: () => false,
@@ -41,6 +44,7 @@ const { useEditorRegistry } = await import("@/editor/api");
 const { useProject } = await import("@/platform/project");
 const { useProjectViewRoots } = await import("@/workbench/contributions");
 const { executeAction } = await import("@/platform/actions");
+const { useProjectRoots } = await import("@/platform/projectRoots");
 
 const rust = (version: string): LibraryGroup => ({
   name: "Cargo dependencies",
@@ -133,6 +137,33 @@ describe("External Libraries refresh", () => {
       expect(useProjectViewRoots.getState().roots.has("externalLibraries")).toBe(false);
     } finally {
       hang = false;
+      dispose();
+    }
+  });
+
+  it("tells when all libraries are listed, and not of a list that failed or was dropped", async () => {
+    type Project = ReturnType<typeof useProject.getState>["project"];
+    const listed = () => useProjectRoots.getState().librariesListed;
+    const settled = () => new Promise((r) => setTimeout(r));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    useProject.setState({ project: { root: "/p", trusted: true } as Project });
+    fail = true;
+    // What was streamed before is only a part of the list.
+    streamed.push([rust("1.0.19")]);
+    const dispose = activate();
+    try {
+      await settled();
+      expect(useProjectViewRoots.getState().roots.has("externalLibraries")).toBe(true);
+      expect(listed()).toBe(false);
+      fail = false;
+      results.push([rust("1.0.19")]);
+      await executeAction("libraries.reload");
+      await vi.waitFor(() => expect(listed()).toBe(true));
+      useProject.setState({ project: { root: "/p", trusted: false } as Project });
+      expect(listed()).toBe(false);
+    } finally {
+      fail = false;
+      warn.mockRestore();
       dispose();
     }
   });
