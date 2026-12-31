@@ -1370,6 +1370,22 @@ describe("inline semantic entities", () => {
     }
   });
 
+  it("looks a commit up once while the reply around it streams", async () => {
+    const id = "87a608d25".padEnd(40, "0");
+    const log = vi.fn(() => [{ id }]);
+    mockIPC((cmd) => (cmd === "vcs_log" ? log() : null));
+    const reply = (text: string) => <Markdown text={text} cwd="/streamed" projectRoot="/streamed" />;
+    const { container, rerender } = render(reply("Fixed in `87a608d25`"));
+    const chips = () => container.querySelectorAll("code[data-commit-sha]");
+    await waitFor(() => expect(chips()).toHaveLength(1));
+    rerender(reply("Fixed in `87a608d25`, see"));
+    // The link is there again in the same frame.
+    expect(chips()).toHaveLength(1);
+    rerender(reply("Fixed in `87a608d25`, see the log."));
+    expect(chips()).toHaveLength(1);
+    expect(log).toHaveBeenCalledTimes(1);
+  });
+
   it("opens same-repo canonical PR/Issue links natively and falls back to exact URLs for deep links", async () => {
     mockIPC((cmd) => {
       if (cmd === "vcs_remotes") {
