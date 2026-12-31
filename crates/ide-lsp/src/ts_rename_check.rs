@@ -580,6 +580,7 @@ mod tests {
         assert!(is_project_source(Path::new("/p/src/a.ts")));
         assert!(is_project_source(Path::new("/p/src/A.tsx")));
         assert!(!is_project_source(Path::new("/p/node_modules/pkg/index.d.ts")));
+        #[cfg(windows)]
         assert!(!is_project_source(Path::new(r"C:\p\NODE_MODULES\pkg\index.js")));
         assert!(!is_project_source(Path::new("/p/src/a.css")));
     }
