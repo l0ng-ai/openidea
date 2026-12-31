@@ -139,7 +139,7 @@ export interface PropertiesEntry {
  * The `.properties` entry on `line` (`task.pool.corePoolSize = 8`); null on a comment or blank line,
  * or with a malformed `\uXXXX` in the key (which `java.util.Properties` rejects).
  */
-function propertiesEntry(line: string): PropertiesEntry | null {
+export function propertiesEntry(line: string): PropertiesEntry | null {
   const text = line.replace(/^[ \t\f]+/, "");
   if (!text || text[0] === "#" || text[0] === "!") return null;
   const key = unescapeProperties(text, /[=: \t\f]/);
