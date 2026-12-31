@@ -5869,7 +5869,7 @@
   "Unexpected token": "Token inesperado",
   "Syntax": "Sintaxis",
   "Syntax errors": "Errores de sintaxis",
-  "Reports code the built-in parser cannot read, in files no language server checks (none is configured for the language, or it is not installed, stopped or crashed). A running language server reports syntax errors itself.": "Informa el código que el analizador integrado no puede leer, en archivos que ningún servidor de lenguaje verifica (no hay ninguno configurado para el lenguaje, o no está instalado, se detuvo o falló). Un servidor de lenguaje en ejecución informa los errores de sintaxis por sí mismo.",
+  "Checks Python syntax locally. For other languages the built-in parser checks files when no language server is running.": "Comprueba la sintaxis de Python localmente. Para los demás lenguajes, el analizador integrado comprueba los archivos cuando no hay ningún servidor de lenguaje en ejecución.",
   "Some items could not be restored": "Algunos elementos no se pudieron restaurar",
   "Show All Commits": "Mostrar todas las confirmaciones",
   "Pin": "Fijar",

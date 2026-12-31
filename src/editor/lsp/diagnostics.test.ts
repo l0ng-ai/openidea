@@ -17,6 +17,7 @@ import {
   subscribeDiagnostics,
   toLintDiagnostics,
 } from "./diagnostics";
+import { openPythonCheck } from "@/platform/pythonDiagnostics";
 
 const d = (
   line: number,
@@ -48,6 +49,182 @@ describe("editor diagnostics store", () => {
     off();
     stop();
   });
+  it("shows a shared ty/Ruff syntax error once and falls back to Ruff when ty clears", () => {
+    const path = "/p/syntax.py";
+    const syntax = d(0, 7, 8, "error", { code: "invalid-syntax" });
+    const other = d(1, 7, 8, "error", { code: "invalid-syntax" });
+    setFileDiagnostics(path, "ruff", [syntax, other, { ...syntax, code: "F401" }]);
+    setFileDiagnostics(path, "ty", [syntax]);
+    expect(diagnosticsFor(path).map((item) => [item.source, item.code])).toEqual([
+      ["ruff", "invalid-syntax"],
+      ["ruff", "F401"],
+      ["ty", "invalid-syntax"],
+    ]);
+    setFileDiagnostics(path, "ty", []);
+    expect(diagnosticsFor(path).map((item) => item.source)).toEqual(["ruff", "ruff", "ruff"]);
+    setFileDiagnostics(path, "ruff", []);
+  });
+
+  it("keeps the parser error after a trailing dot without hiding real missing attributes", () => {
+    const path = "/p/member.py";
+    const check = openPythonCheck(path);
+    const syntax = d(4, 26, 27, "error", { message: "Expected an identifier" });
+    const empty = d(4, 11, 26, "error", { code: "missing-attribute", message: "Module `pkg` has no member ``" });
+    const named = { ...empty, message: "Module `pkg` has no member `run`" };
+    try {
+      setFileDiagnostics(path, "syntax", [syntax]);
+      setFileDiagnostics(path, "ty", [empty, named]);
+      expect(diagnosticsFor(path).map((item) => item.message)).toEqual([syntax.message, named.message]);
+      setFileDiagnostics(path, "syntax", []);
+      expect(diagnosticsFor(path)).toHaveLength(2);
+    } finally {
+      check.close();
+      setFileDiagnostics(path, "syntax", []);
+      setFileDiagnostics(path, "ty", []);
+    }
+  });
+
+  it.each(["basedpyright", "pyright", "pyrefly"])("only hides %s syntax errors at a local error", (source) => {
+    const path = "/p/checks.py";
+    const check = openPythonCheck(path);
+    const code = source === "pyrefly" ? "parse-error" : null;
+    const syntax = d(0, 7, 8, "error", { message: 'Expected ":"', code });
+    const version = { ...syntax, message: "Expected expression on Python 3.9" };
+    const messages = () =>
+      diagnosticsFor(path)
+        .filter((d) => d.source === source)
+        .map((d) => d.message);
+    try {
+      setFileDiagnostics(path, source, [syntax, version]);
+      expect(messages()).toEqual([syntax.message, version.message]);
+      setFileDiagnostics(path, "syntax", [d(0, 7, 8)]);
+      expect(messages()).toEqual([version.message]);
+      setFileDiagnostics(path, "syntax", [d(0, 1, 2)]);
+      expect(messages()).toEqual([syntax.message, version.message]);
+    } finally {
+      check.close();
+      setFileDiagnostics(path, "syntax", []);
+      setFileDiagnostics(path, source, []);
+    }
+  });
+
+  it("shows one Python context error and retains unrelated lint and type reports", () => {
+    const path = "/p/context.py";
+    const check = openPythonCheck(path);
+    const syntax = d(1, 0, 6, "error", { message: "'return' outside function" });
+    const context = d(2, 4, 10, "error", { code: "invalid-syntax", message: "`await` outside an async function" });
+    const wrongType = { ...context, code: "invalid-argument-type" };
+    const lint = { ...context, code: "F841" };
+    const shown = () => diagnosticsFor(path).map(({ source, code }) => [source, code]);
+    try {
+      setFileDiagnostics(path, "syntax", [syntax]);
+      setFileDiagnostics(path, "ty", [{ ...syntax, code: "invalid-syntax" }, context, wrongType]);
+      setFileDiagnostics(path, "ruff", [
+        { ...syntax, code: "F706" },
+        { ...context, code: "F704" },
+        { ...context, code: "PLE1142" },
+        lint,
+      ]);
+      expect(shown()).toEqual([
+        ["syntax", null],
+        ["ty", "invalid-syntax"],
+        ["ty", "invalid-argument-type"],
+        ["ruff", "F841"],
+      ]);
+      setFileDiagnostics(path, "ty", []);
+      expect(shown()).toContainEqual(["ruff", "F704"]);
+      setFileDiagnostics(path, "basedpyright", [{ ...syntax, message: '"return" can be used only within a function' }]);
+      expect(shown()).not.toContainEqual(["basedpyright", null]);
+      setFileDiagnostics(path, "syntax", []);
+      expect(shown()).toContainEqual(["ruff", "F706"]);
+    } finally {
+      check.close();
+      for (const key of ["syntax", "ruff", "ty", "basedpyright"]) setFileDiagnostics(path, key, []);
+    }
+  });
+
+  it("leaves type parameter default order to Python syntax even when pyrefly marks the class name", () => {
+    const path = "/p/defaults.py";
+    const check = openPythonCheck(path);
+    const order = d(0, 6, 7, "error", {
+      code: "invalid-type-var",
+      message: "Type parameter `U` without a default cannot follow type parameter `T` with a default",
+    });
+    const other = d(1, 6, 7, "error", { code: "invalid-type-var" });
+    try {
+      setFileDiagnostics(path, "syntax", [
+        d(0, 17, 18, "error", { message: "Non-default type parameter follows default type parameter" }),
+      ]);
+      setFileDiagnostics(path, "pyrefly", [order, other]);
+      expect(diagnosticsFor(path).map((item) => item.range.start)).toEqual([
+        { line: 0, col: 17 },
+        { line: 1, col: 6 },
+      ]);
+      setFileDiagnostics(path, "syntax", []);
+      expect(diagnosticsFor(path)).toHaveLength(2);
+    } finally {
+      check.close();
+      setFileDiagnostics(path, "syntax", []);
+      setFileDiagnostics(path, "pyrefly", []);
+    }
+  });
+
+  it("does not redraw all Python diagnostics when typing away from any reported line", () => {
+    const path = "/p/unchanged.py";
+    const stop = installDiagnosticsEvents();
+    const check = openPythonCheck(path);
+    setFileDiagnostics(path, "ty", [
+      { ...d(2, 1, 4), range: { start: { line: 2, col: 1 }, end: { line: 5, col: 0 } } },
+    ]);
+    const listener = vi.fn();
+    const off = subscribeDiagnostics(path, listener);
+    try {
+      check.edit(5);
+      check.edit(7);
+      check.finish();
+      expect(listener).not.toHaveBeenCalled();
+      check.edit(3);
+      expect(diagnosticsFor(path)).toHaveLength(0);
+      check.edit(7);
+      expect(diagnosticsFor(path)).toHaveLength(1);
+      expect(listener).toHaveBeenCalledTimes(2);
+    } finally {
+      off();
+      check.close();
+      setFileDiagnostics(path, "ty", []);
+      stop();
+    }
+  });
+
+  it("buffers recovery errors on later lines until Python typing settles", () => {
+    const path = "/p/cascade.py";
+    const stop = installDiagnosticsEvents();
+    const check = openPythonCheck(path);
+    const stable = d(30, 4, 5, "error", { code: "invalid-assignment" });
+    const recovery = d(20, 0, 1, "error", { code: "invalid-syntax" });
+    const report = (items: Diagnostic[]) => emitLocalIdeEvent({ type: "diagnostics", path, source: "ty", items });
+    try {
+      report([stable]);
+      check.edit(10);
+      report([recovery]);
+      expect(diagnosticsFor(path)).toMatchObject([{ code: stable.code }]);
+      report([]);
+      check.edit(10);
+      expect(diagnosticsFor(path)).toMatchObject([{ code: stable.code }]);
+      check.finish();
+      expect(diagnosticsFor(path)).toEqual([]);
+      check.edit(10);
+      report([recovery]);
+      check.edit(10);
+      check.finish();
+      expect(diagnosticsFor(path)).toEqual([]);
+    } finally {
+      check.close();
+      report([]);
+      stop();
+    }
+  });
+
   it("keeps one list per source and notifies subscribers of the path", () => {
     let calls = 0;
     const off = subscribeDiagnostics("/p/x.rs", () => calls++);

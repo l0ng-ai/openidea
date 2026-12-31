@@ -9,9 +9,10 @@ import { ChangeSet, EditorSelection, StateEffect, StateField } from "@codemirror
 import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { forEachDiagnostic, linter, setDiagnostics, type Diagnostic as LintDiagnostic } from "@codemirror/lint";
 import type { Diagnostic, Severity } from "@/bindings";
-import { commands, ideEventsReady, isTauri, onIdeEvent } from "@/platform/ipc";
+import { commands, ideEventsReady, isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
+import { onEditorDiagnostics, pythonDiagnostics } from "@/platform/pythonDiagnostics";
 import { publishLocalDiagnosticsBatch, type LocalDiagnosticPublication } from "@/platform/localDiagnostics";
 import { intentionsChanged, isLibraryPath, scrollbarMarks, shownAgain, type ScrollbarMark } from "@/editor/api";
 import { inlineBackground } from "@/editor/core/cm/inlineBg";
@@ -123,12 +124,17 @@ function storeDiagnostics(path: string, source: string, items: Diagnostic[], pub
   listeners.get(path)?.forEach((l) => l(published ? { source, items: stored.items } : undefined));
 }
 
+function visibleSources(path: string) {
+  const profile = inspectionProfile();
+  const sources = new Map<string, readonly Diagnostic[]>();
+  for (const [producer, items] of byPath.get(path) ?? []) sources.set(producer, applyProfile(profile, producer, items));
+  return pythonDiagnostics(path, sources);
+}
+
 /** Diagnostics of `path` under the inspection profile in effect. */
 export function diagnosticsFor(path: string): Diagnostic[] {
-  const sources = byPath.get(path);
-  if (!sources) return [];
-  const profile = inspectionProfile();
-  return [...sources].flatMap(([source, items]) => applyProfile(profile, source, items));
+  if (!byPath.has(path)) return [];
+  return [...visibleSources(path).values()].flat();
 }
 
 /** Diagnostics stored for `path` under `source`, before the profile is applied. */
@@ -138,12 +144,9 @@ export function storedDiagnosticsFor(path: string, source: string): readonly Dia
 
 /** Inspections reporting a problem at `pos` of `path` (profile applied), most severe first. */
 export function inspectionsAt(path: string, doc: Text, pos: number): InspectionRef[] {
-  const sources = byPath.get(path);
-  if (!sources) return [];
-  const profile = inspectionProfile();
   const found: { ref: InspectionRef; rank: number }[] = [];
-  for (const [producer, items] of sources) {
-    for (const d of applyProfile(profile, producer, items)) {
+  for (const [producer, items] of visibleSources(path)) {
+    for (const d of items) {
       const { from, to } = rangeToOffsets(doc, d.range);
       if (pos < from || pos > to) continue;
       const ref = diagnosticInspection(producer, d);
@@ -171,7 +174,11 @@ function clearDiagnostics() {
 }
 
 export function installDiagnosticsEvents(): () => void {
-  const off = onIdeEvent("diagnostics", (e) => storeDiagnostics(e.path, e.source, e.items, true));
+  const off = onEditorDiagnostics(
+    (e) => storeDiagnostics(e.path, e.source, e.items, true),
+    (path) => listeners.get(path)?.forEach((l) => l()),
+    (path) => byPath.get(path),
+  );
   // Diagnostics published before this window (re)loaded were missed: ask for them again.
   const resend = () => {
     if (isTauri())
@@ -364,11 +371,7 @@ const diagnosticsSync = ViewPlugin.fromClass(
           });
           return;
         }
-        const profile = inspectionProfile();
-        const sources = [...(byPath.get(path) ?? [])];
-        const items = sources.flatMap(([source, list]) =>
-          applyProfile(profile, source, list).map((d) => ({ source, d })),
-        );
+        const items = [...visibleSources(path)].flatMap(([source, list]) => list.map((d) => ({ source, d })));
         const sourceOf = new Map(items.map(({ source, d }) => [d, source]));
         const lint = toLintDiagnostics(
           this.view.state.doc,

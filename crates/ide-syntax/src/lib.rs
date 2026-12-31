@@ -25,6 +25,7 @@ mod lines;
 mod locals;
 mod makefile;
 mod nodes;
+mod python;
 mod ruby_blocks;
 mod ruby_conditions;
 mod shorthands;
@@ -196,8 +197,11 @@ impl StructureService {
         self.run(snap, cancel, |cx| Ok(nodes::expression_at(cx, range)))
     }
 
-    /// `ERROR` and `MISSING` nodes in document order.
+    /// Parser errors in document order. Python uses Ruff independently of the structure tree.
     pub fn syntax_errors(&self, snap: &Snapshot, cancel: &CancellationToken) -> StructureResult<SyntaxErrors> {
+        if snap.language.as_str() == "python" {
+            return python::syntax_errors(snap.text, cancel);
+        }
         let errors = self.run(snap, cancel, nodes::syntax_errors)?;
         if errors.errors.is_empty() {
             return Ok(errors);

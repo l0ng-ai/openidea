@@ -824,3 +824,117 @@ fn structural_ranges_have_shell_heredoc_texts_in_their_statement() {
     let src = &format!("z\n{x}\ny\n");
     assert_eq!(move_texts("shellscript", src, "cat"), [Some("z"), Some(x), Some("y")]);
 }
+
+#[test]
+fn python_syntax_errors_respect_type_parameter_defaults() {
+    let python = lang("python");
+    let errors = |src: &str| service().syntax_errors(&snap(&python, src), &none()).unwrap().errors;
+    for src in [
+        "def choose[T = str](arg: T) -> T: return arg",
+        "class Box[T = list[int]]: pass",
+        "class A[T: int = list[int]]: pass",
+        "class A[*Ts = *tuple[int, str]]: pass",
+        "class A[**P = [int, str]]: pass",
+        "class A[T = str, # comment\n U = int]: pass",
+        "def f[T: (str, bytes) = str, U = list[T]](): pass",
+        "type Pair[T, U = int] = tuple[T, U]",
+        "match = case = type = 1",
+        "match x:\n    case [a, b]: pass",
+        "x = f\"{data[\"key\"]}\"",
+        "t\"Hello {name}\"",
+    ] {
+        assert!(errors(src).is_empty(), "{src}: {:?}", errors(src));
+    }
+    for src in [
+        "def choose[T = ](): pass",
+        "value: list[T = int]",
+        "type T = list[X = int]",
+        "def broken[T = int](: pass",
+        "class Box[T = str, U]: pass",
+        "class A[T: = int]: pass",
+        "class A[T = *int]: pass",
+        "class A[T = str U = int]: pass",
+        "class A[T = str, # comment\n U: int]: pass",
+        "class A[T = str,, U = int]: pass",
+        "class A[T = list[U = int]]: pass",
+        "def f[T = int](): if True",
+    ] {
+        assert!(!errors(src).is_empty(), "{src}");
+    }
+}
+
+#[test]
+fn python_syntax_errors_check_parameter_names_in_each_declaration() {
+    let python = lang("python");
+    let check = |src: &str| service().syntax_errors(&snap(&python, src), &none()).unwrap().errors;
+    for src in ["class A[T, T]: pass", "def f[T, *T](): pass", "type Alias[T, # comment\n **T] = tuple[T]"] {
+        let errors = check(src);
+        assert_eq!(errors.len(), 1, "{src}: {errors:?}");
+        let pos = errors[0].range.start;
+        let line = src.lines().nth(pos.line as usize).unwrap();
+        assert_eq!(pos.col as usize, line.split(']').next().unwrap().rfind('T').unwrap());
+    }
+    assert!(check("class A[T]:\n    def f[T](self): pass\n").is_empty());
+    assert!(check("a = foo[T, T]\n# class C[T, T]: pass\n").is_empty());
+}
+
+#[test]
+fn python_reports_incomplete_suites_and_unclosed_calls_at_utf16_positions() {
+    let python = lang("python");
+    let errors = |src: &str| service().syntax_errors(&snap(&python, src), &none()).unwrap().errors;
+    for src in ["if True:\n", "def f():\npass", "if True:\n    pass\n  pass"] {
+        assert!(!errors(src).is_empty(), "{src}");
+    }
+    let errors = errors("s = '😀'\nprint('😀'");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].range.start, Pos::new(1, 10));
+}
+
+#[test]
+fn python_syntax_errors_are_ordered_bounded_and_cancellable() {
+    let python = lang("python");
+    let src = "class C[T = str, U]: pass\nif True\n    pass\n";
+    let errors = service().syntax_errors(&snap(&python, src), &none()).unwrap();
+    assert_eq!(errors.errors.len(), 2, "{errors:?}");
+    assert_eq!(errors.errors[0].range.start, Pos::new(0, 17));
+    assert_eq!(errors.errors[1].range.start, Pos::new(1, 7));
+    assert!(!errors.truncated);
+
+    let many = "x =\n".repeat(MAX_SYNTAX_ERRORS + 1);
+    let errors = service().syntax_errors(&snap(&python, &many), &none()).unwrap();
+    assert!(errors.truncated);
+    assert_eq!(errors.errors.len(), MAX_SYNTAX_ERRORS);
+    let cancel = none();
+    cancel.cancel();
+    assert_eq!(service().syntax_errors(&snap(&python, src), &cancel), Err(StructureError::Cancelled));
+    let huge = "x".repeat(ide_language::MAX_PARSE_BYTES + 1);
+    assert_eq!(service().syntax_errors(&snap(&python, &huge), &none()), Err(StructureError::TooLarge));
+}
+
+#[test]
+fn python_syntax_checks_scopes_before_reports_from_a_type_checker() {
+    let python = lang("python");
+    let check = |src: &str| service().syntax_errors(&snap(&python, src), &none()).unwrap().errors;
+    for (src, pos) in [
+        ("return 1", Pos::new(0, 0)),
+        ("def f():\n    class C:\n        return", Pos::new(2, 8)),
+        ("for x in []:\n    def inner():\n        break", Pos::new(2, 8)),
+        ("while True:\n    class A:\n        continue", Pos::new(2, 8)),
+        ("for x in []: pass\nelse: break", Pos::new(1, 6)),
+        ("try: pass\nexcept: pass\nexcept OSError: pass", Pos::new(1, 0)),
+    ] {
+        let errors = check(src);
+        assert_eq!(errors.len(), 1, "{src}: {errors:?}");
+        assert_eq!(errors[0].range.start, pos);
+    }
+    for valid in [
+        "class C:\n    def f(self): return 1",
+        "async def f():\n    async for x in items:\n        if x: continue\n    return x",
+        "while True:\n    for x in []: pass\n    else: break",
+        "for x in []:\n    def inner(): return\n    continue",
+        "try: pass\nexcept ValueError: pass\nexcept: pass",
+        "try: pass\nexcept* ValueError: pass\nexcept* OSError: pass",
+    ] {
+        assert!(check(valid).is_empty(), "{valid}");
+    }
+}
