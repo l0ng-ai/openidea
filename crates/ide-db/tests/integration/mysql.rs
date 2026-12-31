@@ -362,7 +362,7 @@ async fn submits_binary_keys_and_values_as_bytes_and_a_missed_key_fails() -> Ide
     for sql in [
         "DROP DATABASE IF EXISTS oi_binary",
         "CREATE DATABASE oi_binary",
-        "CREATE TABLE oi_binary.files (id BINARY(16) PRIMARY KEY, name VARCHAR(20), data VARBINARY(8))",
+        "CREATE TABLE oi_binary.files (id BINARY(16) PRIMARY KEY, name VARCHAR(20) COLLATE utf8mb4_bin, data VARBINARY(8))",
         "INSERT INTO oi_binary.files VALUES (UUID_TO_BIN('3f06af63-a93c-11e4-9797-00505690773f'), 'a', 0xCAFE), \
          (0x01, 'b', NULL)",
     ] {
@@ -376,17 +376,26 @@ async fn submits_binary_keys_and_values_as_bytes_and_a_missed_key_fails() -> Ide
     let edits = [
         DbRowEdit::Update {
             key: vec![cell("id", &ids[1])],
-            values: vec![cell("name", "renamed"), cell("data", "0xCAFF")],
+            values: vec![cell("name", "0xAB"), cell("data", "0xCAFF")],
         },
         DbRowEdit::Delete { key: vec![cell("id", &ids[0])] },
     ];
+    // Text in a binary collation has the result type of bytes; the declared type tells them apart.
+    assert_eq!(
+        db.edit_statements("m", "oi_binary", "files", &edits).await?,
+        [
+            "UPDATE `oi_binary`.`files` SET `name` = '0xAB', `data` = X'CAFF' \
+             WHERE `id` = X'3F06AF63A93C11E4979700505690773F'",
+            "DELETE FROM `oi_binary`.`files` WHERE `id` = X'01000000000000000000000000000000'",
+        ]
+    );
     assert_eq!(db.apply_edits("m", "oi_binary", "files", &edits).await?, 2);
     let r = db.execute("m", "SELECT HEX(id), name, HEX(data), LENGTH(data) FROM oi_binary.files", 10, &c).await?;
-    let row = ["3F06AF63A93C11E4979700505690773F", "renamed", "CAFF", "2"].map(|v| Some(v.to_owned()));
+    let row = ["3F06AF63A93C11E4979700505690773F", "0xAB", "CAFF", "2"].map(|v| Some(v.to_owned()));
     assert_eq!(r.rows, [row]);
     // The connection counts matched rows: an edit that leaves the row as it is counts it, and a
     // key that matches no row fails instead of reporting 0 rows changed.
-    let same = DbRowEdit::Update { key: vec![cell("id", &ids[1])], values: vec![cell("name", "renamed")] };
+    let same = DbRowEdit::Update { key: vec![cell("id", &ids[1])], values: vec![cell("name", "0xAB")] };
     assert_eq!(db.apply_edits("m", "oi_binary", "files", &[same]).await?, 1);
     let missed = DbRowEdit::Update { key: vec![cell("id", "0x02")], values: vec![cell("name", "lost")] };
     let error = db.apply_edits("m", "oi_binary", "files", &[missed]).await.unwrap_err();
@@ -594,9 +603,10 @@ async fn the_read_only_session_refuses_writes_and_server_side_escapes() -> IdeRe
     let tmp = tempfile::tempdir().unwrap();
     let Some(db) = manager(&tmp, "").await else { return Ok(()) };
     let c = CancellationToken::new();
-    let table = format!("openidea_ro_{}", uuid::Uuid::new_v4().simple());
+    let schema = format!("openidea_ro_{}", uuid::Uuid::new_v4().simple());
+    let table = format!("{schema}.orders");
     for stmt in [
-        format!("DROP TABLE IF EXISTS {table}"),
+        format!("CREATE DATABASE {schema}"),
         format!("CREATE TABLE {table} (id INT PRIMARY KEY)"),
         format!("INSERT INTO {table} VALUES (1)"),
     ] {
@@ -644,7 +654,7 @@ async fn the_read_only_session_refuses_writes_and_server_side_escapes() -> IdeRe
 
     let rows = db.execute("m", &format!("SELECT count(*) FROM {table}"), 1, &c).await?;
     assert_eq!(rows.rows, vec![vec![Some("1".into())]], "nothing else was written");
-    db.execute("m", &format!("DROP TABLE {table}"), 1, &c).await?;
+    db.execute("m", &format!("DROP DATABASE {schema}"), 1, &c).await?;
     Ok(())
 }
 
@@ -671,9 +681,10 @@ async fn the_read_only_connection_is_pinned_to_utf8mb4_whatever_the_source_chars
         .await?;
     assert_eq!(charsets.rows, vec![vec![Some("utf8mb4".into()), Some("utf8mb4".into())]]);
 
-    let table = format!("openidea_charset_{}", uuid::Uuid::new_v4().simple());
+    let schema = format!("openidea_charset_{}", uuid::Uuid::new_v4().simple());
+    let table = format!("{schema}.orders");
     for stmt in [
-        format!("DROP TABLE IF EXISTS {table}"),
+        format!("CREATE DATABASE {schema}"),
         format!("CREATE TABLE {table} (id INT)"),
         format!("INSERT INTO {table} VALUES (1)"),
     ] {
@@ -685,7 +696,7 @@ async fn the_read_only_connection_is_pinned_to_utf8mb4_whatever_the_source_chars
     db.execute_read_only_query("m", &payload, 1, &c).await?;
     let rows = db.execute("m", &format!("SELECT count(*) FROM {table}"), 1, &c).await?;
     assert_eq!(rows.rows, vec![vec![Some("1".into())]], "no hidden statement ran");
-    db.execute("m", &format!("DROP TABLE {table}"), 1, &c).await?;
+    db.execute("m", &format!("DROP DATABASE {schema}"), 1, &c).await?;
     Ok(())
 }
 
@@ -908,5 +919,73 @@ async fn table_details_read_the_storage_properties() -> IdeResult<()> {
     assert_eq!(events.access_method.as_deref(), Some("MyISAM"));
     assert_eq!((events.tablespace, events.partitioning), (None, None));
     db.execute("m", "DROP DATABASE oi_table_props", 10, &c).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn lists_the_elements_of_every_table_of_a_schema() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in [
+        "DROP DATABASE IF EXISTS oi_elements",
+        "CREATE DATABASE oi_elements",
+        "CREATE TABLE oi_elements.customers (id INT PRIMARY KEY, email VARCHAR(40), UNIQUE customers_email (email))",
+        "CREATE TABLE oi_elements.order_items (line INT, order_id INT, customer INT, \
+         PRIMARY KEY (order_id, line), CONSTRAINT items_line CHECK (line > 0), \
+         CONSTRAINT items_customer FOREIGN KEY (customer) REFERENCES oi_elements.customers (id) ON DELETE CASCADE)",
+        "CREATE TRIGGER oi_elements.items_touch BEFORE INSERT ON oi_elements.order_items FOR EACH ROW SET @oi = 1",
+        // Its only index has the name of the one listed before it.
+        "CREATE TABLE oi_elements.suppliers (code INT PRIMARY KEY)",
+    ] {
+        db.execute("m", stmt, 1, &c).await?;
+    }
+    // MariaDB prints the condition without the parentheses.
+    let lines: Vec<_> = crate::common::element_lines(&db.table_elements("m", "oi_elements").await?)
+        .into_iter()
+        .map(|line| line.replace("(`line` > 0)", "`line` > 0"))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "customers key (id)",
+            "customers index customers_email (email) unique true Some(Unique)",
+            "customers index PRIMARY (id) unique true Some(Primary)",
+            "order_items key (order_id, line)",
+            "order_items index items_customer (customer) unique false None",
+            "order_items index PRIMARY (order_id, line) unique true Some(Primary)",
+            "order_items foreign key items_customer (customer) to customers (id) Some(Cascade)",
+            "order_items check items_line `line` > 0",
+            "order_items trigger items_touch before insert",
+            "suppliers key (code)",
+            "suppliers index PRIMARY (code) unique true Some(Primary)",
+        ]
+    );
+    db.execute("m", "DROP DATABASE oi_elements", 1, &c).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn lists_the_users_and_collations_the_login_may_read() -> IdeResult<()> {
+    use crate::common::{kinds, objects};
+    use ide_db::DbServerObjectKind as Kind;
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in ["DROP USER IF EXISTS oi_reader", "CREATE USER oi_reader IDENTIFIED BY 'oi'"] {
+        db.execute("m", stmt, 1, &c).await?;
+    }
+    let all = db.server_objects("m").await?;
+    assert_eq!((kinds(&all.server).as_str(), all.database.len()), ("User Collation", 0));
+    let users = objects(&all.server, Kind::User);
+    assert!(users.contains(&"root@%".to_owned()) && users.contains(&"oi_reader@%".to_owned()), "{users:?}");
+    assert!(objects(&all.server, Kind::Collation).contains(&"utf8mb4_bin".to_owned()));
+
+    let mut reader = db.source("m")?;
+    (reader.id, reader.name, reader.user) = ("r".into(), "reader".into(), "oi_reader".into());
+    db.save_sources(vec![db.source("m")?, reader]).await?;
+    db.set_password("r", Some("oi".into()), false).await?;
+    assert_eq!(objects(&db.server_objects("r").await?.server, Kind::User), ["oi_reader@%"]);
+    db.execute("m", "DROP USER oi_reader", 1, &c).await?;
     Ok(())
 }

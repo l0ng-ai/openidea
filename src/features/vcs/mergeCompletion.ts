@@ -1,8 +1,10 @@
 import type { ProjectInfo } from "@/bindings";
+import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { notifications } from "@/workbench/contributions";
 import { runGitOperationWith } from "./ops";
-import { conflictedFiles, logOf, refreshNow, repoOf, useVcs, type VcsState } from "./store";
+import { conflictedFiles, logOf, refreshNow, repoName, repoOf, useVcs, type VcsState } from "./store";
 
 export interface MergeConflictSession {
   roots: readonly string[];
@@ -36,17 +38,35 @@ export async function trackMergeCompletion(
   if (merges.length !== roots.length || !isCurrentProject()) return null;
 
   let active = true;
+  let finishing: Promise<void> | null = null;
+  let autoAttempted = false;
   const finished = new Map<string, string>();
-  const session: MergeConflictSession = {
-    roots,
-    async finish() {
+  const hasConflictsInRoots = () =>
+    conflictedFiles().some((file) => {
+      const repo = repoOf(file.path);
+      return repo !== null && roots.includes(repo);
+    });
+  const notifyCommitted = () => {
+    const names = roots.map(repoName).filter(Boolean);
+    notifications().notify({
+      group: "vcs",
+      level: "info",
+      key: `vcs.mergeCommitted:${roots.join("\n")}`,
+      title: tx("Merge committed"),
+      body: names.length > 1 ? names.join(", ") : undefined,
+    });
+  };
+  const runFinish = (auto: boolean): Promise<void> => {
+    if (finishing) return finishing;
+    finishing = (async () => {
       await refreshNow();
-      const hasConflicts = conflictedFiles().some((file) => {
-        const repo = repoOf(file.path);
-        return repo !== null && roots.includes(repo);
-      });
-      if (!active || hasConflicts) return;
-      await runGitOperationWith(
+      if (!active) return;
+      if (hasConflictsInRoots()) {
+        // The status was behind: the merge still commits itself after its last conflict.
+        autoAttempted = false;
+        return;
+      }
+      const done = await runGitOperationWith(
         "merge --continue",
         { progress: "Continuing merge", success: null, failure: "Continue Merge failed" },
         async ({ request, output, cancelled }) => {
@@ -63,13 +83,34 @@ export async function trackMergeCompletion(
           return null;
         },
       );
-    },
+      if (done && auto) notifyCommitted();
+    })().finally(() => {
+      finishing = null;
+    });
+    return finishing;
+  };
+  const session: MergeConflictSession = {
+    roots,
+    finish: () => runFinish(false),
   };
   const stop = () => {
     active = false;
     offVcs();
     offProject();
     for (const root of roots) if (sessions.get(root) === session) sessions.delete(root);
+  };
+  /** Commits an IDE-started merge whose last conflict was resolved (editor Apply, Accept Yours/Theirs…). */
+  const autoFinish = (next: VcsState) => {
+    if (!active || autoAttempted || finishing) return;
+    if (!next.statusLoaded) return;
+    if (roots.some((root) => next.operations[root] !== "merge")) return;
+    const conflicted = conflictedFiles(next.status).some((file) => {
+      const repo = repoOf(file.path, next.roots);
+      return repo !== null && roots.includes(repo);
+    });
+    if (conflicted) return;
+    autoAttempted = true;
+    void runFinish(true);
   };
   const verify = async () => {
     const matches = await Promise.all(
@@ -104,11 +145,21 @@ export async function trackMergeCompletion(
   };
   const offVcs = useVcs.subscribe((next, previous) => {
     if (next.heads !== previous.heads || next.operations !== previous.operations) observe(next);
+    if (
+      next.status !== previous.status ||
+      next.byPath !== previous.byPath ||
+      next.operations !== previous.operations ||
+      next.roots !== previous.roots ||
+      next.statusLoaded !== previous.statusLoaded
+    )
+      autoFinish(next);
   });
   const offProject = useProject.subscribe(() => {
     if (!isCurrentProject()) stop();
   });
   for (const root of roots) sessions.set(root, session);
-  observe(useVcs.getState());
+  const initial = useVcs.getState();
+  observe(initial);
+  autoFinish(initial);
   return active ? session : null;
 }

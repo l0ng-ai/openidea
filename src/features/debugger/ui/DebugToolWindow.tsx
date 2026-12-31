@@ -32,7 +32,8 @@ import {
 import type { SelectOption } from "@/ui/Select";
 import { revealVertically } from "@/ui/Tabs";
 import { setMuted, useBreakpoints } from "../breakpoints/store";
-import { frameLabel, frameSourceNote, groupFrames } from "../frames";
+import { frameLabel, frameName, frameSourceNote, groupFrames, withoutArguments } from "../frames";
+import { toggleFramesView, useFramesView } from "../framesView";
 import { blurDebugView, focusDebugView } from "./focusedView";
 import { useActionEnabled } from "./useActionEnabled";
 import {
@@ -114,6 +115,8 @@ const MORE_ITEMS: MenuItem[] = [
   { kind: "action", action: "debug.dotnetHeapSnapshot", icon: "heap-snapshot" },
 ];
 
+const MORE_SETTINGS: MenuItem[] = [{ kind: "separator" }, { kind: "action", action: "debug.unmuteOnFinish" }];
+
 function MoreActions() {
   const ref = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -122,7 +125,10 @@ function MoreActions() {
     return a && isLive(a) && a.caps?.jsPage ? a.id : null;
   });
   const recording = useJsProfile((s) => page != null && !!s.recording[page]);
-  const items = useMemo(() => [...MORE_ITEMS, ...pageProfileItems(page != null, recording)], [page, recording]);
+  const items = useMemo(
+    () => [...MORE_ITEMS, ...pageProfileItems(page != null, recording), ...MORE_SETTINGS],
+    [page, recording],
+  );
   return (
     <>
       <IconButton
@@ -577,6 +583,7 @@ function FramesPane({ session }: { session: DebugSession }) {
   const processStopping = useDebug(() => isProcessStopping(session));
   const root = useProject((s) => s.project?.root ?? null);
   const [showAll, setShowAll] = useState(false);
+  const view = useFramesView();
   const list = useRef<HTMLDivElement>(null);
   const selectedRow = useRef<HTMLButtonElement>(null);
   const items = useMemo(
@@ -701,6 +708,28 @@ function FramesPane({ session }: { session: DebugSession }) {
                     run: () => setShowAll((v) => !v),
                   },
                   {
+                    label: "Customize Threads View",
+                    submenu: [
+                      {
+                        label: "Show Line Numbers",
+                        checked: view.lineNumbers,
+                        run: () => toggleFramesView("lineNumbers"),
+                      },
+                      {
+                        label: "Show Source File Names",
+                        checked: view.fileNames,
+                        run: () => toggleFramesView("fileNames"),
+                      },
+                      {
+                        label: "Show Argument Types",
+                        checked: view.argumentTypes,
+                        // Most adapters, debugpy for one, send names without them.
+                        disabled: session.frames.every((f) => withoutArguments(f.name) === f.name),
+                        run: () => toggleFramesView("argumentTypes"),
+                      },
+                    ],
+                  },
+                  {
                     label: "Copy Stack",
                     icon: "copy",
                     run: () =>
@@ -716,12 +745,14 @@ function FramesPane({ session }: { session: DebugSession }) {
               <Icon name="method" size={16} className={styles.frameIcon} />
               <span className={styles.frameText}>
                 <span className={styles.frameLabel}>
-                  <span className={styles.frameName}>{item.frame.name}</span>
-                  {item.frame.path && item.frame.line >= 0 && (
+                  <span className={styles.frameName}>{frameName(item.frame, view)}</span>
+                  {view.lineNumbers && item.frame.path && item.frame.line >= 0 && (
                     <span className={styles.frameLine}>:{item.frame.line + 1}</span>
                   )}
                 </span>
-                {item.frame.path && <span className={styles.frameFile}>, {basename(item.frame.path)}</span>}
+                {view.fileNames && item.frame.path && (
+                  <span className={styles.frameFile}>, {basename(item.frame.path)}</span>
+                )}
                 {item.frame.missingSource && (
                   <span className={styles.frameFile}>
                     {`${item.frame.module && !item.frame.path ? `, ${item.frame.module}` : ""} (${

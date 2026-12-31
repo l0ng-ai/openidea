@@ -55,6 +55,7 @@ const KEY_PREFIX = "openidea.bookmarks.v1:";
 const LISTS_PREFIX = "openidea.bookmarkLists.v1:";
 export const BOOKMARK_PREVIEW_KEY = "openidea.bookmarks.previewEnabled.v1";
 export const BOOKMARK_AUTOSCROLL_KEY = "openidea.bookmarks.autoscrollToSource.v1";
+export const BOOKMARK_GROUP_LINES_KEY = "openidea.bookmarks.groupLineBookmarks.v1";
 export const DEFAULT_LIST_ID = "default";
 
 // --- pure helpers -----------------------------------------------------------
@@ -427,22 +428,29 @@ const EMPTY: BookmarkData = {
 
 export const useBookmarks = create<BookmarksState>(() => ({ scope: null, missing: new Set(), ...EMPTY }));
 
-/** The tree's selection and expansion, shared with the toolbar; Editor Preview and Autoscroll to Source are remembered. */
+/** A line bookmark's key in the tree. */
+export const markKey = (b: Bookmark) => `b:${b.path}:${b.line}:${b.created}`;
+
+/** The tree's selection and expansion, shared with the toolbar; its view options are remembered. */
 export const useBookmarkTreeState = create<{
   selected: ReadonlySet<string>;
   expanded: ReadonlySet<string>;
   showPreview: boolean;
   autoscroll: boolean;
+  /** Line bookmarks are under their file (IDEA: on); off, they are directly in the list. */
+  groupLines: boolean;
 }>(() => ({
   selected: new Set(),
   expanded: new Set(),
   showPreview: loadJson(BOOKMARK_PREVIEW_KEY, false),
   autoscroll: loadJson(BOOKMARK_AUTOSCROLL_KEY, false),
+  groupLines: loadJson(BOOKMARK_GROUP_LINES_KEY, true),
 }));
 
 /** The Bookmarks tool window's ⋮ menu entries. */
 export function useBookmarksHeaderMenu(): MenuItem[] {
   const autoscroll = useBookmarkTreeState((s) => s.autoscroll);
+  const groupLines = useBookmarkTreeState((s) => s.groupLines);
   return [
     {
       id: "autoscroll",
@@ -452,6 +460,22 @@ export function useBookmarksHeaderMenu(): MenuItem[] {
         const enabled = !useBookmarkTreeState.getState().autoscroll;
         useBookmarkTreeState.setState({ autoscroll: enabled });
         saveJson(BOOKMARK_AUTOSCROLL_KEY, enabled);
+      },
+    },
+    {
+      id: "groupLines",
+      label: "Group Line Bookmarks by File",
+      checked: groupLines,
+      run: () => {
+        const { groupLines: grouped, selected, expanded } = useBookmarkTreeState.getState();
+        const enabled = !grouped;
+        // The selected bookmarks stay in view under their files.
+        const files = useBookmarks
+          .getState()
+          .items.filter((b) => enabled && selected.has(markKey(b)))
+          .map((b) => `f:${b.list}:${b.path}`);
+        useBookmarkTreeState.setState({ groupLines: enabled, expanded: new Set([...expanded, ...files]) });
+        saveJson(BOOKMARK_GROUP_LINES_KEY, enabled);
       },
     },
   ];

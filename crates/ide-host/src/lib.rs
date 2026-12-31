@@ -125,6 +125,7 @@ pub struct Host {
     pub diagnostics: Arc<diagnostics_store::DiagnosticsStore>,
     pub mcp_reports: mcp::Reports,
     pub mcp_requests: mcp::Requests,
+    pub claude_ide: mcp::ClaudeIde,
     /// Commands agents run in the Run tool window (`run_command`).
     pub mcp_agent_runs: mcp::AgentRuns,
     /// Dev containers a window is attached to; the MCP tools leave them alone.
@@ -366,6 +367,7 @@ impl Host {
             diagnostics,
             mcp_reports: Default::default(),
             mcp_requests: Default::default(),
+            claude_ide: Default::default(),
             mcp_agent_runs: Default::default(),
             dev_containers_attached: Default::default(),
             mcp_background: Default::default(),
@@ -435,6 +437,7 @@ impl Host {
         ide_core::process::set_auto_proxy(ide_http::child_proxy_url);
         host.apply_added_jdks();
         host.apply_git_executable();
+        ide_docker::start(&host.global_settings.read_effective(|s| s.docker.clone()));
         // Before any project starts jdtls; the deleting itself can take a while.
         let unused = ide_sdk::jdtls_workspaces::take_unused(
             &host.local_data_dir,
@@ -623,6 +626,7 @@ impl Host {
     ) -> Option<DetachedClose> {
         self.mcp_reports.forget_window(window);
         self.mcp_requests.forget_window(window);
+        self.claude_ide.stop(window);
         self.mcp_agent_runs.forget_window(window);
         self.debugger.forget_breakpoints(self.owner_window(window));
         self.external_logs.write().remove(self.owner_window(window));
@@ -998,6 +1002,7 @@ impl Host {
         for (window, project) in &windows {
             self.mcp_reports.forget_window(window);
             self.mcp_requests.forget_window(window);
+            self.claude_ide.stop(window);
             self.terminals.drop_viewer(window);
             self.unsubscribe_window_agents(window, project);
         }

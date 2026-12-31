@@ -85,7 +85,7 @@ Settings › Appearance & Behavior › System Settings, unless noted.
 | `reopenLastProject`            | `true`         | **Reopen projects on startup**.                                                                                                                                                                                            |
 | `openProjectIn`                | `"ask"`        | Where **Open…** puts a project while another is open: `ask`, `new` (new window), `same` (current window) or `tab` (merge every opened project as a tab in an existing project window).                                     |
 | `cycleWindowsOnCurrentDesktop` | `false`        | macOS: **Switch only between windows on the current desktop**. **Next Project Window** and **Previous Project Window** skip minimized windows and windows on other desktops; a full-screen window is a desktop of its own. |
-| `closeRemoteWindow`            | `"ask"`        | What closing a remote development window does with its backend: `ask`, `keep` (keep it running) or `stop`. Set by **Don't ask again** in that dialog, or in **Remote Development**.                                        |
+| `closeRemoteWindow`            | `"ask"`        | What closing a remote development window does with its project: `ask`, `keep` (keep it running) or `stop`. Set by **Don't ask again** in that dialog, or in **Remote Development**.                                        |
 | `defaultProjectDirectory`      | `""`           | Starting folder of the Open and Clone dialogs; empty uses the OS default.                                                                                                                                                  |
 | `saveOnIdle` / `idleSeconds`   | `false` / `15` | **Save files if the IDE is idle for** the given number of seconds.                                                                                                                                                         |
 | `confirmExit`                  | `true`         | **Confirm before exiting the IDE**.                                                                                                                                                                                        |
@@ -163,6 +163,8 @@ Sub-tables such as `[editor.general]`, `[editor.appearance]`, `[editor.completio
 
 A file's own entry wins over `.editorconfig`. A folder's entry applies where `.editorconfig` sets no `charset`, and wins over the project encoding; the nearest folder wins. An entry with an unknown encoding or a path outside the project is ignored.
 
+An XML file that is not UTF-8 is read and saved in the encoding its `<?xml … encoding="…"?>` declaration names, unless its bytes are not valid there; only the file's own entry wins over that.
+
 ### `[files]`
 
 | Key                      | Default                                       | Description                                                                                                                                                                                   |
@@ -173,7 +175,7 @@ A file's own entry wins over `.editorconfig`. A folder's entry applies where `.e
 | `ignoredNames`           | a built-in list                               | **Ignore files and folders**: names hidden everywhere, such as `.DS_Store`.                                                                                                                   |
 | `customFileTypes`        | none                                          | File types you added in **Recognized File Types**, by id (starts with `custom-`): `name`, `lineComment`, `blockCommentStart`, `blockCommentEnd`, `keywords` (up to four lists), `ignoreCase`. |
 | `trimTrailingWhitespace` | `true`                                        | Remove trailing spaces on save.                                                                                                                                                               |
-| `ensureFinalNewline`     | `true`                                        | End every saved file with a line break.                                                                                                                                                       |
+| `ensureFinalNewline`     | `false`                                       | End every saved file with a line break.                                                                                                                                                       |
 | `localHistoryDays`       | `5`                                           | **Keep local history for** this many days with changes.                                                                                                                                       |
 | `localHistoryMaxMb`      | `512`                                         | **Maximum local history size per project**, in MB.                                                                                                                                            |
 

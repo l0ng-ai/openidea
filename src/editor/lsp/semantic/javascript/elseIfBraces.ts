@@ -9,6 +9,7 @@ import type { SyntaxNode } from "@lezer/common";
 import type { ContributedIntention } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { hasError, parsedTo, rewriteIntention, type Rewrite } from "./conditional";
+import { needsSemicolon, wouldRebindElse } from "./controlFlowBraces";
 import { COMMENTS, inBraces, indentAt, insideString, reindented, type Source } from "./flipIf";
 
 const MERGE = "javascript.mergeElseIf";
@@ -106,13 +107,16 @@ function mergeElseIf(state: EditorState, pos: number): Rewrite | null {
     if (inner.name !== "IfStatement") return null;
     if (commentsIn(statement, elseKeyword.to, inner.from)) return null;
     if (commentsIn(statement, inner.to, block.to)) return null;
+    if (wouldRebindElse(block, inner)) return null;
+    const after = source(block.to, Math.min(state.doc.length, block.to + 200));
     // A comment on the closing brace's line would end up beside the inner if's brace.
-    if (/^[^\S\n]*\/[/*]/.test(source(block.to, Math.min(state.doc.length, block.to + 200)))) return null;
+    if (/^[^\S\n]*\/[/*]/.test(after)) return null;
     const indent = indentAt(state, elseKeyword.from);
     const existing = indentAt(state, inner.from);
     const text = reindented(state, inner, existing, indent);
     const from = elseKeyword.to;
-    const insert = ` ${text}`;
+    const semicolon = !/^\s*;/.test(after) && needsSemicolon(inner, source, after) ? ";" : "";
+    const insert = ` ${text}${semicolon}`;
     let caret = from + 1;
     if (pos <= from) caret = pos;
     else if (pos >= inner.from && pos <= inner.to)

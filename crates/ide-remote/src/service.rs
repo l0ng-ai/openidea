@@ -207,7 +207,7 @@ impl RemoteService {
             }
         };
         let map = Mappings::new(server, root, &remote_root);
-        let exclude = Excludes::new(&settings.deployment, server, &remote_root);
+        let exclude = Excludes::new(&settings.deployment, server, &remote_root).with_project(root);
         let d = Deployment {
             fs: &fs,
             map: &map,
@@ -652,7 +652,7 @@ impl RemoteService {
                 Box::pin(async move {
                     let server = DeploymentServer { root_path: remote_root.clone(), ..Default::default() };
                     let map = Mappings::new(&server, &root, &remote_root);
-                    let exclude = Excludes::new(&deployment, &server, &remote_root);
+                    let exclude = Excludes::new(&deployment, &server, &remote_root).with_project(&root);
                     let d = Deployment {
                         fs: &fs,
                         map: &map,

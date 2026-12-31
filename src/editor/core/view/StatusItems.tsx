@@ -17,6 +17,7 @@ import {
   showContextMenu,
   badgeKind,
   fileIconName,
+  lazyComponent,
   revealHorizontally,
   type MenuItem,
 } from "@/ui";
@@ -44,10 +45,14 @@ import { languageInfo } from "../cm/languages";
 import { useDocMeta, useOutline, type DocMeta } from "../model/document";
 import { symbolChain } from "./outline";
 import { siblingSegment } from "./navBar";
-import { NavChildrenPopup, revealNavFolder } from "./NavBarPopup";
+import { revealNavFolder } from "./navBarState";
 import type { NavSegment } from "./navBar";
 import styles from "./EditorArea.module.css";
 import { tx, useTx } from "@/platform/i18n";
+
+const NavChildrenPopup = lazyComponent(() => import("./NavBarPopup").then((m) => m.NavChildrenPopup), {
+  prefetch: true,
+});
 
 function useActiveMeta() {
   const path = useEditorStatus((s) => s.status?.path ?? null);

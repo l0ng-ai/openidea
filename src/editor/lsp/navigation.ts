@@ -126,8 +126,8 @@ import {
 import { featureBackoff } from "./availability";
 import { foregroundStarted } from "./foreground";
 import { currentGesture, lastGesture, nextGesture } from "./gesture";
-import { requestHover, showPhpConstructDocumentation } from "./hover";
 import { declarationSummary, renderCode } from "./markdown";
+import { languageSemantics } from "./semantic/languages";
 import { enclosingType } from "@/editor/navigation/lineMarkers";
 import { isPythonPath, projectPythonHierarchy, pythonImplementationTargets } from "@/editor/navigation/pythonHierarchy";
 import { importBindings } from "@/editor/navigation/inheritanceGraph";
@@ -141,6 +141,7 @@ import {
   isNavigationHoverGesture,
   onNavigationModifier,
   navigationModifierHeld,
+  pointerTarget,
 } from "@/platform/navigationModifier";
 import { create } from "zustand";
 import { tx } from "@/platform/i18n";
@@ -158,6 +159,9 @@ import {
 } from "./configurationNavigation";
 
 const highlightsBackoff = featureBackoff();
+
+/** Quick documentation brings completion and the intentions along: a window without them loads it on demand. */
+const loadHover = () => import("./hover");
 
 export async function navigateTo(loc: Location) {
   await openCodeLocation(loc.path, { line: loc.range.start.line, col: loc.range.start.col });
@@ -1004,7 +1008,11 @@ async function gotoResolved(
       return (await own[index]!(view, offset, superseded)) || (!superseded() && anyHandled(index + 1));
     };
     if (await anyHandled(0)) return;
-    if (showPhpConstructDocumentation(view, offset)) return;
+    if (languageSemantics(docOf(view)?.language)?.constructAt?.(view.state, offset)) {
+      const { showPhpConstructDocumentation } = await loadHover();
+      if (!superseded()) showPhpConstructDocumentation(view, offset);
+      return;
+    }
     const before = view.state.doc;
     const plugin = await contributedNavigation(view, offset).catch(() => null);
     if (view.state.doc !== before || superseded()) return;
@@ -1713,8 +1721,14 @@ const linkPlugin = ViewPlugin.fromClass(
     constructor(readonly view: EditorView) {
       // Window-wide, so ⌘/Ctrl over an unfocused editor underlines too; released anywhere clears it.
       const offModifier = onNavigationModifier((held) => {
+        if (held && this.last && !view.dom.contains(pointerTarget())) this.last = null;
         if (!held || this.last) this.show(held);
       });
+      // Switching apps can skip mouseleave, even when no modifier was held.
+      const onBlur = () => {
+        this.last = null;
+      };
+      window.addEventListener("blur", onBlur);
       this.offProviders = onNavigationProvidersChanged(() => {
         if (this.disposed) return;
         this.probeVersion++;
@@ -1734,6 +1748,7 @@ const linkPlugin = ViewPlugin.fromClass(
       view.contentDOM.addEventListener("webkitmouseforcedown", onForceDown);
       this.off = () => {
         offModifier();
+        window.removeEventListener("blur", onBlur);
         view.contentDOM.removeEventListener("webkitmouseforcedown", onForceDown);
       };
     }
@@ -1929,9 +1944,11 @@ const linkPlugin = ViewPlugin.fromClass(
             // shows schema/type documentation; do not cover the key with it here.
             if (result.plugin || isConfigurationDocument(view)) return;
             // Documentation must never delay the link cursor or underline.
-            void requestHover(view, target.from)
+            const stale = () => this.disposed || view.state.doc !== docAt || this.probeVersion !== version;
+            void loadHover()
+              .then(({ requestHover }) => (stale() ? null : requestHover(view, target.from)))
               .then((hover) => {
-                if (this.disposed || view.state.doc !== docAt || this.probeVersion !== version || !hover) return;
+                if (stale() || !hover) return;
                 const info = declarationSummary(hover.contents);
                 this.probed.set(key, { result: { info }, at: Date.now() });
                 this.set({ from: target.from, to: target.to, info });

@@ -2244,6 +2244,40 @@ fn reads_the_compile_time_constants_of_a_class_file() {
 }
 
 #[test]
+fn reads_an_annotation_declaration_and_its_alias_defaults() {
+    let Some((home, _)) = tools() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "p/OpenApi.java",
+        "package p;\nimport java.lang.annotation.*;\n@RequestMapping\n@Target(ElementType.METHOD)\npublic @interface OpenApi {\n  @AliasFor(annotation = RequestMapping.class, attribute = \"value\")\n  String[] value() default {};\n  @AliasFor(annotation = RequestMapping.class, attribute = \"path\")\n  String[] path() default {};\n  @AliasFor(annotation = RequestMapping.class)\n  RequestMethod[] method() default RequestMethod.POST;\n}\n@interface RequestMapping {}\n@interface AliasFor { Class<?> annotation(); String attribute() default \"\"; }\nenum RequestMethod { GET, POST }\n",
+    );
+    let status = std::process::Command::new(home.join("bin/javac"))
+        .args(["-d", "out", "p/OpenApi.java"])
+        .current_dir(tmp.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let decl = classfile::annotation_decl(&fs::read(tmp.path().join("out/p/OpenApi.class")).unwrap()).unwrap();
+    use classfile::{AnnotationUse, ElementValue as V};
+    assert_eq!(decl.name, "p.OpenApi");
+    assert!(decl.annotations.iter().any(|a| a.ty == "p.RequestMapping"));
+    let method = decl.members.iter().find(|m| m.name == "method").unwrap();
+    assert_eq!(method.ty, "p.RequestMethod[]");
+    assert_eq!(method.default, Some(V::Array(vec![V::Enum { ty: "p.RequestMethod".into(), name: "POST".into() }])));
+    assert_eq!(
+        method.annotations,
+        vec![AnnotationUse {
+            ty: "p.AliasFor".into(),
+            values: vec![("annotation".into(), V::Class("p.RequestMapping".into()))]
+        }]
+    );
+    let value = decl.members.iter().find(|m| m.name == "value").unwrap();
+    assert_eq!(value.default, Some(V::Array(vec![])));
+    assert!(classfile::annotation_decl(b"not a class").is_none());
+}
+
+#[test]
 fn reads_what_a_class_file_declares() {
     let Some((home, _)) = tools() else { return };
     let tmp = tempfile::tempdir().unwrap();
@@ -2438,6 +2472,33 @@ fn javac_options_join_annotation_processor_arguments() {
     // Other map-form arguments stay two arguments, as maven-compiler-plugin passes them.
     let key = args.iter().position(|a| a == "-Xlint:all").expect("-Xlint:all");
     assert_eq!(args.get(key + 1).map(String::as_str), Some("v"), "{args:?}");
+}
+
+#[test]
+fn javac_options_isolate_only_implicit_processor_discovery() {
+    let tmp = tempfile::tempdir().unwrap();
+    let output = tmp.path().join("classes");
+    let options = |extra: &[&str]| {
+        let compiler =
+            CompilerConfig { compiler_args: extra.iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        let set = SourceSet { output: output.clone(), compiler: Some(compiler), ..Default::default() };
+        javac_options(&set, &[output.clone(), "dep.jar".into()], tmp.path(), Some(25), None)
+    };
+    assert!(!options(&[]).iter().any(|arg| arg == "-processorpath"));
+    write(&output, "META-INF/services/javax.annotation.processing.Processor", "proc.P\n");
+    let args = options(&[]);
+    let cp = args.windows(2).find(|pair| pair[0] == "-classpath").unwrap();
+    assert_eq!(std::env::split_paths(&cp[1]).next(), Some(output.clone()));
+    assert!(args.windows(2).any(|pair| pair == ["-processorpath", "dep.jar"]));
+    for extra in [
+        &["-proc:none"][..],
+        &["-processor", "p.P"],
+        &["--processor-path=other.jar"],
+        &["--processor-module-path", "mods"],
+    ] {
+        assert!(!options(extra).iter().any(|arg| arg == "-processorpath"));
+    }
+    assert_eq!(options(&["-processorpath", "other.jar"]).iter().filter(|arg| *arg == "-processorpath").count(), 1);
 }
 
 #[test]
@@ -3202,6 +3263,144 @@ fn hibernates_metamodel_follows_its_entity() {
     follows_its_origin("org.hibernate.jpamodelgen.JPAMetaModelEntityProcessor", "_", "", &[recorded]);
 }
 
+/// Like Hibernate's metamodel generator: `Address_` lists the fields or the getters of an
+/// `@Embeddable`, whichever the entity that embeds it maps, but names `Address` as its only source.
+const METAMODEL_PROCESSOR: &str = r#"package proc;
+import java.io.Writer;
+import java.util.*;
+import javax.annotation.processing.*;
+import javax.lang.model.SourceVersion;
+import javax.lang.model.element.*;
+import javax.persistence.*;
+
+@SupportedAnnotationTypes("javax.persistence.*")
+public class P extends AbstractProcessor {
+  @Override public SourceVersion getSupportedSourceVersion() { return SourceVersion.latestSupported(); }
+  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {
+    for (Element e : env.getElementsAnnotatedWith(Entity.class)) write(e, fields(e));
+    for (Element e : env.getElementsAnnotatedWith(Embeddable.class)) {
+      boolean fields = false;
+      for (Element user : env.getElementsAnnotatedWith(Entity.class))
+        for (Element m : user.getEnclosedElements())
+          if (m.getKind() == ElementKind.FIELD && m.asType().toString().equals(e.toString())) fields |= fields(user);
+      write(e, fields);
+    }
+    return false;
+  }
+  private static boolean fields(Element entity) {
+    for (Element m : entity.getEnclosedElements())
+      if (m.getAnnotation(Id.class) != null) return m.getKind() == ElementKind.FIELD;
+    return false;
+  }
+  private void write(Element e, boolean fields) {
+    StringBuilder body = new StringBuilder();
+    for (Element m : e.getEnclosedElements()) {
+      String name = m.getSimpleName().toString();
+      if (fields && m.getKind() == ElementKind.FIELD) body.append(" public static String " + name + ";");
+      if (!fields && m.getKind() == ElementKind.METHOD && name.startsWith("get")) body.append(" public static String " + name.substring(3).toLowerCase() + ";");
+    }
+    try (Writer w = processingEnv.getFiler().createSourceFile(e + "_", e).openWriter()) {
+      w.write("package p; @javax.persistence.metamodel.StaticMetamodel public class " + e.getSimpleName() + "_ {" + body + " }");
+    } catch (Exception ex) { throw new RuntimeException(ex); }
+  }
+}
+"#;
+
+#[test]
+fn an_embeddables_metamodel_follows_the_entities_that_embed_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    if tools().is_none() {
+        return;
+    }
+    let annotation = |package: &str, name: &str| {
+        let source = format!(
+            "package {package};\n@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)\npublic @interface {name} {{}}\n"
+        );
+        (format!("{}/{name}.java", package.replace('.', "/")), source)
+    };
+    let annotations = [
+        annotation("javax.persistence", "Entity"),
+        annotation("javax.persistence", "Embeddable"),
+        annotation("javax.persistence", "Id"),
+        annotation("javax.persistence.metamodel", "StaticMetamodel"),
+    ];
+    for (path, source) in &annotations {
+        write(tmp.path(), &format!("processor/{path}"), source);
+    }
+    let dir = tmp.path().join("processor-classes");
+    write(tmp.path(), "processor/proc/P.java", METAMODEL_PROCESSOR);
+    let javac = PathBuf::from(std::env::var_os("JAVA_HOME").unwrap()).join("bin/javac");
+    let mut compile = std::process::Command::new(javac);
+    compile.arg("-d").arg(&dir).arg("-sourcepath").arg(tmp.path().join("processor"));
+    assert!(compile.arg(tmp.path().join("processor/proc/P.java")).status().unwrap().success());
+
+    let pom = app_pom_with_processor(&dir);
+    let address = |line: &str| {
+        format!(
+            "package p;\nimport javax.persistence.*;\n@Embeddable public class Address {{ private String street; public String line() {{ return \"{line}\"; }} }}\n"
+        )
+    };
+    let customer = |members: &str| {
+        format!(
+            "package p;\nimport javax.persistence.*;\n@Entity public class Customer {{ {members} Address address; }}\n"
+        )
+    };
+    let mentions = "package p;\n/** Not an {@code @Embeddable}. */\npublic class Plain { Class<?> c = javax.persistence.Embeddable.class; }\n";
+    let mut files: Vec<(String, String)> =
+        annotations.iter().map(|(path, source)| (format!("app/src/main/java/{path}"), source.clone())).collect();
+    files.extend(
+        [
+            ("app/pom.xml", pom.as_str()),
+            ("app/src/main/java/p/Address.java", &address("1")),
+            ("app/src/main/java/p/Customer.java", &customer("@Id Long id;")),
+            ("app/src/main/java/p/Search.java", "package p;\nclass Search { String s = Address_.street; }\n"),
+            ("app/src/main/java/p/Plain.java", mentions),
+        ]
+        .map(|(path, source)| (path.to_owned(), source.to_owned())),
+    );
+    let files: Vec<(&str, &str)> = files.iter().map(|(path, source)| (path.as_str(), source.as_str())).collect();
+    let Some(f) = Fixture::new(&files) else {
+        return;
+    };
+    let whole = ["javac app (main, 8 files)"];
+    let written = |outputs: LaunchOutputs| -> Vec<String> {
+        assert_eq!(outputs.failure, None, "{:?}", outputs.messages);
+        let name = |p: &PathBuf| p.file_stem().unwrap().to_string_lossy().into_owned();
+        outputs.written_classes.iter().map(name).collect()
+    };
+    f.launch(false);
+    f.steps();
+
+    // The module compiles whole, and only the class that differs is reported.
+    f.write("app/src/main/java/p/Address.java", &address("2"));
+    assert_eq!(written(f.launch(false)), ["Address"]);
+    assert_eq!(f.steps(), whole);
+
+    // Also after a build that failed.
+    f.write(
+        "app/src/main/java/p/Address.java",
+        "package p;\n@javax.persistence.Embeddable class Address { int x = y; }\n",
+    );
+    assert!(f.launch(false).failure.is_some());
+    f.write("app/src/main/java/p/Address.java", &address("3"));
+    assert_eq!(written(f.launch(false)), ["Address"]);
+    f.steps();
+
+    // An entity that maps the same way, and a class that only mentions JPA, compile alone.
+    f.write("app/src/main/java/p/Customer.java", &customer("@Id Long id; void changed() {}"));
+    assert_eq!(f.steps_of_launch(), ["javac app (main, 1 of 8 files)"]);
+    f.write("app/src/main/java/p/Plain.java", &mentions.replace("c =", "d ="));
+    assert_eq!(f.steps_of_launch(), ["javac app (main, 1 of 8 files)"]);
+
+    // Moving `@Id` to the getter makes `Address_` list getters.
+    f.write("app/src/main/java/p/Search.java", "package p;\nclass Search {}\n");
+    f.steps_of_launch();
+    f.write("app/src/main/java/p/Customer.java", &customer("Long id; @Id public Long getId() { return id; }"));
+    let reported = written(f.launch(false));
+    assert!(reported.contains(&"Address_".to_owned()) && !reported.contains(&"Plain".to_owned()), "{reported:?}");
+    assert_eq!(f.steps(), ["javac app (main, 1 of 8 files)", whole[0]]);
+}
+
 /// The server's own listing of the class path (javac 8 on Windows) finds what javac's does, in the
 /// same order: folders, archives, and a class that two folders have.
 #[test]
@@ -3837,6 +4036,14 @@ fn launch_output(f: &Fixture) -> String {
     let built = f.launch(false);
     assert_eq!(built.failure, None, "{:?}", built.messages);
     run_app(&built.class_paths)
+}
+
+#[test]
+fn a_processor_can_compile_before_its_own_service_provider_exists() {
+    let Some(f) = processor_workspace(false, &generating_processor("\"first\"")) else { return };
+    // Let javac discover processors even while compiling the module that registers proc.P.
+    f.write("proc/pom.xml", &standalone_pom("proc", "1", &[]));
+    assert_eq!(launch_output(&f), "first");
 }
 
 #[test]

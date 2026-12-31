@@ -118,6 +118,12 @@ export async function askDevContainerRebuild(
   return button === "open" ? openAsIs : null;
 }
 
+/** devcontainer-rs stands in for the official CLI, or for its Node.js. */
+async function nativeCliInstalled(): Promise<boolean> {
+  const [tool] = await call(commands.toolsList(["devcontainer-rs"]));
+  return tool?.status === "installed";
+}
+
 export async function openDevContainer(folder: string, config: string): Promise<boolean> {
   await confirmProjectTrust(folder, "local", true);
   if (!(await confirmHostRequirements(folder, config))) return false;
@@ -126,7 +132,7 @@ export async function openDevContainer(folder: string, config: string): Promise<
     // Listing tools needs trust in this window's own project. Opening the container reports what is missing.
     const tool = await cli().catch(() => undefined);
     const runtimeOnly = tool?.status === "installed" && tool.nodeDownload?.reason === "missing";
-    if (tool?.status === "missing" || runtimeOnly) {
+    if ((tool?.status === "missing" || runtimeOnly) && !(await nativeCliInstalled())) {
       if (!tool.canInstall) throw new Error(tx(tool.unavailableReason ?? tool.displayName));
       if (
         !tool.nodeDownload &&

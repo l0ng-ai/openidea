@@ -11,6 +11,7 @@ import {
   codeInspectionId,
   copyProfileName,
   customProfileId,
+  defaultLevelOf,
   enabledByDefault,
   newProfileKey,
   overridesOf,
@@ -155,9 +156,9 @@ export function buildInspectionTree(
   return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Built-in default severity of inspection `id`, or `undefined` when it uses the server's own severity. */
+/** Default severity of inspection `id`, or `undefined` when it uses the server's own severity. */
 export function defaultSeverityOf(id: string): InspectionLevel | undefined {
-  return BUILTIN_INSPECTIONS.find((b) => b.id === id)?.defaultLevel;
+  return defaultLevelOf(id);
 }
 
 /** Severity of inspection `id`: its override, else its built-in default, else `inherited` (its producer's). */

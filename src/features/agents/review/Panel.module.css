@@ -21,6 +21,20 @@
 .count {
   font-variant-numeric: tabular-nums;
 }
+.waiting {
+  min-width: 0;
+  margin-left: var(--space-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.late {
+  animation: appear 0s 400ms backwards;
+}
+@keyframes appear {
+  from {
+    visibility: hidden;
+  }
+}
 .short {
   display: none;
 }

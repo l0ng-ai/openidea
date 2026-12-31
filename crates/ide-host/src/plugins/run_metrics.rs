@@ -322,7 +322,7 @@ impl PluginHost {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Consent;
+    use super::super::{Consent, PluginFailureKind};
     use super::*;
     use crate::ops::debug::weak_debug_source;
     use ide_core::process::OwnershipState::{Ended, Live, Pending};
@@ -1244,7 +1244,7 @@ mod tests {
         host.post_owned_event_at(plugin.id(), "second", event.clone(), now);
         host.post_owned_event_at("other", "main", event, now);
 
-        host.crashed(&plugin, "crash", None);
+        host.crashed_with_kind(&plugin, PluginFailureKind::Crash, "crash", None);
         let queues = host.queues.lock();
         assert_eq!(queues.len(), 2);
         assert!(matches!(

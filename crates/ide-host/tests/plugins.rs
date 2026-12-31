@@ -2090,7 +2090,14 @@ fn crashes_restart_with_backoff_until_the_circuit_opens() {
     assert!(!info.contributions.is_empty(), "contributions stay while it can restart");
     let events = f.take_events();
     assert!(events.iter().any(|(client, e)| client.as_deref() == Some("main")
-        && matches!(e, PluginEvent::Notification { level: NotificationLevel::Warning, title, .. } if title.contains("crashed"))));
+        && matches!(
+            e,
+            PluginEvent::FailureNotice {
+                disabled: false,
+                failure: PluginFailure { kind: PluginFailureKind::Crash, reportable: true, .. },
+                ..
+            }
+        )));
 
     // Backing off, then a fresh instance; a call that returns resets the count.
     assert!(f.run("misbehave", "echo", Some("x")).unwrap_err().contains("restarts in"));
@@ -2121,13 +2128,16 @@ fn crashes_restart_with_backoff_until_the_circuit_opens() {
     assert!(info.enabled, "failure is per session, not persisted");
     assert!(info.contributions.is_empty(), "a failed plugin's contributions are withdrawn");
     let events = f.take_events();
-    assert!(events.iter().any(|(_, e)| matches!(e,
-        PluginEvent::Notification { level: NotificationLevel::Error, title, .. } if title.contains("was disabled"))));
+    assert!(events.iter().any(|(_, e)| matches!(
+        e,
+        PluginEvent::FailureNotice {
+            disabled: true,
+            failure: PluginFailure { kind: PluginFailureKind::Crash, reportable: true, .. },
+            ..
+        }
+    )));
     assert_eq!(
-        events
-            .iter()
-            .filter(|(_, e)| matches!(e, PluginEvent::Notification { level: NotificationLevel::Warning, .. }))
-            .count(),
+        events.iter().filter(|(_, e)| matches!(e, PluginEvent::FailureNotice { disabled: false, .. })).count(),
         1,
         "one crash notice per streak"
     );
@@ -8232,6 +8242,44 @@ fn listing_plugins_while_grants_change_does_not_deadlock() {
     lister.join().unwrap();
 }
 
+#[test]
+fn setting_hosts_are_independent_and_removed_hosts_need_fresh_consent() {
+    for remote in [false, true] {
+        let f = fixture(Limits::default());
+        if remote {
+            f.host.set_net_hosts_session_only();
+        }
+        let id = "netsetting";
+        f.install(&sample("net-setting"));
+        let approved = || {
+            f.host
+                .info_of(id)
+                .unwrap()
+                .net_settings
+                .into_iter()
+                .filter(|row| !row.http)
+                .filter_map(|row| row.host)
+                .collect::<Vec<_>>()
+        };
+        let list = "https://A.example/path\nb.example a.example";
+        set_setting(&f, id, list);
+        assert_eq!(f.host.net_setting_host(id, "server", list).unwrap(), "a.example b.example");
+        assert!(f.host.net_setting_host(id, "server", "a.example *").unwrap_err().message.contains("item 2"));
+        for host in ["a.example", "b.example"] {
+            f.host.approve_net_setting(id, "server", false, host).unwrap();
+        }
+        set_setting(&f, id, "b.example https://a.example/changed c.example");
+        assert_eq!(approved(), ["a.example", "b.example"]);
+        assert!(f.host.approve_net_setting(id, "server", false, "d.example").is_err());
+        f.host.forget_net_setting(id, "server:a.example", false).unwrap();
+        assert_eq!(approved(), ["b.example"]);
+        set_setting(&f, id, "c.example");
+        assert!(approved().is_empty());
+        set_setting(&f, id, list);
+        assert!(approved().is_empty());
+    }
+}
+
 /// `net:setting:` grants: the host is approved in Settings, materializes while
 /// the setting holds it, replaces and clears with it, and never asks at
 /// request time — a pending host stays denied without a dialog (#3809).
@@ -8272,7 +8320,13 @@ fn net_setting_grants_approve_replace_and_clear_with_the_setting() {
     assert_eq!(seen.lock().len(), 2);
     assert!(!f.take_events().iter().any(|(_, e)| matches!(e, PluginEvent::PromptRequested { .. })));
     assert_eq!(
-        Ledger::load(&f.plugins_dir).get(&subject).unwrap().setting_hosts.get("net:setting:server").map(String::as_str),
+        Ledger::load(&f.plugins_dir)
+            .get(&subject)
+            .unwrap()
+            .setting_hosts
+            .get("net:setting:server")
+            .and_then(|set| set.first())
+            .map(String::as_str),
         Some("127.0.0.1")
     );
 
@@ -8293,6 +8347,9 @@ fn net_setting_grants_approve_replace_and_clear_with_the_setting() {
     assert!(!f.take_events().iter().any(|(_, e)| matches!(e, PluginEvent::PromptRequested { .. })));
     assert_eq!(seen.lock().len(), 2);
 
+    // The running actor must not retain a stale setting-derived host.
+    let err = f.run("netsetting", "fetch", Some(&url)).unwrap_err();
+    assert!(err.contains("not granted"), "{err}");
     // The old host no longer materializes either: it is not the setting's value.
     f.host.set_enabled("netsetting", false).unwrap();
     f.host.set_enabled("netsetting", true).unwrap();
@@ -8307,7 +8364,13 @@ fn net_setting_grants_approve_replace_and_clear_with_the_setting() {
     assert_eq!(entry.host.as_deref(), Some("jira.corp.example"));
     assert_eq!(entry.pending, None);
     assert_eq!(
-        Ledger::load(&f.plugins_dir).get(&subject).unwrap().setting_hosts.get("net:setting:server").map(String::as_str),
+        Ledger::load(&f.plugins_dir)
+            .get(&subject)
+            .unwrap()
+            .setting_hosts
+            .get("net:setting:server")
+            .and_then(|set| set.first())
+            .map(String::as_str),
         Some("jira.corp.example")
     );
     // And the old loopback host stays denied now.

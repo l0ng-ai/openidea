@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { Branch, DefaultPushTarget, LogQuery, RemoteOp } from "@/bindings";
+import type { Branch, DefaultPushTarget, LogQuery, PushSelection, RemoteOp } from "@/bindings";
 
 const mocks = vi.hoisted(() => ({
   ops: [] as Array<{ repo: string | null; op: RemoteOp }>,
@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   changes: vi.fn(),
   logGate: undefined as Promise<void> | undefined,
   ask: vi.fn(),
+  inspect: vi.fn(),
   secondRemote: "fork",
 }));
 
@@ -106,6 +107,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
         return ok([{ path: `${repo.slice(3)}.txt`, oldPath: null, kind: "modified", before: "c0", after: "c1" }]);
       },
       vcsHasHook: () => ok(false),
+      vcsInspectPush: (repo: string | null, _request: number, selection: PushSelection, live: boolean) =>
+        ok(mocks.inspect(repo, selection, live)),
       vcsRemote: (repo: string | null, _request: number, op: RemoteOp) => {
         mocks.ops.push({ repo, op });
         return repo && mocks.failing.has(repo)
@@ -150,6 +153,7 @@ beforeEach(() => {
   mocks.logGate = undefined;
   mocks.ask.mockReset();
   mocks.ask.mockResolvedValue({ button: "force", checked: false });
+  mocks.inspect.mockReset().mockReturnValue(null);
   mocks.secondRemote = "fork";
   notes = [];
   useVcs.setState({ root: "/p", roots: ["/p/a", "/p/b", "/p/c"], repo: "/p/a", remoteBusy: null, available: false });
@@ -420,6 +424,47 @@ it("lists every repository on Push all, checks those with commits, expands none 
   fireEvent.click(screen.getByRole("button", { name: "Push" }));
   await waitFor(() => expect(mocks.ops).toHaveLength(1));
   expect(mocks.ops[0]?.repo).toBe("/p/a");
+});
+
+it("keeps Push as the default action for unfetched remote commits and pushes without fetching", async () => {
+  mocks.inspect.mockReturnValue({
+    state: "fetchRequired",
+    localTip: "c1",
+    remoteTip: "r1",
+    remoteCommits: 0,
+  });
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog({ repositories: ["/p/a", "/p/b"] }));
+
+  const push = await screen.findByRole("button", { name: /^Push$/ });
+  expect(push).toBeEnabled();
+  expect(screen.getByText("The selected destinations have new commits that were not fetched.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Fetch$/ })).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "Force (with lease)" })).toBeDisabled();
+  fireEvent.click(push);
+  await waitFor(() => expect(mocks.ops).toHaveLength(2));
+  expect(mocks.ops.map(({ repo, op }) => [repo, op.op])).toEqual([
+    ["/p/a", "pushSelected"],
+    ["/p/b", "pushSelected"],
+  ]);
+});
+
+it("fetches every unfetched repository from the banner link", async () => {
+  mocks.inspect.mockReturnValue({
+    state: "fetchRequired",
+    localTip: "c1",
+    remoteTip: "r1",
+    remoteCommits: 0,
+  });
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog({ repositories: ["/p/a", "/p/b"] }));
+
+  fireEvent.click(await screen.findByRole("button", { name: /^Fetch$/ }));
+  await waitFor(() => expect(mocks.ops).toHaveLength(2));
+  expect(mocks.ops.map(({ repo, op }) => [repo, op.op])).toEqual([
+    ["/p/a", "fetchPushTarget"],
+    ["/p/b", "fetchPushTarget"],
+  ]);
 });
 
 it("focuses Push once the repositories resolve, not the pane splitter", async () => {

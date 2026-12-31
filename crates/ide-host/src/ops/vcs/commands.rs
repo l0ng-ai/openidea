@@ -3497,6 +3497,7 @@ pub async fn vcs_apply_patch(
     repo: Option<PathBuf>,
     patch: String,
     paths: Option<Vec<String>>,
+    overwrite: bool,
 ) -> IdeResult<ApplyOutcome> {
     host.require_trust(window)?;
     let project = host.project(window)?;
@@ -3504,6 +3505,7 @@ pub async fn vcs_apply_patch(
         // `git apply --check` and the apply itself read the same files.
         let _held = project.lsp.hold_watched_files();
         project.with_repo_recorded(repo.as_deref(), None, |r| match paths {
+            _ if overwrite => r.apply_patch_overwriting(&patch, paths.as_deref()),
             Some(paths) => r.apply_selected_patch(&patch, &paths),
             None => r.apply_patch(&patch),
         })
@@ -3561,17 +3563,19 @@ pub async fn vcs_apply_project_patch(
     base: PathBuf,
     patch: String,
     paths: Option<Vec<String>>,
+    overwrite: bool,
 ) -> IdeResult<ProjectPatchOutcome> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     blocking(move || {
         let plan = ProjectPatch::at_base(&project.repos(), &project.root, &base, &patch, paths.as_deref())?;
-        apply_patch_groups(&project, plan.groups, |group| &group.root, |group, repo| group.apply(repo))
+        apply_patch_groups(&project, plan.groups, |group| &group.root, |group, repo| group.apply(repo, overwrite))
     })
     .await
 }
 
 #[command(trust = trusted)]
+#[allow(clippy::too_many_arguments)]
 pub async fn vcs_apply_mapped_patch(
     host: &Host,
     window: &str,
@@ -3580,13 +3584,14 @@ pub async fn vcs_apply_mapped_patch(
     patch: String,
     paths: Option<Vec<String>>,
     mappings: Vec<PatchPathMapping>,
+    overwrite: bool,
 ) -> IdeResult<ProjectPatchOutcome> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     blocking(move || {
         let plan = mapped_patch(&project, repo.as_deref(), base.as_deref(), &patch, paths.as_deref(), &mappings)?;
         plan.require_destinations()?;
-        apply_patch_groups(&project, plan.groups, |group| &group.group.root, |group, repo| group.apply(repo))
+        apply_patch_groups(&project, plan.groups, |group| &group.group.root, |group, repo| group.apply(repo, overwrite))
     })
     .await
 }

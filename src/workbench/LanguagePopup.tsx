@@ -22,11 +22,11 @@ interface OpenRequest extends Omit<LanguageRequest, "languages" | "anchor"> {
 const useLanguagePopup = create<{ request: OpenRequest | null }>(() => ({ request: null }));
 let seq = 0;
 
-/** Opens the searchable list of `languages` to choose a file type from. */
-export function openLanguagePopup({ languages, anchor: element, ...request }: LanguageRequest): void {
+/** Rows for `languages`; those that share a name show their id too. */
+export function languageOptions(languages: LanguageRequest["languages"]): SelectOption[] {
   const nameCounts = new Map<string, number>();
   for (const { name } of languages) nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
-  const options = languages.map(({ id, name }) => ({
+  return languages.map(({ id, name }) => ({
     value: id,
     label: name,
     keywords: id,
@@ -34,6 +34,11 @@ export function openLanguagePopup({ languages, anchor: element, ...request }: La
     verbatim: true,
     verbatimDetail: true,
   }));
+}
+
+/** Opens the searchable list of `languages` to choose a file type from. */
+export function openLanguagePopup({ languages, anchor: element, ...request }: LanguageRequest): void {
+  const options = languageOptions(languages);
   const rect = element?.getBoundingClientRect();
   const anchor: PopupAnchor = rect ? { getBoundingClientRect: () => rect } : "center";
   // Open once the menu has closed and given focus back, so the popup returns focus there.

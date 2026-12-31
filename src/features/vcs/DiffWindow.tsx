@@ -154,6 +154,7 @@ export function activateDiffWindow(parent: string): () => void {
   const unregisterSave = registerAction({
     id: "file.save",
     title: "Save All",
+    icon: "save",
     category: "File",
     run: async ({ arg }) => {
       try {

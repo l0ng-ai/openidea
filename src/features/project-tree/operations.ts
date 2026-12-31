@@ -21,12 +21,12 @@ import { osClipboard } from "./clipboard";
 import { lastFileRefactoring, nextFileOperation, runFileRefactoring, undoFileRefactoring } from "./fileRefactor";
 import { openFileRefactorDialog, rememberedOptions } from "./fileRefactorState";
 import { beginCopy, beginDelete, beginLocalImport, projectFs } from "./fs";
-import { renameCopiedJavaType } from "./javaCopy";
-import { javaPackageAt, pastedJavaClass, withJavaPackage } from "./javaPaste";
+import { javaPackageAt } from "./javaPackage";
 import { currentRoots } from "@/platform/projectRoots";
 import { notifyFileOperation } from "@/platform/fileOps";
 import { ipcPath } from "@/platform/paths";
 import { IpcError, isCancelled } from "@/platform/ipc";
+import { lazyFunction } from "@/platform/lazyFunction";
 import { MEMBER_PREFIX, unityAssetsRoot, type ProjectNode } from "./model";
 import {
   isInside,
@@ -62,6 +62,12 @@ import { usePlatform } from "@/platform/platformInfo";
 import { pathToCopy, type PathKind } from "@/platform/copyPath";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
 export type { PathKind } from "@/platform/copyPath";
+
+const renameJavaType = lazyFunction(() => import("./javaCopy"), "renameCopiedJavaType");
+/** Only a Java file has a type to rename: other copies don't load the parser. */
+const renameCopiedJavaType = async (from: string, to: string) => {
+  if (from.endsWith(".java") && to.endsWith(".java")) await renameJavaType(from, to);
+};
 
 /** Nodes that may be renamed, moved or deleted (not roots, groups, library sources or unavailable paths). */
 const mutable = (n: ProjectNode) =>
@@ -778,6 +784,7 @@ async function pasteJavaCode(target: string): Promise<boolean> {
   const raw = await readClipboardPlainText().catch(() => "");
   if (raw.length > 1_000_000) return false;
   const text = raw.replace(/\r\n?/g, "\n");
+  const { pastedJavaClass, withJavaPackage } = await import("./javaPaste");
   const className = pastedJavaClass(text);
   if (!className) return false;
   const name = `${className}.java`;

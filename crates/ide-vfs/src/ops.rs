@@ -223,6 +223,19 @@ pub(crate) fn delete_with(
     remove_permanently(path)
 }
 
+/// Whether `path` is a drive's trash folder or inside one: `.Trash-<user id>` or `.Trash`, which Linux
+/// makes at the root of a drive other than the home folder's.
+#[cfg(not(target_os = "android"))]
+fn in_trash_folder(path: &Path) -> bool {
+    path.components().any(|part| {
+        let name = part.as_os_str().to_string_lossy();
+        name.strip_prefix(".Trash").is_some_and(|rest| {
+            rest.is_empty()
+                || rest.strip_prefix('-').is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        })
+    })
+}
+
 #[cfg(target_os = "android")]
 fn move_to_trash(_path: &Path) -> Result<(), String> {
     Err("this system has no Trash".into())
@@ -230,6 +243,10 @@ fn move_to_trash(_path: &Path) -> Result<(), String> {
 
 #[cfg(not(target_os = "android"))]
 fn move_to_trash(path: &Path) -> Result<(), String> {
+    // It would get another trash folder, inside this one.
+    if in_trash_folder(path) {
+        return Err("it is in the Trash already".into());
+    }
     #[allow(unused_mut)]
     let mut ctx = trash::TrashContext::default();
     #[cfg(target_os = "macos")]

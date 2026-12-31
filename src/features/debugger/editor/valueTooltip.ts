@@ -15,7 +15,7 @@ import {
   type Rect,
   type ViewUpdate,
 } from "@codemirror/view";
-import { hideHint, showHint } from "@/editor/lsp/hint";
+import { hintField, hideHint, showHint } from "@/editor/lsp/hint";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { navigationModifierHeld } from "@/platform/navigationModifier";
 import { placeAt } from "../inlineWatches";
@@ -513,6 +513,9 @@ export function valueTooltip(): Extension {
       const dbg = workflowSettings().debugger;
       // ⌘/Ctrl-hover shows the navigation info instead (closed on press by the LSP hover).
       if (!dbg.valueTooltip || navigationModifierHeld()) return null;
+      // A Quick Evaluate / selection value popup is open: it owns the value display, and the
+      // mouse rests on the expression it evaluated, so a hover here would only cover it.
+      if (view.state.field(hintField, false) != null) return null;
       const session = activeSession();
       if (!session || session.status !== "paused") return null;
       const expr = expressionAt(view, pos);

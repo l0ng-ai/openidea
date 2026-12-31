@@ -193,6 +193,7 @@ impl Mappings {
 /// Settings › Deployment › Options "Exclude items by name".
 #[derive(Debug, Clone)]
 pub struct Excludes {
+    rules: ignore::gitignore::Gitignore,
     names: GlobSet,
     /// The name patterns `find -name` matches the same way (no `/`, braces, classes or `**`).
     plain: Vec<String>,
@@ -222,7 +223,48 @@ impl Excludes {
             .filter(|p| !p.is_empty())
             .map(|p| join(remote_root, p.trim_start_matches('/')).trim_end_matches('/').to_owned())
             .collect();
-        Self { names: b.build().unwrap_or_else(|_| GlobSet::empty()), plain, remote }
+        Self {
+            rules: ignore::gitignore::Gitignore::empty(),
+            names: b.build().unwrap_or_else(|_| GlobSet::empty()),
+            plain,
+            remote,
+        }
+    }
+
+    /// Adds the rules of the project's `.openidea/deployignore` (`.gitignore` syntax).
+    pub fn with_project(mut self, root: &Path) -> Self {
+        let file = root.join(".openidea/deployignore");
+        let mut builder = ignore::gitignore::GitignoreBuilder::new("");
+        match std::fs::read(&file) {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                for line in text.trim_start_matches('\u{feff}').lines() {
+                    if let Err(e) = builder.add_line(None, line) {
+                        tracing::warn!("deployment ignore rule: {e}");
+                    }
+                }
+                match builder.build() {
+                    Ok(rules) => self.rules = rules,
+                    Err(e) => tracing::warn!("deployment ignore rules: {e}"),
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!("cannot read deployment ignore rules: {e}"),
+        }
+        self
+    }
+
+    pub fn has_rules(&self) -> bool {
+        !self.rules.is_empty()
+    }
+
+    /// Test every ancestor too: a negated child cannot reopen a pruned directory.
+    pub fn ignored(&self, rel: &Path, is_dir: bool) -> bool {
+        self.has_rules()
+            && rel
+                .ancestors()
+                .take_while(|p| !p.as_os_str().is_empty())
+                .any(|p| self.rules.matched(p, is_dir || p != rel).is_ignore())
     }
 
     /// Name patterns a remote `find` can skip whole folders by; the rest is filtered afterwards.
@@ -424,5 +466,27 @@ mod tests {
         assert!(x.remote("/srv/logs/today.log"));
         assert!(x.remote("/srv/logs"));
         assert!(!x.remote("/srv/logsx"));
+    }
+
+    #[test]
+    fn deployignore_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join(".openidea")).unwrap();
+        std::fs::write(root.join(".gitignore"), "public/").unwrap();
+        let settings = DeploymentSettings::default();
+        let server = DeploymentServer::default();
+        let load = || Excludes::new(&settings, &server, "/").with_project(root);
+        assert!(!load().ignored(Path::new("cache/a"), false));
+        std::fs::write(root.join(".openidea/deployignore"), "# comment\n/cache/\n!cache/a\n**/*.tmp\n!keep.tmp\n")
+            .unwrap();
+        let rules = load();
+        assert!(rules.ignored(Path::new("cache/a"), false));
+        assert!(rules.ignored(Path::new("cache"), true));
+        assert!(!rules.ignored(Path::new("cache"), false));
+        assert!(!rules.ignored(Path::new("sub/cache/a"), false));
+        assert!(rules.ignored(Path::new("sub/a.tmp"), false));
+        assert!(!rules.ignored(Path::new("sub/keep.tmp"), false));
+        assert!(!rules.ignored(Path::new("public/a"), false));
     }
 }

@@ -424,6 +424,62 @@ export const buildNodesArg = (nodes: readonly BuildNodeContext[]) =>
     })),
   });
 
+/** 0-based lines and UTF-16 columns, named as in the plugin API's `range`. */
+export interface MarkdownCodeBlockRange {
+  start: { line: number; character: number };
+  end: { line: number; character: number };
+}
+
+/** A fenced code block rendered in Markdown Live Preview or Preview Only, as contributors see it. */
+export interface MarkdownCodeBlockContext {
+  /** Absolute path (or virtual URI) of the Markdown document. */
+  path: string;
+  /** Lowercased primary info-string token (for example `"mermaid"`, `"sql"`, or `""`). */
+  language: string;
+  /** Full opening-fence info string as written. */
+  info: string;
+  /** Body text of the code block without opening/closing fence delimiters. */
+  text: string;
+  /** 0-based opening fence line in the document, or null when unresolved. */
+  startLine: number | null;
+  /** 0-based closing fence line (inclusive) in the document, or null when unresolved. */
+  endLine: number | null;
+  /** Exact body range from column 0 of the first body line to column 0 of the closing fence line, or null. */
+  contentRange: MarkdownCodeBlockRange | null;
+  /** What every line written to `contentRange` must start with (`""` outside lists and quotes), or null when unresolved. */
+  linePrefix: string | null;
+  /** Whether the Markdown document is currently read-only. */
+  readOnly: boolean;
+  /** Surface hosting the button: `"live"` (Live Preview) or `"preview"` (Preview Only / Split preview). */
+  viewMode: "live" | "preview";
+}
+
+export const MARKDOWN_CODE_BLOCK_SLOT = "markdown.codeBlock";
+
+/** The `when` keys evaluated for each fenced code block in Markdown Live Preview and Preview Only. */
+export const markdownCodeBlockWhenContext = (
+  block: Pick<MarkdownCodeBlockContext, "language" | "readOnly" | "viewMode">,
+) => ({
+  markdownCodeBlockLang: block.language,
+  markdownCodeBlockReadOnly: block.readOnly,
+  markdownViewMode: block.viewMode,
+});
+
+/** The argument (JSON text) of a `markdown.codeBlock` command. */
+export const markdownCodeBlockArg = (block: MarkdownCodeBlockContext) =>
+  JSON.stringify({
+    path: block.path,
+    language: block.language,
+    info: block.info,
+    text: block.text,
+    startLine: block.startLine,
+    endLine: block.endLine,
+    contentRange: block.contentRange,
+    linePrefix: block.linePrefix,
+    readOnly: block.readOnly,
+    viewMode: block.viewMode,
+  });
+
 // ---------------------------------------------------------------------------
 // Project endpoints supplied by framework features for request-path search.
 

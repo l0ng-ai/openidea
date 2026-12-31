@@ -459,6 +459,7 @@ mod tests {
             generation,
             peer,
             caps: Arc::new(RwLock::new(crate::caps::ServerCaps::parse(caps))),
+            version: None,
             watchers: Default::default(),
             documents: Default::default(),
             opened_projects: Default::default(),

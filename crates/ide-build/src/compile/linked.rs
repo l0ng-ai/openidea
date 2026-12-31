@@ -127,42 +127,62 @@ pub fn prepare_linked_launch(
                 on_event(BuildEvent::Progress { message: WAITING.into(), fraction: None });
             },
         )?;
-        let mut clean = kind == BuildKind::Rebuild;
-        let mut records = Vec::new();
-        for module in &selected {
-            let Some(inputs) = launch_fingerprint(dir, build, module, tests, None, cancel)? else {
-                clean = true;
-                continue;
-            };
-            let name = blake3::hash(module.to_string_lossy().as_bytes());
-            let path = ide_core::private_temp::dir("maven-launch")?.join(format!("{name}-{tests}.json"));
-            let files: BTreeSet<_> = inputs.input_files().map(Path::to_owned).collect();
-            if let Ok(bytes) = std::fs::read(&path)
-                && let Ok(old) = serde_json::from_slice::<BTreeSet<PathBuf>>(&bytes)
-            {
-                clean |= !old.is_subset(&files);
-            } else if let Some(maven) = &build.maven {
-                // Without a usable input record the existing outputs may belong to another branch.
-                clean |= maven_launch_output_dirs(dir, maven, module, tests).iter().any(|p| p.is_dir());
-            }
-            records.push((path, files));
-        }
-        if clean {
-            step.args.insert(0, "clean".into());
-        }
-        let record = tempfile::NamedTempFile::new()?;
-        step.args.push(format!("-Dopenidea.launch.record={}", record.path().display()));
         if !manifest.is_empty() {
             step.args.push(format!("{ARTIFACTS}{}", launch_file(manifest.as_bytes(), "tsv")?.display()));
         }
         enable_reader(step)?;
-        if let Some(failure) = launch_failure(&run_sharing_outputs(dir, &plan, cancel, on_event)?) {
-            return Err(IdeError::internal(failure));
-        }
-        let produced = std::fs::read_to_string(record.path())?;
-        if produced.is_empty() {
-            return Err(IdeError::internal("Maven did not report its linked artifacts"));
-        }
+        let (produced, stamp) = linked_launch::delegated_package(
+            dir,
+            build.maven.as_ref().unwrap(),
+            &selected,
+            &plan,
+            kind,
+            cancel,
+            |force_clean| {
+                let mut plan = plan.clone();
+                let step = &mut plan.steps[0];
+                let mut clean = force_clean;
+                let mut records = Vec::new();
+                for module in &selected {
+                    let Some(inputs) = launch_fingerprint(dir, build, module, tests, None, cancel)? else {
+                        clean = true;
+                        continue;
+                    };
+                    let name = blake3::hash(module.to_string_lossy().as_bytes());
+                    let path = ide_core::private_temp::dir("maven-launch")?.join(format!("{name}-{tests}.json"));
+                    let files: BTreeSet<_> = inputs.input_files().map(Path::to_owned).collect();
+                    if let Ok(bytes) = std::fs::read(&path)
+                        && let Ok(old) = serde_json::from_slice::<BTreeSet<PathBuf>>(&bytes)
+                    {
+                        clean |= !old.is_subset(&files);
+                    } else if let Some(maven) = &build.maven {
+                        // Without a usable input record the existing outputs may belong to another branch.
+                        clean |= maven_launch_output_dirs(dir, maven, module, tests).iter().any(|p| p.is_dir());
+                    }
+                    records.push((path, files));
+                }
+                if clean {
+                    step.args.insert(0, "clean".into());
+                }
+                let record = tempfile::NamedTempFile::new()?;
+                step.args.push(format!("-Dopenidea.launch.record={}", record.path().display()));
+                if let Some(failure) = launch_failure(&run_sharing_outputs(dir, &plan, cancel, on_event)?) {
+                    return Err(IdeError::internal(failure));
+                }
+                let produced = std::fs::read_to_string(record.path())?;
+                if produced.is_empty() {
+                    return Err(IdeError::internal("Maven did not report its linked artifacts"));
+                }
+                for (path, inputs) in records {
+                    if let Ok(bytes) = serde_json::to_vec(&inputs) {
+                        let _ = std::fs::write(path, bytes);
+                    }
+                }
+                Ok(produced)
+            },
+        )?;
+        // A rebuilt producer can publish different bytes under the same filename.
+        manifest.push_str(&format!("#{stamp}\n"));
         for line in produced.lines() {
             if let Some((gav, _)) = line.split_once('\t')
                 && !graph.ambiguous.contains(gav)
@@ -171,22 +191,7 @@ pub fn prepare_linked_launch(
                 manifest.push('\n');
             }
         }
-        for (path, inputs) in records {
-            if let Ok(bytes) = serde_json::to_vec(&inputs) {
-                let _ = std::fs::write(path, bytes);
-            }
-        }
     }
-    // Include artifact changes in the launch fingerprint even when their paths stay the same.
-    let mut digest = blake3::Hasher::new();
-    for line in manifest.lines() {
-        if cancel.is_cancelled() {
-            return Err(IdeError::cancelled());
-        }
-        let (_, path) = line.rsplit_once('\t').ok_or_else(|| IdeError::invalid("Invalid artifact record"))?;
-        digest.update_reader(std::fs::File::open(path)?)?;
-    }
-    manifest.push_str(&format!("#{}\n", digest.finalize()));
     let file = launch_file(manifest.as_bytes(), "tsv")?;
     let top = launch_reactor(root, model, &modules[0]).ok_or_else(|| IdeError::invalid("No launch reactor"))?;
     let p = model
@@ -299,6 +304,18 @@ mod tests {
         .unwrap();
         assert!(lib.0.join("target/classes/deleted.xml").exists());
         assert!(!stale.exists());
+        // Reopening an unchanged workspace must not start another Maven package.
+        prepare_linked_launch(
+            &app,
+            &mut model.clone(),
+            std::slice::from_ref(&app),
+            false,
+            BuildKind::Build,
+            std::slice::from_ref(&lib),
+            &cancel,
+            &|event| assert!(!matches!(event, BuildEvent::Step { .. }), "{event:?}"),
+        )
+        .unwrap();
         fs::remove_file(resources.join("deleted.xml")).unwrap();
         prepare_linked_launch(
             &app,

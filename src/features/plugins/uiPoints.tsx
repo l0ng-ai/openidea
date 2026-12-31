@@ -28,6 +28,7 @@ import { isMacHost, registerExtensionBindings } from "@/platform/keymap";
 import { addFileIconProvider, bumpFileIconRevision, lazyComponent, registerExternalIcons, type MenuItem } from "@/ui";
 import {
   buildNodesArg,
+  MARKDOWN_CODE_BLOCK_SLOT,
   buildNodeWhenContext,
   registerBuildNodeMenuProvider,
   registerDatabaseColumnMenuProvider,
@@ -73,7 +74,7 @@ import { matchesPattern } from "./fileMatch";
 import { pluginIconName } from "./pluginIcon";
 import { resourceWhenContext } from "./resourceContext";
 import { projectMarkerIcon, type MarkerIconDecl } from "./markerIcons";
-import { usePlugins } from "./store";
+import { isGranted, usePlugins } from "./store";
 import { pluginActionId } from "./points";
 import { defineUiPoint } from "./projection";
 import { declareStatusItem } from "./runtimeUi";
@@ -164,10 +165,12 @@ interface MenuDecl {
     | "maven.context"
     | "maven.toolbar"
     | "gradle.context"
-    | "gradle.toolbar";
+    | "gradle.toolbar"
+    | "markdown.codeBlock";
   view?: string | null;
   command: string;
   projectViewContext?: boolean;
+  primary?: boolean;
   when?: string | null;
   /** Groups the plugin's entries of one context menu under this label. */
   submenu?: string | null;
@@ -569,7 +572,7 @@ function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () =
     decl.menu === "gradle.toolbar"
   ) {
     const action = pluginActionId(pluginId, decl.command);
-    const label = getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
+    const label = decl.commandTitle ?? getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
     return registerMenuSlotItem(decl.menu === "commit.message" ? "commitMessage" : decl.menu, {
       action,
       label,
@@ -578,9 +581,39 @@ function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () =
       when: decl.when ?? null,
     });
   }
+  if (decl.menu === "markdown.codeBlock") return projectCodeBlockMenu(pluginId, decl, plugin);
   const key = `${++menuSeq}`;
   contextItems.set(key, { pluginId, decl });
   return () => void contextItems.delete(key);
+}
+
+/** A button on Markdown code blocks, while `editor.read` is granted: its command gets the block's text. */
+function projectCodeBlockMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () => void {
+  const action = pluginActionId(pluginId, decl.command);
+  let remove: (() => void) | null = null;
+  const refresh = () => {
+    const show = isGranted(pluginId, "editor.read");
+    if (show === !!remove) return;
+    if (!show) {
+      remove?.();
+      remove = null;
+      return;
+    }
+    remove = registerMenuSlotItem(MARKDOWN_CODE_BLOCK_SLOT, {
+      action,
+      label: decl.commandTitle ?? getAction(action)?.title ?? `${plugin.name}: ${decl.command}`,
+      verbatim: true,
+      icon: getAction(action)?.icon ?? pluginIconName(pluginId, plugin.icon),
+      when: decl.when ?? null,
+      primary: decl.primary,
+    });
+  };
+  const offPlugins = usePlugins.subscribe(refresh);
+  refresh();
+  return () => {
+    offPlugins();
+    remove?.();
+  };
 }
 
 // --- commit checks ----------------------------------------------------------------

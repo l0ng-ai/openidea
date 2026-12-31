@@ -27,9 +27,13 @@ const {
   triggerSignatureHelp,
   parameterList,
   signatureOffset,
+  switchOverload,
 } = await import("./signature");
 const { lspDoc } = await import("./lsp");
 const { useProject } = await import("@/platform/project");
+const { getContext } = await import("@/platform/context");
+const { useKeymap, installKeyboardDispatcher } = await import("@/platform/keymap");
+const { registerActions } = await import("@/platform/actions");
 
 const views: EditorView[] = [];
 afterEach(() => {
@@ -291,6 +295,283 @@ describe("parameter info replies", () => {
     late.resolve(named("f2"));
     await settle();
     expect(shown(view)).toBeNull();
+  });
+});
+
+describe("switching overloads", () => {
+  const LABELS = ["f()", "f(a: number)", "f(a: string, b: string)"];
+  const PARAMETERS: [number, number][][] = [
+    [],
+    [[2, 11]],
+    [
+      [2, 11],
+      [13, 22],
+    ],
+  ];
+  const overloads = (activeSignature: number, activeParameter = 0, labels = LABELS) => ({
+    status: "ok" as const,
+    data: {
+      signatures: labels.map((label) => ({
+        label,
+        documentation: null,
+        parameters: PARAMETERS[LABELS.indexOf(label)] ?? [],
+      })),
+      activeSignature,
+      activeParameter,
+    },
+  });
+  /** `|` is the caret; every request is answered by `reply`. */
+  async function open(text: string, reply = overloads(1), language = "typescript") {
+    lspSignatureHelp.mockResolvedValue(reply as never);
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: text.replace("|", ""),
+        selection: { anchor: text.indexOf("|") },
+        extensions: [
+          lspDoc.of({ doc: 1, path: "/a.ts", language, uiMode: null, readOnly: false }),
+          signatureExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    triggerSignatureHelp(view, true);
+    await vi.waitFor(() => expect(row(view)).not.toBe(-1));
+    return view;
+  }
+  const row = (view: EditorView) =>
+    [...view.dom.querySelectorAll(".cm-lsp-signature-row")].findIndex((r) => r.hasAttribute("aria-current"));
+  /** Asks the server again, as moving the caret and typing do. */
+  async function refresh(view: EditorView, reply?: ReturnType<typeof overloads>) {
+    if (reply) lspSignatureHelp.mockResolvedValue(reply as never);
+    triggerSignatureHelp(view, true);
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  afterEach(() => {
+    lspSignatureHelp.mockReset();
+    lspSignatureHelp.mockImplementation(async () => ({ status: "ok" as const, data: help }));
+  });
+
+  it("goes through the signatures in both directions and wraps around", async () => {
+    const view = await open("f(|)");
+    expect(row(view)).toBe(1);
+    expect(switchOverload(view, 1)).toBe(true);
+    expect(row(view)).toBe(2);
+    expect(view.dom.querySelector(".cm-lsp-signature-active b")?.textContent).toBe("a: string");
+    switchOverload(view, 1);
+    expect(row(view)).toBe(0);
+    switchOverload(view, -1);
+    expect(row(view)).toBe(2);
+  });
+
+  it("does nothing without parameter info or with one signature", async () => {
+    const view = await open("f(|)", overloads(0, 0, ["f(a: number)"]));
+    expect(switchOverload(view, 1)).toBe(false);
+    expect(getContext().parameterInfoOverloads).toBeFalsy();
+    const closed = new EditorView({ state: EditorState.create({ doc: "f()", extensions: signatureExtension() }) });
+    views.push(closed);
+    expect(switchOverload(closed, 1)).toBe(false);
+  });
+
+  it("keeps the picked signature while the arguments of the call are typed", async () => {
+    const view = await open("f(|)");
+    switchOverload(view, 1);
+    view.dispatch({ changes: { from: 2, insert: "x, " }, selection: { anchor: 5 } });
+    await refresh(view, overloads(1, 1));
+    expect(row(view)).toBe(2);
+    expect(view.dom.querySelector(".cm-lsp-signature-active b")?.textContent).toBe("b: string");
+  });
+
+  it("keeps it when text is inserted before the call and when the server reorders the signatures", async () => {
+    const view = await open("f(|)");
+    switchOverload(view, 1);
+    view.dispatch({ changes: { from: 0, insert: "x = " } });
+    await refresh(view, overloads(1, 0, [LABELS[2]!, LABELS[1]!, LABELS[0]!]));
+    expect(row(view)).toBe(0);
+  });
+
+  it.each(["f(a, (b + |c))", "f(a, [(|c)])", "f(a, !(|c))", "f(a, x => (|c))", "f(a, not (|c))", "f(a, (int) (|c))"])(
+    "keeps it inside parentheses that only group: %s",
+    async (text) => {
+      const at = text.indexOf("|");
+      const view = await open(`f(|${text.slice(2).replace("|", "")}`);
+      switchOverload(view, 1);
+      view.dispatch({ selection: { anchor: at } });
+      await refresh(view);
+      expect(row(view)).toBe(2);
+    },
+  );
+
+  it.each([
+    ["the next call", "f(|a); f(b)", 8],
+    ["a nested call of the same function", "f(|a, f(b))", 7],
+  ])("goes back to the server's choice in %s", async (_, text, to) => {
+    const view = await open(text);
+    switchOverload(view, 1);
+    view.dispatch({ selection: { anchor: to } });
+    await refresh(view);
+    expect(row(view)).toBe(1);
+  });
+
+  it("comes back to it after a nested call", async () => {
+    const view = await open("f(|a, g(b), c)");
+    switchOverload(view, 1);
+    view.dispatch({ selection: { anchor: 7 } });
+    await refresh(view, overloads(0, 0, ["g(x: number)"]));
+    expect(row(view)).toBe(0);
+    view.dispatch({ selection: { anchor: 11 } });
+    await refresh(view, overloads(1, 1));
+    expect(row(view)).toBe(2);
+  });
+
+  it.each([
+    ["inside grouping parentheses", "f(a, (|b), c)", 11],
+    ["inside grouping parentheses of a call with type arguments", "f<T>(|a, (c))", 9],
+    ["in a call written with a space", "make<Foo> (|a, c)", 14],
+    ["after a very long argument", `f("${"x".repeat(5000)}", |a, c)`, 5009],
+    ["after a floor division in Python", "f(|a, f(b // 2), c)", 17, "python"],
+    ["after a line comment", "f(|a, // (\n c)", 12],
+  ])("keeps the signature picked %s", async (_, text, to, language?: string) => {
+    const view = await open(text, undefined, language);
+    switchOverload(view, 1);
+    view.dispatch({ selection: { anchor: to } });
+    await refresh(view);
+    expect(row(view)).toBe(2);
+  });
+
+  it("shows the server's choice in a nested call whose signatures read the same", async () => {
+    const view = await open("f(|a, g(b))");
+    switchOverload(view, 1);
+    view.dispatch({ selection: { anchor: 7 } });
+    await refresh(view);
+    expect(row(view)).toBe(1);
+  });
+
+  it("remembers the picks of a call and of one nested in it", async () => {
+    const view = await open("f(|a, g(b), c)");
+    switchOverload(view, 1);
+    view.dispatch({ selection: { anchor: 7 } });
+    await refresh(view);
+    switchOverload(view, -1);
+    expect(row(view)).toBe(0);
+    view.dispatch({ changes: { from: 0, insert: "  " } });
+    await refresh(view);
+    expect(row(view)).toBe(0);
+    view.dispatch({ selection: { anchor: 13 } });
+    await refresh(view);
+    expect(row(view)).toBe(2);
+  });
+
+  it("comes back to it after a completed call opened parameter info of its own", async () => {
+    const view = await open("f(|a, g(), c)");
+    switchOverload(view, 1);
+    view.dispatch({ selection: { anchor: 7 } });
+    lspSignatureHelp.mockResolvedValue(overloads(0, 0, ["f(a: number)"]) as never);
+    await parameterInfoOrLeave(view, 7);
+    expect(row(view)).toBe(0);
+    view.dispatch({ selection: { anchor: 10 } });
+    await refresh(view, overloads(1, 1));
+    expect(row(view)).toBe(2);
+  });
+
+  it("keeps a generic signature whose label changes with the inferred types", async () => {
+    const view = await open("f(|)");
+    switchOverload(view, 1);
+    view.dispatch({ changes: { from: 2, insert: "1" }, selection: { anchor: 3 } });
+    const inferred = overloads(1, 0, [LABELS[0]!, LABELS[1]!, "f(a: 1, b: string)"]);
+    await refresh(view, inferred);
+    expect(row(view)).toBe(2);
+    view.dispatch({ changes: { from: 3, insert: ", (2" }, selection: { anchor: 7 } });
+    await refresh(view, inferred);
+    expect(row(view)).toBe(2);
+    view.dispatch({ changes: { from: 5, to: 7, insert: "g (2" }, selection: { anchor: 9 } });
+    await refresh(view, inferred);
+    expect(row(view)).toBe(1);
+  });
+
+  it("goes back to the server's choice when another function is called", async () => {
+    const view = await open("f(|)");
+    switchOverload(view, 1);
+    view.dispatch({ changes: { from: 0, to: 1, insert: "g" } });
+    await refresh(view);
+    expect(row(view)).toBe(1);
+  });
+
+  it("goes back to the server's choice once the picked signature is gone", async () => {
+    const view = await open("f(|)");
+    switchOverload(view, 1);
+    await refresh(view, overloads(1, 0, LABELS.slice(0, 2)));
+    expect(row(view)).toBe(1);
+  });
+
+  it("forgets the pick when parameter info closes", async () => {
+    const view = await open("f(|)");
+    switchOverload(view, 1);
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await refresh(view);
+    expect(row(view)).toBe(1);
+  });
+
+  it("doesn't let an older reply for another place replace the picked signature", async () => {
+    let late!: (v: unknown) => void;
+    lspSignatureHelp.mockReturnValueOnce(new Promise((r) => (late = r)) as never);
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "g(x); f(y)",
+        selection: { anchor: 2 },
+        extensions: [
+          lspDoc.of({ doc: 1, path: "/a.ts", language: "typescript", uiMode: null, readOnly: false }),
+          signatureExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    triggerSignatureHelp(view, true);
+    view.dispatch({ selection: { anchor: 8 } });
+    await refresh(view, overloads(1));
+    switchOverload(view, 1);
+    late(overloads(0, 0, LABELS.slice(0, 2)));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(row(view)).toBe(2);
+  });
+
+  it.each([
+    ["intellij-macos", { key: "ArrowDown", code: "ArrowDown", altKey: true }, "code.shrinkSelection"],
+    ["intellij-windows", { key: "ArrowDown", code: "ArrowDown", ctrlKey: true }, "editor.scrollDown"],
+  ])("has its key only while there are overloads to switch (%s)", async (preset, key, other) => {
+    const { registerLspActions } = await import("./actions");
+    const { getAction } = await import("@/platform/actions");
+    const ran: string[] = [];
+    const before = useKeymap.getState();
+    const offActions = registerLspActions();
+    const next = getAction("code.nextMethodOverload")!;
+    const offTest = registerActions([
+      { ...next, when: next.keyWhen, enabled: undefined, run: () => void ran.push(next.id) },
+      { id: other, title: other, category: "Code", run: () => void ran.push(other) },
+    ]);
+    const off = installKeyboardDispatcher();
+    try {
+      useKeymap.setState({ preset, overrides: {} } as never);
+      const view = await open("f(|)");
+      // Parameter info of an editor without focus doesn't take the keys from the focused one.
+      expect(getContext().parameterInfoOverloads).toBeFalsy();
+      view.focus();
+      await vi.waitFor(() => expect(getContext().parameterInfoOverloads).toBe(true));
+      const press = () =>
+        view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { ...key, bubbles: true, cancelable: true }));
+      press();
+      expect(ran).toEqual(["code.nextMethodOverload"]);
+      view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(getContext().parameterInfoOverloads).toBe(false);
+      press();
+      expect(ran).toEqual(["code.nextMethodOverload", other]);
+    } finally {
+      off();
+      offTest();
+      offActions();
+      useKeymap.setState({ preset: before.preset, overrides: before.overrides });
+    }
   });
 });
 

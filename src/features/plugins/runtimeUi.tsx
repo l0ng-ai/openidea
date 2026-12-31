@@ -113,6 +113,8 @@ import { revealWindowView } from "./views/viewWindows";
 import { deferPluginDialog, openPluginDialog } from "./views/dialog";
 import { openPluginSettings } from "./settings";
 import { pluginIconName } from "./pluginIcon";
+import { resolveReportTarget } from "./reportIssue";
+import { openPluginIssueReport } from "./reportIssueStore";
 import { isLive, runPluginCommand, usePlugins } from "./store";
 import { gutterButtonRect } from "./gutterAnchor";
 
@@ -1411,6 +1413,56 @@ export function handlePluginRequest(e: PluginEvent): boolean {
           label: a.label,
           run: () => void runPluginCommand(e.pluginId, a.command, a.argument),
         })),
+      });
+      return true;
+    }
+    case "failureNotice": {
+      const state = usePlugins.getState();
+      const plugin = state.plugins.find((p) => p.id === e.pluginId);
+      const name = plugin?.name || e.pluginName || e.pluginId;
+      const reason = e.failure.summary || e.failure.detail;
+      const target = resolveReportTarget(
+        plugin ?? { id: e.pluginId, source: "installed", homepage: null },
+        state.market,
+      );
+      const isRollback = e.failure.kind === "updateRollback" && !!e.restoredVersion;
+      const level = e.disabled ? "error" : "warning";
+      const title = isRollback
+        ? tx`${name} update rolled back`
+        : e.disabled
+          ? tx`Plugin “${name}” was disabled`
+          : tx`Plugin “${name}” crashed`;
+      const version = e.failure.version;
+      const restored = e.restoredVersion ?? "";
+      const body = isRollback
+        ? tx`${name} ${version} failed to start (${reason}); version ${restored} was restored.`
+        : e.disabled
+          ? reason
+          : tx`${reason}\nIt restarts the next time it is needed.`;
+      const actions: Array<{ label: string; run: () => void }> = [];
+      if (e.failure.reportable && target) {
+        actions.push({
+          label: tx("Report to Author…"),
+          run: () =>
+            openPluginIssueReport({
+              pluginId: e.pluginId,
+              pluginName: name,
+              failure: e.failure,
+              target,
+            }),
+        });
+      }
+      actions.push({
+        label: tx("Show Plugins"),
+        run: () => void executeAction("plugins.settings"),
+      });
+      notifications().notify({
+        muteId: `plugins:${e.pluginId}:failure:${e.failure.kind}:${e.disabled ? "disabled" : "notice"}`,
+        group: "plugins",
+        level,
+        title,
+        body: body || undefined,
+        actions,
       });
       return true;
     }

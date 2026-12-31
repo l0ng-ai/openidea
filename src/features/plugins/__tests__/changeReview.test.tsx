@@ -9,7 +9,7 @@ import { createMemoryPluginsBackend, setPluginsBackend } from "../backend";
 import { usePluginCatalogs } from "../pluginText";
 import { bumpView } from "../views/viewStore";
 import { reviewActions } from "../views/reviewActions";
-import { focusedViewItem } from "../views/PluginView";
+import { focusedViewItem } from "../views/focusedItem";
 import { ChangeReview } from "../views/ChangeReview";
 
 const editor = vi.hoisted(() => ({ path: "", openInput: vi.fn() }));

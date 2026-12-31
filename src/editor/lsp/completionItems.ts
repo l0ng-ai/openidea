@@ -254,12 +254,36 @@ export function identifierEnd(text: string, pos: number): number {
   return i;
 }
 
+/**
+ * Languages whose completion opens on the characters `triggerCharacter` names itself, as in the IDE people
+ * know for them. Their servers declare more (rust-analyzer a single `:`, pyright `[`, clangd `<`), which
+ * would open the list in the middle of ordinary typing.
+ */
+const OWN_TRIGGERS = new Set(
+  (
+    "c cpp objective-c objective-cpp csharp fsharp razor java kotlin scala groovy gsp jsp go gohtml rust python ruby erb php blade twig " +
+    "javascript javascriptreact typescript typescriptreact vue svelte astro html css scss less sass xml " +
+    "json jsonc yaml toml properties sql swift dart markdown mdx"
+  ).split(" "),
+);
+
+/** Whether completion also opens on the characters the language server declares (Lua's `:`). */
+export const followsServerTriggers = (language: string | undefined) => !OWN_TRIGGERS.has(language ?? "");
+
 /** Completion trigger character for the text just before the caret, if any. */
-export function triggerCharacter(before: string, language?: string): string | null {
+export function triggerCharacter(
+  before: string,
+  language?: string,
+  serverTriggers: readonly string[] = [],
+): string | null {
   const last = before.slice(-1);
   if (last === ".") return before.slice(-2) === ".." ? null : ".";
   if (last === ":")
-    return before.slice(-2) === "::" || (language === "xml" && /(?:^|\s)android:$/.test(before)) ? ":" : null;
+    return before.slice(-2) === "::" ||
+      (language === "xml" && /(?:^|\s)android:$/.test(before)) ||
+      serverTriggers.includes(":")
+      ? ":"
+      : null;
   // Android resource XML: the enum, flag and boolean values of an `android:` attribute.
   if (last === '"' || last === "|")
     return language === "xml" && /(?:^|\s)android:\w+="(?:\w+\|)*$/.test(before) ? last : null;
@@ -272,5 +296,8 @@ export function triggerCharacter(before: string, language?: string): string | nu
   if (last === "(") return language === "java" && /@[\w$.]+\s*\($/.test(before) ? "(" : null;
   // IDEA opens the class lookup when `new ` is typed in Java.
   if (last === " ") return language === "java" && /(?:^|[^\w$.])new $/.test(before) ? " " : null;
+  // A character the language server declares for completion (Lua's `:` and the like), when it is
+  // not part of an identifier.
+  if (last && !WORD_CHAR.test(last) && serverTriggers.includes(last)) return last;
   return null;
 }

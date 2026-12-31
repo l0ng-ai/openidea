@@ -624,6 +624,13 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
       ["rust.formatSpecifier", "Format specifier", "rust-format-specifier", "escape"],
     ] as const
   ).map(([id, name, token, inherit]) => ({ ...syn(id, name, ["Rust"], token, { inherit }), language: "Rust" })),
+  {
+    id: "sqlStatementToExecute",
+    name: "Statement to execute",
+    path: ["SQL"],
+    effect: "--border-sql-statement",
+    bg: "--bg-sql-statement",
+  },
   // DataGrip's SQL names.
   ...(
     [
@@ -1586,6 +1593,12 @@ export function resolvedAttribute(
   else {
     const effectColor = hexIn(effectCss);
     if (effectColor) out.effectColor = effectColor;
+  }
+  // The preview uses the accent for both its outline and its translucent fill by default.
+  if (attr.id === "sqlStatementToExecute") {
+    const accent = hexIn(vars.get("--accent"));
+    out.effectColor ??= accent;
+    out.background ??= accent;
   }
   if (token) {
     if (!attr.italicOnly) out.bold = own?.bold ?? boldFromCss(syn("-bold")) ?? attr.defaultBold ?? false;

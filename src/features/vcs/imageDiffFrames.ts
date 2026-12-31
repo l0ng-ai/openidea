@@ -1,4 +1,4 @@
-import { parseLengthPx, parseViewBoxSize } from "@/ui/svgSize";
+import { svgAtViewport, svgIntrinsicSize } from "@/ui/svgSize";
 import type { DiffSide } from "./diffInput";
 import { readImageSide } from "./imageDiffInput";
 import { imageBounds, type ImageSize } from "./imagePixels";
@@ -9,16 +9,6 @@ export type ImageFrame =
   | { kind: "ready"; image: HTMLImageElement; intrinsic: ImageSize; size: ImageSize }
   | Unavailable;
 
-export function svgIntrinsicSize(svg: SVGSVGElement): ImageSize {
-  const box = parseViewBoxSize(svg.getAttribute("viewBox"));
-  const w = parseLengthPx(svg.style.width || svg.getAttribute("width"));
-  const h = parseLengthPx(svg.style.height || svg.getAttribute("height"));
-  return {
-    width: Math.max(1, Math.round(w ?? (h && box ? (h * box.w) / box.h : (box?.w ?? 300)))),
-    height: Math.max(1, Math.round(h ?? (w && box ? (w * box.h) / box.w : (box?.h ?? 150)))),
-  };
-}
-
 function readSvg(url: string): SVGSVGElement {
   const comma = url.indexOf(",");
   const data = url.slice(comma + 1);
@@ -28,15 +18,6 @@ function readSvg(url: string): SVGSVGElement {
   const svg = new DOMParser().parseFromString(xml, "image/svg+xml").documentElement;
   if (svg.localName !== "svg" || svg.namespaceURI !== "http://www.w3.org/2000/svg") throw new Error("Invalid SVG");
   return svg as unknown as SVGSVGElement;
-}
-
-/** Set the SVG layout viewport before rasterizing so intrinsic sizes don't stretch one revision's pixels. */
-export function svgAtViewport(svg: SVGSVGElement, { width, height }: ImageSize): string {
-  svg.setAttribute("width", String(width));
-  svg.setAttribute("height", String(height));
-  svg.style.setProperty("width", width + "px", "important");
-  svg.style.setProperty("height", height + "px", "important");
-  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
 }
 
 function failed(e: unknown): Unavailable {

@@ -20,7 +20,14 @@ vi.mock("@/editor/api", async (importOriginal) => ({
 }));
 import { InputDialogsHost } from "@/workbench/inputDialogs";
 import { ContextMenuHost } from "@/ui";
-import { addBreakpoint, breakpointsOf, loadBreakpoints, setAllBreakpoints, useBreakpoints } from "../breakpoints/store";
+import {
+  addBreakpoint,
+  breakpointsOf,
+  loadBreakpoints,
+  setAllBreakpoints,
+  updateBreakpoint,
+  useBreakpoints,
+} from "../breakpoints/store";
 import {
   addMethodBreakpoint,
   loadSpecialBreakpoints,
@@ -76,6 +83,45 @@ describe("the Breakpoints dialog", () => {
     expect(condition().value).toBe("");
     clickRow("main.py:3", 2);
     expect(openFile).toHaveBeenCalledWith(path, { selection: { line: 2, col: 0 } });
+  });
+
+  it("disables a breakpoint until another one is hit", () => {
+    const cart = "/p/cart.py";
+    addBreakpoint(cart, 1, { description: "checkout" });
+    addBreakpoint(cart, 4, { suspend: false, logHit: true });
+    // Waits for the shown one: choosing it would leave both off for good.
+    addBreakpoint(cart, 8, { dependsOn: breakpointAt(2).id });
+    render(<DebuggerOverlays />);
+    const choice = () => within(dialog()).getByRole("button", { name: /^Disable until hitting/ });
+    expect(within(dialog()).queryByRole("radiogroup", { name: "After hit:" })).toBeNull();
+    expect(row("cart.py:9")).toHaveTextContent("waits");
+    expect(row("main.py:3")).not.toHaveTextContent("waits");
+
+    fireEvent.click(choice());
+    const options = screen.getAllByRole("option").filter((o) => !dialog().contains(o));
+    expect(options.map((o) => o.textContent)).toEqual([
+      expect.stringContaining("None"),
+      expect.stringContaining("main.py:7"),
+      expect.stringMatching(/cart\.py:2.*checkout/),
+    ]);
+    fireEvent.click(options[2]!);
+    expect(choice()).toHaveTextContent("cart.py:2");
+    expect(row("main.py:3")).toHaveTextContent("waits");
+    const afterHit = within(dialog()).getByRole("radiogroup", { name: "After hit:" });
+    expect(within(afterHit).getByRole("radio", { name: "Disable again" })).toBeChecked();
+    fireEvent.click(within(afterHit).getByRole("radio", { name: "Leave enabled" }));
+    const master = breakpointsOf(cart)[0]!;
+    expect(breakpointAt(2)).toMatchObject({ dependsOn: master.id, leaveEnabled: true });
+    act(() => updateBreakpoint(path, breakpointAt(2).id, { leaveEnabled: undefined, suspend: false }));
+    expect(within(afterHit).getByRole("radio", { name: "Leave enabled" })).toBeChecked();
+    expect(within(afterHit).getByRole("radio", { name: "Disable again" })).toBeDisabled();
+
+    expect(dialog()).not.toHaveTextContent("doesn't report hits");
+    act(() => setAllBreakpoints(cart, [{ ...master, suspend: false }]));
+    expect(dialog()).toHaveTextContent("doesn't report hits");
+    act(() => setAllBreakpoints(cart, []));
+    expect(choice()).toHaveTextContent("None");
+    expect(row("main.py:3")).not.toHaveTextContent("waits");
   });
 
   it("greys out a breakpoint whose line is gone and opens its file without moving the caret", () => {
@@ -284,6 +330,130 @@ describe("the Breakpoints dialog", () => {
         removeAllSpecial();
         removeAllExceptionClasses();
       }
+    });
+  });
+
+  describe("Move to Group", () => {
+    const list = () => within(dialog()).getByRole("listbox", { name: "All breakpoints" });
+    const option = (name: RegExp) => within(list()).getByRole("option", { name });
+    const groupBox = (name: string) =>
+      within(list()).getByRole<HTMLInputElement>("checkbox", { name: `Enable group ${name}` });
+    const texts = () =>
+      [...list().querySelectorAll('[role="option"], [role="presentation"]')].map((el) => el.textContent);
+    const pick = async (target: HTMLElement, item: string) => {
+      fireEvent.contextMenu(target);
+      fireEvent.click(screen.getByRole("menuitem", { name: /Move to Group/ }));
+      await act(async () => {
+        fireEvent.click(screen.getByRole("menuitem", { name: item }));
+      });
+    };
+    const newGroup = async (target: HTMLElement, name: string) => {
+      await pick(target, "New Group…");
+      const field = screen.getByRole("textbox", { name: "Group name:" });
+      fireEvent.change(field, { target: { value: name } });
+      await act(async () => {
+        fireEvent.submit(field.closest("form")!);
+      });
+    };
+
+    beforeEach(() => {
+      act(() => {
+        loadBreakpoints("/grouped");
+        loadSpecialBreakpoints("/grouped");
+        loadExceptionClasses("/grouped");
+      });
+      const first = addBreakpoint(path, 2, { condition: "value == 2" });
+      addBreakpoint(path, 6);
+      addMethodBreakpoint("a.A#run");
+      addExceptionClass("a.Boom");
+      act(() => useOverlays.setState({ breakpoints: { id: first.id } } as never));
+      render(
+        <>
+          <DebuggerOverlays />
+          <InputDialogsHost />
+          <ContextMenuHost />
+        </>,
+      );
+    });
+    afterEach(() => {
+      cleanup();
+      for (const kind of ["breakpoints", "specialBreakpoints", "exceptionClasses"])
+        localStorage.removeItem(`openidea.debugger.${kind}:/grouped`);
+      loadBreakpoints(null);
+      loadSpecialBreakpoints(null);
+      loadExceptionClasses(null);
+    });
+
+    it("collects breakpoints of every kind in a group that survives a restart", async () => {
+      await newGroup(row("main.py:3"), " checkout ");
+      expect(row("main.py:3").getAttribute("aria-selected")).toBe("true");
+      await pick(option(/a\.A#run/), "checkout");
+      await pick(option(/a\.Boom/), "checkout");
+      const grouped = ["checkout", "main.py:3p/main.pyif", "a.A#run", "a.Boom", "Line Breakpoints"];
+      expect(texts().slice(0, 5)).toEqual(grouped);
+      // No section is left without rows.
+      expect(texts()).not.toContain("Method Breakpoints");
+      act(() => {
+        loadBreakpoints("/grouped");
+        loadSpecialBreakpoints("/grouped");
+        loadExceptionClasses("/grouped");
+      });
+      expect(texts().slice(0, 5)).toEqual(grouped);
+    });
+
+    it("turns the whole group on and off, and leaves the others alone", async () => {
+      await newGroup(row("main.py:3"), "checkout");
+      await pick(option(/a\.A#run/), "checkout");
+      const enabled = () => [
+        breakpointAt(2).enabled,
+        useSpecialBreakpoints.getState().methods[0]!.enabled,
+        breakpointAt(6).enabled,
+      ];
+      expect(groupBox("checkout")).toBeChecked();
+      fireEvent.click(groupBox("checkout"));
+      expect(enabled()).toEqual([false, false, true]);
+      expect(groupBox("checkout")).not.toBeChecked();
+      fireEvent.click(within(row("main.py:3")).getByRole("checkbox"));
+      fireEvent.click(within(option(/a\.A#run/)).getByRole("checkbox"));
+      fireEvent.click(within(row("main.py:3")).getByRole("checkbox"));
+      expect(groupBox("checkout")).toBePartiallyChecked();
+      const { methods } = useSpecialBreakpoints.getState();
+      fireEvent.click(groupBox("checkout"));
+      expect(enabled()).toEqual([true, true, true]);
+      // The method breakpoint was on: it isn't sent to the debugger again.
+      expect(useSpecialBreakpoints.getState().methods).toBe(methods);
+    });
+
+    it("moves a breakpoint to another group and out of it; an empty group is gone", async () => {
+      await newGroup(row("main.py:3"), "No Group");
+      await newGroup(row("main.py:7"), "billing");
+      expect(texts().slice(0, 4)).toEqual(["billing", "main.py:7p/main.py", "No Group", "main.py:3p/main.pyif"]);
+      await pick(row("main.py:3"), "billing");
+      expect(breakpointAt(2).group).toBe("billing");
+      expect(texts()).not.toContain("No Group");
+      await pick(row("main.py:3"), "No Group");
+      expect(breakpointAt(2).group).toBeUndefined();
+      expect(breakpointAt(2).condition).toBe("value == 2");
+    });
+
+    it("moves all of a group from its own row", async () => {
+      await newGroup(row("main.py:3"), "checkout");
+      await pick(row("main.py:7"), "checkout");
+      await newGroup(option(/checkout/), "orders");
+      expect([breakpointAt(2).group, breakpointAt(6).group]).toEqual(["orders", "orders"]);
+      expect(option(/orders/).getAttribute("aria-selected")).toBe("true");
+      expect(within(dialog()).queryByLabelText("Condition")).toBeNull();
+      await pick(option(/orders/), "No Group");
+      expect([breakpointAt(2).group, breakpointAt(6).group]).toEqual([undefined, undefined]);
+      expect(row("main.py:3").getAttribute("aria-selected")).toBe("true");
+    });
+
+    it("changes nothing when the name is cancelled", async () => {
+      await pick(row("main.py:3"), "New Group…");
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      });
+      expect(breakpointAt(2).group).toBeUndefined();
     });
   });
 

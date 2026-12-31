@@ -44,7 +44,7 @@ import { MessagesHost } from "@/workbench/messages";
 import { projectInitials } from "@/workbench/projectColor";
 import { handleListKey } from "./ProjectsPage";
 import { customizeView } from "./CustomizePage";
-import { RecentList, recentMenu } from "./RecentList";
+import { askRemoveMissing, RecentList, recentMenu } from "./RecentList";
 import { filterRecent, useRecent } from "./recent";
 import { WelcomeView } from "./WelcomeView";
 
@@ -167,6 +167,35 @@ describe("Welcome › Projects", () => {
     search.setSelectionRange(4, 4);
     fireEvent.keyDown(search, { key: "Delete" });
     expect(screen.getByRole("dialog", { name: "Remove Recent Project" })).toBeTruthy();
+  });
+
+  it("removes every project whose folder is gone, after listing them", async () => {
+    const remote = p("srv", remoteLocation({ kind: "ssh", config: "box" }, "/srv/app"));
+    expect(resolveMenuItems(recentMenu(recent[0]!)).map((i) => i.key)).not.toContain("removeMissing");
+    recent = [recent[0]!, ...["one", "two"].map((n) => ({ ...p(n, `/Users/me/wt/${n}`), missing: true })), remote];
+    await renderWelcome();
+    const remove = async (answer: string) => {
+      const item = resolveMenuItems(recentMenu(recent[0]!)).find((i) => i.key === "removeMissing")!;
+      await act(async () => item.run!());
+      const dialog = screen.getByRole("dialog", { name: "Remove Missing Projects" });
+      expect(dialog).toHaveTextContent(/~\/wt\/one\s+~\/wt\/two/);
+      expect(dialog).not.toHaveTextContent("acme-api");
+      await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: answer })));
+    };
+    await remove("Cancel");
+    expect(removeRecentProject).not.toHaveBeenCalled();
+    await remove("Remove");
+    expect(removeRecentProject.mock.calls).toEqual([["/Users/me/wt/one"], ["/Users/me/wt/two"]]);
+    expect(useRecent.getState().projects.map((project) => project.name)).toEqual(["acme-api", "srv"]);
+  });
+
+  it("leaves the list alone when the folders are back", async () => {
+    const back = p("one", "/Volumes/disk/one");
+    recent = [back];
+    useRecent.setState({ projects: [{ ...back, missing: true }] });
+    await act(() => askRemoveMissing());
+    expect(removeRecentProject).not.toHaveBeenCalled();
+    expect(useRecent.getState().projects).toHaveLength(1);
   });
 
   it("offers Open in New Window in the row menu when the action exists", async () => {

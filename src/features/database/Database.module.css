@@ -45,23 +45,42 @@
   user-select: none;
   cursor: grab;
 }
-.headerDrag[data-movable] {
-  opacity: 0.45;
+.columnDragging,
+.columnDragging * {
   cursor: grabbing;
+  user-select: none;
 }
-/* The column being dragged over shows where it lands: an accent line on its leading edge. */
-.headerDrop[data-movable],
-.headerDrop[data-movable] * {
-  cursor: grabbing;
+.columnDragging .rowNumber {
+  z-index: 3;
 }
-.headerDrop::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 2px;
-  background: var(--accent);
+.columnDragging .headerCell,
+.columnDragging .cell {
+  transition: transform var(--dur-fast) var(--ease);
+}
+.columnLeft {
+  transform: translateX(calc(-1 * var(--column-width)));
+}
+.columnRight {
+  transform: translateX(var(--column-width));
+}
+/* Lift the real cells so selection, formatting and virtualization stay in sync. */
+.columnDragging .columnLifted {
+  z-index: 2;
+  transform: translate3d(var(--column-offset, 0px), 0, 0);
+  transition: none;
+  box-shadow:
+    -5px 0 8px -5px var(--border-button),
+    5px 0 8px -5px var(--border-button);
+}
+.headerCell.columnLifted {
+  background: var(--bg-hover);
+  box-shadow: inset 0 -2px var(--accent);
+}
+:where(.cell.columnLifted) {
+  background: var(--bg-editor);
+}
+:where(.rowStripe, .rowCurrent) :where(.cell.columnLifted) {
+  background: var(--bg-current-line);
 }
 
 .sortable:hover {
@@ -370,6 +389,10 @@
   background: var(--db-connected);
   border: 0.5px solid var(--db-connected-ring);
 }
+.treeWarning {
+  display: inline-flex;
+  flex: none;
+}
 /* The schema count of a data source (IDEA draws it in a small frame). */
 .treeBadge {
   padding: 0 4px;
@@ -498,6 +521,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.leftOutLabel {
+  composes: nodeLabel;
+  color: var(--fg-muted);
+}
+.boldLabel {
+  composes: nodeLabel;
+  font-weight: 600;
 }
 .sourceFolderDrop {
   background: var(--accent-soft);
@@ -969,8 +1000,8 @@
 /* The range the console's next run would submit (DataGrip's current-statement border). */
 :global(.cm-openidea-db-preview) {
   box-sizing: border-box;
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--bg-sql-statement, var(--accent)) 8%, transparent);
+  border: 1px solid var(--border-sql-statement, var(--accent));
   border-radius: 3px;
 }
 :global(.cm-openidea-db-elapsed) {
@@ -1337,6 +1368,11 @@
   justify-content: flex-start;
 }
 
+/* Allow room for all three groups. The popup shrinks and scrolls in smaller windows. */
+.extractorList.extractorList {
+  max-height: calc(16 * var(--h-list-row));
+}
+
 /* Result views: grid + Record / Value / Aggregates panel. */
 .dataView {
   display: flex;
@@ -1361,6 +1397,13 @@
 }
 .headerFilterOn {
   color: var(--accent);
+}
+/* A status bar item without an action: a BarButton's text. */
+.gridPosition {
+  padding: 0 4px;
+  color: var(--fg-secondary);
+  font-size: var(--fs-chrome);
+  white-space: pre;
 }
 .filterPill {
   position: absolute;

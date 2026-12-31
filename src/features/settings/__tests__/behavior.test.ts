@@ -350,6 +350,11 @@ it("keeps idle tab hibernation off by default and clamps its idle time to 1–14
   expect(validateSettings({ general: { hibernateInactiveTabs: true } }).general.hibernateInactiveTabs).toBe(true);
   expect(validateSettings({ general: { hibernateInactiveTabs: "on" } }).general.hibernateInactiveTabs).toBe(false);
 
+  expect(validateSettings({}).general).toMatchObject({
+    stopIdleLanguageServers: true,
+    stopIdleLanguageServersMinutes: 30,
+  });
+
   const minutes = (hibernateInactiveTabsMinutes: unknown) =>
     validateGeneralExtras({ hibernateInactiveTabsMinutes }).hibernateInactiveTabsMinutes;
   expect(minutes(undefined)).toBe(30);

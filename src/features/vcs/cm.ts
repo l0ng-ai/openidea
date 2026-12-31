@@ -387,6 +387,10 @@ export const diffWords: Extension = [
   EditorView.editorAttributes.of({ class: "cm-diffWords" }),
 ];
 
+// DiffLineSeparatorRenderer draws four quadratic arcs per period, with a 3px amplitude.
+const separatorWave =
+  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='8'%3E%3Cpath d='M0 1Q2 1 4 4T8 7Q10 7 12 4T16 1' fill='none' stroke='currentColor'/%3E%3C/svg%3E\") repeat-x center";
+
 export const viewerTheme = EditorView.theme(
   {
     ...overviewStyles,
@@ -548,9 +552,11 @@ export const viewerTheme = EditorView.theme(
     ".cm-collapsedLines > button::after": {
       content: '""',
       flex: "1",
-      height: "var(--space-1)",
+      height: "var(--space-2)",
       marginInlineStart: "var(--space-2)",
-      background: "repeating-linear-gradient(-45deg, var(--diff-separator-wave) 0 1px, transparent 1px 5px)",
+      backgroundColor: "var(--diff-separator-wave)",
+      WebkitMask: separatorWave,
+      mask: separatorWave,
     },
     ".cm-diffCollapseLabel": {
       overflow: "hidden",

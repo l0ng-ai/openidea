@@ -2040,6 +2040,113 @@ describe("ProjectView", () => {
       expect(await screen.findByRole("textbox", { name: "New name" })).toHaveFocus();
     });
   });
+
+  describe("Always Select Opened File reveals", () => {
+    // jsdom has no layout: keep the scroll offset the virtualizer writes and report it back.
+    function scrollable(tree: HTMLElement) {
+      let top = 0;
+      Object.defineProperty(tree, "scrollTop", {
+        configurable: true,
+        get: () => top,
+        set: (v: number) => void (top = v),
+      });
+      Object.defineProperty(tree, "scrollHeight", { configurable: true, value: 100_000 });
+      tree.scrollTo = ((opts: ScrollToOptions) => {
+        top = opts.top ?? top;
+        tree.dispatchEvent(new Event("scroll"));
+      }) as Element["scrollTo"];
+      return (to: number) => act(() => tree.scrollTo({ top: to }));
+    }
+
+    async function scrolledBigFolder() {
+      for (let i = 0; i < 300; i++)
+        fs.nodes.set(`/w/acme/big/f${String(i).padStart(3, "0")}.txt`, { kind: "file", size: 1 });
+      fs.nodes.set("/w/acme/big", { kind: "dir" });
+      const view = setup();
+      const scroll = scrollable(view.tree);
+      act(() => useProjectTree.setState({ expanded: new Set([ROOT, "/w/acme/big"]) }));
+      await waitFor(() => expect(view.rows()).toContain("f000.txt"));
+      scroll(250 * 22);
+      await waitFor(() => expect(view.rows()).not.toContain("f000.txt"));
+      return { ...view, scroll };
+    }
+
+    const focusEditor = (path: string) => act(() => useEditorRegistry.setState({ active: { ctx: { path } } } as never));
+
+    it("centers an off-screen file opened in the editor", async () => {
+      const { tree, rows, row } = await scrolledBigFolder();
+      const target = "/w/acme/big/f280.txt";
+      try {
+        act(() => setViewOption("autoscrollFromSource", true));
+        focusEditor(target);
+        await waitFor(() => expect(useProjectTree.getState().lead).toBe(target));
+        await waitFor(() => expect(rows()).toContain("f280.txt"));
+        const middle = parseFloat(row("f280.txt").style.top) + 12 - tree.scrollTop;
+        expect(Math.abs(middle - tree.clientHeight / 2)).toBeLessThanOrEqual(1);
+        expect(tree).not.toHaveFocus();
+      } finally {
+        act(() => {
+          setViewOption("autoscrollFromSource", false);
+          useEditorRegistry.setState({ active: null });
+        });
+      }
+    });
+
+    it("does not scroll when the opened file is already visible", async () => {
+      const { tree, rows } = await scrolledBigFolder();
+      const target = "/w/acme/big/f249.txt";
+      try {
+        expect(rows()).toContain("f249.txt");
+        act(() => setViewOption("autoscrollFromSource", true));
+        const top = tree.scrollTop;
+        focusEditor(target);
+        await waitFor(() => expect(useProjectTree.getState().lead).toBe(target));
+        expect(tree.scrollTop).toBe(top);
+      } finally {
+        act(() => {
+          setViewOption("autoscrollFromSource", false);
+          useEditorRegistry.setState({ active: null });
+        });
+      }
+    });
+
+    it("leaves the selection and viewport alone when the option is off", async () => {
+      const { tree } = await scrolledBigFolder();
+      const target = "/w/acme/big/f280.txt";
+      try {
+        const lead = useProjectTree.getState().lead;
+        const top = tree.scrollTop;
+        focusEditor(target);
+        expect(useProjectTree.getState().lead).toBe(lead);
+        expect(tree.scrollTop).toBe(top);
+      } finally {
+        act(() => useEditorRegistry.setState({ active: null }));
+      }
+    });
+
+    it("expands hidden ancestors of the opened file", async () => {
+      fs.nodes.set("/w/acme/deep", { kind: "dir" });
+      fs.nodes.set("/w/acme/deep/nested", { kind: "dir" });
+      fs.nodes.set("/w/acme/deep/nested/Target.kt", { kind: "file", size: 1 });
+      const target = "/w/acme/deep/nested/Target.kt";
+      const { rows, row } = setup();
+      try {
+        await waitFor(() => expect(rows()).toContain("README.md"));
+        expect(rows()).not.toContain("Target.kt");
+        act(() => setViewOption("autoscrollFromSource", true));
+        focusEditor(target);
+        await waitFor(() => expect(useProjectTree.getState().lead).toBe(target));
+        expect(useProjectTree.getState().expanded.has("/w/acme/deep")).toBe(true);
+        expect(useProjectTree.getState().expanded.has("/w/acme/deep/nested")).toBe(true);
+        expect(row("Target.kt")).toHaveAttribute("aria-selected", "true");
+      } finally {
+        act(() => {
+          setViewOption("autoscrollFromSource", false);
+          useEditorRegistry.setState({ active: null });
+        });
+      }
+    });
+  });
 });
 
 describe("edgeScrollDelta", () => {

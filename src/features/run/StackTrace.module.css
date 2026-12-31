@@ -30,6 +30,9 @@
   line-height: 1.55;
   white-space: pre;
 }
+.option {
+  flex: none;
+}
 .text:focus {
   outline: none;
   border-color: var(--focus-ring);

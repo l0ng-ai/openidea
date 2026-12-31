@@ -187,6 +187,7 @@ impl Env<'_> {
                 .into_iter()
                 .filter_map(|k| Some((k.to_owned(), system_property(k, self.activation.jdk)?)))
                 .collect();
+        props.insert("packaging".into(), self.packaging.to_owned());
         self.config.apply_properties(&mut props);
         props.extend(properties.iter().cloned());
         let basedir = self.basedir.to_string_lossy().into_owned();
@@ -249,7 +250,15 @@ impl Env<'_> {
             (None, Some(path)) => (path, true),
             (None, None) => return false,
         };
-        let path = crate::gradle::normalize(&self.basedir.join(interpolate(path, props)));
+        let mut path = interpolate(path, props);
+        // The launcher finds the build root by walking up to .mvn, just as it does for maven.config.
+        const ROOT: &str = "${maven.multiModuleProjectDirectory}";
+        if path.contains(ROOT)
+            && let Some(root) = MavenConfig::file(self.basedir).parent().and_then(Path::parent)
+        {
+            path = path.replace(ROOT, &root.to_string_lossy());
+        }
+        let path = crate::gradle::normalize(&self.basedir.join(path));
         let exists = path.exists();
         files.push(path);
         exists != missing
