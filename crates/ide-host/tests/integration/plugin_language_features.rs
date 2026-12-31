@@ -38,6 +38,37 @@ fn plugin_with_manifest(base: &Path, manifest: &str) -> Arc<PluginHost> {
     p.install_from_dir(&package, &Consent::all()).unwrap();
     p
 }
+#[tokio::test(flavor = "multi_thread")]
+async fn completion_triggers_include_plugin_declarations_without_a_language_server() {
+    let _providers = common::editor_providers_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let host =
+        Arc::new(Host::new(HostConfig { local_data_dir: tmp.path().join("local"), ..common::host_config(tmp.path()) }));
+    host.open_project("main", &root).unwrap();
+    ops::project::project_trust_set(&host, root.clone(), true, false).await.unwrap();
+    let p = plugin_with_manifest(
+        tmp.path(),
+        r#"id = 'test.language-features'
+name = 'Language features fixture'
+version = '0.1.0'
+engines.openidea = '^1.28'
+wasm = 'dist/plugin.wasm'
+capabilities.optional = ['project.read']
+
+[[contributes.providers]]
+kinds = ['completion']
+languages = ['plaintext']
+triggerCharacters = ['"']
+"#,
+    );
+    set_editor_providers(Some(&p));
+    let path = root.join("a.txt");
+    std::fs::write(&path, "include {\n  \"\"\n}\n").unwrap();
+    let doc = ops::doc::doc_open(&host, "main", path).await.unwrap();
+    assert_eq!(ops::lsp::lsp_completion_triggers(&host, "main", doc.id).await.unwrap(), vec!["\"".to_string()]);
+}
 #[test]
 fn provides_for_accounts_for_injections_only_for_feature_document_kinds() {
     let tmp = tempfile::tempdir().unwrap();
