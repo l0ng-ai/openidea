@@ -14134,6 +14134,9 @@ export type GeneralSettings = {
 	/**  Hibernate background project tabs that have not been focused for `hibernate_inactive_tabs_minutes`. */
 	hibernateInactiveTabs?: boolean,
 	hibernateInactiveTabsMinutes?: number,
+	/**  Stop the language servers of web projects that had no open file for `stop_idle_language_servers_minutes`. */
+	stopIdleLanguageServers?: boolean,
+	stopIdleLanguageServersMinutes?: number,
 	dateFormat?: DateFormatSettings,
 	/**
 	 *  File › Power Save Mode: no automatic popups (completion, parameter info,

@@ -3380,6 +3380,114 @@ async fn restarting_a_server_nothing_has_needed_starts_no_process() {
     assert_eq!(s.launches.load(Ordering::SeqCst), 2);
 }
 
+/// The timer stops a web server without an open file; what it reported about files nobody opened stays
+/// until it runs again or the file changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unused_web_server_stops_and_starts_with_the_next_file() {
+    let h = harness(&[("eslint", incremental_caps()), ("mock", incremental_caps())]);
+    let (doc, _) = h.open("a.mk", "one");
+    for name in ["eslint", "mock"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (config, other) = (h.root.join("tsconfig.json"), h.root.join("jsconfig.json"));
+    let eslint = h.launcher.state("eslint");
+    for path in [&config, &other] {
+        let range = json!({"start":{"line":0,"character":0},"end":{"line":0,"character":1}});
+        let report = json!({ "uri": uri_of(path), "diagnostics": [{ "range": range, "message": "bad option" }] });
+        eslint.peer().notify("textDocument/publishDiagnostics", report).unwrap();
+    }
+    let shown = |path: &Path| {
+        h.events.lock().iter().rev().find_map(|e| match e {
+            IdeEvent::Diagnostics { path: p, items, .. } if p == path => Some(items.len()),
+            _ => None,
+        })
+    };
+    eventually(|| shown(&config) == Some(1) && shown(&other) == Some(1)).await;
+
+    h.mgr.stop_idle_servers(Duration::ZERO).await;
+    assert_eq!(h.launcher.state("eslint").launches.load(Ordering::SeqCst), 1);
+    assert!(h.mgr.servers().iter().all(|s| s.status == ServerStatus::Ready), "a file is open");
+    h.mgr.did_close(doc);
+    h.mgr.stop_idle_servers(Duration::from_secs(60)).await;
+    assert!(h.mgr.servers().iter().all(|s| s.status == ServerStatus::Ready), "used a moment ago");
+
+    h.mgr.stop_idle_servers(Duration::ZERO).await;
+    let status = |name: &str| h.mgr.servers().into_iter().find(|s| s.name == name).unwrap().status;
+    assert_eq!((status("eslint"), status("mock")), (ServerStatus::Stopped, ServerStatus::Ready));
+    assert_eq!((shown(&config), shown(&other)), (Some(1), Some(1)));
+    h.mgr.watched_files_changed(&[], std::slice::from_ref(&other), &[], &[]);
+    assert_eq!((shown(&config), shown(&other)), (Some(1), Some(0)));
+
+    h.open("b.mk", "two");
+    eventually(|| eslint.launches.load(Ordering::SeqCst) == 2 && status("eslint") == ServerStatus::Ready).await;
+    assert_eq!(shown(&config), Some(0), "the new instance reports it again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_web_server_with_a_request_or_a_task_is_not_idle() {
+    let h = harness(&[("vtsls", incremental_caps())]);
+    let (doc, _) = h.open("a.mk", "one");
+    h.wait_status("vtsls", ServerStatus::Ready).await;
+    h.mgr.did_close(doc);
+    let progress = |value: Value| {
+        let s = h.launcher.state("vtsls");
+        s.peer().notify("$/progress", json!({ "token": "load", "value": value })).unwrap();
+    };
+    let tasks = |done: bool| {
+        h.events
+            .lock()
+            .iter()
+            .any(|e| matches!(e, IdeEvent::Task { title, done: d, .. } if title == "Loading" && *d == done))
+    };
+    progress(json!({ "kind": "begin", "title": "Loading" }));
+    eventually(|| tasks(false)).await;
+    h.mgr.stop_idle_servers(Duration::ZERO).await;
+    assert_eq!(h.mgr.servers()[0].status, ServerStatus::Busy);
+    progress(json!({ "kind": "end" }));
+    eventually(|| tasks(true)).await;
+    h.mgr.stop_idle_servers(Duration::ZERO).await;
+    assert_eq!(h.mgr.servers()[0].status, ServerStatus::Stopped);
+}
+
+/// A search asks only running servers: the timer's stop must not cost it symbols. The user's does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_symbol_search_starts_servers_the_timer_stopped() {
+    let mut caps = incremental_caps();
+    caps["workspaceSymbolProvider"] = json!(true);
+    let h = harness(&[("vtsls", caps), ("eslint", incremental_caps())]);
+    let (vtsls, eslint) = (h.launcher.state("vtsls"), h.launcher.state("eslint"));
+    // Like tsserver: no project before a file of it was open.
+    *vtsls.responder.lock() = Some(Arc::new(|s: &MockState, method: &str, _: &Value| {
+        (method == "workspace/symbol").then(|| {
+            let opened = s.notified("textDocument/didOpen");
+            if opened.len() < s.launches.load(Ordering::SeqCst) {
+                return json!([]);
+            }
+            json!([{ "name": "Thing", "kind": 5, "location": { "uri": opened[0]["textDocument"]["uri"], "range": {
+                "start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1} } } }])
+        })
+    }));
+    let search = async || h.mgr.workspace_symbols("Thing", Default::default()).await.map(|s| s.len());
+    let (doc, path) = h.open("a.mk", "one");
+    for name in ["vtsls", "eslint"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    h.mgr.did_close(doc);
+    h.mgr.stop_idle_servers(Duration::ZERO).await;
+    assert!(h.mgr.servers().iter().all(|s| s.status == ServerStatus::Stopped));
+
+    assert_eq!(search().await.unwrap(), 1);
+    assert_eq!(vtsls.launches.load(Ordering::SeqCst), 2);
+    assert_eq!(eslint.launches.load(Ordering::SeqCst), 1, "it finds no symbols");
+    eventually(|| notified_for(&vtsls, &path, "textDocument/didClose") == 2).await;
+
+    let id = h.mgr.servers().iter().find(|s| s.name == "vtsls").unwrap().id;
+    h.mgr.stop_idle_servers(Duration::ZERO).await;
+    h.mgr.stop(id).await.unwrap();
+    assert!(search().await.is_err());
+    assert_eq!(vtsls.launches.load(Ordering::SeqCst), 2);
+}
+
 /// One malformed diagnostic costs only itself, not the file's other problems.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_malformed_diagnostic_does_not_drop_the_others() {
