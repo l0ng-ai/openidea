@@ -1275,6 +1275,86 @@ fn events_for(client: &Client, window: &str, kind: &str) -> usize {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn syncing_a_second_desktop_keeps_the_first_desktops_plugin() {
+    use ide_host::plugins::remote_host::SYNC_PACKAGES;
+    use ide_host::plugins::{Consent, PluginHost};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let home = dir.join("h");
+    let base = dir.join("s");
+    let project = home.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
+    let desktop =
+        PluginHost::new(dir.join("desktop/plugins"), Arc::new(|_: Option<&str>, _| {}), ide_plugin::Limits::default())
+            .unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/ai-completion");
+    let id = desktop.install_from_dir(&fixture, &Consent::all()).unwrap().id;
+    let (first, _) = attach_client(&home, &base, "~/project", 10_800);
+    initialize_as(&first, "0123456789abcdef.main").await;
+    let (second, _) = attach_client(&home, &base, "~/project", 10_800);
+    initialize_as(&second, "fedcba9876543210.main").await;
+    for client in [&first, &second] {
+        invoke(client, "open_project", json!({ "path": project })).await.unwrap();
+        invoke(client, "project_trust_set", json!({ "path": project, "trusted": true, "folder": false }))
+            .await
+            .unwrap();
+    }
+    let package = json!({
+        "packages": desktop.remote_packages(),
+        "files": { (id.clone()): desktop.remote_package_files(&id).unwrap() },
+    });
+    let installed = invoke(&first, SYNC_PACKAGES, package.clone()).await.unwrap();
+    assert_eq!(installed["installed"], json!([id]), "{installed}");
+    let data = base.join("data/remote-plugins/.data").join(&id);
+    std::fs::create_dir_all(&data).unwrap();
+    let saved = data.join("saved");
+    std::fs::write(&saved, "keep").unwrap();
+    let empty = json!({ "packages": [], "files": null });
+    let other = invoke(&second, SYNC_PACKAGES, empty.clone()).await.unwrap();
+    assert_eq!(other["removed"], json!([]), "{other}");
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), "keep");
+    let manifests = base.join("data/remote-plugin-manifests.json");
+    let original = std::fs::read(&manifests).unwrap();
+    std::fs::write(&manifests, "{").unwrap();
+    let failed = invoke(&second, SYNC_PACKAGES, empty.clone()).await.unwrap();
+    assert!(!failed["failed"].as_array().unwrap().is_empty(), "{failed}");
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), "keep");
+    std::fs::write(&manifests, original).unwrap();
+    invoke(&first, "plugin_run_command", json!({ "pluginId": id, "commandId": "toggle", "arg": null, "editor": null }))
+        .await
+        .unwrap();
+    // A different window on the same desktop can uninstall the package after a restart.
+    second.kill();
+    second.exited().await;
+    shutdown(&first).await;
+    until("the daemon stopped", || !guard.0.exists()).await;
+    let (second, _) = attach_client(&home, &base, "~/project", 10_800);
+    initialize_as(&second, "fedcba9876543210.main").await;
+    invoke(&second, "open_project", json!({ "path": project })).await.unwrap();
+    let other = invoke(&second, SYNC_PACKAGES, empty.clone()).await.unwrap();
+    assert_eq!(other["removed"], json!([]), "{other}");
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), "keep");
+    let (first, _) = attach_client(&home, &base, "~/project", 10_800);
+    initialize_as(&first, "0123456789abcdef.project-2").await;
+    invoke(&first, "open_project", json!({ "path": project })).await.unwrap();
+    let owner = invoke(&first, SYNC_PACKAGES, empty.clone()).await.unwrap();
+    assert_eq!(owner["removed"], json!([id]), "{owner}");
+    assert!(!data.exists());
+
+    // With two owners the last uninstall removes the package.
+    invoke(&first, SYNC_PACKAGES, package.clone()).await.unwrap();
+    invoke(&second, SYNC_PACKAGES, package).await.unwrap();
+    let one = invoke(&first, SYNC_PACKAGES, empty.clone()).await.unwrap();
+    assert_eq!(one["removed"], json!([]), "{one}");
+    let last = invoke(&second, SYNC_PACKAGES, empty).await.unwrap();
+    assert_eq!(last["removed"], json!([id]), "{last}");
+    second.kill();
+    second.exited().await;
+    shutdown(&first).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_projects_of_a_host_and_their_windows_share_one_daemon() {
     let tmp = tempfile::tempdir().unwrap();
     let tmp_path = tmp.path().canonicalize().unwrap();
