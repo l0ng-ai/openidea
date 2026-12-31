@@ -1,4 +1,4 @@
-/** File name masks (`*.sh, *.py`; `!` excludes) shared by Reformat Code and Run Inspection by Name. */
+/** File name masks (`*.sh, *.{js,ts}`; `!` excludes) shared by Reformat Code and Run Inspection by Name. */
 
 export function maskRegExp(glob: string): RegExp {
   const re = glob
@@ -13,18 +13,54 @@ interface MaskGlobs {
   exclude: string[];
 }
 
+/** Index of the `}` that closes the `{` at `open`; -1 when it has none. */
+function closingBrace(text: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === "{") depth++;
+    else if (text[i] === "}" && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/** Splits `text` at the `separators` that are not in a pair of braces, and trims the parts. */
+function splitOutsideBraces(text: string, separators: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "{") i = Math.max(i, closingBrace(text, i));
+    else if (separators.includes(text[i]!)) {
+      parts.push(text.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start).trim());
+  return parts;
+}
+
+/** `*.{ts,tsx}` as `*.ts` and `*.tsx`; a brace without its pair stays as it is. */
+function expandBraces(glob: string): string[] {
+  for (let open = glob.indexOf("{"); open >= 0; open = glob.indexOf("{", open + 1)) {
+    const close = closingBrace(glob, open);
+    if (close < 0) continue;
+    const before = glob.slice(0, open);
+    const after = expandBraces(glob.slice(close + 1));
+    return splitOutsideBraces(glob.slice(open + 1, close), ",")
+      .flatMap(expandBraces)
+      .flatMap((alternative) => after.map((rest) => before + alternative + rest));
+  }
+  return [glob];
+}
+
 function maskGlobs(mask: string): MaskGlobs {
-  const globs = mask
-    .split(/[,;]/)
-    .map((g) => g.trim())
-    .filter(Boolean);
+  const globs = splitOutsideBraces(mask, ",;").filter(Boolean);
   return {
-    include: globs.filter((g) => !g.startsWith("!")),
-    exclude: globs.filter((g) => g.startsWith("!")).map((g) => g.slice(1).trim()),
+    include: globs.filter((g) => !g.startsWith("!")).flatMap(expandBraces),
+    exclude: globs.filter((g) => g.startsWith("!")).flatMap((g) => expandBraces(g.slice(1).trim())),
   };
 }
 
-/** Whether a file name matches the comma-separated `mask` (`*.sh, *.py`, `!*.min.js`); empty matches every name. */
+/** Whether a file name matches the comma-separated `mask` (`*.sh, *.{js,ts}`, `!*.min.js`); empty matches every name. */
 export function maskMatcher(mask: string): (name: string) => boolean {
   const { include, exclude } = maskGlobs(mask);
   const includeRes = include.map(maskRegExp);
