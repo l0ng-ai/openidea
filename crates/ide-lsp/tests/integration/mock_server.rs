@@ -17870,7 +17870,7 @@ async fn dockerfile_dual_lsp_hover_short_circuits_keywords_and_falls_through_on_
         if method != "textDocument/hover" {
             return None;
         }
-        Some(json!({ "contents": { "kind": "markdown", "value": "Docker Scout: golang:1.23" } }))
+        Some(json!({ "contents": { "kind": "markdown", "value": "image hover from second server: golang:1.23" } }))
     }));
 
     let events = Arc::new(Mutex::new(Vec::new()));
@@ -17896,16 +17896,70 @@ async fn dockerfile_dual_lsp_hover_short_circuits_keywords_and_falls_through_on_
     assert!(kw_hover.contents.value.contains("FROM"), "unexpected keyword hover: {}", kw_hover.contents.value);
     assert_eq!(modern.requested("textDocument/hover").len(), 0, "2nd server must not be queried on keyword hover");
 
-    // 2. Hover on `golang:1.23` -> 1st returns null, falls through to 2nd (Docker Scout).
+    // 2. Hover on `golang:1.23` -> 1st returns null, falls through to 2nd.
     let img_hover = mgr.hover(doc, Pos::new(0, 8), CancellationToken::new()).await.unwrap().expect("image hover");
     assert!(
-        img_hover.contents.value.contains("Docker Scout"),
-        "expected Scout hover, got: {}",
+        img_hover.contents.value.contains("second server"),
+        "expected hover from the second server, got: {}",
         img_hover.contents.value
     );
     assert_eq!(modern.requested("textDocument/hover").len(), 1);
 
     mgr.shutdown_all().await;
+}
+
+/// Built-in defaults keep the networked Docker Hub tag hints and Docker Scout vulnerability
+/// scanning off; user settings can opt back in without changing the language definition.
+#[test]
+fn dockerfile_language_server_defaults_keep_network_features_off_and_settings_enable_them() {
+    let builtin = LanguageRegistry::load(None).unwrap();
+    let dockerfile = builtin.get(&LanguageId::new("dockerfile")).expect("builtin dockerfile language").clone();
+    let modern = dockerfile
+        .language_servers
+        .iter()
+        .find(|s| s.name == "docker-language-server")
+        .expect("docker-language-server paired with dockerfile");
+    assert_eq!(
+        modern.features,
+        vec!["diagnostics".to_owned(), "code-action".to_owned(), "hover".to_owned()],
+        "Docker Hub tag inlay hints must be off by default"
+    );
+    let mut modern_cfg = modern.clone();
+    let options = serde_json::to_value(modern_cfg.initialization_options.as_ref().expect("default options")).unwrap();
+    assert_eq!(
+        options.pointer("/docker/lsp/experimental/vulnerabilityScanning"),
+        Some(&json!(false)),
+        "Docker Scout vulnerability scanning must be off by default"
+    );
+
+    // The settings.toml snippet from the docs opts both features back in.
+    let layer: toml::Table = toml::from_str(
+        r#"
+[languageServers.docker-language-server]
+features = ["diagnostics", "code-action", "hover", "inlay-hint"]
+
+[languageServers.docker-language-server.initializationOptions.docker.lsp.experimental]
+vulnerabilityScanning = true
+"#,
+    )
+    .unwrap();
+    let settings: ide_core::settings::Settings = serde_json::from_value(serde_json::to_value(layer).unwrap()).unwrap();
+    ide_sdk::apply::server_protocol_overrides(&mut modern_cfg, &settings);
+    assert!(
+        modern_cfg.features.iter().any(|f| f == "inlay-hint"),
+        "user settings must be able to enable Docker Hub tag hints"
+    );
+    let options = serde_json::to_value(modern_cfg.initialization_options.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        options.pointer("/docker/lsp/experimental/vulnerabilityScanning"),
+        Some(&json!(true)),
+        "user settings must be able to enable Docker Scout"
+    );
+    assert_eq!(
+        options.pointer("/docker/lsp/experimental/scout/vulnerabilites"),
+        Some(&json!(true)),
+        "enabling scanning keeps the Scout defaults"
+    );
 }
 
 /// Online mode restricts diagnostics to `docker-language-server` (silencing legacy pushes);

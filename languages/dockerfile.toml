@@ -30,26 +30,30 @@ features = [
 ]
 install-hint = "npm i -g dockerfile-language-server-nodejs"
 
-# Second: BuildKit (`docker buildx build --call=check`) diagnostics, quick fixes,
-# Docker Hub tag inlay hints, and Docker Scout hover on `FROM <image>` arguments
-# (where `dockerfile-language-server` returns null).
+# Second: BuildKit (`docker buildx build --call=check`) diagnostics and quick
+# fixes, plus Docker Scout hover on `FROM <image>` arguments when enabled.
+# Docker Hub tag hints (`inlay-hint`) and Scout are off by default because
+# both send image names in `FROM` instructions to Docker's services; see
+# docs/en/guide/services.mdx for how to turn them on.
 [[language-servers]]
 name = "docker-language-server"
 command = "docker-language-server"
 args = ["start", "--stdio"]
-features = ["diagnostics", "code-action", "inlay-hint", "hover"]
+features = ["diagnostics", "code-action", "hover"]
 install-hint = "Install Docker Language Server in Settings › Languages & Frameworks › Language Servers"
 
 [language-servers.initialization-options]
 telemetry = "off"
 
-# Answers `workspace/configuration` for section `docker.lsp` on `didOpen` so Go
-# does not unmarshal `[null]` into zero-value booleans that disable Scout checks.
+# Answers `workspace/configuration` for section `docker.lsp` on `didOpen`.
+# Vulnerability scanning (Docker Scout) is off by default because it also sends
+# `FROM` image names to Docker. The scout fields keep the server's upstream
+# defaults so setting only `vulnerabilityScanning = true` turns Scout on.
 [language-servers.initialization-options.docker.lsp]
 telemetry = "off"
 
 [language-servers.initialization-options.docker.lsp.experimental]
-vulnerabilityScanning = true
+vulnerabilityScanning = false
 
 [language-servers.initialization-options.docker.lsp.experimental.scout]
 criticalHighVulnerabilities = true
