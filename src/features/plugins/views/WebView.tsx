@@ -17,6 +17,7 @@
  * - passes on IDE shortcuts it doesn't handle itself (Save, Close…).
  */
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { tx } from "@/platform/i18n";
 import { dispatchForwardedKey } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
@@ -989,6 +990,14 @@ export function WebView({
         if (value) post({ viewGeometry: value });
         setLoadedPage(page);
         focusDialogFrame(frame.current);
+        // Hand the OS keyboard focus to the WebView2 control as well: on Windows the
+        // control can hold no system focus after the dialog appears, so DOM-level
+        // frame.focus() alone never lets typing reach the page (#15305).
+        if (shown && pluginDialog && pluginDialog.takesFocus !== false) {
+          void getCurrentWebview()
+            .setFocus()
+            .catch(() => {});
+        }
       }}
     />
   );
