@@ -28,14 +28,17 @@ import {
   recall,
   toPrompt,
   mergeMatches,
+  matchSubagents,
   messageTokens,
   fenced,
   fencedBlocks,
   fenceLabel,
+  parseMention,
   pastedPaths,
   looksLikeTrace,
   placesInText,
   retryParts,
+  subagentMention,
   usageLabel,
   limitLabel,
   costLabel,
@@ -161,6 +164,7 @@ describe("providerIcon", () => {
     expect(providerIcon("claude-acp")).toBe("agent-claude");
     expect(providerIcon("codebuddy")).toBe("agent-codebuddy-code");
     expect(providerIcon("codex-acp")).toBe("agent-codex");
+    expect(providerIcon("deepcode")).toBe("agent-deepcode");
     expect(providerIcon("kimi-code")).toBe("agent-kimi");
     expect(providerIcon("opencode-v2")).toBe("agent-opencode");
     expect(providerIcon("hermes-work")).toBe("agent-hermes");
@@ -287,6 +291,50 @@ describe("agent composer", () => {
       { kind: "text", value: "（见附件） 和 " },
       { kind: "file", value: "@报告（终稿）" },
     ]);
+  });
+
+  it("names a subagent the way Claude Code reads it", () => {
+    const names = ["code-reviewer", "review-toolkit:api-reviewer", "Release Notes Writer"];
+    expect([...names, "réviseur", "best(api)", "c++", "审查员", 'the "best" one'].map(subagentMention)).toEqual([
+      "@agent-code-reviewer",
+      "@agent-review-toolkit:api-reviewer",
+      '@"Release Notes Writer (agent)"',
+      '@"réviseur (agent)"',
+      '@"best(api) (agent)"',
+      '@"c++ (agent)"',
+      '@"审查员 (agent)"',
+      null,
+    ]);
+  });
+
+  it.each(["@agent-code-reviewer@acme-api", '@"réviseur (agent)"', '@"best(api) (agent)"', '@"审查员 (agent)"'])(
+    "reads %s as one reference",
+    (mention) => {
+      expect(messageTokens(`ask ${mention}, please`)).toEqual([
+        { kind: "text", value: "ask " },
+        { kind: "file", value: mention },
+        { kind: "text", value: ", please" },
+      ]);
+    },
+  );
+
+  it("reads a quoted subagent as one reference that names no file", () => {
+    expect(messageTokens('ask @"Release Notes Writer (agent)", then @"a.ts')).toEqual([
+      { kind: "text", value: "ask " },
+      { kind: "file", value: '@"Release Notes Writer (agent)"' },
+      { kind: "text", value: ", then " },
+      { kind: "file", value: '@"a.ts' },
+    ]);
+    expect(parseMention('@"Release Notes Writer (agent)"')).toBeNull();
+  });
+
+  it("offers the subagents that hold the query, those that start with it first", () => {
+    const subagents = ["test-reviewer", "Review Planner", "code-reviewer", "test-runner"].map((name) => ({ name }));
+    const names = (q: string, max = 5) => matchSubagents(subagents, q, max).map((s) => s.name);
+    expect(names("rev")).toEqual(["Review Planner", "code-reviewer", "test-reviewer"]);
+    expect(names("rev", 2)).toEqual(["Review Planner", "code-reviewer"]);
+    expect(names("xyz")).toEqual([]);
+    expect(names("")).toEqual([]);
   });
 
   it("completes @files and /commands anywhere at a word boundary", () => {
@@ -613,7 +661,7 @@ describe("agent composer", () => {
         "x",
         "https://agentclientprotocol.com/protocol/session-modes#agent",
         "https://agentclientprotocol.com/protocol/session-modes#autopilot",
-      ].map(modeIcon),
+      ].map((mode) => modeIcon(mode)),
     ).toEqual(["lock", "edit", "todo", "run", "unlock", "edit", "eye", "toolwindow-inspection", "lock", "run", "run"]);
     expect(bypassDefaults([...config, permissions])).toEqual({
       allow_all: "on",
@@ -629,6 +677,19 @@ describe("agent composer", () => {
       name: "a.png",
     });
     expect(imageFromDataUrl("data:text/plain;base64,AAA")).toBeNull();
+  });
+
+  it("keeps the eye off Codex's Ask mode, which edits after asking", () => {
+    const modes = ["read-only", "ask", "auto", "auto-review", "full-access"];
+    expect(modes.map((mode) => modeIcon(mode, "codex"))).toEqual([
+      "eye",
+      "lock",
+      "run",
+      "toolwindow-inspection",
+      "unlock",
+    ]);
+    expect(modeIcon("ask")).toBe("eye");
+    expect(modeIcon("ask", "cursor")).toBe("eye");
   });
 
   it("renders an ACP boolean config option as a two-state setting", () => {

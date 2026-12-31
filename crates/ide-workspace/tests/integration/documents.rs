@@ -1545,6 +1545,22 @@ fn properties_conversion_uses_displayed_utf16_and_survives_reload() {
 }
 
 #[test]
+fn an_edit_of_a_properties_file_keeps_escaped_delimiters_elsewhere() {
+    let f = fixture();
+    let path = f.root.join("app.properties");
+    let others = "separator=\\u0020\nfolder=C:\\u005Cnew\na\\u003Db=1\n\\u0023c=2\ngreeting=\\u4F60\n";
+    fs::write(&path, format!("version=1\n{others}")).unwrap();
+    let mut defaults = (*f.docs.file_defaults()).clone();
+    defaults.native_to_ascii = true;
+    f.docs.set_file_defaults(defaults);
+    let doc = f.docs.open(&path).unwrap();
+    assert!(doc.text.ends_with("greeting=你\n"));
+    f.docs.edit(doc.id, doc.version, change(8, 9, "2")).unwrap();
+    f.docs.save(doc.id).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), format!("version=2\n{others}"));
+}
+
+#[test]
 fn properties_pasted_escapes_survive_save_and_decode_on_reload() {
     let pasted = "test.key1=Hello\ntest.key2=\\u4F60\\u597D\ntest.key3=\\u4f60\\u597d\n";
     let displayed = "test.key1=Hello\ntest.key2=你好\ntest.key3=你好\n";
@@ -2938,4 +2954,46 @@ fn reading_a_closed_file_opens_no_document() {
     assert_eq!(f.docs.current_text(&path).unwrap(), "one\ntwo\n");
     assert!(f.rec.log.lock().is_empty(), "{:?}", f.rec.log.lock());
     assert!(f.docs.open_documents().is_empty());
+}
+
+#[test]
+fn xml_is_saved_in_the_encoding_it_declares() {
+    let f = fixture();
+    let path = f.root.join("pom.xml");
+    let text = |name: &str| format!("<?xml version=\"1.0\" encoding=\"GBK\"?>\n<name>{name}</name>\n");
+    fs::write(&path, ide_vfs::encode(&text("订单"), "gbk", false).unwrap()).unwrap();
+    let info = f.docs.open(&path).unwrap();
+    assert_eq!((info.text, info.encoding.as_str()), (text("订单"), "gbk"));
+    let at = text("").find("</name>").unwrap() as u32;
+    f.docs.edit(info.id, info.version, change(at, at, "支付")).unwrap();
+    f.docs.save(info.id).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), ide_vfs::encode(&text("支付订单"), "gbk", false).unwrap());
+    f.docs.close(info.id);
+
+    // Plain ASCII that declares UTF-8 does not take the project's encoding.
+    let mut defaults = (*f.docs.file_defaults()).clone();
+    defaults.project_fallback = "gbk".into();
+    f.docs.set_file_defaults(defaults);
+    let utf8 = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<a/>\n";
+    fs::write(&path, utf8).unwrap();
+    let info = f.docs.open(&path).unwrap();
+    assert_eq!(info.encoding, "utf-8");
+    let end = utf8.len() as u32;
+    f.docs.edit(info.id, info.version, change(end, end, "<!-- 订单 -->")).unwrap();
+    f.docs.save(info.id).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), format!("{utf8}<!-- 订单 -->"));
+}
+
+#[test]
+fn html_is_saved_in_the_encoding_its_meta_names() {
+    let f = fixture();
+    let path = f.root.join("index.html");
+    let text = |title: &str| format!("<html><head><meta charset=\"gb2312\"><title>{title}</title></head></html>\n");
+    fs::write(&path, ide_vfs::encode(&text("订单"), "gbk", false).unwrap()).unwrap();
+    let info = f.docs.open(&path).unwrap();
+    assert_eq!((info.text, info.encoding.as_str()), (text("订单"), "gbk"));
+    let at = text("").find("</title>").unwrap() as u32;
+    f.docs.edit(info.id, info.version, change(at, at, "支付")).unwrap();
+    f.docs.save(info.id).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), ide_vfs::encode(&text("支付订单"), "gbk", false).unwrap());
 }

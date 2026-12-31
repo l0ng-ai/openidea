@@ -827,6 +827,35 @@ describe("solution project folders with Dependencies, bin/obj exclusion, and Sel
     await vi.waitFor(() => expect(currentModel().keyOfPath.get("/p/App.csproj")).toBe("/p/App.csproj"));
   });
 
+  it("filters direct children by includeNames and includePrefixes for scoped roots", async () => {
+    unregister();
+    const fs = new MemoryFs(
+      {
+        "/p/README.md": "x",
+        "/data/consoles/db/pg/console.sql": "select 1;",
+        "/data/consoles/db/pg.sales/console.sql": "select 2;",
+        "/data/consoles/db/other/console.sql": "select 3;",
+      },
+      "/p",
+    );
+    setProjectFsForTests(fs, "/p");
+    initProjectTree("/p", "proj");
+    unregister = registerProjectViewRoot({
+      id: "db-consoles",
+      label: "Database Consoles",
+      icon: "db-consoles",
+      path: "/data/consoles/db",
+      scope: "scratches",
+      includeNames: ["pg"],
+      includePrefixes: ["pg."],
+    });
+    await loadDir("/data/consoles/db");
+    const children = (currentModel().children.get("/data/consoles/db") ?? []).map((n) => n.label);
+    expect(children).toEqual(["pg", "pg.sales"]);
+    expect(revealPath("/data/consoles/db/pg.sales/console.sql")).toBe(true);
+    expect(revealPath("/data/consoles/db/other/console.sql")).toBe(false);
+  });
+
   it("reveals files inside a standalone project sitting at the repository root", async () => {
     unregister();
     const fs = new MemoryFs({ "/p/App.csproj": "<Project />", "/p/Program.cs": "class P {}" }, "/p");

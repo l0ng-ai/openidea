@@ -1,6 +1,9 @@
-import { call, commands, isTauri } from "./ipc";
+import { call, commands, isTauri, type OpenBrowserResult } from "./ipc";
+import { logError } from "./errorLog";
 import { guessOs } from "./osInfo";
+import { isPhoneApp } from "./phoneApp";
 import { isWebMode } from "./webBridge";
+import { resolveBrowserTarget } from "./webBrowsers";
 
 const OPENABLE_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 const isWebLink = (url: URL) => url.protocol === "http:" || url.protocol === "https:";
@@ -10,6 +13,8 @@ export const URL_HANDLER_TIMEOUT_MS = 2000;
 
 export interface UrlHandler {
   id: string;
+  /** Only plugin handlers with a live permission check can be offered to the loopback API. */
+  external?: { label: string; revalidate: (url: URL) => Promise<boolean> };
   hosts: readonly string[];
   pathPrefixes?: readonly string[];
   /** Optional guard evaluated before running `open` (for example capability grants and a plugin's `when` clause). */
@@ -79,7 +84,7 @@ function matchUrlHandlerPath(prefixes: readonly string[] | undefined, pathname: 
   return best;
 }
 
-function matchingUrlHandlers(rawUrl: string): UrlHandler[] {
+export function matchingUrlHandlers(rawUrl: string): UrlHandler[] {
   if (urlHandlers.size === 0) return [];
   let parsed: URL;
   try {
@@ -115,7 +120,7 @@ export function isOpenable(url: string): boolean {
   }
 }
 
-async function runSingleUrlHandler(handler: UrlHandler, url: string, timeoutMs: number): Promise<boolean> {
+export async function runSingleUrlHandler(handler: UrlHandler, url: string, timeoutMs: number): Promise<boolean> {
   const ac = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -148,6 +153,50 @@ async function runUrlHandlers(
   return runUrlHandlers(handlers, url, deadlineMs, index + 1);
 }
 
+export interface OpenConfiguredBrowserOptions extends OpenExternalUrlOptions {
+  /**
+   * Explicit browser id from a run configuration or action (e.g. `"chrome"`).
+   * Omit or pass `"default"` / `null` to follow `Settings › Tools › Web Browsers and Preview`.
+   */
+  browser?: string | null;
+}
+
+/**
+ * Opens a web URL in the explicit `options.browser` or the IDE's configured Default browser
+ * (`Settings › Tools › Web Browsers and Preview`), falling back to the system default browser
+ * when the chosen browser is missing or cannot be launched.
+ */
+export async function openConfiguredBrowser(
+  url: string,
+  options?: OpenConfiguredBrowserOptions,
+): Promise<OpenBrowserResult | null> {
+  if (!isOpenable(url)) return null;
+  if (options?.allowHandlers) {
+    const handlers = matchingUrlHandlers(url);
+    const timeoutMs = Math.max(0, options.handlerTimeoutMs ?? URL_HANDLER_TIMEOUT_MS);
+    if (handlers.length > 0 && timeoutMs > 0 && (await runUrlHandlers(handlers, url, Date.now() + timeoutMs))) {
+      return null;
+    }
+  }
+  if (!isTauri() || isWebMode()) {
+    window.open(url, "_blank", "noopener");
+    return null;
+  }
+  const parsed = new URL(url);
+  try {
+    if (isPhoneApp() || !isWebLink(parsed)) {
+      const { openUrl } = await import("@tauri-apps/plugin-opener");
+      await openUrl(url);
+      return null;
+    }
+    const target = resolveBrowserTarget(options?.browser);
+    return await call(commands.webOpenIn(parsed.href, target));
+  } catch (error) {
+    logError("Could not open browser URL", error);
+    throw error;
+  }
+}
+
 /**
  * Opens a web or `mailto:` URL. By default it launches the system handler (browser) directly so
  * sign-in, OAuth, DevTools, deployment, and system links cannot be intercepted. Pass
@@ -168,13 +217,23 @@ export async function openExternalUrl(url: string, options?: OpenExternalUrlOpti
     return;
   }
   const parsed = new URL(url);
-  if (guessOs() === "linux" && isWebLink(parsed)) {
-    // The Tauri opener would pass the AppImage's library paths to the system launcher.
-    await call(commands.webOpen(parsed.href, null));
-    return;
+  try {
+    if (isPhoneApp()) {
+      // The phone's backend only pairs and forwards: open in the phone's own browser.
+      const { openUrl } = await import("@tauri-apps/plugin-opener");
+      await openUrl(url);
+      return;
+    }
+    if (guessOs() === "linux" && isWebLink(parsed)) {
+      // The Tauri opener would pass the AppImage's library paths to the system launcher.
+      await call(commands.webOpen(parsed.href, null));
+      return;
+    }
+    const { openUrl } = await import("@tauri-apps/plugin-opener");
+    await openUrl(url);
+  } catch (error) {
+    logError("Could not open external URL", error);
   }
-  const { openUrl } = await import("@tauri-apps/plugin-opener");
-  await openUrl(url);
 }
 
 /** Link targets that load in this window: in the top-level page, `_parent` and `_top` are this window too. */

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { _setActiveEditor, type TextEditorHandle } from "@/editor/api";
 import { getAction } from "@/platform/actions";
 import * as ipc from "@/platform/ipc";
@@ -8,12 +8,14 @@ import { useProject } from "@/platform/project";
 import {
   clearTextEditorWrapperOverrides,
   menuGroupItems,
+  prepareMenuGroups,
   registerTextEditorWrapper,
   setTextEditorWrapperOverride,
   textEditorWrapperFor,
   useTextEditorWrappers,
 } from "@/workbench/contributions";
 import {
+  _resetBrowsersForTests,
   clearPendingPreviews,
   isHtmlPath,
   isWebPagePath,
@@ -33,6 +35,10 @@ const setFiles = (files: object) =>
 const toFoo = { fileTypes: { html: types(["*.foo"]) } };
 const movedAway = { fileTypes: { html: types([], ["*.html"]), plaintext: types(["*.html"]) } };
 
+beforeEach(() => {
+  _resetBrowsersForTests();
+});
+
 afterEach(() => {
   _setActiveEditor(null);
   useProject.setState({ project: null, settings: null });
@@ -41,6 +47,34 @@ afterEach(() => {
   useWebPreview.setState({}, true);
   localStorage.clear();
   useWebSettings.setState(DEFAULT_WEB_SETTINGS, true);
+  _resetBrowsersForTests();
+});
+
+it("requests installed browsers on demand, not when the web feature activates", async () => {
+  const tauri = vi.spyOn(ipc, "isTauri").mockReturnValue(true);
+  const browsers = vi
+    .spyOn(ipc.commands, "webBrowsers")
+    .mockResolvedValue({ status: "ok", data: [{ id: "chrome", name: "Chrome" }] as never });
+  setMachineRoute(null);
+  setFiles({});
+  const off = activate();
+  try {
+    expect(browsers).not.toHaveBeenCalled();
+    await prepareMenuGroups("openIn", { paths: ["/p/page.html"], dirs: [false] });
+    expect(browsers).toHaveBeenCalledTimes(1);
+    await prepareMenuGroups("projectView", { paths: ["/p/page.html"], dirs: [false] });
+    expect(browsers).toHaveBeenCalledTimes(1);
+    const browser = menuGroupItems("openIn", { paths: ["/p/page.html"], dirs: [false] }).find(
+      (i) => "label" in i && i.label === "Browser",
+    );
+    const labels = (browser as { submenu: { label?: string }[] }).submenu.map((i) => i.label);
+    expect(labels).toContain("Chrome");
+  } finally {
+    off();
+    setMachineRoute(null);
+    browsers.mockRestore();
+    tauri.mockRestore();
+  }
 });
 
 it("does not request the installed desktop browsers from a paired phone", async () => {
@@ -250,6 +284,35 @@ describe("HTML files follow File Types", () => {
     } finally {
       offPlugin();
       offWeb();
+    }
+  });
+  it("reflects the configured default browser in Open In › Browser and keeps all detected browsers listed", async () => {
+    const tauri = vi.spyOn(ipc, "isTauri").mockReturnValue(true);
+    const browsers = vi.spyOn(ipc.commands, "webBrowsers").mockResolvedValue({
+      status: "ok",
+      data: [
+        { id: "chrome", name: "Chrome", executable: "/usr/bin/google-chrome" },
+        { id: "firefox", name: "Firefox", executable: "/usr/bin/firefox" },
+      ],
+    });
+    setMachineRoute(null);
+    setFiles({});
+    updateWebSettings({ defaultBrowser: { mode: "detected", browserId: "chrome" } });
+    const off = activate();
+    try {
+      await prepareMenuGroups("openIn", { paths: ["/p/page.html"], dirs: [false] });
+      const browser = menuGroupItems("openIn", { paths: ["/p/page.html"], dirs: [false] }).find(
+        (i) => "label" in i && i.label === "Browser",
+      );
+      const labels = (browser as { submenu: { label?: string }[] }).submenu.map((i) => i.label);
+      expect(labels).toContain("Default Browser (Chrome)");
+      expect(labels).toContain("Chrome");
+      expect(labels).toContain("Firefox");
+    } finally {
+      off();
+      setMachineRoute(null);
+      browsers.mockRestore();
+      tauri.mockRestore();
     }
   });
 });

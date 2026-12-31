@@ -6,7 +6,7 @@ import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { useRemote } from "@/platform/remote";
 import type { ChangedFile, Commit, CommitMessages } from "@/bindings";
-import { checkOf, type CheckState } from "./changes";
+import { checkOf, setStagedByUndo, type CheckState } from "./changes";
 import type { CommitCheckRun } from "./commitChecks";
 import type { EarlierAmend } from "./amendTargets";
 import {
@@ -23,6 +23,7 @@ import { stagingAreaOn } from "./staging";
 import { currentPlan } from "./commitSelection";
 import { loadCommitInclusion, saveCommitInclusion } from "./commitInclusionStorage";
 import { logOf, useVcs, vcsKindOf } from "./store";
+import { isUndone, stillUndone, type UndoneFiles } from "./undoneFiles";
 
 export type AmendPreview =
   | { root: string; status: "loading" }
@@ -76,6 +77,8 @@ export interface CommitState extends CommitAuthorDetails {
   checks: Map<string, CheckState>;
   /** Staged repositories the user unchecked for this commit. */
   excludedStagedRepos: ReadonlySet<string>;
+  /** Files Undo Commit brought back, committed whole after further edits. Not kept across projects or restarts. */
+  undone: UndoneFiles;
   /** The changelist the Commit Changes dialog shows and commits (its Changelist chooser); null outside it. */
   dialogList: string | null;
   /** Changed blocks left out of the commit (absolute path → `hunkKeys`) of `hunks` files. */
@@ -137,6 +140,7 @@ export const useCommit = create<CommitState>(() => ({
   dialogDiffPreview: readBool("openidea.vcs.commitDialogDiffPreview", true),
   checks: new Map(),
   excludedStagedRepos: new Set(),
+  undone: new Map(),
   dialogList: null,
   excludedHunks: new Map(),
   excludedHunkLines: new Map(),
@@ -154,6 +158,8 @@ export const useCommit = create<CommitState>(() => ({
   selectedShelf: null,
   fixupTarget: null,
 }));
+
+setStagedByUndo((fs) => isUndone(useCommit.getState().undone, fs));
 
 /** Fields that can change the checks or what is about to be committed. */
 export function sameCommitDraft(a: CommitState, b: CommitState): boolean {
@@ -719,12 +725,48 @@ function includesFiles(dialogList: string | null): boolean {
 /** The list of the checked files when the draft was last matched to its changelist. */
 let checkedList = DEFAULT_LIST_ID;
 
+/** What a commit over several repositories still has to commit, while it runs and after it stopped at one. */
+let unfinished: { root: string | null; dialogList: string | null; files: ReadonlySet<string> } | null = null;
+
+/** Keeps the message, author and Amend in the field for `files`; null ends that. Returns what was kept before. */
+export function holdCommitDraft(files: ReadonlySet<string> | null): ReadonlySet<string> | null {
+  const before = unfinished?.files ?? null;
+  unfinished = files && { root: useVcs.getState().root, dialogList: useCommit.getState().dialogList, files };
+  return before;
+}
+
+/** Whether some of those files are still to be committed: the draft is theirs, whichever list they are in. */
+function draftHeld(): boolean {
+  if (!unfinished) return false;
+  const { root, dialogList, files } = unfinished;
+  const { messageChangelist } = useCommit.getState();
+  if (
+    root === useVcs.getState().root &&
+    dialogList === useCommit.getState().dialogList &&
+    useChangelists.getState().state.lists.some(({ id }) => id === messageChangelist) &&
+    currentPlan().included.some(({ path }) => files.has(path))
+  )
+    return true;
+  unfinished = null;
+  return false;
+}
+
+/** A commit stopped after some repositories: Amend goes on with `remaining` only. */
+export function keepAmendFor(remaining: readonly string[]) {
+  const { root } = useVcs.getState();
+  const left = amendSources?.filter((repo) => remaining.includes(repo ?? root ?? "")) ?? [];
+  amendSources = left.length ? left : null;
+  // Only Git amends. The others are committed with the message as it is.
+  if (useCommit.getState().amend && !remaining.some((repo) => vcsKindOf(repo) === "git"))
+    displayCommitDraft(resetAmendDraft());
+}
+
 /** Shows the draft of the list the commit takes: the one chosen in the Commit dialog, else the checked files'. */
 function syncChangelist(previousList = useCommit.getState().dialogList) {
   if (useCommit.getState().committingHunk) return;
   const { root, roots } = useVcs.getState();
   const { amend, dialogList, messageChangelist } = useCommit.getState();
-  if (!root) return;
+  if (!root || draftHeld()) return;
   // Amend checked with nothing included has no message of the repositories a list chosen now commits.
   const newlyIncluded =
     amend &&
@@ -771,7 +813,8 @@ export function installCommitMessages(): () => void {
     latestMessages = NO_COMMIT_MESSAGES;
     applyCommitMessages();
     const repo = repoFor(s);
-    if (!repo || !isTauri()) return;
+    // Only project windows show the commit message.
+    if (!repo || !isTauri() || auxiliaryWindow()) return;
     let active = true;
     let pending = true;
     const request = nextRequestId();
@@ -887,6 +930,7 @@ export function installCommitMessages(): () => void {
         fixupTarget: null,
         checks: inclusion.checks,
         excludedStagedRepos: inclusion.excludedStagedRepos,
+        undone: new Map(),
         excludedHunks: inclusion.excludedHunks,
         excludedHunkLines: inclusion.excludedHunkLines,
         selection: [],
@@ -898,6 +942,10 @@ export function installCommitMessages(): () => void {
       });
       watchMessages(s);
       return;
+    }
+    if (s.status !== prev.status && s.statusLoaded) {
+      const undone = stillUndone(useCommit.getState().undone, s.status);
+      if (undone !== useCommit.getState().undone) useCommit.setState({ undone });
     }
     if (repoFor(s) !== repoFor(prev)) watchMessages(s);
     // Amend is Git's: a root of another system selected turns it off, so a hidden checkbox

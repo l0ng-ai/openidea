@@ -40,6 +40,7 @@ description: "安装 openidea 命令，在终端中打开项目、定位到文�
 openidea [options] [[--line <n>] [--column <n>] path[:line[:column]] ...]
 openidea diff <left> <right>
 openidea ssh://<host>/<folder>
+openidea mcp serve
 ```
 
 ```sh
@@ -50,6 +51,7 @@ openidea src/main.rs:12:5               # 同上，写成 path:line:column
 openidea --new-window notes.md          # 在独立窗口中打开文件
 openidea diff before.txt after.txt      # 比较两个文件
 openidea ssh://devbox/home/me/app       # 打开 SSH 主机上的文件夹
+openidea mcp serve                      # 不打开窗口，运行 MCP 服务器
 openidea                                # 把 OpenIDEA 窗口切到前台
 ```
 
@@ -57,8 +59,9 @@ openidea                                # 把 OpenIDEA 窗口切到前台
 - 行号和列号从 1 开始。`--line` 和 `--column` 作用于紧随其后的路径。
 - 只有当不存在完全同名的文件时，`path:line` 和 `path:line:column` 才会被解析为位置。
 - 相对路径相对于当前目录解析。
-- 文件名以 `-` 开头，或者文件名就是 `diff` 时，在它前面加 `--`。
+- 文件名以 `-` 开头，或者文件名就是 `diff` 时，在它前面加 `--`。`openidea -- mcp serve` 会打开名为 `mcp` 和 `serve` 的两个文件或文件夹。
 - `ssh://` 会打开远程项目，主机必须在你的 SSH 配置中；`openidea://` 链接也一样。参见[从链接或终端打开](/zh/guide/remote/ssh#从链接或终端打开)。
+- `mcp serve` 会持续运行，把你的项目提供给 AI agent 使用。参见[不打开 OpenIDEA 时使用](/zh/guide/mcp#不打开-openidea-时使用)。
 
 ## 选项
 
@@ -78,6 +81,8 @@ openidea                                # 把 OpenIDEA 窗口切到前台
 
 OpenIDEA 接受请求后命令以 `0` 退出。遇到未知选项、文件不存在、SSH 主机没有对应的配置、无法连接到应用，或应用在 30 秒内没有启动完成时，以 `1` 退出，并输出 `openidea: <错误信息>`。
 
+`openidea mcp serve` 在被中断或输入结束时以 `0` 退出；某项设置使它无法提供服务，服务器无法启动，或等待期间缓存目录被更改时，以 `1` 退出。
+
 不安装命令时，GUI 可执行文件和系统的文件关联照常可用。
 
 ## 链接
@@ -94,6 +99,20 @@ openidea://open?file=/home/me/app/src/Index.php&line=215&column=3
 文件属于已打开的项目时会直接打开。其他文件会先显示路径并询问你，因为任何网页都可以提供这样的链接。
 
 链接也可以[打开 SSH 主机上的项目文件夹](/zh/guide/remote/ssh#从链接或终端打开)。
+
+## 内置服务器
+
+OpenIDEA 运行时会在本机监听，端口从 63342 开始。发送请求可以在指定行打开已打开项目中的文件：
+
+```bash
+curl http://127.0.0.1:63342/api/file/src/main/java/com/example/App.java:42
+```
+
+打开文件前 OpenIDEA 会先询问你。对网页，允许一次后在本次运行期间有效；对应用或脚本，每次都会询问。
+
+脚本可以在 `X-OpenIDEA-Token` 请求头中带上本次运行的令牌，这样就不再询问。令牌和端口写在本地数据文件夹的 `built-in-server.json` 中，只有你能读取。
+
+要关闭服务器或更改端口，打开 **设置 › 构建、执行、部署 › 调试器**，在 **内置服务器** 下修改。关闭后，在浏览器中预览不受影响。
 
 ## 其他命令行工具
 

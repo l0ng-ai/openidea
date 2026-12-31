@@ -150,6 +150,10 @@
   background: transparent;
   border: 1.5px solid var(--danger);
 }
+.bpDot[data-look="waiting"] {
+  background: transparent;
+  border: 1.5px dashed var(--danger);
+}
 .bpDot[data-look="unverified"] {
   background: var(--fg-gutter);
 }
@@ -260,6 +264,11 @@
 
 .bpRow > svg {
   flex: none;
+}
+
+/* Under its group's row. */
+.bpGrouped {
+  padding-left: 24px;
 }
 
 /* A reload took its line away. */

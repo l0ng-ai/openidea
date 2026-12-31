@@ -1,4 +1,5 @@
 /** Debugger actions (ids match `keymaps/intellij-macos.ts`). */
+import { closeHoverTooltips } from "@codemirror/view";
 import { executeAction, getAction, registerActions, type Action } from "@/platform/actions";
 import {
   call,
@@ -18,6 +19,7 @@ import { followLaunchBuild } from "@/workbench/contributions";
 import { androidDebuggerReason, debugAndroidApp, type AndroidDebugRequest } from "./android";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
+import { setUnmuteOnFinish, workflowSettings } from "@/platform/workflowSettings";
 import { openExternalUrl } from "@/platform/openUrl";
 import { activeEditor } from "@/editor/api";
 import type { EditorView } from "@codemirror/view";
@@ -29,6 +31,7 @@ import { canPlaceBreakpoint, templateBreakpoints } from "./breakpoints/languages
 import {
   breakpointsOf,
   flushBreakpoints,
+  isWaiting,
   removeAllBreakpoints,
   removeBreakpoint,
   removeFileBreakpoints,
@@ -74,6 +77,7 @@ import { warnPinnedFlutterDevice } from "@/workbench/flutterDevices";
 import { DEVTOOLS_WINDOWS, devToolsUrl, refreshDevTools, WIDGET_PREVIEW_WINDOW } from "./flutter/devTools";
 import { debugUnsupportedReason, launchConfigFor, withEnvFiles } from "./launch";
 import { attachConfig } from "./attach";
+import { LISTEN_ACTION, listeningSession, togglePhpListening } from "./listen";
 import {
   isTargetAttach,
   isXdebugListen,
@@ -110,6 +114,7 @@ import {
   type DebugSession,
 } from "./state";
 import { addInlineWatch } from "./inlineWatches";
+import { clearExpressionUnderline, underlineExpression } from "./editor/expressionHighlight";
 import { focusedDebugView } from "./ui/focusedView";
 import { browseFocusedConsoleHistory } from "./ui/expressionHistory";
 import { expressionAt, showQuickValue } from "./editor/valueTooltip";
@@ -317,7 +322,13 @@ async function quickEvaluate(arg?: unknown) {
   if (!view) return;
   const { doc, selection } = view.state;
   const pos = target?.pos ?? selection.main.from;
-  const expression = evaluateSeed(view, target?.pos).trim();
+  // IDEA underlines what it evaluates: keep the range, not just the text.
+  const sel = selection.main;
+  const inSelection = !sel.empty && (pos == null || (sel.from <= pos && pos <= sel.to));
+  const expr = inSelection
+    ? { from: sel.from, to: sel.to, text: doc.sliceString(sel.from, sel.to) }
+    : expressionAt(view, pos ?? sel.head, { calls: true });
+  const expression = (expr?.text ?? "").trim();
   if (!expression) return showHint(view, "Nothing to evaluate at the caret");
   const session = activeSession();
   const stop = useDebug.getState().stopSeq;
@@ -336,8 +347,14 @@ async function quickEvaluate(arg?: unknown) {
   try {
     // Unlike a plain hover, an explicit Quick Evaluate may call methods (adapters refuse that for "hover").
     const value = await evaluate(expression, "watch", session);
-    if (session && stillCurrent()) showQuickValue(view, pos, expression, value, session.id);
+    if (session && stillCurrent()) {
+      // The mouse rests on the expression: close the hover value tooltip so it cannot cover this popup.
+      view.dispatch({ effects: closeHoverTooltips });
+      underlineExpression(view, expr!.from, expr!.to);
+      showQuickValue(view, pos, expression, value, session.id);
+    }
   } catch (e) {
+    clearExpressionUnderline(view);
     if (stillCurrent()) showHint(view, e instanceof Error ? e.message : String(e), { pos, tone: "error" });
   }
 }
@@ -470,7 +487,12 @@ async function startConfig(arg: unknown) {
       notifications().notify({ group: "run", level: "warning", title: "Debugging needs the desktop app" });
       return;
     }
-    const configs = (await call(commands.runConfigs())).filter((c) => c.debugAdapter);
+    const { autoDetectConfigurations, excludedConfigurationTypes } = workflowSettings().run;
+    if ((!autoDetectConfigurations || excludedConfigurationTypes.length) && getAction("run.chooseDebugConfig")) {
+      await executeAction("run.chooseDebugConfig");
+      return;
+    }
+    const configs = (await call(commands.runConfigs([]))).filter((c) => c.debugAdapter);
     if (!configs.length) {
       notifications().notify({
         group: "run",
@@ -674,6 +696,18 @@ export function registerDebugActions(): () => void {
       },
     },
     {
+      id: LISTEN_ACTION,
+      title: "Listen for PHP Debug Connections",
+      category: "Debug",
+      icon: "debug-listen",
+      description:
+        "Starts or stops listening for Xdebug on port 9003 without a run configuration: each PHP request Xdebug starts is debugged",
+      keywords: ["xdebug", "php", "listen", "debug connections"],
+      toggled: () => listeningSession() !== null,
+      indicatesRunning: true,
+      run: () => report(tx("Cannot listen for PHP debug connections"), togglePhpListening()),
+    },
+    {
       id: "debug.startConfig",
       title: "Debug…",
       category: "Debug",
@@ -749,19 +783,26 @@ export function registerDebugActions(): () => void {
         const line = Math.max(0, breakpoint.line - 1);
         const current = breakpointsOf(path);
         const list = current.filter((b) => b.line !== line);
+        const replaced = current.find((b) => b.line === line);
         setFileBreakpoints(
           path,
           sortByLine([
             ...list,
             makeBreakpoint(line, {
-              enabled: breakpoint.enabled !== false,
+              // The agent's edit starts from the backend's list, where a waiting breakpoint is disabled.
+              enabled: breakpoint.enabled !== false || (!!replaced?.enabled && isWaiting(replaced)),
               condition: breakpoint.condition ?? null,
               hitCondition: breakpoint.hitCondition ?? null,
               logMessage: breakpoint.logMessage ?? null,
               // A log message makes a logpoint (DAP never suspends for it).
               suspend: breakpoint.logMessage ? false : undefined,
-              // The user's note about the line isn't part of the agent's edit.
-              description: current.find((b) => b.line === line)?.description,
+              // The user's note about the line and its group aren't part of the agent's edit.
+              description: replaced?.description,
+              group: replaced?.group,
+              dependsOn: replaced?.dependsOn,
+              leaveEnabled: replaced?.leaveEnabled,
+              // Others may depend on it.
+              id: replaced?.id,
             }),
           ]),
         );
@@ -904,6 +945,7 @@ export function registerDebugActions(): () => void {
             "onStructuralChange" in arg && typeof arg.onStructuralChange === "function"
               ? (arg.onStructuralChange as () => Promise<void>)
               : undefined,
+          updated: "updated" in arg && (arg.updated === "notify" || arg.updated === "silent") ? arg.updated : undefined,
         });
       },
     },
@@ -1589,6 +1631,13 @@ export function registerDebugActions(): () => void {
       keywords: ["unmute", "disable all"],
       toggled: () => useBreakpoints.getState().muted,
       run: () => setMuted(!useBreakpoints.getState().muted),
+    },
+    {
+      id: "debug.unmuteOnFinish",
+      title: "Unmute Breakpoints on Session Finish",
+      category: "Debug",
+      toggled: () => workflowSettings().debugger.unmuteOnFinish,
+      run: () => report("Could not save settings", setUnmuteOnFinish(!workflowSettings().debugger.unmuteOnFinish)),
     },
     {
       id: "debug.removeAllBreakpoints",

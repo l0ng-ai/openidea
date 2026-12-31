@@ -772,9 +772,9 @@ impl Translator {
         self.compaction = None;
     }
 
-    /// A CLI process starts: it counts its tokens from zero.
-    pub fn new_process(&mut self) {
-        self.process_tokens = [0; 3];
+    /// A CLI process starts: it counts its tokens on from `saved` ([`super::history::saved_tokens`]).
+    pub fn new_process(&mut self, saved: [u64; 3]) {
+        self.process_tokens = saved;
     }
 
     fn end_compaction(&mut self, status: &str, meta: Value) -> Option<Update> {
@@ -938,15 +938,7 @@ impl Translator {
         let used = if models.is_empty() {
             AgentTokens::default()
         } else {
-            let sum = |keys: &[&str]| {
-                let counts = models.values().flat_map(|u| keys.iter().filter_map(|k| u.get(*k)?.as_u64()));
-                counts.fold(0, u64::saturating_add)
-            };
-            let total = [
-                sum(&["inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"]),
-                sum(&["cacheReadInputTokens"]),
-                sum(&["outputTokens"]),
-            ];
+            let total = model_tokens(models);
             if total == [0; 3] {
                 return None;
             }
@@ -1018,6 +1010,19 @@ pub(super) fn usage_limits(response: &Value) -> Value {
         }
     }
     json!({"limits":limits, "partial":true})
+}
+
+/// The `[input, cached, output]` tokens a `modelUsage` counts, all models together.
+pub(super) fn model_tokens(models: &serde_json::Map<String, Value>) -> [u64; 3] {
+    let sum = |keys: &[&str]| {
+        let counts = models.values().flat_map(|u| keys.iter().filter_map(|k| u.get(*k)?.as_u64()));
+        counts.fold(0, u64::saturating_add)
+    };
+    [
+        sum(&["inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"]),
+        sum(&["cacheReadInputTokens"]),
+        sum(&["outputTokens"]),
+    ]
 }
 
 /// Tokens in the context a message's `usage` counted, when it counted any.

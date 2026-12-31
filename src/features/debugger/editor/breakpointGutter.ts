@@ -12,7 +12,13 @@ import {
   type Transaction,
 } from "@codemirror/state";
 import { Decoration, EditorView, GutterMarker, ViewPlugin, lineNumberMarkers, type ViewUpdate } from "@codemirror/view";
-import { GUTTER_DRAGGABLE, lineMarks, type EditorDocContext, type LineMarkStore } from "@/editor/api";
+import {
+  GUTTER_DRAGGABLE,
+  intentionsChanged,
+  lineMarks,
+  type EditorDocContext,
+  type LineMarkStore,
+} from "@/editor/api";
 import { followClosedFiles } from "@/editor/core/markedFiles";
 import { sameLineMark, type LineMark } from "@/platform/lineMark";
 import {
@@ -27,6 +33,8 @@ import {
   addBreakpoint,
   allBreakpointsOf,
   breakpointsOf,
+  findBreakpoint,
+  isWaiting,
   moveBreakpoint,
   removeBreakpoint,
   setAllBreakpoints,
@@ -36,6 +44,7 @@ import {
 } from "../breakpoints/store";
 import { classFileBreakpointReason, isClassFile } from "@/platform/classFiles";
 import { tx } from "@/platform/i18n";
+import { basename } from "@/platform/project";
 import { isMacHost } from "@/platform/keymap";
 import { showStatusInfo } from "@/workbench/contributions";
 import { lineHasCode } from "../breakpoints/codeLines";
@@ -58,6 +67,8 @@ import styles from "./editor.module.css";
 export type BreakpointLook =
   | "normal"
   | "disabled"
+  /** Off until the breakpoint it depends on is hit. */
+  | "waiting"
   | "muted"
   | "unverified"
   | "verified"
@@ -72,10 +83,17 @@ export type BreakpointLook =
   /** Where a dragged breakpoint would land. */
   | "drop";
 
-export function lookOf(b: BreakpointEntry, status: BreakpointStatus | undefined, muted: boolean, running: boolean) {
+export function lookOf(
+  b: BreakpointEntry,
+  status: BreakpointStatus | undefined,
+  muted: boolean,
+  running: boolean,
+  waiting = false,
+) {
   if (!b.enabled) return "disabled";
   // Mute Breakpoints: IDEA's grey dot, so it isn't taken for a disabled breakpoint.
   if (muted) return "muted";
+  if (waiting) return "waiting";
   if (running && status && !status.verified) return "unverified";
   if (!suspends(b)) return "log";
   if (isConditional(b)) return "conditional";
@@ -111,7 +129,14 @@ class BreakpointMarker extends GutterMarker {
 }
 
 const bpLine = Decoration.line({ class: `${styles.bpLine} cm-openidea-lineBg` });
-const DISABLED_LOOKS = new Set<BreakpointLook>(["disabled", "muted", "methodDisabled", "fieldDisabled", "drop"]);
+const DISABLED_LOOKS = new Set<BreakpointLook>([
+  "disabled",
+  "waiting",
+  "muted",
+  "methodDisabled",
+  "fieldDisabled",
+  "drop",
+]);
 
 const setMarkers = StateEffect.define<RangeSet<BreakpointMarker>>();
 
@@ -129,7 +154,9 @@ function buildMarkers(state: EditorState, path: string): RangeSet<BreakpointMark
     ...breakpointsOf(path)
       .filter((b) => b.line < doc.lines && !taken.has(b.line))
       .map((b) =>
-        new BreakpointMarker(b.id, lookOf(b, status[b.id], muted, running), true).range(doc.line(b.line + 1).from),
+        new BreakpointMarker(b.id, lookOf(b, status[b.id], muted, running, isWaiting(b)), true).range(
+          doc.line(b.line + 1).from,
+        ),
       ),
   ];
   return RangeSet.of(ranges, true);
@@ -277,7 +304,12 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
           useBreakpoints.subscribe((s, prev) => {
             // States arrive per file: another file's don't change this one's markers.
             const states = (s.byFile[path] ?? []).some((b) => s.status[b.id] !== prev.status[b.id]);
-            if (s.byFile[path] !== prev.byFile[path] || states || s.muted !== prev.muted) this.scheduleRebuild();
+            // The breakpoint one depends on can be in any file.
+            const waits =
+              (s.reached !== prev.reached || s.byFile !== prev.byFile || s.lost !== prev.lost) &&
+              (s.byFile[path] ?? []).some((b) => b.dependsOn);
+            if (s.byFile[path] !== prev.byFile[path] || states || waits || s.muted !== prev.muted)
+              this.scheduleRebuild();
           }),
           // The markers only show whether a session runs, while each step updates `sessions` several times.
           useDebug.subscribe((s, prev) => {
@@ -306,7 +338,8 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
           if (this.destroyed) return;
           const next = buildMarkers(this.view.state, path);
           const cur = this.view.state.field(field);
-          if (!RangeSet.eq([cur], [next])) this.view.dispatch({ effects: setMarkers.of(next) });
+          if (!RangeSet.eq([cur], [next]))
+            this.view.dispatch({ effects: [setMarkers.of(next), intentionsChanged.of(null)] });
         });
       }
 
@@ -329,8 +362,10 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
         const st = special
           ? useSpecialBreakpoints.getState().status[special.id]
           : bp && useBreakpoints.getState().status[bp.id];
+        const master = !special && bp?.enabled && isWaiting(bp) ? findBreakpoint(bp.dependsOn!) : null;
         const reason = sessionsRunning() && st && !st.verified ? st.message : undefined;
-        if (reason) el.title = tx(reason);
+        if (master) el.title = tx`Disabled until ${`${basename(master.path)}:${master.bp.line + 1}`} is hit`;
+        else if (reason) el.title = tx(reason);
         else el.removeAttribute("title");
       };
 

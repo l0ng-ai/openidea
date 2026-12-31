@@ -21,7 +21,7 @@ crates/ide-plugin/tests/fixtures/  # test plugins: hello, jobs, language-toy, mi
 crates/ide-host/src/bin/openidea-plugin/theme-template/  # the theme new themes start from
 ```
 
-The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.27.0`, world
+The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.28.0`, world
 `plugin`).
 
 ## 1. Quick start
@@ -126,46 +126,46 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 
 ### Contribution points
 
-| Point               | Declaration                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Code needed   |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
-| `commands`          | `id`, `title`, `category?`, `when?`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | to run them   |
-| `themes`            | `path` (theme JSON), `editor-scheme?`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | no            |
-| `iconThemes`        | `id`, `label`, `path` (icon theme JSON, see §5)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | no            |
-| `languages`         | `path` (`languages/<id>.toml` format, see §6)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | no            |
-| `languageServers`   | a `[[language-servers]]` entry plus `languages` (1–64 ids it serves; API 1.24; §6.3) — a server for languages the plugin doesn't define, its `command` runs behind a `process:` grant, appended after the definition's own servers (same-name ones win)                                                                                                                                                                                                                                                                                                                      | no            |
-| `runDetectors`      | `id`, `name`, `files`, `command`, `args?`, `test?`, `framework?` (API 1.4; §6.2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | no            |
-| `runConfigurations` | `files`: marker files for the optional `run-configurations` export (API 1.4)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | yes           |
-| `javaAgents`        | `path` (a jar in the package), `args?`, `vmOptions?`, `jdk?`, `executor?` — a Java agent for Java run configurations, behind `java.agent` (API 1.10; `vmOptions`/`jdk` in 1.14; `executor` in 1.18; _Java agents_)                                                                                                                                                                                                                                                                                                                                                           | no            |
-| `devices`           | `id`, `name`, `command`, `args?`, `appliesTo`, `runArgs?`, `env?`, `prepare?` — run devices (emulators, simulators, phones) offered in a title bar chooser for the run configurations `appliesTo` matches (API 1.21; _Run devices_)                                                                                                                                                                                                                                                                                                                                          | no            |
-| `skills`            | `path` (`skills/<name>/SKILL.md` in the package) — agent skill folder staged into coding-agent sessions (API 1.15)                                                                                                                                                                                                                                                                                                                                                                                                                                                           | no            |
-| `mcpTools`          | `name`, `description`, `inputSchema` (package JSON Schema path), `readOnly`, `destructive` (API 1.4; see _Plugin MCP tools_)                                                                                                                                                                                                                                                                                                                                                                                                                                                 | yes           |
-| `snippets`          | `language`, `path` (named JSON snippets; API 1.4)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | no            |
-| `providers`         | `kinds`, `languages` (editor providers, see _Providers_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | yes           |
-| `secrets`           | `name`, `label`, `description?` (see _Network_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | to use them   |
-| `secretGroups`      | `name`, `label`, `description?` (API 1.26; see _Secret groups_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | to use them   |
-| `menus`             | `menu` (`editor.context`, `projectView.context`, `editorTab.context`, `viewItem.context`, `tools`, `commit.message`; API 1.4: `editor.title`, `mainToolbar`, `problems.context`, `searchResults.context`; API 1.18: `services.context`, `services.toolbar`; API 1.19: `openIn`; API 1.21: `git.branches.popup`, `git.branch.context`, `customEditor.toolbar`; API 1.25: `renderedDoc.context`; API 1.26: `git.log.context`, `changes.context`, `git.log.changes.context`, `maven.context`, `maven.toolbar`, `gradle.context`, `gradle.toolbar`), `view?`, `command`, `when?` | no            |
-| `keymaps`           | `command`, `key`, `mac?` (`Ctrl+Alt+C`; a chord: `Meta+K Meta+C`); `key = "Escape"` with a required `when` (API 1.10) runs after the editor's own Escape handling                                                                                                                                                                                                                                                                                                                                                                                                            | no            |
-| `statusBar`         | `id`, `text?`, `icon?`, `iconDark?` (API 1.21; at least `text` or `icon` is required), `tooltip?`, `command?`, `align?`, `priority?`, `when?` (API 1.26)                                                                                                                                                                                                                                                                                                                                                                                                                     | no            |
-| `settings`          | `schema` (JSON file) or `pages` (API 1.3), `title?` — see _Settings_                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | no            |
-| `views`             | `id`, `title`, `icon?` (an icon name or a package SVG), `location` (`left`, `right`, `bottom`, `services`), `web?` (_Web views_), `frames?` (API 1.16), `group?`, `when?` (API 1.3)                                                                                                                                                                                                                                                                                                                                                                                          | without `web` |
-| `projectViewPanes`  | `id`, `title`, `weight?` (API 1.21, see [Project view panes](#project-view-panes))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | yes           |
-| `customEditors`     | `id`, `title`, `patterns` (file names), `priority` (`default`, `option`), `layout?`, `web?`, `frames?`, `binary?` (API 1.16)                                                                                                                                                                                                                                                                                                                                                                                                                                                 | without `web` |
-| `editorPanels`      | `id`, `web`, `width` (pixels, 40–400), `when?`, `frames?` (API 1.16) — needs `editor.read` (API 1.9; _Editor panels_)                                                                                                                                                                                                                                                                                                                                                                                                                                                        | no            |
-| `overlays`          | `id`, `web`, `width`, `height` (pixels, 40–800), `anchor?`, `when?`, `interactive?` — floats over the workbench, never takes the focus (API 1.18; _Overlays_)                                                                                                                                                                                                                                                                                                                                                                                                                | no            |
-| `caretEffects`      | `id`, `web`, `when?` — draw carets in a transparent, sandboxed page per text editor (API 1.26, [Caret effects](#caret-effects))                                                                                                                                                                                                                                                                                                                                                                                                                                              | no            |
-| `progressBar`       | `id`, `web`, `width` (40–400 px), `height` (4–32 px), `when?`, `surfaces?` — skins the status-bar task progress indicator (API 1.23; [Progress bar skins](#progress-bar-skins))                                                                                                                                                                                                                                                                                                                                                                                              | no            |
-| `runAnything`       | `prefix`, `title?` — Run Anything lines starting with `prefix`, answered by the `run-anything-provider` export (API 1.18; _Run Anything entries_)                                                                                                                                                                                                                                                                                                                                                                                                                            | no            |
-| `dialogs`           | `id`, `title`, `web`, `width` (320–1600), `height` (200–1200) — a modal, resizable dialog opened by `views::reveal(id)` (API 1.18; _Dialogs_)                                                                                                                                                                                                                                                                                                                                                                                                                                | no            |
-| `webTabs`           | `id`, `title`, `icon?`, `iconDark?`, `web`, `frames?`, `keepAlive?`, `restorable?`, `review?` — keyed web editor tabs opened via `views.open-web-tab` (API 1.23; _Web tabs_)                                                                                                                                                                                                                                                                                                                                                                                                 | to open them  |
-| `runConfigTypes`    | `id`, `label`, `web`, `layout?` (`embedded` / `full`), `height?`, `icon?`, `iconDark?`, `group?`, `command?`, `args?`, `prepareCommand?`, `matchConfigPrefix?`, `defaults?` — a custom Run/Debug Configurations form (`openidea.runConfig`; API 1.20; _Custom run configuration forms_)                                                                                                                                                                                                                                                                                      | no            |
-| `cloneSources`      | `id`, `label`, `icon?` (icon name or package SVG), `web` — an entry of the Clone Repository dialog whose page posts the chosen URL (API 1.21; _Clone sources_)                                                                                                                                                                                                                                                                                                                                                                                                               | no            |
-| `fileIcons`         | `id`, `patterns` (file names), `icon` (SVG), `iconDark?` — whatever icon theme is in use                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | no            |
-| `fileTemplates`     | `id`, `name`, `extension`, `path`; API 1.3: `fileName`, `variables = [{ name, prompt }]` — New menu                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | no            |
-| `projectGenerators` | `path` (`generators/<id>.toml` format; optional `icon = "<file>.svg"` and `[[remote-fields]]`) — Welcome / File › New Project (API 1.24)                                                                                                                                                                                                                                                                                                                                                                                                                                     | no            |
-| `commitChecks`      | `id`, `title` — a before-commit check in Commit Options (see _Commits_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | yes           |
-| `serverCommands`    | `server`, `command`, `run` — a language server's client command run by this plugin's command (API 1.9; see _Commands a server hands to the client_)                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `mergeEditor`       | `command`, `when?` — a merge editor the user can choose in Settings › Version Control › Confirmation; resolving a conflict then runs `command` with the file (API 1.26; [Merge editors](#merge-editors-api-126))                                                                                                                                                                                                                                                                                                                                                             | yes           |
-| `urlHandlers`       | `hosts`, `pathPrefixes?`, `command`, `when?` — routes clicks on matching `http:`/`https:` URLs to `command` with the clicked URL instead of launching the browser; returning `"unhandled"` falls back to the browser (API 1.26; [URL handlers](#url-handlers-api-126))                                                                                                                                                                                                                                                                                                       | yes           |
+| Point               | Declaration                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Code needed   |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `commands`          | `id`, `title`, `category?`, `when?`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | to run them   |
+| `themes`            | `path` (theme JSON), `editor-scheme?`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | no            |
+| `iconThemes`        | `id`, `label`, `path` (icon theme JSON, see §5)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | no            |
+| `languages`         | `path` (`languages/<id>.toml` format, see §6)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | no            |
+| `languageServers`   | a `[[language-servers]]` entry plus `languages` (1–64 ids it serves; API 1.24; §6.3) — a server for languages the plugin doesn't define, its `command` runs behind a `process:` grant, appended after the definition's own servers (same-name ones win)                                                                                                                                                                                                                                                                                                                                                                          | no            |
+| `runDetectors`      | `id`, `name`, `files`, `command`, `args?`, `test?`, `framework?` (API 1.4; §6.2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | no            |
+| `runConfigurations` | `files`: marker files for the optional `run-configurations` export (API 1.4)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | yes           |
+| `javaAgents`        | `path` (a jar in the package), `args?`, `vmOptions?`, `jdk?`, `executor?` — a Java agent for Java run configurations, behind `java.agent` (API 1.10; `vmOptions`/`jdk` in 1.14; `executor` in 1.18; _Java agents_)                                                                                                                                                                                                                                                                                                                                                                                                               | no            |
+| `devices`           | `id`, `name`, `command`, `args?`, `appliesTo`, `runArgs?`, `env?`, `prepare?` — run devices (emulators, simulators, phones) offered in a title bar chooser for the run configurations `appliesTo` matches (API 1.21; _Run devices_)                                                                                                                                                                                                                                                                                                                                                                                              | no            |
+| `skills`            | `path` (`skills/<name>/SKILL.md` in the package) — agent skill folder staged into coding-agent sessions (API 1.15)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | no            |
+| `mcpTools`          | `name`, `description`, `inputSchema` (package JSON Schema path), `readOnly`, `destructive` (API 1.4; see _Plugin MCP tools_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | yes           |
+| `snippets`          | `language`, `path` (named JSON snippets; API 1.4)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | no            |
+| `providers`         | `kinds`, `languages` (editor providers, see _Providers_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | yes           |
+| `secrets`           | `name`, `label`, `description?` (see _Network_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | to use them   |
+| `secretGroups`      | `name`, `label`, `description?` (API 1.26; see _Secret groups_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | to use them   |
+| `menus`             | `menu` (`editor.context`, `projectView.context`, `editorTab.context`, `viewItem.context`, `tools`, `commit.message`; API 1.4: `editor.title`, `mainToolbar`, `problems.context`, `searchResults.context`; API 1.18: `services.context`, `services.toolbar`; API 1.19: `openIn`; API 1.21: `git.branches.popup`, `git.branch.context`, `customEditor.toolbar`; API 1.25: `renderedDoc.context`; API 1.26: `git.log.context`, `changes.context`, `git.log.changes.context`, `maven.context`, `maven.toolbar`, `gradle.context`, `gradle.toolbar`; API 1.28: `markdown.codeBlock`, `database.toolbar`), `view?`, `command`, `when?` | no            |
+| `keymaps`           | `command`, `key`, `mac?` (`Ctrl+Alt+C`; a chord: `Meta+K Meta+C`); `key = "Escape"` with a required `when` (API 1.10) runs after the editor's own Escape handling                                                                                                                                                                                                                                                                                                                                                                                                                                                                | no            |
+| `statusBar`         | `id`, `text?`, `icon?`, `iconDark?` (API 1.21; at least `text` or `icon` is required), `tooltip?`, `command?`, `align?`, `priority?`, `when?` (API 1.26)                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | no            |
+| `settings`          | `schema` (JSON file) or `pages` (API 1.3), `title?` — see _Settings_                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | no            |
+| `views`             | `id`, `title`, `icon?` (an icon name or a package SVG), `location` (`left`, `right`, `bottom`, `services`), `web?` (_Web views_), `frames?` (API 1.16), `group?`, `when?` (API 1.3)                                                                                                                                                                                                                                                                                                                                                                                                                                              | without `web` |
+| `projectViewPanes`  | `id`, `title`, `weight?` (API 1.21, see [Project view panes](#project-view-panes))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | yes           |
+| `customEditors`     | `id`, `title`, `patterns` (file names), `priority` (`default`, `option`), `layout?`, `web?`, `frames?`, `binary?` (API 1.16)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | without `web` |
+| `editorPanels`      | `id`, `web`, `width` (pixels, 40–400), `when?`, `frames?` (API 1.16) — needs `editor.read` (API 1.9; _Editor panels_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | no            |
+| `overlays`          | `id`, `web`, `width`, `height` (pixels, 40–800), `anchor?`, `when?`, `interactive?` — floats over the workbench, never takes the focus (API 1.18; _Overlays_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | no            |
+| `caretEffects`      | `id`, `web`, `when?` — draw carets in a transparent, sandboxed page per text editor (API 1.26, [Caret effects](#caret-effects))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | no            |
+| `progressBar`       | `id`, `web`, `width` (40–400 px), `height` (4–32 px), `when?`, `surfaces?` — skins the status-bar task progress indicator (API 1.23; [Progress bar skins](#progress-bar-skins))                                                                                                                                                                                                                                                                                                                                                                                                                                                  | no            |
+| `runAnything`       | `prefix`, `title?` — Run Anything lines starting with `prefix`, answered by the `run-anything-provider` export (API 1.18; _Run Anything entries_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | no            |
+| `dialogs`           | `id`, `title`, `web`, `width` (320–1600), `height` (200–1200) — a modal, resizable dialog opened by `views::reveal(id)` (API 1.18; _Dialogs_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | no            |
+| `webTabs`           | `id`, `title`, `icon?`, `iconDark?`, `web`, `frames?`, `keepAlive?`, `restorable?`, `review?` — keyed web editor tabs opened via `views.open-web-tab` (API 1.23; _Web tabs_)                                                                                                                                                                                                                                                                                                                                                                                                                                                     | to open them  |
+| `runConfigTypes`    | `id`, `label`, `web`, `layout?` (`embedded` / `full`), `height?`, `icon?`, `iconDark?`, `group?`, `command?`, `args?`, `prepareCommand?`, `matchConfigPrefix?`, `defaults?` — a custom Run/Debug Configurations form (`openidea.runConfig`; API 1.20; _Custom run configuration forms_)                                                                                                                                                                                                                                                                                                                                          | no            |
+| `cloneSources`      | `id`, `label`, `icon?` (icon name or package SVG), `web` — an entry of the Clone Repository dialog whose page posts the chosen URL (API 1.21; _Clone sources_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | no            |
+| `fileIcons`         | `id`, `patterns` (file names), `icon` (SVG), `iconDark?` — whatever icon theme is in use                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | no            |
+| `fileTemplates`     | `id`, `name`, `extension`, `path`; API 1.3: `fileName`, `variables = [{ name, prompt }]` — New menu                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | no            |
+| `projectGenerators` | `path` (`generators/<id>.toml` format; optional `icon = "<file>.svg"` and `[[remote-fields]]`) — Welcome / File › New Project (API 1.24)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | no            |
+| `commitChecks`      | `id`, `title` — a before-commit check in Commit Options (see _Commits_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | yes           |
+| `serverCommands`    | `server`, `command`, `run` — a language server's client command run by this plugin's command (API 1.9; see _Commands a server hands to the client_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `mergeEditor`       | `command`, `when?` — a merge editor the user can choose in Settings › Version Control › Confirmation; resolving a conflict then runs `command` with the file (API 1.26; [Merge editors](#merge-editors-api-126))                                                                                                                                                                                                                                                                                                                                                                                                                 | yes           |
+| `urlHandlers`       | `hosts`, `pathPrefixes?`, `command`, `when?` — routes clicks on matching `http:`/`https:` URLs to `command` with the clicked URL instead of launching the browser; returning `"unhandled"` falls back to the browser (API 1.26; [URL handlers](#url-handlers-api-126))                                                                                                                                                                                                                                                                                                                                                           | yes           |
 
 A `viewItem.context` menu needs `view`, the id of one of the plugin's own
 views. It adds the commands to the right-click menu of the items in that
@@ -475,7 +475,7 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `ide.commands`           | high   | Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing. API 1.4; declared own commands are exempt.                                                                     |
 | `plugin:<API id>`        | varies | `Project::call_plugin_api` — one API of another plugin (API 1.27). Declared by `apis` in `[[depends]]`, never in `[capabilities]`; see _Exposing an API to other plugins_.                                                             |
 | `database.sources`       | medium | API 1.4: manage only the plugin's own project database sources, write their secure credentials and request connection; trusted projects only.                                                                                          |
-| `project.read`           | low    | `Project::root`, `read_file`, `read_bytes`, `find_files`, `symbols`, `search_text`, `host::projects`, `publish_diagnostics`, `problems`, editor opening and decorations                                                                |
+| `project.read`           | low    | `Project::root`, `read_file`, `read_files`, `read_bytes`, `find_files`, `symbols`, `search_text`, `host::projects`, `publish_diagnostics`, `problems`, editor opening and decorations                                                  |
 | `project.write`          | high   | `Project::write_file` — creates and replaces text files inside the open projects, the settings and build scripts a trusted project runs included                                                                                       |
 | `fs.read:<path>`         | high   | `host::fs::read_file`, `read_bytes`, `read_range`, `stat`, `read_dir` — files outside the projects, under the grant's directory                                                                                                        |
 | `fs.read:setting:<key>`  | high   | API 1.27: `host::fs` reads outside the projects, under the folder of the plugin's `string` setting `<key>`, approved when the user applies the value in Settings                                                                       |
@@ -562,6 +562,44 @@ are always available. Calling a gated function without its capability returns
 (Git Toolbox still shows the branch without `vcs.write`).
 
 ## 3. Writing code (Rust SDK)
+
+### API 1.28
+
+Plugins can add [settings actions](#settings-actions-api-128) to a single schema
+and place buttons beside individual fields on any settings page.
+
+Use `engines.openidea = "^1.28"` for `host::fs::begin_write`. A write session
+can copy unchanged byte ranges from the source and append replacement bytes
+without sending the whole file through the plugin.
+
+Plugins can implement [MCP tool visibility](../docs/en/plugins/guides/mcp.mdx) with
+`McpToolVisibility` and register `mcp, mcp_visibility`. The host refreshes the cached
+list on settings changes. Call `host::mcp_tools_changed()` for other runtime changes.
+
+The `markdown.codeBlock` menu (API 1.28) adds action buttons to fenced code blocks
+rendered in Markdown Live Preview and Preview Only. The `when` clause sees
+`markdownCodeBlockLang` (lowercased primary info-string token), `markdownCodeBlockReadOnly`
+and `markdownViewMode` (`"live"` or `"preview"`). The command's argument is JSON text:
+`{"path", "language", "info", "text", "startLine", "endLine", "contentRange", "linePrefix", "readOnly", "viewMode"}`.
+`startLine` and `endLine` are 0-based inclusive fence lines, and
+`contentRange` (`{"start": {"line", "character"}, "end": {"line", "character"}}`) spans from column 0 of
+the first body line to column 0 of the closing fence line. Start every line written there
+with `linePrefix`, the indentation and `>` markers of the list or quote around the block
+(`""` at the top level; `text` doesn't include it), and pass the result to
+`editor.apply_edits`. All four are `null` when the block's lines aren't certain. With
+`primary = true`, double-clicking the rendered block (in Preview Only, an unzoomed Mermaid
+diagram) runs the command; **Edit source** stays available. The menu needs
+`editor.read`, as its command gets the block's text.
+
+Set `dismissOnOutsideClick = true` on `[[contributes.dialogs]]` (API 1.28) to let a modal
+dialog close when the user clicks outside it in the IDE window without closing when the
+application loses focus (unlike `popup = true`). Cannot be combined with `modeless = true`.
+
+### API 1.27
+
+**Editor syntax context (API 1.27, `events`).** Subscribe to `editor-context-changed` to observe the focused file's primary insertion point entering code, a comment, a string, an unknown/unparsed region, or a different document language. The SDK delivers `Event::Other { kind, data }`; JSON example: `{"path":"src/main.rs","context":"comment","language":"rust","documentVersion":4}`. The path is relative to the invoking project, and the revision is the visible editor model's change counter, not a saved-file or server version. Do not compare revisions across document opens. A Markdown fence or other embedded language does not change the document language. No text, key, caret position or selection is included. No permissions for executing programs, changing input sources or observing keyboard input are required.
+
+The first editor observer and each new focus lifetime receive an initial snapshot. A subscriber joining an already observed editor receives future transitions; subscribing is not a state query. Same-context movements/edits are silent. Delivery is asynchronous and best-effort: a busy plugin receives the latest pending state, and leaving the editor drops obsolete pending snapshots. This is not a before-input hook and does not block or guarantee delivery before the next keystroke.
 
 ### API 1.26
 
@@ -702,6 +740,13 @@ for a key the selected nodes differ in. Profiles and run configurations have no 
 they add nothing to `nodes`, and a selection with one shows no context menu entry. No
 capability is needed.
 
+The `database.toolbar` menu (API 1.28) adds a button to the toolbar of the Database tool
+window, before **View Options**. The command's argument is JSON text with the selected
+nodes, `{"sources": [], "schemas": [], "tables": [], "columns": []}`, each in the format of
+its `database.*.context` menu; `when` sees the keys of those menus and must hold for every
+selected node. With nothing selected, or a folder or another object in the selection, the
+lists are empty and `databaseSelectionCount` is `0`. No capability is needed.
+
 ### API 1.25
 
 API 1.25.0 shipped with OpenIDEA 0.1.62. New in 1.25:
@@ -792,7 +837,7 @@ file tree, diff preview and read-only snapshots. For inline discussions, see
 - **Native input-method actions (`ide.commands`).** A plugin with the `ide.commands`
   capability can call these **hidden stable actions** through
   `host::execute_command(id, arg)` to switch the local operating system's input language
-  (Windows only):
+  (Windows and macOS):
 
   | Action id                     | `arg`               | Effect                                              |
   | ----------------------------- | ------------------- | --------------------------------------------------- |
@@ -800,12 +845,18 @@ file tree, diff preview and read-only snapshots. For inline discussions, see
   | `inputMethod.switchToChinese` | `EN=<hkl>,CN=<hkl>` | Switch to a Chinese layout or open the Chinese IME. |
   | `inputMethod.toggle`          | `EN=<hkl>,CN=<hkl>` | Toggle between English and Chinese.                 |
 
-  `EN` and `CN` are optional Win32 HKL handles in hex (for example `EN=0409,CN=08040804`).
+  On macOS, omit `arg`. The focused IDE selects the first enabled, selectable keyboard
+  source whose primary language matches the target, keeping an already matching source.
+  Toggle selects English from Chinese and Chinese otherwise. Win32 layout hints are ignored.
+  Selection does not control a third-party IME's internal mode or guarantee how it
+  processes a keystroke already in flight.
+
+  On Windows, `EN` and `CN` are optional Win32 HKL handles in hex (for example `EN=0409,CN=08040804`).
   An omitted value is discovered from the installed layouts; `CN` can be omitted when
   no Chinese layout is installed. The switch is performed in the desktop process on
   the UI thread, including from a remote project window, because the OS input state
   is local to that desktop. These actions have no default shortcut and are hidden
-  from Find Action. On macOS/Linux the underlying commands return `unavailable`;
+  from Find Action. On Linux the underlying commands return `unavailable`;
   a plugin should treat that as "switching not supported here" and keep any
   reminder or status display it already shows.
 
@@ -924,7 +975,9 @@ matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
   `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`,
   `lsp_references` (capped by `limit`), `lsp_hover_info` and
   `lsp_document_symbols` ask the running language servers, also for read-only
-  `jdt://` documents. Results outside the project's roots are dropped.
+  library classes: jdtls names them by a `jdt://` URI, java-analyzer by a file in
+  its cache. Pass that path back as it is. Other results outside the project's
+  roots are dropped.
 - **Console links and run output.** `host::set_console_links` makes regex
   matches in Run and Debug console output clickable; a click runs one of the
   plugin's declared commands. With the `run.output` capability, plugins
@@ -935,7 +988,8 @@ matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
   so `completion` returns items with an opaque `data` token and `resolve`
   fills `detail`, `documentation`, or `additional_edits` lazily when focused;
   the label and what the item inserts stay as listed, as with LSP
-  `completionItem/resolve`.
+  `completionItem/resolve`. More than 100 edits from `resolve` are ignored:
+  the item keeps its listed ones.
 - **Database menus and opening.** Plugins can add items to the context menus
   of data sources (`database.source.context`), schemas and databases
   (`database.schema.context`) and columns (`database.column.context`), next to
@@ -1487,6 +1541,7 @@ then run `openidea-plugin check`.
 | `Project::vcs_diff(path, against)`                                                                             | `vcs.diff`                                   | API 1.4: disk working tree against HEAD/revision, optionally one file. None outside Git; fails above 4 MiB. Requires `vcs.read` and trust.                                                                                                                                                                                                                                                                                                  |
 | `TextEditor::apply_edits(version, edits)`                                                                      | `editor.text-editor.apply-edits`             | One undoable change, only if the document is still at `version` — else `Error::Stale` and nothing changes. `transform_selections` retries once.                                                                                                                                                                                                                                                                                             |
 | `Project::root()`, `read_file(path)`                                                                           | `workspace.project`                          | Absolute or project-relative; `..`/symlinks escaping the root are rejected; UTF-8 only, ≤ 16 MiB; unsaved editor contents win; a missing path is `Error::NotFound`.                                                                                                                                                                                                                                                                         |
+| `Project::read_files(paths)`                                                                                   | `workspace.project.read-files`               | API 1.27: reads up to 512 paths in order, each as `read_file`; a missing, unreadable, refused or over-16-MiB path is `None`; more than 512 paths or 16 MiB of text total is `Error::Invalid` (split the batch). Requires `project.read`.                                                                                                                                                                                                    |
 | `Project::read_bytes(path)`                                                                                    | `workspace.project.read-bytes`               | API 1.5: the exact bytes of a file inside the project (binary content is the point), at most 16 MiB, the file on disk. Same paths and `Error::NotFound` as `read_file`.                                                                                                                                                                                                                                                                     |
 | `Project::exists(path)`, `stat(path)`                                                                          | `workspace.project`                          | `exists` covers files and directories, hidden and ignored included, without reading content; `stat` gives kind, size and modified time (`Error::NotFound` for a missing path).                                                                                                                                                                                                                                                              |
 | `host::projects()`                                                                                             | `workspace.projects`                         | Every open project (for scheduled work without a window).                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -1517,6 +1572,7 @@ then run `openidea-plugin check`.
 | `host::pick_search(title, initial, multiple, search)`                                                          | `ui.pick-search`, `ui.pick-reply`            | API 1.26. Search and page through remote choices in a window command or event. Returns all chosen keys, or `None` on dismissal.                                                                                                                                                                                                                                                                                                             |
 | `host::input(prompt, value)`                                                                                   | `ui.input`                                   | A one-line text box pre-filled with `value`; `None` when dismissed. Same rules as `pick`.                                                                                                                                                                                                                                                                                                                                                   |
 | `host::input_multiline(prompt, value)`                                                                         | `ui.input-multiline`                         | A multi-line text box pre-filled with `value`; `None` when dismissed; Cmd/Ctrl+Enter confirms. Only from a command or event of a window.                                                                                                                                                                                                                                                                                                    |
+| `host::read_key()` → `Option<String>`                                                                          | `ui.read-key`                                | API 1.28: waits for the next key pressed in the calling window's focused editor and returns its DOM `KeyboardEvent.key` (`"a"`, `"Escape"`, `"ArrowUp"`, …), or `None` when the editor loses focus or the prompt closes. The editor does not handle the key; auto-repeat, IME composition and bare modifiers are ignored. Requires `events.input`; same window rules as `pick`, and waiting is outside the budget.                          |
 | `host::confirm(title, body)`                                                                                   | `ui.confirm`                                 | OK / Cancel; `true` on OK. Same rules as `pick`.                                                                                                                                                                                                                                                                                                                                                                                            |
 | `host::message(kind, title, body)`                                                                             | `ui.message`                                 | API 1.23: info, warning or error dialog with one OK button. OK / Escape succeeds; request or window cancellation returns an error. Same window and budget rules as `confirm`.                                                                                                                                                                                                                                                               |
 | `host::locale()`                                                                                               | `ui.locale`                                  | The IDE's UI language as a BCP 47 tag (`en`, `fr`, `zh-CN`); no capability. See _Translations_.                                                                                                                                                                                                                                                                                                                                             |
@@ -1534,6 +1590,7 @@ then run `openidea-plugin check`.
 | `host::start(cmd, project)` → `Child`                                                                          | `process.start`                              | API 1.3: `poll(max_bytes)`, `write(text)`, `close_stdin()`, `wait(timeout_ms)`, `kill()`; at most 8 handles; dropping one kills its process.                                                                                                                                                                                                                                                                                                |
 | `host::refresh_view(view)`                                                                                     | `views.refresh`                              | The view (or custom editors) render again; call it when the content changed.                                                                                                                                                                                                                                                                                                                                                                |
 | `host::reveal_view(view)`                                                                                      | `views.reveal`                               | Brings one of your declared `[[contributes.views]]` to the front in the calling window.                                                                                                                                                                                                                                                                                                                                                     |
+| `host::reveal_view_at(view, path, range)`                                                                      | `views.reveal-at`                            | API 1.28: opens a declared `popup = true` dialog anchored to `range` in `path` when that file's editor is visible in the invoking window (or moves it there if already open), falling back to the centred popup otherwise. Interactive window calls only.                                                                                                                                                                                   |
 | `host::set_view_badge(view, badge)`                                                                            | `views.set-badge`                            | API 1.21: sets (`Some`) or clears (`None`, `""`, `"0"`) the stripe badge of one of your declared `[[contributes.views]]` in the invoking window; no capability required. At most 4 characters (longer values fail with `Invalid`); numeric strings above 99 render as `"99+"`. Cleared on disable, reload, or uninstall, and follows _Show tool window badges_.                                                                             |
 | `host::post_view_message(view, text)`                                                                          | `views.post-message`                         | To the script of the view's `html` body.                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `host::open_terminal(title, program, args)`                                                                    | `views.open-terminal`                        | A terminal tab in the invoking window running the approved `process:<program>` in the project root: output that keeps coming, interactive sessions.                                                                                                                                                                                                                                                                                         |
@@ -1650,6 +1707,16 @@ For a large or growing file, `host::fs::read_range(path, offset, max)`
 same grants as `fs::read_bytes`. Each result includes the byte offset, the
 bytes read and the size of the opened file before reading. At or past EOF,
 the result has no bytes and its offset equals that size.
+
+For a large replacement (API 1.28), capture `host::fs::source_version_of(source)`
+before scanning and recheck its revision before showing the preview. Start
+`host::fs::begin_write(source, &version.revision, target)` only after confirmation.
+The source needs read access and the target needs write access. Pass the source
+path again to replace it or a path from `pick_file` for Save As. The session's
+`copy_range(offset, length)` copies original bytes on the host and `append(bytes)`
+adds up to 16 MiB at a time. `host::fs::commit(session)` publishes exactly that
+sequence. On `Error::Stale`, rescan before retrying. See the
+[private-dir fixture](../crates/ide-plugin/tests/fixtures/private-dir/src/lib.rs).
 
 ### Requests to a language server (API 1.9)
 
@@ -2224,6 +2291,8 @@ log/blame return empty lists and diff returns `None`.
 
 ### Events
 
+For semantic transitions in the focused editor, see [editor syntax context in API 1.27](#api-127).
+
 | Kind                     | Capability     | Delivered                                                                                                                                                  |
 | ------------------------ | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `document-changed`       | `events`       | API 1.6: a committed local edit as versioned UTF-16 replacements; `subscribe-paths` only, also needs `project.read` and `editor.read`                      |
@@ -2342,9 +2411,10 @@ register_plugin!(MyPlugin, run_configuration_completion);
   other options, quoted values and the arguments after `--` stay as they are.
 - **Limits.** The IDE asks while the user types (and on Ctrl+Space). Answer from what the plugin
   already knows, without starting a process per keystroke. It keeps the first 200 items, drops
-  items whose range is outside the text, and drops an answer slower than 300 ms or one for text
-  that has changed since. A configuration the plugin no longer provides for the project (its
-  program revoked, the plugin stopped) is not completed. A failure leaves the field as it is.
+  items whose range is outside the text or that insert more than 4 KiB, and drops an answer
+  slower than 300 ms or one for text that has changed since. A configuration the plugin no longer
+  provides for the project (its program revoked, the plugin stopped) is not completed. A failure
+  leaves the field as it is.
 
 ### Watching paths outside the project
 
@@ -2602,6 +2672,37 @@ string argument:
   opened via `host::open_url` go directly to the browser without invoking
   handlers.
 
+#### Open a link from another application
+
+An external tool can offer **Open in OpenIDEA** alongside a web link. Send a
+GET to the desktop built-in server on its configured loopback port (default
+`63342`), with one percent-encoded HTTPS URL and no credentials. For example
+
+```text
+http://127.0.0.1:63342/api/open-url?url=https%3A%2F%2Fcodeup.aliyun.com%2Fexample%2Fteam%2Fdemo%2Fchange%2F42
+```
+
+OpenIDEA asks for confirmation on every request that matches a handler,
+even for a link opened before. The dialog shows the full destination and
+lets the user choose a trusted local project and handler. **Cancel** has
+focus by default.
+
+To disable the endpoint for all projects, turn off **Allow external
+applications to open links** in **Settings → Build, Execution, Deployment
+→ Debugger → Built-in Server** and apply the change. This cancels pending
+prompts and returns HTTP 403 for subsequent valid requests. File links,
+previews and links clicked inside the IDE are unaffected.
+
+The same `urlHandlers` declaration,
+`when` condition and `url.handle:<host>` grant apply. Only the selected
+handler receives the full URL. It should return `unhandled` if the resource
+doesn't belong to that project.
+
+The server returns 200 when handled, 403 on cancellation, 404 if no handler
+accepts the link, 409 while another request is pending and 504 on timeout.
+It never redirects the browser. HEAD and recognized prefetch requests
+return 204 without prompting.
+
 ### Providers
 
 Declare what the plugin provides in the editor; only plugins whose
@@ -2675,9 +2776,11 @@ anywhere else, or to git's own files, disables it). A completion item's
 `kind` (`CompletionKind` in the SDK, a string in the WIT) picks its icon; it
 can be a `snippet` (`$1`, `${1:name}`, `$0`), match on `filter_text` instead
 of its label, and bring `additional_edits` elsewhere in the document (an
-import). A code action can leave `edits` empty and set `data`: its edits are
-then computed by `resolve_code_action` when the user picks it, under the
-command budget instead of the 50 ms. During resolution, `pick`, `pick_many`,
+import). An item whose `insert_text` is over 64 KiB or that brings more than 100 edits is
+left out, as is an inline suggestion over 64 KiB. A code action can leave
+`edits` empty and set `data`: its edits are then computed by
+`resolve_code_action` when the user picks it, under the command budget instead
+of the 50 ms. During resolution, `pick`, `pick_many`,
 `input` and `confirm` ask in the editor's window; waiting for an answer does
 not consume that budget. Dismissal returns `None` (or `false` for `confirm`):
 return `Error::Cancelled` or no edits to abandon the fix. Lazy plugin actions
@@ -3227,7 +3330,9 @@ path = "snippets/sql.json"
 `prefix` and `body` each accept a string or an array of strings (body lines
 join with newlines). Numbered `$1`, `${1:default}` and final `$0` placeholders
 use the existing linked live-template fields, in numeric tab order; `\$`
-escapes a literal dollar. They appear in completion, Tab expansion and
+escapes a literal dollar. VS Code's file, clipboard and date variables
+(`$TM_FILENAME_BASE`, `$CLIPBOARD`, `$CURRENT_YEAR`…) are filled in; other names
+and transforms stay as written. They appear in completion, Tab expansion and
 Settings › Editor › Live Templates, grouped by the plugin name and read-only.
 Disabling or removing the plugin removes them. Plugin locales translate
 `description`; prefixes and bodies remain code. Installation and
@@ -3295,15 +3400,16 @@ A setting-derived grant, `net:setting:<key>` (API 1.18), names a `string` settin
 the plugin's own schema instead of a host; `net.http:setting:<key>` is the same
 over plain HTTP. The key is checked at install like the other manifest checks, and
 the manifest declares `engines.openidea = "^1.18"`. When the user applies the
-setting's value in Settings, a dialog names the plugin, the setting and the host —
-which may be a bare host or a URL — and states plainly that a `net.http:` connection
+setting's value in Settings, separate bare hosts or HTTP(S) URLs with whitespace
+(spaces or newlines). An invalid item rejects the whole value. Each transport's
+dialog lists the distinct pending hosts and states plainly that a `net.http:` connection
 is unencrypted. **Deny is the default**: only an explicit approval materializes the
 host, which then behaves exactly like a `net:<host>` (or `net.http:<host>`) grant —
 all ports, no subdomains, `*` refused, redirects unchanged. A value that reaches the
 plugin any other way (a hand-edited settings file, a project settings file, a value
 written by the plugin itself) is not approved: the plugin's permissions show the host
-as pending with an **Approve** action. Changing the setting replaces the approval only
-after the user confirms it; clearing the setting removes it. The approved hosts are
+as pending with an **Approve** action. Reordering addresses or editing paths retains approvals.
+Removing a host drops its approval; adding it back requires new consent. The approved hosts are
 listed next to the `net:ask` ones and revocable. Unattended calls to a pending or
 revoked host return `denied` without a dialog, like `net:ask`; on remote hosts the
 approval is kept for the session only.
@@ -3834,6 +3940,17 @@ values (the body already uses the text colour, UI font and size):
 | `--openidea-change-added`, `--openidea-change-modified`, `--openidea-change-deleted`                              | API 1.10: the editor's VCS change markers                        |
 | `--openidea-font-ui`, `--openidea-font-mono`, `--openidea-font-size`                                              | Fonts (web fonts the IDE bundles are not available in the frame) |
 
+Every page of a web view, custom editor, web tab, overlay or dialog also gets
+`openidea.view`:
+
+| `openidea.view`  | What it does                                                                                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `geometry()`     | `{ view, window, devicePixelRatio }`: the frame's rectangle relative to the IDE window's content area and the window's screen rectangle, in CSS pixels |
+| `onGeometry(fn)` | Called with `geometry()` when the frame moves or resizes (dock/tab switches, splits, window resize, scrolling layout), at most once a frame            |
+
+The values are read-only and need no capability. Check `if (openidea.view)`
+when the page also runs in older hosts.
+
 Scripts get the same as `openidea.theme` (`{ dark, vars }`) and
 `openidea.onThemeChange(fn)`, for drawing on a canvas, say. Variables are only
 ever added.
@@ -4056,6 +4173,10 @@ web = "web/index.html"
 frames = ["https://play.example.com"]
 ```
 
+For local servers with dynamic ports, use `http://localhost:*` or
+`http://127.0.0.1:*` with the corresponding `net:localhost` or `net:127.0.0.1`
+capability. Wildcard ports are not supported for other origins.
+
 The HTML files under that page's directory are served with `frame-src` set to
 the declared origins whose capability the user granted (`frame-src 'none'`
 when none is), and are revalidated rather than cached, so declining or
@@ -4158,10 +4279,15 @@ plugin was disabled meanwhile), the overlay shows nothing.
 The page gets `openidea.overlay` (only an overlay's page has it), besides
 `postMessage` / `onMessage` to the plugin's code and the theme:
 
-| `openidea.overlay`                    | What it does                                                                                                                                        |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `get()`                               | `{ anchor, width, height }`: where the overlay is and its size, the declaration's until the page changes them                                       |
-| `place({ anchor?, width?, height? })` | Moves the overlay to another anchor and/or resizes it (sizes clamped to 40–800 and to the window); resolves with `get()`, rejects an unknown anchor |
+| `openidea.overlay`                            | What it does                                                                                                                                                                       |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `get()`                                       | `{ anchor, width, height }`, plus `x` and `y` for a `custom` anchor: where the overlay is and its size, the declaration's until the page changes them                              |
+| `place({ anchor?, x?, y?, width?, height? })` | Moves the overlay to another anchor or `custom` window coordinates and/or resizes it (sizes clamped to 40–800 and to the window); resolves with `get()`, rejects an unknown anchor |
+
+`anchor = "custom"` places the overlay with its top-left corner at `(x, y)` in
+window CSS pixels, so a page can open a panel beside a control instead of at
+one of the nine anchors. `place({ x, y })` also switches to a custom position;
+`place({ anchor })` with a named anchor clears `x` and `y`.
 
 The placement lasts while the overlay is shown; the next time `when` holds it
 starts again from the declaration. To fit a picture, the page measures it and
@@ -4363,6 +4489,14 @@ Everywhere: the title heads the popup instead of a title bar, and a click outsid
 it or switching to another window closes it as well (with the same `closed`
 event). Leave it off for a dialog that holds input the user shouldn't lose to a
 stray click.
+
+With API 1.28, `host::reveal_view_at("preview", path, range)` (`views.reveal-at`)
+opens a `popup = true` dialog anchored to `range` in `path` when that file's
+editor is visible in the invoking window (or moves it there if already open),
+falling back to the centred popup when the editor is not shown or `range` is out
+of bounds. A dialog's page can also adjust its size to fit its content with
+`openidea.dialog.resize({ width?, height? })`, which clamps to the dialog's
+bounds and resolves with `{ width, height }`.
 
 With API 1.24, `modeless = true` declares a persistent dialog that keeps the
 workbench interactive and does not take keyboard focus when it opens. A background
@@ -5023,9 +5157,29 @@ With `engines.openidea = "^1.26"`, `[contributes.settings]` also accepts
 **Settings › Tools** while keeping its child `pages`, stored values, project
 scope, search keywords and `host::open_settings` working as before.
 
+#### Settings actions (API 1.28)
+
+With `engines.openidea = "^1.28"`, add actions directly to the single-schema
+page under the plugin node. Each command must appear in `[[contributes.commands]]`.
+
+```toml
+[[contributes.settings.actions]]
+title = "Check context"
+command = "check-context"
+key = "context"
+```
+
+The optional `key` names a top-level property of this page's schema. The
+button sits beside that field and follows its visibility. Omit `key` to
+place the button below the fields. Both placements use the same
+[apply and command behavior](#multiple-pages-groups-lists-and-tables-api-13)
+and count toward the limit of 32 actions per page. API 1.28 also supports
+`key` on `[[contributes.settings.pages.actions]]`. See the
+[working example](../crates/ide-plugin/tests/fixtures/mcp-visibility/plugin.toml).
+
 #### Multiple pages, groups, lists and tables (API 1.3)
 
-Require `engines.openidea = "^1.3"` when using pages, groups, arrays or actions.
+Require `engines.openidea = "^1.3"` when using pages, groups, arrays or page footer actions.
 The single `schema` form above remains supported; do not combine it with `pages`.
 
 ```toml

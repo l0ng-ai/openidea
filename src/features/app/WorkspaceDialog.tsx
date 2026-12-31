@@ -11,7 +11,7 @@ import {
 import { choosePath, choosePaths } from "@/platform/choosePath";
 import { useRemote } from "@/platform/remote";
 import { ask } from "@/workbench/messages";
-import { openRemoteProject } from "@/workbench/projectWindow";
+import { openRemoteProject, requestProjectWindow } from "@/workbench/projectWindow";
 import { confirmProjectTrust } from "@/platform/projectTrust";
 import { basename, dirname, useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
@@ -188,7 +188,7 @@ function WorkspaceDialog({ mode, onClose }: { mode: "create" | "manage"; onClose
         const remote = useRemote.getState().session;
         if (remote) await openRemoteProject(remote.target, root);
         // Its window comes to the front without the question where to open it.
-        else if (!open || (await call(commands.windowOpenProject(root, false, [], false))).kind !== "focused")
+        else if (!open || (await requestProjectWindow(root, false)).kind !== "focused")
           await openProjectWithPolicy(root);
       } else {
         if (!(await confirmAdded(included, workspace?.projects ?? []))) return;

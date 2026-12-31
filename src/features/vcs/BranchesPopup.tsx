@@ -25,6 +25,7 @@ import {
   T,
 } from "@/ui";
 import { useRowHeight } from "@/ui/density";
+import { treeRowInset } from "@/ui/TreeRowBody";
 import { isGitActionArgument, useGitBranchActions } from "@/workbench/gitActions";
 import type { PopupAnchor } from "@/ui/Popup";
 import { isSubmenuAim, type MenuPointer } from "@/ui/menuAim";
@@ -40,6 +41,7 @@ import {
 } from "./branches";
 import { extensionPopupActions, useBranchWidgetExtensions } from "./branchWidgetExtensions";
 import { branchMenu, commonBranchMenu, inRepo, tagMenu } from "./branchMenu";
+import { branchNameOfRow, copySelectedBranchNames, isCopyBranchShortcut, textSelectedIn } from "./copyBranchName";
 import { recentBranches, configuredRemoteNames, toggleFavoriteBranch, useFavoriteBranchesOf } from "./branchOps";
 import { gitBranchPopupActions } from "./gitPluginActions";
 import { inProgress, type InProgress } from "./operations";
@@ -323,6 +325,16 @@ function rowElement(list: HTMLElement | null, key: string): HTMLElement | null {
   return el ? ((el.closest('[role="option"]') as HTMLElement | null) ?? el) : null;
 }
 
+/** ⌘C / Ctrl+C on a hovered or keyboard-active branch row copies its name; selected search text keeps native copy. */
+function copyRowShortcut(e: KeyboardEvent, row: { type: string; branch?: { name: string } } | undefined): boolean {
+  if (!isCopyBranchShortcut(e) || textSelectedIn(e.target)) return false;
+  const name = branchNameOfRow(row);
+  if (!name) return false;
+  e.preventDefault();
+  copySelectedBranchNames(name);
+  return true;
+}
+
 /** Caret at the end (→ opens) / start (← closes) of the search field. */
 const caretAt = (e: KeyboardEvent, where: "start" | "end") => {
   const input = e.target as HTMLInputElement;
@@ -446,8 +458,9 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
     [tagTarget, repoHasTags, tags],
   );
   useEffect(() => {
-    if (live) void loadBranches().catch(() => undefined);
-  }, [root, live]);
+    // A phone reuses the list read for the same refs: it is large for its link.
+    if (live) void loadBranches(!phone).catch(() => undefined);
+  }, [root, live, phone]);
   useEffect(() => {
     if (!root || live || fallback) return;
     let active = true;
@@ -539,6 +552,7 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
       run("vcs.newBranch");
       return;
     }
+    if (copyRowShortcut(e, rows[activeIndex])) return;
     if (e.key === "Enter") {
       e.preventDefault();
       activate(activeIndex);
@@ -932,6 +946,7 @@ function MultiRepoPanel({
       void executeAction("vcs.newBranch", sync ? { repos: roots } : undefined);
       return;
     }
+    if (copyRowShortcut(e, rows[activeIndex])) return;
     if (e.key === "Enter") {
       e.preventDefault();
       activate(activeIndex);
@@ -1065,8 +1080,11 @@ function MultiRepoPanel({
 }
 
 function branchIndent(depth: number) {
-  // Leave room for the row controls while keeping each deeper level indented.
-  return depth ? { paddingInlineStart: `min(${depth * INDENT}px, ${(30 * depth) / (depth + 3)}%)` } : undefined;
+  if (!depth) return;
+  // A folder's chevron hangs one column before its icon. Reserve that column
+  // for every sibling, still leaving room for the controls in a narrow popup.
+  const columns = depth + 1;
+  return { paddingInlineStart: treeRowInset(depth, INDENT, `${(30 * columns) / (columns + 3)}%`, INDENT) };
 }
 
 function RepoRowView({

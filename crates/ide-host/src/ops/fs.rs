@@ -1,7 +1,7 @@
 use super::Channel;
 use crate::{Host, Project};
 use ide_command::command;
-use ide_core::{CancellationToken, IdeError, IdeResult, IpcBytes, RequestId, TextChange};
+use ide_core::{CancellationToken, IdeError, IdeResult, IpcBytes, IpcPath, RequestId, TextChange};
 use ide_vfs::FileEntry;
 use ide_workspace::DeletionUndo;
 use serde::{Deserialize, Serialize};
@@ -284,16 +284,60 @@ impl DirFilter {
 pub async fn fs_read_dir(host: &Host, window: &str, path: PathBuf) -> IdeResult<Vec<FileEntry>> {
     // Runs on the blocking pool: on a network share (`\\wsl.localhost`) every stat is slow.
     let project = host.project(window);
-    host.blocking(move || {
-        let Ok(p) = project else { return ide_vfs::read_dir(&path, &[]) };
-        let (root, excludes) = dir_excludes_for(&p, &path);
-        if root != p.root {
-            // An external member is outside the primary watcher but still has its own exclusion root.
-            return ide_vfs::read_dir_in(&path, &root, &excludes);
-        }
-        p.watcher.read_dir(&path, &excludes)
-    })
-    .await
+    host.blocking(move || read_project_dir(project.ok().as_deref(), &path)).await
+}
+
+fn read_project_dir(project: Option<&Project>, path: &Path) -> IdeResult<Vec<FileEntry>> {
+    let Some(p) = project else { return ide_vfs::read_dir(path, &[]) };
+    let (root, excludes) = dir_excludes_for(p, path);
+    if root != p.root {
+        // An external member is outside the primary watcher but still has its own exclusion root.
+        return ide_vfs::read_dir_in(path, &root, &excludes);
+    }
+    p.watcher.read_dir(path, &excludes)
+}
+
+/// The files below `root` with one of `extensions` (no dot, any case), nearest folders first, as a
+/// walk with [`fs_read_dir`] finds them but in one request: over a remote connection each folder
+/// is a round trip. Skips excluded folders, folders named in `skip` and those starting with a dot;
+/// git-ignored files are included.
+#[command(trust = always)]
+pub async fn fs_find_by_extension(
+    host: &Host,
+    window: &str,
+    root: PathBuf,
+    extensions: Vec<String>,
+    skip: Vec<String>,
+    request: RequestId,
+) -> IdeResult<Vec<IpcPath>> {
+    let project = host.project(window);
+    let cancel = host.begin_request(request);
+    let result = host
+        .blocking(move || {
+            let project = project.ok();
+            let mut found = Vec::new();
+            let mut queue = std::collections::VecDeque::from([root]);
+            while let Some(dir) = queue.pop_front() {
+                if cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+                for entry in read_project_dir(project.as_deref(), &dir)? {
+                    if entry.kind == ide_vfs::EntryKind::Dir {
+                        if !entry.excluded && !entry.name.starts_with('.') && !skip.contains(&entry.name) {
+                            queue.push_back(entry.path.into());
+                        }
+                    } else if let Some((_, extension)) = entry.name.rsplit_once('.')
+                        && extensions.iter().any(|e| e.eq_ignore_ascii_case(extension))
+                    {
+                        found.push(entry.path);
+                    }
+                }
+            }
+            Ok(found)
+        })
+        .await;
+    host.end_request(request);
+    result
 }
 
 /// Reload from Disk: what changed at or below `paths` without the file watcher hearing of it
@@ -490,7 +534,11 @@ pub async fn fs_delete_many(
                 results.push(None);
                 let Some((repos, backends)) = &roots else { continue };
                 if let Some(backend) = crate::project::backend_for(backends, repos, &path) {
-                    let _ = backend.files_deleted(&deleted);
+                    // Subversion schedules the deletion in the frontend confirmation (`vcs_stage`),
+                    // like its additions; only the other systems record it here.
+                    if super::svn::as_svn(backend.as_ref()).is_none() {
+                        let _ = backend.files_deleted(&deleted);
+                    }
                 } else if let Some(repo) = repos.for_path(&path) {
                     by_repo.entry(repo.root().to_owned()).or_default().extend(deleted);
                 }
@@ -545,7 +593,15 @@ fn delete_recorded(
 ) -> IdeResult<DeletionUndo> {
     let (undo, paths) = delete_item(project, path, undoable, permanently)?;
     if let Some(p) = project {
-        let _ = p.with_backend_of(path, |r| r.files_deleted(&paths));
+        let result = p.with_backend_of(path, |backend| match super::svn::as_svn(backend) {
+            // New SVN paths and deletions go through the same frontend confirmation as Git's;
+            // scheduling the deletion here made Cancel keep it scheduled.
+            Some(_) => Ok(()),
+            None => backend.files_deleted(&paths),
+        });
+        if let Err(e) = result {
+            tracing::debug!("vcs files_deleted for {}: {e}", path.display());
+        }
     }
     Ok(undo)
 }
@@ -910,13 +966,13 @@ pub(crate) fn inside_any_root(path: &Path, roots: &[PathBuf]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        CopyProgress, FileLinesQuery, copy_entry, copy_items, fs_canonicalize, fs_read_file_lines,
-        fs_replace_file_bytes, inside_any_root, window_project,
+        CopyProgress, FileLinesQuery, copy_entry, copy_items, fs_canonicalize, fs_find_by_extension,
+        fs_read_file_lines, fs_read_text, fs_read_texts, fs_replace_file_bytes, inside_any_root, window_project,
     };
     use crate::ops::Channel;
     use crate::{Host, HostConfig};
     use ide_core::error::ErrorKind;
-    use ide_core::{CancellationToken, Pos, Range, TextEdit};
+    use ide_core::{CancellationToken, Pos, Range, RequestId, TextEdit};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -928,6 +984,22 @@ mod tests {
         assert!(!inside_any_root(Path::new("/work/app2/spec.pdf"), &roots));
         assert!(!inside_any_root(Path::new("/home/me/.ssh/id_rsa"), &roots));
         assert!(!inside_any_root(Path::new("/work/spec.pdf"), &[]));
+    }
+
+    #[tokio::test]
+    async fn finds_files_by_extension_nearest_folders_first_and_skips_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        for file in ["src/deep/B.csproj", "src/A.CSPROJ", "App.sln", "bin/C.csproj", ".hidden/D.csproj", "src/a.cs"] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        let extensions = vec!["csproj".to_owned(), "sln".to_owned()];
+        let found = fs_find_by_extension(&host, "main", root.clone(), extensions, vec!["bin".to_owned()], RequestId(1));
+        let found: Vec<PathBuf> = found.await.unwrap().into_iter().map(Into::into).collect();
+        assert_eq!(found, ["App.sln", "src/A.CSPROJ", "src/deep/B.csproj"].map(|f| root.join(f)));
     }
 
     #[tokio::test]
@@ -1193,6 +1265,88 @@ mod tests {
         let error = fs_read_file_lines(&host, "main", request, files).await.unwrap_err();
         assert!(matches!(error.kind, ErrorKind::Cancelled));
     }
+
+    /// Rewrites `path` with same-length `text` and restores its old mtime, so a stat-stamped cache
+    /// still sees the old stamp and only an invalidation makes the new text visible.
+    fn rewrite_keeping_stamp(path: &Path, text: &str) {
+        let old = std::fs::metadata(path).unwrap().modified().unwrap();
+        std::fs::write(path, text).unwrap();
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(old).unwrap();
+    }
+
+    #[tokio::test]
+    async fn fs_read_text_and_read_texts_use_the_closed_file_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        // Outside the project folder, so the project watcher does not invalidate it meanwhile.
+        let file = base.join("shared.py");
+        std::fs::write(&file, "aaaa").unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.open_project("main", &root).unwrap();
+
+        assert_eq!(fs_read_text(&host, "main", file.clone()).await.unwrap(), "aaaa");
+        rewrite_keeping_stamp(&file, "bbbb");
+        assert_eq!(fs_read_text(&host, "main", file.clone()).await.unwrap(), "aaaa");
+        assert_eq!(fs_read_texts(&host, "main", vec![file.clone()]).await.unwrap(), vec![Some("aaaa".to_owned())]);
+
+        // A change reported by the watcher (as fs_replace_file_bytes does) invalidates the cache.
+        host.project("main").unwrap().documents.on_disk_changed(std::slice::from_ref(&file));
+        assert_eq!(fs_read_texts(&host, "main", vec![file.clone()]).await.unwrap(), vec![Some("bbbb".to_owned())]);
+
+        // A changed length or mtime reloads the file.
+        std::fs::write(&file, "changed text\n").unwrap();
+        assert_eq!(fs_read_text(&host, "main", file).await.unwrap(), "changed text\n");
+    }
+
+    #[tokio::test]
+    async fn fs_read_text_prefers_an_open_buffer_over_the_closed_file_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("open.py");
+        std::fs::write(&path, "disk\n").unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        assert_eq!(fs_read_text(&host, "main", path.clone()).await.unwrap(), "disk\n");
+
+        let info = crate::ops::doc::doc_open(&host, "main", path.clone()).await.unwrap();
+        project
+            .documents
+            .apply_edits(
+                info.id,
+                &[TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(0, 4)), new_text: "unsaved".into() }],
+            )
+            .unwrap();
+        assert_eq!(fs_read_text(&host, "main", path.clone()).await.unwrap(), "unsaved\n");
+        assert_eq!(fs_read_texts(&host, "main", vec![path.clone()]).await.unwrap(), vec![Some("unsaved\n".to_owned())]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "disk\n");
+    }
+
+    #[tokio::test]
+    async fn switching_projects_starts_with_a_fresh_closed_file_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let first = base.join("first");
+        let second = base.join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let file = base.join("shared.py");
+        std::fs::write(&file, "aaaa").unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.open_project("main", &first).unwrap();
+        assert_eq!(fs_read_text(&host, "main", file.clone()).await.unwrap(), "aaaa");
+        rewrite_keeping_stamp(&file, "bbbb");
+        assert_eq!(fs_read_text(&host, "main", file.clone()).await.unwrap(), "aaaa");
+
+        host.open_project("main", &second).unwrap();
+        assert_eq!(fs_read_text(&host, "main", file).await.unwrap(), "bbbb");
+    }
 }
 
 ide_command::domain!(
@@ -1208,6 +1362,7 @@ ide_command::domain!(
     fs_delete_with_undo,
     fs_diff_texts,
     fs_entry_kind,
+    fs_find_by_extension,
     fs_find_package_dir,
     fs_has_trash,
     fs_read_dir,

@@ -4,7 +4,7 @@
  * imports here, so a file is parsed once however often the project's routes are put together.
  */
 import type { SyntaxNode } from "@lezer/common";
-import { parser } from "@lezer/go";
+import { parser } from "@/editor/core/cm/go/parser";
 
 export interface GoSource {
   path: string;
@@ -37,6 +37,8 @@ export interface Func {
   receiver: string | null;
   literal: boolean;
   params: Variable[];
+  /** The last parameter takes any number of arguments: `paths ...string`. */
+  variadic: boolean;
   results: (TypeRef | null)[];
   returns: Expr[][];
 }
@@ -45,6 +47,8 @@ export interface Call {
   kind: "call";
   fn: Expr;
   args: Expr[];
+  /** The last argument is a list handed on whole: `register(mux, paths...)`. */
+  spread: boolean;
   offset: number;
   /** The function the call is made in; null for a package variable's value. */
   within: Func | null;
@@ -64,8 +68,8 @@ export type Expr =
   | { kind: "func"; func: Func }
   /** The `index`th result of a call. */
   | { kind: "result"; of: Expr; index: number }
-  /** An element of a collection being ranged over. */
-  | { kind: "element"; of: Expr }
+  /** An element of a collection being ranged over, or its index or key. */
+  | { kind: "element"; of: Expr; index: boolean }
   | { kind: "unknown" }
   | Call;
 
@@ -284,6 +288,7 @@ class Reader {
       receiver: receiver[0]?.type?.name ?? null,
       literal: node.name === "FunctionLiteral",
       params: [],
+      variadic: !!lists[0]?.getChildren("Parameter").at(-1)?.getChild("..."),
       results: [],
       returns: [],
     };
@@ -369,8 +374,9 @@ class Reader {
       const [of = UNKNOWN] = children(node)
         .filter((child) => EXPRESSIONS.has(child.name))
         .map((child) => this.readExpr(child, scope));
-      for (const name of node.getChildren("DefName"))
-        scope.declare(this.textOf(name), { type: null, values: [{ kind: "element", of }] });
+      node.getChildren("DefName").forEach((name, i) => {
+        scope.declare(this.textOf(name), { type: null, values: [{ kind: "element", of, index: i === 0 }] });
+      });
     } else if (node.name === "ReturnStatement") {
       const values = this.readExprs(children(node), scope);
       const named = values.length ? [] : (this.resultNames.get(func) ?? []);
@@ -444,6 +450,7 @@ class Reader {
         return node.getChild("DerefOp") ? value : UNKNOWN;
       }
       case "TypeAssertion":
+      case "ParameterizedExpr":
         return node.firstChild ? this.readExpr(node.firstChild, scope) : UNKNOWN;
       case "BinaryExp": {
         const [left, operator, right] = children(node).filter((child) => !child.name.endsWith("Comment"));
@@ -496,6 +503,7 @@ class Reader {
       kind: "call",
       fn,
       args: this.readExprs(children(list), scope),
+      spread: !!list.getChild("..."),
       offset: node.from,
       within: this.within,
     };
@@ -525,19 +533,20 @@ class Reader {
   }
 }
 
-/**
- * `text` in a form the grammar reads, each node at the same offsets: it knows no `for range ch`,
- * and no end of statement after `true` and `false`, and loses track of the code that follows.
- */
-const parseable = (text: string) =>
-  text
-    .replace(/^\uFEFF/, " ")
-    .replace(/\bfor(\s+)range\b/g, "for$1     ")
-    .replace(/\btrue\b/g, "tru_")
-    .replace(/\bfalse\b/g, "fals_");
+// Keep source offsets intact when skipping the byte order mark.
+const parseable = (text: string) => text.replace(/^\uFEFF/, " ");
 
 /** Takes the `return` statements of an expression that has none of its own. */
-const NOWHERE: Func = { dir: "", name: "", receiver: null, literal: true, params: [], results: [], returns: [] };
+const NOWHERE: Func = {
+  dir: "",
+  name: "",
+  receiver: null,
+  literal: true,
+  params: [],
+  variadic: false,
+  results: [],
+  returns: [],
+};
 
 function children(node: SyntaxNode): SyntaxNode[] {
   const nodes: SyntaxNode[] = [];

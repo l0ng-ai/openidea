@@ -21,9 +21,12 @@ import {
   maybeEditorService,
   notifications,
   provideEditorService,
+  runConfigTypes,
+  useRunConfigTypes,
   type EditorInput,
   type EditorService,
   type OpenOptions,
+  type RunConfigTypeContribution,
 } from "@/workbench/contributions";
 import { recordNotification, useNotifications, type NotificationLevel } from "@/workbench/notificationStore";
 import { cancelTask, describeMirroredTask, mirrorTasks, useTasks, type MirroredTask } from "@/workbench/tasks";
@@ -31,6 +34,8 @@ import { cancelTask, describeMirroredTask, mirrorTasks, useTasks, type MirroredT
 const SETTINGS_PREFIX = "settings-";
 const REQUEST_ACTIONS = "openidea://settings/request-actions";
 const ACTIONS = "openidea://settings/actions";
+const REQUEST_RUN_TYPES = "openidea://settings/request-run-types";
+const RUN_TYPES = "openidea://settings/run-types";
 const EXEC = "openidea://settings/exec";
 const OPEN_FILE = "openidea://settings/open-file";
 const OPEN_INPUT = "openidea://settings/open-input";
@@ -197,6 +202,15 @@ async function openInputInParent(input: EditorInput, options?: OpenOptions): Pro
   if (options?.focus !== false) await focusCurrentWindow();
 }
 
+export type RunTypeInfo = Pick<RunConfigTypeContribution, "id" | "label" | "icon">;
+
+/** The standalone Settings window does not activate Run or load its configuration forms. */
+export function listenRunConfigTypes(onTypes: (types: RunTypeInfo[]) => void) {
+  const parent = settingsWindowParent();
+  if (!parent) return;
+  return listen(RUN_TYPES, onTypes, () => void emitTo(parent, REQUEST_RUN_TYPES, null).catch(() => {}));
+}
+
 /** Project window side: serves the action list, runs forwarded actions, and opens requested editors. */
 export function installSettingsHost(): () => void {
   const label = currentLabel();
@@ -205,12 +219,22 @@ export function installSettingsHost(): () => void {
   const mirrored = `${target}:`;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const send = () => void emitTo(target, ACTIONS, describeActions()).catch(() => {});
+  const sendRunTypes = () => {
+    const types = runConfigTypes().map(({ id, label, icon }) => ({ id, label, icon }));
+    void emitTo(target, RUN_TYPES, types).catch(() => {});
+  };
+  let offRunTypes: (() => void) | undefined;
   const schedule = () => {
     clearTimeout(timer);
     timer = setTimeout(send, 100);
   };
   const disposers = [
     listen<null>(REQUEST_ACTIONS, send),
+    listen<null>(REQUEST_RUN_TYPES, () => {
+      offRunTypes ??= useRunConfigTypes.subscribe(sendRunTypes);
+      sendRunTypes();
+    }),
+    () => offRunTypes?.(),
     listen<{ id: string; arg?: unknown }>(EXEC, ({ id, arg }) => void executeAction(id, arg)),
     // The settings window has no Notifications tool window, so its balloons belong to this history.
     listen<ForwardedNotification>(NOTIFY, (n) => void recordNotification(n)),

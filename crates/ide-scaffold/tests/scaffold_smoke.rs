@@ -81,6 +81,7 @@ smoke! {
     android: "android", [], ["./gradlew", "-q", "assembleDebug"];
     ktor: "ktor", [], ["./gradlew", "-q", "compileKotlin"];
     spring_boot: "spring-boot", [("type", "maven-project"), ("language", "java"), ("dependencies", "web")], ["./mvnw", "-q", "compile"];
+    maven_archetype: "maven-archetype", [("archetype", "org.apache.maven.archetypes:maven-archetype-quickstart:1.5")], ["mvn", "-q", "compile"];
     quarkus: "quarkus", [("dependencies", "io.quarkus:quarkus-rest")], ["./mvnw", "-q", "compile"];
     micronaut: "micronaut", [("type", "DEFAULT"), ("lang", "JAVA"), ("build", "GRADLE"), ("test", "JUNIT")], ["./gradlew", "-q", "compileJava"];
     scala: "scala", [], ["sbt", "compile"];
@@ -133,6 +134,18 @@ smoke! {
     haskell: "haskell", [], ["cabal", "build"];
     openidea_plugin_theme: "openidea-plugin", [("template", "theme")], ["openidea-plugin", "check", "."];
     openidea_plugin_language: "openidea-plugin", [("template", "language"), ("id", "acme.smoke")], ["openidea-plugin", "check", "."];
+}
+
+/// The service must offer YAML in its metadata as well as accept it when creating the project.
+#[test]
+#[ignore]
+fn spring_boot_yaml() {
+    let fields = ide_scaffold::options("spring-boot", &Default::default(), &CancellationToken::new()).unwrap();
+    let format = fields.iter().find(|f| f.id == "configurationFileFormat").expect("configuration format");
+    let ide_scaffold::FieldKind::Choice { options, .. } = &format.kind else { panic!() };
+    assert!(options.iter().any(|option| option.value == "yaml"));
+    let (_tmp, dir) = create_project("spring-boot", false, &[("configurationFileFormat", "yaml")]);
+    assert!(dir.join("src/main/resources/application.yaml").is_file());
 }
 
 /// Add New Project of a solution: the project alone, without a solution or `.gitignore` of its own.

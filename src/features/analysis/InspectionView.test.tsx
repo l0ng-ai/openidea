@@ -1,9 +1,22 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Diagnostic } from "@/platform/ipc";
 import { resetInspection, useInspection } from "./inspect";
 import { InspectionHeaderActions, InspectionView } from "./InspectionView";
 import { useInspectionOptions } from "./inspectionOptions";
+
+const treeRenders = vi.hoisted(() => ({ n: 0 }));
+vi.mock("@/ui", async (original) => {
+  const real = await original<typeof import("@/ui")>();
+  const Tree = real.Tree;
+  return {
+    ...real,
+    Tree: (props: Parameters<typeof Tree>[0]) => {
+      treeRenders.n++;
+      return Tree(props);
+    },
+  };
+});
 
 const diag = (line: number, code: string): Diagnostic => ({
   range: { start: { line, col: 0 }, end: { line, col: 4 } },
@@ -167,5 +180,27 @@ describe("InspectionView", () => {
     expect(screen.getByRole("status").textContent).toBe(
       "Project (*.ts): 2 problems in 3 files, 1 without a language server, 1 failed",
     );
+  });
+
+  it("updates the status line without re-rendering the results tree when only done changes", () => {
+    act(() =>
+      useInspection.setState({
+        running: true,
+        total: 4,
+        done: 1,
+        scopeLabel: "Project",
+        files: new Map([["/p/a.ts", { path: "/p/a.ts", relPath: "a.ts", diagnostics: [diag(0, "2304")] }]]),
+      }),
+    );
+    treeRenders.n = 0;
+    render(<InspectionView />);
+    expect(screen.getByRole("status").textContent).toBe("Inspecting Project… 1/4 files");
+    expect(screen.getByText("2304 at 0")).toBeVisible();
+    const renders = treeRenders.n;
+    expect(renders).toBeGreaterThan(0);
+
+    act(() => useInspection.setState({ done: 2 }));
+    expect(screen.getByRole("status").textContent).toBe("Inspecting Project… 2/4 files");
+    expect(treeRenders.n).toBe(renders);
   });
 });

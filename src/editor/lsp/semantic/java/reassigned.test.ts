@@ -25,6 +25,21 @@ describe("Java reassigned locals and parameters", () => {
     ).toEqual(["total@2", "total@3", "total@4"]);
   });
 
+  it("recognizes an initializer after array dimensions on the name, per declarator", () => {
+    expect(
+      underlined(`void m() {
+  int samples[] = {1}, once[];
+  samples = new int[]{3};
+  once = samples;
+  once[0]++;
+}`),
+    ).toEqual(["samples@2", "samples@3", "samples@4"]);
+  });
+
+  it("counts an initializer separated from the name by a comment", () => {
+    expect(underlined("void m() { int count /* initial */ = 1; count++; }")).toEqual(["count@1", "count@1"]);
+  });
+
   it("leaves locals assigned once alone, including a late or branch-exclusive assignment", () => {
     expect(
       underlined(`void m(boolean c, int k) {

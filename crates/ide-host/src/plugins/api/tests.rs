@@ -331,6 +331,44 @@ fn storage_quota_counts_utf8_keys_and_values_and_preserves_data_on_failure() {
 }
 
 #[test]
+fn storage_get_caches_small_entries_and_updates_on_write_delete_and_invalidate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let api = api(tmp.path(), Arc::default());
+
+    // Missing key is cached as None; writing a small value updates the cache immediately.
+    assert_eq!(api.storage_get("missing").unwrap(), None);
+    api.storage_set("lang", Some("en".into())).unwrap();
+    let storage_dir = api.shared.storage_dir(api.id());
+    assert_eq!(api.storage_get("lang").unwrap().as_deref(), Some("en"));
+
+    // Remove the on-disk file behind the cache's back to prove cached reads skip the filesystem.
+    for entry in std::fs::read_dir(&storage_dir).unwrap().flatten() {
+        std::fs::remove_file(entry.path()).unwrap();
+    }
+    assert_eq!(api.storage_get("lang").unwrap().as_deref(), Some("en"));
+
+    // Updating a small key refreshes both disk and cache; deleting caches None.
+    api.storage_set("lang", Some("fr".into())).unwrap();
+    assert_eq!(api.storage_get("lang").unwrap().as_deref(), Some("fr"));
+    api.storage_set("lang", None).unwrap();
+    assert_eq!(api.storage_get("lang").unwrap(), None);
+
+    // Entries larger than MAX_CACHED_STORAGE_VALUE_BYTES bypass the cache and evict prior small values.
+    api.storage_set("blob", Some("small".into())).unwrap();
+    assert_eq!(api.storage_get("blob").unwrap().as_deref(), Some("small"));
+    let large = "x".repeat(MAX_CACHED_STORAGE_VALUE_BYTES + 1);
+    api.storage_set("blob", Some(large.clone())).unwrap();
+    assert!(!api.shared.storage_cache.lock().get(api.id()).unwrap().entries.contains_key("blob"));
+    assert_eq!(api.storage_get("blob").unwrap().as_deref(), Some(large.as_str()));
+
+    // Invalidation clears cached entries (used on plugin uninstall).
+    api.storage_set("lang", Some("de".into())).unwrap();
+    api.shared.invalidate_plugin_caches(api.id());
+    assert!(api.shared.storage_cache.lock().get(api.id()).unwrap().entries.is_empty());
+    assert_eq!(api.storage_get("lang").unwrap().as_deref(), Some("de"));
+}
+
+#[test]
 fn settings_get_caches_schema_by_ui_revision_and_uses_single_key_lookup() {
     use std::sync::atomic::AtomicUsize;
 
@@ -808,6 +846,29 @@ fn run_process_returns_output_when_descendant_holds_pipe() {
     assert_eq!(out.status, Some(0));
     assert_eq!(out.stdout.trim(), "done");
     assert!(started.elapsed() < Duration::from_secs(4));
+}
+
+/// Only new variables may be added: the IDE's own PAC proxy must not take a proxy's name.
+#[cfg(unix)]
+#[test]
+fn a_process_call_may_name_a_proxy_over_the_pac_forwarder() {
+    use ide_core::proxy_settings::{ProxyMode, ProxySettings, set_proxy};
+    let _alone = crate::shell_env::tests::PROXY.lock();
+    crate::shell_env::tests::use_forwarder();
+    let tmp = tempfile::tempdir().unwrap();
+    let run = || {
+        let mut cmd = shell("echo $HTTPS_PROXY $https_proxy");
+        cmd.env = vec![("HTTPS_PROXY".into(), "http://mine:1".into())];
+        shell_api(tmp.path()).run_process(cmd, None, None, &CancellationToken::new(), Duration::from_secs(5))
+    };
+    // The user's manual proxy is not the plugin's to replace.
+    set_proxy(ProxySettings { mode: ProxyMode::Manual, host: "manual".into(), ..Default::default() });
+    let refused = run();
+    set_proxy(ProxySettings::default());
+    assert!(matches!(&refused, Err(HostError::Invalid(why)) if why.contains("already exists")), "{refused:?}");
+    if !ide_core::proxy_settings::PROXY_ENV.iter().any(|n| ide_core::process::host_var_os(n).is_some()) {
+        assert_eq!(run().unwrap().stdout, "http://mine:1\n");
+    }
 }
 
 #[cfg(unix)]

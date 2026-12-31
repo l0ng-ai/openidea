@@ -101,6 +101,16 @@ pub(crate) fn read(path: &Path) -> std::io::Result<Vec<Value>> {
     Ok(text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
 }
 
+/// The `[input, cached, output]` tokens the transcript at `path` says the session has used. Claude
+/// Code (2.1.277 and later) writes them when it ends by itself, as in a terminal, and a process
+/// that resumes the session counts on from the last ones. A killed process writes none.
+pub(super) fn saved_tokens(path: &Path) -> Option<[u64; 3]> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut lines = text.lines().rev().filter(|l| l.contains("cost-state"));
+    let saved = lines.find_map(|l| serde_json::from_str::<Value>(l).ok().filter(|e| kind(e) == "cost-state"))?;
+    Some(super::translate::model_tokens(saved.get("modelUsage")?.as_object()?))
+}
+
 fn uuid(e: &Value) -> Option<&str> {
     e.get("uuid").and_then(Value::as_str)
 }
@@ -278,6 +288,27 @@ mod tests {
 
     fn assistant(id: &str, parent: &str, content: Value) -> Value {
         json!({"type": "assistant", "uuid": id, "parentUuid": parent, "message": {"role": "assistant", "content": content}})
+    }
+
+    #[test]
+    fn the_last_saved_totals_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        let saved = |lines: &[Value]| {
+            std::fs::write(&path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+            saved_tokens(&path)
+        };
+        let totals = |input: u32| {
+            json!({"type": "cost-state", "sessionId": "s1", "totalCostUSD": 1.5, "modelUsage": {
+                "a": {"inputTokens": input, "cacheReadInputTokens": 20, "cacheCreationInputTokens": 3, "outputTokens": 7},
+                "b": {"inputTokens": 1, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "outputTokens": 2}}})
+        };
+
+        assert_eq!(saved_tokens(&path), None, "no transcript");
+        assert_eq!(saved(&[user("u1", None, "what does cost-state mean?")]), None);
+        // A message about it, sent later, is not one.
+        let lines = [totals(100), totals(500), user("u1", None, "what does cost-state mean?")];
+        assert_eq!(saved(&lines), Some([524, 20, 9]));
     }
 
     #[test]

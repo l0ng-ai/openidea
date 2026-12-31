@@ -97,12 +97,20 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Explicit variables take precedence over the host environment. Call after setting
 /// `current_dir` and any explicit `PATH`, and before `env_clear`.
 pub fn prepare(cmd: &mut Command) -> &mut Command {
+    prepare_with(cmd, NO_NAMES)
+}
+
+const NO_NAMES: [&str; 0] = [];
+
+/// [`prepare`] for a child that gets the variables `later` names after it (a user's own, from
+/// a run configuration): see [`host_env_with`].
+pub fn prepare_with<K: AsRef<OsStr>>(cmd: &mut Command, later: impl IntoIterator<Item = K>) -> &mut Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    host_env(cmd);
+    host_env_with(cmd, later);
     #[cfg(windows)]
     prepare_windows_path(cmd, true);
     cmd
@@ -167,6 +175,8 @@ fn parse_node_command(command: &str) -> Option<(std::path::PathBuf, Vec<String>)
 mod mise;
 #[cfg(any(windows, test))]
 pub use mise::{MiseProgram, resolve_mise_program, resolve_mise_shim};
+mod auto_proxy;
+pub use auto_proxy::{NO_AUTO_PROXY, is_container_cli, manual_proxy_twins, set_auto_proxy};
 
 /// Like [`prepare`] for an unpinned tool on a blocking thread. Windows may need
 /// to rebuild the command, so set cwd, args and environment first, and stdio,
@@ -227,9 +237,39 @@ pub async fn prepare_tool_async(
 
 /// cmd.exe drops an inherited variable longer than this outright.
 const CMD_ENV_LIMIT: usize = 8191;
+/// Margin kept below [`CMD_ENV_LIMIT`] so child launchers (`npm`, `pnpm`, `yarn`, `bun`,
+/// virtualenvs) can prepend `node_modules/.bin` and similar entries before invoking `cmd.exe`.
+#[cfg(any(windows, test))]
+const CMD_ENV_HEADROOM: usize = 512;
+#[cfg(any(windows, test))]
+const CMD_RUN_LIMIT: usize = CMD_ENV_LIMIT - CMD_ENV_HEADROOM;
 
 pub fn exceeds_windows_cmd_limit(path: &OsStr) -> bool {
     path_width(path) > CMD_ENV_LIMIT
+}
+
+#[cfg(windows)]
+static MANAGED_BINS: std::sync::OnceLock<std::collections::HashSet<std::path::PathBuf>> = std::sync::OnceLock::new();
+
+/// Record the local tool directories added at startup, including future installs.
+#[cfg(windows)]
+pub fn register_managed_bins(dirs: Vec<std::path::PathBuf>) {
+    let _ = MANAGED_BINS.set(
+        dirs.into_iter()
+            .filter(|dir| dir.is_absolute() && !dir.as_os_str().to_string_lossy().starts_with(r"\\"))
+            .collect(),
+    );
+}
+
+/// Keep placeholders on the IDE's PATH for discovery, but check them at each launch.
+/// Even below cmd's limit, npm may push PATH over it by prepending local bin directories.
+#[cfg(any(windows, test))]
+fn child_search_path(path: &OsStr) -> OsString {
+    #[cfg(windows)]
+    if let Some(bins) = MANAGED_BINS.get() {
+        return filter_path(path, |dir| !bins.contains(dir) || dir.is_dir());
+    }
+    deduplicate_path(path)
 }
 
 fn path_width(path: &OsStr) -> usize {
@@ -283,15 +323,15 @@ fn windows_run_path_with(
     shorten: impl Fn(&Path) -> Option<std::path::PathBuf>,
     exists: impl Fn(&Path) -> bool,
 ) -> Option<OsString> {
-    let deduped = deduplicate_path(path);
-    if !exceeds_windows_cmd_limit(&deduped) {
+    let deduped = child_search_path(path);
+    if path_width(&deduped) <= CMD_RUN_LIMIT {
         return (deduped != path).then_some(deduped);
     }
     // Network shares are kept unchecked: probing one can take long.
     let unc = |dir: &Path| dir.as_os_str().to_string_lossy().starts_with(r"\\");
     let present = std::env::split_paths(&deduped).filter(|dir| !dir.is_absolute() || unc(dir) || exists(dir));
     let pruned = std::env::join_paths(present).unwrap_or_else(|_| deduped.clone());
-    let compact = compact_path_list(&pruned, CMD_ENV_LIMIT, shorten).unwrap_or(pruned);
+    let compact = compact_path_list(&pruned, CMD_RUN_LIMIT, shorten).unwrap_or(pruned);
     if exceeds_windows_cmd_limit(&compact) {
         tracing::warn!(
             path_length = path_width(&compact),
@@ -319,9 +359,9 @@ fn windows_child_path_with(
         .is_some_and(|name| name.eq_ignore_ascii_case("cmd.exe") || name.eq_ignore_ascii_case("cmd"));
     let is_batch =
         program.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
-    let deduped = deduplicate_path(path);
+    let deduped = child_search_path(path);
     let compact = if is_cmd || is_batch {
-        let compact = compact_path_list(&deduped, CMD_ENV_LIMIT, shorten).unwrap_or(deduped);
+        let compact = compact_path_list(&deduped, CMD_RUN_LIMIT, shorten).unwrap_or(deduped);
         if exceeds_windows_cmd_limit(&compact) {
             tracing::warn!(
                 executable = %program.display(),
@@ -1098,20 +1138,37 @@ mod windows_job {
 /// inherits them loads the image's (older) libraries and plugins next to its own, e.g.
 /// `curl: symbol lookup error ... nghttp2_...`. The IDE process keeps its environment
 /// (WebKit and GTK still need it). Then applies the [`set_env_overlay`] variables and
-/// those of a manual HTTP proxy ([`crate::proxy_settings::ProxySettings::child_env`]),
+/// those of a manual HTTP proxy ([`crate::proxy_settings::ProxySettings::child_env`]) or, when
+/// nothing names a proxy, of the Auto mode's forwarder ([`set_auto_proxy`]),
 /// and the login shell's variables this process lacks ([`shell_env`]: an app started from
 /// Finder/Dock doesn't have what rc files export, such as `GOPATH`, `JAVA_HOME` or
 /// `MAVEN_OPTS`). A child whose `current_dir` is inside a project also gets the project's
 /// environment ([`crate::project_env`]), so set it first. Variables the call site has
 /// already set are kept.
 pub fn host_env(cmd: &mut Command) -> &mut Command {
+    host_env_with(cmd, NO_NAMES)
+}
+
+/// [`host_env`] for a child that gets the variables `later` names after it: when one is a
+/// proxy's, the Auto mode's forwarder stays out, and so does the manual proxy's variable of that
+/// name in either case. A child whose environment is read back and kept passes
+/// [`NO_AUTO_PROXY`]: the forwarder ends with the IDE.
+pub fn host_env_with<K: AsRef<OsStr>>(cmd: &mut Command, later: impl IntoIterator<Item = K>) -> &mut Command {
     let dir = cmd.get_current_dir().map(Path::to_path_buf);
-    let fixes = child_env_changes(dir.as_deref());
+    let explicit: Vec<OsString> = cmd.get_envs().map(|(k, _)| k.to_owned()).collect();
+    // Before the changes are decided: a login shell read that ends in between may name a proxy.
     let shell: Vec<_> = shell_env_for(dir.as_deref()).collect();
+    // A caller may have added the shell's already: those are no choice made for this child.
+    let from_shell = |k: &OsStr, v: Option<&OsStr>| shell.iter().any(|(n, value)| n == k && v == Some(value));
+    let chosen = cmd.get_envs().filter(|(k, v)| !from_shell(k, *v)).map(|(k, _)| k.to_owned());
+    let mut own: Vec<OsString> = chosen.chain(owned(later)).collect();
+    if is_container_cli(cmd.get_program()) {
+        own.push(NO_AUTO_PROXY.into());
+    }
+    let fixes = launch_changes(dir.as_deref(), &own);
     if fixes.is_empty() && shell.is_empty() {
         return cmd;
     }
-    let explicit: Vec<OsString> = cmd.get_envs().map(|(k, _)| k.to_owned()).collect();
     let inherited = |key: &OsStr| !explicit.iter().any(|k| same_key(k, key));
     for (key, value) in fixes.into_iter().filter(|(k, _)| inherited(k)) {
         match value {
@@ -1129,23 +1186,46 @@ pub fn host_env(cmd: &mut Command) -> &mut Command {
 /// that are not a `std::process::Command` (a PTY `CommandBuilder`). Apply before the call
 /// site's own variables. Empty outside an AppImage without an overlay.
 pub fn host_env_fixes() -> Vec<(OsString, Option<OsString>)> {
-    child_env_changes(None)
+    configured_changes(None, &[])
 }
 
 /// [`host_env_fixes`] for a child started in `dir`, the environment of the project holding it included.
 pub fn host_env_fixes_in(dir: &Path) -> Vec<(OsString, Option<OsString>)> {
-    child_env_changes(Some(dir))
+    configured_changes(Some(dir), &[])
 }
 
 /// This process's environment as a child should inherit it (see [`host_env`]), for call
-/// sites that build a child's environment from the IDE's own instead of inheriting it.
+/// sites that build a child's environment from the IDE's own instead of inheriting it, or
+/// read it. Without the Auto mode's forwarder, which only a launch gets ([`launch_vars_in`]).
 pub fn host_vars() -> impl Iterator<Item = (OsString, OsString)> {
-    apply_changes(std::env::vars_os().collect(), &child_env_changes(None)).into_iter()
+    apply_changes(std::env::vars_os().collect(), &configured_changes(None, &[])).into_iter()
 }
 
 /// [`host_vars`] for a child started in `dir`.
 pub fn host_vars_in(dir: &Path) -> impl Iterator<Item = (OsString, OsString)> {
-    apply_changes(std::env::vars_os().collect(), &child_env_changes(Some(dir))).into_iter()
+    apply_changes(std::env::vars_os().collect(), &configured_changes(Some(dir), &[])).into_iter()
+}
+
+/// [`host_vars_in`] for starting a child that gets the variables `later` names after them, as
+/// [`host_env_with`]. A caller that adds [`shell_env_in`] reads that first, for the same reason.
+pub fn launch_vars_in<K: AsRef<OsStr>>(
+    dir: &Path,
+    later: impl IntoIterator<Item = K>,
+) -> impl Iterator<Item = (OsString, OsString)> {
+    apply_changes(std::env::vars_os().collect(), &launch_changes(Some(dir), &owned(later).collect::<Vec<_>>()))
+        .into_iter()
+}
+
+/// Only what [`launch_vars_in`] adds for the Auto mode's forwarder, for a program that another
+/// process, started without it, launches.
+pub fn auto_proxy_vars_in<K: AsRef<OsStr>>(dir: &Path, later: impl IntoIterator<Item = K>) -> Vec<(String, String)> {
+    let own: Vec<_> = owned(later).collect();
+    let added = auto_proxy::changes(&configured_changes(Some(dir), &own), &own).into_iter();
+    added.filter_map(|(k, v)| Some((k.into_string().ok()?, v?.into_string().ok()?))).collect()
+}
+
+fn owned<K: AsRef<OsStr>>(names: impl IntoIterator<Item = K>) -> impl Iterator<Item = OsString> {
+    names.into_iter().map(|name| name.as_ref().to_owned())
 }
 
 /// Whether `(key, value)` can go into a Windows environment block (`KEY=VALUE\0`
@@ -1167,13 +1247,17 @@ pub fn spawnable_host_vars() -> impl Iterator<Item = (OsString, OsString)> {
     host_vars().filter(|(k, v)| is_spawnable_env_pair(k, v))
 }
 
-/// [`host_vars_in`] without pairs that a Windows PTY spawn would reject.
-pub fn spawnable_host_vars_in(dir: &Path) -> impl Iterator<Item = (OsString, OsString)> {
-    host_vars_in(dir).filter(|(k, v)| is_spawnable_env_pair(k, v))
+/// [`launch_vars_in`] without pairs that a Windows PTY spawn would reject.
+pub fn spawnable_launch_vars_in<K: AsRef<OsStr>>(
+    dir: &Path,
+    later: impl IntoIterator<Item = K>,
+) -> impl Iterator<Item = (OsString, OsString)> {
+    launch_vars_in(dir, later).filter(|(k, v)| is_spawnable_env_pair(k, v))
 }
 
 /// [`std::env::var_os`] as a child should see it (see [`host_env`]), the login shell's value
-/// included when this process lacks the variable.
+/// included when this process lacks the variable. Never the Auto mode's forwarder, as
+/// [`host_vars`].
 pub fn host_var_os(key: impl AsRef<OsStr>) -> Option<OsString> {
     host_var_os_for(None, key.as_ref())
 }
@@ -1184,8 +1268,13 @@ pub fn host_var_os_in(dir: &Path, key: impl AsRef<OsStr>) -> Option<OsString> {
 }
 
 fn host_var_os_for(dir: Option<&Path>, key: &OsStr) -> Option<OsString> {
-    match child_env_changes(dir).into_iter().find(|(k, _)| same_key(k, key)) {
-        Some((_, fixed)) => fixed,
+    child_var_in(&configured_changes(dir, &[]), key)
+}
+
+/// `key` in this process's environment with `changes`, else in the login shell's.
+fn child_var_in(changes: &[Change], key: &OsStr) -> Option<OsString> {
+    match changes.iter().find(|(k, _)| same_key(k, key)) {
+        Some((_, fixed)) => fixed.clone(),
         // Not in the overlay or the project's environment either: both are in the changes.
         None => std::env::var_os(key)
             .or_else(|| login_env()?.iter().find(|(k, _)| k == key).map(|(_, value)| value.clone())),
@@ -1211,23 +1300,36 @@ fn apply_changes(
     vars
 }
 
+/// [`configured_changes`] and, unless they or the child's `own` variables name a proxy, the
+/// Auto mode's forwarder.
+fn launch_changes(dir: Option<&Path>, own: &[OsString]) -> Vec<Change> {
+    let mut changes = configured_changes(dir, own);
+    let proxy = auto_proxy::changes(&changes, own);
+    changes.retain(|(k, _)| !proxy.iter().any(|(p, _)| same_key(p, k)));
+    changes.extend(proxy);
+    changes
+}
+
+/// A variable's new value, `None` meaning "remove".
+type Change = (OsString, Option<OsString>);
+
 /// The registry's changes (Windows), the AppImage fixes, the overlay, the manual proxy's,
-/// then those of the project holding `dir` (a later one wins); one entry per name.
-fn child_env_changes(dir: Option<&Path>) -> Vec<(OsString, Option<OsString>)> {
+/// then those of the project holding `dir` (a later one wins); one entry per name. The child sets
+/// its `own` variables itself.
+fn configured_changes(dir: Option<&Path>, own: &[OsString]) -> Vec<Change> {
     let mut changes = registry_env_changes();
     changes.extend(appimage_fixes());
     let overlay = env_overlay();
     changes.retain(|(k, _)| !overlay.iter().any(|(o, _)| same_key(o, k)));
     changes.extend(overlay.iter().cloned());
+    let project = dir.map(crate::project_env::for_dir).unwrap_or_default();
     // A manual HTTP proxy reaches tools that read `HTTP_PROXY` (language servers, git, curl).
-    let proxy = crate::proxy_settings::proxy().child_env();
+    let named = own.iter().chain(project.iter().map(|(k, _)| k));
+    let proxy = auto_proxy::manual_changes(&named.map(OsString::as_os_str).collect::<Vec<_>>());
     changes.retain(|(k, _)| !proxy.iter().any(|(p, _)| same_key(p, k)));
     changes.extend(proxy);
-    if let Some(dir) = dir {
-        let project = crate::project_env::for_dir(dir);
-        changes.retain(|(k, _)| !project.iter().any(|(p, _)| same_key(p, k)));
-        changes.extend(project.iter().cloned());
-    }
+    changes.retain(|(k, _)| !project.iter().any(|(p, _)| same_key(p, k)));
+    changes.extend(project.iter().cloned());
     changes
 }
 
@@ -1289,16 +1391,20 @@ fn normalized_path_entry(dir: &Path, fold_case: bool) -> OsString {
 /// Retains the first spelling of each directory in search order. Case variants are kept
 /// because even on Windows a directory can contain distinct names that differ only in case.
 pub fn deduplicate_path(path: &OsStr) -> OsString {
+    filter_path(path, |_| true)
+}
+
+fn filter_path(path: &OsStr, keep: impl Fn(&Path) -> bool) -> OsString {
     let mut seen = std::collections::HashSet::new();
-    let mut duplicate = false;
+    let mut changed = false;
     let dirs: Vec<_> = std::env::split_paths(path)
         .filter(|dir| {
-            let first = seen.insert(normalized_path_entry(dir, false));
-            duplicate |= !first;
-            first
+            let retain = seen.insert(normalized_path_entry(dir, false)) && keep(dir);
+            changed |= !retain;
+            retain
         })
         .collect();
-    if duplicate { std::env::join_paths(dirs).unwrap_or_else(|_| path.to_owned()) } else { path.to_owned() }
+    if changed { std::env::join_paths(dirs).unwrap_or_else(|_| path.to_owned()) } else { path.to_owned() }
 }
 
 /// `old` → `fresh` applied to this process's `PATH`-like list `process`: entries that
@@ -1924,6 +2030,68 @@ mod tests {
         );
         let fits = std::env::join_paths([&present[0], &missing[0]]).unwrap();
         assert_eq!(windows_run_path_with(&fits, no_alias, |_| panic!("not over the limit")), None);
+    }
+
+    #[test]
+    fn a_run_path_near_the_cmd_limit_leaves_headroom_for_npm_scripts() {
+        let root = tempfile::tempdir().unwrap();
+        let present = root.path().join("present");
+        std::fs::create_dir(&present).unwrap();
+        let mut entries = vec![present.clone()];
+        // Just below cmd.exe's 8,191-character limit (like #14649's 8,165-character Run PATH):
+        // npm prepending ~200 characters of `node_modules/.bin` pushes it past 8,191.
+        for i in 0..200 {
+            let next = root.path().join(format!("{}-{i:03}", "missing".repeat(10)));
+            let mut candidate = entries.clone();
+            candidate.push(next.clone());
+            if path_width(&std::env::join_paths(&candidate).unwrap()) > CMD_ENV_LIMIT {
+                break;
+            }
+            entries = candidate;
+        }
+        let path = std::env::join_paths(&entries).unwrap();
+        assert!(path_width(&path) > CMD_ENV_LIMIT - 200 && !exceeds_windows_cmd_limit(&path));
+        let npm_expanded = |p: &OsStr| {
+            let local_bin = root.path().join("a".repeat(180)).join("node_modules").join(".bin");
+            std::env::join_paths(std::iter::once(local_bin).chain(std::env::split_paths(p))).unwrap()
+        };
+        assert!(exceeds_windows_cmd_limit(&npm_expanded(&path)));
+
+        let compacted = windows_run_path_with(&path, |_| None, |d| d.is_dir()).expect("pruned for headroom");
+        assert_eq!(compacted, std::env::join_paths([&present]).unwrap());
+        assert!(!exceeds_windows_cmd_limit(&npm_expanded(&compacted)));
+
+        // When every entry exists, 8.3 aliases still free headroom below 8,191.
+        let short_root = root.path().join("s");
+        let shorten =
+            |d: &Path| Some(short_root.join(d.file_name()?.to_string_lossy().chars().take(6).collect::<String>()));
+        let aliased = windows_run_path_with(&path, shorten, |_| true).expect("compacted via 8.3 aliases");
+        assert!(!exceeds_windows_cmd_limit(&npm_expanded(&aliased)));
+    }
+
+    #[test]
+    fn a_batch_child_near_the_cmd_limit_compacts_to_leave_headroom() {
+        let root = tempfile::tempdir().unwrap();
+        let mut entries = Vec::new();
+        for i in 0..200 {
+            let next = root.path().join(format!("{}-{i:03}", "tool".repeat(18)));
+            let mut candidate = entries.clone();
+            candidate.push(next);
+            if path_width(&std::env::join_paths(&candidate).unwrap()) > CMD_ENV_LIMIT {
+                break;
+            }
+            entries = candidate;
+        }
+        let path = std::env::join_paths(&entries).unwrap();
+        assert!(path_width(&path) > CMD_ENV_LIMIT - 200 && !exceeds_windows_cmd_limit(&path));
+        let short_root = root.path().join("s");
+        let shorten =
+            |d: &Path| Some(short_root.join(d.file_name()?.to_string_lossy().chars().take(6).collect::<String>()));
+        let compacted = windows_child_path_with(Path::new("npm.cmd"), &path, shorten).expect("compacted for npm.cmd");
+        let local_bin = root.path().join("a".repeat(180)).join("node_modules").join(".bin");
+        let expanded =
+            std::env::join_paths(std::iter::once(local_bin).chain(std::env::split_paths(&compacted))).unwrap();
+        assert!(!exceeds_windows_cmd_limit(&expanded));
     }
 
     #[cfg(windows)]

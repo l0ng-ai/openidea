@@ -8,6 +8,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
 
 import type { RunConfig } from "@/platform/ipc";
 import { usePlatform } from "@/platform/platformInfo";
+import { useRemote } from "@/platform/remote";
 import { ConfigForm, optionPatch, optionSet } from "./ConfigForm";
 
 const initialOs = usePlatform.getState().os;
@@ -30,6 +31,7 @@ beforeEach(() => usePlatform.setState({ os: "windows" }));
 afterEach(() => {
   cleanup();
   usePlatform.setState({ os: initialOs });
+  useRemote.setState({ session: null });
 });
 
 describe("Run with elevated privileges option", () => {
@@ -72,6 +74,17 @@ describe("Run with elevated privileges option", () => {
     render(<ConfigForm config={config} all={[]} type={undefined} errors={{}} onChange={vi.fn()} modifyRequest={0} />);
     fireEvent.click(screen.getByRole("button", { name: /Modify options/ }));
     expect(await screen.findByRole("menuitemcheckbox", { name: "Run with elevated privileges" })).toBeTruthy();
+  });
+
+  it.each([
+    ["linux", true],
+    ["windows", false],
+  ])("follows the remote host's system: %s", (os, offered) => {
+    useRemote.setState({ session: { os, root: "/p" } as never });
+    render(<ConfigForm config={config} all={[]} type={undefined} errors={{}} onChange={vi.fn()} modifyRequest={0} />);
+    fireEvent.click(screen.getByRole("button", { name: /Modify options/ }));
+    const item = screen.queryByRole("menuitemcheckbox", { name: "Run with elevated privileges" });
+    expect(!!item).toBe(offered);
   });
 
   it("keeps elevated and terminal emulation mutually exclusive", () => {

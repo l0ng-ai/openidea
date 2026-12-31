@@ -7,7 +7,7 @@ import type { EditorState, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { Tree } from "@lezer/common";
 import type { ContributedIntention } from "@/editor/api";
-import type { CodeAction } from "@/bindings";
+import type { CodeAction, Diagnostic } from "@/bindings";
 
 /** One decorated range; `source` says which parse-tree pass produced it. */
 export interface SemanticRange {
@@ -47,6 +47,8 @@ export interface ConstructDoc {
 export interface LanguageSemantics {
   /** Classifies identifiers from the parse tree (`"from:to"` → kind). */
   symbolKinds?(tree: Tree, doc: Text): Map<string, string>;
+  /** With `rangesIn`: the `symbolKinds` entry for the identifier at `from..to`, resolved lazily. */
+  symbolKindAt?(tree: Tree, doc: Text, from: number, to: number): string | undefined;
   /** Parse-tree ranges styling what the LSP tokens do not cover; `format` is `editor.docstringFormat`. */
   syntaxRanges?(tree: Tree, doc: Text, symbols: Map<string, string>, format?: string): SemanticRange[];
   /** Fast local guesses shown while the server is pending. */
@@ -81,10 +83,15 @@ export interface LanguageSemantics {
   constructAt?(state: EditorState, pos: number): ConstructDoc | null;
   /** Construct documentation by name (completion item detail). */
   constructDocumentation?(name: string): string | null;
+  /** Keywords that fit where a word starts at `from`, but that the language's servers don't list. */
+  missingKeywords?(state: EditorState, from: number): string[];
   /** Bulb intentions contributed on this language's documents. */
   intentions?(view: EditorView): ContributedIntention[];
-  /** Local fixes of the problems at `from..to` on this language's documents (also listed by ⌥↵ at the caret). */
-  quickFixes?(view: EditorView, from: number, to: number): ContributedIntention[];
+  /**
+   * Local fixes of the problems at `from..to` on this language's documents (also listed by ⌥↵ at the caret),
+   * or of `problem` there when it is known.
+   */
+  quickFixes?(view: EditorView, from: number, to: number, problem?: Diagnostic): ContributedIntention[];
   /** Intentions that need the language server's answer first; `signal` aborts when the caret moved on. */
   asyncIntentions?(view: EditorView, signal: AbortSignal): Promise<ContributedIntention[]>;
   /** Fallback for the Implement Methods action when the server offers no code action. */
@@ -143,6 +150,7 @@ const modules = {
   rust: () => import("./rust"),
   scala: () => import("./scala"),
   shell: () => import("./shell"),
+  toml: () => import("./toml"),
   yaml: () => import("./yaml"),
 };
 const loaders: Record<string, keyof typeof modules> = {
@@ -158,6 +166,7 @@ const loaders: Record<string, keyof typeof modules> = {
   typescript: "javascript",
   typescriptreact: "javascript",
   svelte: "javascript",
+  vue: "javascript",
   json: "json",
   jsonc: "json",
   kotlin: "kotlin",
@@ -170,6 +179,7 @@ const loaders: Record<string, keyof typeof modules> = {
   rust: "rust",
   scala: "scala",
   shellscript: "shell",
+  toml: "toml",
   yaml: "yaml",
 };
 const loading = new Map<string, Promise<void>>();

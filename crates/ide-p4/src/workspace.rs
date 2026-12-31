@@ -258,6 +258,7 @@ impl Workspace {
                 unstaged: Some(f.kind()),
                 renamed_from: f.moved_from.clone(),
                 dir: false,
+                staged_version: None,
             })
             .collect())
     }

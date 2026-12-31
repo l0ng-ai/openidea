@@ -6,7 +6,7 @@ import { commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { DEFAULT_EXTERNAL_TOOL } from "@/platform/workflowSettings";
 import { clearProjectViewLead, menuGroupItems, setProjectViewLead } from "@/workbench/contributions";
-import { externalToolConfig, externalToolMenuItems, registerExternalTools } from "./externalTools";
+import { externalToolConfig, externalToolMenuItems, registerExternalTools, toolOutputFilters } from "./externalTools";
 
 const editor = vi.hoisted(() => ({ current: null as unknown }));
 const startRun = vi.hoisted(() => vi.fn());
@@ -348,4 +348,19 @@ describe("external tools in context menus", () => {
     expect(startRun).toHaveBeenCalledOnce();
     expect(startRun.mock.calls[0]?.[0]).toMatchObject(expected);
   });
+});
+
+it("finds the output filters of the tool a configuration runs", async () => {
+  useProject.setState({ project: { root: "/p", name: "demo" } as never });
+  openA();
+  const config = (await externalToolConfig(tool))!;
+  useProject.setState({ project: null });
+  const tools = [
+    { ...tool, id: "t2", outputFilters: ["other"] },
+    { ...tool, outputFilters: ["$FILE_PATH$"] },
+  ];
+  expect(toolOutputFilters(config, tools)).toEqual(["$FILE_PATH$"]);
+  expect(toolOutputFilters({ ...config, id: `${config.id}:before:app` }, tools)).toEqual(["$FILE_PATH$"]);
+  expect(toolOutputFilters({ ...config, kind: "shell" }, tools)).toBeUndefined();
+  expect(toolOutputFilters(config, [])).toBeUndefined();
 });

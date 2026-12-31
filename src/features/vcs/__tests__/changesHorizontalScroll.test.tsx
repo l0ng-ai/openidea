@@ -103,14 +103,58 @@ describe("changes tree width (#6080)", () => {
     expect(row).toHaveAttribute("data-tree-popout");
     expect(action).toBeInTheDocument();
   });
+
+  it("keeps a clipped row anchored at its scrolled horizontal position and clips left overflow", () => {
+    mockRects({ treeLeft: 100, rowLeft: 72, actionLeft: 310 });
+    render(<ChangesTree mode="commit" />);
+    const tree = screen.getByRole("tree", { name: "Changes" });
+    tree.style.paddingLeft = "12px";
+    Object.defineProperty(tree, "scrollLeft", { value: 40, configurable: true });
+    const row = screen.getByText(NAME).closest("[data-row]") as HTMLElement;
+
+    fireEvent.pointerEnter(row, { clientX: 160, clientY: 50 });
+
+    expect(row).toHaveAttribute("data-tree-popout");
+    expect(row.style.left).toBe("72px");
+    expect(row.style.clipPath).toBe("inset(-16px -16px -16px 28px)");
+  });
+
+  it("does not clamp a far-scrolled row left edge to 0px", () => {
+    mockRects({ treeLeft: 100, rowLeft: -38, actionLeft: 310 });
+    render(<ChangesTree mode="commit" />);
+    const tree = screen.getByRole("tree", { name: "Changes" });
+    tree.style.paddingLeft = "12px";
+    Object.defineProperty(tree, "scrollLeft", { value: 150, configurable: true });
+    const row = screen.getByText(NAME).closest("[data-row]") as HTMLElement;
+
+    fireEvent.pointerEnter(row, { clientX: 160, clientY: 50 });
+
+    expect(row).toHaveAttribute("data-tree-popout");
+    expect(row.style.left).toBe("-38px");
+    expect(row.style.clipPath).toBe("inset(-16px -16px -16px 138px)");
+  });
+
+  it("leaves clipPath unset when the tree is not horizontally scrolled", () => {
+    mockRects({ treeLeft: 100, rowLeft: 112, actionLeft: 310 });
+    render(<ChangesTree mode="commit" />);
+    const tree = screen.getByRole("tree", { name: "Changes" });
+    tree.style.paddingLeft = "12px";
+    const row = screen.getByText(NAME).closest("[data-row]") as HTMLElement;
+
+    fireEvent.pointerEnter(row, { clientX: 160, clientY: 50 });
+
+    expect(row).toHaveAttribute("data-tree-popout");
+    expect(row.style.left).toBe("112px");
+    expect(row.style.clipPath).toBe("");
+  });
 });
 
 /** A clipped file row in a 240px tree with its stage button at the pane's right edge. */
-function mockRects() {
+function mockRects({ treeLeft = 0, rowLeft = 12, actionLeft = 210 } = {}) {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.getAttribute("role") === "tree") return new DOMRect(0, 0, 240, 300);
-    if (this.hasAttribute("data-row-action")) return new DOMRect(210, 42, 20, 20);
-    if (this.hasAttribute("data-row")) return new DOMRect(12, 40, 600, 24);
+    if (this.getAttribute("role") === "tree") return new DOMRect(treeLeft, 0, 240, 300);
+    if (this.hasAttribute("data-row-action")) return new DOMRect(actionLeft, 42, 20, 20);
+    if (this.hasAttribute("data-row")) return new DOMRect(rowLeft, 40, 600, 24);
     return new DOMRect(0, 0, 0, 0);
   });
 }

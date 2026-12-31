@@ -132,7 +132,9 @@ class Cursor {
     this.skipSpace();
     if (this.keyword("NULL")) return { value: null };
     const ch = this.text[this.i];
-    if (ch === "'") {
+    const unicode = this.driver === "sqlServer" && ch === "N" && this.text[this.i + 1] === "'";
+    if (ch === "'" || unicode) {
+      if (unicode) this.i++;
       const value = this.string();
       return value === null ? null : { value };
     }

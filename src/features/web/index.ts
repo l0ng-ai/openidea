@@ -22,6 +22,7 @@ import {
   textEditorWrapperFor,
   useTextEditorWrappers,
 } from "@/workbench/contributions";
+import { UrlApiConfirmHost, listenForUrlRequests } from "./UrlApiConfirm";
 import { FileApiConfirmHost } from "./FileApiConfirmDialog";
 import { dropFileApiConfirm, enqueueFileApiConfirm, useFileApiConfirm } from "./fileApiConfirm";
 import { activeEditor, registerEditorContribution } from "@/editor/api";
@@ -42,7 +43,8 @@ import {
   useWebPreview,
 } from "./browsers";
 import { tx } from "@/platform/i18n";
-import { syncWebSettingsFromStorage } from "./settings";
+import { configuredDefaultBrowserName } from "@/platform/webBrowsers";
+import { syncWebSettingsFromStorage, useWebSettings } from "./settings";
 
 interface OpenArg {
   path?: string;
@@ -87,14 +89,26 @@ function previewTarget(arg: unknown): { tabId: string; path?: string } | undefin
 
 function browserMenu(path: string): MenuItem {
   const html = isHtmlPath(path);
+  const installed = useBrowsers.getState().list;
+  const defaultBrowser = useWebSettings.getState().defaultBrowser;
+  const defaultName = configuredDefaultBrowserName(defaultBrowser, installed);
+  const defaultIcon =
+    defaultBrowser.mode === "detected" && defaultBrowser.browserId ? browserIcon(defaultBrowser.browserId) : "web";
   return {
     label: "Browser",
     icon: "web",
     submenu: [
-      { kind: "action", action: "web.openInBrowser", arg: { path }, label: "Default Browser" },
+      {
+        kind: "action",
+        action: "web.openInBrowser",
+        arg: { path },
+        label: defaultName ? tx`Default Browser (${defaultName})` : "Default Browser",
+        ...(defaultName ? { verbatim: true } : {}),
+        icon: defaultIcon,
+      },
       { kind: "separator" },
       ...(html ? [{ label: "Built-in Preview", icon: "eye", run: () => void showPreview(path) }] : []),
-      ...useBrowsers.getState().list.map((b): MenuItem => ({
+      ...installed.map((b): MenuItem => ({
         label: b.name,
         verbatim: true,
         icon: browserIcon(b.id),
@@ -105,9 +119,10 @@ function browserMenu(path: string): MenuItem {
 }
 
 export function activate(): () => void {
-  void loadBrowsers();
   const disposers = [
     syncWebSettingsFromStorage(),
+    registerOverlay({ id: "web.urlApiConfirm", component: UrlApiConfirmHost }),
+    listenForUrlRequests(),
     registerOverlay({ id: "web.fileApiConfirm", component: FileApiConfirmHost }),
     onIdeEvent("fileApiConfirm", (e) =>
       enqueueFileApiConfirm({ id: e.id, source: e.source, path: e.path, line: e.line }),
@@ -201,9 +216,14 @@ export function activate(): () => void {
     }),
     registerMenuGroup({
       id: "web.openIn",
-      menus: ["openIn"],
-      items: (_menu, { paths, dirs }) =>
-        paths.length === 1 && !dirs?.[0] && isWebPath(paths[0]!) ? [browserMenu(paths[0]!)] : [],
+      // The parent menus prepare the Browser submenu from the same context.
+      menus: ["editor", "editorTab", "projectView", "openIn"],
+      prepare: async (_menu, { paths, dirs }) => {
+        const path = paths.length === 1 && !dirs?.[0] ? paths[0]! : null;
+        if (path && isWebPath(path)) await loadBrowsers();
+      },
+      items: (menu, { paths, dirs }) =>
+        menu === "openIn" && paths.length === 1 && !dirs?.[0] && isWebPath(paths[0]!) ? [browserMenu(paths[0]!)] : [],
     }),
   ];
   return () => {

@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   refresh: vi.fn(),
   notify: vi.fn(),
   error: vi.fn(),
+  files: [{ path: "a.ts", oldPath: null, version: "100644:two" }],
 }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -20,7 +21,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       ...real.commands,
       vcsBranchInfo: mocks.branchInfo,
       vcsBranches: async () => [],
-      vcsCommitFiles: async () => [{ path: "a.ts", oldPath: null }],
+      vcsCommitFiles: async () => mocks.files,
       vcsUndoCommit: mocks.undo,
     },
   };
@@ -34,14 +35,18 @@ vi.mock("@/workbench/messages", async (importOriginal) => ({
   showError: mocks.error,
 }));
 
-import type { BranchInfo, Commit, Settings } from "@/bindings";
+import type { BranchInfo, Commit, CommitOptions, FileStatus, Settings } from "@/bindings";
 import { useProject } from "@/platform/project";
 import { deferred } from "@/test/deferred";
 import { provideNotificationService } from "@/workbench/contributions";
 import { useChangelists } from "../changelists";
 import { flushDraft, installCommitMessages, messageHistory, savedDraft, useCommit } from "../commitStore";
 import { VcsDialogHost } from "../dialogs";
+import { initialCheck } from "../changes";
+import { commitInclusionKey } from "../commitInclusionStorage";
+import { currentPlan, followStaging } from "../commitSelection";
 import { undoCommit } from "../rebase";
+import { stagingAreaOn } from "../staging";
 import { useVcs } from "../store";
 
 const commit = { id: "c2", parents: ["c1"], summary: "Add parser", message: "Add parser\n\nBody" } as Commit;
@@ -157,4 +162,116 @@ it("does not undo anything once another project is open", async () => {
   });
   expect(mocks.undo).not.toHaveBeenCalled();
   expect(mocks.error).not.toHaveBeenCalled();
+});
+
+describe("a file edited after Undo Commit (#15782)", () => {
+  const row = (relPath: string, stagedVersion: string, more: Partial<FileStatus> = {}): FileStatus => ({
+    path: `/p/${relPath}`,
+    relPath,
+    staged: "modified",
+    unstaged: null,
+    renamedFrom: null,
+    stagedVersion,
+    ...more,
+  });
+  const edited = { unstaged: "modified" } as const;
+  const show = (...status: FileStatus[]) => act(() => useVcs.setState({ status, statusLoaded: true }));
+  /** Undoes the commit of `a.ts`, after which Git reports `status`. */
+  const undo = async (...status: FileStatus[]) => {
+    mocks.refresh.mockImplementation(async () => useVcs.setState({ status, statusLoaded: true }));
+    await act(async () => {
+      const done = undoCommit(commit);
+      if (!stagingAreaOn()) await chooseChanges();
+      await done;
+    });
+  };
+
+  beforeEach(() => {
+    open("/p", false);
+    useCommit.setState({ checks: new Map(), undone: new Map() });
+    mocks.files = [
+      { path: "a.ts", oldPath: null, version: "100644:two" },
+      { path: "picked.ts", oldPath: null, version: "100644:p" },
+    ];
+  });
+
+  it("is committed whole, while picked hunks stay picked", async () => {
+    await undo(row("a.ts", "100644:two"), row("picked.ts", "100644:p", edited));
+    show(row("a.ts", "100644:two", edited), row("picked.ts", "100644:p", edited));
+    expect(currentPlan().stage).toEqual(["/p/a.ts"]);
+    expect(currentPlan().included).toHaveLength(2);
+    expect(useVcs.getState().status.map((f) => initialCheck(f))).toEqual(["all", "staged"]);
+
+    act(() => useCommit.setState({ checks: new Map([["/p/a.ts", "none" as const]]) }));
+    expect(currentPlan()).toMatchObject({ included: [{ path: "/p/picked.ts" }], stage: [], exclude: ["/p/a.ts"] });
+  });
+
+  it.each([
+    ["other changes are staged in it", "100644:other"],
+    ["its mode is staged", "100755:two"],
+  ])("follows what is staged once %s", async (_, version) => {
+    await undo(row("a.ts", "100644:two"));
+    show(row("a.ts", version, edited));
+    expect(currentPlan()).toMatchObject({ stage: [], included: [{ path: "/p/a.ts" }] });
+    // Also when that leads back to the same copy: it was picked now.
+    show(row("a.ts", "100644:two", edited));
+    expect(currentPlan().stage).toEqual([]);
+  });
+
+  it.each([
+    ["it had other changes open at the undo", row("a.ts", "100644:two", edited)],
+    ["more than the commit's changes were staged in it", row("a.ts", "100644:mine")],
+  ])("follows what is staged when %s", async (_, undone) => {
+    await undo(undone);
+    show({ ...undone, ...edited });
+    expect(currentPlan().stage).toEqual([]);
+  });
+
+  it("stays whole through a second undo and with a rename", async () => {
+    const renamed = { staged: "renamed", renamedFrom: "old.ts" } as const;
+    await undo(row("a.ts", "100644:two", renamed));
+    show(row("a.ts", "100644:two", { ...renamed, ...edited }));
+    mocks.files = [{ path: "a.ts", oldPath: null, version: "100644:one" }];
+    await undo(row("a.ts", "100644:two", { ...renamed, ...edited }));
+    expect(currentPlan().stage).toEqual(["/p/a.ts"]);
+  });
+
+  it("is not looked up on disk once its path is gone, which may be a folder now", async () => {
+    await undo(row("a.ts", "100644:two"));
+    show(row("a.ts", "100644:two", { unstaged: "deleted" }));
+    expect(currentPlan()).toMatchObject({ stage: [], included: [{ path: "/p/a.ts" }] });
+    show(row("a.ts", "100644:two", edited));
+    expect(currentPlan().stage).toEqual(["/p/a.ts"]);
+  });
+
+  it("is committed as staged when something else is staged while the commit is prepared", async () => {
+    await undo(row("a.ts", "100644:two"));
+    show(row("a.ts", "100644:two", edited), row("b.ts", "100644:b"));
+    const plan = currentPlan();
+    const options = { stage: ["/p/a.ts", "/p/b.ts"] } as CommitOptions;
+    expect(followStaging(options, plan)).toEqual(options);
+    act(() => useCommit.setState({ checks: new Map([["/p/a.ts", "all" as const]]) }));
+    const ticked = currentPlan();
+    show(row("a.ts", "100644:other", edited), row("b.ts", "100644:b"));
+    expect(followStaging(options, plan).stage).toEqual(["/p/b.ts"]);
+    // The user's own tick means all of the file.
+    expect(followStaging(options, ticked)).toEqual(options);
+  });
+
+  it("is forgotten with the project and stores nothing", async () => {
+    await undo(row("a.ts", "100644:two"));
+    expect(localStorage.getItem(commitInclusionKey("/p", null)!)).toBeNull();
+    act(() => useVcs.setState({ root: "/other", repo: "/other", roots: ["/other"], status: [], statusLoaded: false }));
+    act(() => useVcs.setState({ root: "/p", repo: "/p", roots: ["/p"], status: [], statusLoaded: false }));
+    show(row("a.ts", "100644:two", edited));
+    expect(currentPlan().stage).toEqual([]);
+  });
+
+  it("commits what is staged with the staging area", async () => {
+    open("/p", true);
+    await undo(row("a.ts", "100644:two"));
+    show(row("a.ts", "100644:two", edited));
+    expect(currentPlan()).toMatchObject({ stage: [], included: [{ path: "/p/a.ts" }] });
+    expect(useCommit.getState().undone.size).toBe(0);
+  });
 });

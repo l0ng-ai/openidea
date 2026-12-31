@@ -1,4 +1,4 @@
-package openidea:plugin@1.27.0;
+package openidea:plugin@1.28.0;
 
 /// Optional rename policy export. Separate from the API 1.21 rename-provider:
 /// existing components need not implement a new function.

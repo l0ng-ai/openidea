@@ -10,9 +10,16 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import type { AgentTask } from "@/bindings";
+import type { AgentSearchHit, AgentSearchTaskResult, AgentSubagentSummary, AgentTask } from "@/bindings";
 import { isWorktreeSession } from "./worktreePath";
-import { EDITOR_TAB_MIME, maybeEditorService, type EditorInput } from "@/workbench/contributions";
+import {
+  EDITOR_TAB_MIME,
+  ToolWindowShownProvider,
+  maybeEditorService,
+  usePaneShown,
+  type EditorInput,
+} from "@/workbench/contributions";
+import { ToolWindowContentTabs } from "@/workbench/toolwindows/ToolWindows";
 import {
   Badge,
   EmptyState,
@@ -23,11 +30,13 @@ import {
   SearchField,
   Spinner,
   T,
+  Tabs,
   Tree,
   registerDropTarget,
   showContextMenu,
   startPointerDrag,
   tooltipAttrs,
+  type MenuItem,
   type TreeHandle,
 } from "@/ui";
 import {
@@ -43,6 +52,11 @@ import {
   isInterrupted,
   isWaitingForNetwork,
   sessionKey,
+  listedSubagents,
+  subagentSection,
+  subagentStatusLabel,
+  subagentSummaryTitle,
+  subagentWorking,
   taskDisplayTitle,
   taskAttentionTone,
   taskGroupStatus,
@@ -63,7 +77,11 @@ import {
 import { swarmListTasks, useSwarms } from "./swarm";
 import { setTaskListOptions, useTaskListOptions } from "./taskListOptions";
 import {
+  HOME,
+  activateDockedTab,
   agentIcon,
+  cancelTask,
+  closeDockedTab,
   externalKey,
   forkExternalSession,
   importExternalSession,
@@ -71,6 +89,7 @@ import {
   moveTasksToStatusGroup,
   openComparison,
   openHome,
+  openSubagent,
   pinTasks,
   refreshExternalSessions,
   reorderTaskGroup,
@@ -82,7 +101,9 @@ import { attemptDisplayLabel, comparisonBatchIdFromKey, comparisonRowKey, summar
 import { automationsGroupMenu, canArchive, groupMenu, taskMenu } from "./taskActions";
 import { notifyTaskListSelectionChanged, setFocusedTaskList } from "./taskListFocus";
 import { useTaskList } from "./useTaskList";
+import { highlightRangesToIndices, hitKindLabel, jumpToHistoryHit, useHistorySearch } from "./historySearch";
 import { SessionEditor } from "./SessionEditor";
+import { TaskStatusMark } from "./TaskStatusMark";
 import { HomeEditor } from "./HomeEditor";
 import { AgentsPhone } from "./AgentsPhone";
 import { useFormFactor } from "@/platform/formFactor";
@@ -103,6 +124,8 @@ const NO_PROJECTS: readonly string[] = [];
 export function AgentsHeaderActions() {
   const several = useWorkspaceProjects().length > 1;
   const byProject = useTaskListOptions((s) => s.groupByProject);
+  const inline = useAgents((s) => s.docked !== null || s.homeOpen);
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   return (
     <>
       {several && (
@@ -113,7 +136,7 @@ export function AgentsHeaderActions() {
           onClick={() => setTaskListOptions({ groupByProject: !byProject })}
         />
       )}
-      <IconButton icon="plus" action="agents.newTask" />
+      {(!inline || phone) && <IconButton icon="plus" action="agents.newTask" />}
       <IconButton icon="settings" title="Agent Settings" action="file.settings" actionArg={REGISTRY_PAGE} />
     </>
   );
@@ -121,13 +144,27 @@ export function AgentsHeaderActions() {
 
 type ListedTask = AgentTask & TaskListState;
 
+interface HistoryTaskItem {
+  task: ListedTask;
+  result: AgentSearchTaskResult;
+}
+
+const HISTORY_SECTION_KEY = "h:conversations";
+const isHistoryKey = (key: string) => key === HISTORY_SECTION_KEY || key.startsWith("ht:");
+const historyTaskKey = (taskId: string) => `ht:${taskId}`;
+const historyHitKey = (taskId: string, hit: AgentSearchHit) => `hh:${taskId}:${hit.subagentId ?? ""}:${hit.entryIndex}`;
+
 type Node =
   | { kind: "pinned"; tasks: ListedTask[] }
   | { kind: "custom"; group: OrganizeGroup; tasks: ListedTask[] }
   | { kind: "group"; group: TaskGroup }
   | { kind: "project"; root: string; tasks: ListedTask[] }
   | { kind: "comparison"; key: string; batchId: string; title: string; members: ListedTask[] }
-  | { kind: "task"; task: ListedTask; inComparison?: boolean };
+  | { kind: "task"; task: ListedTask; inComparison?: boolean }
+  | { kind: "subagent"; task: ListedTask; sub: AgentSubagentSummary }
+  | { kind: "historySection"; items: HistoryTaskItem[]; indexing: boolean }
+  | { kind: "historyTask"; key: string; task: ListedTask; result: AgentSearchTaskResult }
+  | { kind: "historyHit"; key: string; taskId: string; hit: AgentSearchHit };
 
 function nodeKey(n: Node): string {
   switch (n.kind) {
@@ -143,7 +180,35 @@ function nodeKey(n: Node): string {
       return n.key;
     case "task":
       return n.task.id;
+    case "subagent":
+      return subagentSection(n.task.id, n.sub.id);
+    case "historySection":
+      return HISTORY_SECTION_KEY;
+    case "historyTask":
+    case "historyHit":
+      return n.key;
   }
+}
+
+/**
+ * A task's subagent rows, in the order they started, each under the subagent that started it (or
+ * under the task). Only the ones still working, and the chain that started them, are listed: a
+ * finished subagent would otherwise push the other tasks out of view after every restart.
+ * Secondary: they list here and nowhere else, never as a root of their own.
+ */
+function subagentNodes(task: ListedTask): Node[] {
+  const subs = listedSubagents(task.subagents ?? []);
+  if (!subs.length) return [];
+  const ids = new Set(subs.map((s) => s.id));
+  // A parent the task no longer lists (rolled back) leaves its child at the top level.
+  return subs.filter((sub) => !sub.parent || !ids.has(sub.parent)).map((sub) => ({ kind: "subagent", task, sub }));
+}
+
+/** The subagents `parent` started, under it, so a subagent of a subagent indents one more level. */
+function subagentChildren(task: ListedTask, parent: string): Node[] {
+  return listedSubagents(task.subagents ?? [])
+    .filter((sub) => sub.parent === parent)
+    .map((sub) => ({ kind: "subagent", task, sub }));
 }
 
 function sectionChildren(sectionKey: string, list: readonly ListedTask[]): Node[] {
@@ -210,17 +275,20 @@ function GroupRow({
   label,
   count,
   actions,
+  trailing,
 }: {
   icon?: string;
   label: ReactNode;
   count: number;
   actions?: ReactNode;
+  trailing?: ReactNode;
 }) {
   return (
     <span className={styles.row}>
       {icon && <Icon name={icon} size={14} className={styles.groupIcon} />}
       <span className={styles.groupLabel}>{label}</span>
       <span className={styles.count}>{count}</span>
+      {trailing && <span className={styles.groupTrailing}>{trailing}</span>}
       {actions && <span className={styles.rowActions}>{actions}</span>}
     </span>
   );
@@ -244,6 +312,44 @@ const sessionPayloadTask = (payload: string): string | null => {
     return null;
   }
 };
+
+/** A subagent's state, in the same status language as its task's. */
+function SubagentStatusIcon({ sub }: { sub: AgentSubagentSummary }) {
+  const tx = useTx();
+  switch (sub.status) {
+    case "running":
+      return <Spinner size={11} />;
+    case "needsInput":
+      return <Icon name="warning" size={13} label={tx("Needs input")} />;
+    case "done":
+      return <Icon name="check" size={13} label={tx("Done")} />;
+    case "cancelled":
+      return <Icon name="stop" size={13} className={styles.interrupted} label={tx("Stopped")} />;
+    case "failed":
+      return <Icon name="close" size={13} className={styles.failed} label={tx("Failed")} />;
+  }
+}
+
+/** A subagent is secondary: open it, stop it, copy its id — never pin, archive or delete it. */
+function subagentMenu(task: AgentTask, sub: AgentSubagentSummary): MenuItem[] {
+  const items: MenuItem[] = [
+    {
+      label: "Open Subagent",
+      icon: "toolwindow-hierarchy",
+      run: () => openSubagent(task.id, sub.id),
+    },
+  ];
+  if (subagentWorking(sub.status) && sub.cancellable) {
+    items.push({ label: "Stop Subagent", icon: "stop", run: () => void cancelTask(task.id, sub.id) });
+  }
+  items.push({ kind: "separator" });
+  items.push({
+    label: "Copy Session ID",
+    icon: "copy",
+    run: () => void navigator.clipboard?.writeText(sub.id),
+  });
+  return items;
+}
 
 function TaskStatusIcon({ task }: { task: AgentTask }) {
   const tx = useTx();
@@ -291,14 +397,40 @@ function AgentsDesktopView() {
   const error = useAgents((s) => s.error);
   const [query, setQuery] = useState("");
   const { tasks, unread, organize, matches, pinned, custom, groups, swarmMembers } = useTaskList(query);
+  const history = useHistorySearch(query, loaded && tasks.size > 0);
+  const historyItems = useMemo<HistoryTaskItem[]>(() => {
+    if (!matches) return [];
+    const out: HistoryTaskItem[] = [];
+    for (const result of history.results) {
+      const task = tasks.get(result.taskId);
+      if (task) out.push({ task, result });
+    }
+    return out;
+  }, [matches, history.results, tasks]);
+  const historyTargets = useMemo(() => {
+    const map = new Map<string, { taskId: string; hit: AgentSearchHit }>();
+    for (const item of historyItems) {
+      const first = item.result.topHits[0];
+      if (first) map.set(historyTaskKey(item.task.id), { taskId: item.task.id, hit: first });
+      for (const hit of item.result.topHits) {
+        map.set(historyHitKey(item.task.id, hit), { taskId: item.task.id, hit });
+      }
+    }
+    return map;
+  }, [historyItems]);
   const providers = useAgents((s) => s.providers);
   const docked = useAgents((s) => s.docked);
+  const dockedTabs = useAgents((s) => s.dockedTabs);
   const homeOpen = useAgents((s) => s.homeOpen);
   const automationsLoaded = useAutomations((s) => s.loaded);
   const automationsList = useAutomations((s) => s.snapshot.automations);
   const automationsById = useMemo(() => new Map(automationsList.map((a) => [a.id, a])), [automationsList]);
-  const inline = docked !== null || homeOpen;
+  const activeTab = homeOpen ? HOME : docked;
+  const inline = activeTab !== null;
+  const shown = usePaneShown();
   const historyRef = useRef<HTMLButtonElement>(null);
+  const tabBarRef = useRef<HTMLDivElement>(null);
+  const focusAfterClose = useRef(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   // The popup renders the first sessions and grows on demand; `external` may hold hundreds.
   const [externalShown, setExternalShown] = useState(EXTERNAL_PAGE);
@@ -306,6 +438,7 @@ function AgentsDesktopView() {
   const externalError = useAgents((s) => s.externalError);
   const importing = useAgents((s) => s.importing);
   const firstNewRow = useRef<HTMLDivElement>(null);
+  if ((!inline || !shown) && historyOpen) setHistoryOpen(false);
   useEffect(() => {
     if (!inline || !historyOpen || externalError || external.length <= externalShown) return;
     return registerAction({
@@ -333,6 +466,20 @@ function AgentsDesktopView() {
   });
   const selectedRef = useRef(selected);
   useEffect(() => {
+    if (!inline || !shown) return;
+    return registerAction({
+      id: "agents.sessionHistory",
+      title: "Agent Session History",
+      category: "Agents",
+      run: () => {
+        const current = useAgents.getState().docked;
+        setSelected(new Set(current ? [current] : []));
+        setExternalShown(EXTERNAL_PAGE);
+        setHistoryOpen((open) => !open);
+      },
+    });
+  }, [inline, shown]);
+  useEffect(() => {
     selectedRef.current = selected;
   }, [selected]);
   const workspaceProjects = useWorkspaceProjects();
@@ -350,6 +497,12 @@ function AgentsDesktopView() {
     rootOfRef.current = rootOf;
   }, [rootOf]);
   const treeRef = useRef<TreeHandle>(null);
+  useLayoutEffect(() => {
+    if (!focusAfterClose.current) return;
+    focusAfterClose.current = false;
+    if (inline) tabBarRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
+    else treeRef.current?.focus();
+  }, [dockedTabs, inline]);
   // Follow the active session tab.
   useEffect(
     () =>
@@ -376,25 +529,46 @@ function AgentsDesktopView() {
       ...(pinned.length ? [{ kind: "pinned", tasks: pinned } as const] : []),
       ...custom.map(({ group, tasks }) => ({ kind: "custom", group, tasks }) as const),
     ];
-    if (!rootOf) return [...top, ...groups.map((group) => ({ kind: "group", group }) as const)];
+    const historyNode: Node[] =
+      matches !== null && (historyItems.length > 0 || history.indexing)
+        ? [{ kind: "historySection", items: historyItems, indexing: history.indexing }]
+        : [];
+    if (!rootOf) return [...top, ...groups.map((group) => ({ kind: "group", group }) as const), ...historyNode];
     const split = projectGroups(groups, workspaceProjects, rootOf);
     return [
       ...top,
       ...split.projects.map((p) => ({ kind: "project", ...p }) as const),
       ...split.rest.map((group) => ({ kind: "group", group }) as const),
+      ...historyNode,
     ];
-  }, [pinned, custom, groups, rootOf, workspaceProjects]);
+  }, [pinned, custom, groups, rootOf, workspaceProjects, matches, historyItems, history.indexing]);
   const expanded = useMemo(() => {
     const keys = roots.flatMap((r) => {
       const rk = nodeKey(r);
+      if (r.kind === "historySection") {
+        return [rk, ...r.items.map((item) => historyTaskKey(item.task.id))];
+      }
       const children =
-        r.kind === "task" || r.kind === "comparison"
+        r.kind === "task" ||
+        r.kind === "comparison" ||
+        r.kind === "subagent" ||
+        r.kind === "historyTask" ||
+        r.kind === "historyHit"
           ? []
           : sectionChildren(rk, r.kind === "group" ? r.group.tasks : r.tasks);
       return [rk, ...children.filter((c) => c.kind === "comparison").map(nodeKey)];
     });
-    return new Set([...keys, ...swarmMembers.byCoordinator.keys()].filter((k) => matches || !collapsed.has(k)));
-  }, [roots, collapsed, matches, swarmMembers]);
+    // A task with subagents starts expanded (task rows are open unless the user collapsed them),
+    // and so does a subagent that started subagents of its own.
+    const withSubagents = [...tasks.values()].flatMap((t) => {
+      const listed = listedSubagents(t.subagents ?? []);
+      return [...(listed.length ? [t.id] : []), ...listed.map((sub) => subagentSection(t.id, sub.id))];
+    });
+    const withMembers = [...swarmMembers.byCoordinator.keys()];
+    return new Set(
+      [...keys, ...withMembers, ...withSubagents].filter((k) => (matches && !isHistoryKey(k)) || !collapsed.has(k)),
+    );
+  }, [roots, collapsed, matches, swarmMembers, tasks]);
   const searchingRef = useRef(false);
   useEffect(() => {
     searchingRef.current = matches !== null;
@@ -578,13 +752,23 @@ function AgentsDesktopView() {
     setHistoryOpen(false);
     void executeAction("agents.openTask", task);
   };
+  const showSubagent = (task: string, subagent: string, focus = true) => {
+    setHistoryOpen(false);
+    openSubagent(task, subagent, { focus });
+  };
   // A click or arrow key in the list opens the session but keeps focus in the list, so its
   // shortcuts (Delete) still act on the selection; Enter and double-click focus the session.
   const previewTask = (task: string) => {
     if (inline) showTask(task);
     else void executeAction("agents.openTask", { task, focus: false });
   };
-  const dockedTitle = docked ? (tasks.get(docked)?.title ?? docked) : null;
+  const openHistoryKey = (key: string, focus: boolean): boolean => {
+    const target = historyTargets.get(key);
+    if (!target) return false;
+    setHistoryOpen(false);
+    jumpToHistoryHit(target.taskId, target.hit, query, { focus: inline ? true : focus });
+    return true;
+  };
   const dragTask = (e: ReactPointerEvent<HTMLElement>, task: string, source: HTMLElement = e.currentTarget) => {
     suppressClickRef.current = false;
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -601,7 +785,9 @@ function AgentsDesktopView() {
                   ? [n.task]
                   : n.kind === "comparison"
                     ? n.members
-                    : n.tasks,
+                    : n.kind === "pinned" || n.kind === "custom" || n.kind === "project"
+                      ? n.tasks
+                      : [],
             )
             .map((t) => t.id)
             .filter((id, i, all) => current.has(id) && all.indexOf(id) === i)
@@ -639,17 +825,17 @@ function AgentsDesktopView() {
       const members =
         root.kind === "group"
           ? root.group.tasks
-          : root.kind === "task"
-            ? []
-            : root.kind === "comparison"
-              ? root.members
-              : root.tasks;
+          : root.kind === "comparison"
+            ? root.members
+            : root.kind === "pinned" || root.kind === "custom" || root.kind === "project"
+              ? root.tasks
+              : [];
       const at = members.findIndex((t) => t.id === task);
       if (at >= 0) return members.slice(at + 1);
     }
     return [];
   };
-  const rowButton = (label: string, icon: "archive" | "agent-resume" | "external-link" | "scale", run: () => void) => (
+  const rowButton = (label: string, icon: "archive" | "agent-resume" | "clock" | "scale", run: () => void) => (
     <button
       type="button"
       className={styles.rowAction}
@@ -717,7 +903,16 @@ function AgentsDesktopView() {
         if ((e.target as Element).closest("button, input, textarea, [data-tree-toggle]")) return;
         const key = (e.target as Element).closest<HTMLElement>("[data-tree-key]")?.dataset.treeKey;
         if (key && tasks.has(key)) previewTask(key);
-        else if (key) {
+        else if (key && openHistoryKey(key, false)) return;
+        else if (key?.startsWith("agent-sub:")) {
+          // A subagent row opens its page; it never stands in for a task. The task id is a UUID,
+          // so the first colon after the prefix is its end, and the session id may hold more.
+          const rest = key.slice("agent-sub:".length);
+          const end = rest.indexOf(":");
+          const task = end > 0 ? rest.slice(0, end) : null;
+          const sub = end > 0 ? rest.slice(end + 1) : null;
+          if (task && sub) void executeAction("agents.openSubagent", { task, subagent: sub, focus: false });
+        } else if (key) {
           const cmpBatch = comparisonBatchIdFromKey(key);
           if (cmpBatch) openComparison(cmpBatch, { focus: false });
         }
@@ -746,6 +941,8 @@ function AgentsDesktopView() {
               if (lead && tasks.has(lead)) {
                 e.preventDefault();
                 showTask(lead);
+              } else if (lead && openHistoryKey(lead, true)) {
+                e.preventDefault();
               }
             } else if (e.key === "Escape" && query) {
               e.preventDefault();
@@ -769,27 +966,58 @@ function AgentsDesktopView() {
                   : tx("Judge")
                 : attemptDisplayLabel(n.task)
               : taskDisplayTitle(n.task)
-            : n.kind === "comparison"
-              ? n.title
-              : n.kind === "pinned"
-                ? "Pinned"
-                : n.kind === "custom"
-                  ? n.group.name
-                  : n.kind === "project"
-                    ? basename(n.root)
-                    : n.group.label
+            : n.kind === "historyTask"
+              ? taskDisplayTitle(n.task)
+              : n.kind === "historyHit"
+                ? n.hit.snippet
+                : n.kind === "historySection"
+                  ? tx("In Conversations")
+                  : n.kind === "comparison"
+                    ? n.title
+                    : n.kind === "subagent"
+                      ? `${subagentSummaryTitle(n.sub)} · ${tx(subagentStatusLabel(n.sub.status))}`
+                      : n.kind === "pinned"
+                        ? "Pinned"
+                        : n.kind === "custom"
+                          ? n.group.name
+                          : n.kind === "project"
+                            ? basename(n.root)
+                            : n.group.label
         }
         getChildren={(n) =>
           n.kind === "task"
             ? matches
               ? undefined
-              : swarmMembers.byCoordinator.get(n.task.id)?.map((task) => ({ kind: "task", task }) as Node)
-            : n.kind === "comparison"
-              ? n.members.map((task) => ({ kind: "task", task, inComparison: true }) as Node)
-              : sectionChildren(nodeKey(n), n.kind === "group" ? n.group.tasks : n.tasks)
+              : [
+                  ...(swarmMembers.byCoordinator.get(n.task.id)?.map((task) => ({ kind: "task", task }) as Node) ?? []),
+                  ...subagentNodes(n.task),
+                ]
+            : n.kind === "historySection"
+              ? n.items.map((item) => ({ kind: "historyTask", key: historyTaskKey(item.task.id), ...item }) as Node)
+              : n.kind === "historyTask"
+                ? n.result.topHits.map(
+                    (hit) =>
+                      ({ kind: "historyHit", key: historyHitKey(n.task.id, hit), taskId: n.task.id, hit }) as Node,
+                  )
+                : n.kind === "historyHit"
+                  ? undefined
+                  : n.kind === "comparison"
+                    ? n.members.map((task) => ({ kind: "task", task, inComparison: true }) as Node)
+                    : n.kind === "subagent"
+                      ? subagentChildren(n.task, n.sub.id)
+                      : sectionChildren(nodeKey(n), n.kind === "group" ? n.group.tasks : n.tasks)
         }
-        isExpandable={(n) => n.kind !== "task" || (!matches && swarmMembers.byCoordinator.has(n.task.id))}
+        isExpandable={(n) =>
+          n.kind === "task"
+            ? !matches &&
+              (swarmMembers.byCoordinator.has(n.task.id) || listedSubagents(n.task.subagents ?? []).length > 0)
+            : n.kind === "subagent"
+              ? listedSubagents(n.task.subagents ?? []).some((sub) => sub.parent === n.sub.id)
+              : n.kind !== "historyHit"
+        }
         expanded={expanded}
+        // A click opens a task, a comparison or a subagent; only sections open and close on click.
+        activateExpandable={(n) => n.kind === "task" || n.kind === "comparison" || n.kind === "subagent"}
         onExpandedChange={(_next, node, open) =>
           setCollapsed((c) => {
             const s = new Set(c);
@@ -804,19 +1032,20 @@ function AgentsDesktopView() {
           selectedRef.current = sel;
           notifyTaskListSelectionChanged();
           // Mouse clicks open on release (`onClick`) so starting a drag never opens the task.
-          if (
-            reason !== "contextMenu" &&
-            !mouseSelectingRef.current &&
-            !inline &&
-            sel.size === 1 &&
-            lead?.kind === "task" &&
-            sel.has(lead.task.id)
-          )
-            previewTask(lead.task.id);
+          if (reason !== "contextMenu" && !mouseSelectingRef.current && sel.size === 1) {
+            if (!inline && lead?.kind === "task" && sel.has(lead.task.id)) previewTask(lead.task.id);
+            // A subagent has no task row of its own: showing it is what selecting it means.
+            else if (lead?.kind === "subagent") showSubagent(lead.task.id, lead.sub.id, false);
+            else if (!inline && lead?.kind === "historyHit")
+              jumpToHistoryHit(lead.taskId, lead.hit, query, { focus: false });
+            else if (!inline && lead?.kind === "historyTask") openHistoryKey(lead.key, false);
+          }
         }}
         onActivate={(n) => {
           if (n.kind === "task") showTask(n.task.id);
           else if (n.kind === "comparison") openComparison(n.batchId);
+          else if (n.kind === "subagent") showSubagent(n.task.id, n.sub.id);
+          else if (n.kind === "historyHit" || n.kind === "historyTask") openHistoryKey(n.key, true);
         }}
         onContextMenu={(n, sel, e) => {
           if (!n) return;
@@ -838,6 +1067,14 @@ function AgentsDesktopView() {
             showContextMenu(e, taskMenu(n.members));
             return;
           }
+          if (n.kind === "historyTask") {
+            showContextMenu(e, taskMenu([n.task]));
+            return;
+          }
+          if (n.kind === "subagent") {
+            showContextMenu(e, subagentMenu(n.task, n.sub));
+            return;
+          }
           if (n.kind !== "task") return;
           const selection = [...sel].flatMap((id) => {
             const task = tasks.get(id);
@@ -852,6 +1089,54 @@ function AgentsDesktopView() {
         }}
         renderNode={(n) => {
           switch (n.kind) {
+            case "historySection":
+              return (
+                <GroupRow
+                  icon="search"
+                  label={<T>In Conversations</T>}
+                  count={n.items.length}
+                  trailing={
+                    n.indexing ? (
+                      <span className={styles.indexingStatus} title={tx("Indexing conversations…")}>
+                        <Spinner size={11} />
+                        <T>Indexing…</T>
+                      </span>
+                    ) : undefined
+                  }
+                />
+              );
+            case "historyTask": {
+              const displayTitle = taskDisplayTitle(n.task);
+              const extraMatches = n.result.matchCount - n.result.topHits.length;
+              return (
+                <span className={styles.row} title={displayTitle}>
+                  <Icon name={agentIcon(n.task.provider, providers)} size={16} label={providerName(n.task.provider)} />
+                  <span className={styles.title}>{displayTitle}</span>
+                  {n.task.status === "archived" && (
+                    <span className={styles.autoTag}>
+                      <T>Archived</T>
+                    </span>
+                  )}
+                  {extraMatches > 0 ? (
+                    <span className={styles.hitCount}>{tx`+${extraMatches} more`}</span>
+                  ) : n.result.matchCount > 1 ? (
+                    <span className={styles.hitCount}>{n.result.matchCount}</span>
+                  ) : null}
+                  <span className={styles.age}>{n.task.updatedMs != null ? age(n.task.updatedMs) : null}</span>
+                </span>
+              );
+            }
+            case "historyHit": {
+              const kindText = tx(hitKindLabel(n.hit.kind));
+              return (
+                <span className={styles.row} title={`${kindText}: ${n.hit.snippet}`}>
+                  <span className={styles.hitKind}>{kindText}</span>
+                  <span className={styles.hitSnippet}>
+                    <HighlightedText text={n.hit.snippet} indices={highlightRangesToIndices(n.hit.highlights)} />
+                  </span>
+                </span>
+              );
+            }
             case "pinned":
               return <GroupRow label={<T>Pinned</T>} count={n.tasks.length} />;
             case "custom":
@@ -866,7 +1151,7 @@ function AgentsDesktopView() {
                   count={n.group.tasks.length}
                   actions={
                     n.group.status === "automated"
-                      ? rowButton("Open Automations", "external-link", () => openAutomations())
+                      ? rowButton("Open Automations", "clock", () => openAutomations())
                       : undefined
                   }
                 />
@@ -890,7 +1175,7 @@ function AgentsDesktopView() {
                   <span className={styles.detail}>{detailText}</span>
                   <span className={styles.rowTail}>
                     <span className={styles.rowActions}>
-                      {rowButton("Open Model Comparison", "external-link", () => openComparison(n.batchId))}
+                      {rowButton("Open Model Comparison", "scale", () => openComparison(n.batchId))}
                     </span>
                   </span>
                 </span>
@@ -1021,6 +1306,37 @@ function AgentsDesktopView() {
                 </span>
               );
             }
+            case "subagent": {
+              // The same one line a task row shows: its title, its status marker and its time.
+              const title = subagentSummaryTitle(n.sub);
+              const status = tx(subagentStatusLabel(n.sub.status));
+              const at = n.sub.endedMs ?? n.sub.startedMs;
+              return (
+                <span
+                  className={styles.row}
+                  title={[title, status, n.sub.activity].filter(Boolean).join(" · ")}
+                  data-subagent={n.sub.id}
+                >
+                  <span className={styles.subagentLabel}>
+                    <Icon
+                      name="toolwindow-hierarchy"
+                      size={14}
+                      className={styles.subagentIcon}
+                      label={tx("Subagent")}
+                    />
+                    <span className={styles.title}>{title}</span>
+                  </span>
+                  <span className={styles.rowTail}>
+                    <span className={styles.status}>
+                      <SubagentStatusIcon sub={n.sub} />
+                    </span>
+                    <span className={styles.rowEnd}>
+                      <span className={styles.age}>{at != null ? age(at) : null}</span>
+                    </span>
+                  </span>
+                </span>
+              );
+            }
           }
         }}
         empty={
@@ -1052,43 +1368,70 @@ function AgentsDesktopView() {
       <div className={styles.content}>
         {inline && (
           <div className={styles.docked}>
-            <div className={styles.dockedBar}>
-              <IconButton
-                ref={historyRef}
-                icon="history"
-                title="Agent sessions"
-                aria-haspopup="dialog"
-                aria-expanded={historyOpen}
-                onClick={() => {
-                  setSelected(new Set(docked ? [docked] : []));
-                  if (!historyOpen) setExternalShown(EXTERNAL_PAGE);
-                  setHistoryOpen((open) => !open);
-                }}
-              />
-              <span
-                className={styles.dockedTitle}
-                title={dockedTitle ?? undefined}
-                onPointerDown={(e) => docked && dragTask(e, docked)}
-              >
-                {homeOpen ? <T>New Agent Task</T> : dockedTitle}
-              </span>
+            <div ref={tabBarRef} className={styles.dockedBar} data-agent-tabs>
+              <ToolWindowContentTabs>
+                <Tabs
+                  variant="compact"
+                  layout="squeeze"
+                  aria-label="Agent sessions"
+                  activeId={activeTab}
+                  onSelect={(id) => activateDockedTab(id)}
+                  onClose={(id) => {
+                    focusAfterClose.current = true;
+                    closeDockedTab(id);
+                  }}
+                  items={(dockedTabs.length ? dockedTabs : [activeTab]).map((id) => {
+                    if (id === HOME) return { id, label: "New Agent Task" };
+                    const title = tasks.get(id)?.title ?? id;
+                    return {
+                      id,
+                      label: (
+                        <span title={title} onPointerDown={(e) => dragTask(e, id)}>
+                          {title}
+                        </span>
+                      ),
+                      text: title,
+                      verbatim: true,
+                      trailing: <TaskStatusMark task={id} />,
+                    };
+                  })}
+                  trailing={
+                    <>
+                      <IconButton icon="plus" action="agents.newTask" />
+                      <IconButton
+                        ref={historyRef}
+                        icon="history"
+                        action="agents.sessionHistory"
+                        title="Agent Session History"
+                        aria-label="Agent sessions"
+                        aria-haspopup="dialog"
+                        aria-expanded={historyOpen}
+                      />
+                    </>
+                  }
+                />
+              </ToolWindowContentTabs>
             </div>
-            <div className={styles.dockedSession}>
-              {homeOpen ? (
-                <HomeEditor docked />
-              ) : (
-                docked && (
-                  <SessionEditor
-                    docked
-                    input={{
-                      kind: SESSION_KIND,
-                      key: sessionKey(docked),
-                      data: { task: docked, title: tasks.get(docked)?.title },
-                    }}
-                  />
-                )
-              )}
-            </div>
+            {/* Keep the draft's project picker and any pending start alive while browsing sessions. */}
+            {(homeOpen || dockedTabs.includes(HOME)) && (
+              <div className={styles.dockedSession} hidden={!homeOpen}>
+                <ToolWindowShownProvider value={homeOpen}>
+                  <HomeEditor docked />
+                </ToolWindowShownProvider>
+              </div>
+            )}
+            {docked && (
+              <div className={styles.dockedSession}>
+                <SessionEditor
+                  docked
+                  input={{
+                    kind: SESSION_KIND,
+                    key: sessionKey(docked),
+                    data: { task: docked, title: tasks.get(docked)?.title },
+                  }}
+                />
+              </div>
+            )}
           </div>
         )}
         {!inline && taskList}

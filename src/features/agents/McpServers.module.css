@@ -576,3 +576,31 @@
 .ideToolRow .toolDesc {
   padding-left: 22px;
 }
+
+.signInRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--fs-small);
+}
+
+.signInStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.signInStatus > svg {
+  flex: none;
+}
+
+.signInOk {
+  color: var(--success);
+}
+
+.signInNeeded {
+  color: var(--warning);
+}

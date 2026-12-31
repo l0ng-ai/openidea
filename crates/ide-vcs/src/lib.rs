@@ -38,6 +38,11 @@ pub struct FileStatus {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[specta(optional)]
     pub dir: bool,
+    /// The staged copy as `mode:id`, which changes with whatever is staged next. Absent without
+    /// one: nothing staged, a staged deletion, or a system without an index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub staged_version: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -537,6 +542,11 @@ pub struct ChangedFile {
     #[serde(default)]
     #[specta(optional)]
     pub link: Option<LinkTarget>,
+    /// The file after the change as `mode:id`, like `FileStatus::staged_version`. Only the files of
+    /// one commit have it, except deleted ones.
+    #[serde(default)]
+    #[specta(optional)]
+    pub version: Option<String>,
 }
 
 /// What a symbolic link in a revision points to, resolved inside that revision's tree.
@@ -727,6 +737,9 @@ pub struct PatchFile {
     pub applies: bool,
     #[serde(default)]
     pub missing_base: bool,
+    /// The patch creates the file, but a file is already at its path.
+    #[serde(default)]
+    pub exists: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Type)]
@@ -2111,6 +2124,11 @@ impl Repo {
         let _scope = self.execution_scope();
         write::restore_unstaged(self, paths)
     }
+    /// Checks out files from a revision into the worktree, leaving the index unchanged.
+    pub fn restore_revision(&self, paths: &[PathBuf], rev: &str) -> IdeResult<()> {
+        let _scope = self.execution_scope();
+        write::restore_revision(self, paths, rev)
+    }
     /// Applies a unified-diff patch to the index (partial staging of hunks/lines).
     /// Zero-context patches (see [`build_partial_patch`]) are accepted.
     pub fn stage_patch<E: Into<TextEncoding>>(
@@ -2160,7 +2178,7 @@ impl Repo {
     pub fn commit(&self, message: &str, amend: bool, sign_off: bool) -> IdeResult<String> {
         let _scope = self.execution_scope();
         let options = CommitOptions { amend, sign_off, author: None, run_hooks: true, ..Default::default() };
-        write::commit(self, message, &options, &|_| Ok(encoding_rs::UTF_8.into()), &CancellationToken::new())
+        write::commit(self, message, &options, &|_| Ok(encoding_rs::UTF_8.into()), &CancellationToken::new(), &|_| {})
     }
     /// Commits with the Commit Options popup's choices.
     pub fn commit_with<E: Into<TextEncoding>>(
@@ -2169,18 +2187,20 @@ impl Repo {
         options: &CommitOptions,
         encoding: &dyn Fn(&Path) -> IdeResult<E>,
     ) -> IdeResult<String> {
-        self.commit_with_cancel(message, options, encoding, &CancellationToken::new())
+        self.commit_with_cancel(message, options, encoding, &CancellationToken::new(), &|_| {})
     }
-    /// [`commit_with`](Self::commit_with) that stops `git commit` and its hooks when `cancel` fires.
+    /// [`commit_with`](Self::commit_with) that stops `git commit` and its hooks when `cancel` fires
+    /// and passes what the hooks of a successful commit printed to `output`.
     pub fn commit_with_cancel<E: Into<TextEncoding>>(
         &self,
         message: &str,
         options: &CommitOptions,
         encoding: &dyn Fn(&Path) -> IdeResult<E>,
         cancel: &CancellationToken,
+        output: &dyn Fn(String),
     ) -> IdeResult<String> {
         let _scope = self.execution_scope();
-        write::commit(self, message, options, &|path| encoding(path).map(Into::into), cancel)
+        write::commit(self, message, options, &|path| encoding(path).map(Into::into), cancel, output)
     }
     /// Appends the commit prepared during a failed earlier Amend.
     pub fn keep_amend_commit(&self, commit: &str) -> IdeResult<String> {
@@ -2601,7 +2621,8 @@ impl Repo {
             if let Some(branch) = expected_branch {
                 write::require_checked_out_branch(self.root(), branch, cancel)?;
             }
-            cli::run_streaming(&self.root, &args, cancel, on_output)
+            let pull = |args: &[&str]| cli::run_streaming(&self.root, args, cancel, on_output);
+            if rebase { self.run_rebase(&args, pull) } else { pull(&args) }
         })
     }
     /// Pushes the current branch. `set_upstream` pushes to the branch's remote (or
@@ -3004,7 +3025,16 @@ impl Repo {
     /// Applies the file sections with the selected destination paths.
     pub fn apply_selected_patch(&self, patch: &str, paths: &[String]) -> IdeResult<ApplyOutcome> {
         let _scope = self.execution_scope();
-        patch::apply_selected(self, patch, paths)
+        patch::apply_selected(self, patch, paths, false)
+    }
+    /// Applies the patch, or the file sections of `paths`, replacing the files it creates that
+    /// are already on disk.
+    pub fn apply_patch_overwriting(&self, patch: &str, paths: Option<&[String]>) -> IdeResult<ApplyOutcome> {
+        let _scope = self.execution_scope();
+        match paths {
+            Some(paths) => patch::apply_selected(self, patch, paths, true),
+            None => patch::apply_overwriting(self, patch, ""),
+        }
     }
     /// Saves the changes of `paths` under `shelf_dir` and reverts them.
     pub fn shelve(&self, shelf_dir: &Path, name: &str, paths: &[PathBuf]) -> IdeResult<ShelvedChangeList> {

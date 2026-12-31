@@ -20,6 +20,7 @@ import type {
   PruneTarget,
   RequestId,
 } from "@/platform/ipc";
+import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -266,9 +267,13 @@ function saveConnectionDisconnected(id: string, disconnected: boolean): Promise<
 }
 
 /** Test login; resolves to docker's answer, rejects with its error. */
-export function testRegistryLogin(r: DockerRegistry, password: string | null): Promise<string> {
+export function testRegistryLogin(
+  r: DockerRegistry,
+  password: string | null,
+  request: RequestId = nextRequestId(),
+): Promise<string> {
   const endpoint = connections()[0]?.endpoint ?? { kind: "default" };
-  return call(commands.dockerRegistryLogin(endpoint, r, password));
+  return call(commands.dockerRegistryLogin(request, endpoint, r, password));
 }
 
 // ---------------------------------------------------------------------------
@@ -385,6 +390,22 @@ useProject.subscribe((state, previous) => {
     void loadSettings().then(() => refresh());
   }
 });
+
+/** After the engine was saved in Settings: offers the restart that applies it, unless it is the one in use. */
+export async function offerRestart() {
+  const key = "docker.restart";
+  const { restart } = await call(commands.dockerDetect("auto"));
+  // A remote host's backend restarts on its own terms: the page says so.
+  if (!restart || useRemote.getState().session) return notifications().expire?.(key);
+  notifications().notify({
+    level: "info",
+    title: "Container engine saved",
+    body: "Restart to apply the new container engine.",
+    key,
+    sticky: true,
+    actions: [{ label: "Restart", run: () => void executeAction("app.restart") }],
+  });
+}
 
 /**
  * Keeps the snapshots live while the tree is shown: events while a daemon runs,
@@ -531,6 +552,11 @@ export function removeObjects(connId: string, object: DockerObject, ids: string[
   }[object];
   const run = () => guarded(connId, failure, () => call(commands.dockerRemove(endpointOf(connId), object, ids, force)));
   return object === "container" ? holding(connId, ids, "remove", run) : run();
+}
+
+export function createObject(connId: string, object: "network" | "volume", name: string): Promise<boolean> {
+  const failure = object === "network" ? tx("Could not create network") : tx("Could not create volume");
+  return guarded(connId, failure, () => call(commands.dockerCreate(endpointOf(connId), object, name)));
 }
 
 /** Runs a streaming operation, showing its latest output line in the view's banner. */

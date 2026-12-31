@@ -107,6 +107,11 @@ describe("context actions on a PHP property", () => {
     expect(labels(open("    public $a|;"))).not.toContain("Make 'private(set)'");
     const view = open("    public string $a|;");
     expect(apply(view, "Make 'private(set)'")).toBe("    public private(set) string $a;");
-    expect(labels(view)).not.toContain("Make 'private(set)'");
+    expect(labels(open("    public private(set) string $a|;"))).toEqual([
+      "Add getter",
+      "Add setter",
+      "Add getter and setter",
+      "Add fluent setter",
+    ]);
   });
 });

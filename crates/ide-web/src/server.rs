@@ -1,6 +1,6 @@
 use crate::file_api::{
-    ANONYMOUS_EXTERNAL_SOURCE, FileApiHandler, PORT_FALLBACK_RANGE, is_file_api_target, normalize_port,
-    parse_api_file_target, resolve_file_in_projects, untrusted_origin,
+    ANONYMOUS_EXTERNAL_SOURCE, FileApiHandler, LOCAL_SOURCE, PORT_FALLBACK_RANGE, TOKEN_HEADER, UrlOutcome,
+    is_file_api_target, normalize_port, parse_api_file_target, resolve_file_in_projects, untrusted_origin,
 };
 use ide_core::{IdeError, IdeResult};
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
@@ -71,8 +71,10 @@ enum Serves {
 
 struct FileApiState {
     handler: RwLock<Arc<dyn FileApiHandler>>,
+    token: String,
     trusted_origins: tokio::sync::Mutex<HashSet<String>>,
     confirm_lock: tokio::sync::Mutex<()>,
+    url_lock: tokio::sync::Mutex<()>,
 }
 
 /// The listener bound on the configured port (falling back to consecutive ports) serving
@@ -120,7 +122,7 @@ impl WebServer {
     }
 
     /// Starts or reconfigures the built-in server on `127.0.0.1` starting at `preferred_port`
-    /// (falling back across [`PORT_FALLBACK_RANGE`] consecutive ports) and enables `/api/file`.
+    /// (falling back across [`PORT_FALLBACK_RANGE`] consecutive ports) and enables `/api/file` and `/api/open-url`.
     /// Returns the port actually bound.
     pub async fn start_file_api(&self, preferred_port: u16, handler: Arc<dyn FileApiHandler>) -> IdeResult<u16> {
         let requested_port = normalize_port(preferred_port);
@@ -142,8 +144,10 @@ impl WebServer {
         let (shutdown, shutdown_rx) = watch::channel(false);
         let file_api = Arc::new(FileApiState {
             handler: RwLock::new(handler),
+            token: uuid::Uuid::new_v4().simple().to_string(),
             trusted_origins: tokio::sync::Mutex::new(HashSet::new()),
             confirm_lock: tokio::sync::Mutex::new(()),
+            url_lock: tokio::sync::Mutex::new(()),
         });
         tokio::spawn(accept_primary(listener, file_api.clone(), shutdown_rx));
         tracing::info!(port, "built-in web server listening on 127.0.0.1");
@@ -151,9 +155,15 @@ impl WebServer {
         Ok(port)
     }
 
-    /// Stops the primary `/api/file` listener if running.
+    /// Stops the primary loopback listener if running.
     pub async fn stop_file_api(&self) {
         drop(self.primary.lock().await.take());
+    }
+
+    /// The token that lets a program of this user open files without a confirmation, sent in the
+    /// `X-OpenIDEA-Token` header. A new one each time the listener starts.
+    pub async fn file_api_token(&self) -> Option<String> {
+        self.primary.lock().await.as_ref().map(|p| p.file_api.token.clone())
     }
 
     /// The port currently bound by the primary built-in server, if started.
@@ -354,6 +364,8 @@ struct Request {
     origin: Option<String>,
     referer: Option<String>,
     sec_fetch_site: Option<String>,
+    token: Option<String>,
+    preview: bool,
 }
 
 async fn read_head(sock: &mut TcpStream) -> std::io::Result<Option<Request>> {
@@ -369,6 +381,8 @@ async fn read_head(sock: &mut TcpStream) -> std::io::Result<Option<Request>> {
     let mut origin = None;
     let mut referer = None;
     let mut sec_fetch_site = None;
+    let mut token = None;
+    let mut preview = false;
     loop {
         line.clear();
         if reader.read_line(&mut line).await? == 0 {
@@ -389,10 +403,16 @@ async fn read_head(sock: &mut TcpStream) -> std::io::Result<Option<Request>> {
                 referer = Some(value.to_owned());
             } else if name.eq_ignore_ascii_case("sec-fetch-site") {
                 sec_fetch_site = Some(value.to_owned());
+            } else if name.eq_ignore_ascii_case(TOKEN_HEADER) {
+                token = Some(value.to_owned());
+            } else if name.eq_ignore_ascii_case("purpose") || name.eq_ignore_ascii_case("sec-purpose") {
+                preview |= value.to_ascii_lowercase().contains("prefetch") || value.eq_ignore_ascii_case("preview");
+            } else if name.eq_ignore_ascii_case("sec-fetch-dest") {
+                preview |= !value.eq_ignore_ascii_case("document");
             }
         }
     }
-    Ok(Some(Request { method, target, host, origin, referer, sec_fetch_site }))
+    Ok(Some(Request { method, target, host, origin, referer, sec_fetch_site, token, preview }))
 }
 
 enum Response {
@@ -414,6 +434,10 @@ async fn serve(mut sock: TcpStream, root: Option<Arc<Root>>, file_api: Option<&F
 
     let response = if !host_allowed(req.host.as_deref()) {
         Response::Text(403, "Forbidden", "Forbidden")
+    } else if let Some(api) = file_api
+        && req.target.split('?').next() == Some("/api/open-url")
+    {
+        handle_open_url(&req, api).await
     } else if let Some(api) = file_api
         && is_file_api_target(&req.target)
     {
@@ -463,6 +487,47 @@ async fn serve(mut sock: TcpStream, root: Option<Arc<Root>>, file_api: Option<&F
     sock.shutdown().await
 }
 
+async fn handle_open_url(req: &Request, state: &FileApiState) -> Response {
+    if matches!(req.method.as_str(), "HEAD" | "OPTIONS") {
+        return Response::NoContent;
+    }
+    if req.method != "GET" {
+        return Response::Text(405, "Method Not Allowed", "Method Not Allowed");
+    }
+    if req.preview {
+        return Response::NoContent;
+    }
+    let Some(url) = parse_open_url(&req.target) else {
+        return Response::Text(400, "Bad Request", "Expected one HTTPS URL without credentials");
+    };
+    // Never inherit a remembered /api/file origin, or queue prompts behind the current one.
+    let Ok(_guard) = state.url_lock.try_lock() else {
+        return Response::Text(409, "Conflict", "Another request is awaiting confirmation");
+    };
+    let handler = state.handler.read().await.clone();
+    match handler.offer_url(url).await {
+        UrlOutcome::Opened => Response::Text(200, "OK", "Opened in OpenIDEA"),
+        UrlOutcome::Unhandled => Response::Text(404, "Not Found", "No plugin in an open project accepted this link"),
+        UrlOutcome::Disabled => Response::Text(403, "Forbidden", "External links are disabled in OpenIDEA settings"),
+        UrlOutcome::Cancelled => Response::Text(403, "Forbidden", "Opening the link was cancelled"),
+        UrlOutcome::TimedOut => Response::Text(504, "Gateway Timeout", "OpenIDEA did not respond in time"),
+    }
+}
+
+fn parse_open_url(target: &str) -> Option<url::Url> {
+    let raw = target.strip_prefix("/api/open-url?url=")?;
+    if raw.contains(['&', '#']) {
+        return None;
+    }
+    let decoded = percent_decode_str(raw).decode_utf8().ok()?;
+    let (_, rest) = decoded.split_once("://")?;
+    if rest.starts_with('/') || decoded.contains(['\\', ' ']) || decoded.chars().any(char::is_control) {
+        return None;
+    }
+    let url = url::Url::parse(&decoded).ok()?;
+    (url.scheme() == "https" && url.has_host() && url.username().is_empty() && url.password().is_none()).then_some(url)
+}
+
 async fn handle_file_api(req: &Request, state: &FileApiState) -> Response {
     if req.method.eq_ignore_ascii_case("OPTIONS") {
         return Response::NoContent;
@@ -483,6 +548,28 @@ async fn handle_file_api(req: &Request, state: &FileApiState) -> Response {
         return Response::Text(404, "Not Found", "No open project");
     }
 
+    // Asked before the file is looked up: the answer must not tell which files exist.
+    let source = untrusted_origin(req.origin.as_deref(), req.referer.as_deref(), req.sec_fetch_site.as_deref())
+        .or_else(|| (req.token.as_ref() != Some(&state.token)).then(|| LOCAL_SOURCE.to_owned()));
+    if let Some(source) = source {
+        let already_trusted = state.trusted_origins.lock().await.contains(&source);
+        if !already_trusted {
+            let _guard = state.confirm_lock.lock().await;
+            let recheck = state.trusted_origins.lock().await.contains(&source);
+            if !recheck {
+                let allowed = handler
+                    .confirm_untrusted(projects[0].clone(), source.clone(), PathBuf::from(&api_req.path), api_req.line)
+                    .await;
+                if !allowed {
+                    return Response::Text(403, "Forbidden", "Request denied by user");
+                }
+                if source != ANONYMOUS_EXTERNAL_SOURCE && source != LOCAL_SOURCE {
+                    state.trusted_origins.lock().await.insert(source);
+                }
+            }
+        }
+    }
+
     let query_path = api_req.path.clone();
     let resolver = handler.clone();
     let resolved = tokio::task::spawn_blocking(move || {
@@ -494,26 +581,6 @@ async fn handle_file_api(req: &Request, state: &FileApiState) -> Response {
     let Some((project_root, file_path)) = resolved else {
         return Response::Text(404, "Not Found", "File not found in open projects");
     };
-
-    if let Some(source) = untrusted_origin(req.origin.as_deref(), req.referer.as_deref(), req.sec_fetch_site.as_deref())
-    {
-        let already_trusted = state.trusted_origins.lock().await.contains(&source);
-        if !already_trusted {
-            let _guard = state.confirm_lock.lock().await;
-            let recheck = state.trusted_origins.lock().await.contains(&source);
-            if !recheck {
-                let allowed = handler
-                    .confirm_untrusted(project_root.clone(), source.clone(), file_path.clone(), api_req.line)
-                    .await;
-                if !allowed {
-                    return Response::Text(403, "Forbidden", "Request denied by user");
-                }
-                if source != ANONYMOUS_EXTERNAL_SOURCE {
-                    state.trusted_origins.lock().await.insert(source);
-                }
-            }
-        }
-    }
 
     match handler.open_file(project_root, file_path, api_req.line, api_req.column) {
         Ok(()) => Response::Text(200, "OK", "OK"),
@@ -1069,12 +1136,15 @@ mod tests {
 
     type OpenedEntry = (PathBuf, PathBuf, Option<u32>, Option<u32>);
 
+    #[derive(Default)]
     struct TestHandler {
         projects: Vec<PathBuf>,
         indexed: Vec<PathBuf>,
         allow_untrusted: AtomicBool,
         confirm_calls: AtomicUsize,
         opened: Mutex<Vec<OpenedEntry>>,
+        offers: Mutex<Vec<String>>,
+        outcome: Mutex<Option<UrlOutcome>>,
     }
 
     impl FileApiHandler for TestHandler {
@@ -1098,6 +1168,12 @@ mod tests {
             Box::pin(async move { ok })
         }
 
+        fn offer_url(&self, url: url::Url) -> Pin<Box<dyn Future<Output = UrlOutcome> + Send>> {
+            self.offers.lock().unwrap().push(url.to_string());
+            let outcome = self.outcome.lock().unwrap().take().unwrap_or(UrlOutcome::Cancelled);
+            Box::pin(async move { outcome })
+        }
+
         fn open_file(
             &self,
             project_root: PathBuf,
@@ -1108,6 +1184,115 @@ mod tests {
             self.opened.lock().unwrap().push((project_root, file, line, column));
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn open_url_only_offers_explicit_https_navigations_on_the_primary_listener() {
+        let server = server();
+        let handler = Arc::new(TestHandler::default());
+        let port = server.start_file_api(59442, handler.clone()).await.unwrap();
+        let path = "/api/open-url?url=https%3A%2F%2Fcodeup.aliyun.com%2Fteam%2Fdemo%2Fchange%2F42%3Fx%3Da%252Fb%26y%3D1%23diff";
+        for (method, host, headers, status) in [
+            ("GET", "evil.example", "", 403),
+            ("HEAD", "localhost", "", 204),
+            ("POST", "localhost", "", 405),
+            ("GET", "localhost", "Purpose: prefetch\r\n", 204),
+            ("GET", "localhost", "Sec-Purpose: prefetch;prerender\r\n", 204),
+            ("GET", "localhost", "Sec-Fetch-Dest: iframe\r\n", 204),
+        ] {
+            let r = send_raw(port, &format!("{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\n{headers}\r\n")).await;
+            assert!(r.starts_with(&format!("HTTP/1.1 {status}")), "{r}");
+        }
+        for query in [
+            "",
+            "?url=",
+            "?url=http://example.org",
+            "?url=file:///tmp/x",
+            "?url=https://a:b@x",
+            "?url=https://x&url=https://y",
+            "?url=https://x&command=other",
+            "?url=https://x%0At",
+            "?url=https://%FF",
+        ] {
+            let r = get(&format!("http://127.0.0.1:{port}/api/open-url{query}"), None).await;
+            assert!(r.starts_with("HTTP/1.1 400"), "{r}");
+        }
+        let preview = server.html_url("preview".to_owned()).await.unwrap();
+        let origin = preview.split('/').take(3).collect::<Vec<_>>().join("/");
+        assert!(get(&format!("{origin}{path}"), None).await.starts_with("HTTP/1.1 404"));
+        let api = server.primary.lock().await.as_ref().unwrap().file_api.clone();
+        {
+            let _pending = api.url_lock.lock().await;
+            assert!(get(&format!("http://127.0.0.1:{port}{path}"), None).await.starts_with("HTTP/1.1 409"));
+        }
+        assert!(handler.offers.lock().unwrap().is_empty());
+
+        let r = get(&format!("http://127.0.0.1:{port}{path}"), None).await;
+        assert!(r.starts_with("HTTP/1.1 403") && !r.contains("Location:"), "{r}");
+        assert_eq!(*handler.offers.lock().unwrap(), ["https://codeup.aliyun.com/team/demo/change/42?x=a%2Fb&y=1#diff"]);
+        // Identical direct navigations must each reach the desktop for a fresh decision.
+        let direct =
+            "Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nSec-Fetch-User: ?1\r\nSec-Fetch-Site: none\r\n";
+        *handler.outcome.lock().unwrap() = Some(UrlOutcome::Opened);
+        for status in [200, 403] {
+            let r = send_raw(port, &format!("GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\n{direct}\r\n")).await;
+            assert!(r.starts_with(&format!("HTTP/1.1 {status}")) && !r.contains("Location:"), "{r}");
+        }
+        assert_eq!(handler.offers.lock().unwrap().len(), 3);
+        for (outcome, status) in
+            [(UrlOutcome::Disabled, 403), (UrlOutcome::Unhandled, 404), (UrlOutcome::TimedOut, 504)]
+        {
+            *handler.outcome.lock().unwrap() = Some(outcome);
+            let r = get(&format!("http://127.0.0.1:{port}{path}"), None).await;
+            assert!(r.starts_with(&format!("HTTP/1.1 {status}")) && !r.contains("Location:"), "{r}");
+        }
+        assert!(handler.opened.lock().unwrap().is_empty());
+        server.stop_file_api().await;
+    }
+
+    #[tokio::test]
+    async fn file_api_asks_before_it_looks_for_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("demo");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join("App.java"), "class App {}").unwrap();
+        let handler = Arc::new(TestHandler { projects: vec![proj.clone()], ..TestHandler::default() });
+        let server = server();
+        let port = server.start_file_api(59542, handler.clone()).await.unwrap();
+        let request = async |file: &str, headers: &str| {
+            let r = format!("GET /api/file/{file} HTTP/1.1\r\nHost: localhost:{port}\r\n{headers}\r\n");
+            send_raw(port, &r).await
+        };
+        let asked = || handler.confirm_calls.load(Ordering::SeqCst);
+
+        // Neither a page nor a program learns from a refusal whether the file exists.
+        for headers in ["", "Origin: https://logs.example\r\n", "X-OpenIDEA-Token: wrong\r\n"] {
+            let before = asked();
+            let (there, missing) = (request("App.java", headers).await, request("Missing.java", headers).await);
+            assert!(there.starts_with("HTTP/1.1 403"), "{headers}: {there}");
+            assert_eq!(there, missing);
+            assert_eq!(asked(), before + 2);
+        }
+        assert!(handler.opened.lock().unwrap().is_empty());
+
+        // An allowed program is asked about again the next time.
+        handler.allow_untrusted.store(true, Ordering::SeqCst);
+        let before = asked();
+        for _ in 0..2 {
+            assert!(request("App.java", "").await.starts_with("HTTP/1.1 200"));
+        }
+        assert!(request("Missing.java", "").await.starts_with("HTTP/1.1 404"));
+        assert_eq!(asked(), before + 3);
+
+        // The token does not speak for a web page.
+        let token = server.file_api_token().await.unwrap();
+        let page = format!("X-OpenIDEA-Token: {token}\r\nOrigin: null\r\n");
+        assert!(request("App.java", &page).await.starts_with("HTTP/1.1 200"));
+        assert_eq!(asked(), before + 4);
+
+        server.stop_file_api().await;
+        assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err());
+        assert_eq!(server.file_api_token().await, None);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1123,9 +1308,7 @@ mod tests {
         let handler = Arc::new(TestHandler {
             projects: vec![proj.clone()],
             indexed: vec![file.clone()],
-            allow_untrusted: AtomicBool::new(false),
-            confirm_calls: AtomicUsize::new(0),
-            opened: Mutex::new(Vec::new()),
+            ..TestHandler::default()
         });
         let server = server();
         let port = server.start_file_api(59342, handler.clone()).await.unwrap();
@@ -1142,10 +1325,13 @@ mod tests {
         .await;
         assert!(r0.starts_with("HTTP/1.1 404"), "{r0}");
 
-        // Direct loopback `/api/file` request opens immediately using the filename index.
+        // A program with this run's token opens the file at once, using the filename index.
+        let token = server.file_api_token().await.unwrap();
         let r1 = send_raw(
             port,
-            &format!("GET /api/file/com/example/UserService.java:123 HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"),
+            &format!(
+                "GET /api/file/com/example/UserService.java:123 HTTP/1.1\r\nHost: localhost:{port}\r\nX-OpenIDEA-Token: {token}\r\n\r\n"
+            ),
         )
         .await;
         assert!(r1.starts_with("HTTP/1.1 200 OK"), "{r1}");

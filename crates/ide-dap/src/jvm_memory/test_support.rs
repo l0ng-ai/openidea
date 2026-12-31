@@ -99,6 +99,7 @@ pub(crate) fn bare_session_of(name: &str, request: &str) -> BareSession {
         install_hint: None,
         cwd: std::env::temp_dir(),
         env: Vec::new(),
+        launch_env: Vec::new(),
         server_host: None,
         server_preamble: None,
         connect: None,
@@ -106,6 +107,7 @@ pub(crate) fn bare_session_of(name: &str, request: &str) -> BareSession {
         resolve_lazy_variables: false,
         shared: false,
         elevated: false,
+        elevation_password: None,
     };
     let session = Session::new(
         DebugSessionId(1),

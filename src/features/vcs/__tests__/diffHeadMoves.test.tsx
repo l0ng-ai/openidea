@@ -182,13 +182,13 @@ describe("a revision ↔ Your version diff when the revision moves", () => {
   it("side by side: shows the new text and count, and keeps the working pane as it is", async () => {
     start(
       lines(40),
-      lines(40, (i) => (i === 10 || i === 35 ? `changed ${i}` : null)),
+      lines(40, (i) => (i === 12 || i === 35 ? `changed ${i}` : null)),
     );
     render(<DiffEditor input={diff("split")} />);
     await waitFor(() => expect(leftText()).toBe(commits.c1));
     await waitFor(() => expect(counter()).toContain("2 differences"));
     const [left, right] = editors() as [EditorView, EditorView];
-    // Lines 1–6 and 14–31 are collapsed; the user expands the first run and edits without saving.
+    // Lines 1–7 and 17–30 are collapsed; the user expands the first run and edits without saving.
     expect(right.dom.querySelectorAll(".cm-collapsedLines")).toHaveLength(2);
     act(() => right.dispatch({ effects: uncollapseUnchanged.of(0) }));
     expect(right.dom.querySelectorAll(".cm-collapsedLines")).toHaveLength(1);
@@ -196,13 +196,13 @@ describe("a revision ↔ Your version diff when the revision moves", () => {
     expect(leftCollapsed).toBeGreaterThan(0);
     const line35 = right.state.doc.line(35);
     act(() => right.dispatch({ changes: { from: line35.to, insert: "!" } }));
-    const selection = { anchor: right.state.doc.line(11).from, head: right.state.doc.line(12).to };
+    const selection = { anchor: right.state.doc.line(13).from, head: right.state.doc.line(14).to };
     act(() => right.dispatch({ selection }));
     act(() => right.focus());
     const focused = right.hasFocus;
 
     // Only the first change is committed.
-    commitOutside(lines(40, (i) => (i === 10 ? `changed ${i}` : null)));
+    commitOutside(lines(40, (i) => (i === 12 ? `changed ${i}` : null)));
     repositoryChanged();
 
     await waitFor(() => expect(leftText()).toBe(commits.c2));
@@ -213,8 +213,8 @@ describe("a revision ↔ Your version diff when the revision moves", () => {
     expect(right.hasFocus).toBe(focused);
     expect(right.state.doc.line(35).text).toBe("changed 35!");
     expect(right.dom.querySelectorAll(".cm-collapsedLines")).toHaveLength(1);
-    expect(right.state.doc.lineAt(right.posAtDOM(right.dom.querySelector(".cm-collapsedLines")!)).number).toBe(14);
-    // The revision pane changed at line 10 only: its runs of unchanged lines stay as they were.
+    expect(right.state.doc.lineAt(right.posAtDOM(right.dom.querySelector(".cm-collapsedLines")!)).number).toBe(17);
+    // The revision pane changed at line 12 only: its runs of unchanged lines stay as they were.
     expect(editors()[0]).toBe(left);
     expect(left.dom.querySelectorAll(".cm-collapsedLines")).toHaveLength(leftCollapsed);
   });

@@ -307,9 +307,13 @@ export function WorkspaceObservabilityEditor({
               <span className={styles.kpiVal}>
                 <T>Local JSON ready</T>
               </span>
-              <span className={styles.kpiSub}>
+              <button
+                type="button"
+                className={styles.otlpStatusLink}
+                onClick={() => void executeAction("agents.openOtlpSettings")}
+              >
                 {report.otlpConfigured ? tx("OTLP push: Manual") : tx("OTLP push: Off (opt-in)")}
-              </span>
+              </button>
             </div>
           </div>
 

@@ -16,7 +16,7 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   showCost: false,
   showClaudeStatusLine: false,
   smoothText: true,
-  fitWindowWidth: false,
+  conversationWidth: "normal",
   optimizePromptButton: true,
   dictationButton: true,
   readAloudVoice: "",

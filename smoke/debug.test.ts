@@ -426,7 +426,7 @@ async function smoke(language: string, c = CASES[language]!) {
   const started = Date.now();
   const begun = events.length;
   if (c.configId) {
-    const config = (await call(commands.runConfigs())).find((cfg) => cfg.id === c.configId);
+    const config = (await call(commands.runConfigs(null))).find((cfg) => cfg.id === c.configId);
     expect(config, c.configId).toBeTruthy();
     if (c.runOutput) {
       const run = await startRun(config!);
@@ -901,41 +901,34 @@ test("java Maven POM keeps its own delegated outputs when Maven shares target/cl
       "languages.java.maven.linkedProjects": ["pom-dev.xml"],
     },
     setup: (root) => {
-      const pom = (name: string, build: string) => `<project>
+      const pom = (name: string) => `<project>
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.example</groupId><artifactId>${name}</artifactId><version>1</version>
   <properties><maven.compiler.release>21</maven.compiler.release></properties>
   <dependencies>
     <dependency><groupId>org.apache.commons</groupId><artifactId>commons-text</artifactId><version>1.12.0</version></dependency>
   </dependencies>
-  ${build}
+  <build><resources><resource><directory>src/${name}-resources</directory></resource></resources></build>
 </project>`;
-      writeFileSync(join(root, "pom.xml"), pom("default", ""));
-      writeFileSync(
-        join(root, "pom-dev.xml"),
-        pom(
-          "dev",
-          "<build><resources><resource><directory>src/dev-resources</directory></resource></resources></build>",
-        ),
-      );
-      for (const [folder, value] of [
-        ["target/classes", "default"],
-        ["src/dev-resources", "alternate"],
-      ] as const) {
+      writeFileSync(join(root, "pom.xml"), pom("default"));
+      writeFileSync(join(root, "pom-dev.xml"), pom("alternate"));
+      for (const value of ["default", "alternate"]) {
+        const folder = `src/${value}-resources`;
         mkdirSync(join(root, folder), { recursive: true });
         writeFileSync(join(root, folder, "pom-marker.txt"), value);
       }
     },
   });
-  const resolve = (policy: "make" | "noBuild") =>
-    call(commands.javaResolveLaunch("pom-dev.xml", false, policy, nextRequestId(), false, false, new Channel()));
-  await expect(resolve("noBuild")).rejects.toThrow("Build the selected Maven POM");
-  const selected = await resolve("make");
+  const resolve = (module: string, policy: "make" | "noBuild") =>
+    call(commands.javaResolveLaunch(module, false, policy, nextRequestId(), false, false, new Channel()));
+  await expect(resolve("pom-dev.xml", "noBuild")).rejects.toThrow("Build the selected Maven POM");
+  const selected = await resolve("pom-dev.xml", "make");
   const marker = "pom-marker.txt";
   const shared = join(root, "target/classes", marker);
   expect(readFileSync(shared, "utf8")).toBe("alternate");
-  writeFileSync(shared, "default");
-  const reused = await resolve("noBuild");
+  await resolve(".", "make");
+  expect(readFileSync(shared, "utf8")).toBe("default");
+  const reused = await resolve("pom-dev.xml", "noBuild");
   expect(reused.classPaths).toEqual(selected.classPaths);
   const output = reused.outputDirs.find((dir) => existsSync(join(dir, marker)));
   expect(readFileSync(join(output!, marker), "utf8")).toBe("alternate");
@@ -1020,7 +1013,7 @@ async function dotnetExceptionTypes() {
   };
   setExceptionFilter("netcoredbg", "all", true);
   await send("System.ArgumentException");
-  const config = (await call(commands.runConfigs())).find((cfg) => cfg.id === c.configId);
+  const config = (await call(commands.runConfigs(null))).find((cfg) => cfg.id === c.configId);
   await executeAction("debug.startConfig", config);
   const first = await until("the listed exception", pausedOrEnded, 5 * 60_000);
   expect([first.stopReason, first.frames[0]?.line], shown()).toEqual(["exception", lineOf(path, "// Listed")]);
@@ -1063,7 +1056,7 @@ async function dotnetExternalCode(justMyCode: boolean) {
     const lambda = lineOf(path, "Called from the framework's sort");
     addBreakpoint(path, entry);
     addBreakpoint(path, lambda);
-    const config = (await call(commands.runConfigs())).find((cfg) => cfg.id === c.configId);
+    const config = (await call(commands.runConfigs(null))).find((cfg) => cfg.id === c.configId);
     expect(config, c.configId).toBeTruthy();
     await executeAction("debug.startConfig", config);
     const s = await until("the breakpoint", pausedOrEnded, 5 * 60_000);

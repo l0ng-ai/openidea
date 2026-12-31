@@ -86,7 +86,7 @@ const COMPOSER_DRAFTS_KEY = "openidea.agents.composers.v1";
 const STASHES_KEY = "openidea.agents.stashes.v1";
 const MAX_SAVED_DRAFTS = 50;
 const MAX_SAVED_DRAFT_CHARS = 120_000;
-export const MAX_STASHES = 50;
+const MAX_STASHES = 50;
 export const HISTORY_KEY = "openidea.agents.history.v1";
 export const HISTORY_SIZE = 50;
 export const SESSION_LOCATION_KEY = "openidea.agents.sessionLocation.v1";
@@ -106,6 +106,7 @@ export const draftWorkspace = () => workspace;
 
 export function setDraftWorkspace(key: string | null) {
   flushComposerDrafts();
+  pendingComposerDrafts.clear();
   workspace = key;
 }
 
@@ -113,20 +114,28 @@ export function draftStorageKey(key: string) {
   return workspace ? `${key}:${workspace}` : key;
 }
 
-export function load<T>(key: string, fallback: T): T {
+export function load<T>(key: string, fallback: T, unavailable = fallback): T {
+  let raw;
   try {
-    const saved = JSON.parse(globalThis.localStorage?.getItem(key) ?? "null") as T | null;
+    raw = globalThis.localStorage?.getItem(key);
+  } catch {
+    return unavailable;
+  }
+  try {
+    const saved = JSON.parse(raw ?? "null") as T | null;
     return saved ?? fallback;
   } catch {
     return fallback;
   }
 }
 
-export function save(key: string, value: unknown) {
+export function save(key: string, value: unknown): boolean {
   try {
     globalThis.localStorage?.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
     /* storage unavailable */
+    return false;
   }
 }
 
@@ -169,10 +178,10 @@ export function loadSavedComposerDrafts(): Map<string, ComposerDraft> {
 }
 
 const COMPOSER_SAVE_DEBOUNCE_MS = 350;
-let pendingComposerDrafts: Map<string, ComposerDraft> | null = null;
+const pendingComposerDrafts = new Map<string, ComposerDraft | undefined>();
 let composerSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
-function writeComposerDrafts(composers: Map<string, ComposerDraft>) {
+function writeComposerDrafts(composers: Map<string, SavedComposerDraft>) {
   const entries: [string, SavedComposerDraft][] = [];
   for (const [key, draft] of composers) {
     if (
@@ -195,7 +204,7 @@ function writeComposerDrafts(composers: Map<string, ComposerDraft>) {
     ]);
   }
   const trimmed = entries.slice(-MAX_SAVED_DRAFTS);
-  save(draftStorageKey(COMPOSER_DRAFTS_KEY), Object.fromEntries(trimmed));
+  return save(draftStorageKey(COMPOSER_DRAFTS_KEY), Object.fromEntries(trimmed));
 }
 
 /** Immediately writes any debounced composer draft changes to localStorage. */
@@ -204,46 +213,67 @@ export function flushComposerDrafts() {
     clearTimeout(composerSaveTimer);
     composerSaveTimer = null;
   }
-  if (!pendingComposerDrafts) return;
-  const toSave = pendingComposerDrafts;
-  pendingComposerDrafts = null;
-  writeComposerDrafts(toSave);
-}
-
-export function scheduleSaveComposerDrafts(composers: Map<string, ComposerDraft>) {
-  pendingComposerDrafts = composers;
-  if (composerSaveTimer !== null) clearTimeout(composerSaveTimer);
-  composerSaveTimer = setTimeout(() => {
-    composerSaveTimer = null;
-    const toSave = pendingComposerDrafts;
-    pendingComposerDrafts = null;
-    if (toSave) writeComposerDrafts(toSave);
-  }, COMPOSER_SAVE_DEBOUNCE_MS);
-}
-
-export function saveComposerDraftsImmediate(composers: Map<string, ComposerDraft>) {
-  if (composerSaveTimer !== null) {
-    clearTimeout(composerSaveTimer);
-    composerSaveTimer = null;
+  if (!pendingComposerDrafts.size) return;
+  // Another window may have saved or cleared other tasks while this one was open.
+  const composers = new Map<string, SavedComposerDraft>(loadSavedComposerDrafts());
+  for (const [key, draft] of pendingComposerDrafts) {
+    if (draft) composers.set(key, draft);
+    else composers.delete(key);
   }
-  pendingComposerDrafts = null;
-  writeComposerDrafts(composers);
+  // Storage can be full: what didn't save is tried again with the next draft.
+  if (writeComposerDrafts(composers)) pendingComposerDrafts.clear();
+}
+
+export function scheduleSaveComposerDraft(key: string, draft: ComposerDraft) {
+  pendingComposerDrafts.set(key, draft);
+  if (composerSaveTimer !== null) clearTimeout(composerSaveTimer);
+  composerSaveTimer = setTimeout(flushComposerDrafts, COMPOSER_SAVE_DEBOUNCE_MS);
+}
+
+export function saveComposerDraftsImmediate(composers: Map<string, ComposerDraft>, keys: string[]) {
+  for (const key of keys) pendingComposerDrafts.set(key, composers.get(key));
+  flushComposerDrafts();
+}
+
+export function cancelPendingComposerDrafts(keys: string[]) {
+  for (const key of keys) pendingComposerDrafts.delete(key);
 }
 
 if (typeof window !== "undefined") {
   window.addEventListener("pagehide", flushComposerDrafts);
 }
 
-export function saveStashes(stashes: readonly StashedPrompt[]) {
-  // Omit base64 images from localStorage to respect storage quota while keeping them in memory.
-  save(
-    draftStorageKey(STASHES_KEY),
-    stashes.map(({ images: _images, ...persisted }) => persisted),
-  );
+type StashChange = { add: StashedPrompt[]; remove: Set<string> };
+const pendingStashes = new Map<string, StashChange>();
+
+function applyStashChange(list: StashedPrompt[], { add, remove }: StashChange) {
+  return [...add, ...list.filter((s) => !remove.has(s.id))].slice(0, MAX_STASHES);
+}
+
+export function updateStashes(current: StashedPrompt[], add: StashedPrompt[], remove?: string) {
+  const key = draftStorageKey(STASHES_KEY);
+  const change = { add, remove: new Set(remove ? [remove] : []) };
+  // Fold failed changes into one retry. Removing an unsaved prompt cancels its addition.
+  const pending = pendingStashes.get(key) ?? { add: [], remove: new Set<string>() };
+  if (remove && !pending.add.some((s) => s.id === remove)) pending.remove.add(remove);
+  pending.add = applyStashChange(pending.add, change);
+
+  // Another window may have stashed or restored prompts while this one was open.
+  const saved = readStashes();
+  // Images stay in memory. Retry a failed read or write with the next change.
+  const merged = saved && applyStashChange(saved, pending).map(({ images: _images, ...s }) => s);
+  if (merged && save(key, merged)) pendingStashes.delete(key);
+  else pendingStashes.set(key, pending);
+  return applyStashChange(current, change);
 }
 
 export function loadSavedStashes(): StashedPrompt[] {
-  const saved = load<StashedPrompt[]>(draftStorageKey(STASHES_KEY), []);
+  return readStashes() ?? [];
+}
+
+function readStashes(): StashedPrompt[] | null {
+  const saved = load<StashedPrompt[] | null>(draftStorageKey(STASHES_KEY), [], null);
+  if (saved === null) return null;
   if (!Array.isArray(saved)) return [];
   return saved
     .filter(

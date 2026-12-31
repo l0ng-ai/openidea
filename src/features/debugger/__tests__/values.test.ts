@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { selectionExpression } from "../editor/valueTooltip";
-import { classifyValue, identifiersIn, inlineValue, shownValue, sortVariables } from "../values";
+import { classifyValue, identifiersIn, inlineValue, shownValue, sortVariables, withoutNullElements } from "../values";
 import { inlineValuesFor } from "../editor/execution";
-import { frameLabel, groupFrames, isLibraryFrame } from "../frames";
+import { frameLabel, frameName, groupFrames, isLibraryFrame, withoutArguments } from "../frames";
 import type { StackFrame } from "@/platform/ipc";
 
 describe("value classification", () => {
@@ -152,6 +152,54 @@ describe("frames", () => {
     expect(frameLabel(frame(1, "/proj/a.py", null, 21))).toBe("f1:22");
     expect(frameLabel(frame(1, null))).toBe("f1");
   });
+
+  it.each([
+    ["Cart.add(Item,int)", "Cart.add"],
+    ["Cart.main(String[])", "Cart.main"],
+    ["Cart.<init>()", "Cart.<init>"],
+    ["Shop.Cart.Add<T>(System.Func<int, (int, string)> f)", "Shop.Cart.Add<T>"],
+    ["each(void (*)(int))", "each"],
+    ["Adder::operator()(int)", "Adder::operator()"],
+    ["Money::operator==(Money const&)", "Money::operator=="],
+    ["operator<<(std::ostream&, Money const&)", "operator<<"],
+    ["Money::operator bool()", "Money::operator bool"],
+    ["Cart::total(int) const", "Cart::total const"],
+    ["Cart::take() &&", "Cart::take &&"],
+    ["main(int, char**) [opt]", "main [opt]"],
+    ["Object.wait0(long)[native method]", "Object.wait0[native method]"],
+  ])("drops the argument list of %s", (name, short) => {
+    expect(withoutArguments(name)).toBe(short);
+  });
+
+  it.each([
+    "main",
+    "<module>",
+    "main.(*Server).Handle",
+    "com.shop.AppKt.main(App.kt:13)",
+    "Adder::operator()",
+    "(anonymous function)",
+    "(anonymous)",
+    "size(of:) -> ()",
+    "Money::operator&",
+    "a + (b)",
+    "broken)",
+    "",
+  ])("keeps the frame name '%s'", (name) => {
+    expect(withoutArguments(name)).toBe(name);
+  });
+
+  it.each([
+    [true, true, "/p/App.kt", "AppKt.main(App.kt:13)"],
+    [false, true, "/p/App.kt", "AppKt.main"],
+    [true, false, "/p/App.kt", "AppKt.main"],
+    [false, false, "/p/App.kt", "AppKt.main"],
+    [false, true, null, "AppKt.main, App.kt"],
+    [true, false, null, "AppKt.main:13"],
+    [false, false, null, "AppKt.main"],
+  ])("with lines %s and files %s, kotlin-lsp's position in a frame at %s", (lineNumbers, fileNames, path, shown) => {
+    const f = { ...frame(1, path), name: "AppKt.main(App.kt:13)" };
+    expect(frameName(f, { lineNumbers, fileNames, argumentTypes: true })).toBe(shown);
+  });
 });
 
 describe("sortVariables", () => {
@@ -208,5 +256,100 @@ describe("shown values", () => {
     ["0x1000", null, { label: null, text: "0x1000" }],
   ])("%s {%s}", (value, type, shown) => {
     expect(shownValue(value, type)).toEqual(shown);
+  });
+});
+
+describe("withoutNullElements", () => {
+  const row = (ownerType: string | null, name: string, value: string, typeName: string | null = null) => ({
+    name,
+    value,
+    typeName,
+    ownerType,
+  });
+  const hidden = (...args: Parameters<typeof row>) => withoutNullElements([row(...args)]).length === 0;
+
+  it("drops the nulls of each debugger", () => {
+    expect(hidden("Order[]", "0", "null", "Order")).toBe(true);
+    expect(hidden("ArrayList", "0", "null", "Object")).toBe(true);
+    expect(hidden("list", "00", "None", "NoneType")).toBe(true);
+    expect(hidden("[]*main.Order", "[0]", "*main.Order nil", "*main.Order")).toBe(true);
+    expect(hidden("[]interface {}", "[0]", "interface {} nil", "interface {}")).toBe(true);
+    const order = "*github.com/acme/shop/order.Order";
+    expect(hidden(`[]${order}`, "[0]", "*order.Order nil", order)).toBe(true);
+    expect(hidden("[]func(int) error", "[0]", "nil", "func(int) error")).toBe(true);
+    for (const type of ["chan func()", "map[string]func(int) (int, error)", "interface { Read() int }"])
+      expect(hidden(`[]${type}`, "[0]", `${type} nil`, type), type).toBe(true);
+    expect(hidden("Order *[4]", "[0]", "0x0000000000000000", "Order *")).toBe(true);
+    expect(hidden("Order *const[8]", "[0]", "0x0000000000000000", "Order *const")).toBe(true);
+    expect(hidden("void (*[32])(int)", "[0]", "0x0000000000000000", "void (*)(int)")).toBe(true);
+    expect(hidden("*mut Order[2]", "[0]", "<null>", "*mut Order")).toBe(true);
+    expect(hidden("string[,]", "[0, 1]", "null", "string")).toBe(true);
+    // Dart sends no types.
+    expect(hidden(null, "[0]", "null")).toBe(true);
+    expect(hidden("std::vector<Order *>", "[0]", "nullptr", "Order *")).toBe(true);
+  });
+
+  it("keeps values that only look like null", () => {
+    expect(hidden("String[]", "0", '"null"', "String")).toBe(false);
+    expect(hidden("list", "0", "'None'", "str")).toBe(false);
+    expect(hidden("int[]", "0", "0", "int")).toBe(false);
+    expect(hidden("unsigned long[2]", "[0]", "0x0", "unsigned long")).toBe(false);
+    expect(hidden("Array", "0", "undefined", "undefined")).toBe(false);
+    expect(hidden("[]main.Err", "[0]", "main.Err nil pointer", "main.Err")).toBe(false);
+    expect(hidden("std::vector<Align>", "[0]", "None", "Align")).toBe(false);
+    expect(hidden("[]error", "[0]", "error(*main.MyErr) nil", "error(*main.MyErr)")).toBe(false);
+    const repo = "main.Repo[int](*main.MemRepo)";
+    expect(hidden("[]main.Repo[int]", "[0]", `${repo} nil`, repo)).toBe(false);
+    expect(hidden("[]interface {}", "[0]", "interface {}(func()) nil", "interface {}(func())")).toBe(false);
+  });
+
+  it("keeps null fields and the null values of maps", () => {
+    expect(hidden("Order", "customer", "null", "Customer")).toBe(false);
+    expect(hidden(null, "0", "null", "Order")).toBe(false);
+    for (const map of [
+      "dict",
+      "defaultdict",
+      "map[int]*main.Order",
+      "*map[int][2]string",
+      "Hash",
+      "Object",
+      "java.util.HashMap",
+      "Dictionary<int, string[]>",
+      "Map<int, List<String>>",
+    ])
+      expect(hidden(map, "1", "null"), map).toBe(false);
+  });
+
+  it("keeps nulls under numbers that don't count from 0, except in an array", () => {
+    expect(hidden("Cache", "42", "None", "NoneType")).toBe(false);
+    expect(hidden("main.Orders", "42", "*main.Order nil", "int: *main.Order")).toBe(false);
+    expect(hidden("MoreItemsRange", "100", "None", "NoneType")).toBe(true);
+    // A sparse JavaScript array has no rows for its holes.
+    expect(hidden("Array", "2", "null", "object")).toBe(true);
+  });
+
+  it("drops the nulls of lists and arrays of maps", () => {
+    for (const list of [
+      "HashMap[]",
+      "Object[3]",
+      "[]map[int]string",
+      "[2]map[int]string",
+      "List<Map<String, String>>",
+      "Dictionary<int, string>[]",
+      "HashSet",
+    ])
+      expect(hidden(list, "0", "null"), list).toBe(true);
+  });
+
+  it("keeps the other rows in order", () => {
+    const rows = [
+      row("list", "special variables", ""),
+      row("list", "0", "None", "NoneType"),
+      row("list", "1", "5"),
+      row("list", "2", "None", "NoneType"),
+      row("list", "len()", "3"),
+    ];
+    expect(withoutNullElements(rows).map((r) => r.name)).toEqual(["special variables", "1", "len()"]);
+    expect(withoutNullElements([])).toEqual([]);
   });
 });

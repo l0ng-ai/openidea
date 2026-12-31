@@ -5,6 +5,7 @@
  */
 import type { Extension, Text } from "@codemirror/state";
 import { ViewPlugin } from "@codemirror/view";
+import type { Tree } from "@lezer/common";
 import { offsetsToRange, type EditorDocContext } from "@/editor/api";
 import { holdFileDiagnostics, setFileDiagnostics } from "@/editor/lsp/diagnostics";
 import { tx } from "@/platform/i18n";
@@ -17,6 +18,7 @@ import {
 } from "@/platform/inspections";
 import { onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { templateText, templateTree } from "./templateSnapshot";
 import { parseDjangoTemplate, type TemplateUrlArgument, type TemplateUrlTag } from "./templates";
 import {
   forgetUrlNames,
@@ -140,7 +142,7 @@ function checkTag(
  * to the unresolved URL inspection; names with open, unknown or unreadable configuration, dynamic
  * arguments and names whose patterns disagree on their arguments are not reported.
  */
-export function urlArgumentProblems(text: string, index: UrlIndex): UrlArgumentProblem[] {
+export function urlArgumentProblems(text: string, index: UrlIndex, tree?: Tree): UrlArgumentProblem[] {
   if (!index.names.length || index.readFailed) return [];
   const byName = new Map<string, Array<UrlParams | null>>();
   const known = new Set<string>();
@@ -162,7 +164,7 @@ export function urlArgumentProblems(text: string, index: UrlIndex): UrlArgumentP
     return regex;
   };
   const problems: UrlArgumentProblem[] = [];
-  for (const tag of parseDjangoTemplate(text).urlTags) {
+  for (const tag of parseDjangoTemplate(text, tree).urlTags) {
     if (tag.malformed || !tag.name) continue;
     const ref = tag.name;
     const quote = text[ref.from - 1];
@@ -238,11 +240,11 @@ export function urlArgumentInspectionExtension(ctx: EditorDocContext): Extension
       const enabled = inspectionProfile()[DJANGO_URL_ARGUMENTS_INSPECTION]?.enabled !== false;
       let found: UrlArgumentProblem[] = [];
       if (enabled && doc.length <= MAX_LENGTH) {
-        const text = doc.toString();
+        const text = templateText(doc);
         if (text.includes("url")) {
           const index = await projectUrlIndex();
           if (destroyed || current !== generation || view.state.doc !== doc) return;
-          found = urlArgumentProblems(text, index);
+          found = urlArgumentProblems(text, index, templateTree(doc));
         }
       }
       if (destroyed || current !== generation || view.state.doc !== doc) return;

@@ -98,6 +98,22 @@ pub(crate) async fn probe(distro: &str, version: &str) -> IdeResult<Probe> {
     parse_probe(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// The Linux user commands run as in `distro`.
+pub(crate) async fn user(distro: &str) -> IdeResult<String> {
+    let out = output(distro, sh(distro, &user_script(), &[])?, PROBE_TIMEOUT).await?;
+    parse_user(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn user_script() -> String {
+    format!("echo {PROBE_MARK}; id -un")
+}
+
+fn parse_user(text: &str) -> IdeResult<String> {
+    let text = text.split_once(PROBE_MARK).map_or("", |(_, rest)| rest);
+    let user = text.lines().map(str::trim).find(|l| !l.is_empty());
+    user.map(str::to_owned).ok_or_else(|| IdeError::unavailable("cannot find the user of the WSL distribution"))
+}
+
 /// Where the builds of `version` live in a distro whose home is `home`.
 pub(crate) fn version_dir(home: &str, version: &str) -> String {
     format!("{}/{SERVER_DIR}/{version}", home.trim_end_matches('/'))
@@ -256,6 +272,13 @@ mod tests {
         let text = format!("wsl: notice\n{PROBE_MARK}\n{HOME}\n{UNAME}\n{installed}\n");
         let p = parse_probe(&text).unwrap();
         assert_eq!(p, Probe { home: HOME.into(), uname: UNAME.into(), installed: vec![installed] });
+    }
+
+    #[test]
+    fn the_user_is_read_after_the_marker() {
+        assert_eq!(parse_user(&format!("wsl: notice\n{PROBE_MARK}\nme\n")).unwrap(), "me");
+        assert!(parse_user("me\n").is_err(), "no marker");
+        assert!(parse_user(&format!("{PROBE_MARK}\n")).is_err());
     }
 
     #[test]

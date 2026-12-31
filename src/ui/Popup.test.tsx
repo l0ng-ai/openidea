@@ -953,6 +953,20 @@ describe("Menu action enablement", () => {
     expect(row("Four")).toHaveAttribute("tabindex", "0");
   });
 
+  it("does not hover the row a menu opened by key shows under a resting pointer", () => {
+    const at = { clientX: 40, clientY: 20 };
+    fireEvent.pointerMove(document.body, at);
+    fireEvent.keyDown(document.body, { key: "Enter" });
+    render(<MenuList items={["One", "Two", "Three"].map((label) => ({ label }))} onDone={() => {}} />);
+    const row = (name: string) => screen.getByRole("menuitem", { name });
+    fireEvent.pointerEnter(row("Three"), at);
+    fireEvent.pointerMove(row("Three"), at);
+    expect(row("One")).toHaveFocus();
+    expect(row("One")).toHaveAttribute("tabindex", "0");
+    fireEvent.pointerMove(row("Three"), { clientX: 42, clientY: 20 });
+    expect(row("Three")).toHaveAttribute("tabindex", "0");
+  });
+
   it("does not hover the row a menu opened with under the pointer once a key was pressed", () => {
     render(<MenuList items={["One", "Two", "Three"].map((label) => ({ label }))} onDone={() => {}} />);
     const row = (name: string) => screen.getByRole("menuitem", { name });

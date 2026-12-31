@@ -63,6 +63,10 @@
   white-space: nowrap;
   color: var(--fg-subtle);
 }
+/* The file of an ungrouped line bookmark leaves more of a narrow row to its code. */
+.place {
+  flex-shrink: 2;
+}
 .code {
   min-width: 0;
   overflow: hidden;

@@ -1,7 +1,7 @@
 /**
- * SQL embedded in another language's file (a MyBatis mapper's statements, SQL strings in C#):
+ * SQL embedded in another language's file (a MyBatis mapper's statements, SQL strings in C# and Go):
  * coloured over the host language's colours in the bound data source's dialect (an injected
- * fragment, as in C#: the scheme's SQL page, on the fragment's background), with the SQL file's tools — completion,
+ * fragment, as in C# and Go: the scheme's SQL page, on the fragment's background), with the SQL file's tools — completion,
  * inspections, Go to Declaration and Quick Documentation — against the file's data source (its SQL
  * resolution scope, or the project's only data source).
  */
@@ -17,6 +17,7 @@ import {
   type Text,
 } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import { columnWidth } from "@/editor/core/cm/lineInset";
 import { tags, type Tag } from "@lezer/highlight";
 import { embeddedCompletionSource } from "./console";
 import { CLAUSE_WORDS, DATA_TYPES, isReserved, sqlDriverOf, type SqlDriver } from "./sql/dialect";
@@ -40,8 +41,11 @@ const BAND = "cm-embedded-sql-band";
  * Columns, not offsets: a tab is as wide as the editor shows it.
  */
 function band(from: number, to: number | null): Decoration {
-  const end = to === null ? "100%" : `${to}ch`;
-  return Decoration.line({ class: BAND, attributes: { style: `--sql-from: ${from}ch; --sql-to: ${end}` } });
+  const end = to === null ? "100%" : columnWidth(to);
+  return Decoration.line({
+    class: BAND,
+    attributes: { style: `--sql-from: ${columnWidth(from)}; --sql-to: ${end}` },
+  });
 }
 
 /** Token marks by class (a handful), made once: rebuilding on scroll then reuses them. */

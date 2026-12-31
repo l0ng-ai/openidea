@@ -2,6 +2,7 @@
  * Shell services and built-in contributions. Call before `activateFeatures()`
  * so features can rely on the tool window and notification services.
  */
+import { installAiPolicy } from "@/platform/aiPolicy";
 import { installToolWindowAvailability } from "./toolwindows/availability";
 import { openPolicy } from "./projectWindow";
 import { setContext } from "@/platform/context";
@@ -28,7 +29,7 @@ import { clearProjectNotifications, installNotifyEvents, notificationServiceImpl
 import { NOTIFICATIONS_TOOL_WINDOW, NotificationsToolWindow, useUnreadNotifications } from "./Notifications";
 import { loadPlatformInfo } from "@/platform/platformInfo";
 import { registerShellActions } from "./shellActions";
-import { MainToolbarDialogHost } from "./MainToolbarDialog";
+import { MainToolbarDialogHost } from "./customizeToolbar";
 import { BackgroundTasksHost, StatusInfo, TaskStatus } from "./StatusBar";
 import { installTaskEvents } from "./tasks";
 import { installClearConsoleAction } from "./clearConsole";
@@ -93,6 +94,7 @@ export function activateWorkbench(): () => void {
     installToolWindowLayoutsSync(),
     installToolWindowLayoutSync(),
     installToolWindowAvailability(),
+    installAiPolicy(),
     installDistractionFree(),
     installZenMode(),
     installPresentationMode(),

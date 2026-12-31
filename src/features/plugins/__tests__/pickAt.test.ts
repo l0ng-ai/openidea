@@ -103,6 +103,17 @@ describe("ui.pick-at anchored pick", () => {
     await waitFor(() => expect(mocks.answerPrompt).toHaveBeenCalledWith("p1", ["rename"]));
   });
 
+  it("reports the chosen key when the popup closes before the row runs", async () => {
+    await ask();
+    const popup = mocks.openPopup.mock.calls[0]![0];
+    await act(async () => {
+      popup.onClose?.();
+      popup.items[1].run();
+    });
+    await waitFor(() => expect(mocks.answerPrompt).toHaveBeenCalled());
+    expect(mocks.answerPrompt.mock.calls).toEqual([["p1", ["format"]]]);
+  });
+
   it("reports null on dismissal without a choice", async () => {
     await ask();
     const popup = mocks.openPopup.mock.calls[0]![0];

@@ -24,6 +24,8 @@ const entries = new Map<string, Entry>();
 const listeners = new Set<() => void>();
 let version = 0;
 let lastRun = 0;
+const stateCache = new Map<string, TestState | null>();
+const STATE_CACHE_LIMIT = 1024;
 
 export function testStatesVersion(): number {
   return version;
@@ -52,6 +54,7 @@ function closestToTitle(candidates: readonly TestNode[]): TestNode | undefined {
 
 /** Records the outcome of every finished test and suite of a run (newer runs win). */
 export function recordTestStates(results: Pick<TestResults, "roots">) {
+  stateCache.clear();
   let changed = false;
   const run = ++lastRun;
   const visit = (nodes: readonly TestNode[]) => {
@@ -79,6 +82,7 @@ export function recordTestStates(results: Pick<TestResults, "roots">) {
 }
 
 export function clearTestStates() {
+  stateCache.clear();
   if (!entries.size) return;
   entries.clear();
   version++;
@@ -179,11 +183,18 @@ export function matchesTarget(
   return file === undefined || (offset > 0 && sameFile(result[0]!, file));
 }
 
-/**
- * Last state of a gutter target: failed when any matching result failed (a
- * parameterised test failed for one of its parameters), else passed.
- */
-export function testState(query: StateQuery): TestState | null {
+function stateQueryKey(q: StateQuery): string {
+  return JSON.stringify([
+    q.path,
+    q.file ?? null,
+    !!q.jvm,
+    !!q.titles,
+    q.spec ? [q.spec.names.source, q.spec.names.flags, q.spec.file ?? null, !!q.spec.several] : null,
+    q.instances ? [q.instances.source, q.instances.flags] : null,
+  ]);
+}
+
+function computeTestState(query: StateQuery): TestState | null {
   if (!query.path.length) return null;
   const { spec } = query;
   const stateOf = (exact: boolean): TestState | null => {
@@ -203,4 +214,21 @@ export function testState(query: StateQuery): TestState | null {
   };
   // `sizes (big)` may be `sizes` with a suffix, unless there is a result for `sizes` itself.
   return (query.titles ? stateOf(true) : null) ?? stateOf(false);
+}
+
+/**
+ * Last state of a gutter target: failed when any matching result failed (a
+ * parameterised test failed for one of its parameters), else passed.
+ */
+export function testState(query: StateQuery): TestState | null {
+  if (!query.path.length) return null;
+  const re = query.spec?.names ?? query.instances;
+  if (re && (re.global || re.sticky)) return computeTestState(query);
+  const key = stateQueryKey(query);
+  const cached = stateCache.get(key);
+  if (cached !== undefined) return cached;
+  const state = computeTestState(query);
+  if (stateCache.size >= STATE_CACHE_LIMIT) stateCache.clear();
+  stateCache.set(key, state);
+  return state;
 }

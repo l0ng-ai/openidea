@@ -1,9 +1,10 @@
 import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Diagnostic } from "@/bindings";
 import type { EditorDocContext } from "@/editor/api";
-import { diagnosticsFor } from "@/editor/lsp/diagnostics";
-import type { Settings } from "@/platform/ipc";
+import { diagnosticsFor, installDiagnosticsEvents } from "@/editor/lsp/diagnostics";
+import { emitLocalIdeEvent, type Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { linkDefinitionInspections } from "./linkDefinitionInspections";
 import { linkDefinitionProblems } from "./linkDefinitions";
@@ -109,6 +110,89 @@ describe("duplicate link definitions", () => {
   });
 });
 
+describe("unresolved link labels", () => {
+  it.each([
+    ["[text][label]", "label@1"],
+    ["![alt][label]", "label@1"],
+    ["![label][]", "label@1"],
+    ["![label]", "label@1"],
+    ["![label] [other]", "label@1"],
+    ["[text][ label ]", " label @1"],
+    [`[![label]](${URL})`, "label@1"],
+    [`[![label][]](${URL})`, "label@1"],
+    [`[![alt][label]][outer]\n\n[outer]: ${URL}`, "label@1"],
+    ["[*styled* `code [x]` text][label]", "label@1"],
+    ["# Heading [text][label]", "label@1"],
+    ["> - item\n>   [text][label]", "label@2"],
+    ["| a |\n| - |\n| [text][label] |", "label@3"],
+    ["---\ntitle: a\n---\n\n[text][label]", "label@5"],
+    [`[foobar] [text][foo bar]\n\n[foobar]: ${URL}`, "foo bar@1"],
+    ["[text][x\\[1\\]]", "x\\[1\\]@1"],
+    // The preview shows these definitions as text.
+    ["[text][label]\n\n[label]:", "label@1"],
+    [`[text][label]\n\n\`\`\`\n[label]: ${URL}\n\`\`\``, "label@1"],
+    [`[text][label]\n\nText\n[label]: ${URL}`, "label@1"],
+  ])("reports the one in %j", (text, label) => expect(problems(text)).toEqual([`unresolved:${label}`]));
+
+  it("reports every use, and only the labels without a definition", () => {
+    const text = `[a][one] [b][two]\n\n[c][one] [d][ONE]\n\n[two]: ${URL}`;
+    expect(problems(text)).toEqual(["unresolved:one@1", "unresolved:one@3", "unresolved:ONE@3"]);
+  });
+
+  it.each([
+    ["[label]"],
+    ["[label][]"],
+    ["## [2.7.18] - 2026-11-04"],
+    ["- [ ] T030 [P] [US3] Implement"],
+    ["[text] [label]"],
+    [`[text](${URL})`],
+    [`![alt [text]](${URL}/a.png)`],
+    [`![alt [text][label]](${URL}/a.png)`],
+    ["Text[^1] and [text][^1]\n\n[^1]: A note"],
+    ["![[embedded.png]]"],
+    ["[text][ ]"],
+    [`[text][LaBeL]\n\n[label]: ${URL}`],
+    [`[text][ foo\nbar ]\n\n[Foo  bar]: ${URL}`],
+    [`[text][label]\n\n> [label]: ${URL}`],
+    [`> [text][foo\n> bar] ![foo\n> bar]\n\n[foo bar]: ${URL}`],
+    [`| a |\n| - |\n| [text][a\\|b] |\n\n[a|b]: ${URL}`],
+    // Text before a link.
+    [`[note][label](${URL})`],
+    [`[note][text][label]\n\n[label]: ${URL}`],
+    ["`[text][label]`"],
+    ["```\n[text][label]\n```"],
+    ["    [text][label]"],
+    ["<!-- [text][label] -->"],
+    ["<div>\n[text][label]\n</div>"],
+    ["\\[text][label]"],
+    ["$M[i][j]$"],
+    ["$$\nM[i][j]\n$$"],
+    ["---\ntags: [a][b]\n---"],
+  ])("accepts %j", (text) => expect(problems(text)).toEqual([]));
+
+  it("reports an image and the link around it", () => {
+    expect(problems("[![alt][image]][page] [a][b]")).toEqual([
+      "unresolved:image@1",
+      "unresolved:page@1",
+      "unresolved:b@1",
+    ]);
+  });
+
+  it("tells math from a link with the same label", () => {
+    expect(problems("$M[i][1]$ and [1]")).toEqual([]);
+    expect(problems("$M[i][j]$\n\n[text][j]")).toEqual(["unresolved:j@3"]);
+  });
+
+  it("stays fast on a long paragraph of brackets", () => {
+    const started = performance.now();
+    expect(problems("a[1][2] = b[3][4]; ".repeat(5000))).toEqual([]);
+    expect(problems(`${"![".repeat(45_000)}x][label]`)).toEqual([]);
+    expect(problems(`# ${"a[1][2] ".repeat(10_000)}`)).toEqual([]);
+    expect(problems(`| a |\n| - |\n| ${"a[1][2] ".repeat(10_000)} |`)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(5000);
+  });
+});
+
 describe("in the editor", () => {
   const PATH = "/dev/acme-api/README.md";
   const views: EditorView[] = [];
@@ -153,6 +237,54 @@ describe("in the editor", () => {
     await reported([{ message: "Unused link definition" }]);
     views.pop()!.destroy();
     expect(diagnosticsFor(PATH)).toEqual([]);
+  });
+
+  it("names an unresolved label until its definition is there", async () => {
+    const view = mount("[text][label]\n");
+    await reported([
+      {
+        message: "Cannot resolve link label 'label'",
+        severity: "warning",
+        range: { start: { line: 0, col: 7 }, end: { line: 0, col: 12 } },
+      },
+    ]);
+    view.dispatch({ changes: { from: view.state.doc.length, insert: `\n[label]: ${URL}` } });
+    await vi.waitFor(() => expect(diagnosticsFor(PATH)).toEqual([]));
+  });
+
+  it("leaves a link to Marksman when that reports it", async () => {
+    const stop = installDiagnosticsEvents();
+    const publish = (items: Diagnostic[]) =>
+      emitLocalIdeEvent({ type: "diagnostics", path: PATH, source: "marksman", items });
+    mount("[![image][other]][label]\n");
+    await vi.waitFor(() => expect(diagnosticsFor(PATH)).toHaveLength(2));
+    const broken: Diagnostic = {
+      range: { start: { line: 0, col: 0 }, end: { line: 0, col: 24 } },
+      severity: "warning",
+      message: "Link to non-existent link definition with the label 'label'",
+      source: "Marksman",
+      code: "2",
+    };
+    publish([broken]);
+    await vi.waitFor(() =>
+      expect(
+        diagnosticsFor(PATH)
+          .map((d) => d.message)
+          .sort(),
+      ).toEqual(["Cannot resolve link label 'other'", broken.message]),
+    );
+    const off = { "lsp:marksman:2": { enabled: false } };
+    const inspections = { profile: "default", default: off, project: {}, ideProfiles: {}, projectProfiles: {} };
+    useProject.setState({ settings: { inspections } as unknown as Settings });
+    expect(diagnosticsFor(PATH).map((d) => d.message)).toEqual([
+      "Cannot resolve link label 'other'",
+      "Cannot resolve link label 'label'",
+    ]);
+    useProject.setState({ settings: null });
+    expect(diagnosticsFor(PATH)).toHaveLength(2);
+    publish([]);
+    await vi.waitFor(() => expect(diagnosticsFor(PATH)).toHaveLength(2));
+    stop();
   });
 
   it("turns off each inspection by itself", async () => {

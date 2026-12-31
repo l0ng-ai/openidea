@@ -54,6 +54,8 @@ export interface SelectProps<V extends string = string> {
   /** `ghost` renders as plain text + chevron (title bar widgets); `chip` as a chip that opens. */
   variant?: "framed" | "ghost" | "chip";
   className?: string;
+  /** Override the popup height for this select while respecting the viewport limit. */
+  listClassName?: string;
   title?: string;
   "aria-label"?: string;
   "aria-description"?: string;
@@ -325,7 +327,8 @@ export function SelectListbox<V extends string = string>({
       const n = filtered.length;
       for (let s = prefix.length > 1 ? 0 : 1; s <= n; s++) {
         const i = (activeIndex + s) % n;
-        if (!unavailable(filtered[i]!) && labelOf(filtered[i]!).toLowerCase().startsWith(prefix)) {
+        const typed = [labelOf(filtered[i]!), filtered[i]!.keywords ?? ""];
+        if (!unavailable(filtered[i]!) && typed.some((text) => text.toLowerCase().startsWith(prefix))) {
           setActive(i);
           break;
         }
@@ -473,6 +476,7 @@ export function Select<V extends string = string>({
   autoFocus,
   variant = "framed",
   className,
+  listClassName,
   title,
   renderValue,
   searchable = false,
@@ -557,6 +561,7 @@ export function Select<V extends string = string>({
         className={styles.popup}
       >
         <SelectListbox
+          listClassName={listClassName}
           value={value}
           options={options}
           searchable={searchable}

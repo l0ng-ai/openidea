@@ -549,6 +549,45 @@ async fn replay_simple() {
     assert_eq!(user["message"]["content"][0]["text"], "Reply with exactly: hello there");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn reports_the_subagents_of_the_session() {
+    let mut processes = load_fixture("simple");
+    for frame in processes.iter_mut().flatten() {
+        if let Frame::Cli(message) = frame
+            && let Some(init) = message.pointer_mut("/response/response").filter(|r| r.get("commands").is_some())
+        {
+            init["agents"] = json!([{ "name": "code-reviewer", "description": "Reviews a change", "model": "sonnet" }]);
+        }
+    }
+    let r = replay_frames("simple", processes).await;
+    let reported = r.h.updates(&r.session, crate::SUBAGENT_TYPES_UPDATE);
+    assert_eq!(
+        reported.last().unwrap()["subagentTypes"],
+        json!([{ "name": "code-reviewer", "description": "Reviews a change" }])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reports_the_account_of_the_session() {
+    for (account, expected) in [
+        (json!({ "email": "dev@example.com", "organization": "Example" }), json!("dev@example.com")),
+        (json!({ "apiKeySource": "ANTHROPIC_API_KEY" }), Value::Null),
+    ] {
+        let mut processes = load_fixture("simple");
+        for frame in processes.iter_mut().flatten() {
+            if let Frame::Cli(message) = frame
+                && let Some(init) = message.pointer_mut("/response/response").filter(|r| r.get("commands").is_some())
+            {
+                init["account"] = account.clone();
+            }
+        }
+        let r = replay_frames("simple", processes).await;
+        let reported =
+            r.h.client.request::<_, Value>("_openidea/account", json!({ "sessionId": r.session }), None).await;
+        assert_eq!(reported.unwrap(), expected);
+    }
+}
+
 /// The app closing the connection (an idle task released, archived or deleted) stops the
 /// CLI processes of its sessions, idle ones included.
 #[tokio::test(flavor = "multi_thread")]
@@ -664,7 +703,11 @@ async fn a_compaction_without_its_token_count_reads_the_context_usage() {
     let mut usage = Vec::new();
     for _ in 0..100 {
         usage = h.updates(&session, "usage_update");
-        if usage.last().is_some_and(|u| u["used"] == 4200) {
+        // The row's update is a second notification, sent after the usage.
+        let row = h.updates(&session, "tool_call_update").pop();
+        if usage.last().is_some_and(|u| u["used"] == 4200)
+            && row.is_some_and(|r| r["_meta"]["openidea"]["compaction"]["postTokens"] == 4200)
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1134,7 +1177,7 @@ fn a_new_process_counts_its_tokens_from_zero() {
     let mut t = Translator::new("s", PathBuf::from("/w"), true);
     let mut used = |process: bool, input: u32| {
         if process {
-            t.new_process();
+            t.new_process([0; 3]);
         }
         let out = t.on_result(&json!({"modelUsage": {"x": {"inputTokens": input, "outputTokens": 1}}}));
         tokens_of_update(&out.last().unwrap().update).0
@@ -1147,6 +1190,42 @@ fn a_new_process_counts_its_tokens_from_zero() {
     assert!(
         t.on_result(&json!({"total_cost_usd": 0.5})).iter().all(|u| u.update["sessionUpdate"] != crate::TOKENS_UPDATE)
     );
+}
+
+/// A session used in a terminal and closed there: the resumed process counts on from the totals
+/// it saved, and only what is new belongs to the turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_resumed_from_a_terminal_counts_only_its_new_tokens() {
+    let saved = json!({"claude-haiku-5-5": {"inputTokens": 100_000, "cacheReadInputTokens": 2_000_000,
+        "cacheCreationInputTokens": 900_000, "outputTokens": 5_000}});
+    let mut process = load_fixture("resume").remove(1);
+    for frame in &mut process {
+        if let Frame::Cli(msg) = frame
+            && let Some(used) = msg.pointer_mut("/modelUsage/claude-haiku-5-5")
+        {
+            for (key, before) in saved["claude-haiku-5-5"].as_object().unwrap() {
+                used[key] = json!(used[key].as_u64().unwrap() + before.as_u64().unwrap());
+            }
+        }
+    }
+    let cli = replay_cli(vec![process]);
+    let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let cwd = std::fs::canonicalize(cwd.path()).unwrap();
+    let dir = config.path().join("projects").join(history::escape(&cwd));
+    std::fs::create_dir_all(&dir).unwrap();
+    let transcript = std::fs::read_to_string(Path::new(FIXTURES).join("resume.transcript.jsonl")).unwrap();
+    let totals = json!({"type": "cost-state", "sessionId": "root", "modelUsage": saved});
+    std::fs::write(dir.join("root.jsonl"), format!("{}\n{totals}\n", transcript.trim_end())).unwrap();
+
+    let h = Harness::connect(cli.clone(), config.path().into(), config.path().join("p"), cwd, Vec::new()).await;
+    h.request("session/load", json!({"sessionId": "root", "cwd": h.cwd, "mcpServers": []})).await.unwrap();
+    h.prompt("root", "Which word did I ask you to remember? Reply with just the word.").await.unwrap();
+    h.settle().await;
+
+    assert!(cli.errors.lock().is_empty(), "{:?}", cli.errors.lock());
+    // The same turn as in `replay_resume`.
+    let tokens: Vec<_> = h.updates("root", crate::TOKENS_UPDATE).iter().map(tokens_of_update).collect();
+    assert_eq!(tokens, [(30252, 15445, 6)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

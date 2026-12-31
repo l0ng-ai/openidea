@@ -177,6 +177,8 @@ export function activateSettingsWindow(parent: string): () => void {
       const [init] = await Promise.all([commands.windowTakeSettingsInit(), preloadBuiltinRegistry().catch(() => null)]);
       if (init.remote) enableRemote(init.remote);
       const globalBase = validateSettings(init.globalSettings);
+      // Until the host answers, what is shown as global is this computer's.
+      if (init.remote) useSettingsDialog.setState({ desktopBase: globalBase, globalLoad: "pending" });
       if (init.project) {
         useProject.setState({ project: init.project, settings: init.project.settings });
       } else {
@@ -210,8 +212,9 @@ export function activateSettingsWindow(parent: string): () => void {
             if (fresh || remoteGlobal) {
               rebaseSettings(nextGlobal);
             }
+            useSettingsDialog.setState({ globalLoad: fresh && remoteGlobal ? undefined : "failed" });
           })
-          .catch(() => {})
+          .catch(() => useSettingsDialog.setState({ globalLoad: "failed" }))
           .finally(flushPendingVenvs);
       } else {
         flushPendingVenvs();

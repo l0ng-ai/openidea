@@ -36,6 +36,7 @@ import {
 } from "./rebasePlan";
 import { stagingAreaOn } from "./staging";
 import { currentRepo, refreshNow, useVcs } from "./store";
+import { withUndone } from "./undoneFiles";
 import { RebasePlanDialog } from "./RebasePlanDialog";
 import { isProtectedRemoteBranch } from "./branches";
 import { notifications } from "@/workbench/contributions";
@@ -139,7 +140,7 @@ export async function undoCommit(commit: Commit) {
       if (message !== undefined && project) rememberMessage(message, project);
       return;
     }
-    void refreshNow();
+    const refreshed = refreshNow();
     if (message === undefined) return;
     if (target !== null) {
       const root = repo ?? useVcs.getState().root ?? "";
@@ -148,6 +149,10 @@ export async function undoCommit(commit: Commit) {
       );
       moveToChangelist(paths, target);
       setChangelistDraft(target, message);
+      await refreshed;
+      if (session !== projectSession()) return;
+      const versions = new Map(files.flatMap((f) => (f.version ? [[`${stripSlash(root)}/${f.path}`, f.version]] : [])));
+      useCommit.setState((s) => ({ undone: withUndone(s.undone, versions, useVcs.getState().status) }));
     } else {
       useCommit.setState({ message });
     }

@@ -1,10 +1,13 @@
 /** Response body presentation: content kind detection and pretty-printing. */
+import { tx } from "@/platform/i18n";
 import { formatJsonText } from "@/platform/losslessJson";
 
 export type BodyKind = "json" | "xml" | "html" | "text";
 
+const mediaType = (contentType: string | null | undefined) => (contentType ?? "").split(";", 1)[0]!.toLowerCase();
+
 export function bodyKind(contentType: string | null | undefined, body: string): BodyKind {
-  const ct = (contentType ?? "").toLowerCase();
+  const ct = mediaType(contentType);
   if (ct.includes("json")) return "json";
   if (ct.includes("html")) return "html";
   if (ct.includes("xml")) return "xml";
@@ -25,7 +28,7 @@ export function bodyKind(contentType: string | null | undefined, body: string): 
 /** Pretty-printed JSON with numeric values kept exact (BIGINT ids, high-precision decimals); other bodies as received. */
 export function prettyJson(body: string): string {
   try {
-    return formatJsonText(body) ?? body;
+    return formatJsonText(body, 2, true) ?? body;
   } catch {
     return body;
   }
@@ -122,7 +125,7 @@ export function prettyMarkup(body: string, html = false, indent = "  ", impliedE
     const tok = m[0];
     const name = /^<\s*([\w:.-]+)/.exec(tok)?.[1]?.toLowerCase();
     if (html && name && VERBATIM_HTML.has(name) && !tok.endsWith("/>")) {
-      const closer = new RegExp(`</${name}`, "gi");
+      const closer = new RegExp(`</${name}(?=[\\t\\n\\f\\r />])`, "gi");
       closer.lastIndex = re.lastIndex;
       const close = closer.exec(body)?.index ?? -1;
       const end = close < 0 ? body.length : body.indexOf(">", close) + 1 || body.length;
@@ -230,7 +233,7 @@ export function prettyBody(kind: BodyKind, body: string, contentType?: string | 
       return prettyMarkup(body, false);
     case "html":
       // XHTML is parsed as XML, where every element has its end tag.
-      return prettyMarkup(body, true, "  ", !contentType?.toLowerCase().includes("xhtml"));
+      return prettyMarkup(body, true, "  ", !mediaType(contentType).includes("xhtml"));
     default:
       return body;
   }
@@ -241,6 +244,12 @@ export function formatSize(value: number | null): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** Size shown for a response: a lower bound when reading stopped at the history cap without `Content-Length`. */
+export function formatResponseSize(response: { size: number | null; sizeAtLeast?: boolean }): string {
+  if (response.sizeAtLeast) return tx("more than 256 MB");
+  return formatSize(response.size);
 }
 
 export function formatMs(value: number | null): string {

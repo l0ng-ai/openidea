@@ -282,6 +282,8 @@ async fn a_sync_finds_an_installed_parent_in_the_configured_repository() {
 #[test]
 fn a_sync_without_a_configured_repository_uses_the_default_one() {
     let temp = tempfile::tempdir().unwrap();
+    // With a wrapper the settings of this machine's `mvn` don't count.
+    std::fs::write(temp.path().join("mvnw"), "").unwrap();
     let scope = workspace::Scope::alone(temp.path().into(), temp.path().join("cache"), Settings::default());
     // CI names one in `MAVEN_OPTS`.
     let named = ide_sdk::apply::project_maven_repository(temp.path());

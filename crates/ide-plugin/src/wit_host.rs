@@ -2,7 +2,7 @@
 //! types and the implementation of every import. Capabilities are checked
 //! here; a missing one returns `error::denied` (the plugin can degrade).
 
-use crate::runtime::{CallerDeadline, MAX_TITLE, SettingsTarget, StoreData, clip};
+use crate::runtime::{CallerDeadline, HostApi, MAX_TITLE, SettingsTarget, StoreData, clip};
 use crate::sandbox;
 use crate::types::{
     EditorContext, EventKind, HostError, HttpRequest, MAX_PICK_ITEMS, NotificationLevel, PickItem, ProcessChunk,
@@ -11,6 +11,7 @@ use crate::types::{
 use ide_core::ipc_path::to_ipc;
 use ide_extension::Capability;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use wasmtime::component::Resource;
 
@@ -21,6 +22,7 @@ pub(crate) mod bindings {
         imports: { default: trappable },
         with: {
             "openidea:plugin/workspace.project": super::ProjectRes,
+            "openidea:plugin/fs.write-session": super::WriteSessionRes,
             "openidea:plugin/editor.text-editor": super::EditorRes,
             "openidea:plugin/invocation.invocation": super::InvocationRes,
             "openidea:plugin/tasks.task": super::TaskRes,
@@ -599,8 +601,23 @@ fn range_to_wit(r: &ide_core::Range) -> wit::Range {
 }
 
 impl StoreData {
+    fn network_grants(&self) -> Vec<Capability> {
+        let mut grants = self.granted.clone();
+        if grants.iter().any(|cap| matches!(cap, Capability::NetSetting { .. })) {
+            grants.extend(self.host.setting_network_grants(&self.subject, &self.granted));
+        }
+        grants
+    }
+
     fn require(&self, cap: Capability) -> Result<(), wit::Error> {
-        if self.granted.iter().any(|g| g.covers(&cap)) { Ok(()) } else { Err(wit::Error::Denied(cap.to_string())) }
+        if self.granted.iter().any(|g| g.covers(&cap))
+            || (matches!(cap, Capability::Net(_) | Capability::NetHttp(_))
+                && self.network_grants().iter().any(|g| g.covers(&cap)))
+        {
+            Ok(())
+        } else {
+            Err(wit::Error::Denied(cap.to_string()))
+        }
     }
 
     /// A handle keeps working for as long as its owner holds it, except while the plugin
@@ -736,7 +753,8 @@ impl StoreData {
                 Prompt::QuickPick { .. }
                 | Prompt::Input { multiline: false, .. }
                 | Prompt::Confirm { .. }
-                | Prompt::Message { .. },
+                | Prompt::Message { .. }
+                | Prompt::ReadKey,
                 Some(client),
             ) => Some(client.clone()),
             _ => {
@@ -1224,7 +1242,17 @@ impl ui::Host for StoreData {
             .and_then(|n| n.rsplit(['/', '\\']).next().map(str::to_owned))
             .filter(|n| !n.is_empty() && n != "." && n != "..")
             .map(|n| clip(n, MAX_TITLE));
-        self.pick_path(Prompt::PickFile { title: clip(title, MAX_TITLE), save: dialog.save, name, filters })
+        let result =
+            self.pick_path(Prompt::PickFile { title: clip(title, MAX_TITLE), save: dialog.save, name, filters })?;
+        if dialog.save && self.host.require_api("fs.begin-write", 28).is_ok() {
+            self.save_choice = result.as_ref().ok().and_then(|choice| {
+                let requested = choice.as_ref()?;
+                let path = self.writable_file(requested).ok()?;
+                self.host.check_file_write(&path).ok()?;
+                Some(crate::write_session::SaveChoice::capture(requested.clone(), path))
+            });
+        }
+        Ok(result)
     }
 
     fn pick_search(&mut self, title: String, initial: Vec<ui::PickItem>, multiple: bool) -> Fallible<ui::PickStep> {
@@ -1274,6 +1302,15 @@ impl ui::Host for StoreData {
         let prompt =
             Prompt::Input { prompt: clip(prompt, MAX_TITLE), value: value.map(|v| clip(v, 4096)), multiline: true };
         Ok(self.ask(prompt).map(|answer| answer.and_then(|text| text.into_iter().next())))
+    }
+
+    fn read_key(&mut self) -> Fallible<Option<String>> {
+        let answer = (|| {
+            self.require(Capability::InputEvents)?;
+            self.host.require_api("ui.read-key", 28).map_err(to_wit)?;
+            self.ask(Prompt::ReadKey).map(|answer| answer.and_then(|keys| keys.into_iter().next()))
+        })();
+        Ok(answer)
     }
 
     fn confirm(&mut self, title: String, body: String) -> Fallible<bool> {
@@ -1327,14 +1364,14 @@ impl storage::Host for StoreData {
         if let Err(e) = self.require(Capability::Storage) {
             return Ok(Err(e));
         }
-        Ok(self.trace_host("storage.set", |this| this.host.storage_set(&key, Some(value))).map_err(to_wit))
+        Ok(self.trace_lookup("storage.set", |this| this.host.storage_set(&key, Some(value))).map_err(to_wit))
     }
 
     fn delete(&mut self, key: String) -> Fallible<()> {
         if let Err(e) = self.require(Capability::Storage) {
             return Ok(Err(e));
         }
-        Ok(self.trace_host("storage.delete", |this| this.host.storage_set(&key, None)).map_err(to_wit))
+        Ok(self.trace_lookup("storage.delete", |this| this.host.storage_set(&key, None)).map_err(to_wit))
     }
 
     fn keys(&mut self, prefix: String) -> Fallible<Vec<String>> {
@@ -1386,6 +1423,79 @@ impl workspace::Host for StoreData {
         }
         Ok(Ok(out))
     }
+}
+
+/// Most paths one `workspace.read-files` call accepts.
+const MAX_BATCH_READ_FILES: usize = 512;
+/// Most total text one `workspace.read-files` call returns.
+const MAX_BATCH_READ_BYTES: usize = sandbox::MAX_READ_BYTES as usize;
+
+/// `resolve_in_project` for a host reference usable from worker threads.
+fn resolve_in_project_roots(host: &dyn HostApi, root: &Path, path: &str) -> Result<PathBuf, String> {
+    sandbox::resolve_in_root(root, path)
+        .or_else(|root_error| sandbox::resolve_in_roots(&host.member_roots(root), path).map_err(|_| root_error))
+}
+
+/// Reads one project file as `read-file` does: sandbox resolution, then the
+/// unsaved editor text, then the disk. Any refusal or failure is `None`.
+fn read_project_file(host: &dyn HostApi, root: &Path, path: &str) -> Option<String> {
+    let real = resolve_in_project_roots(host, root, path).ok()?;
+    if let Some(text) = host.buffer_text(&real) {
+        return Some(text);
+    }
+    sandbox::read_text(&real).ok()
+}
+
+/// `read` for each of `items` on a few threads, preserving order. `Err` when
+/// the texts read exceed `budget`; `None` for a file that could not be read or
+/// a panicking worker.
+fn read_each_within<T: Sync>(
+    items: &[T],
+    budget: usize,
+    read: impl Fn(&T) -> Option<String> + Sync,
+) -> Result<Vec<Option<String>>, ()> {
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let chunk = items.len().div_ceil(workers).max(1);
+    let used = AtomicUsize::new(0);
+    let over = AtomicBool::new(false);
+    let read = &read;
+    let chunks: Vec<Vec<Option<String>>> = std::thread::scope(|scope| {
+        let parts: Vec<_> = items
+            .chunks(chunk)
+            .map(|part| {
+                let used = &used;
+                let over = &over;
+                (
+                    part.len(),
+                    scope.spawn(move || {
+                        part.iter()
+                            .map(|item| {
+                                if over.load(Ordering::Relaxed) {
+                                    return None;
+                                }
+                                let text = read(item)?;
+                                let total = used.fetch_add(text.len(), Ordering::Relaxed) + text.len();
+                                if total > budget {
+                                    over.store(true, Ordering::Relaxed);
+                                    None
+                                } else {
+                                    Some(text)
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+            })
+            .collect();
+        parts
+            .into_iter()
+            .map(|(len, handle)| handle.join().unwrap_or_else(|_| std::iter::repeat_with(|| None).take(len).collect()))
+            .collect()
+    });
+    if over.load(Ordering::Relaxed) {
+        return Err(());
+    }
+    Ok(chunks.into_iter().flatten().collect())
 }
 
 impl workspace::HostProject for StoreData {
@@ -1454,6 +1564,27 @@ impl workspace::HostProject for StoreData {
                 return Ok(text);
             }
             sandbox::read_text(&real).map_err(wit::Error::Failed)
+        }))
+    }
+
+    fn read_files(&mut self, this: Resource<ProjectRes>, paths: Vec<String>) -> Fallible<Vec<Option<String>>> {
+        if let Err(e) = self.require(Capability::ProjectRead) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&this)?.root.clone();
+        if paths.len() > MAX_BATCH_READ_FILES {
+            return Ok(Err(wit::Error::Invalid(format!(
+                "read-files accepts at most {MAX_BATCH_READ_FILES} paths per call; split into smaller batches"
+            ))));
+        }
+        Ok(self.trace_lookup("workspace.read-files", |this| {
+            let host = this.host.as_ref();
+            read_each_within(&paths, MAX_BATCH_READ_BYTES, |path| read_project_file(host, &root, path)).map_err(|()| {
+                wit::Error::Invalid(format!(
+                    "read-files returns at most {} MiB of text per call; split into smaller batches",
+                    MAX_BATCH_READ_BYTES >> 20
+                ))
+            })
         }))
     }
 
@@ -1764,9 +1895,7 @@ impl StoreData {
     /// LSP resolve them). When no root accepts the path, the resource root's own
     /// refusal is the error, as if there were no members.
     fn resolve_in_project(&self, root: &Path, path: &str) -> Result<PathBuf, String> {
-        sandbox::resolve_in_root(root, path).or_else(|root_error| {
-            sandbox::resolve_in_roots(&self.host.member_roots(root), path).map_err(|_| root_error)
-        })
+        resolve_in_project_roots(self.host.as_ref(), root, path)
     }
     /// [`Self::resolve_in_project`] for a content write's destination.
     fn resolve_writable_in_project(&self, root: &Path, path: &str) -> Result<PathBuf, String> {
@@ -2478,6 +2607,11 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
+        if kind == EventKind::EditorContextChanged
+            && let Err(e) = self.host.require_api(kind.name(), 27)
+        {
+            return Ok(Err(to_wit(e)));
+        }
         if matches!(kind, EventKind::ProblemsChangedPaths | EventKind::WindowFocused)
             && let Err(e) = self.host.require_api(kind.name(), 26)
         {
@@ -2836,8 +2970,8 @@ impl StoreData {
     /// `start`. Its timeout is at most `cap`, or the call's remaining budget.
     fn net_request(&mut self, req: net::Request, cap: Option<Duration>) -> Result<HttpRequest, wit::Error> {
         let capability = net_capability(&req.url).map_err(wit::Error::Invalid)?;
-        let mut grants = self.granted.clone();
-        if let Err(e) = self.require(capability.clone()) {
+        let mut grants = self.network_grants();
+        if !grants.iter().any(|g| g.covers(&capability)) {
             // `net:ask`: an HTTPS (or loopback) host the manifest does not list
             // may ask the user — commands and view actions from a window only. Plain
             // HTTP elsewhere always needs `net.http:<host>`.
@@ -2849,7 +2983,7 @@ impl StoreData {
                 _ => false,
             };
             if !allowed {
-                return Err(e);
+                return Err(wit::Error::Denied(capability.to_string()));
             }
             grants.push(capability.clone());
         }
@@ -3882,7 +4016,22 @@ impl views::Host for StoreData {
             return Ok(Err(e));
         }
         let client = self.invocation.client.clone();
-        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive).map_err(to_wit))
+        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive, None).map_err(to_wit))
+    }
+
+    fn reveal_at(&mut self, view: String, path: String, range: wit::Range) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("views.reveal-at", 27) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        if let Err(e) = validate_ui_path(&path) {
+            return Ok(Err(e));
+        }
+        let client = self.invocation.client.clone();
+        let anchor = crate::RevealAnchor { path, range: core_range(range) };
+        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive, Some(anchor)).map_err(to_wit))
     }
 
     fn set_badge(&mut self, view: String, badge: Option<String>) -> Fallible<()> {
@@ -4192,9 +4341,139 @@ impl From<sandbox::Refusal> for wit::Error {
     }
 }
 
-/// Files outside the open projects, gated by `fs.read:<path>` and
-/// `fs.write:<path>` grants.
+/// Retain the guest paths to recheck their grants and detect symlink changes at commit.
+pub struct WriteSessionRes {
+    source: String,
+    target: String,
+    session: Option<crate::write_session::Session>,
+}
+
+impl StoreData {
+    pub(crate) fn discard_write_sessions(&mut self) {
+        for (_, value) in self.table.iter_mut() {
+            if let Some(resource) = value.downcast_mut::<WriteSessionRes>() {
+                resource.session = None;
+            }
+        }
+    }
+
+    fn write_check(&self) -> impl Fn() -> Result<(), HostError> + use<> {
+        let cancel = self.io_cancel();
+        let lifecycle = self.cancel.clone();
+        let mut deadline = self.deadline;
+        if let CallerDeadline::Bounded(at) = self.caller_deadline {
+            deadline = deadline.min(at);
+        }
+        move || {
+            if lifecycle.writes_stopped() || cancel.is_cancelled() || Instant::now() >= deadline {
+                Err(HostError::Cancelled)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn write_step(
+        &mut self,
+        handle: Resource<WriteSessionRes>,
+        op: impl FnOnce(&mut crate::write_session::Session) -> Result<(), HostError>,
+    ) -> Fallible<()> {
+        let slot = &mut self.table.get_mut(&handle)?.session;
+        let Some(session) = slot else {
+            return Ok(Err(wit::Error::Invalid("write session already failed".into())));
+        };
+        let result = op(session);
+        if result.is_err() {
+            *slot = None;
+        }
+        Ok(result.map_err(to_wit))
+    }
+}
+
+impl fs::HostWriteSession for StoreData {
+    fn copy_range(&mut self, handle: Resource<WriteSessionRes>, offset: u64, length: u64) -> Fallible<()> {
+        self.trace_host("fs.copy-range", |this| {
+            let check = this.write_check();
+            this.write_step(handle, |s| s.copy_range(offset, length, check))
+        })
+    }
+
+    fn append(&mut self, handle: Resource<WriteSessionRes>, data: Vec<u8>) -> Fallible<()> {
+        self.trace_host("fs.append", |this| {
+            let check = this.write_check();
+            this.write_step(handle, |s| {
+                check()?;
+                s.append(&data)
+            })
+        })
+    }
+
+    fn drop(&mut self, handle: Resource<WriteSessionRes>) -> wasmtime::Result<()> {
+        self.table.delete(handle)?;
+        Ok(())
+    }
+}
+
 impl fs::Host for StoreData {
+    fn source_version_of(&mut self, path: String) -> Fallible<fs::SourceVersion> {
+        Ok(self.trace_host("fs.source-version-of", |this| {
+            this.host.require_api("fs.source-version-of", 28).map_err(to_wit)?;
+            let version = crate::write_session::source_version(&this.granted_file(&path)?).map_err(to_wit)?;
+            Ok(fs::SourceVersion { size: version.size, revision: version.revision })
+        }))
+    }
+
+    fn begin_write(&mut self, source: String, expected: String, target: String) -> Fallible<Resource<WriteSessionRes>> {
+        let result = self.trace_host("fs.begin-write", |this| {
+            this.host.require_api("fs.begin-write", 28).map_err(to_wit)?;
+            let check = this.write_check();
+            check().map_err(to_wit)?;
+            if this.table.iter_mut().filter(|(_, v)| v.is::<WriteSessionRes>()).count() >= 8 {
+                return Err(wit::Error::Invalid("at most eight write sessions per plugin".into()));
+            }
+            let input = this.granted_file(&source)?;
+            let output = this.writable_file(&target)?;
+            this.host.check_file_write(&output).map_err(to_wit)?;
+            let session = crate::write_session::Session::begin(&input, &expected, &output).map_err(to_wit)?;
+            if let Some(choice) = this.save_choice.take_if(|c| c.applies(&target, &output)) {
+                choice.validate(&session).map_err(to_wit)?;
+            }
+            check().map_err(to_wit)?;
+            Ok(WriteSessionRes { source, target, session: Some(session) })
+        });
+        match result {
+            Ok(resource) => Ok(Ok(self.table.push(resource)?)),
+            Err(e) => Ok(Err(e)),
+        }
+    }
+
+    fn commit(&mut self, handle: Resource<WriteSessionRes>) -> Fallible<()> {
+        let WriteSessionRes { source, target, session } = self.table.delete(handle)?;
+        let Some(session) = session else {
+            return Ok(Err(wit::Error::Invalid("write session already failed".into())));
+        };
+        Ok(self.trace_host("fs.commit", |this| {
+            let result = session.commit(this.write_check(), |input, output| {
+                if this.granted_file(&source).map_err(|_| HostError::Stale)? != input
+                    || this.writable_file(&target).map_err(|_| HostError::Stale)? != output
+                {
+                    return Err(HostError::Stale);
+                }
+                this.host.check_file_write(output)
+            });
+            // The guest may exit or ignore the error. Recovery locations must still reach the user.
+            let notice = match &result {
+                Ok(Some(message)) => Some((NotificationLevel::Warning, message)),
+                Err(HostError::Failed(message)) => Some((NotificationLevel::Error, message)),
+                _ => None,
+            };
+            if let Some((level, message)) = notice {
+                let _ = this.host.notify(this.client(), level, "File save".into(), message.clone(), Vec::new());
+            }
+            result.map(drop).map_err(to_wit)
+        }))
+    }
+
     fn plugin_dir(&mut self) -> Fallible<String> {
         Ok(self.trace_lookup("fs.plugin-dir", |this| this.host.plugin_dir()).map(|dir| to_ipc(&dir)).map_err(to_wit))
     }
@@ -5999,6 +6278,13 @@ impl bindings::openidea::plugin::extensions::Host for StoreData {
     }
 }
 impl bindings::openidea::plugin::mcp::Host for StoreData {
+    fn tools_changed(&mut self) -> wasmtime::Result<()> {
+        if self.last_call != "mcp-visibility" {
+            self.host.mcp_tools_changed();
+        }
+        Ok(())
+    }
+
     fn stdio_command(&mut self) -> wasmtime::Result<Option<Vec<String>>> {
         Ok(self.client().and_then(|client| self.host.mcp_stdio_command(client)))
     }
@@ -6054,6 +6340,15 @@ impl bindings::openidea::plugin::agents::Host for StoreData {
             })
             .map_err(to_wit))
     }
+}
+
+pub(crate) mod visibility_bindings {
+    wasmtime::component::bindgen!({ world: "mcp-visibility", path: "../../wit",
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+        },
+    });
 }
 
 pub(crate) mod mcp_bindings {

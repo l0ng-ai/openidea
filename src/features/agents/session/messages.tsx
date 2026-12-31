@@ -18,6 +18,7 @@ import {
   type CSSProperties,
   type RefObject,
 } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { PhoneSession } from "../phoneTasks";
 import { AgentReply, MessageActions, ReplyActions } from "../AgentReply";
 import { CliSignInDialog } from "@/workbench/CliSignInDialog";
@@ -26,9 +27,18 @@ import { mobileImage, originalImages } from "../mobileImages";
 import { ImageStrip } from "../ImageStrip";
 import { ReferencedText } from "../ReferenceChip";
 import styles from "../Session.module.css";
+import { useSubagentMentions } from "../subagentMentions";
 import { SubmitButton } from "../SubmitButton";
 import { useAgentSettings } from "@/platform/agentSettings";
-import { canSend, messageTokens, parseMention, resolveTyped, toPrompt, type FileRef } from "../composerModel";
+import {
+  canSend,
+  messageTokens,
+  parseMention,
+  resolveTyped,
+  subagentMention,
+  toPrompt,
+  type FileRef,
+} from "../composerModel";
 import { prependImagePrompt } from "../composerImages";
 import {
   formatClockTooltip,
@@ -486,14 +496,16 @@ export function UserMessage({
   const swarm = useSwarm(useAgents((s) => s.tasks.get(task.id)?.swarm?.swarmId));
   const providers = useAgents((s) => s.providers);
   const machines = useSwarms((s) => s.machines);
-  // In a swarm `@` also names agents and machines: they stay text too.
-  const names = useMemo(
-    () =>
-      swarm
-        ? new Set([...swarmNames(swarm), ...providers.map((p) => p.id), ...machines.map((m) => m.handle)])
-        : undefined,
-    [swarm, providers, machines],
-  );
+  // A task update brings a new list each time: only changed names draw the message again.
+  const sessionSubagents = useAgents(useShallow((s) => s.tasks.get(task.id)?.subagentTypes?.map((t) => t.name)));
+  // `@` also names subagents, and in a swarm agents and machines: they stay text too.
+  const names = useMemo(() => {
+    const subagents = providers.flatMap((p) => p.subagentTypes?.map((t) => t.name) ?? []);
+    return new Set([
+      ...[...subagents, ...(sessionSubagents ?? [])].flatMap((name) => subagentMention(name)?.slice(1) ?? []),
+      ...(swarm ? [...swarmNames(swarm), ...providers.map((p) => p.id), ...machines.map((m) => m.handle)] : []),
+    ]);
+  }, [swarm, providers, sessionSubagents, machines]);
   if (entry.recovery) {
     const attempt = entry.retryAttempt;
     return (
@@ -595,6 +607,7 @@ export function UserMessage({
           initial={text}
           initialImages={editing}
           initialWidth={editWidth}
+          names={names}
           later={turn < turnCount - 1}
           onCancel={() => setEditing(null)}
           onSend={async (nextText, nextImages, nextFiles) => {
@@ -625,12 +638,12 @@ export function UserMessage({
   );
 }
 
-/** File mentions already written in `text`, so they render as chips while editing. */
-function mentionFilesOf(text: string, cwd: string): FileRef[] {
+/** File mentions already written in `text`, so they render as chips while editing; `names` are not files. */
+function mentionFilesOf(text: string, cwd: string, names: ReadonlySet<string>): FileRef[] {
   const seen = new Set<string>();
   const out: FileRef[] = [];
   for (const token of messageTokens(text)) {
-    if (token.kind !== "file") continue;
+    if (token.kind !== "file" || names.has(token.value.slice(1))) continue;
     const mention = parseMention(token.value);
     if (!mention || seen.has(mention.rel)) continue;
     seen.add(mention.rel);
@@ -682,6 +695,7 @@ function MessageEditor({
   initial,
   initialImages,
   initialWidth,
+  names,
   later,
   onCancel,
   onSend,
@@ -692,6 +706,8 @@ function MessageEditor({
   initialImages: AgentImage[];
   /** Measured width of the bubble being replaced, so editing starts in place without jumping. */
   initialWidth: number | null;
+  /** `@` mentions that are not files. */
+  names: ReadonlySet<string>;
   /** Turns follow it (they are dropped on send). */
   later: boolean;
   onCancel: () => void;
@@ -700,6 +716,8 @@ function MessageEditor({
   const project = useProject((s) => s.project);
   const fullTask = useAgents((s) => s.tasks.get(task.id));
   const agentCommands = useAgentCommands(task.provider, task.id, fullTask?.commands ?? NO_COMMANDS);
+  const provider = useAgents((s) => s.providers.find((p) => p.id === task.provider));
+  const mentions = useSubagentMentions(undefined, provider, fullTask?.subagentTypes);
   const editKey = `edit:${task.id}:${turn}`;
   const draft = useAgents((s) => s.composers.get(editKey));
   const [sending, setSending] = useState(false);
@@ -708,7 +726,7 @@ function MessageEditor({
   const cardRef = useRef<HTMLDivElement>(null);
   const [initialSnapshot] = useState(() => ({
     text: initial,
-    files: mentionFilesOf(initial, task.cwd),
+    files: mentionFilesOf(initial, task.cwd, names),
     images: initialImages,
   }));
 
@@ -761,6 +779,7 @@ function MessageEditor({
           root={task.cwd}
           projectRoot={fullTask?.projectRoot ?? project?.root ?? task.cwd}
           commands={agentCommands}
+          mentions={mentions}
           history={[]}
           config={[]}
           sendWithOverride="modEnter"

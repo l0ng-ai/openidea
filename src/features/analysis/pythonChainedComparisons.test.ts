@@ -109,6 +109,45 @@ describe("complex chained comparisons", () => {
     ]);
   });
 
+  it.each([
+    "not a < b and b < c",
+    "not b > a and b < c",
+    "not not a < b and b < c",
+    "x and not a < b and b < c",
+    "not a < b and b < c or d",
+    "not a < b and b < c or d or e",
+    "not a < b and b < c if x else d",
+  ])("doesn't join the negated comparison of %s", (source) => {
+    expect(check(source)).toEqual([]);
+  });
+
+  it.each([
+    ["not a < b and b < c and c < d", "b < c and c < d", "b < c < d"],
+    ["not x and a < b and b < c", "a < b and b < c", "a < b < c"],
+    ["not a < b or b < c and c < d", "b < c and c < d", "b < c < d"],
+    ["not (a < b and b < c)", "a < b and b < c", "a < b < c"],
+    ["a < b and b < c and not c < d", "a < b and b < c", "a < b < c"],
+  ])("simplifies the comparisons of %s a not doesn't apply to", (source, before, after) => {
+    const fixed = chainedComparisonFindings(stateOf(source)).map(
+      ({ from, to, replacement }) => source.slice(0, from) + replacement + source.slice(to),
+    );
+    expect(fixed).toEqual([source.replace(before, after)]);
+  });
+
+  it.each([
+    "c < b and d in s == c",
+    "c != b and a != d in s != c",
+    "c < b and d not in s == c",
+    "a > b and 1 is b >= a",
+    "a > b and 1 is not b >= a",
+  ])("doesn't move the membership or identity comparison of %s", (source) => {
+    expect(check(source)).toEqual([]);
+  });
+
+  it("keeps a membership comparison that starts the chain", () => {
+    expect(check("d in s == b and b < c")).toEqual([{ text: "d in s == b and b < c", replacement: "d in s == b < c" }]);
+  });
+
   it("simplifies inside parentheses but not parenthesized comparisons", () => {
     expect(check("(a < b) and (b < c)")).toEqual([]);
     expect(check("(a < b and b < c)")).toEqual([{ text: "a < b and b < c", replacement: "a < b < c" }]);

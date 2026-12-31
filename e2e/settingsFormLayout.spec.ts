@@ -97,7 +97,7 @@ test("toolchain, encoding and Subversion settings align field frames across sect
     ["languages.rust", "Rust", 4],
     ["languages.node", "JavaScript Runtime", 4],
     ["languages.php", "PHP", 7],
-    ["build.maven", "Maven", 8],
+    ["build.maven", "Maven", 9],
     ["editor.fileEncodings", "File Encodings", 4],
     ["vcs.svn", "Subversion", 2],
   ] as const) {

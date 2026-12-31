@@ -6,17 +6,20 @@ use crate::Host;
 use ide_command::command;
 
 use super::Channel;
-use super::build::{load, with_profiles, workspace};
+use super::build::{load, with_maven_sync_options, workspace};
 use super::library_classes;
 use cache::LaunchEvents;
 use ide_build::BuildModel;
 use ide_build::compile::{self, BuildEvent};
-use ide_build::jbuild::{Built, JavaBuild, JavaBuildService, LaunchOutputs, SourceSet, Target, java_sources};
+use ide_build::jbuild::{
+    Built, EachBuilt, JavaBuild, JavaBuildService, LaunchOutputs, SourceSet, Target, java_sources,
+};
 use ide_core::error::ErrorKind;
 use ide_core::settings::Settings;
 use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath, RequestId};
 use ide_lsp::jdtls::{JavaBuildStatus, JavaLaunchInfo};
 use ide_run::BuildPolicy;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// Converts a WHATWG encoding label to the Java charset name `javac -encoding` expects.
@@ -126,27 +129,35 @@ pub(crate) async fn resolve_launch(
     } else {
         (target, None)
     };
-    let scope = std::sync::Arc::new({
-        let (project, module) = (project.clone(), module.clone());
-        let selected_pom = selected_pom.clone();
-        tokio::task::spawn_blocking(move || match selected_pom {
-            Some(pom) => workspace::scope_for_linked_pom(&project, &pom),
-            None => workspace::scope_for(&project, &module),
+    let (scope, mut model) = {
+        let (project, module, selected_pom) = (project.clone(), module.clone(), selected_pom.clone());
+        tokio::task::spawn_blocking(move || {
+            if let Some(pom) = selected_pom {
+                let scope = workspace::scope_for_linked_pom(&project, &pom)?;
+                let model = load_launch_model(&scope, false);
+                Ok((scope, model))
+            } else {
+                super::build::workspace_links::scope_and_model(&project, &module, gradle)
+            }
         })
         .await
         .map_err(|e| IdeError::internal(e.to_string()))??
-    });
+    };
+    let scope = std::sync::Arc::new(scope);
+    if gradle && selected_pom.is_none() {
+        model.maven = None;
+    }
     if selected_pom.is_some() || !project.lsp.java_served_by_jdtls(&module) {
         return resolve_launch_without_jdtls(
             host,
             &project,
             module,
             scope,
+            model,
             selected_pom,
             test,
             policy,
             include_provided,
-            gradle,
             cancel,
             events,
         )
@@ -165,7 +176,6 @@ pub(crate) async fn resolve_launch(
         tokio::task::spawn_blocking(move || {
             launches.snapshots.lock().initialize();
             let root = &scope.root;
-            let model = load_launch_model(&scope, gradle);
             let non_java = build && compile::launch_has_non_java_sources(root, &model, &module, test);
             let is_maven = is_maven_module(root, &model, &module);
             let served = served_by_service(root, &model, &scope.settings, &module);
@@ -185,11 +195,11 @@ pub(crate) async fn resolve_launch(
             &project,
             module,
             scope,
+            std::sync::Arc::unwrap_or_clone(model),
             None,
             test,
             policy,
             include_provided,
-            gradle,
             cancel,
             events,
         )
@@ -202,7 +212,7 @@ pub(crate) async fn resolve_launch(
         let launched = module.clone();
         let mut server = std::pin::pin!(project.lsp.java_launch(&launched, test, false, false, false, cancel));
         let build_task = {
-            let (service, data_dir, scope, model, module, cancel, events) = (
+            let (service, data_dir, scope, model, module, cancel, events, launch_project) = (
                 host.java_build.clone(),
                 host.local_data_dir.clone(),
                 scope.clone(),
@@ -210,6 +220,7 @@ pub(crate) async fn resolve_launch(
                 module.clone(),
                 cancel.clone(),
                 events.clone(),
+                project.clone(),
             );
             tokio::task::spawn_blocking(move || {
                 let on_event = |event: BuildEvent| {
@@ -218,7 +229,7 @@ pub(crate) async fn resolve_launch(
                     }
                 };
                 let kind = build.then_some(build_kind);
-                build_with_service(
+                let built = build_with_service(
                     &service,
                     &data_dir,
                     &scope,
@@ -229,7 +240,19 @@ pub(crate) async fn resolve_launch(
                     include_provided,
                     &cancel,
                     &on_event,
-                )
+                )?;
+                if build && let Some(outputs) = &built {
+                    let covered =
+                        launch_covered_roots(&scope.root, &model, std::slice::from_ref(&module), &outputs.class_paths);
+                    publish_launch_service_diagnostics(
+                        &launch_project.reported_files,
+                        &launch_project.sink,
+                        outputs,
+                        &covered,
+                        test,
+                    );
+                }
+                Ok::<_, IdeError>(built)
             })
         };
         let (built, answer) = alongside(build_task, server.as_mut()).await;
@@ -299,6 +322,7 @@ pub(crate) async fn resolve_launch(
     };
     let lsp_ms = started.elapsed().as_millis();
     let data_dir = host.local_data_dir.clone();
+    let config = host.config_dir.clone();
     let cancel = cancel.clone();
     tokio::task::spawn_blocking(move || {
         let _external_build = external_build;
@@ -314,7 +338,21 @@ pub(crate) async fn resolve_launch(
         // The modules of the launches sharing this build also share its classpath probe.
         let probed: Vec<PathBuf> =
             std::iter::once(module.clone()).chain(members.iter().map(|m| m.module.clone())).collect();
+        let mut model = model;
         let built = if delegated {
+            if prefer_maven {
+                prepare_linked_launch(
+                    &project,
+                    &config,
+                    &scope,
+                    std::sync::Arc::make_mut(&mut model),
+                    &probed,
+                    test,
+                    build_kind,
+                    &cancel,
+                    &on_event,
+                )?;
+            }
             let rebuild_on_jdt_errors = rebuild_on_jdt_errors(policy, prefer_maven, info.error_count);
             let outputs = launches.snapshots.lock().build(
                 root,
@@ -325,6 +363,10 @@ pub(crate) async fn resolve_launch(
                 &cancel,
             )?;
             drop(waiting);
+            if outputs.failure.is_none() {
+                let covered = launch_covered_roots(root, &model, &probed, &outputs.originals);
+                clear_launch_errors(&project.reported_files, &project.sink, &covered, test);
+            }
             let copies = use_snapshot(&mut info, &outputs.originals, &outputs.snapshot);
             info.output_dirs = outputs.originals.iter().map(|p| p.to_string_lossy().into_owned()).collect();
             apply_external_build_result(&mut info, outputs.failure, outputs.authoritative);
@@ -338,6 +380,9 @@ pub(crate) async fn resolve_launch(
                 }
                 info.build = Some(JavaBuildStatus::Failed);
                 info.hints.push(failure);
+            } else {
+                let covered = launch_covered_roots(root, &model, std::slice::from_ref(&module), &built.class_dirs);
+                clear_launch_errors(&project.reported_files, &project.sink, &covered, test);
             }
             info.output_dirs = built.class_dirs.iter().map(|p| p.to_string_lossy().into_owned()).collect();
             built.class_dirs
@@ -352,6 +397,7 @@ pub(crate) async fn resolve_launch(
             // process that built the module for its runtime/test dependencies.
             let maven_cp =
                 compile::module_classpaths(root, &model, &probed, test, include_provided, local_repo, cache, &cancel);
+            let maven_cp = if compile::uses_linked_artifacts(&model) { Ok(maven_cp?) } else { maven_cp };
             merge_maven_launch_classpath(&mut class_paths, &mut info, maven_cp, &snapshotted)?;
         } else {
             append_unique_class_paths(&mut class_paths, std::mem::take(&mut info.class_paths));
@@ -386,6 +432,95 @@ pub(crate) async fn resolve_launch(
     })
     .await
     .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+/// Module folders covered by a launch build: the launched module(s) plus any Maven/Gradle module
+/// whose output directory was part of `class_dirs`.
+fn launch_covered_roots(root: &Path, model: &BuildModel, modules: &[PathBuf], class_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut roots = modules.to_vec();
+    let mut add = |dir: PathBuf| {
+        if !roots.iter().any(|existing| existing == &dir) {
+            roots.push(dir);
+        }
+    };
+    if let Some(maven) = &model.maven {
+        for p in &maven.projects {
+            let dir = if p.dir.is_empty() { root.to_path_buf() } else { root.join(&p.dir) };
+            let target = dir.join("target");
+            if class_dirs.iter().any(|c| c.starts_with(&target)) {
+                add(dir);
+            }
+        }
+    }
+    for g in &model.gradle {
+        for p in &g.projects {
+            let dir = if p.dir.is_empty() { root.to_path_buf() } else { root.join(&p.dir) };
+            let build = dir.join("build");
+            if class_dirs.iter().any(|c| c.starts_with(&build)) {
+                add(dir);
+            }
+        }
+    }
+    roots
+}
+
+fn in_launch_scope(path: &Path, roots: &[PathBuf], include_tests: bool) -> bool {
+    roots.iter().any(|root| {
+        let Ok(rel) = path.strip_prefix(root) else { return false };
+        if include_tests {
+            return true;
+        }
+        let mut comps = rel.components().filter_map(|c| c.as_os_str().to_str());
+        !(matches!(comps.next(), Some("src")) && matches!(comps.next(), Some("test" | "testFixtures" | "androidTest")))
+    })
+}
+
+/// Replaces `"build"` diagnostics for sources compiled (or removed) by a launch's IDE Java build,
+/// clears stale non-holding errors in the covered launch scope when it succeeded, and publishes
+/// any diagnostics the build produced.
+fn publish_launch_service_diagnostics(
+    reported: &crate::build_problems::ReportedFiles,
+    sink: &ide_core::SharedSink,
+    outputs: &LaunchOutputs,
+    covered_roots: &[PathBuf],
+    include_tests: bool,
+) {
+    let succeeded = outputs.failure.is_none();
+    reported.clear_matching(
+        |path, holds| {
+            outputs.compiled_sources.contains(path)
+                || !path.is_file()
+                || (succeeded && !holds && in_launch_scope(path, covered_roots, include_tests))
+        },
+        compile::DIAGNOSTICS_SOURCE,
+        sink,
+    );
+    for (path, items) in compile::diagnostics(&outputs.messages) {
+        let holds = succeeded
+            && outputs.compiled_sources.contains(&path)
+            && items.iter().all(|item| item.severity != ide_core::Severity::Error);
+        reported.insert(path.clone(), holds);
+        sink.emit(ide_core::IdeEvent::Diagnostics {
+            path: path.into(),
+            source: compile::DIAGNOSTICS_SOURCE.into(),
+            items,
+        });
+    }
+}
+
+/// Clears stale `"build"` errors (non-holding entries) in the modules a launch build just compiled
+/// cleanly via Maven, Gradle or Project Structure.
+fn clear_launch_errors(
+    reported: &crate::build_problems::ReportedFiles,
+    sink: &ide_core::SharedSink,
+    covered_roots: &[PathBuf],
+    include_tests: bool,
+) {
+    reported.clear_matching(
+        |path, holds| !path.is_file() || (!holds && in_launch_scope(path, covered_roots, include_tests)),
+        compile::DIAGNOSTICS_SOURCE,
+        sink,
+    );
 }
 
 /// Builds the launch of a Maven module with the IDE's Java build (#4078): javac in a resident
@@ -496,15 +631,58 @@ impl ServiceBuild<'_> {
             }
         }
     }
+
+    /// Builds the builds `keys` one by one, see [`JavaBuild::build_each`].
+    pub fn build_each(
+        &self,
+        keys: HashSet<String>,
+        kind: compile::BuildKind,
+        cancel: &CancellationToken,
+        on_event: &(dyn Fn(BuildEvent) + Sync),
+    ) -> IdeResult<EachBuilt> {
+        self.with(self.root, |build| build.build_each(keys.clone(), kind, cancel, on_event))
+            .unwrap_or_else(|| Ok(EachBuilt { left: keys, ..Default::default() }))
+    }
 }
 
 /// `gradle`: without the Maven projects, which a folder with both builds belongs to.
 fn load_launch_model(scope: &workspace::Scope, gradle: bool) -> BuildModel {
-    let mut model = with_profiles(load(scope), &scope.cache);
+    let mut model = with_maven_sync_options(load(scope), &scope.cache);
     if gradle {
         model.maven = None;
     }
     model
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_linked_launch(
+    project: &crate::Project,
+    config: &Path,
+    scope: &workspace::Scope,
+    model: &mut BuildModel,
+    modules: &[PathBuf],
+    test: bool,
+    kind: compile::BuildKind,
+    cancel: &CancellationToken,
+    on_event: &(dyn Fn(BuildEvent) + Sync),
+) -> IdeResult<()> {
+    let Some(maven) = &model.maven else { return Ok(()) };
+    let mut others = Vec::new();
+    for member in workspace::scopes(project, config)? {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if member.root != scope.root {
+            let linked = load_launch_model(&member, false);
+            if linked.maven.is_some() {
+                others.push((member.root, linked));
+            }
+        }
+    }
+    if others.is_empty() && maven.projects.iter().filter(|p| !p.aggregated).count() < 2 {
+        return Ok(());
+    }
+    compile::prepare_linked_launch(&scope.root, model, modules, test, kind, &others, cancel, on_event)
 }
 
 fn is_maven_module(root: &Path, model: &BuildModel, module: &Path) -> bool {
@@ -583,6 +761,15 @@ pub(crate) fn project_served_by_service(model: &BuildModel, settings: &Settings)
     }
 }
 
+/// Whether the IDE's Java build takes the place of `step` when it doesn't build the whole project.
+pub(crate) fn step_served_by_service(step: &compile::BuildStep, settings: &Settings) -> bool {
+    match step.java_build() {
+        Some((compile::BuildSystem::Maven, _)) => !settings.languages.java.maven.delegate_build,
+        Some((compile::BuildSystem::Gradle, _)) => gradle_served(settings),
+        _ => false,
+    }
+}
+
 fn gradle_served(settings: &Settings) -> bool {
     settings.languages.java.gradle.run_using == ide_core::settings::GradleRunUsing::Ide
 }
@@ -596,11 +783,11 @@ async fn resolve_launch_without_jdtls(
     project: &std::sync::Arc<crate::Project>,
     module: PathBuf,
     scope: std::sync::Arc<workspace::Scope>,
+    mut model: BuildModel,
     selected_pom: Option<PathBuf>,
     test: bool,
     policy: BuildPolicy,
     include_provided: bool,
-    gradle: bool,
     cancel: &CancellationToken,
     events: Option<LaunchEvents>,
 ) -> IdeResult<JavaLaunchInfo> {
@@ -617,9 +804,9 @@ async fn resolve_launch_without_jdtls(
         let (scope, module, cancel, events) = (scope.clone(), module.clone(), cancel.clone(), events.clone());
         let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
         let structure_project = project.clone();
+        let config = host.config_dir.clone();
         tokio::task::spawn_blocking(move || {
             let _external_build = external_build;
-            let mut model = load_launch_model(&scope, gradle && !selected);
             let launch_cache = match selected_pom {
                 Some(pom) => scope
                     .cache
@@ -653,6 +840,21 @@ async fn resolve_launch_without_jdtls(
                     &on_event,
                 ) {
                     Ok(Some(outputs)) => {
+                        if policy != BuildPolicy::NoBuild {
+                            let covered = launch_covered_roots(
+                                &scope.root,
+                                &model,
+                                std::slice::from_ref(&module),
+                                &outputs.class_paths,
+                            );
+                            publish_launch_service_diagnostics(
+                                &structure_project.reported_files,
+                                &structure_project.sink,
+                                &outputs,
+                                &covered,
+                                test,
+                            );
+                        }
                         let built = compile::LaunchBuild {
                             class_dirs: outputs.class_paths,
                             failure: outputs.failure,
@@ -674,8 +876,20 @@ async fn resolve_launch_without_jdtls(
                     })?;
                     (paths, None)
                 } else {
-                    cache::alternate_build_started(root, &scope.cache, &module, test)?;
-                    let built =
+                    let built = prepare_linked_launch(
+                        &structure_project,
+                        &config,
+                        &scope,
+                        &mut model,
+                        std::slice::from_ref(&module),
+                        test,
+                        kind,
+                        &cancel,
+                        &on_event,
+                    )
+                    .and_then(|()| {
+                        cache::alternate_build_started(root, &scope.cache, &module, test)?;
+
                         compile::build_selected_maven_launch(root, &model, &module, test, &cancel, &on_event, || {
                             let repo = ide_sdk::apply::maven_local_repository(root, &scope.settings);
                             let classpath = compile::module_classpath(
@@ -689,7 +903,8 @@ async fn resolve_launch_without_jdtls(
                                 &cancel,
                             )?;
                             snapshots.save_selected_classpath(test, &classpath, &cancel)
-                        });
+                        })
+                    });
                     match built {
                         Ok(paths) => (paths, None),
                         Err(e) if policy == BuildPolicy::MakeAndContinueOnErrors && e.kind != ErrorKind::Cancelled => {
@@ -709,6 +924,22 @@ async fn resolve_launch_without_jdtls(
             let cleanup =
                 is_maven_module(root, &model, &module) && cache::needs_cleanup(root, cache_dir, &model, &module, test);
             let kind = if cleanup { compile::BuildKind::Rebuild } else { kind };
+            if scope.settings.languages.java.maven.delegate_build
+                && is_maven_module(root, &model, &module)
+                && let Err(e) = prepare_linked_launch(
+                    &structure_project,
+                    &config,
+                    &scope,
+                    &mut model,
+                    std::slice::from_ref(&module),
+                    test,
+                    kind,
+                    &cancel,
+                    &on_event,
+                )
+            {
+                return Ok((model, Some(Err(e)), false, launch_cache));
+            }
             let local_repo = ide_sdk::apply::maven_local_repository(root, &scope.settings);
             let inputs = || cache::fingerprint(root, &model, &module, test, &local_repo, &cancel).ok().flatten();
             let before = inputs();
@@ -717,6 +948,8 @@ async fn resolve_launch_without_jdtls(
                     before.as_ref().and_then(|current| cache::unchanged_build(root, cache_dir, &module, test, current))
             {
                 tracing::info!(module = %module.display(), "Maven launch build is up to date");
+                let covered = launch_covered_roots(root, &model, std::slice::from_ref(&module), &class_dirs);
+                clear_launch_errors(&structure_project.reported_files, &structure_project.sink, &covered, test);
                 let built = compile::LaunchBuild { class_dirs, failure: None, written_classes: Vec::new() };
                 return Ok((model, Some(Ok(built)), false, launch_cache));
             }
@@ -744,13 +977,31 @@ async fn resolve_launch_without_jdtls(
                         &on_event,
                     );
                     match built {
-                        Some(built) => return Ok((model, Some(built), false, launch_cache)),
+                        Some(built) => {
+                            if let Ok(ok) = &built
+                                && ok.failure.is_none()
+                            {
+                                let covered =
+                                    launch_covered_roots(root, &model, std::slice::from_ref(&module), &ok.class_dirs);
+                                clear_launch_errors(
+                                    &structure_project.reported_files,
+                                    &structure_project.sink,
+                                    &covered,
+                                    test,
+                                );
+                            }
+                            return Ok((model, Some(built), false, launch_cache));
+                        }
                         None => Err(e),
                     }
                 }
                 built => built,
             };
             let succeeded = built.as_ref().ok().filter(|b| b.failure.is_none());
+            if let Some(ok) = succeeded {
+                let covered = launch_covered_roots(root, &model, std::slice::from_ref(&module), &ok.class_dirs);
+                clear_launch_errors(&structure_project.reported_files, &structure_project.sink, &covered, test);
+            }
             if cleanup && succeeded.is_some() {
                 let mixed = compile::launch_has_non_java_sources(root, &model, &module, test);
                 cache::default_rebuild_finished(root, cache_dir, &module, test, mixed)?;
@@ -815,6 +1066,15 @@ async fn resolve_launch_without_jdtls(
         let (root, cache, settings) = (&scope.root, &launch_cache, &scope.settings);
         let is_maven = is_maven_module(root, &model, &module);
         let delegated_maven = !resolved_classpath && settings.languages.java.maven.delegate_build && is_maven;
+        let probe = || {
+            let local_repo = ide_sdk::apply::maven_local_repository(root, settings);
+            if aggregator && policy == BuildPolicy::NoBuild {
+                compile::module_classpath_without_build(root, &model, &module, test, include_provided, cache, &cancel)
+            } else {
+                compile::module_classpath(root, &model, &module, test, include_provided, local_repo, cache, &cancel)
+            }
+        };
+        let linked = (!selected && compile::uses_linked_artifacts(&model)).then(probe).transpose()?;
         apply_without_jdtls_classpath(
             &mut class_paths,
             &mut info,
@@ -822,22 +1082,7 @@ async fn resolve_launch_without_jdtls(
             resolved_classpath,
             is_maven,
             delegated_maven,
-            || {
-                let local_repo = ide_sdk::apply::maven_local_repository(root, settings);
-                if aggregator && policy == BuildPolicy::NoBuild {
-                    compile::module_classpath_without_build(
-                        root,
-                        &model,
-                        &module,
-                        test,
-                        include_provided,
-                        cache,
-                        &cancel,
-                    )
-                } else {
-                    compile::module_classpath(root, &model, &module, test, include_provided, local_repo, cache, &cancel)
-                }
-            },
+            || linked.map_or_else(probe, Ok),
         )?;
         info.class_paths = class_paths;
         if !resolved_classpath && !is_maven && model.gradle_for_module(root, &module).is_some() {
@@ -1291,6 +1536,7 @@ pub async fn java_build_workspace(
     if let Some(id) = request {
         host.end_request(id);
     }
+    super::build::refresh_changed_classes(&project.lsp, &project.documents, Default::default()).await;
     result
 }
 
@@ -1777,6 +2023,23 @@ mod tests {
         assert!(jar.ends_with(".jar") && Path::new(&jar).is_file(), "{jar}");
     }
 
+    #[test]
+    fn load_launch_model_carries_synced_maven_offline_and_profiles() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
+        let cache = root.join("cache");
+        std::fs::write(root.join("pom.xml"), "<project><artifactId>app</artifactId></project>").unwrap();
+        ide_build::save_maven_offline(&cache, true).unwrap();
+        ide_build::save_maven_profiles(&cache, &["local".into()]).unwrap();
+        let scope = workspace::Scope::alone(root, cache, ide_core::settings::Settings::default());
+
+        let model = load_launch_model(&scope, false);
+        let opts = &model.maven.as_ref().unwrap().projects[0].options;
+        assert!(opts.iter().any(|a| a == "-o"), "{opts:?}");
+        assert!(opts.iter().any(|a| a == "-Plocal"), "{opts:?}");
+        assert!(load_launch_model(&scope, true).maven.is_none());
+    }
+
     /// A module with sources in `<dir>/src`, and the request to document it into `<dir>/docs/api`.
     fn javadoc_module(dir: &Path) -> (JavadocRequest, JavadocSources) {
         for file in ["src/module-info.java", "src/a/A.java", "src/a/a.txt", "src/gen/G.java", "src/gen/in/I.java"] {
@@ -2119,7 +2382,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
             root.join("build.gradle"),
-            "plugins { id 'java' }\ndependencies {\n    implementation 'com.example:a-member:1.0.0'\n    implementation 'com.example:api-constants:1.0.0'\n}\n",
+            "plugins { id 'java' }\ndependencies {\n    implementation 'com.example:a-member:1.0.0'\n    implementation 'com.example:api-constants:1.0.0'\n    implementation 'com.example:later:1.0.0'\n    implementation 'com.example:last:1.0.0'\n}\n",
         )
         .unwrap();
         std::fs::create_dir_all(base.join("config")).unwrap();
@@ -2153,7 +2416,7 @@ mod tests {
             Host::new(crate::HostConfig { local_data_dir: base.join("local"), ..crate::HostConfig::for_test(&base) });
         host.trust.decide(&root, true, false).unwrap();
         host.open_project("main", &root).unwrap();
-        let lookup = |class: &str| java_library_constants(&host, "main", class.to_owned());
+        let lookup = |class: &str| java_library_constants(&host, "main", class.to_owned(), None);
 
         // `import com.example.api.Paths.V1;` names a member class.
         assert_eq!(
@@ -2163,6 +2426,23 @@ mod tests {
         // A class of that name, in any library, comes first: `import com.Acme.Paths;` in package `com.Acme`.
         let acme = lookup("com.Acme.Paths").await.unwrap().unwrap();
         assert!(acme.contains("ROOT = \"/acme\""), "{acme}");
+
+        // The lookups of one resolution list the libraries once; the next one sees a jar installed since.
+        let resolve = |class: &str, id| java_library_constants(&host, "main", class.to_owned(), Some(RequestId(id)));
+        let lists = || host.project("main").unwrap().library_roots.lock().len();
+        assert_eq!(resolve("com.example.later.Paths", 1).await.unwrap(), None);
+        assert!(resolve("com.example.api.Paths", 1).await.unwrap().is_some());
+        jar("later", &[("com/example/later/Paths", &[("ROOT", Ok("/later"))])]);
+        assert_eq!(resolve("com.example.later.Paths", 1).await.unwrap(), None);
+        assert_eq!(lists(), 1);
+        assert!(resolve("com.example.later.Paths", 2).await.unwrap().unwrap().contains("ROOT = \"/later\""));
+        assert!(resolve("com.Acme.Paths", 2).await.unwrap().is_some());
+        assert_eq!(lists(), 2);
+        // A client that names no resolution lists them for each lookup.
+        assert_eq!(lookup("com.example.last.Paths").await.unwrap(), None);
+        jar("last", &[("com/example/last/Paths", &[("ROOT", Ok("/last"))])]);
+        assert!(lookup("com.example.last.Paths").await.unwrap().is_some());
+        assert_eq!(lists(), 2);
         host.close_project("main");
     }
 
@@ -2653,14 +2933,88 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn launch_covered_roots_excludes_aggregator_and_unrelated_modules() {
+        let root = PathBuf::from("/workspace");
+        let project = |dir: &str, artifact: &str| ide_build::maven::MavenProject {
+            pom: if dir.is_empty() { "pom.xml".into() } else { format!("{dir}/pom.xml") },
+            dir: dir.into(),
+            group_id: "t".into(),
+            artifact_id: artifact.into(),
+            version: "1".into(),
+            packaging: if dir.is_empty() { "pom".into() } else { "jar".into() },
+            display_name: artifact.into(),
+            aggregated: !dir.is_empty(),
+            ..Default::default()
+        };
+        let mut maven = ide_build::maven::MavenModel::default();
+        maven.projects =
+            vec![project("", "root"), project("app", "app"), project("core", "core"), project("other", "other")];
+        let model = BuildModel { maven: Some(maven), ..Default::default() };
+        let covered = launch_covered_roots(
+            &root,
+            &model,
+            &[root.join("app")],
+            &[root.join("app/target/classes"), root.join("core/target/classes")],
+        );
+        assert_eq!(covered, [root.join("app"), root.join("core")]);
+        assert!(in_launch_scope(&root.join("core/src/main/java/C.java"), &covered, false));
+        assert!(!in_launch_scope(&root.join("core/src/test/java/CTest.java"), &covered, false));
+        assert!(in_launch_scope(&root.join("core/src/test/java/CTest.java"), &covered, true));
+        assert!(!in_launch_scope(&root.join("other/src/main/java/O.java"), &covered, true));
+    }
+
+    #[test]
+    fn publish_launch_service_diagnostics_clears_compiled_and_keeps_unrelated_warnings() {
+        let temp = tempfile::tempdir().unwrap();
+        let main_file = temp.path().join("app/src/main/java/A.java");
+        let warn_file = temp.path().join("app/src/main/java/W.java");
+        let test_file = temp.path().join("app/src/test/java/ATest.java");
+        for f in [&main_file, &warn_file, &test_file] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "class X {}").unwrap();
+        }
+        let reported = crate::build_problems::ReportedFiles::default();
+        reported.insert(main_file.clone(), false);
+        reported.insert(warn_file.clone(), true);
+        reported.insert(test_file.clone(), false);
+
+        let events: std::sync::Arc<parking_lot::Mutex<Vec<(PathBuf, usize)>>> = std::sync::Arc::default();
+        let seen = events.clone();
+        let sink: ide_core::SharedSink = std::sync::Arc::new(move |event: ide_core::IdeEvent| {
+            if let ide_core::IdeEvent::Diagnostics { path, source, items } = event
+                && source == compile::DIAGNOSTICS_SOURCE
+            {
+                seen.lock().push((path.to_path_buf(), items.len()));
+            }
+        });
+        let outputs = LaunchOutputs {
+            compiled_sources: std::collections::BTreeSet::from([main_file.clone()]),
+            ..Default::default()
+        };
+        let covered = vec![temp.path().join("app")];
+        publish_launch_service_diagnostics(&reported, &sink, &outputs, &covered, false);
+        assert_eq!(*events.lock(), [(main_file.clone(), 0)]);
+        let mut remaining = reported.paths();
+        remaining.sort();
+        assert_eq!(remaining, [warn_file, test_file]);
+    }
 }
 
 /// The compile-time constants of library class `class_name` (`com.acme.Api`, `com.acme.Api$Paths`)
 /// as Java source (`package com.acme; public final class Api { public static final String BASE = "/api"; }`), read from
 /// the first library jar of the project that has it; `None` when none does. Lets source
-/// scans (Spring mapping paths) resolve constants a dependency declares.
+/// scans (Spring mapping paths) resolve constants a dependency declares. Lookups with the same
+/// `resolution` share one listing of the project's libraries.
 #[command(trust = trusted)]
-pub async fn java_library_constants(host: &Host, window: &str, class_name: String) -> IdeResult<Option<String>> {
+pub async fn java_library_constants(
+    host: &Host,
+    window: &str,
+    class_name: String,
+    // Clients before it send none.
+    #[default] resolution: Option<RequestId>,
+) -> IdeResult<Option<String>> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     let valid = !class_name.is_empty()
@@ -2671,10 +3025,7 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
         return Ok(None);
     }
     host.blocking(move || {
-        let scope = workspace::window_scope(&project);
-        let model = load(&scope);
-        let workspace::Scope { root, cache, settings, .. } = scope;
-        let libraries = library_roots(&root, &model, &cache, &settings);
+        let libraries = project_library_roots(&project, resolution);
         // `a.Paths.V1` is `a/Paths/V1.class` in any library, else, `Paths` looking like a class, its
         // member `a/Paths$V1.class`.
         let parts: Vec<&str> = class_name.split('.').collect();
@@ -2688,7 +3039,7 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
         for class in classes {
             let entry = format!("{}.class", class.replace('.', "/"));
             let having = library_classes::having(&project.library_classes, &archives, &entry);
-            for path in &libraries {
+            for path in libraries.iter() {
                 let bytes = match ide_vfs::split_archive_path(path) {
                     Some((archive, _)) if having.contains(&archive.as_path()) => {
                         ide_vfs::read_archive_entry(&archive, &entry).ok().map(|(bytes, _)| bytes)
@@ -2697,6 +3048,9 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
                     None => std::fs::read(path.join(&entry)).ok(),
                 };
                 let Some(bytes) = bytes else { continue };
+                if let Some(decl) = ide_build::jbuild::annotation_decl(&bytes) {
+                    return Ok(Some(annotation_source(&decl)));
+                }
                 let Some(constants) = ide_build::jbuild::constant_fields(&bytes) else { continue };
                 return Ok(Some(constants_source(&class, &constants)));
             }
@@ -2704,6 +3058,32 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
         Ok(None)
     })
     .await
+}
+
+/// The [`library_roots`] listed for the last few resolutions (`java_library_constants`), newest first.
+pub(crate) type LibraryRootsCache = parking_lot::Mutex<Vec<(RequestId, std::sync::Arc<[PathBuf]>)>>;
+
+/// [`library_roots`] of the window's build. Listing them walks the project, so the lookups of one
+/// `resolution` share a list; the next one lists again, as dependencies change without an event.
+fn project_library_roots(
+    project: &crate::project::Project,
+    resolution: Option<RequestId>,
+) -> std::sync::Arc<[PathBuf]> {
+    let list = || {
+        let scope = workspace::window_scope(project);
+        library_roots(&scope.root, &load(&scope), &scope.cache, &scope.settings).into()
+    };
+    let Some(resolution) = resolution else { return list() };
+    // Held while listing: lookups that arrive together list once.
+    let mut listed = project.library_roots.lock();
+    if let Some((_, roots)) = listed.iter().find(|(id, _)| *id == resolution) {
+        return roots.clone();
+    }
+    let roots: std::sync::Arc<[PathBuf]> = list();
+    listed.insert(0, (resolution, roots.clone()));
+    // Each framework's index, open editor and window may be resolving at once, a stale one beside it.
+    listed.truncate(16);
+    roots
 }
 
 /// The roots (jars, `jar!/` paths and class folders) of the build's dependencies and the
@@ -2792,6 +3172,55 @@ fn constants_source(class: &str, constants: &[(String, ide_build::jbuild::Consta
     }
     out.push_str("}\n");
     out
+}
+
+/// `decl` as Java source of the annotation declaration (`@RequestMapping @interface OpenApi { … }`).
+fn annotation_source(decl: &ide_build::jbuild::AnnotationDecl) -> String {
+    let (package, name) = decl.name.rsplit_once('.').unwrap_or(("", &decl.name));
+    let mut out = if package.is_empty() { String::new() } else { format!("package {package};\n") };
+    for meta in &decl.annotations {
+        out.push_str(&format!("@{}\n", annotation_use_source(meta)));
+    }
+    out.push_str(&format!("public @interface {name} {{\n"));
+    for member in &decl.members {
+        for ann in &member.annotations {
+            out.push_str(&format!("  @{}\n", annotation_use_source(ann)));
+        }
+        out.push_str(&format!("  {} {}()", member.ty, member.name));
+        if let Some(default) = &member.default {
+            out.push_str(&format!(" default {}", element_value_source(default)));
+        }
+        out.push_str(";\n");
+    }
+    out.push_str("}\n");
+    out
+}
+
+fn annotation_use_source(ann: &ide_build::jbuild::AnnotationUse) -> String {
+    if ann.values.is_empty() {
+        return ann.ty.clone();
+    }
+    let values: Vec<String> =
+        ann.values.iter().map(|(name, value)| format!("{name} = {}", element_value_source(value))).collect();
+    format!("{}({})", ann.ty, values.join(", "))
+}
+
+fn element_value_source(value: &ide_build::jbuild::ElementValue) -> String {
+    use ide_build::jbuild::ElementValue as V;
+    match value {
+        V::String(s) => java_string_literal(s),
+        V::Integer(n) => n.to_string(),
+        V::Float(f) => format!("{f:?}"),
+        V::Boolean(b) => b.to_string(),
+        V::Char(c) => format!("'{}'", c.escape_default()),
+        V::Enum { ty, name } => format!("{ty}.{name}"),
+        V::Class(ty) => format!("{ty}.class"),
+        V::Annotation(a) => annotation_use_source(a),
+        V::Array(items) => {
+            let items: Vec<String> = items.iter().map(element_value_source).collect();
+            format!("{{{}}}", items.join(", "))
+        }
+    }
 }
 
 fn java_string_literal(s: &str) -> String {

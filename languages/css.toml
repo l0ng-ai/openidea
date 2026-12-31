@@ -14,6 +14,15 @@ args = ["--stdio"]
 initialization-options = { provideFormatter = true, css = {}, scss = {}, less = {} }
 install-hint = "npm i -g vscode-langservers-extracted"
 
+[[language-servers]]
+name = "web-ls"
+fallback = true
+command = "web-ls"
+args = ["--stdio"]
+install-hint = "Install web-ls in Settings › Languages & Frameworks › Language Servers (https://github.com/l0ng-ai/web-ls)"
+replaces = ["vtsls"]
+settings = { "js/ts" = { preferences = { useAliasesForRenames = false } } }
+
 # Biome: lint diagnostics, quick fixes and fix-all below a Biome configuration or installation,
 # from the project's own biome. Formatting is Reformat Code's (Settings › Biome).
 [[language-servers]]

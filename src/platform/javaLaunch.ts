@@ -231,7 +231,7 @@ export async function classModules(binaryName: string): Promise<string[]> {
   const matches = (await Promise.all(names.map((name) => call(commands.findFiles(name, 1000)))))
     .flat()
     .filter((file) => names.includes(file.relPath.split("/").pop()!));
-  const configs = await call(commands.runConfigs());
+  const configs = await call(commands.runConfigs(null));
   const modules = new Set<string>();
   for (const file of matches) {
     // oxlint-disable-next-line no-await-in-loop -- keep read errors in candidate order and hold only one source text at a time
