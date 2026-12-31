@@ -166,6 +166,8 @@ pub struct Project {
     pub http_cookies: Arc<ide_http::CookieJar>,
     /// Session variables from `client.global.set` in `.http` response handlers.
     pub http_globals: Arc<Mutex<std::collections::HashMap<String, String>>>,
+    /// OAuth 2.0 access tokens of `$auth.token("id")` in `.http` files, in memory only.
+    pub http_auth: Arc<ide_http::TokenStore>,
     /// Coding agent tasks (Agents tool window).
     pub agents: Arc<ide_agent::AgentManager>,
     pub(crate) statuslines: Mutex<HashMap<String, crate::ops::agent::StatuslineSlot>>,
@@ -1658,6 +1660,7 @@ impl Host {
             http_history,
             http_cookies: self.http_cookie_jar(&project_key),
             http_globals: Arc::default(),
+            http_auth: Arc::default(),
             agents,
             statuslines: Mutex::default(),
             notebooks,
@@ -2223,6 +2226,7 @@ impl Host {
             http_history,
             http_cookies: self.http_cookie_jar(&project_key),
             http_globals: Arc::default(),
+            http_auth: Arc::default(),
             agents,
             statuslines: Mutex::default(),
             notebooks,
