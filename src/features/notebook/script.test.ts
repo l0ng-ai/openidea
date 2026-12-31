@@ -126,6 +126,33 @@ describe("notebookToScript", () => {
     expect(converted(source)).toBe(source);
   });
 
+  it("writes the title and tags of a cell on its marker", () => {
+    const marker = (cellType: string, metadata: unknown) => notebookToScript([{ cellType, source: "", metadata }]);
+    const metadata = { title: " Load\n data ", tags: ["a", "b"], collapsed: true };
+    expect(marker("code", metadata)).toBe('# %% Load data tags=["a","b"]\n');
+    expect(marker("markdown", metadata)).toBe('# %% [markdown] Load data tags=["a","b"]\n');
+    expect(marker("raw", { title: "x" })).toBe("# %% [raw] x\n");
+    // As a title these would turn the code into text.
+    expect(marker("code", { title: "md notes", tags: ["a"] })).toBe('# %% tags=["a"]\n');
+    expect(marker("code", { title: "Notes [markdown]" })).toBe("# %%\n");
+    expect(marker("code", { title: 'x tags=["q"]' })).toBe("# %%\n");
+    expect(marker("code", { title: 'x tags=["q"]', tags: ["a"] })).toBe('# %% tags=["a"]\n');
+    expect(marker("code", { tags: ["a\u2028b"] })).toBe("# %%\n");
+    for (const other of [{}, null, undefined, [], { title: 1, tags: "a" }, { title: " ", tags: [] }])
+      expect(marker("code", other)).toBe("# %%\n");
+  });
+
+  it("leaves out a title that Python would read as the encoding of the file", () => {
+    const cell = { cellType: "code", source: "", metadata: { title: "Encoding: one-hot", tags: ["a"] } };
+    expect(notebookToScript([cell, cell])).toBe('# %% tags=["a"]\n\n# %% Encoding: one-hot tags=["a"]\n');
+    expect(notebookToScript([{ ...cell, metadata: { tags: ["coding:x"] } }])).toBe("# %%\n");
+  });
+
+  it("leaves out the title of a cell with a cell magic, which would read as a marker below it", () => {
+    const cells = [{ cellType: "code", source: "%%bash\necho hi", metadata: { title: "List", tags: ["a"] } }];
+    expect(notebookToScript(cells)).toBe("# %%\n# %%bash\n# echo hi\n");
+  });
+
   it("keeps an empty notebook empty", () => {
     expect(notebookToScript([])).toBe("");
   });
@@ -212,8 +239,66 @@ describe("scriptToCells", () => {
   it("keeps a marker written without a space after an empty cell", () => {
     expect(scriptToCells("# %%\n# %%setup\nx = 1\n")).toEqual([
       { cellType: "code", source: "" },
-      { cellType: "code", source: "x = 1" },
+      { cellType: "code", source: "x = 1", metadata: { title: "setup" } },
     ]);
+  });
+
+  // The metadata is what Jupytext 1.19 reads, except for `md` without brackets, which it takes for a title,
+  // and for options other than tags, which stay in the title here.
+  it.each([
+    ["# %% Load data", "code", { title: "Load data" }],
+    ["#%% Load data", "code", { title: "Load data" }],
+    ["# %%% Load data", "code", { title: "Load data" }],
+    ["# %% Notes [markdown]", "markdown", { title: "Notes" }],
+    ["# %% [markdown] Notes", "markdown", { title: "Notes" }],
+    ["# %% md Notes", "markdown", { title: "Notes" }],
+    ["# %% Header [raw]", "raw", { title: "Header" }],
+    ["# %% [raw]", "raw", undefined],
+    ['# %% tags=["parameters"]', "code", { tags: ["parameters"] }],
+    ['# %% Load tags=["a", "b [x]"]', "code", { title: "Load", tags: ["a", "b [x]"] }],
+    ['# %% Notes [markdown] tags=["a"]', "markdown", { title: "Notes", tags: ["a"] }],
+    ["# %% Load tags=['a', 'b']", "code", { title: "Load", tags: ["a", "b"] }],
+    ['# %% Notes [markdown]  tags=["a", "a"]', "markdown", { title: "Notes", tags: ["a"] }],
+    ['# %% Notes [markdown] tags=["a"] id="x"', "markdown", { title: 'Notes id="x"', tags: ["a"] }],
+    ['# %% tags=["a"] Load', "code", { title: "Load", tags: ["a"] }],
+    ["# %% Train lr=0.1", "code", { title: "Train lr=0.1" }],
+    ["# %% Check a=b", "code", { title: "Check a=b" }],
+    ["# %% Parse [raw] data", "code", { title: "Parse [raw] data" }],
+    ["# %% Parse [RAW]", "code", { title: "Parse [RAW]" }],
+    ["# %% Step [1]", "code", { title: "Step [1]" }],
+    ["# %%", "code", undefined],
+  ])("reads the marker %s", (marker, cellType, metadata) => {
+    expect(scriptToCells(`${marker}\n# text\n`)).toEqual([
+      { cellType, source: cellType === "code" ? "# text" : "text", metadata },
+    ]);
+  });
+
+  it("starts a cell at a marker without a space under a titled one", () => {
+    expect(scriptToCells("# %% Section\n# %%Load\n# text\n")).toEqual([
+      { cellType: "code", source: "", metadata: { title: "Section" } },
+      { cellType: "code", source: "# text", metadata: { title: "Load" } },
+    ]);
+  });
+
+  it("keeps tags it can't read in the title", () => {
+    for (const title of ["tags=[]", "tags=[a]", "tags=[1]", 'tags=["a,b"]', 'tags=["a"', 'tags=["a"]b'])
+      expect(scriptToCells(`# %% ${title}`)).toEqual([{ cellType: "code", source: "", metadata: { title } }]);
+  });
+
+  it("reads back titles and tags", () => {
+    for (const metadata of [
+      { title: "Load data" },
+      { tags: ["a", 'b "c" ]'] },
+      { title: "Train [x] lr=0.1", tags: ["a\u00a0k=1"] },
+    ]) {
+      const cells = [
+        { cellType: "code", source: "x = 1", metadata },
+        { cellType: "code", source: "", metadata },
+        { cellType: "markdown", source: "text", metadata },
+        { cellType: "raw", source: "", metadata },
+      ];
+      expect(scriptToCells(notebookToScript(cells))).toEqual(cells);
+    }
   });
 
   it("accepts #%% and md markers and keeps text before the first marker", () => {
@@ -227,14 +312,16 @@ describe("scriptToCells", () => {
   it("does not mistake a cell title starting with md or markdown for a type marker", () => {
     const cells = scriptToCells("# %% MD5 checksum\nprint(123)\n# %% markdownify\nprint(456)");
     expect(cells).toEqual([
-      { cellType: "code", source: "print(123)" },
-      { cellType: "code", source: "print(456)" },
+      { cellType: "code", source: "print(123)", metadata: { title: "MD5 checksum" } },
+      { cellType: "code", source: "print(456)", metadata: { title: "markdownify" } },
     ]);
   });
 
   it("still recognizes a Markdown marker followed by a title", () => {
     for (const marker of ["MD", "[md]", "markdown", "[Markdown]"]) {
-      expect(scriptToCells(`# %% ${marker} Notes\n# hello`)).toEqual([{ cellType: "markdown", source: "hello" }]);
+      expect(scriptToCells(`# %% ${marker} Notes\n# hello`)).toEqual([
+        { cellType: "markdown", source: "hello", metadata: { title: "Notes" } },
+      ]);
     }
   });
 
@@ -355,7 +442,7 @@ describe("scriptToCells", () => {
 describe("scriptToNotebook", () => {
   it("writes nbformat 4.5 with a Python kernelspec", () => {
     let n = 0;
-    const nb = JSON.parse(scriptToNotebook("# %% [markdown]\n# Hi\n# %%\na = 1\nprint(a)", () => `c${n++}`));
+    const nb = JSON.parse(scriptToNotebook("# %% [markdown]\n# Hi\n# %% Print\na = 1\nprint(a)", () => `c${n++}`));
     expect(nb.nbformat).toBe(4);
     expect(nb.nbformat_minor).toBe(5);
     expect(nb.metadata.kernelspec.name).toBe("python3");
@@ -364,7 +451,7 @@ describe("scriptToNotebook", () => {
       {
         cell_type: "code",
         id: "c1",
-        metadata: {},
+        metadata: { title: "Print" },
         source: ["a = 1\n", "print(a)"],
         execution_count: null,
         outputs: [],
@@ -375,8 +462,11 @@ describe("scriptToNotebook", () => {
 
 describe("notebookCells", () => {
   it("joins list sources", () => {
-    const text = JSON.stringify({ nbformat: 4, cells: [{ cell_type: "code", source: ["a\n", "b"] }] });
-    expect(notebookCells(text)).toEqual([{ cellType: "code", source: "a\nb" }]);
+    const text = JSON.stringify({
+      nbformat: 4,
+      cells: [{ cell_type: "code", source: ["a\n", "b"], metadata: { title: "t" } }],
+    });
+    expect(notebookCells(text)).toEqual([{ cellType: "code", source: "a\nb", metadata: { title: "t" } }]);
   });
 
   it("refuses other formats", () => {

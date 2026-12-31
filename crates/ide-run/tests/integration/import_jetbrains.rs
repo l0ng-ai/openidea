@@ -1964,6 +1964,204 @@ fn maven_configurations_are_converted() {
     assert!(r.imported.iter().all(|c| c.config.name != "empty"));
 }
 
+/// A Gradle configuration as IDEA writes it.
+fn gradle_config(name: &str, project: &str, tasks: &[&str], options: &str) -> String {
+    let tasks: String = tasks.iter().map(|t| format!("<option value=\"{t}\" />")).collect();
+    format!(
+        r#"    <configuration name="{name}" type="GradleRunConfiguration" factoryName="Gradle">
+      <ExternalSystemSettings>
+        <option name="executionName" />
+        <option name="externalProjectPath" value="{project}" />
+        <option name="externalSystemIdString" value="GRADLE" />
+        <option name="taskDescriptions"><list /></option>
+        <option name="taskNames"><list>{tasks}</list></option>
+        {options}
+      </ExternalSystemSettings>
+      <ExternalSystemDebugServerProcess>true</ExternalSystemDebugServerProcess>
+      <ExternalSystemReattachDebugProcess>true</ExternalSystemReattachDebugProcess>
+      <DebugAllEnabled>false</DebugAllEnabled>
+      <RunAsTest>false</RunAsTest>
+      <method v="2" />
+    </configuration>
+"#
+    )
+}
+
+const GRADLEW: &str = if cfg!(windows) { "gradlew.bat" } else { "gradlew" };
+
+/// The wrapper in the run's own folder, as detection writes it.
+fn own_gradlew() -> String {
+    if cfg!(windows) { GRADLEW.to_owned() } else { format!("./{GRADLEW}") }
+}
+
+#[test]
+fn gradle_configurations_are_converted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    for file in ["settings.gradle.kts", GRADLEW, "app/build.gradle.kts", "tools/settings.gradle"] {
+        write(&root, file, "");
+    }
+    let configs = [
+        gradle_config(
+            "shop [bootRun]",
+            "$PROJECT_DIR$",
+            &["clean", ":app:bootRun"],
+            r#"<option name="env"><map><entry key="STAGE" value="$HOME dev" /></map></option>
+        <option name="passParentEnvs" value="false" />
+        <option name="scriptParameters" value="--offline -I $PROJECT_DIR$/ci/init.gradle &quot;-Ptitle=a b&quot;" />
+        <option name="vmOptions" value="" />"#,
+        ),
+        gradle_config("app [lint]", "$PROJECT_DIR$/app", &["lint"], r#"<option name="vmOptions" value="-Xmx2g" />"#),
+        gradle_config("tools [jar]", "$PROJECT_DIR$/tools", &["jar"], r#"<option name="scriptParameters" />"#),
+        gradle_config("defaults", "$PROJECT_DIR$", &[], r#"<option name="scriptParameters" value="" />"#),
+    ];
+    write(&root, ".idea/workspace.xml", &workspace(&configs.concat()));
+
+    let r = import_from(&root, &[]);
+
+    let boot = get(&r, "shop [bootRun]");
+    assert_eq!((boot.kind.as_str(), boot.command.as_str()), ("gradle", own_gradlew().as_str()));
+    assert_eq!(boot.args, s(&["clean", ":app:bootRun", "--offline", "-I", "ci/init.gradle", "-Ptitle=a b"]));
+    assert_eq!(boot.cwd, None);
+    assert_eq!(boot.env, BTreeMap::from([("STAGE".to_owned(), "$HOME dev".to_owned())]));
+    assert!(!boot.extras.include_system_env && !boot.extras.local && !boot.is_test);
+    assert!(ignored(&r, "shop [bootRun]").is_empty());
+
+    // A subproject runs from its build, where the wrapper is.
+    let lint = get(&r, "app [lint]");
+    assert_eq!((lint.command.as_str(), cwd(lint)), (own_gradlew().as_str(), None));
+    assert_eq!(lint.args, s(&["--project-dir=app", "lint"]));
+    assert!(lint.extras.include_system_env);
+    assert_eq!(ignored(&r, "app [lint]"), ["VM options"]);
+
+    // A build of its own, with the wrapper of the project around it.
+    let jar = get(&r, "tools [jar]");
+    assert_eq!((jar.command.as_str(), cwd(jar)), (format!("../{GRADLEW}").as_str(), Some("tools".into())));
+    assert_eq!(jar.args, s(&["jar"]));
+
+    assert_eq!(*reason(&r, "defaults"), SkipReason::NothingToRun);
+}
+
+/// A folder with a wrapper is a build even without a settings file, and a build script may stand for its folder.
+#[test]
+fn gradle_configurations_run_with_the_wrapper_of_their_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    write(&root, "settings.gradle", "");
+    write(&root, &format!("legacy/{GRADLEW}"), "");
+    let configs = [
+        gradle_config("legacy", "$PROJECT_DIR$/legacy/build.gradle", &["jar"], ""),
+        gradle_config("root", "$PROJECT_DIR$", &["jar"], ""),
+        gradle_config("script", "$PROJECT_DIR$/ci.gradle", &["jar"], ""),
+        gradle_config("outside", "$PROJECT_DIR$/../other", &["jar"], ""),
+    ];
+    write(&root, ".idea/workspace.xml", &workspace(&configs.concat()));
+
+    let r = import_from(&root, &[]);
+
+    let legacy = get(&r, "legacy");
+    assert_eq!((legacy.command.as_str(), cwd(legacy)), (own_gradlew().as_str(), Some("legacy".into())));
+    assert_eq!(legacy.args, s(&["jar"]));
+    assert_eq!((get(&r, "root").command.as_str(), cwd(get(&r, "root"))), ("gradle", None));
+    assert!(ignored(&r, "legacy").is_empty());
+    assert_eq!(ignored(&r, "script"), ["build script ci.gradle"]);
+    assert!(get(&r, "outside").extras.local && !legacy.extras.local);
+}
+
+#[test]
+fn gradle_test_filters_keep_their_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    let nested = r#"<option name="scriptParameters" value="--tests &quot;shop.Outer$Middle$Inner&quot;" />"#;
+    let filters = [
+        ("quoted", vec![":test", "--tests", "&quot;shop.CartTest.adds an item&quot;"], ""),
+        ("unquoted", vec![":test", "--tests", "shop.CartTest.adds an item"], ""),
+        ("apostrophe", vec![":test", "--tests", "shop.CartTest.doesn't add"], ""),
+        ("equals", vec![":test", "--tests=&quot;shop.Cart Test&quot;"], ""),
+        ("escaped", vec!["run", "--args", r#"&quot;--name \&quot;A B\&quot;&quot;"#], ""),
+        ("nested", vec![":test"], nested),
+    ];
+    let configs: String = filters.iter().map(|(n, tasks, o)| gradle_config(n, "$PROJECT_DIR$", tasks, o)).collect();
+    write(&root, ".idea/workspace.xml", &workspace(&configs));
+
+    let r = import_from(&root, &[]);
+
+    assert_eq!(get(&r, "quoted").args, s(&[":test", "--tests", "shop.CartTest.adds an item"]));
+    assert_eq!(get(&r, "unquoted").args, get(&r, "quoted").args);
+    assert_eq!(get(&r, "apostrophe").args, s(&[":test", "--tests", "shop.CartTest.doesn't add"]));
+    assert_eq!(get(&r, "equals").args, s(&[":test", "--tests=shop.Cart Test"]));
+    assert_eq!(get(&r, "escaped").args, s(&["run", "--args", r#"--name "A B""#]));
+    assert_eq!(get(&r, "nested").args, s(&[":test", "--tests", "shop.Outer$Middle$Inner"]));
+    // Test files run with the configuration of all tests, not with one of these.
+    assert!(r.imported.iter().all(|c| !c.config.is_test && !c.config.extras.local));
+}
+
+/// Gradle reads its own path options from the project directory; what a task gets keeps the full path.
+#[test]
+fn paths_in_gradle_arguments_and_variables() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    write(&root, "settings.gradle", "");
+    let input = root.join("data/in.txt").to_string_lossy().into_owned();
+    let configs = [
+        gradle_config(
+            "relative",
+            "$PROJECT_DIR$/app",
+            &["jar"],
+            r#"<option name="scriptParameters" value="-I init.gradle --include-build $PROJECT_DIR$/tools" />"#,
+        ),
+        gradle_config("args", "$PROJECT_DIR$", &["run", "--args", "&quot;$PROJECT_DIR$/data/in.txt&quot;"], ""),
+        gradle_config(
+            "env",
+            "$PROJECT_DIR$",
+            &["run"],
+            r#"<option name="env"><map><entry key="INPUT" value="$PROJECT_DIR$/data/in.txt" /></map></option>"#,
+        ),
+        gradle_config(
+            "variable",
+            "$PROJECT_DIR$",
+            &["jar"],
+            r#"<option name="scriptParameters" value="-I $CI_SCRIPTS$/init.gradle" />"#,
+        ),
+    ];
+    write(&root, ".idea/workspace.xml", &workspace(&configs.concat()));
+
+    let r = import_from(&root, &[]);
+
+    let relative = get(&r, "relative");
+    assert_eq!(relative.args, s(&["--project-dir=app", "jar", "-I", "init.gradle", "--include-build", "../tools"]));
+    assert!(!relative.extras.local);
+    // The folder of this machine stays out of the shared file.
+    let args = get(&r, "args");
+    assert_eq!((args.args.last(), args.extras.local), (Some(&input), true));
+    let env = get(&r, "env");
+    assert_eq!((env.env.get("INPUT"), env.extras.local), (Some(&input), true));
+    assert_eq!(*reason(&r, "variable"), SkipReason::PathVariable { variable: "$CI_SCRIPTS$".into() });
+}
+
+#[test]
+fn a_gradle_configuration_running_a_detected_task_is_not_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    write(&root, "build.gradle", "plugins { id 'java' }");
+    write(&root, GRADLEW, "");
+    let isolated = r#"<option name="passParentEnvs" value="false" />"#;
+    let configs = [
+        gradle_config("shop [test]", "$PROJECT_DIR$", &["test"], ""),
+        gradle_config("shop [build]", "$PROJECT_DIR$", &["build"], ""),
+        gradle_config("isolated", "$PROJECT_DIR$", &["test"], isolated),
+        gradle_config("offline", "$PROJECT_DIR$", &["test", "--offline"], ""),
+    ];
+    write(&root, ".idea/workspace.xml", &workspace(&configs.concat()));
+
+    let r = import_from(&root, &ide_run::detect(&root));
+
+    assert_eq!(*reason(&r, "shop [test]"), SkipReason::SameAs { existing: "gradle test".into() });
+    assert_eq!(*reason(&r, "shop [build]"), SkipReason::SameAs { existing: "gradle build".into() });
+    assert!(get(&r, "isolated").is_test);
+    assert_eq!(get(&r, "offline").args, s(&["test", "--offline"]));
+}
+
 fn step(kind: &str, target: &str, project_dir: Option<&str>) -> BeforeLaunchTask {
     BeforeLaunchTask { kind: kind.into(), target: target.into(), project_dir: project_dir.map(Into::into) }
 }

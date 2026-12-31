@@ -272,6 +272,23 @@ fn normalize_navigation_bar(mut layer: Json) -> Json {
     layer
 }
 
+/// Older settings stored the width of agent conversations as a boolean (`fitWindowWidth`,
+/// `true` = the whole pane). Remap it into `conversationWidth`, unless the layer has that too.
+fn normalize_conversation_width(mut layer: Json) -> Json {
+    let Some(agents) = layer.get_mut("agents").and_then(Json::as_object_mut) else {
+        return layer;
+    };
+    if let Some(fit) = agents.remove("fitWindowWidth").and_then(|v| v.as_bool()) {
+        agents.entry("conversationWidth").or_insert_with(|| if fit { "full" } else { "normal" }.into());
+    }
+    layer
+}
+
+/// `layer` with the keys of older versions replaced by the current ones.
+fn normalize_legacy_keys(layer: Json) -> Json {
+    normalize_conversation_width(normalize_navigation_bar(layer))
+}
+
 /// Reads one layer; `None` when missing or invalid (logged).
 fn read_layer(file: &Path) -> Option<Json> {
     parse_layer_text(file, &read_layer_text(file)?)
@@ -315,7 +332,7 @@ fn removed_theme_in(file: &Path) -> Option<String> {
 
 /// Merges `layer` onto `merged` if the result still deserializes, into the returned settings.
 fn try_merge(merged: &mut Json, layer: Json) -> Result<Settings, String> {
-    let (candidate, settings) = merged_onto(merged, &normalize_navigation_bar(layer))?;
+    let (candidate, settings) = merged_onto(merged, &normalize_legacy_keys(layer))?;
     *merged = candidate;
     Ok(settings)
 }
@@ -402,7 +419,7 @@ fn remove_nested(node: &mut Json, path: &[String]) {
 /// Reuse the successful merge on the normal path. Only probe individual settings on failure.
 /// If removing the identifiable bad values isn't sufficient, ignore the entire layer.
 fn sanitize_layer(below: &Json, layer: Json) -> (Option<(Json, Settings)>, Vec<InvalidSetting>) {
-    let mut layer = normalize_navigation_bar(layer);
+    let mut layer = normalize_legacy_keys(layer);
     let mut invalid = Vec::new();
     let mut result = merged_onto(below, &layer);
     if result.is_err() {
@@ -3015,6 +3032,42 @@ servers = [{ id = "dev", name = "Preview", sshConfig = "ci" }]
             Hidden
         );
         assert_eq!(std::fs::read_to_string(&global_file).unwrap(), legacy);
+    }
+
+    #[test]
+    fn fit_window_width_migrates_to_the_conversation_width() {
+        use ide_core::settings::ConversationWidth::{Full, Normal, Wide};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        let global_file = tmp.path().join("settings.toml");
+        let project_file = project.join(".openidea/settings.toml");
+        let store = SettingsStore::load(tmp.path(), Some(&project));
+        assert_eq!(store.effective().agents.conversation_width, Normal);
+        for (global, own, expected) in [
+            ("fitWindowWidth = true", "", Full),
+            ("fitWindowWidth = false", "", Normal),
+            ("fitWindowWidth = \"yes\"", "", Normal),
+            ("fitWindowWidth = true\nconversationWidth = \"wide\"", "", Wide),
+            ("conversationWidth = \"wide\"", "showCost = true", Wide),
+            ("conversationWidth = \"wide\"", "fitWindowWidth = true", Full),
+            ("fitWindowWidth = true", "fitWindowWidth = false", Normal),
+        ] {
+            std::fs::write(&global_file, format!("[agents]\n{global}\n")).unwrap();
+            std::fs::write(&project_file, format!("[agents]\n{own}\n")).unwrap();
+            assert_eq!(store.reload().agents.conversation_width, expected, "{global} / {own}");
+        }
+
+        // Choosing a width leaves the old key for older versions; the new one wins.
+        std::fs::remove_file(&project_file).unwrap();
+        let legacy = "# mine\n[agents]\nfitWindowWidth = true\n";
+        std::fs::write(&global_file, legacy).unwrap();
+        let updated =
+            store.set(SettingsScope::Global, "agents.conversationWidth", serde_json::json!("normal")).unwrap();
+        assert_eq!(updated.agents.conversation_width, Normal);
+        assert!(std::fs::read_to_string(&global_file).unwrap().starts_with(legacy));
+        assert_eq!(SettingsStore::load(tmp.path(), None).effective().agents.conversation_width, Normal);
     }
 
     #[test]

@@ -236,7 +236,7 @@ function TaskSession({
   const [findFocus, setFindFocus] = useState(0);
   const [turnsRequest, setTurnsRequest] = useState(0);
   const [inputFocus, setInputFocus] = useState(0);
-  const { fitWindowWidth } = useAgentSettings();
+  const { conversationWidth } = useAgentSettings();
   const sessionRoot = useRef<HTMLDivElement>(null);
   useSessionBreakpoints(sessionRoot, shown && !!task);
   const { fontZoom, zoomStyle, customChat, indicator } = useAgentFontZoomSurface(
@@ -312,7 +312,12 @@ function TaskSession({
   return (
     <div
       ref={sessionRoot}
-      className={clsx(styles.session, docked && styles.docked, fitWindowWidth && styles.fitWidth)}
+      className={clsx(
+        styles.session,
+        docked && styles.docked,
+        conversationWidth === "wide" && styles.wideWidth,
+        conversationWidth === "full" && styles.fitWidth,
+      )}
       style={zoomStyle}
       data-agent-custom-chat={customChat ? "" : undefined}
       onFocusCapture={() => shown && setFocusedSession(session)}

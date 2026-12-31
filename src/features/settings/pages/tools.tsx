@@ -94,6 +94,11 @@ const TOOL_CALL_OPTIONS = [
   { value: "grouped", label: "Grouped by what they did" },
   { value: "each", label: "One per line" },
 ];
+const CONVERSATION_WIDTH_OPTIONS = [
+  { value: "normal", label: "Normal" },
+  { value: "wide", label: "Wide" },
+  { value: "full", label: "Full" },
+];
 const THINKING_OPTIONS = [
   { value: "auto", label: "Open while it streams" },
   { value: "expanded", label: "Always open" },
@@ -1403,9 +1408,11 @@ export const TOOLS_PAGES: PageSpec[] = [
             hint: "Text appears at a steady pace instead of in bursts.",
           },
           {
-            kind: "toggle",
-            key: "agents.fitWindowWidth",
-            label: "Fit conversation to the window width",
+            kind: "select",
+            key: "agents.conversationWidth",
+            label: "Conversation width",
+            options: CONVERSATION_WIDTH_OPTIONS,
+            hint: "Wide and Full fit more on each line, which helps with larger text.",
           },
           {
             kind: "toggle",

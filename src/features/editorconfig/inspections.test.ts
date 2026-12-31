@@ -95,7 +95,7 @@ describe("sections with the same pattern", () => {
 
   it.each([
     ["case", "[*.ts]\n[*.TS]"],
-    ["fewer alternatives", "[*.{js,ts}]\n[*.{js}]"],
+    ["fewer alternatives", "[*.{js,ts,vue}]\n[*.{js,ts}]"],
     ["a space in a name", "[a b.ts]\n[ab.ts]"],
     ["escaped braces", "[\\{b,a}]\n[\\{a,b}]"],
     ["a character class", "[[{b,-a}]]\n[[{-a,b}]]"],
@@ -120,7 +120,7 @@ describe("spaces in a pattern", () => {
     ["inside a name", "[My File.txt]\n[{My File.txt,b}]"],
     ["that are escaped", "[{a,\\ b}]"],
     ["in a character class", "[{a,[, ]}]\n[{a,[!], ]b}]"],
-    ["in braces that are not a list", "[{ a }]\n[\\{a, b\\}]\n[a, b]"],
+    ["in braces that are not a list", "[\\{a, b\\}]\n[a, b]"],
     ["where an alternative is still being typed", "[*.{js, }]\n[{ ,js}]\n[{js, ,ts}]"],
     ["in a pattern the IDE can't read", "[*.{js, ts]\n[{a, b}[c]\n[{a, b}\\]\n[{a, b}] # c\n[{a, b}\n[{a, b}}]"],
     ["in a pattern with an empty character class", "[{a, b}[]]\n[{a,[!], b}]\n[{a, b}[^]]"],
@@ -365,3 +365,127 @@ describe("in the editor", () => {
     expect(contributedQuickFixes(view, 4, 13)).toEqual([]);
   });
 });
+
+describe("braces around one name", () => {
+  const BRACES = "Other tools can read braces around a single name as part of the file name";
+
+  it.each([
+    ["[*.{js}]", "{js}", "[*.js]"],
+    ["  [ {Makefile} ]  ", "{Makefile}", "  [ Makefile ]  "],
+    ["[{a,{b}}/*.md]", "{b}", "[{a,b}/*.md]"],
+    ["[{{a,b}}.md]", "{{a,b}}", "[{a,b}.md]"],
+    ["[src/{*}/x]", "{*}", "[src/*/x]"],
+    ["[{\\}}]", "{\\}}", "[\\}]"],
+  ])("are reported and removed in %s", (header, underlined, fixed) => {
+    expect(problems(header)).toEqual([`1: ${underlined} — ${BRACES}`]);
+    expect(patternFixed(header)).toEqual([`Remove braces around '${underlined.slice(1, -1)}'`, fixed]);
+  });
+
+  it.each(["[{ a }]", "[{*}*]", "[*{*.js}]", "[a{**}]", "[**{/a}]", "[{/a}]", "[a{ b }]"])(
+    "stay in %s, which would match other files",
+    (header) => {
+      expect(problems(header)).toHaveLength(1);
+      expect(patternFixed(header)).toBeNull();
+    },
+  );
+
+  it.each([
+    "[{}]",
+    "[{ }]",
+    "[{1..3}]",
+    "[{{*.js},v{1..3}}]",
+    "[{a,}]",
+    "[*.ts{,x}]",
+    "[[{a}].md]",
+    "[\\{a\\}]",
+    "[*.{js]",
+    "[{a}}]",
+    "[*.{js}",
+  ])("are not reported in %s", (header) => expect(problems(header)).toEqual([]));
+});
+
+describe("alternatives that add nothing", () => {
+  const covered = (name: string, wider: string) =>
+    `1: ${name} — '${name}' adds no files to this list: '${wider}' matches them too`;
+
+  it.each([
+    ["[*.{js,ts,js}]", ["1: js — 'js' is already in this list"], "[*.{js,ts}]"],
+    ["[*.{js,js}]", ["1: js — 'js' is already in this list"], "[*.js]"],
+    ["[{a/b,c,a/b}]", ["1: a/b — 'a/b' is already in this list"], "[{a/b,c}]"],
+    ["[{[ab],x,[ab]}]", ["1: [ab] — '[ab]' is already in this list"], "[{[ab],x}]"],
+    ["[{*.js,*}]", [covered("*.js", "*")], "[*]"],
+    ["[{*.min.js,*.js,*.ts}]", [covered("*.min.js", "*.js")], "[{*.js,*.ts}]"],
+    ["[{a.md,x,*}]", [covered("a.md", "*"), covered("x", "*")], "[{x,*}]"],
+    ["[{*.[ch],*.js,a.js}]", [covered("a.js", "*.js")], "[{*.[ch],*.js}]"],
+  ])("are reported and removed in %s", (header, expected, fixed) => {
+    expect(problems(header)).toEqual(expected);
+    expect(patternFixed(header)).toEqual([expect.stringMatching(/^Remove '.*' from the list$/), fixed]);
+  });
+
+  it("have no fix when the other one can't stand without the braces", () => {
+    expect(problems("[a{**,**}]")).toHaveLength(1);
+    expect(patternFixed("[a{**,**}]")).toBeNull();
+  });
+
+  it.each([
+    "[*.{js,JS}]",
+    "[{*.js,*.ts}]",
+    "[{*.js,*/x}]",
+    "[{a?,ab}]",
+    "[{?, *}b]",
+    "[{a,,}]",
+    "[docs/{**.md,x,**}]",
+    "[{v{1..3},x,v{1..3}}]",
+    "[*.{js, js}]",
+    "[{js,ts}.{js,ts}]",
+  ])("are not reported in %s", (header) =>
+    expect(problems(header).filter((p) => !p.includes("The spaces"))).toEqual([]),
+  );
+});
+
+it("offers the fix at the caret before the others of the line", () => {
+  const doc = "[{*.min.js,*.ts,*}]";
+  const labels = (at: string) => {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor: doc.indexOf(at) + 1 },
+        extensions: editorConfigInspectionsExtension({ path: PATH } as EditorDocContext),
+      }),
+    });
+    const out = contributedIntentions(view).map((fix) => fix.label);
+    view.destroy();
+    return out;
+  };
+  expect(labels("*.ts")).toEqual(["Remove '*.ts' from the list", "Remove '*.min.js' from the list"]);
+  expect(labels("*.min")).toEqual(["Remove '*.min.js' from the list", "Remove '*.ts' from the list"]);
+});
+
+it("offers the fix of the problem asked about before those inside it", () => {
+  const doc = "[*.{js}]\na = 1\n[*.{js}]\nb = 2";
+  const view = new EditorView({
+    state: EditorState.create({
+      doc,
+      extensions: editorConfigInspectionsExtension({ path: PATH } as EditorDocContext),
+    }),
+  });
+  const labels = (from: number, to: number) => contributedQuickFixes(view, from, to).map((fix) => fix.label);
+  expect(labels(0, 8)).toEqual(["Merge duplicate sections", "Remove braces around 'js'"]);
+  expect(labels(3, 7)).toEqual(["Remove braces around 'js'", "Merge duplicate sections"]);
+  view.destroy();
+});
+
+/** The label of the first fix for the pattern and the text it leaves; null without one. */
+function patternFixed(header: string): [string, string] | null {
+  const view = new EditorView({
+    state: EditorState.create({
+      doc: header,
+      extensions: editorConfigInspectionsExtension({ path: PATH } as EditorDocContext),
+    }),
+  });
+  const [fix] = contributedIntentions(view);
+  fix?.run();
+  const text = view.state.doc.toString();
+  view.destroy();
+  return fix ? [fix.label, text] : null;
+}

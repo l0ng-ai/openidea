@@ -119,8 +119,10 @@ pub struct AgentSettings {
     pub show_claude_status_line: bool,
     /// Streaming text is revealed at a steady pace rather than chunk by chunk.
     pub smooth_text: bool,
-    /// Conversations and the composer expand to the full width of the pane instead of staying in a centred column.
-    pub fit_window_width: bool,
+    /// How wide the column of conversations and the composer is.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = ConversationWidth)]
+    pub conversation_width: ConversationWidth,
     /// The prompt shows the Optimize Prompt button left of Send.
     pub optimize_prompt_button: bool,
     /// The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation).
@@ -245,7 +247,7 @@ impl Default for AgentSettings {
             show_cost: false,
             show_claude_status_line: false,
             smooth_text: true,
-            fit_window_width: false,
+            conversation_width: ConversationWidth::Normal,
             optimize_prompt_button: true,
             dictation_button: true,
             read_aloud_voice: String::new(),
@@ -670,6 +672,19 @@ where
             _ => None,
         })
         .collect())
+}
+
+/// How wide the column of a conversation is, in a pane with room for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ConversationWidth {
+    /// `--agent-conversation-width`.
+    #[default]
+    Normal,
+    /// `--agent-conversation-width-wide`.
+    Wide,
+    /// The whole pane.
+    Full,
 }
 
 /// How the agent's reasoning shows.
@@ -3786,15 +3801,14 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"agents":{"showCost":true,"foldTurns":true}}"#).unwrap();
         assert!(old.agents.show_cost);
         assert!(old.agents.show_context_usage && old.agents.show_work_time && old.agents.show_usage_limits);
-        assert!(!old.agents.fit_window_width);
+        assert_eq!(old.agents.conversation_width, ConversationWidth::Normal);
         assert!(!Settings::default().agents.show_cost);
-        assert!(!Settings::default().agents.fit_window_width);
         let mut settings = Settings::default();
         settings.agents.show_usage_limits = false;
-        settings.agents.fit_window_width = true;
+        settings.agents.conversation_width = ConversationWidth::Wide;
         let json = serde_json::to_value(&settings).unwrap();
         assert_eq!(json["agents"]["showUsageLimits"], false);
-        assert_eq!(json["agents"]["fitWindowWidth"], true);
+        assert_eq!(json["agents"]["conversationWidth"], "wide");
         let restored: Settings = serde_json::from_value(json).unwrap();
         assert_eq!(restored.agents, settings.agents);
     }
