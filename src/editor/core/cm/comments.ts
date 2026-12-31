@@ -11,6 +11,7 @@ import {
   type ChangeSpec,
   type Line,
   type SelectionRange,
+  type Text,
 } from "@codemirror/state";
 import type { Command, EditorView } from "@codemirror/view";
 import { indentString, syntaxTree } from "@codemirror/language";
@@ -414,6 +415,8 @@ function opensJsxBraces(state: EditorState, pos: number, parent: "JSXAttribute" 
 }
 
 const JSX_CHILD_COMMENT: CommentPair = { open: "{/*", close: "*/}" };
+/** A line that opens or closes a Markdown code block. */
+const FENCE = /^[ \t]*(?:```|~~~)/;
 
 /** The lines the selection touches, from their first non-blank column to their end. */
 function selectedLines(state: EditorState): { from: number; to: number }[] {
@@ -500,6 +503,11 @@ function uncommentBlock(view: EditorView, ranges: { from: number; to: number }[]
   for (const [i, done] of comments.entries()) {
     const { pair, comment } = done!;
     const end = comment.close + pair.close.length;
+    const lines = codeBlockTokenLines(doc, pair, comment.open, comment.close);
+    if (lines) {
+      changes.push(...lines, ...(nested[i] ?? []));
+      continue;
+    }
     // The end token goes, and with it the need to open the comment around this one again.
     const reopened = flatComments(state, pair, comment.open)
       ? REOPENED.exec(state.sliceDoc(end, doc.lineAt(end).to))
@@ -532,6 +540,22 @@ function emptyBlockComment(view: EditorView): boolean {
     { scrollIntoView: true, userEvent: "input.comment" },
   );
   return true;
+}
+
+/**
+ * The lines of a `{/*` and a `*\/}` that `wrapInJsxComment` put above and below an MDX code block, to delete; null when
+ * the tokens at `open` and `close` aren't such lines.
+ */
+function codeBlockTokenLines(doc: Text, pair: CommentPair, open: number, close: number): Change[] | null {
+  const first = doc.lineAt(open);
+  const last = doc.lineAt(close);
+  if (pair.open !== JSX_CHILD_COMMENT.open || first.text.trim() !== pair.open || last.text.trim() !== pair.close)
+    return null;
+  if (!FENCE.test(doc.line(first.number + 1).text) && !FENCE.test(doc.line(last.number - 1).text)) return null;
+  return [
+    { from: first.from, to: first.to + 1, insert: "" },
+    { from: last.from - 1, to: last.to, insert: "" },
+  ];
 }
 
 /** Whether a JSX element that is not a child of another one, `(<b/>)` or `{<b/>}`, starts at `pos`. */
@@ -681,8 +705,9 @@ function commentEachLine(view: EditorView): boolean {
   return true;
 }
 
-/** The comments of HTML and of Go's HTML templates. */
+/** The comments of HTML, of Go's HTML templates and between JSX children. */
 const MARKUP_COMMENTS = new Map([
+  ["{/*", "*/}"],
   ["<!--", "-->"],
   ["{{/*", "*/}}"],
 ]);
@@ -693,10 +718,17 @@ function toggleMarkupLines(view: EditorView, ranges: { from: number; to: number 
   const { doc } = state;
   const remove: ChangeSpec[] = [];
   const wrap: ChangeSpec[] = [];
+  let jsx = false;
   for (const { from, to } of ranges) {
-    const pair = commentPairs(state, from)[0];
-    if (!pair || MARKUP_COMMENTS.get(pair.open) !== pair.close) return false;
     const text = doc.sliceString(from, to);
+    const pairs = commentPairs(state, from);
+    let [pair] = pairs;
+    if (pair?.open === "{/*") {
+      jsx = true;
+      // MDX files can still have `<!-- -->` from MDX 1.
+      pair = pairs.find((p) => text.trimStart().startsWith(p.open));
+    }
+    if (!pair || MARKUP_COMMENTS.get(pair.open) !== pair.close) return false;
     const last = doc.lineAt(to).number;
     for (let n = doc.lineAt(from).number; n <= last; n++) {
       const line = doc.line(n);
@@ -711,13 +743,20 @@ function toggleMarkupLines(view: EditorView, ranges: { from: number; to: number 
         continue;
       }
       const inner = start - from + pair.open.length;
-      const close = text.indexOf(pair.close, inner);
+      let close = text.indexOf(pair.close, inner);
+      // The `*/}` of a comment inside this one, which `nestComments` opened again: `{/* a {/* b *//*/} */}`.
+      while (jsx && text.endsWith("*//", close)) close = text.indexOf(pair.close, close + 1);
       if (close < 0) return false;
       const end = from + close + pair.close.length;
       const closingLine = doc.lineAt(end);
       if (doc.sliceString(end, closingLine.to).trim()) return false;
       n = closingLine.number;
       // A run of spaces after the opener is indentation, not a separator.
+      const lines = codeBlockTokenLines(doc, pair, from + inner, from + close);
+      if (lines) {
+        remove.push(...lines, ...(unnestComments(state, pair, from + inner, from + close) ?? []));
+        continue;
+      }
       const left = inner + (text[inner] === " " && text[inner + 1] !== " " ? 1 : 0);
       const right = close - (text[close - 1] === " " ? 1 : 0);
       remove.push(
@@ -728,10 +767,49 @@ function toggleMarkupLines(view: EditorView, ranges: { from: number; to: number 
     }
   }
   if (!remove.length) return false;
+  // Live JSX goes into one comment: a line of a tag or a code block can't have its own.
+  if (jsx && wrap.length) return wrapInJsxComment(view, ranges);
   view.dispatch({
     changes: wrap.length ? wrap : remove,
     scrollIntoView: true,
     userEvent: wrap.length ? "input.comment" : "delete.uncomment",
+  });
+  return true;
+}
+
+/** Puts each of `ranges` into a `{/* … *\/}`. */
+function wrapInJsxComment(view: EditorView, ranges: { from: number; to: number }[]): boolean {
+  const { state } = view;
+  let fenced = false;
+  const changes = state.changes(
+    ranges.flatMap(({ from, to }) => {
+      const first = state.doc.lineAt(from);
+      // A fence of an MDX code block needs its line to itself: with `*\/}` after it, it would open another block.
+      const own = FENCE.test(first.text) || FENCE.test(state.doc.lineAt(to).text);
+      fenced ||= own;
+      const space = own ? state.lineBreak + first.text.slice(0, leadingWs(first.text)) : " ";
+      return [
+        { from, insert: JSX_CHILD_COMMENT.open + space },
+        ...nestComments(state, JSX_CHILD_COMMENT, from, to),
+        { from: to, insert: space + JSX_CHILD_COMMENT.close },
+      ];
+    }),
+  );
+  view.dispatch({
+    changes,
+    // The lines of the tokens are selected too, for the next ⌘/ to find.
+    selection: fenced
+      ? EditorSelection.create(
+          state.selection.ranges.map((r) => {
+            const from = changes.mapPos(r.from, -1);
+            const to = changes.mapPos(r.to, 1);
+            return r.anchor <= r.head ? EditorSelection.range(from, to) : EditorSelection.range(to, from);
+          }),
+          state.selection.mainIndex,
+        )
+      : undefined,
+    scrollIntoView: true,
+    userEvent: "input.comment",
   });
   return true;
 }
@@ -745,21 +823,11 @@ function blockCommentLines(view: EditorView): boolean {
   if (
     ranges.every(
       (r) =>
-        state.sliceDoc(r.from, r.from + 1) === "{" &&
-        commentPairs(state, state.doc.lineAt(r.from).from)[0]?.open === "{/*",
+        /^(?:\{|```|~~~)/.test(state.sliceDoc(r.from, r.from + 3)) &&
+        commentPairs(state, state.doc.lineAt(r.from).from)[0]?.open === JSX_CHILD_COMMENT.open,
     )
-  ) {
-    view.dispatch({
-      changes: ranges.flatMap((r) => [
-        { from: r.from, insert: "{/* " },
-        ...nestComments(state, { open: "{/*", close: "*/}" }, r.from, r.to),
-        { from: r.to, insert: " */}" },
-      ]),
-      scrollIntoView: true,
-      userEvent: "input.comment",
-    });
-    return true;
-  }
+  )
+    return wrapInJsxComment(view, ranges);
   if (ranges.some((r) => hasNested(state, r))) return commentRanges(view, ranges, false);
   // Each line by its own tokens; `toggleComment` goes by the main selection's alone.
   return toggleBlockCommentByLine(view) || toggleComment(view);
