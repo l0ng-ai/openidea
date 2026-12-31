@@ -151,10 +151,12 @@ pub type RenameEdits = Vec<(std::path::PathBuf, Vec<ide_core::TextEdit>)>;
 struct Decl {
     kinds: Vec<ProviderKind>,
     languages: Vec<String>,
+    #[serde(default, rename = "triggerCharacters")]
+    trigger_characters: Vec<String>,
 }
 
-/// (sequence, plugin, kinds, languages) of one declaration.
-type Declared = (u64, String, Vec<ProviderKind>, Vec<String>);
+/// (sequence, plugin, kinds, languages, completion trigger characters) of one declaration.
+type Declared = (u64, String, Vec<ProviderKind>, Vec<String>, Vec<String>);
 
 /// Provider declarations of enabled plugins.
 #[derive(Default)]
@@ -169,7 +171,7 @@ impl Providers {
     fn add(self: &Arc<Self>, plugin: String, decl: Decl) -> Disposable {
         let injections = decl.kinds.contains(&ProviderKind::Injections);
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
-        self.items.write().push((seq, plugin, decl.kinds, decl.languages));
+        self.items.write().push((seq, plugin, decl.kinds, decl.languages, decl.trigger_characters));
         if injections {
             self.injections_changed();
         }
@@ -229,9 +231,20 @@ impl Providers {
 
     /// Whether any plugin declares `kind` for `language` (`"*"` matches every language).
     pub(super) fn any_for(&self, kind: ProviderKind, language: &str) -> bool {
-        self.items.read().iter().any(|(_, _, kinds, languages)| {
+        self.items.read().iter().any(|(_, _, kinds, languages, _)| {
             kinds.contains(&kind) && languages.iter().any(|l| l == "*" || l == language)
         })
+    }
+
+    /// Extra completion trigger characters declared for `language`, sorted and deduplicated.
+    pub fn completion_triggers(&self, language: &str) -> Vec<String> {
+        let mut out = std::collections::BTreeSet::new();
+        for (_, _, kinds, languages, triggers) in self.items.read().iter() {
+            if kinds.contains(&ProviderKind::Completion) && languages.iter().any(|l| l == "*" || l == language) {
+                out.extend(triggers.iter().cloned());
+            }
+        }
+        out.into_iter().collect()
     }
 
     /// Languages declared for `kind`, including `"*"` when a plugin asks for every language.
@@ -241,7 +254,7 @@ impl Providers {
 
     pub(super) fn languages_for(&self, kind: ProviderKind, plugin: Option<&str>) -> Vec<String> {
         let mut out = Vec::new();
-        for (_, id, kinds, languages) in self.items.read().iter() {
+        for (_, id, kinds, languages, _) in self.items.read().iter() {
             if plugin.is_some_and(|p| p != id) || !kinds.contains(&kind) {
                 continue;
             }
@@ -257,7 +270,7 @@ impl Providers {
     /// Each plugin's languages declared for `kind`, in declaration order.
     fn languages_by_plugin(&self, kind: ProviderKind) -> Vec<(String, Vec<String>)> {
         let mut out: Vec<(String, Vec<String>)> = Vec::new();
-        for (_, plugin, kinds, languages) in self.items.read().iter() {
+        for (_, plugin, kinds, languages, _) in self.items.read().iter() {
             if !kinds.contains(&kind) {
                 continue;
             }
@@ -283,7 +296,7 @@ impl Providers {
         let mut seen = HashSet::new();
         items
             .iter()
-            .filter(|(_, plugin, kinds, languages)| {
+            .filter(|(_, plugin, kinds, languages, _)| {
                 kinds.contains(&kind)
                     && languages.iter().any(|l| l == "*" || l == language)
                     && seen.insert(plugin.as_str())
@@ -295,7 +308,7 @@ impl Providers {
     pub(super) fn diagnostic_generations(&self, language: &str) -> HashMap<String, u64> {
         if self.any(ProviderKind::Injections) {
             let mut out = HashMap::new();
-            for (seq, plugin, kinds, _) in self.items.read().iter() {
+            for (seq, plugin, kinds, _, _) in self.items.read().iter() {
                 if kinds.contains(&ProviderKind::Diagnostics) {
                     out.entry(plugin.clone()).or_insert(*seq);
                 }
@@ -313,13 +326,13 @@ impl Providers {
         self.items
             .read()
             .iter()
-            .filter(|(_, _, k, _)| k.contains(&ProviderKind::Formatting))
-            .map(|(_, p, _, l)| (p.clone(), l.clone()))
+            .filter(|(_, _, k, _, _)| k.contains(&ProviderKind::Formatting))
+            .map(|(_, p, _, l, _)| (p.clone(), l.clone()))
             .collect()
     }
     /// Whether any plugin provides `kind` (for any language).
     pub fn any(&self, kind: ProviderKind) -> bool {
-        self.items.read().iter().any(|(_, _, kinds, _)| kinds.contains(&kind))
+        self.items.read().iter().any(|(_, _, kinds, _, _)| kinds.contains(&kind))
     }
 }
 
@@ -392,6 +405,25 @@ impl ExtensionPoint for ProvidersPoint {
         }
         if d.kinds.is_empty() || d.languages.is_empty() || d.languages.len() > 64 {
             return Err("contributes.providers: give `kinds` and 1–64 `languages`".into());
+        }
+        if !d.trigger_characters.is_empty() {
+            if !d.kinds.contains(&ProviderKind::Completion) {
+                return Err("contributes.providers: `triggerCharacters` needs the `completion` kind".into());
+            }
+            pkg.manifest.needs_api("contributes.providers: completion trigger characters", 28)?;
+            if d.trigger_characters.len() > 16 {
+                return Err("contributes.providers: at most 16 `triggerCharacters` are allowed".into());
+            }
+            for trigger in &d.trigger_characters {
+                let mut chars = trigger.chars();
+                let valid = chars.next().is_some_and(|c| c.is_ascii_punctuation() && c != '_' && c != '$')
+                    && chars.next().is_none();
+                if !valid {
+                    return Err(format!(
+                        "contributes.providers: `triggerCharacters` entries must be one ASCII punctuation character, got {trigger:?}"
+                    ));
+                }
+            }
         }
         if d.kinds.contains(&ProviderKind::SemanticTokens) {
             pkg.manifest.needs_api("contributes.providers: semantic-tokens", 3)?;
@@ -1274,6 +1306,11 @@ impl PluginHost {
         !self.provider_plugins(ProviderKind::InlineCompletion, language).is_empty()
     }
 
+    /// Extra completion trigger characters declared by enabled plugins for `language`.
+    pub fn completion_triggers(&self, language: &str) -> Vec<String> {
+        self.providers.completion_triggers(language)
+    }
+
     /// Ghost text variants of every plugin offering some, in provider order,
     /// each tagged with its plugin's id. The plugins are asked at once. Not
     /// bound by the edit-path soft deadline (they may need the network) but by
@@ -1427,7 +1464,11 @@ optional = ["project.read"]
         let declare = |plugin: &str, kind, languages: &[&str]| {
             providers.add(
                 plugin.into(),
-                Decl { kinds: vec![kind], languages: languages.iter().map(|l| (*l).into()).collect() },
+                Decl {
+                    kinds: vec![kind],
+                    languages: languages.iter().map(|l| (*l).into()).collect(),
+                    trigger_characters: Vec::new(),
+                },
             )
         };
         let _a = declare("a", ProviderKind::Colors, &["text"]);
@@ -1442,7 +1483,10 @@ optional = ["project.read"]
     fn provider_snapshots_preserve_order_first_generation_and_language_matching() {
         let providers = Arc::new(Providers::default());
         let declare = |plugin: &str, kind, language: &str| {
-            providers.add(plugin.into(), Decl { kinds: vec![kind], languages: vec![language.into()] })
+            providers.add(
+                plugin.into(),
+                Decl { kinds: vec![kind], languages: vec![language.into()], trigger_characters: Vec::new() },
+            )
         };
         let mut declarations = Vec::new();
         declarations.push(declare("unrelated", ProviderKind::Hover, "*"));
@@ -1493,5 +1537,62 @@ optional = ["project.read"]
             let decl = toml::from_str("kinds=['rename']\nlanguages=['xml']").unwrap();
             assert_eq!(point.prepare(&pkg, decl).is_ok(), valid, "{api}");
         }
+    }
+
+    #[test]
+    fn completion_trigger_characters_require_completion_api28_and_punctuation() {
+        use ide_extension::{Manifest, Package};
+        let point = ProvidersPoint::new(Arc::new(Providers::default()));
+        let pkg = |api: &str| {
+            let source = format!("id='p'\nname='P'\nversion='1.0.0'\nwasm='p.wasm'\nengines.openidea='{api}'");
+            Package::new(Manifest::parse(&source).unwrap(), std::path::PathBuf::from("/unused"))
+        };
+        let decl: toml::Value =
+            toml::from_str("kinds=['completion']\nlanguages=['xidl']\ntriggerCharacters=['\"']").unwrap();
+        for (api, valid) in [("^1.27", false), ("^1.28", true)] {
+            assert_eq!(point.prepare(&pkg(api), decl.clone()).is_ok(), valid, "{api}");
+        }
+        let wrong_kind: toml::Value =
+            toml::from_str("kinds=['definition']\nlanguages=['xidl']\ntriggerCharacters=['\"']").unwrap();
+        assert!(point.prepare(&pkg("^1.28"), wrong_kind).is_err());
+        for trigger in ["ab", "a", "_", "$", " "] {
+            let decl: toml::Value =
+                toml::from_str(&format!("kinds=['completion']\nlanguages=['xidl']\ntriggerCharacters=['{trigger}']"))
+                    .unwrap();
+            assert!(point.prepare(&pkg("^1.28"), decl).is_err(), "{trigger:?}");
+        }
+        let many = (0..17).map(|_| "'!'").collect::<Vec<_>>().join(",");
+        let decl: toml::Value =
+            toml::from_str(&format!("kinds=['completion']\nlanguages=['xidl']\ntriggerCharacters=[{many}]")).unwrap();
+        assert!(point.prepare(&pkg("^1.28"), decl).is_err());
+    }
+
+    #[test]
+    fn completion_trigger_characters_are_sorted_deduplicated_and_language_scoped() {
+        let providers = Arc::new(Providers::default());
+        let declare = |plugin: &str, languages: &[&str], trigger_characters: &[&str]| {
+            providers.add(
+                plugin.into(),
+                Decl {
+                    kinds: vec![ProviderKind::Completion],
+                    languages: languages.iter().map(|l| (*l).into()).collect(),
+                    trigger_characters: trigger_characters.iter().map(|t| (*t).into()).collect(),
+                },
+            )
+        };
+        let xidl = declare("xidl", &["xidl"], &["\"", "@", "\""]);
+        let _any = declare("any", &["*"], &[":", "@"]);
+        let _hover = providers.add(
+            "hover".into(),
+            Decl {
+                kinds: vec![ProviderKind::Hover],
+                languages: vec!["xidl".into()],
+                trigger_characters: vec![".".into()],
+            },
+        );
+        assert_eq!(providers.completion_triggers("xidl"), vec!["\"", ":", "@"]);
+        assert_eq!(providers.completion_triggers("rust"), vec![":", "@"]);
+        drop(xidl);
+        assert_eq!(providers.completion_triggers("xidl"), vec![":", "@"]);
     }
 }
