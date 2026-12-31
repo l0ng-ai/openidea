@@ -8330,7 +8330,6 @@
   "Not covered by this server's mappings": "Non coperto dalle mappature di questo server",
   "Not debugging": "Debug non in corso",
   "Not enough columns to paste all values.": "Colonne insufficienti per incollare tutti i valori.",
-  "Cannot copy UPDATE or DELETE for unsaved new rows.": "Impossibile copiare UPDATE o DELETE per nuove righe non salvate.",
   "Not enough disk space for the heap dump: {needed} needed, {available} free.": "Spazio su disco insufficiente per l'heap dump: necessari {needed}, disponibili {available}.",
   "Not encrypted": "Non crittografata",
   "Not found": "Non trovato",
