@@ -14,5 +14,9 @@
        Tauri bundles and signs it as a framework; the Dock accepts a path relative to PlugIns. -->
   <key>NSDockTilePlugIn</key>
   <string>../Frameworks/OpenIDEADockTile.framework</string>
+  <!-- Opt out of macOS App Nap so occluded/background windows do not demote indexing,
+       language server, or plugin runtime threads to Background QoS / throttled disk I/O. -->
+  <key>NSAppSleepDisabled</key>
+  <true/>
 </dict>
 </plist>

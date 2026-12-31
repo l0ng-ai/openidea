@@ -197,6 +197,21 @@ describe("properties", () => {
     expect(offered(text)).toEqual(["A"]);
   });
 
+  it("offers GITHUB_ENV writes after the steps run, not when setting up the job container", () => {
+    const workflow = (field: string) => `env:
+  BASE: stable
+jobs:
+  build:
+${field}
+    steps:
+      - run: echo "LATER=1" >> "$GITHUB_ENV"
+`;
+    expect(offered(workflow("    container:\n      image: alpine\n      env:\n        TAG: ${{ env.|> }}"))).toEqual([
+      "BASE",
+    ]);
+    expect(offered(workflow("    outputs:\n      tag: ${{ env.|> }}"))).toEqual(["BASE", "LATER"]);
+  });
+
   it("offers all the steps in the outputs of their job", () => {
     const text = "jobs:\n  j:\n    outputs:\n      v: ${{ steps.|> }}\n    steps:\n      - id: a\n      - id: 'b'\n";
     expect(offered(text)).toEqual(["a", "b"]);

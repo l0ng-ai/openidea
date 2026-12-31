@@ -109,6 +109,11 @@ describe("pasting a key sequence into YAML", () => {
     expect(await pasted(before, "server.ssl.enabled")).toBe(after);
   });
 
+  it("inserts a sibling after whitespace-only content in a block scalar", async () => {
+    const doc = "server:\n  message: >-\n    hello\n    \u00a0\n";
+    expect(await pasted(doc + "~", "server.port")).toBe(doc + "  port:~\n");
+  });
+
   it("moves to the last key when every key exists", async () => {
     const doc = "server:\n  ssl:\n    enabled: true\nb: 2\n";
     expect(await pasted(`${doc}|`, "server.ssl.enabled")).toBe("server:\n  ssl:\n    enabled:| true\nb: 2\n");
@@ -283,6 +288,18 @@ describe("pasting lines into a YAML list", () => {
     ["an empty item with a comment", "- |", "- a\n- # c\n- b", "- a\n- # c\n- b|"],
   ])("does not repeat the marker: %s", async (_, before, text, after) => {
     expect(await pasted(before, text)).toBe(after);
+  });
+
+  it.each([
+    ["\u00a0left\nright\u3000", ["\u00a0left", "right\u3000"]],
+    ["- \u00a0\n- end\u00a0\n", ["\u00a0", "end\u00a0"]],
+    ["-\u00a0value\nnext", ["-\u00a0value", "next"]],
+    ["\u00a0\n\u3000", ["\u00a0", "\u3000"]],
+    ["---\u00a0key\nnext", ["---\u00a0key", "next"]],
+    ["- key: value\u3000\n", [{ key: "value\u3000" }]],
+  ] as const)("keeps Unicode spaces in the plain scalars of %j", async (text, expected) => {
+    const result = await pasted("- |", text);
+    expect(parse(result.replace("|", ""))).toEqual(expected);
   });
 
   it("does not repeat the marker of a script", async () => {

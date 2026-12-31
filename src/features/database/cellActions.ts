@@ -4,6 +4,7 @@ import { getContext, setContext, type ContextKeys } from "@/platform/context";
 import { writeClipboardText } from "@/platform/clipboard";
 import { AGGREGATE_ROWS, aggregateText, shownAggregate, type Aggregates } from "./resultView";
 import type { CopyFormat } from "./Grid";
+import { clearGridClipboard } from "./gridClipboard";
 
 export type CellCopy = CopyFormat | "rowsTsv" | "rowsCsv";
 
@@ -35,6 +36,8 @@ export interface CellActions {
   editCell(): void;
   hasSelection(): boolean;
   copy(kind: CellCopy): void;
+  canPaste(): boolean;
+  paste(): Promise<void>;
   /** Whether Copy Reference can name the given column, or the selected cell's column when omitted. */
   canCopyReference(column?: number): boolean;
   copyReference(column?: number): void;
@@ -141,6 +144,8 @@ export function installCellActions(): () => void {
     setContext("dbCellGridFocus", !!active);
   };
   document.addEventListener("focusin", onFocus);
+  document.addEventListener("copy", clearGridClipboard, true);
+  document.addEventListener("cut", clearGridClipboard, true);
   const handle = ({ arg, ctx }: ActionContext) => (arg as CellActions | undefined) ?? activeCellGrid(ctx);
   const dispose = registerActions([
     {
@@ -176,6 +181,14 @@ export function installCellActions(): () => void {
       run: (c) => handle(c)?.filter(),
     },
     {
+      id: "db.pasteCells",
+      title: "Paste",
+      category: "Database",
+      keyWhen: "dbCellGridFocus",
+      enabled: (c) => handle(c)?.canPaste() ?? false,
+      run: (c) => handle(c)?.paste(),
+    },
+    {
       id: "db.editCell",
       title: "Edit Cell",
       category: "Database",
@@ -207,6 +220,9 @@ export function installCellActions(): () => void {
   return () => {
     dispose();
     document.removeEventListener("focusin", onFocus);
+    document.removeEventListener("copy", clearGridClipboard, true);
+    document.removeEventListener("cut", clearGridClipboard, true);
+    clearGridClipboard();
     active = null;
     setStatusGrid(null);
     setContext("dbCellGridFocus", false);

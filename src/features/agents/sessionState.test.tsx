@@ -4903,7 +4903,7 @@ describe("accept changes", () => {
     await changedFiles();
     fireEvent.click(screen.getByRole("button", { name: "Accept All Changes…" }));
     expect(backend.confirmed).toEqual(["Accept Changes"]);
-    await waitFor(() => expect(backend.accepted).toEqual([["A", null]]));
+    await waitFor(() => expect(backend.accepted).toEqual([["A", ["very-long-file-name.ts"]]]));
   });
 
   it("does nothing when the confirm dialog is dismissed", async () => {
@@ -5124,6 +5124,6 @@ describe("grouped changes", () => {
     const accept = screen.getByRole("button", { name: "Accept All Changes…" });
     expect(accept).toBeEnabled();
     fireEvent.click(accept);
-    await waitFor(() => expect(backend.accepted).toEqual([["A", null]]));
+    await waitFor(() => expect(backend.accepted).toEqual([["A", ["b.ts"]]]));
   });
 });

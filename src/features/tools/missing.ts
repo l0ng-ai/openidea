@@ -73,7 +73,7 @@ export async function promptInstall(
     (t) =>
       t.name !== name &&
       t.kind === tool.kind &&
-      t.status !== "missing" &&
+      (t.status !== "missing" || (offered.has(t.name) && tool.languages.every((l) => t.languages.includes(l)))) &&
       (!tool.alternatives.length ||
         chains.some((chain) => chain.includes(t.name)) ||
         (noFallbacks && addedByUser(t.name))) &&

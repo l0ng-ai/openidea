@@ -2237,6 +2237,80 @@ async fn tsserver_parameter_hints_keep_literals_and_callbacks_at_utf16_positions
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn web_ls_parameter_hints_are_those_of_the_tsserver_servers() {
+    let h = harness(&[("web-ls", incremental_caps())]);
+    let (doc, _) = h.open("a.mk", "run(\"a\", count);");
+    h.wait_status("web-ls", ServerStatus::Ready).await;
+    h.launcher.state("web-ls").respond(
+        "textDocument/inlayHint",
+        json!([
+            {"position": {"line": 0, "character": 4}, "kind": 2, "label": "label:"},
+            {"position": {"line": 0, "character": 9}, "kind": 2, "label": "value:"},
+        ]),
+    );
+    let hints = h.mgr.inlay_hints(doc, rng(0, 0, 0, 16)).await.unwrap();
+    assert_eq!(hints.iter().map(|hint| hint.label.as_str()).collect::<Vec<_>>(), ["label:"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn source_definition_asks_a_server_that_announces_the_request() {
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({ "customSourceDefinitionProvider": true });
+    // As with the default settings and no vtsls installed: web-ls takes over from it.
+    let h = harness_with_fallbacks(&[("vtsls", json!({})), ("web-ls", caps)], &["web-ls"]);
+    h.launcher.state("vtsls").missing.store(true, Ordering::SeqCst);
+    let (doc, path) = h.open("a.mk", "shout();");
+    h.wait_status("web-ls", ServerStatus::Ready).await;
+    let s = h.launcher.state("web-ls");
+    let at = |l: u32| json!({"start":{"line":l,"character":0},"end":{"line":l,"character":5}});
+    s.respond(
+        "custom/textDocument/sourceDefinition",
+        json!([{ "targetUri": uri_of(&path.with_file_name("lib.js")), "targetRange": at(3), "targetSelectionRange": at(3) }]),
+    );
+    let found = h.mgr.source_definition(doc, Pos::new(0, 2), Default::default()).await.unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(*found[0].path, *path.with_file_name("lib.js"));
+    assert_eq!(found[0].range.start, Pos::new(3, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn source_definition_runs_the_command_of_vtsls_on_the_working_copy() {
+    let mut caps = incremental_caps();
+    caps["executeCommandProvider"] = json!({ "commands": ["typescript.goToSourceDefinition"] });
+    let h = harness(&[("vtsls", caps)]);
+    let (doc, path) = h.open("a.mk", "shout();");
+    h.wait_status("vtsls", ServerStatus::Ready).await;
+    let s = h.launcher.state("vtsls");
+    s.respond("textDocument/definition", Value::Null);
+    let _ = h.mgr.revision_definition(doc, "old();", Pos::new(0, 1)).await;
+    assert!(h.mgr.is_swapped(&path));
+    let at = json!({"start":{"line":3,"character":0},"end":{"line":3,"character":5}});
+    s.respond("workspace/executeCommand", json!([{ "uri": uri_of(&path.with_file_name("lib.js")), "range": at }]));
+    let found = h.mgr.source_definition(doc, Pos::new(0, 2), Default::default()).await.unwrap();
+    assert!(!h.mgr.is_swapped(&path));
+    assert_eq!(*found[0].path, *path.with_file_name("lib.js"));
+    let sent = s.requested("workspace/executeCommand");
+    assert_eq!(sent[0]["command"], "typescript.goToSourceDefinition");
+    assert_eq!(sent[0]["arguments"], json!([uri_of(&path), {"line": 0, "character": 2}]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn source_definition_is_unavailable_without_a_server_that_has_it() {
+    let unavailable = async |h: Harness| {
+        let (doc, _) = h.open("a.mk", "shout();");
+        h.wait_status("mock", ServerStatus::Ready).await;
+        let err = h.mgr.source_definition(doc, Pos::new(0, 2), Default::default()).await.unwrap_err();
+        assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
+    };
+    unavailable(harness(&[("mock", incremental_caps())])).await;
+    // One that has it, used for diagnostics only.
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({ "customSourceDefinitionProvider": true });
+    let only = |cfg: &mut LanguageServerConfig| cfg.features = vec!["diagnostics".into()];
+    unavailable(harness_configured("mock", "mk", &[("mock", caps)], only)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn closing_labels_join_the_inlay_hints_until_the_next_edit() {
     let h = harness(&[("mock", incremental_caps())]);
     let (doc, path) = h.open("a.mk", "Center(\n  child: Text('x'))\n");
@@ -17837,4 +17911,647 @@ async fn references_partial_result_token_preserves_first_pass_during_widening() 
     }
 
     h.mgr.shutdown_all().await;
+}
+
+/// `basedpyright` `reportCallIssue` missing-argument errors for cross-file Pydantic `Field(<default>, ...)`
+/// fields are dropped when every reported parameter has a positional default, and rewritten when a
+/// genuinely required field (`Field(...)`) is also missing. Multiple calls to the same model share
+/// one `textDocument/definition` lookup, and both live `publishDiagnostics` and `Inspect Code` agree.
+#[tokio::test(flavor = "multi_thread")]
+async fn basedpyright_pydantic_positional_field_defaults_sanitized_across_files() {
+    let caps = json!({
+        "textDocumentSync": 2,
+        "definitionProvider": true,
+    });
+    let h = harness_configured("python", "py", &[("basedpyright", caps)], |_| {});
+
+    let registry_path = h.root.join("registry.py");
+    std::fs::write(
+        &registry_path,
+        concat!(
+            "from typing import Any, Optional\n",
+            "from pydantic import BaseModel, Field\n",
+            "\n",
+            "class ToolResult(BaseModel):\n",
+            "    success: bool = Field(..., description=\"required\")\n",
+            "    output: Any = Field(None, description=\"optional\")\n",
+            "    error: Optional[str] = Field(None, description=\"optional\")\n",
+            "    truncated: bool = Field(False, description=\"optional\")\n",
+        ),
+    )
+    .unwrap();
+
+    let handler_src = concat!(
+        "from registry import ToolResult\n",
+        "\n",
+        "def run():\n",
+        "    a = ToolResult(success=False, error=\"bad\")\n",
+        "    b = ToolResult(success=False, error=\"again\")\n",
+        "    c = ToolResult(error=\"missing success\")\n",
+        "    return a, b, c\n",
+    );
+    let (doc, handler_path) = h.open("handler.py", handler_src);
+    h.wait_status("basedpyright", ServerStatus::Ready).await;
+    let s = h.launcher.state("basedpyright");
+    eventually(|| !s.notified("textDocument/didOpen").is_empty()).await;
+
+    let reg_uri = uri_of(&registry_path);
+    *s.responder.lock() = Some(Arc::new(move |_, method, _| {
+        if method == "textDocument/definition" {
+            return Some(json!([{
+                "uri": reg_uri,
+                "range": { "start": { "line": 3, "character": 6 }, "end": { "line": 3, "character": 16 } }
+            }]));
+        }
+        None
+    }));
+
+    s.peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({
+                "uri": uri_of(&handler_path),
+                "diagnostics": [
+                    {
+                        "range": { "start": { "line": 3, "character": 8 }, "end": { "line": 3, "character": 46 } },
+                        "severity": 1,
+                        "code": "reportCallIssue",
+                        "source": "basedpyright",
+                        "message": "Arguments missing for parameters \"output\", \"truncated\""
+                    },
+                    {
+                        "range": { "start": { "line": 4, "character": 8 }, "end": { "line": 4, "character": 48 } },
+                        "severity": 1,
+                        "code": "reportCallIssue",
+                        "source": "basedpyright",
+                        "message": "Arguments missing for parameters \"output\", \"truncated\""
+                    },
+                    {
+                        "range": { "start": { "line": 5, "character": 8 }, "end": { "line": 5, "character": 43 } },
+                        "severity": 1,
+                        "code": "reportCallIssue",
+                        "source": "basedpyright",
+                        "message": "Arguments missing for parameters \"success\", \"output\", \"truncated\""
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+
+    eventually(|| {
+        h.events.lock().iter().any(|e| matches!(e, IdeEvent::Diagnostics { path: p, .. } if **p == *handler_path))
+    })
+    .await;
+
+    let emitted = h
+        .events
+        .lock()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            IdeEvent::Diagnostics { path: p, items, .. } if **p == *handler_path => Some(items.clone()),
+            _ => None,
+        })
+        .expect("diagnostics event");
+    assert_eq!(emitted.len(), 1, "expected the two false positives to be dropped, leaving only missing `success`");
+    assert_eq!(emitted[0].range.start.line, 5);
+    assert_eq!(emitted[0].message, "Argument missing for parameter \"success\"");
+    assert_eq!(
+        s.requested("textDocument/definition").len(),
+        1,
+        "repeated calls to ToolResult in one publish must share a single definition request"
+    );
+
+    let inspected = h
+        .mgr
+        .document_diagnostics(doc, None, inspect_opts(), &CancellationToken::new())
+        .await
+        .unwrap()
+        .expect("inspect result");
+    assert_eq!(inspected.len(), 1);
+    assert_eq!(inspected[0].range.start.line, 5);
+    assert_eq!(inspected[0].message, "Argument missing for parameter \"success\"");
+
+    h.mgr.shutdown_all().await;
+}
+
+/// Cross-file inheritance (`caller.py` -> `sub.py` -> `base.py` -> `pydantic.BaseModel`)
+/// walks base classes via transient definition lookups and respects subclass overrides
+/// that make an inherited field required again.
+#[tokio::test(flavor = "multi_thread")]
+async fn basedpyright_pydantic_positional_defaults_follow_cross_file_inheritance() {
+    let caps = json!({
+        "textDocumentSync": 2,
+        "definitionProvider": true,
+    });
+    let h = harness_configured("python", "py", &[("basedpyright", caps)], |_| {});
+
+    let base_path = h.root.join("base.py");
+    std::fs::write(
+        &base_path,
+        concat!(
+            "from typing import Any, Optional\n",
+            "from pydantic import BaseModel, Field\n",
+            "\n",
+            "class BaseResult(BaseModel):\n",
+            "    output: Any = Field(None)\n",
+            "    title: Optional[str] = Field(None)\n",
+        ),
+    )
+    .unwrap();
+
+    let sub_path = h.root.join("sub.py");
+    std::fs::write(
+        &sub_path,
+        concat!(
+            "from pydantic import Field\n",
+            "from base import BaseResult\n",
+            "\n",
+            "class SubResult(BaseResult):\n",
+            "    title: str = Field(...)\n",
+            "    extra: bool = Field(False)\n",
+        ),
+    )
+    .unwrap();
+
+    let caller_src = "from sub import SubResult\n\ndef run():\n    return SubResult()\n";
+    let (_, caller_path) = h.open("caller.py", caller_src);
+    h.wait_status("basedpyright", ServerStatus::Ready).await;
+    let s = h.launcher.state("basedpyright");
+    eventually(|| !s.notified("textDocument/didOpen").is_empty()).await;
+
+    let caller_uri = uri_of(&caller_path);
+    let sub_uri = uri_of(&sub_path);
+    let base_uri = uri_of(&base_path);
+    *s.responder.lock() = Some(Arc::new(move |_, method, params| {
+        if method != "textDocument/definition" {
+            return None;
+        }
+        let uri = params["textDocument"]["uri"].as_str()?;
+        if uri == caller_uri {
+            return Some(json!([{
+                "uri": sub_uri,
+                "range": { "start": { "line": 3, "character": 6 }, "end": { "line": 3, "character": 15 } }
+            }]));
+        }
+        if uri == sub_uri {
+            return Some(json!([{
+                "uri": base_uri,
+                "range": { "start": { "line": 3, "character": 6 }, "end": { "line": 3, "character": 16 } }
+            }]));
+        }
+        None
+    }));
+
+    s.peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({
+                "uri": uri_of(&caller_path),
+                "diagnostics": [
+                    {
+                        "range": { "start": { "line": 3, "character": 11 }, "end": { "line": 3, "character": 22 } },
+                        "severity": 1,
+                        "code": "reportCallIssue",
+                        "source": "basedpyright",
+                        "message": "Arguments missing for parameters \"output\", \"title\", \"extra\""
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+
+    eventually(|| {
+        h.events.lock().iter().any(|e| matches!(e, IdeEvent::Diagnostics { path: p, .. } if **p == *caller_path))
+    })
+    .await;
+
+    let emitted = h
+        .events
+        .lock()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            IdeEvent::Diagnostics { path: p, items, .. } if **p == *caller_path => Some(items.clone()),
+            _ => None,
+        })
+        .expect("diagnostics event");
+    assert_eq!(emitted.len(), 1);
+    assert_eq!(emitted[0].message, "Argument missing for parameter \"title\"");
+
+    h.mgr.shutdown_all().await;
+}
+
+/// Cross-file models with a custom `def __init__` and plain Python functions are never suppressed.
+#[tokio::test(flavor = "multi_thread")]
+async fn basedpyright_keeps_missing_arguments_for_custom_init_and_functions() {
+    let caps = json!({
+        "textDocumentSync": 2,
+        "definitionProvider": true,
+    });
+    let h = harness_configured("python", "py", &[("basedpyright", caps)], |_| {});
+
+    let defs_path = h.root.join("defs.py");
+    std::fs::write(
+        &defs_path,
+        concat!(
+            "from typing import Optional\n",
+            "from pydantic import BaseModel, Field\n",
+            "\n",
+            "class CustomInit(BaseModel):\n",
+            "    x: Optional[str] = Field(None)\n",
+            "    def __init__(self, x: str):\n",
+            "        super().__init__(x=x)\n",
+            "\n",
+            "def helper(x: int):\n",
+            "    return x\n",
+        ),
+    )
+    .unwrap();
+
+    let caller_src = "from defs import CustomInit, helper\n\ndef run():\n    a = CustomInit()\n    b = helper()\n";
+    let (_, caller_path) = h.open("caller.py", caller_src);
+    h.wait_status("basedpyright", ServerStatus::Ready).await;
+    let s = h.launcher.state("basedpyright");
+    eventually(|| !s.notified("textDocument/didOpen").is_empty()).await;
+
+    let defs_uri = uri_of(&defs_path);
+    *s.responder.lock() = Some(Arc::new(move |_, method, params| {
+        if method != "textDocument/definition" {
+            return None;
+        }
+        let line = params["position"]["line"].as_u64()?;
+        let target_line = if line == 3 { 3 } else { 8 };
+        Some(json!([{
+            "uri": defs_uri,
+            "range": { "start": { "line": target_line, "character": 0 }, "end": { "line": target_line, "character": 1 } }
+        }]))
+    }));
+
+    s.peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({
+                "uri": uri_of(&caller_path),
+                "diagnostics": [
+                    {
+                        "range": { "start": { "line": 3, "character": 8 }, "end": { "line": 3, "character": 20 } },
+                        "severity": 1,
+                        "code": "reportCallIssue",
+                        "source": "basedpyright",
+                        "message": "Argument missing for parameter \"x\""
+                    },
+                    {
+                        "range": { "start": { "line": 4, "character": 8 }, "end": { "line": 4, "character": 16 } },
+                        "severity": 1,
+                        "code": "reportCallIssue",
+                        "source": "basedpyright",
+                        "message": "Argument missing for parameter \"x\""
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+
+    eventually(|| {
+        h.events.lock().iter().any(|e| matches!(e, IdeEvent::Diagnostics { path: p, .. } if **p == *caller_path))
+    })
+    .await;
+
+    let emitted = h
+        .events
+        .lock()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            IdeEvent::Diagnostics { path: p, items, .. } if **p == *caller_path => Some(items.clone()),
+            _ => None,
+        })
+        .expect("diagnostics event");
+    assert_eq!(emitted.len(), 2, "custom __init__ and plain function errors must not be dropped");
+
+    h.mgr.shutdown_all().await;
+}
+
+/// Built-in `languages/dockerfile.toml` pairs `dockerfile-language-server` (1st) with
+/// `docker-language-server` (2nd): hovering a keyword short-circuits on the 1st server (0 requests
+/// to the 2nd), while hovering a `FROM` image where the 1st returns `null` falls through to the 2nd.
+#[tokio::test(flavor = "multi_thread")]
+async fn dockerfile_dual_lsp_hover_short_circuits_keywords_and_falls_through_on_image() {
+    let builtin = LanguageRegistry::load(None).unwrap();
+    let dockerfile = builtin.get(&LanguageId::new("dockerfile")).expect("builtin dockerfile language").clone();
+    assert_eq!(
+        dockerfile.language_servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        vec!["dockerfile-language-server", "docker-language-server"],
+        "dockerfile.toml must pair dockerfile-language-server first and docker-language-server second"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let registry = Arc::new(LanguageRegistry::from_configs(vec![dockerfile]));
+    let launcher = Arc::new(MockLauncher::default());
+    let caps = json!({
+        "textDocumentSync": 1,
+        "hoverProvider": true,
+    });
+    *launcher.state("dockerfile-language-server").caps.lock() = caps.clone();
+    *launcher.state("docker-language-server").caps.lock() = caps;
+
+    let legacy = launcher.state("dockerfile-language-server");
+    *legacy.responder.lock() = Some(Arc::new(|_, method, params| {
+        if method != "textDocument/hover" {
+            return None;
+        }
+        let col = params["position"]["character"].as_u64().unwrap_or(0);
+        if col < 4 {
+            Some(json!({ "contents": { "kind": "markdown", "value": "**FROM** instruction docs" } }))
+        } else {
+            Some(Value::Null)
+        }
+    }));
+
+    let modern = launcher.state("docker-language-server");
+    *modern.responder.lock() = Some(Arc::new(|_, method, _| {
+        if method != "textDocument/hover" {
+            return None;
+        }
+        Some(json!({ "contents": { "kind": "markdown", "value": "image hover from second server: golang:1.23" } }))
+    }));
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = {
+        let events = events.clone();
+        Arc::new(move |e: IdeEvent| events.lock().push(e))
+    };
+    let mgr = LspManager::with_launcher(root.clone(), registry, sink, launcher.clone());
+    let path = root.join("Dockerfile");
+    let text = "FROM golang:1.23 AS builder\n";
+    std::fs::write(&path, text).unwrap();
+    let doc = DocId::next();
+    mgr.did_open(doc, &path, &LanguageId::new("dockerfile"), 1, text);
+    eventually(|| {
+        let ready: Vec<_> =
+            mgr.servers().into_iter().filter(|s| s.status == ServerStatus::Ready).map(|s| s.name).collect();
+        ready.iter().any(|n| n == "dockerfile-language-server") && ready.iter().any(|n| n == "docker-language-server")
+    })
+    .await;
+
+    // 1. Hover on `FROM` keyword -> 1st server answers and short-circuits; 2nd gets 0 hover requests.
+    let kw_hover = mgr.hover(doc, Pos::new(0, 1), CancellationToken::new()).await.unwrap().expect("keyword hover");
+    assert!(kw_hover.contents.value.contains("FROM"), "unexpected keyword hover: {}", kw_hover.contents.value);
+    assert_eq!(modern.requested("textDocument/hover").len(), 0, "2nd server must not be queried on keyword hover");
+
+    // 2. Hover on `golang:1.23` -> 1st returns null, falls through to 2nd.
+    let img_hover = mgr.hover(doc, Pos::new(0, 8), CancellationToken::new()).await.unwrap().expect("image hover");
+    assert!(
+        img_hover.contents.value.contains("second server"),
+        "expected hover from the second server, got: {}",
+        img_hover.contents.value
+    );
+    assert_eq!(modern.requested("textDocument/hover").len(), 1);
+
+    mgr.shutdown_all().await;
+}
+
+/// Built-in defaults keep the networked Docker Hub tag hints and Docker Scout vulnerability
+/// scanning off; user settings can opt back in without changing the language definition.
+#[test]
+fn dockerfile_language_server_defaults_keep_network_features_off_and_settings_enable_them() {
+    let builtin = LanguageRegistry::load(None).unwrap();
+    let dockerfile = builtin.get(&LanguageId::new("dockerfile")).expect("builtin dockerfile language").clone();
+    let modern = dockerfile
+        .language_servers
+        .iter()
+        .find(|s| s.name == "docker-language-server")
+        .expect("docker-language-server paired with dockerfile");
+    assert_eq!(
+        modern.features,
+        vec!["diagnostics".to_owned(), "code-action".to_owned(), "hover".to_owned()],
+        "Docker Hub tag inlay hints must be off by default"
+    );
+    let mut modern_cfg = modern.clone();
+    let options = serde_json::to_value(modern_cfg.initialization_options.as_ref().expect("default options")).unwrap();
+    assert_eq!(
+        options.pointer("/docker/lsp/experimental/vulnerabilityScanning"),
+        Some(&json!(false)),
+        "Docker Scout vulnerability scanning must be off by default"
+    );
+
+    // The settings.toml snippet from the docs opts both features back in.
+    let layer: toml::Table = toml::from_str(
+        r#"
+[languageServers.docker-language-server]
+features = ["diagnostics", "code-action", "hover", "inlay-hint"]
+
+[languageServers.docker-language-server.initializationOptions.docker.lsp.experimental]
+vulnerabilityScanning = true
+"#,
+    )
+    .unwrap();
+    let settings: ide_core::settings::Settings = serde_json::from_value(serde_json::to_value(layer).unwrap()).unwrap();
+    ide_sdk::apply::server_protocol_overrides(&mut modern_cfg, &settings);
+    assert!(
+        modern_cfg.features.iter().any(|f| f == "inlay-hint"),
+        "user settings must be able to enable Docker Hub tag hints"
+    );
+    let options = serde_json::to_value(modern_cfg.initialization_options.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        options.pointer("/docker/lsp/experimental/vulnerabilityScanning"),
+        Some(&json!(true)),
+        "user settings must be able to enable Docker Scout"
+    );
+    assert_eq!(
+        options.pointer("/docker/lsp/experimental/scout/vulnerabilites"),
+        Some(&json!(true)),
+        "enabling scanning keeps the Scout defaults"
+    );
+}
+
+/// Online mode restricts diagnostics to `docker-language-server` (silencing legacy pushes);
+/// offline fallback restores diagnostics on `dockerfile-language-server` (with `.` sanitization).
+#[tokio::test(flavor = "multi_thread")]
+async fn dockerfile_dual_lsp_diagnostics_gate_online_and_offline() {
+    let builtin = LanguageRegistry::load(None).unwrap();
+    let dockerfile = builtin.get(&LanguageId::new("dockerfile")).expect("builtin dockerfile language").clone();
+    assert_eq!(dockerfile.language_servers.len(), 2, "expected paired Dockerfile language servers");
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap();
+    let registry = Arc::new(LanguageRegistry::from_configs(vec![dockerfile]));
+    let launcher = Arc::new(MockLauncher::default());
+    *launcher.state("dockerfile-language-server").caps.lock() = incremental_caps();
+    *launcher.state("docker-language-server").caps.lock() = incremental_caps();
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = {
+        let events = events.clone();
+        Arc::new(move |e: IdeEvent| events.lock().push(e))
+    };
+    let mgr = LspManager::with_launcher(root.clone(), registry, sink, launcher.clone());
+
+    let online = Arc::new(AtomicBool::new(true));
+    let online_hook = online.clone();
+    mgr.set_config_hook(Box::new(move |cfg, _| {
+        if cfg.name == "dockerfile-language-server"
+            && !online_hook.load(Ordering::Acquire)
+            && !cfg.features.iter().any(|f| f == "diagnostics")
+        {
+            cfg.features.push("diagnostics".into());
+        }
+    }));
+
+    let path = root.join("Dockerfile");
+    let text = "FROM golang:1.23\nCOPY go.mod go.sum .\nCOPY go.mod go.sum bad\n";
+    std::fs::write(&path, text).unwrap();
+    let doc = DocId::next();
+    mgr.did_open(doc, &path, &LanguageId::new("dockerfile"), 1, text);
+    eventually(|| mgr.servers().iter().filter(|s| s.status == ServerStatus::Ready).count() == 2).await;
+
+    let legacy = launcher.state("dockerfile-language-server");
+    let modern = launcher.state("docker-language-server");
+    eventually(|| !legacy.notified("textDocument/didOpen").is_empty()).await;
+    eventually(|| !modern.notified("textDocument/didOpen").is_empty()).await;
+
+    // Online: both publish diagnostics, ONLY docker-language-server reaches UI.
+    let legacy_msg =
+        "When using COPY with more than one source file, the destination must be a directory and end with a / or a \\";
+    legacy
+        .peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({
+                "uri": uri_of(&path),
+                "diagnostics": [{
+                    "range": { "start": { "line": 2, "character": 19 }, "end": { "line": 2, "character": 22 } },
+                    "severity": 1,
+                    "code": 23,
+                    "source": "dockerfile-utils",
+                    "message": legacy_msg
+                }]
+            }),
+        )
+        .unwrap();
+    modern
+        .peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({
+                "uri": uri_of(&path),
+                "diagnostics": [{
+                    "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 16 } },
+                    "severity": 2,
+                    "code": "FromAsCasing",
+                    "source": "docker-language-server",
+                    "message": "buildkit check"
+                }]
+            }),
+        )
+        .unwrap();
+
+    eventually(|| {
+        events.lock().iter().any(|e| {
+            matches!(e, IdeEvent::Diagnostics { path: p, source, items } if **p == *path && source == "docker-language-server" && items.len() == 1)
+        })
+    })
+    .await;
+    assert!(
+        !events.lock().iter().any(|e| matches!(e, IdeEvent::Diagnostics { source, items, .. } if source == "dockerfile-language-server" && !items.is_empty())),
+        "legacy diagnostics must be gated off while online"
+    );
+
+    // Offline fallback: flip to offline, reconfigure, legacy publishes `.` + `bad`, only `bad` arrives.
+    online.store(false, Ordering::Release);
+    mgr.reconfigure().await;
+    eventually(|| {
+        mgr.servers().iter().any(|s| s.name == "dockerfile-language-server" && s.status == ServerStatus::Ready)
+            && legacy.launches.load(Ordering::SeqCst) >= 2
+    })
+    .await;
+    eventually(|| legacy.notified("textDocument/didOpen").len() >= 2).await;
+
+    legacy
+        .peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({
+                "uri": uri_of(&path),
+                "diagnostics": [
+                    {
+                        "range": { "start": { "line": 1, "character": 19 }, "end": { "line": 1, "character": 20 } },
+                        "severity": 1,
+                        "code": 23,
+                        "source": "dockerfile-utils",
+                        "message": legacy_msg
+                    },
+                    {
+                        "range": { "start": { "line": 2, "character": 19 }, "end": { "line": 2, "character": 22 } },
+                        "severity": 1,
+                        "code": 23,
+                        "source": "dockerfile-utils",
+                        "message": legacy_msg
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+
+    eventually(|| {
+        events.lock().iter().any(|e| {
+            matches!(e, IdeEvent::Diagnostics { path: p, source, items } if **p == *path && source == "dockerfile-language-server" && !items.is_empty())
+        })
+    })
+    .await;
+    let offline_items = events
+        .lock()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            IdeEvent::Diagnostics { path: p, source, items }
+                if **p == *path && source == "dockerfile-language-server" =>
+            {
+                Some(items.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(offline_items.len(), 1);
+    assert_eq!(offline_items[0].range.start.line, 2);
+
+    // Manual restart invokes the restart hook so cached Buildx probes are invalidated.
+    let restarted = Arc::new(Mutex::new(Vec::<String>::new()));
+    let restarted_hook = restarted.clone();
+    mgr.set_restart_hook(Box::new(move |name| {
+        restarted_hook.lock().push(name.to_owned());
+    }));
+    let modern_id = mgr.servers().into_iter().find(|s| s.name == "docker-language-server").unwrap().id;
+    mgr.restart(modern_id).await.unwrap();
+    assert!(restarted.lock().iter().any(|n| n == "docker-language-server"));
+
+    // did_save on Dockerfile invokes dockerfile_probe_hook and reconfigures ONLY when state flips.
+    let launches_before = legacy.launches.load(Ordering::SeqCst);
+    let should_flip = Arc::new(AtomicBool::new(false));
+    let flip_flag = should_flip.clone();
+    let probe_calls = Arc::new(AtomicUsize::new(0));
+    let probe_calls_hook = probe_calls.clone();
+    mgr.set_dockerfile_probe_hook(Box::new(move |_| {
+        probe_calls_hook.fetch_add(1, Ordering::SeqCst);
+        flip_flag.swap(false, Ordering::AcqRel)
+    }));
+    mgr.did_save(doc, text);
+    eventually(|| probe_calls.load(Ordering::SeqCst) == 1).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        legacy.launches.load(Ordering::SeqCst),
+        launches_before,
+        "steady probe on did_save must not restart servers"
+    );
+
+    // Now flip back to online on save -> reconfigure_soon() restarts legacy without diagnostics.
+    online.store(true, Ordering::Release);
+    should_flip.store(true, Ordering::Release);
+    mgr.did_save(doc, text);
+    eventually(|| probe_calls.load(Ordering::SeqCst) == 2).await;
+    eventually(|| legacy.launches.load(Ordering::SeqCst) > launches_before).await;
+
+    mgr.shutdown_all().await;
 }

@@ -4,6 +4,7 @@
 //!
 //! Every function blocks; callers run them off the UI / command threads.
 
+mod chosen;
 mod connection;
 mod engine;
 mod model;
@@ -11,11 +12,12 @@ mod podman;
 mod process;
 mod registry;
 
+pub use chosen::{DockerDetection, detect, start, test_cli};
 pub use connection::*;
 pub use model::*;
 pub use registry::*;
 
-use ide_core::container::is_podman;
+use ide_core::container::{chosen as chosen_kind, is_podman};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use process::Stream;
 use serde::{Deserialize, Serialize};
@@ -40,6 +42,22 @@ pub fn docker_executable() -> Option<PathBuf> {
 struct ResolvedEndpoint<'a> {
     endpoint: &'a DockerEndpoint,
     cli: Option<PathBuf>,
+    /// Why the engine chosen in Settings cannot be used: another one never takes its place.
+    failure: Option<IdeError>,
+}
+
+impl ResolvedEndpoint<'_> {
+    fn cli(&self) -> IdeResult<&Path> {
+        self.failure.clone().map_or_else(|| self.cli.as_deref().ok_or_else(missing_cli), Err)
+    }
+
+    /// Whether the Engine API's answer says it all. A daemon that is not there says less than why the
+    /// chosen program was not used, or than what was looked for where nobody named an address.
+    fn settles(&self, answer: &DockerAvailability) -> bool {
+        let named = || *self.endpoint != DockerEndpoint::Default || address_set();
+        matches!(answer, DockerAvailability::Ready { .. })
+            || self.failure.is_none() && (named() || Path::new("/var/run/docker.sock").exists())
+    }
 }
 
 impl std::ops::Deref for ResolvedEndpoint<'_> {
@@ -50,23 +68,43 @@ impl std::ops::Deref for ResolvedEndpoint<'_> {
     }
 }
 
+/// The choice in Settings is for the default connection: a saved one names a Docker daemon.
 fn resolve(endpoint: &DockerEndpoint) -> ResolvedEndpoint<'_> {
-    let cli = docker_cli().map(|path| podman::alias(&path).unwrap_or(path)).or_else(|| {
+    if *endpoint == DockerEndpoint::Default
+        && explicit_cli().is_none()
+        && let Some(chosen) = chosen::chosen()
+    {
+        let (cli, failure) = chosen.map_or_else(|(cli, e)| (cli, Some(e)), |cli| (Some(cli), None));
+        return ResolvedEndpoint { endpoint, cli, failure };
+    }
+    ResolvedEndpoint { endpoint, cli: auto(endpoint), failure: None }
+}
+
+fn address_set() -> bool {
+    ["DOCKER_HOST", "DOCKER_CONTEXT"]
+        .iter()
+        .any(|key| ide_core::process::host_var_os(key).is_some_and(|s| !s.is_empty()))
+}
+
+fn auto(endpoint: &DockerEndpoint) -> Option<PathBuf> {
+    docker_cli().map(|path| podman::alias(&path).unwrap_or(path)).or_else(|| {
         // Preserve the direct Engine API for configured connections.
-        let configured = |key| ide_core::process::host_var_os(key).is_some_and(|s| !s.is_empty());
-        if *endpoint != DockerEndpoint::Default || configured("DOCKER_HOST") || configured("DOCKER_CONTEXT") {
+        if *endpoint != DockerEndpoint::Default || address_set() {
             return None;
         }
         podman::find()
-    });
-    ResolvedEndpoint { endpoint, cli }
+    })
+}
+
+fn explicit_cli() -> Option<PathBuf> {
+    std::env::var_os("OPENIDEA_DOCKER").map(PathBuf::from).filter(|p| p.is_file())
 }
 
 /// Locates the docker executable. GUI apps on macOS start with a minimal `PATH`, so
 /// the login/reloaded `PATH` and usual install locations are probed after the lookup.
 /// Only a found path is cached, so installing Docker while the backend runs is picked up.
 fn docker_cli() -> Option<PathBuf> {
-    if let Some(explicit) = std::env::var_os("OPENIDEA_DOCKER").map(PathBuf::from).filter(|p| p.is_file()) {
+    if let Some(explicit) = explicit_cli() {
         return Some(explicit);
     }
     static DOCKER: OnceLock<PathBuf> = OnceLock::new();
@@ -110,11 +148,16 @@ fn docker_cli() -> Option<PathBuf> {
 
 /// Environment for docker command lines a run configuration launches: the endpoint's
 /// variables plus a `PATH` that starts with docker's directory (GUI apps on macOS
-/// lack the usual install locations), so `docker` / `docker compose` resolve.
-pub fn run_env(ep: &DockerEndpoint) -> std::collections::BTreeMap<String, String> {
+/// lack the usual install locations), so `docker` / `docker compose` resolve. Podman and the
+/// engine chosen in Settings are also named by their path. An error only when that one cannot be used.
+pub fn run_env(ep: &DockerEndpoint) -> IdeResult<std::collections::BTreeMap<String, String>> {
     let mut env = ep.env_vars();
-    let Some(cli) = resolve(ep).cli else { return env };
-    if is_podman(&cli) {
+    let selected = resolve(ep);
+    if let Some(e) = selected.failure {
+        return Err(e);
+    }
+    let Some(cli) = selected.cli else { return Ok(env) };
+    if is_podman(&cli) || (*ep == DockerEndpoint::Default && chosen_kind(&cli).is_some()) {
         env.insert("OPENIDEA_DOCKER".into(), cli.to_string_lossy().into_owned());
     }
     if let Some(dir) = cli.parent() {
@@ -125,32 +168,32 @@ pub fn run_env(ep: &DockerEndpoint) -> std::collections::BTreeMap<String, String
             env.insert("PATH".into(), path.to_string_lossy().into_owned());
         }
     }
-    env
+    Ok(env)
 }
 
 /// The selected CLI and whether a dev container can bind-mount this workspace.
 pub fn devcontainer_cli() -> IdeResult<(PathBuf, bool)> {
     let backend = resolve(&DockerEndpoint::Default);
     let local = is_local(&backend)?;
-    Ok((backend.cli.ok_or_else(missing_cli)?, local))
+    Ok((backend.cli()?.to_owned(), local))
 }
 
 /// The CLI required for a run or a dev container.
 pub fn binary(ep: &DockerEndpoint) -> IdeResult<PathBuf> {
-    resolve(ep).cli.ok_or_else(missing_cli)
+    resolve(ep).cli().map(Path::to_owned)
 }
 
 fn missing_cli() -> IdeError {
     IdeError::unavailable(match podman::installed() {
         None => "Docker or Podman executable not found on PATH",
         Some(_) => {
-            "docker executable not found. Podman is installed, but the chosen connection, DOCKER_HOST, DOCKER_CONTEXT or a Docker socket comes first. Set OPENIDEA_DOCKER to Podman's full path to use it here"
+            "docker executable not found. Podman is installed, but the chosen connection, DOCKER_HOST, DOCKER_CONTEXT or a Docker socket comes first. To use Podman, choose it in Settings › Docker, with the Docker CLI default connection"
         }
     })
 }
 
 fn command(ep: &ResolvedEndpoint<'_>, args: &[&str]) -> IdeResult<Command> {
-    let cli = ep.cli.as_deref().ok_or_else(missing_cli)?;
+    let cli = ep.cli()?;
     let mut cmd = Command::new(cli);
     ep.apply(&mut cmd);
     let template = if is_podman(cli) { podman::template(args) } else { None };
@@ -202,8 +245,12 @@ pub fn availability(ep: &DockerEndpoint) -> DockerAvailability {
 fn availability_for(ep: &ResolvedEndpoint<'_>) -> DockerAvailability {
     if ep.cli.is_none()
         && let Some(available) = engine::availability(ep, Duration::from_secs(15))
+        && ep.settles(&available)
     {
         return available;
+    }
+    if let Some(e) = &ep.failure {
+        return DockerAvailability::Unusable { message: e.message.clone() };
     }
     let Ok(cmd) = command(ep, &["version", "--format", "{{json .}}"]) else {
         return DockerAvailability::NotInstalled;
@@ -219,6 +266,7 @@ pub fn snapshot(ep: &DockerEndpoint) -> DockerSnapshot {
     let ep = &resolve(ep);
     if ep.cli.is_none()
         && let Some(listed) = engine::snapshot(ep, QUICK)
+        && ep.settles(&listed.availability)
     {
         return listed;
     }
@@ -1053,7 +1101,8 @@ fn context_host(ep: &ResolvedEndpoint<'_>, name: Option<&str>) -> IdeResult<Stri
     let mut args = vec!["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"];
     args.extend(name);
     // Inspect by name without adding a global --context flag to the command.
-    let default = ResolvedEndpoint { endpoint: &DockerEndpoint::Default, cli: ep.cli.clone() };
+    let default =
+        ResolvedEndpoint { endpoint: &DockerEndpoint::Default, cli: ep.cli.clone(), failure: ep.failure.clone() };
     Ok(run(&default, &args, QUICK)?.trim().to_owned())
 }
 

@@ -41,6 +41,7 @@ import {
   kindLabel,
   moduleSuffixes,
 } from "./configs";
+import { configuredBrowserFor } from "./browserField";
 import { openUrl } from "./navigate";
 import { showApplicationUpdate } from "./applicationUpdate";
 import { isUpdatable } from "./updatePolicies";
@@ -665,7 +666,7 @@ async function startAll(kind: string, restart: boolean, folder?: string, debug =
 }
 
 function browserActions(sessions: readonly ServiceSession[]): ServiceItemAction[] {
-  const urls = new Map<string, string>();
+  const urls = new Map<string, { name: string; browser?: string }>();
   for (const s of sessions) {
     if (!liveServiceSession(s)) continue;
     const port = (s.run && isLive(s.run) ? s.run.httpPort : undefined) ?? serviceDebugger(s)?.httpPort;
@@ -674,8 +675,9 @@ function browserActions(sessions: readonly ServiceSession[]): ServiceItemAction[
     const path = (s.run && isLive(s.run) ? s.run.httpPath : undefined) ?? serviceDebugger(s)?.httpPath ?? "";
     const url =
       s.config.kind === "tomcat" ? tomcatBrowserUrl(s.config) : `http://localhost:${port}${path ? `${path}/` : ""}`;
-    urls.set(url, s.config.name);
+    urls.set(url, { name: s.config.name, browser: configuredBrowserFor(s.config) });
   }
+  const launch = (url: string, browser?: string) => void (browser ? openUrl(url, { browser }) : openUrl(url));
   return [
     {
       id: "open-browser",
@@ -683,15 +685,18 @@ function browserActions(sessions: readonly ServiceSession[]): ServiceItemAction[
       icon: "web",
       disabled: !urls.size,
       run: () => {
-        if (urls.size === 1) return void openUrl(urls.keys().next().value!);
+        if (urls.size === 1) {
+          const [url, entry] = urls.entries().next().value!;
+          return launch(url, entry.browser);
+        }
         if (!urls.size) return;
         showContextMenu(
           { x: window.innerWidth / 2, y: window.innerHeight / 2 },
-          [...urls].map(([url, name]) => ({
-            label: `${name} — ${url}`,
+          [...urls].map(([url, entry]) => ({
+            label: `${entry.name} — ${url}`,
             verbatim: true,
             icon: "web",
-            run: () => void openUrl(url),
+            run: () => launch(url, entry.browser),
           })),
         );
       },

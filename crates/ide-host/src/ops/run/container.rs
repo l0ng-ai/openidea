@@ -72,7 +72,7 @@ pub(super) async fn prepare(
                 root: &root,
                 container_root: &container_root,
                 docker: &docker.to_string_lossy(),
-                endpoint_env: &ide_docker::run_env(&endpoint),
+                endpoint_env: &ide_docker::run_env(&endpoint)?,
                 file_env: &file_env,
                 service_env: &service_env,
                 service_ports: &service_ports,
@@ -359,7 +359,7 @@ impl PhpContainer {
             root: root.to_path_buf(),
             container_root,
             docker,
-            env: ide_docker::run_env(&endpoint),
+            env: ide_docker::run_env(&endpoint)?,
             mounts,
             user: user(root, target),
         })

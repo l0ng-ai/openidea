@@ -280,6 +280,16 @@ describe("scriptToCells", () => {
     expect(scriptToCells('# %%\n"""\n# doc\n"""')).toEqual([{ cellType: "code", source: '"""\n# doc\n"""' }]);
   });
 
+  it("keeps markers inside a multiline string after a continued != comparison", () => {
+    const source = 'changed = (text\n           != """before\n# %% [markdown]\nafter""")';
+    const cells = [
+      { cellType: "code", source },
+      { cellType: "code", source: "print(changed)" },
+    ];
+    expect(scriptToCells(`${source}\n# %%\nprint(changed)`)).toEqual(cells);
+    expect(scriptToCells(notebookToScript(cells))).toEqual(cells);
+  });
+
   it("keeps a cell marker inside a string as code", () => {
     for (const source of [
       'text = """\n# %%\nx = 1\n"""\nprint(text)',

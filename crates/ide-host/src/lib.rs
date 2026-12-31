@@ -431,6 +431,7 @@ impl Host {
         ide_core::process::set_auto_proxy(ide_http::child_proxy_url);
         host.apply_added_jdks();
         host.apply_git_executable();
+        ide_docker::start(&host.global_settings.read_effective(|s| s.docker.clone()));
         // Before any project starts jdtls; the deleting itself can take a while.
         let unused = ide_sdk::jdtls_workspaces::take_unused(
             &host.local_data_dir,

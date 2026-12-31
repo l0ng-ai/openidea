@@ -1159,7 +1159,7 @@ fn a_new_process_counts_its_tokens_from_zero() {
     let mut t = Translator::new("s", PathBuf::from("/w"), true);
     let mut used = |process: bool, input: u32| {
         if process {
-            t.new_process();
+            t.new_process([0; 3]);
         }
         let out = t.on_result(&json!({"modelUsage": {"x": {"inputTokens": input, "outputTokens": 1}}}));
         tokens_of_update(&out.last().unwrap().update).0
@@ -1172,6 +1172,42 @@ fn a_new_process_counts_its_tokens_from_zero() {
     assert!(
         t.on_result(&json!({"total_cost_usd": 0.5})).iter().all(|u| u.update["sessionUpdate"] != crate::TOKENS_UPDATE)
     );
+}
+
+/// A session used in a terminal and closed there: the resumed process counts on from the totals
+/// it saved, and only what is new belongs to the turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_resumed_from_a_terminal_counts_only_its_new_tokens() {
+    let saved = json!({"claude-haiku-5-5": {"inputTokens": 100_000, "cacheReadInputTokens": 2_000_000,
+        "cacheCreationInputTokens": 900_000, "outputTokens": 5_000}});
+    let mut process = load_fixture("resume").remove(1);
+    for frame in &mut process {
+        if let Frame::Cli(msg) = frame
+            && let Some(used) = msg.pointer_mut("/modelUsage/claude-haiku-5-5")
+        {
+            for (key, before) in saved["claude-haiku-5-5"].as_object().unwrap() {
+                used[key] = json!(used[key].as_u64().unwrap() + before.as_u64().unwrap());
+            }
+        }
+    }
+    let cli = replay_cli(vec![process]);
+    let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let cwd = std::fs::canonicalize(cwd.path()).unwrap();
+    let dir = config.path().join("projects").join(history::escape(&cwd));
+    std::fs::create_dir_all(&dir).unwrap();
+    let transcript = std::fs::read_to_string(Path::new(FIXTURES).join("resume.transcript.jsonl")).unwrap();
+    let totals = json!({"type": "cost-state", "sessionId": "root", "modelUsage": saved});
+    std::fs::write(dir.join("root.jsonl"), format!("{}\n{totals}\n", transcript.trim_end())).unwrap();
+
+    let h = Harness::connect(cli.clone(), config.path().into(), config.path().join("p"), cwd, Vec::new()).await;
+    h.request("session/load", json!({"sessionId": "root", "cwd": h.cwd, "mcpServers": []})).await.unwrap();
+    h.prompt("root", "Which word did I ask you to remember? Reply with just the word.").await.unwrap();
+    h.settle().await;
+
+    assert!(cli.errors.lock().is_empty(), "{:?}", cli.errors.lock());
+    // The same turn as in `replay_resume`.
+    let tokens: Vec<_> = h.updates("root", crate::TOKENS_UPDATE).iter().map(tokens_of_update).collect();
+    assert_eq!(tokens, [(30252, 15445, 6)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
