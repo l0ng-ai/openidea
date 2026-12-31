@@ -1949,6 +1949,7 @@ fn web_ls_follows_the_primary_and_respects_existing_settings() {
     use crate::apply::{language_servers, with_custom_servers};
     let mut langs = ide_language::LanguageRegistry::load(None).unwrap().all();
     let mut settings = Settings::default();
+    let root = tempfile::tempdir().unwrap();
     for lang in &langs {
         let id = lang.id.as_str();
         let primary = match id {
@@ -1960,7 +1961,7 @@ fn web_ls_follows_the_primary_and_respects_existing_settings() {
             "astro" => "astro-ls",
             _ => continue,
         };
-        let servers = language_servers(id, &lang.language_servers, &settings);
+        let servers = language_servers(id, &lang.language_servers, &settings, root.path());
         let i = servers.iter().position(|s| s.name == primary).unwrap();
         let web = &servers[i + 1];
         assert_eq!(web.name, "web-ls", "{id}");
@@ -1974,7 +1975,10 @@ fn web_ls_follows_the_primary_and_respects_existing_settings() {
     with_custom_servers(&mut langs, &settings);
     let names = |id: &str, settings: &Settings| {
         let lang = langs.iter().find(|l| l.id.as_str() == id).unwrap();
-        language_servers(id, &lang.language_servers, settings).into_iter().map(|s| s.name).collect::<Vec<_>>()
+        language_servers(id, &lang.language_servers, settings, root.path())
+            .into_iter()
+            .map(|s| s.name)
+            .collect::<Vec<_>>()
     };
     assert!(!names("typescript", &settings).iter().any(|n| n == "web-ls"));
     assert_eq!(names("vue", &settings).iter().filter(|n| *n == "web-ls").count(), 1);
