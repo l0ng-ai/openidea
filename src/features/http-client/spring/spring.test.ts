@@ -433,6 +433,25 @@ describe("server address", () => {
     expect(hostFromConfig([props])).toBe("http://localhost:9090/shop");
   });
 
+  it("decodes escaped server properties as written by Properties.store", () => {
+    const props = parseProperties(String.raw`server.port=9191
+server.servlet.context-path=/api\:v2/\u5546\u5E97`);
+    expect(hostFromConfig([props])).toBe("http://localhost:9191/api:v2/商店");
+  });
+
+  it("compares decoded keys and decodes each properties value only once", () => {
+    const props = parseProperties(String.raw`server.port=8081
+server.\u0070ort=\u0039\u0030\u0030\u0031
+server.servlet.context-path=/v1\\u0032`);
+    expect(hostFromConfig([props])).toBe("http://localhost:9001/v1\\u0032");
+  });
+
+  it("keeps malformed escapes and decoded line breaks out of request URLs", () => {
+    for (const path of ["/bad\\u00", "/one\\ntwo", "/one\\u000dtwo"]) {
+      expect(hostFromConfig([parseProperties("server.servlet.context-path=" + path)])).toBe("http://localhost:8080");
+    }
+  });
+
   it("uses the last value of a repeated property within its document", () => {
     const file =
       "server.port=8000\n# changed\nserver.port: 9090\nserver.servlet.context-path=/old\nserver.servlet.context-path=";
