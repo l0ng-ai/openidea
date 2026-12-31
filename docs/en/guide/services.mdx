@@ -168,6 +168,16 @@ The **Options** page under Deployment has:
 | **Delete remote files when local are deleted**               | off                                                         |
 | **Preserve files timestamps**                                | on                                                          |
 
+To leave out files by path, add `.openidea/deployignore` to the project. It uses the syntax of `.gitignore`, with paths relative to the project root, and can be shared in version control:
+
+```text
+/storage/logs/
+*.map
+!public/app.map
+```
+
+Uploads, downloads, synchronization and remote deletion leave the matching files alone, and a remote folder that holds one is not deleted. The rules apply in addition to **Exclude items by name** and **Excluded Paths**. `.gitignore` itself is not read for them.
+
 **Always** also uploads files that other programs change in the project, such as a Git checkout; excluded and Git-ignored files are left out. Automatic upload runs only in trusted projects. Failed automatic transfers are reported; successful ones are silent.
 
 ### Transfer files

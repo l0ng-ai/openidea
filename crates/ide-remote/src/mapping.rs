@@ -231,12 +231,14 @@ impl Excludes {
         }
     }
 
+    /// Adds the rules of the project's `.openidea/deployignore` (`.gitignore` syntax).
     pub fn with_project(mut self, root: &Path) -> Self {
         let file = root.join(".openidea/deployignore");
         let mut builder = ignore::gitignore::GitignoreBuilder::new("");
-        match std::fs::read_to_string(&file) {
-            Ok(text) => {
-                for line in text.lines() {
+        match std::fs::read(&file) {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                for line in text.trim_start_matches('\u{feff}').lines() {
                     if let Err(e) = builder.add_line(None, line) {
                         tracing::warn!("deployment ignore rule: {e}");
                     }

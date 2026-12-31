@@ -619,3 +619,24 @@ async fn deployment_ignore_protects_remote_only_directories_and_their_parents() 
     assert_eq!(report.skipped, 2);
     assert_eq!(std::fs::read_to_string(cached).unwrap(), "keep");
 }
+
+#[tokio::test]
+async fn deployment_ignore_paths_start_at_the_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    let target = tmp.path().join("mounted");
+    let mut settings = settings(&target);
+    settings.deployment.servers[0].mappings[0].local = "src".into();
+    let service = service(tmp.path());
+    for file in ["src/app.txt", "src/logs/today.txt", "src/deep/logs/kept.txt", ".openidea/deployignore"] {
+        std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        std::fs::write(root.join(file), "x").unwrap();
+    }
+    // The mapping starts at `src`, the rules don't.
+    std::fs::write(root.join(".openidea/deployignore"), "\u{feff}/src/logs/\n/deep/\n").unwrap();
+    let mut progress = |_: &str, _: usize, _: usize| {};
+    let paths = [root.join("src")];
+    service.upload(&settings, &root, Some("local"), &paths, CancellationToken::new(), &mut progress).await.unwrap();
+    assert!(target.join("app/app.txt").exists() && target.join("app/deep/logs/kept.txt").exists());
+    assert!(!target.join("app/logs").exists());
+}

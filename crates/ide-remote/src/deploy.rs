@@ -47,11 +47,14 @@ pub fn coverage(settings: &ide_core::settings::Settings, root: &Path, paths: &[P
         .collect()
 }
 
+/// Whether `.openidea/deployignore` covers `local`: by its path in the project, as in a `.gitignore`
+/// at the project root, and for a mapped folder outside the project by its path in that folder.
 fn ignored(map: &Mappings, exclude: &Excludes, local: &Path, is_dir: bool) -> bool {
     exclude.has_rules()
-        && map
-            .local_root(local)
-            .and_then(|root| local.strip_prefix(root).ok())
+        && local
+            .strip_prefix(map.project_root())
+            .ok()
+            .or_else(|| local.strip_prefix(map.local_root(local)?).ok())
             .is_some_and(|rel| exclude.ignored(rel, is_dir))
 }
 
