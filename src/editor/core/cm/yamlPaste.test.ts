@@ -109,6 +109,11 @@ describe("pasting a key sequence into YAML", () => {
     expect(await pasted(before, "server.ssl.enabled")).toBe(after);
   });
 
+  it("inserts a sibling after whitespace-only content in a block scalar", async () => {
+    const doc = "server:\n  message: >-\n    hello\n    \u00a0\n";
+    expect(await pasted(doc + "~", "server.port")).toBe(doc + "  port:~\n");
+  });
+
   it("moves to the last key when every key exists", async () => {
     const doc = "server:\n  ssl:\n    enabled: true\nb: 2\n";
     expect(await pasted(`${doc}|`, "server.ssl.enabled")).toBe("server:\n  ssl:\n    enabled:| true\nb: 2\n");
