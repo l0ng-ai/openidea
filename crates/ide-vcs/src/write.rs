@@ -539,6 +539,38 @@ pub(crate) fn restore_unstaged(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
     run_paths(r, &["restore", "--worktree"], &rel)
 }
 
+pub(crate) fn restore_revision(r: &Repo, paths: &[PathBuf], rev: &str) -> IdeResult<()> {
+    let repo = r.gix()?;
+    let tree =
+        crate::repo::tree_of(&repo, rev)?.ok_or_else(|| IdeError::not_found(format!("unknown revision {rev}")))?;
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        let rel = r.given_rel_path(path)?;
+        // A directory pathspec would restore the whole subtree. Pin the validated tree
+        // even if a branch moves between this check and the checkout.
+        let entry = tree.lookup_entry_by_path(Path::new(&rel)).map_err(gx)?;
+        if !entry.is_some_and(|e| e.mode().is_blob_or_symlink()) {
+            return Err(IdeError::invalid(format!("No file to restore at {rev}: {rel}")));
+        }
+        // Git can remove an obstructing directory or parent file during checkout.
+        let mut dest = r.root().to_path_buf();
+        let mut parts = Path::new(&rel).components().peekable();
+        while let Some(part) = parts.next() {
+            dest.push(part);
+            match dest.symlink_metadata() {
+                Ok(m) if parts.peek().is_some() && m.is_dir() => {}
+                Ok(m) if parts.peek().is_none() && (m.is_file() || m.is_symlink()) => {}
+                Ok(_) => return Err(IdeError::invalid(format!("Cannot restore over {}", dest.display()))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        files.push(rel);
+    }
+    let source = format!("--source={}", tree.id);
+    run_paths(r, &["restore", "--worktree", "--overlay", &source], &files)
+}
+
 pub(crate) fn unstage(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
     let rel = case_rename::with_both_names(r, r.rel_paths(paths)?)?;
     if r.has_head()? {

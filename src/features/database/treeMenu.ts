@@ -306,6 +306,12 @@ export function nodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
   return plugins.length ? [...builtin, sep, ...plugins] : builtin;
 }
 
+const virtualKeyItems = (n: DbNode): MenuItem[] => [
+  act("db.goToReferencedTable", n),
+  sep,
+  act("db.drop", n, { label: "Remove Virtual Foreign Key…" }),
+];
+
 function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): MenuItem[] {
   if (!n) return [{ label: "New", icon: "plus", submenu: newMenu() }];
   if (n.kind === "workspace")
@@ -342,6 +348,7 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
   });
   const copyRef = act("db.copyReference", n);
   const readOnly = !!sourceById(id)?.readOnly;
+  const newVirtualKey = act("db.newVirtualForeignKey", n, { label: "Virtual Foreign Key…" });
   const drop = act("db.drop", n, { disabled: !o || fixed || !canDrop(driver, o) || readOnly });
   const newSchema = newSchemaTarget(n) ? [act("db.newSchema", n, { disabled: readOnly })] : [];
   const navigation = (extra: MenuItem[] = []): MenuItem => ({
@@ -359,7 +366,9 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
 
   if (driver === "jdbc" && n.kind !== "source" && n.kind !== "sourceFolder") {
     return [
+      ...(n.kind === "foreignKey" && n.virtual ? virtualKeyItems(n) : []),
       newConsole,
+      ...(n.kind === "table" || n.kind === "column" ? [{ label: "New", icon: "plus", submenu: [newVirtualKey] }] : []),
       ...(t ? [act("db.editData", n)] : []),
       refresh,
       { label: "Copy/Paste", submenu: [copyRef] },
@@ -475,6 +484,7 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
             sep,
             act("db.newColumn", n, { disabled: view || fixed || !canModifyTable(driver) }),
             act("db.newTable", n),
+            newVirtualKey,
           ],
         },
         act("db.modifyTable", n, {
@@ -519,11 +529,9 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
         sep,
         drop,
       ];
-    case "foreignKey": {
-      // The table's DDL does not name a virtual key.
-      const ddl = n.virtual ? [] : [act("db.goToDdl", n)];
-      return [refresh, sep, { label: "Navigation", submenu: [act("db.goToReferencedTable", n), ...ddl] }];
-    }
+    case "foreignKey":
+      if (n.virtual) return [refresh, sep, ...virtualKeyItems(n)];
+      return [refresh, sep, { label: "Navigation", submenu: [act("db.goToReferencedTable", n), act("db.goToDdl", n)] }];
     case "routine":
     case "package":
     case "sequence":

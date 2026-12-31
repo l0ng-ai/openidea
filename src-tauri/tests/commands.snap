@@ -1280,6 +1280,7 @@ vcs_remove_worktree                          trusted            project_host bin
 vcs_rename_branch                            trusted            project_host bindings async
 vcs_restore_branch                           trusted            project_host bindings async
 vcs_restore_head                             trusted            project_host bindings async
+vcs_restore_revision                         trusted            project_host bindings async
 vcs_restore_tag                              trusted            project_host bindings async
 vcs_restore_unstaged                         trusted            project_host bindings async
 vcs_revert_resolved                          trusted            project_host bindings async

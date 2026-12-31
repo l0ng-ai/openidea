@@ -168,6 +168,8 @@ export interface GridProps {
   onHorizontalScroll?: (left: number) => void;
   /** Fired when the user scrolls near the bottom of the grid (partial preview auto-loading). */
   onReachEnd?: () => void;
+  /** Empty height after the last row, for a control that floats over the bottom of the grid (`useFloatingPager`). */
+  endRoom?: number;
   "aria-label"?: string;
 }
 
@@ -511,6 +513,7 @@ export function Grid(props: GridProps) {
     onSelectionChange?.(sel ? { ...norm(sel), lead: { row: sel.r1, col: sel.c1 }, rows: sel.rows } : null);
   }, [sel, onSelectionChange]);
 
+  const endRoom = props.endRoom ?? 0;
   const virtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => scrollRef.current,
@@ -518,7 +521,8 @@ export function Grid(props: GridProps) {
     overscan: 12,
     // Rows are drawn one header row lower than the virtualizer places them, and a horizontal
     // scrollbar takes the bottom of the viewport: keep a revealed row clear of both.
-    scrollPaddingEnd: rowH + (scrollRef.current ? scrollRef.current.offsetHeight - scrollRef.current.clientHeight : 0),
+    scrollPaddingEnd:
+      rowH + endRoom + (scrollRef.current ? scrollRef.current.offsetHeight - scrollRef.current.clientHeight : 0),
   });
   useLayoutEffect(() => {
     virtualizer.measure();
@@ -763,6 +767,8 @@ export function Grid(props: GridProps) {
     const text = displayedCell(cell, liveCols[col]!.type, props.driver) ?? "";
     // JSON cells (type or content) edit in the JSON value editor when the dialog opens (#2333).
     const json = isJsonValue(liveCols[col]?.type ?? "", cell);
+    // A row drawn partly under a floating pager is edited clear of it.
+    virtualizer.scrollToIndex(row, { align: "auto" });
     setEditing({
       row,
       col,
@@ -1072,6 +1078,20 @@ export function Grid(props: GridProps) {
       });
       return;
     }
+    if (props.onPasteRows && rows.length === 1 && rows[0]!.length === 1) {
+      // A scalar fills the selection. Ctrl-selected whole rows may start before the lead block.
+      const scalar = rows[0]![0]!;
+      const batches = new Map<number, GridEditRow[]>();
+      for (const { r, left: start, right: end } of editableRows()) {
+        const values = columns.slice(start, end + 1).map((column) => writtenCell(scalar, column.type, props.driver));
+        const batch = batches.get(start) ?? [];
+        batch.push({ row: r, values });
+        batches.set(start, batch);
+      }
+      if (batches.size) notifications().expire?.("db-grid-paste-width");
+      for (const [start, batch] of batches) props.onPasteRows(start, batch);
+      return;
+    }
     let bottom = top;
     let right = left;
     const batch: GridEditRow[] = [];
@@ -1369,7 +1389,10 @@ export function Grid(props: GridProps) {
           />
         </Dialog>
       )}
-      <div className={styles.gridInner} style={{ width: totalWidth, height: virtualizer.getTotalSize() + rowH }}>
+      <div
+        className={styles.gridInner}
+        style={{ width: totalWidth, height: virtualizer.getTotalSize() + rowH + endRoom }}
+      >
         <div
           className={clsx(styles.gridRow, styles.gridHeader)}
           style={{ gridTemplateColumns: template, height: rowH }}

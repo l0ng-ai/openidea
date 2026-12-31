@@ -34,6 +34,7 @@ import {
 } from "@/ui";
 import { parseSourceUrl, sourceLabel, splitTarget } from "./model";
 import { columnIcon, nodeTarget, schemaObjectOf, tableOf, type DbNode } from "./nodes";
+import { VirtualKeyDialog } from "./VirtualKeyDialog";
 import {
   alterTableSql,
   canAlterColumn,
@@ -2260,6 +2261,16 @@ export function ObjectDialogs() {
           table={dialog.table}
           focusColumn={dialog.focusColumn}
           addColumn={dialog.addColumn}
+        />
+      );
+    case "virtualKey":
+      return (
+        <VirtualKeyDialog
+          key={JSON.stringify([dialog.id, dialog.schema, dialog.table, dialog.column])}
+          id={dialog.id}
+          schema={dialog.schema}
+          table={dialog.table}
+          column={dialog.column}
         />
       );
     case "sourceUrl":

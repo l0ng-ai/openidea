@@ -665,8 +665,12 @@ impl WorkingCopy {
             }
 
             let scope_canon = ide_core::canonicalize(scope).unwrap_or_else(|_| scope.to_path_buf());
-            let status_out =
-                self.run(&[args(["status", "--no-ignore", "--xml", "--"]), vec![target(scope)]].concat())?;
+            let mut status = args(["status", "--no-ignore", "--xml"]);
+            if !opts.include_externals {
+                status.push("--ignore-externals".into());
+            }
+            status.extend(["--".into(), target(scope)]);
+            let status_out = self.run(&status)?;
             let mut link_cache = self.link_cache();
             let mut targets_to_delete: Vec<PathBuf> = xml::status(&status_out)?
                 .into_iter()

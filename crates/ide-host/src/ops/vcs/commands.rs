@@ -1591,6 +1591,16 @@ pub async fn vcs_discard(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeR
 }
 
 #[command(trust = trusted)]
+pub async fn vcs_restore_revision(host: &Host, window: &str, paths: Vec<PathBuf>, rev: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        per_repo(&project, &paths, Some("Get from Revision"), |repo, paths| repo.restore_revision(paths, &rev))
+    })
+    .await
+}
+
+#[command(trust = trusted)]
 pub async fn vcs_restore_unstaged(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<()> {
     let project = host.project(window)?;
     blocking(move || per_repo(&project, &paths, Some("Rollback"), Repo::restore_unstaged)).await
@@ -4123,6 +4133,7 @@ ide_command::domain!(
     vcs_unshelve,
     vcs_unstage,
     vcs_unstage_ignored_additions,
+    vcs_restore_revision,
     vcs_restore_unstaged,
     vcs_rollback_submodules,
     vcs_worktree_include,

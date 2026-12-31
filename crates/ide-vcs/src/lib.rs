@@ -2114,6 +2114,11 @@ impl Repo {
         let _scope = self.execution_scope();
         write::restore_unstaged(self, paths)
     }
+    /// Checks out files from a revision into the worktree, leaving the index unchanged.
+    pub fn restore_revision(&self, paths: &[PathBuf], rev: &str) -> IdeResult<()> {
+        let _scope = self.execution_scope();
+        write::restore_revision(self, paths, rev)
+    }
     /// Applies a unified-diff patch to the index (partial staging of hunks/lines).
     /// Zero-context patches (see [`build_partial_patch`]) are accepted.
     pub fn stage_patch<E: Into<TextEncoding>>(

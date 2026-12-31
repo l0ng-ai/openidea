@@ -764,6 +764,25 @@ describe("editable result grid", () => {
     expect(screen.getByRole("button", { name: "Submit" }).hasAttribute("disabled")).toBe(false);
   });
 
+  it("fills editable cells without changing computed columns or submitting", async () => {
+    show(
+      "SELECT id, length(name) AS size, name FROM users",
+      [{ name: "id" }, { name: "size" }, { name: "name" }],
+      [
+        ["1", "3", "Ann"],
+        ["2", "3", "Bob"],
+      ],
+    );
+    await act(async () => render(<ResultsView />));
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[1]!, { button: 0 });
+    fireEvent.mouseEnter(cells[5]!);
+    fireEvent.mouseUp(window);
+    fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => "Ada" } });
+    expect(cells.map((cell) => cell.textContent)).toEqual(["1", "3", "Ada", "2", "3", "Ada"]);
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+  });
+
   it("keeps an aliased column read-only while the plain ones stay editable", async () => {
     show("SELECT id, name AS n FROM users", [{ name: "id" }, { name: "n" }], [["1", "Ann"]]);
     await act(async () => render(<ResultsView />));
@@ -2843,6 +2862,31 @@ describe("All rows", () => {
     await act(async () => render(<ResultsView />));
     expect(screen.getByText("1-1 loaded")).toBeVisible();
     expect(screen.queryByText("1-1 of 1")).toBeNull();
+  });
+
+  it("groups the digits of the pager's range, total and page sizes", async () => {
+    backend.driver = "postgres";
+    const tab = show(
+      "SELECT n FROM audit_numbers ORDER BY n",
+      [{ name: "n" }],
+      Array.from({ length: 10 }, (_, i) => [String(1231 + i)]),
+    );
+    tab.page = 123;
+    tab.pageSize = 10;
+    tab.total = 6210;
+    tab.outcome.result!.hasMore = true;
+
+    await act(async () => render(<ResultsView />));
+
+    expect(screen.getByText("1,231-1,240 of 6,210")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "10",
+      "100",
+      "500",
+      "1,000",
+      "All",
+    ]);
   });
 
   it("offers All in the result pager, shows 1-N of N and disables paging", async () => {
