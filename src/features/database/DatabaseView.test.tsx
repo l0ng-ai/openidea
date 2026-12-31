@@ -1874,7 +1874,7 @@ describe("details, query files and virtual objects", () => {
     vi.restoreAllMocks();
   });
 
-  it("lists virtual foreign keys after the keys, and can go to their table but not drop them", async () => {
+  it("lists virtual foreign keys after the keys, and can go to their table or remove them", async () => {
     useDatabase.setState({
       treeExpanded: new Set([...useDatabase.getState().treeExpanded, `${items}/virtualForeignKeys`]),
     });
@@ -1887,13 +1887,13 @@ describe("details, query files and virtual objects", () => {
       "routines3",
     ]);
     fireEvent.mouseDown(tree().getByText("foreign-key #1"), { button: 0 });
-    await act(() => executeAction("db.drop"));
-    expect(useDatabase.getState().dialog).toBeNull();
     const menu = nodeMenu(useDatabase.getState().selectedNode);
     expect(menu.flatMap((item) => ("submenu" in item ? item.submenu! : [item]))).toMatchObject([
       { action: "db.refresh" },
       { kind: "separator" },
       { action: "db.goToReferencedTable" },
+      { kind: "separator" },
+      { action: "db.drop", label: "Remove Virtual Foreign Key…" },
     ]);
 
     await act(() => executeAction("db.showVirtualObjects"));

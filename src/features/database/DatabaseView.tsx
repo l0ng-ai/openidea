@@ -10,7 +10,15 @@
  */
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { DataSource, DbDatabases, DbServerObject, DbServerObjectKind, DbTableDetails } from "@/platform/ipc";
+import clsx from "clsx";
+import type {
+  DataSource,
+  DbDatabases,
+  DbForeignKey,
+  DbServerObject,
+  DbServerObjectKind,
+  DbTableDetails,
+} from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
 import { formatClock, formatDateTime } from "@/platform/dateFormat";
 import { shortcutLabel } from "@/platform/keymap";
@@ -107,7 +115,7 @@ import {
   readsTableElements,
   serverObjectKinds,
 } from "./viewOptions";
-import { declaredKeys, virtualKeysOf } from "./virtualKeys";
+import { listedVirtualKeys } from "./virtualKeys";
 import styles from "./Database.module.css";
 import { formatMessage, tx, useI18n, useTx } from "@/platform/i18n";
 import { databaseRequest } from "./requests";
@@ -199,6 +207,8 @@ function extraRows<T>(key: string, l: Loaded<T> | undefined, map: (v: T) => Node
 }
 
 const primaryKey = (d: DbTableDetails) => d.columns.filter((c) => c.primaryKey).map((c) => c.name);
+
+const relationText = (k: DbForeignKey) => `(${k.columns.join(", ")}) → ${k.refTable} (${k.refColumns.join(", ")})`;
 
 /** How many members the details of a table list in `g`. */
 function groupSize(d: DbTableDetails, g: Exclude<Group, "partitions" | "virtualForeignKeys">): number {
@@ -471,7 +481,7 @@ export function DatabaseView() {
 
   const virtualKeys = (n: { id: string; schema: string; catalog?: string }, table: string, d: DbTableDetails) =>
     // They are declared for the databases of a connection, not for a DuckDB catalog.
-    st.showVirtualObjects && n.catalog === undefined ? virtualKeysOf(n.schema, table, d, declaredKeys(n.id)) : [];
+    st.showVirtualObjects && n.catalog === undefined ? listedVirtualKeys(n.id, n.schema, table, d) : [];
 
   /** How many members `group` of `table` has. Only the partitions need the schema's tables, which can be thousands. */
   const sizeOf = (
@@ -557,7 +567,8 @@ export function DatabaseView() {
       case "group": {
         const d = detailsOf(n.id, n.schema, n.table, n.catalog);
         if (!d) return undefined;
-        const fkCols = new Set(d.foreignKeys.flatMap((k) => k.columns));
+        const used = virtualKeys(n, n.table, d).flatMap((v) => (v.unused ? [] : [v.key]));
+        const fkCols = new Set([...d.foreignKeys, ...used].flatMap((k) => k.columns));
         const at = { id: n.id, schema: n.schema, table: n.table, catalog: n.catalog };
         switch (n.group) {
           case "partitions":
@@ -578,11 +589,11 @@ export function DatabaseView() {
               ...at,
             }));
           case "virtualForeignKeys":
-            return virtualKeys(n, n.table, d).map((fk, i) => ({
+            return virtualKeys(n, n.table, d).map((virtual, i) => ({
               kind: "foreignKey",
               key: `${n.key}/${i}`,
-              fk,
-              virtual: true,
+              fk: virtual.key,
+              virtual,
               ...at,
             }));
           default:
@@ -976,6 +987,8 @@ export function DatabaseView() {
       const comment = commentOf(n);
       return comment || st.commentsInsteadOfDetails ? [columnType(n), comment].filter(Boolean).join(" · ") : undefined;
     }
+    if (n.kind === "foreignKey" && n.virtual)
+      return `${relationText(n.fk)}\n${t(n.virtual.unused ?? "Virtual foreign key: saved with the data source, not in the database.")}`;
     // What the row leaves out.
     if (n.kind !== "table") return st.commentsInsteadOfDetails && hasDetails(n) ? detailsOfNode(n) : undefined;
     const comment = commentOf(n) && n.table.comment?.trim();
@@ -1116,7 +1129,7 @@ export function DatabaseView() {
       case "key":
         return `(${n.columns.join(", ")})`;
       case "foreignKey":
-        return `(${n.fk.columns.join(", ")}) → ${n.fk.refTable} (${n.fk.refColumns.join(", ")})`;
+        return relationText(n.fk);
       case "index":
         return `${n.index.unique ? "unique " : ""}(${n.index.columns.join(", ")})`;
       case "check":
@@ -1188,6 +1201,7 @@ export function DatabaseView() {
 
   const labelClass = (n: Node) => {
     if (n.kind === "message" && n.error) return styles.treeError;
+    if (n.kind === "foreignKey" && n.virtual?.unused) return clsx(styles.keyLabel, styles.unusedKey);
     if (n.kind === "key" || n.kind === "foreignKey") return styles.keyLabel;
     if (isNamespace(n) && n.leftOut) return styles.leftOutLabel;
     if (st.boldSources && (n.kind === "source" || n.kind === "sourceFolder")) return styles.boldLabel;
