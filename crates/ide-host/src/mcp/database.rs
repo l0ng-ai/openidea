@@ -490,7 +490,10 @@ fn execute_sql_query() -> Tool {
         "execute_sql_query",
         "Runs one read-only SQL statement (SELECT, WITH or EXPLAIN) against a data source after the user confirms
 the exact statement. It runs in a driver-enforced read-only session on SQLite, PostgreSQL, MySQL/MariaDB and
-Oracle; other drivers are refused. Multiple statements, writes and DDL are refused. On Oracle, EXPLAIN is
+Oracle; other drivers are refused. For SQL Server, and for MySQL-compatible servers without such a session
+(StarRocks), the user can allow queries in the data source's options (\"Let agents run queries without a verified
+read-only session\"); you can't turn it on. Those run in an ordinary session, are always confirmed, and are
+refused when they contain a keyword that can write (WITH … DELETE, SELECT … INTO). Multiple statements, writes and DDL are refused. On Oracle, EXPLAIN is
 refused (EXPLAIN PLAN writes PLAN_TABLE). On MySQL/MariaDB, executable comments (`/*! … */`, `/*M! … */`) and
 INTO OUTFILE/INTO DUMPFILE are refused, and the connection is pinned to utf8mb4 so the server reads the
 statement exactly as the splitter did. MySQL/MariaDB and MySQL-compatible servers are supported only when
@@ -519,6 +522,11 @@ include the data source URL, host or user.",
     .param(Param::optional("database", ParamType::String, DATABASE_PARAM))
 }
 
+const UNVERIFIED: &str = "The IDE has not verified that this session is read-only. Only the permissions of the \
+     database account keep the statement from changing data.";
+
+const ALLOW_HINT: &str = "The user can allow queries in the data source's options, with an account that can only read";
+
 async fn execute_query(call: Call) -> IdeResult<Output> {
     call.require_trust()?;
     let connection_id = call.str("connectionId")?;
@@ -528,9 +536,16 @@ async fn execute_query(call: Call) -> IdeResult<Output> {
         None => DEFAULT_MAX_ROWS,
     };
     let source = connection(&call, &connection_id)?;
-    if !matches!(source.driver, DbDriver::Sqlite | DbDriver::Postgres | DbDriver::Mysql | DbDriver::Oracle) {
+    let unverified = call.project().db.agent_queries_allowed(&source);
+    if !unverified
+        && !matches!(source.driver, DbDriver::Sqlite | DbDriver::Postgres | DbDriver::Mysql | DbDriver::Oracle)
+    {
+        let hint = match source.driver {
+            DbDriver::SqlServer => format!(". {ALLOW_HINT}"),
+            _ => String::new(),
+        };
         return Err(IdeError::invalid(format!(
-            "{} has no read-only session; execute_sql_query runs on SQLite, PostgreSQL, MySQL/MariaDB and Oracle only",
+            "{} has no read-only session; execute_sql_query runs on SQLite, PostgreSQL, MySQL/MariaDB and Oracle only{hint}",
             source.driver.display_name()
         )));
     }
@@ -564,16 +579,32 @@ async fn execute_query(call: Call) -> IdeResult<Output> {
             return Err(IdeError::invalid("execute_sql_query runs SELECT, WITH and EXPLAIN statements only"));
         }
     }
+    if unverified {
+        ide_db::validate_agent_query(&statement.text, source.driver)?;
+    }
     let (target, chosen) = target(&call, &connection_id, &source).await?;
     let database = chosen.clone().unwrap_or_else(|| database_field(&source));
     let shown = if database.is_empty() { "(default)" } else { database.as_str() };
     let detail = format!("Driver: {}\nDatabase: {shown}\nSQL:\n{}", source.driver.display_name(), statement.text);
-    call.confirm(&format!("SQL on {}", source.name), Some(detail)).await?;
-
-    let token = call.cancel.child_token();
-    let work = call.project().db.execute_read_only_query(&target, &statement.text, max_rows, &token);
-    let mut result =
-        until_stopped(QUERY_TIMEOUT, &call.cancel, &token, work).await.map_err(|e| redact_error(e, &source))?;
+    let subject = format!("SQL on {}", source.name);
+    let (db, token) = (&call.project().db, call.cancel.child_token());
+    let result = if unverified {
+        // Asked for each query, also with "Run tools without confirmation" on.
+        call.confirm_always(&subject, Some(format!("{UNVERIFIED}\n\n{detail}"))).await?;
+        let work = db.execute_agent_query(&target, &statement.text, max_rows, &token);
+        until_stopped(QUERY_TIMEOUT, &call.cancel, &token, work).await
+    } else {
+        call.confirm(&subject, Some(detail)).await?;
+        let work = db.execute_read_only_query(&target, &statement.text, max_rows, &token);
+        until_stopped(QUERY_TIMEOUT, &call.cancel, &token, work).await
+    };
+    let mut result = result.map_err(|e| {
+        let mut e = redact_error(e, &source);
+        if source.driver == DbDriver::Mysql && e.message.contains("read-only session cannot be verified") {
+            e.message = format!("{}. {ALLOW_HINT}", e.message);
+        }
+        e
+    })?;
     result.cap_cells(MAX_CELL_UNITS);
     let row_count = result.rows.len();
     Output::json(json!({

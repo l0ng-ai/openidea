@@ -27,10 +27,12 @@ export function PreviewFind({
   root,
   shown,
   previewOnly,
+  onCloseFocus,
 }: {
   root: RefObject<HTMLDivElement | null>;
   shown: boolean;
   previewOnly: boolean;
+  onCloseFocus?: () => void;
 }) {
   const available = shown;
   const [open, setOpen] = useState(false);
@@ -76,10 +78,14 @@ export function PreviewFind({
     [highlight],
   );
 
-  const close = useCallback((pane: HTMLElement | null) => {
-    setOpen(false);
-    pane?.focus({ preventScroll: true });
-  }, []);
+  const close = useCallback(
+    (pane: HTMLElement | null) => {
+      setOpen(false);
+      if (onCloseFocus) onCloseFocus();
+      else pane?.focus({ preventScroll: true });
+    },
+    [onCloseFocus],
+  );
 
   useEffect(() => {
     if (!available || !open || focusSeq === focusedSeq.current) return;
@@ -95,9 +101,14 @@ export function PreviewFind({
       if (!stroke || pane.closest("[inert]") || useContextKeys.getState().popupOpen) return;
       const target = event.target;
       if (!(target instanceof Node)) return;
-      const inPreview = pane.contains(target) || bar.current?.contains(target);
+      const inFindBar = !!bar.current?.contains(target);
+      const inPreview = pane.contains(target) || inFindBar;
       if (open && inPreview) {
-        if (stroke === "Escape") return "close";
+        if (stroke === "Escape") {
+          // Let nested form fields inside the surface (e.g. code language or math TeX inputs) handle Escape first.
+          if (!inFindBar && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return;
+          return "close";
+        }
         if (matchesFindBinding("find.next", stroke)) return "next";
         if (matchesFindBinding("find.previous", stroke)) return "previous";
       }

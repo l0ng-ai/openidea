@@ -62,6 +62,16 @@ describe("runUpdateBuild", () => {
     expect(useTasks.getState().tasks.find((t) => t.id === "update-build:tomcat-build:demo")?.done).toBe(true);
   });
 
+  it("runs without opening the Run window: its progress lives in the task", async () => {
+    useTasks.setState({ tasks: [] });
+    mocks.startRun.mockImplementationOnce(async (_build, _reuse, _base, opts) => {
+      queueMicrotask(() => opts.onExit(0, false));
+      return { id: "run1", status: "running" };
+    });
+    await runUpdateBuild(build);
+    expect(mocks.startRun).toHaveBeenCalledWith(build, undefined, undefined, expect.objectContaining({ show: false }));
+  });
+
   it("stops a build cancelled while its run session is starting", async () => {
     useTasks.setState({ tasks: [] });
     mocks.startRun.mockImplementationOnce(async (_build, _reuse, _base, opts) => {

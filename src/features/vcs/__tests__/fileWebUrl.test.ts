@@ -34,6 +34,15 @@ describe("remoteHosting", () => {
 });
 
 describe("fileWebUrl", () => {
+  it.each([
+    ["git@[2001:db8::10]:team/repo.git", "https://[2001:db8::10]"],
+    ["ssh://git@[2001:db8::10]:2222/team/repo.git", "https://[2001:db8::10]"],
+    ["https://[2001:db8::10]:8443/team/repo.git", "https://[2001:db8::10]:8443"],
+  ])("keeps the IPv6 host and only the web port of %s", (url, base) => {
+    expect(fileWebUrl(url, "main", "a.ts", { line: 0 })).toBe(`${base}/team/repo/-/blob/main/a.ts#L1`);
+    expect(commitWebUrl(url, "abc")).toBe(`${base}/team/repo/commit/abc`);
+  });
+
   it("opens a file at a line on GitHub", () => {
     expect(fileWebUrl("git@github.com:o/r.git", "main", "src/a b.ts", { line: 9 })).toBe(
       "https://github.com/o/r/blob/main/src/a%20b.ts#L10",

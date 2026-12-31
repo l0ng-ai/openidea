@@ -374,10 +374,11 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     );
   }, [detailsValue, sources, resultNames, eq]);
   // Nullability and defaults follow the table's details once they load (they gate Set NULL / Set DEFAULT).
+  // A computed or renamed column has none, also when it is named like a column of the table.
   const gridColumns = useMemo(
     () =>
-      columns.map((c) => {
-        const d = detailsValue?.columns.find((x) => eq(x.name, c.name));
+      columns.map((c, i) => {
+        const d = detailsValue?.columns.find((x) => eq(x.name, sources[i]));
         return {
           ...c,
           type: d?.dataType ?? c.type,
@@ -386,7 +387,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           default: d?.default ?? null,
         };
       }),
-    [columns, pk, detailsValue, eq],
+    [columns, pk, detailsValue, sources, eq],
   );
   const displayColumns = useMemo(() => order?.map((i) => gridColumns[i]!) ?? gridColumns, [order, gridColumns]);
   const readOnlySource = source?.readOnly ?? false;

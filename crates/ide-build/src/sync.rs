@@ -721,10 +721,6 @@ fn missing_poms(
             if !file(dep, "pom.lastUpdated", None).is_some_and(|note| note.is_file()) {
                 continue;
             }
-            // Their files have another extension than `artifact_file` gives.
-            if matches!(dep.kind.as_str(), "ejb-client" | "java-source" | "javadoc") {
-                continue;
-            }
             let Some(file) = file(dep, &dep.kind, dep.classifier.as_deref()) else { continue };
             // Artifacts of one POM (`jar`, `tests`) are downloaded one by one.
             if let Some(known) = missing.iter_mut().find(|m| m.pom.dependency == dependency && m.file == file) {
@@ -3235,10 +3231,15 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
         let missing = missing_poms(text, &trees, repo.path(), |key| Some(key.to_owned()));
         let files: Vec<_> = missing.iter().map(|m| m.file.file_name().unwrap()).collect();
         assert_eq!(files, ["lib-9.jar", "lib-9-tests.jar"]);
-        // The name of its file isn't known here.
-        for kind in ["ejb-client", "java-source", "javadoc"] {
+        // Maven stores these types as classified jars, even without an explicit classifier.
+        for (kind, classifier) in [("ejb-client", "client"), ("java-source", "sources"), ("javadoc", "javadoc")] {
             let trees = [("g:a".to_owned(), vec![MavenDependency { kind: kind.into(), ..dep("9") }])];
-            assert!(missing_poms(text, &trees, repo.path(), |key| Some(key.to_owned())).is_empty(), "{kind}");
+            let warning = format!(
+                "[WARNING] The POM for x:lib:jar:{classifier}:9 is missing, no dependency information available"
+            );
+            let missing = missing_poms(&warning, &trees, repo.path(), |key| Some(key.to_owned()));
+            assert_eq!(missing.len(), 1, "{kind}");
+            assert_eq!(missing[0].file, repo.path().join(format!("x/lib/9/lib-9-{classifier}.jar")));
         }
     }
 

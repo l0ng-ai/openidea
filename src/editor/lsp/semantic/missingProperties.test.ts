@@ -277,6 +277,15 @@ describe("Add missing properties in YAML", () => {
     expect(await fix("yaml", "a: 1\n«b»:\n  c: 1\n", "name")).toBe("a: 1\nb:\n  c: 1\n  name: ‹›\n");
   });
 
+  it("adds a separator after a quoted key that itself contains a colon and a space", async () => {
+    const doc = "«top»:\n  x: 1\n";
+    expect(await fix("yaml", doc, "app: port")).toBe('top:\n  x: 1\n  "app: port": ‹›\n');
+    completions = { port: "'app: port'" };
+    expect(await fix("yaml", doc, "app: port")).toBe("top:\n  x: 1\n  'app: port': ‹›\n");
+    completions = { port: '"app: port": ${1:8080}' };
+    expect(await fix("yaml", doc, "app: port")).toBe('top:\n  x: 1\n  "app: port": ‹›8080\n');
+  });
+
   it("is not offered for mappings in braces, names already there, or broken text", async () => {
     expect(await fix("yaml", "«top»: {x: 1}\n", "name")).toBeNull();
     expect(await fix("yaml", "«{»x: 1}\n", "name")).toBeNull();
