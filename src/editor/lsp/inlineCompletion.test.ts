@@ -91,6 +91,22 @@ describe("inline completion", () => {
     expect(ghostDom(view)).toBeNull();
   });
 
+  it.each(["input", "input.paste"] as const)(
+    "requests completion after inserting a line break (%s)",
+    async (userEvent) => {
+      const view = editor("if (flag) {");
+      ipc.lspInlineCompletion.mockResolvedValue({ status: "ok", data: [item("next()")] });
+      const caret = view.state.doc.length;
+      view.dispatch({
+        changes: { from: caret, insert: "\n" },
+        selection: EditorSelection.cursor(caret + 1),
+        userEvent,
+      });
+      await vi.waitFor(() => expect(ipc.lspInlineCompletion).toHaveBeenCalledOnce());
+      expect(ghostDom(view)).toBe("next()");
+    },
+  );
+
   it("accepts the whole suggestion or its next word, and runs its command", async () => {
     const view = editor("x = ");
     const command = { title: "accepted", command: "ghost.accepted", arguments: [] };

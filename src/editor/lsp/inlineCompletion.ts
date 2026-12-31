@@ -7,7 +7,14 @@
  * goes on; only servers advertising `inlineCompletionProvider` are asked.
  */
 import { completionStatus } from "@codemirror/autocomplete";
-import { EditorSelection, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
+import {
+  EditorSelection,
+  StateEffect,
+  StateField,
+  type EditorState,
+  type Extension,
+  type Transaction,
+} from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type ViewUpdate } from "@codemirror/view";
 import { registerActions, type Action, type ActionContext } from "@/platform/actions";
 import { setContext } from "@/platform/context";
@@ -189,8 +196,19 @@ function publish(view: EditorView) {
   if (focused === view) setContext(CONTEXT_KEY, view.hasFocus && !!view.state.field(ghostField, false));
 }
 
+function insertsLineBreak(tr: Transaction): boolean {
+  let found = false;
+  tr.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => {
+    if (inserted.toString().includes(tr.startState.lineBreak)) found = true;
+  });
+  return found;
+}
+
 const typedChange = (u: ViewUpdate) =>
-  u.transactions.some((tr) => tr.isUserEvent("input.type") || tr.isUserEvent("delete"));
+  u.transactions.some((tr) => {
+    if (tr.isUserEvent("input.type") || tr.isUserEvent("delete")) return true;
+    return tr.isUserEvent("input") && !tr.isUserEvent("input.complete") && insertsLineBreak(tr);
+  });
 
 const inlinePlugin = ViewPlugin.fromClass(
   class {
