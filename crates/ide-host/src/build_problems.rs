@@ -115,8 +115,15 @@ impl ReportedFiles {
 
     /// Clears the problems of the files `stale` picks.
     pub(crate) fn clear_where(&self, stale: impl Fn(&Path) -> bool, source: &str, sink: &SharedSink) {
-        self.0.lock().retain(|path, _| {
-            let clears = stale(path);
+        self.clear_matching(|path, _| stale(path), source, sink);
+    }
+
+    /// Clears the problems of the files `stale` picks, given each file's path and whether its
+    /// problems hold when the file is not compiled again (warnings from a clean build do; errors
+    /// do not).
+    pub(crate) fn clear_matching(&self, stale: impl Fn(&Path, bool) -> bool, source: &str, sink: &SharedSink) {
+        self.0.lock().retain(|path, holds| {
+            let clears = stale(path, *holds);
             if clears {
                 emit(sink, source, path, Vec::new());
             }
@@ -173,6 +180,13 @@ mod tests {
         files.insert("/q/D.java".into(), true);
         files.clear_under(&["/p".into()], "build", &sink);
         assert_eq!(*events.lock(), [a]);
+        assert_eq!(files.paths(), [PathBuf::from("/q/D.java")]);
+
+        events.lock().clear();
+        let err = PathBuf::from("/q/E.java");
+        files.insert(err.clone(), false);
+        files.clear_matching(|path, holds| !holds && path.starts_with("/q"), "build", &sink);
+        assert_eq!(*events.lock(), [err]);
         assert_eq!(files.paths(), [PathBuf::from("/q/D.java")]);
     }
 

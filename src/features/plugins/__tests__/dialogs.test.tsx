@@ -386,4 +386,39 @@ describe("plugin dialogs", () => {
       vi.restoreAllMocks();
     }
   });
+
+  it("closes a modal dialog with dismissOnOutsideClick on backdrop click without closing on window blur", async () => {
+    const events: ViewEvent[] = [];
+    const base = createMemoryPluginsBackend();
+    const backend: PluginsBackend = {
+      ...base,
+      viewEvent: async (_plugin, _view, event) => {
+        events.push(event);
+      },
+    };
+    setPluginsBackend(backend);
+
+    const dispose = projectDialog("acme.sql", { ...decl, dismissOnOutsideClick: true });
+    try {
+      const Overlay = registered()!.component;
+      render(<Overlay />);
+      act(() => {
+        openPluginDialog("acme.sql", "preview");
+      });
+      await waitFor(() => expect(screen.getByRole("dialog")).toBeTruthy());
+
+      // Window blur (e.g. Cmd+Tab to another app) must NOT dismiss the dialog.
+      fireEvent.blur(window);
+      expect(screen.getByRole("dialog")).toBeTruthy();
+      expect(events).toEqual([]);
+
+      // Clicking outside the dialog inside the IDE window closes it and emits `closed`.
+      const backdrop = document.querySelector<HTMLElement>("[data-dialog-backdrop]")!;
+      fireEvent.pointerDown(backdrop);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(events).toEqual([{ kind: "closed" }]));
+    } finally {
+      dispose();
+    }
+  });
 });

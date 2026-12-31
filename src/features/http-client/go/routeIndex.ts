@@ -5,12 +5,12 @@
  */
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { insideAnyOf, ipcPath, isSameOrInside } from "@/platform/paths";
-import { projectFolder, relativePath, useProject } from "@/platform/project";
+import { relativePath, useProject } from "@/platform/project";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
 import { fileChanges, type FileChange } from "../fileChanges";
 import { mentionsGoRoutes, routesOf, type GoRoute } from "./routes";
 import { parseGo, type GoFile } from "./source";
-import { readRouteSources } from "../routeSources";
+import { readRouteSources, routeFolder } from "../routeSources";
 
 export const GO_ENDPOINTS = "http.go";
 
@@ -212,7 +212,7 @@ function readChangedSource(index: Index, files: Map<string, GoFile>, path: strin
 function sourcePath(root: string, path: string): string | null {
   if (!/\.go$|\/go\.mod$/i.test(path) || path.endsWith("_test.go")) return null;
   const project = projectOf(root);
-  const folder = project ? projectFolder(project, path)?.root : root;
+  const folder = project ? routeFolder(project, path)?.root : root;
   if (!folder) return null;
   const base = ipcPath(folder).replace(/\/$/, "");
   if (!isSameOrInside(path, base)) return null;

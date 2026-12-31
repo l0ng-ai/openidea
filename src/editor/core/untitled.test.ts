@@ -70,7 +70,30 @@ describe("untitled editor input", () => {
     try {
       await executeAction("file.save", { skipUntitled: true });
       await executeAction("file.save");
-      expect(saveAll.mock.calls).toEqual([[{ skipUntitled: true, keepDiskChanges: true }], [undefined]]);
+      expect(saveAll.mock.calls).toEqual([[{ skipUntitled: true, timed: true }], [undefined]]);
+    } finally {
+      dispose();
+      saveAll.mockRestore();
+    }
+  });
+
+  it("an automatic Save All keeps the indent of the blank lines at the caret, which Save All strips (#15664)", async () => {
+    const { editorController } = await import("./controller");
+    const { registerEditorActions } = await import("./actions");
+    const { executeAction } = await import("@/platform/actions");
+    const saveAll = vi.spyOn(editorController(), "saveAll").mockImplementation((opts) => ctrl!.saveAll(opts));
+    const dispose = registerEditorActions();
+    try {
+      await ctrl!.openFile("/p/main.rs", { focus: false });
+      ctrl!.slotFor(activeTab().id)!.mount(document.createElement("div"));
+      await editActive("// a\n    \n");
+      ctrl!.slotFor(activeTab().id)!.dispatchLocal({ selection: { anchor: 9 } });
+      await executeAction("file.save", { skipUntitled: true });
+      expect(backend.files.get("/p/main.rs")).toBe("// a\n    \nfn main() {}\n");
+      ctrl!.slotFor(activeTab().id)!.dispatchLocal({ selection: { anchor: 0 } });
+      await editActive("// b\n");
+      await executeAction("file.save");
+      expect(backend.files.get("/p/main.rs")).toBe("// b\n// a\n\nfn main() {}\n");
     } finally {
       dispose();
       saveAll.mockRestore();

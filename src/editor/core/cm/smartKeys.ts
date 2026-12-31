@@ -17,7 +17,6 @@ import {
 } from "@codemirror/state";
 import { EditorView, keymap, type Command } from "@codemirror/view";
 import {
-  IndentContext,
   ensureSyntaxTree,
   getIndentUnit,
   getIndentation,
@@ -30,6 +29,7 @@ import type { SyntaxNode } from "@lezer/common";
 import { deleteBracketPair } from "@codemirror/autocomplete";
 import { cursorLineBoundaryForward, indentMore } from "@codemirror/commands";
 import { editorPrefs } from "@/platform/editorSettings";
+import { indentAfter } from "./newline";
 import { visibleColumn } from "./visibleColumn";
 import { csharpStringAt } from "./csharpStrings";
 import { lineLiteralAt, literalAt } from "./literals";
@@ -126,9 +126,7 @@ function blankLineIndent(state: EditorState, line: Line): number {
   if (above < 1 || (above < line.number - 1 && doc.sliceString(line.to).trim())) return own();
   // Right below code, or after the last of it, the line goes where Enter would put it: only that
   // tells a nested block in Python or YAML from the one around it.
-  const { from, text } = doc.line(above);
-  const end = from + text.trimEnd().length;
-  return getIndentation(new IndentContext(state, { simulateBreak: end }), end) ?? own();
+  return indentAfter(state, doc.line(above)) ?? own();
 }
 
 /** Vim's Normal and Visual modes: keys there only move the caret. */

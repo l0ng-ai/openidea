@@ -2,7 +2,7 @@
 
 use crate::{LoadedText, mtime_ms};
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
-use ide_core::{IdeError, IdeResult, replace::lock_target};
+use ide_core::{IdeError, IdeResult, replace::lock_target, xml_encoding::declared_encoding};
 use std::fs;
 use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
@@ -182,6 +182,11 @@ pub(crate) fn decode(bytes: &[u8]) -> (String, &'static Encoding, bool, bool) {
     if let Ok(text) = std::str::from_utf8(bytes) {
         return (text.to_owned(), UTF_8, false, false);
     }
+    if let Some(enc) = declared_encoding(bytes)
+        && let (text, false) = enc.decode_without_bom_handling(bytes)
+    {
+        return (text.into_owned(), enc, false, false);
+    }
     let mut detector = chardetng::EncodingDetector::new();
     detector.feed(bytes, true);
     let enc = detector.guess(None, true);
@@ -204,7 +209,9 @@ pub(crate) enum Resolution {
     Redecode(&'static Encoding),
 }
 
-/// How decoded text meets the configured encoding; see [`Fallback`].
+/// How decoded text meets the configured encoding; see [`Fallback`]. An XML declaration
+/// the text was decoded by outranks it, and ASCII text does not take an encoding other than the
+/// one it declares.
 pub(crate) fn resolve(
     text: &str,
     detected: &'static Encoding,
@@ -218,10 +225,18 @@ pub(crate) fn resolve(
         return Resolution::Keep;
     };
     if binary || has_bom || fallback == detected || detected == UTF_16LE || detected == UTF_16BE {
+        return Resolution::Keep;
+    }
+    let declared = declared_encoding(text.as_bytes());
+    if declared == Some(detected) {
         Resolution::Keep
     } else if detected != UTF_8 {
         Resolution::Redecode(fallback)
-    } else if ascii && fallback.is_ascii_compatible() && text.is_ascii() {
+    } else if ascii
+        && fallback.is_ascii_compatible()
+        && declared.is_none_or(|declared| declared == fallback)
+        && text.is_ascii()
+    {
         Resolution::Relabel(fallback)
     } else {
         Resolution::Keep

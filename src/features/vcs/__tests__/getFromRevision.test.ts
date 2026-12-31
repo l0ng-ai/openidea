@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   call: vi.fn(),
   fsDelete: vi.fn((path: string, permanently: boolean | null) => ({ path, permanently })),
   vcsFileAt: vi.fn(() => "revision text"),
+  vcsRestoreRevision: vi.fn(),
   readWorkingText: vi.fn(async (): Promise<string | null> => "working text"),
   writeFileText: vi.fn(async () => {}),
   success: [] as string[],
@@ -15,7 +16,12 @@ vi.mock("@/platform/ipc", async (original) => {
   return {
     ...real,
     call: mocks.call,
-    commands: { ...real.commands, fsDelete: mocks.fsDelete, vcsFileAt: mocks.vcsFileAt },
+    commands: {
+      ...real.commands,
+      fsDelete: mocks.fsDelete,
+      vcsFileAt: mocks.vcsFileAt,
+      vcsRestoreRevision: mocks.vcsRestoreRevision,
+    },
   };
 });
 vi.mock("@/workbench/messages", async (original) => ({
@@ -60,7 +66,7 @@ it("counts only the changes applied: a declined permanent delete is not one", as
     { path: "/p/kept.txt", from: { path: "/p/kept.txt", rev: "abc" } },
     { path: "/p/gone.txt" },
   ]);
-  expect(mocks.writeFileText).toHaveBeenCalledOnce();
+  expect(mocks.vcsRestoreRevision).toHaveBeenCalledWith(["/p/kept.txt"], "abc");
   expect(mocks.ask).toHaveBeenCalledOnce();
   expect(mocks.success).toEqual(["Got 1 file from revision"]);
 });
@@ -74,4 +80,33 @@ it("reports no success when nothing was applied", async () => {
   await getFilesFromRevision([{ path: "/p/gone.txt" }, { path: "/p/other.txt" }]);
   expect(mocks.fsDelete.mock.calls.filter(([, permanently]) => permanently)).toHaveLength(2);
   expect(mocks.success).toEqual(["Got 2 files from revision"]);
+});
+
+it("gets Git files in the working tree without reading or writing a link target or decoding binary data", async () => {
+  await getFilesFromRevision([
+    { path: "/p/link", from: { path: "/p/link", rev: "abc" } },
+    { path: "/p/image.png", from: { path: "/p/image.png", rev: "abc" } },
+  ]);
+  expect(mocks.readWorkingText).not.toHaveBeenCalled();
+  expect(mocks.vcsFileAt).not.toHaveBeenCalled();
+  expect(mocks.writeFileText).not.toHaveBeenCalled();
+  expect(mocks.vcsRestoreRevision).toHaveBeenCalledWith(["/p/link", "/p/image.png"], "abc");
+  expect(mocks.success).toEqual(["Got 2 files from revision"]);
+});
+
+it("uses the backend of each file when a project has several roots", async () => {
+  const { useVcs } = await import("../store");
+  const { roots, kinds } = useVcs.getState();
+  useVcs.setState({ roots: ["/p", "/p/wc"], kinds: { "/p/wc": "subversion" } });
+  try {
+    await getFilesFromRevision([
+      { path: "/p/image.png", from: { path: "/p/image.png", rev: "abc" } },
+      { path: "/p/wc/text", from: { path: "/p/wc/text", rev: "42" } },
+    ]);
+    expect(mocks.vcsRestoreRevision).toHaveBeenCalledWith(["/p/image.png"], "abc");
+    expect(mocks.writeFileText).toHaveBeenCalledWith("/p/wc/text", "revision text", { save: true });
+    expect(mocks.success).toEqual(["Got 2 files from revision"]);
+  } finally {
+    useVcs.setState({ roots, kinds });
+  }
 });

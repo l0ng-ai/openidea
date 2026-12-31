@@ -7,7 +7,7 @@ import { usePlatform } from "@/platform/platformInfo";
 import { isWebMode } from "@/platform/webBridge";
 import type { LinePasteMode } from "@/platform/editorSettings";
 import { isRemoteWindow } from "@/platform/remote";
-import { isLinewiseClipboardText } from "../clipboardHistory";
+import { isLinewiseClipboardText, isMergedLineCopy } from "../clipboardHistory";
 import { IMAGE_FILE, isMarkdown, pasteMarkdownImages, relativeImagePath } from "./markdownImages";
 
 export const clipboardDocumentPath = Facet.define<string, string>({ combine: (paths) => paths[0] ?? "" });
@@ -67,7 +67,10 @@ export function replacesWholeLines(state: EditorState, text: string): boolean {
   const atLineStart = (pos: number) => state.doc.lineAt(pos).from === pos;
   return (
     isLinewiseClipboardText(text) &&
-    state.selection.ranges.every((range) => !range.empty && atLineStart(range.from) && atLineStart(range.to))
+    state.selection.ranges.some((range) => !range.empty) &&
+    state.selection.ranges.every(
+      (range) => atLineStart(range.from) && (range.to === state.doc.length || (!range.empty && atLineStart(range.to))),
+    )
   );
 }
 
@@ -110,11 +113,15 @@ export function dispatchPaste(view: EditorView, text: string, userEvent = "input
   }
   const wholeLines = replacesWholeLines(state, text);
   const perCaret = pasteLinesPerCaret(text, ranges.length, linewise && mode === "trim");
-  const lines = wholeLines ? (perCaret ?? [text]).map((line) => line + state.lineBreak) : perCaret;
+  const lines = perCaret ?? (wholeLines ? [text] : undefined);
   if (lines) {
+    const restoreBreaks = wholeLines && !isMergedLineCopy(state.selection);
     let i = 0;
     const spec = view.state.changeByRange((range) => {
-      const insert = state.toText(lines[i++]!);
+      // The last line may have no line break: put back only one the selection covered.
+      const line = lines[i++]!;
+      const selectedBreak = restoreBreaks && !range.empty && state.doc.lineAt(range.to).from === range.to;
+      const insert = state.toText(selectedBreak ? line + state.lineBreak : line);
       return {
         changes: { from: range.from, to: range.to, insert },
         range: EditorSelection.cursor(range.from + insert.length),
@@ -137,7 +144,8 @@ export function dispatchPaste(view: EditorView, text: string, userEvent = "input
 function pasteLinesPerCaret(text: string, caretCount: number, trim = false): string[] | undefined {
   if (caretCount <= 1) return undefined;
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
-  if (lines.length === 2 && lines[1] === "") lines.pop();
+  // A line-wise copy has line breaks between lines only, so a trailing empty string is a copied blank line.
+  if (lines.length === 2 && lines[1] === "" && !isLinewiseClipboardText(text)) lines.pop();
   if (lines.length === 1) return Array(caretCount).fill(trim ? lines[0]!.trim() : lines[0]!);
   return Array.from({ length: caretCount }, (_, i) => {
     const line = lines[i] ?? "";

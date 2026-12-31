@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import clsx from "clsx";
 import type { FileDiff, ReviewModel, ReviewReply, ReviewRequest, ReviewTarget } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
@@ -22,6 +23,7 @@ import { openPluginReviewDiff, pluginDiffData, reviewDiffPath, reviewDiffPrefix 
 import { viewItemProps } from "./focusedItem";
 import { PluginView, openItemMenu, treeNodes, type PluginViewProps, type TreeNode } from "./PluginView";
 import { currentViewLocation, useViewLocation, useViewRevision } from "./viewStore";
+import toolbarStyles from "@/ui/Toolbar.module.css";
 import styles from "./ChangeReview.module.css";
 import viewStyles from "./PluginView.module.css";
 
@@ -357,7 +359,11 @@ function ReviewPane({
       data-readonly-review={mount}
       aria-busy={refreshing}
     >
-      <div className={styles.toolbar} role="toolbar" aria-label={tx("Changes")}>
+      <div
+        className={clsx(styles.toolbar, !embeddedTab && toolbarStyles.toolWindowToolbar)}
+        role="toolbar"
+        aria-label={tx("Changes")}
+      >
         {model.toolbar.map((button) =>
           button.icon ? (
             <IconButton

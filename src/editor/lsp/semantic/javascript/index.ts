@@ -24,6 +24,7 @@ import { operatorAssignmentFixes, operatorAssignmentIntentions } from "./operato
 import { splitDeclarationIntentions } from "./splitDeclaration";
 import { splitIfIntentions } from "./splitIf";
 import { numberLiteralIntentions } from "../numberLiterals";
+import { redundantEscapeFixes, redundantEscapeIntentions } from "./redundantEscape";
 import { repeatedSpaceFixes, repeatedSpaceIntentions } from "./repeatedSpace";
 import { shorthandPropertyFixes, shorthandPropertyIntentions } from "./shorthandProperty";
 import { singleCharAlternationFixes, singleCharAlternationIntentions } from "./singleCharAlternation";
@@ -288,6 +289,7 @@ const javascriptSemantics: LanguageSemantics = {
     ...duplicateClassCharacterIntentions(view),
     ...singleCharAlternationIntentions(view),
     ...unnecessaryNonCapturingGroupIntentions(view),
+    ...redundantEscapeIntentions(view),
   ],
   quickFixes: (view, from, to) => [
     ...shorthandPropertyFixes(view, from, to),
@@ -300,6 +302,7 @@ const javascriptSemantics: LanguageSemantics = {
     ...duplicateClassCharacterFixes(view, from, to),
     ...singleCharAlternationFixes(view, from, to),
     ...unnecessaryNonCapturingGroupFixes(view, from, to),
+    ...redundantEscapeFixes(view, from, to),
   ],
 };
 

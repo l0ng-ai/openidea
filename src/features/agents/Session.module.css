@@ -749,6 +749,27 @@
   background-color: var(--bg-text-search-result-current);
 }
 
+@keyframes searchHitFlash {
+  0% {
+    background-color: var(--bg-text-search-result-current);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.stream [data-search-hit] {
+  border-radius: var(--radius-control);
+  animation: searchHitFlash 1.8s var(--ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stream [data-search-hit] {
+    animation: none;
+    outline: 1px solid var(--focus-ring);
+  }
+}
+
 .user {
   width: 100%;
   box-sizing: border-box;
@@ -2356,6 +2377,13 @@
   color: var(--fg-muted);
 }
 
+/* The way out of a subagent's read-only page, at the foot where the composer would be. */
+.subagentFooter {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--space-2) var(--space-2);
+}
 .subagentStrip {
   display: flex;
   flex-wrap: wrap;
@@ -3077,6 +3105,13 @@
 .sessionInfoStrong {
   color: var(--fg);
   font-weight: 600;
+}
+.sessionInfoAccount {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .sessionInfoValue {
   color: var(--fg);
@@ -3852,6 +3887,10 @@
   .permissionAnswers button {
     min-height: 36px;
     min-width: 36px;
+  }
+  /* As tall as its buttons, which the rule above makes 36px. */
+  .subagentChip {
+    height: 36px;
   }
   .question .questionOption {
     align-items: center;

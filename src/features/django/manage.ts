@@ -17,6 +17,7 @@ import {
   type RunId,
 } from "@/platform/ipc";
 import { findManage } from "@/platform/django";
+import { helperRun } from "@/platform/helperRun";
 import { usePlatform } from "@/platform/platformInfo";
 import { dirname } from "@/platform/project";
 import {
@@ -119,7 +120,7 @@ async function capture(config: RunConfig, timeoutMs = 30_000): Promise<{ out: st
   };
   const timer = setTimeout(() => id !== undefined && void call(commands.runStop(id)).catch(() => {}), timeoutMs);
   try {
-    id = (await call(commands.runStart(config, channel, null))).id;
+    id = (await call(commands.runStart(helperRun(config), channel, null))).id;
     if (exits.has(id)) finish();
     await exited;
     return { out, err };

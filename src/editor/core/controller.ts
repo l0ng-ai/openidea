@@ -113,6 +113,7 @@ import {
 import { DocumentManager, useDocMeta } from "./model/document";
 import { attachDocument } from "./model/attachment";
 import { installDiskSync } from "./diskSync";
+import { keepTabsGrouped } from "./tabGroups";
 import {
   closedDocuments,
   combinedError,
@@ -502,6 +503,7 @@ export class EditorController implements SlotHost {
         }
         if (next !== current) useTabs.setState(next, true);
       }),
+      keepTabsGrouped(useTabs),
     );
     tabOptions.activateOnClose = editorPrefs().tabs.activateOnClose as typeof tabOptions.activateOnClose;
     let prevSettings = useProject.getState().settings;
@@ -3042,14 +3044,9 @@ export class EditorController implements SlotHost {
     if (errors.length) throw combinedError(errors);
   }
 
-  async saveAll(opts?: { skipUntitled?: boolean; keepDiskChanges?: boolean; written?: Set<string> }): Promise<void> {
+  async saveAll(opts?: { skipUntitled?: boolean; timed?: boolean; written?: Set<string> }): Promise<void> {
     const results = await Promise.allSettled([
-      this.manager.saveAll(
-        "explicit",
-        opts?.skipUntitled,
-        opts?.keepDiskChanges ? new Set() : undefined,
-        opts?.written,
-      ),
+      this.manager.saveAll(opts?.timed ? "timed" : "explicit", opts?.skipUntitled, undefined, opts?.written),
       this.saveCustomDocuments(false, opts?.written),
     ]);
     const errors = failures(results);

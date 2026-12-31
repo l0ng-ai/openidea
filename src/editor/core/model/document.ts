@@ -193,8 +193,29 @@ function stringExceedsByteLimit(text: string, limit: number): boolean {
 export class ModifiedRanges {
   ranges: Array<[number, number]> = [];
   all = false;
+  private left: Array<[number, number]> = [];
+
+  /** The save about to run leaves `parts` of the text as they are: what was touched there is still to tidy after it. */
+  leave(parts: Array<[number, number]>) {
+    this.left = parts;
+  }
+
+  /** The text is on disk: only what the save left stays. */
+  saved() {
+    const touched = this.all ? this.left : this.ranges;
+    this.ranges = this.left.flatMap(([from, to]) =>
+      touched
+        .filter(([a, b]) => a <= to && from <= b)
+        .map(([a, b]): [number, number] => [Math.max(a, from), Math.min(b, to)]),
+    );
+    this.left = [];
+    this.all = false;
+  }
 
   map(changes: ChangeSet) {
+    this.left = this.left
+      .filter(([, b]) => b <= changes.length)
+      .map(([a, b]) => [changes.mapPos(a, 1), changes.mapPos(b, -1)]);
     if (this.all) return;
     // A range past the end belongs to another version of the text; mapping it would throw out of the
     // edit (before the document is marked dirty, so the edit would never be saved). Drop it instead.
@@ -235,6 +256,7 @@ export class ModifiedRanges {
 
   clear() {
     this.ranges = [];
+    this.left = [];
     this.all = false;
   }
 }
@@ -338,6 +360,20 @@ export function saveCleanupChanges(
   else if (opts.finalNewline && !opts.keepEnd && doc.length > 0 && doc.sliceString(doc.length - 1) !== "\n")
     changes.push({ from: doc.length, to: doc.length, insert: "\n" });
   return changes;
+}
+
+/** The first and last line of each run of blank lines that has one of `lines` in it, in order. */
+function blankRunsAt(doc: Text, lines: Iterable<number>): Array<[number, number]> {
+  const blank = (n: number) => n >= 1 && n <= doc.lines && !doc.line(n).text.trim();
+  const runs: Array<[number, number]> = [];
+  for (const at of [...lines].sort((a, b) => a - b)) {
+    if (!blank(at) || at <= (runs.at(-1)?.[1] ?? 0)) continue;
+    let [first, last] = [at, at];
+    while (blank(first - 1)) first--;
+    while (blank(last + 1)) last++;
+    runs.push([first, last]);
+  }
+  return runs;
 }
 
 export class DocModel {
@@ -590,7 +626,7 @@ export class DocModel {
   private markClean(version: number) {
     // A clean event can arrive before an edit acknowledgement or after a newer edit.
     if (!this.meta.dirty || !this.sync.idle || this.sync.serverVersion !== version) return;
-    this.modified.clear();
+    this.modified.saved();
     this.setMeta({ dirty: false });
     if (this.lockWhenSaved) this.onBackendReadOnly(this.fileReadOnly);
   }
@@ -710,6 +746,8 @@ export class DocModel {
   }
 
   private applyRemote(cs: ChangeSet, grouped = false) {
+    // What another program writes into the saved file is not the user's to tidy.
+    if (!this.meta.dirty) this.modified.clear();
     this.modified.map(cs);
     this.changeCounter++;
     const prevOverLimit = this.overInsightLimit;
@@ -1112,14 +1150,19 @@ export class DocModel {
   // --- saving -----------------------------------------------------------------
 
   /**
+   * `timed`: a save a timer makes while the user may be typing. Like autosave it leaves a file changed on
+   * disk alone. It also leaves the blank lines the caret is among, which without their indent send ↑ and ↓ to
+   * the start of the line. The next save with something to write tidies them once the caret is elsewhere; a
+   * saved file is never edited just to tidy it.
+   *
    * `keepDiskChanges`: like autosave, leave a file changed on disk since this buffer was edited alone,
    * and resolve `false` instead of writing it.
    */
   save(reason: "explicit", opts: { keepDiskChanges: true }): Promise<boolean>;
   /** Resolves with the path written, or nothing when nothing was written (a no-op or a failure). */
-  save(reason: "explicit" | "auto" | "exact"): Promise<string | undefined>;
+  save(reason: "explicit" | "auto" | "exact" | "timed"): Promise<string | undefined>;
   save(
-    reason: "explicit" | "auto" | "exact",
+    reason: "explicit" | "auto" | "exact" | "timed",
     opts?: { keepDiskChanges?: boolean },
   ): Promise<boolean | string | undefined> {
     const run = async (): Promise<string | undefined | false> => {
@@ -1131,7 +1174,7 @@ export class DocModel {
         throw new Error(tx("Server disconnected"));
       }
       const slot = this.primarySlot();
-      if (reason === "explicit") {
+      if (reason === "explicit" || reason === "timed") {
         for (const p of _saveParticipants()) {
           try {
             // oxlint-disable-next-line no-await-in-loop -- participants run in priority order and may edit the document; each must see earlier edits
@@ -1142,6 +1185,7 @@ export class DocModel {
         }
       }
       const files: FileSettings | undefined = this.manager.settings()?.files;
+      this.modified.leave([]);
       if (slot && !this.closed && reason !== "exact") {
         const state = slot.currentState();
         const protectLines = new Set<number>();
@@ -1152,13 +1196,16 @@ export class DocModel {
           for (const r of st.selection.ranges) protectLines.add(st.doc.lineAt(r.head).number);
         }
         const g = prefsOf(this.settings()).general;
+        const blankRuns = reason === "timed" && g.keepTrailingOnCaretLine ? blankRunsAt(state.doc, protectLines) : [];
+        for (const [first, last] of blankRuns) for (let n = first; n <= last; n++) protectLines.add(n);
+        this.modified.leave(blankRuns.map(([first, last]) => [state.doc.line(first).from, state.doc.line(last).to]));
         const ec = prefsOf(this.settings()).codeStyle.editorconfig ? this.editorconfig : null;
         const changes = saveCleanupChanges(state, this.modified, {
           trim: ec?.trimTrailingWhitespace ?? files?.trimTrailingWhitespace ?? true,
           finalNewline: ec?.insertFinalNewline ?? files?.ensureFinalNewline ?? false,
           protectLines: g.keepTrailingOnCaretLine ? protectLines : new Set(),
           allLines: g.stripTrailingScope === "all",
-          trailingBlankLines: g.removeTrailingBlankLines,
+          trailingBlankLines: g.removeTrailingBlankLines && !blankRuns.some(([, last]) => last === state.doc.lines),
           keepEnd: this.endRestored,
         });
         if (changes.length) slot.dispatchLocal({ changes, ...saveCleanupTransactionOptions(state) });
@@ -1183,7 +1230,7 @@ export class DocModel {
       const version = this.sync.serverVersion;
       const observedDirty = this.backendDirty;
       // Autosave never overwrites external changes made after the buffer was edited.
-      if ((reason === "auto" || opts?.keepDiskChanges) && backend.autosave) {
+      if ((reason === "auto" || reason === "timed" || opts?.keepDiskChanges) && backend.autosave) {
         if (!(await backend.autosave(this.doc))) return false;
       } else await backend.save(this.doc);
       // The reply does not identify what was saved. It only confirms the version
@@ -1657,11 +1704,16 @@ export class DocumentManager {
   }
 
   /**
-   * Saves dirty documents; failures are notified, and an explicit Save All also rejects with them.
+   * Saves dirty documents; failures are notified, and any but the autosave also rejects with them.
    * With `refused`, an explicit save leaves a file changed on disk since it was edited alone and adds
    * its document there.
    */
-  async saveAll(reason: "explicit" | "auto", skipUntitled = false, refused?: Set<DocModel>, written?: Set<string>) {
+  async saveAll(
+    reason: "explicit" | "auto" | "timed",
+    skipUntitled = false,
+    refused?: Set<DocModel>,
+    written?: Set<string>,
+  ) {
     const errors: unknown[] = [];
     await Promise.all(
       [...this.byId.values()]
@@ -1684,7 +1736,7 @@ export class DocumentManager {
     if (errors.length) {
       const e = errors[0];
       this.notify({ level: "error", title: "Could not save", body: e instanceof Error ? e.message : String(e) });
-      if (reason === "explicit")
+      if (reason !== "auto")
         throw errors.length === 1 ? e : new AggregateError(errors, e instanceof Error ? e.message : String(e));
     }
   }

@@ -185,6 +185,13 @@ pub(super) struct PrepareRecord {
 
 const MODEL_VERSION: u32 = 1;
 
+/// Linked POMs alone cannot detect a republished transitive dependency.
+#[derive(Default)]
+pub(super) struct LinkedInputs<'a> {
+    pub files: Vec<PathBuf>,
+    pub resolutions: Vec<(&'a str, u64)>,
+}
+
 /// Files the model depends on: the POM chains, settings, toolchains, the Maven launcher,
 /// linked projects' effective POMs and generator inputs (`proto`, `antlr4`, `avro`…),
 /// excluding Java sources and resources.
@@ -194,12 +201,12 @@ pub(super) fn prepare_fingerprint(
     step: &BuildStep,
     local_repo: Option<PathBuf>,
     jar_version: &str,
-    linked: Vec<PathBuf>,
+    linked: LinkedInputs<'_>,
     cancel: &CancellationToken,
 ) -> IdeResult<Option<LaunchFingerprint>> {
     let local_repo = fingerprint::named_repository(step).or(local_repo);
     let Some(mut inputs) = maven::model_inputs(root, reactor, local_repo.clone()) else { return Ok(None) };
-    inputs.extend(linked);
+    inputs.extend(linked.files);
     inputs.extend(fingerprint::named_settings(step));
     for project in reactor {
         // Decides whether the project compiles into Maven's own output folders.
@@ -240,6 +247,14 @@ pub(super) fn prepare_fingerprint(
     // Hashed: the variables can hold credentials.
     let mut options = std::hash::DefaultHasher::new();
     (local_repo, fingerprint::option_vars(step)).hash(&mut options);
+    for project in reactor {
+        if let Some(digest) = project.resolution {
+            (&project.pom, digest).hash(&mut options);
+        }
+    }
+    for entry in linked.resolutions {
+        entry.hash(&mut options);
+    }
     let options = options.finish();
     let parameters =
         serde_json::to_string(&(MODEL_VERSION, jar_version, &step.program, &step.args, &step.env, options))

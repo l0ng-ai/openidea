@@ -1475,6 +1475,39 @@ async fn a_forbidden_mode_falls_back_with_a_notice() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn reports_the_signed_in_account() {
+    for (account, expected) in [
+        (json!({ "type": "chatgpt", "email": "dev@example.com", "planType": "plus" }), json!("dev@example.com")),
+        (json!({ "type": "apiKey" }), Value::Null),
+    ] {
+        let transcript = Transcript {
+            meta: Value::Null,
+            frames: vec![
+                (true, json!({"id": 1, "method": "initialize"})),
+                (false, json!({"id": 1, "result": {}})),
+                (true, json!({"method": "initialized"})),
+                (true, json!({"id": 2, "method": "configRequirements/read"})),
+                (false, json!({"id": 2, "result": {}})),
+                (true, json!({"id": 3, "method": "account/read"})),
+                (false, json!({"id": 3, "result": {"account": account, "requiresOpenaiAuth": true}})),
+            ],
+        };
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let acp = attach(Arc::new(Client::default()), |events| {
+            let (read, write) = tokio::io::split(ours);
+            Ok(Peer::connect_framed(read, write, events, Framing::Lines))
+        })
+        .unwrap();
+        let (read, write) = tokio::io::split(theirs);
+        let player = tokio::spawn(async move { play(&transcript, read, write).await });
+        request(&acp, "initialize", json!({})).await.unwrap();
+        assert_eq!(request(&acp, "_openidea/account", json!({ "sessionId": "s" })).await.unwrap(), expected);
+        let (_frames, _read, _write) = player.await.unwrap();
+        acp.kill();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn configuration_warnings_before_a_session_and_runtime_warnings_reach_the_client() {
     let mut transcript = load(Scenario::Simple.file());
     transcript.frames.insert(

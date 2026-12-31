@@ -489,7 +489,9 @@ fn parse_record(record: &[u8], encoding: TextEncoding) -> Option<BlockRevision> 
     let email = fields.next()?.to_owned();
     let time_ms = fields.next()?.trim().parse::<f64>().ok()? * 1000.0;
     let summary = fields.next().unwrap_or_default().to_owned();
-    let patch = decode(record.get(newline + 1..).unwrap_or_default(), encoding);
+    let patch = record.get(newline + 1..).unwrap_or_default();
+    let path = patch_path(patch).unwrap_or_default();
+    let patch = decode(patch, encoding);
     let mut revision = BlockRevision {
         id,
         short_id,
@@ -497,7 +499,7 @@ fn parse_record(record: &[u8], encoding: TextEncoding) -> Option<BlockRevision> 
         email,
         time_ms,
         summary,
-        path: String::new(),
+        path,
         before: String::new(),
         after: String::new(),
         before_line: 0,
@@ -507,8 +509,6 @@ fn parse_record(record: &[u8], encoding: TextEncoding) -> Option<BlockRevision> 
     for line in patch.lines() {
         if line.starts_with("diff --git ") {
             in_hunk = false;
-        } else if !in_hunk && let Some(path) = line.strip_prefix("+++ ") {
-            revision.path = unquote_path(path.as_bytes()).unwrap_or_else(|| path.to_owned());
         } else if let Some(ranges) = line.strip_prefix("@@ ") {
             in_hunk = true;
             let mut parts = ranges.split_whitespace();
@@ -527,6 +527,14 @@ fn parse_record(record: &[u8], encoding: TextEncoding) -> Option<BlockRevision> 
         }
     }
     Some(revision)
+}
+
+/// The path in a patch's `+++ ` header. Read before decoding: the encoding is that of the file's
+/// text, while Git writes the path's own bytes (some Git versions leave them unquoted in `log -L`).
+fn patch_path(patch: &[u8]) -> Option<String> {
+    let mut lines = patch.split(|b| *b == b'\n').take_while(|line| !line.starts_with(b"@@ "));
+    let name = lines.find_map(|line| line.strip_prefix(b"+++ "))?;
+    Some(unquote_path(name).unwrap_or_else(|| String::from_utf8_lossy(name).into_owned()))
 }
 
 /// 0-based first line of a hunk side (`-12,3` → 11; `+0,0` for a file that did not exist → 0).
