@@ -110,18 +110,12 @@ function readDelimited(text: string, sep: string, clipboardCsv: boolean, skipBla
   return rows;
 }
 
-/** Infer CSV for a selection or a rectangular multi-row paste. A single comma in prose is ambiguous. */
-export function parseGridPaste(text: string, selectedColumns: number, allowMultiRowCsv = false): string[][] {
-  if ((allowMultiRowCsv || selectedColumns > 1) && text.includes(",")) {
+/** Only an explicit multi-column target disambiguates CSV from lines of comma-containing prose. */
+export function parseGridPaste(text: string, selectedColumns: number): string[][] {
+  if (selectedColumns > 1 && text.includes(",")) {
     const csv = readDelimited(text, ",", true);
     const width = csv?.[0]?.length ?? 0;
-    if (
-      csv &&
-      width > 1 &&
-      (width <= selectedColumns || (allowMultiRowCsv && csv.length > 1)) &&
-      csv.every((row) => row.length === width)
-    )
-      return csv;
+    if (csv && width > 1 && width <= selectedColumns && csv.every((row) => row.length === width)) return csv;
   }
   return parseDelimited(text, "\t");
 }

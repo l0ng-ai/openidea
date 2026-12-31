@@ -4789,6 +4789,7 @@
   "Not connected to OpenIDEA server": "Not connected to OpenIDEA server",
   "Not connected to a GitHub repository": "Not connected to a GitHub repository",
   "Not enough columns to paste all values.": "Not enough columns to paste all values.",
+  "Cannot copy UPDATE or DELETE for unsaved new rows.": "Cannot copy UPDATE or DELETE for unsaved new rows.",
   "Not enough disk space for the heap dump: {needed} needed, {available} free.": "Not enough disk space for the heap dump: {needed} needed, {available} free.",
   "Not encrypted": "Not encrypted",
   "Not imported:": "Not imported:",
