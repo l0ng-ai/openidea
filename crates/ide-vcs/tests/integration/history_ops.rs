@@ -1,7 +1,10 @@
 //! Rebase / cherry-pick / revert / reset / tags, the shelf and patches, against
 //! throwaway repositories created with the git CLI.
 
-use ide_core::{CancellationToken, workflow_settings::EmptyCherryPickAction};
+use ide_core::{
+    CancellationToken,
+    workflow_settings::{EmptyCherryPickAction, FetchTagsMode},
+};
 use ide_vcs::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -87,6 +90,32 @@ fn diverged() -> Fixture {
     fx.commit_all("main edit");
     fx.git(&["checkout", "-q", "topic"]);
     fx
+}
+
+#[test]
+fn update_preserves_resolved_merge_and_rebase() {
+    for operation in ["merge", "rebase"] {
+        let fx = diverged();
+        let repo = fx.repo();
+        let (cancel, out) = quiet();
+        if operation == "merge" {
+            assert!(repo.merge("main").is_err());
+        } else {
+            assert!(repo.rebase("main").is_err());
+        }
+        fx.write("f.txt", "resolved\n");
+        repo.stage(&[fx.path("f.txt")]).unwrap();
+        let tree = fx.git(&["write-tree"]);
+        assert!(repo.pull_for_project_update(false, FetchTagsMode::Auto, &cancel, &out).is_err());
+        assert_eq!(repo.operation().unwrap().as_deref(), Some(operation));
+        assert_eq!(fx.git(&["write-tree"]), tree);
+        assert!(repo.stashes().unwrap().is_empty());
+        repo.continue_operation(&cancel, &out).unwrap();
+        assert_eq!(fx.git(&["show", "HEAD:f.txt"]), "resolved");
+        if operation == "merge" {
+            assert_eq!(fx.git(&["rev-parse", "HEAD^2"]), fx.git(&["rev-parse", "main"]));
+        }
+    }
 }
 
 #[test]

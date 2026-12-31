@@ -43,6 +43,10 @@ pub(crate) fn save(r: &Repo, message: &str) -> IdeResult<()> {
 }
 
 fn save_locked(r: &Repo, message: &str) -> IdeResult<Option<Saved>> {
+    // Stashing staged conflict resolutions resets the index and can erase MERGE_HEAD.
+    if r.operation()?.is_some() {
+        return Err(IdeError::invalid("Another Git operation is in progress."));
+    }
     if r.git_dir.join(MARKER).exists() {
         // Changes saved by an operation still in progress stay where they are; those of
         // one concluded outside the IDE come back first.
