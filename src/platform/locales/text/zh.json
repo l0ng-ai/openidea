@@ -920,6 +920,7 @@
   "Agent Observability tracks MCP servers, built-in tools, skills, memory/rules, and plugin usage per task, turn, and subagent locally with zero mandatory cloud dependency.": "智能体可观测性在本地按任务、轮次和子智能体追踪 MCP 服务器、内置工具、技能、记忆/规则与插件使用情况，无需任何云端依赖。",
   "Agent Plugins": "Agent 插件",
   "Agent Reference": "智能体引用",
+  "Agent Session History": "智能体会话历史",
   "Agent Settings": "智能体设置",
   "Agent Skills": "智能体技能",
   "Agent Tabs": "智能体标签页",

@@ -12,7 +12,14 @@ import {
 import clsx from "clsx";
 import type { AgentTask } from "@/bindings";
 import { isWorktreeSession } from "./worktreePath";
-import { EDITOR_TAB_MIME, maybeEditorService, type EditorInput } from "@/workbench/contributions";
+import {
+  EDITOR_TAB_MIME,
+  ToolWindowShownProvider,
+  maybeEditorService,
+  usePaneShown,
+  type EditorInput,
+} from "@/workbench/contributions";
+import { ToolWindowContentTabs } from "@/workbench/toolwindows/ToolWindows";
 import {
   Badge,
   EmptyState,
@@ -23,6 +30,7 @@ import {
   SearchField,
   Spinner,
   T,
+  Tabs,
   Tree,
   registerDropTarget,
   showContextMenu,
@@ -63,7 +71,10 @@ import {
 import { swarmListTasks, useSwarms } from "./swarm";
 import { setTaskListOptions, useTaskListOptions } from "./taskListOptions";
 import {
+  HOME,
+  activateDockedTab,
   agentIcon,
+  closeDockedTab,
   externalKey,
   forkExternalSession,
   importExternalSession,
@@ -83,6 +94,7 @@ import { automationsGroupMenu, canArchive, groupMenu, taskMenu } from "./taskAct
 import { notifyTaskListSelectionChanged, setFocusedTaskList } from "./taskListFocus";
 import { useTaskList } from "./useTaskList";
 import { SessionEditor } from "./SessionEditor";
+import { TaskStatusMark } from "./TaskStatusMark";
 import { HomeEditor } from "./HomeEditor";
 import { AgentsPhone } from "./AgentsPhone";
 import { useFormFactor } from "@/platform/formFactor";
@@ -103,6 +115,8 @@ const NO_PROJECTS: readonly string[] = [];
 export function AgentsHeaderActions() {
   const several = useWorkspaceProjects().length > 1;
   const byProject = useTaskListOptions((s) => s.groupByProject);
+  const inline = useAgents((s) => s.docked !== null || s.homeOpen);
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   return (
     <>
       {several && (
@@ -113,7 +127,7 @@ export function AgentsHeaderActions() {
           onClick={() => setTaskListOptions({ groupByProject: !byProject })}
         />
       )}
-      <IconButton icon="plus" action="agents.newTask" />
+      {(!inline || phone) && <IconButton icon="plus" action="agents.newTask" />}
       <IconButton icon="settings" title="Agent Settings" action="file.settings" actionArg={REGISTRY_PAGE} />
     </>
   );
@@ -293,12 +307,17 @@ function AgentsDesktopView() {
   const { tasks, unread, organize, matches, pinned, custom, groups, swarmMembers } = useTaskList(query);
   const providers = useAgents((s) => s.providers);
   const docked = useAgents((s) => s.docked);
+  const dockedTabs = useAgents((s) => s.dockedTabs);
   const homeOpen = useAgents((s) => s.homeOpen);
   const automationsLoaded = useAutomations((s) => s.loaded);
   const automationsList = useAutomations((s) => s.snapshot.automations);
   const automationsById = useMemo(() => new Map(automationsList.map((a) => [a.id, a])), [automationsList]);
-  const inline = docked !== null || homeOpen;
+  const activeTab = homeOpen ? HOME : docked;
+  const inline = activeTab !== null;
+  const shown = usePaneShown();
   const historyRef = useRef<HTMLButtonElement>(null);
+  const tabBarRef = useRef<HTMLDivElement>(null);
+  const focusAfterClose = useRef(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   // The popup renders the first sessions and grows on demand; `external` may hold hundreds.
   const [externalShown, setExternalShown] = useState(EXTERNAL_PAGE);
@@ -306,6 +325,7 @@ function AgentsDesktopView() {
   const externalError = useAgents((s) => s.externalError);
   const importing = useAgents((s) => s.importing);
   const firstNewRow = useRef<HTMLDivElement>(null);
+  if ((!inline || !shown) && historyOpen) setHistoryOpen(false);
   useEffect(() => {
     if (!inline || !historyOpen || externalError || external.length <= externalShown) return;
     return registerAction({
@@ -333,6 +353,20 @@ function AgentsDesktopView() {
   });
   const selectedRef = useRef(selected);
   useEffect(() => {
+    if (!inline || !shown) return;
+    return registerAction({
+      id: "agents.sessionHistory",
+      title: "Agent Session History",
+      category: "Agents",
+      run: () => {
+        const current = useAgents.getState().docked;
+        setSelected(new Set(current ? [current] : []));
+        setExternalShown(EXTERNAL_PAGE);
+        setHistoryOpen((open) => !open);
+      },
+    });
+  }, [inline, shown]);
+  useEffect(() => {
     selectedRef.current = selected;
   }, [selected]);
   const workspaceProjects = useWorkspaceProjects();
@@ -350,6 +384,12 @@ function AgentsDesktopView() {
     rootOfRef.current = rootOf;
   }, [rootOf]);
   const treeRef = useRef<TreeHandle>(null);
+  useLayoutEffect(() => {
+    if (!focusAfterClose.current) return;
+    focusAfterClose.current = false;
+    if (inline) tabBarRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
+    else treeRef.current?.focus();
+  }, [dockedTabs, inline]);
   // Follow the active session tab.
   useEffect(
     () =>
@@ -584,7 +624,6 @@ function AgentsDesktopView() {
     if (inline) showTask(task);
     else void executeAction("agents.openTask", { task, focus: false });
   };
-  const dockedTitle = docked ? (tasks.get(docked)?.title ?? docked) : null;
   const dragTask = (e: ReactPointerEvent<HTMLElement>, task: string, source: HTMLElement = e.currentTarget) => {
     suppressClickRef.current = false;
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -1052,43 +1091,70 @@ function AgentsDesktopView() {
       <div className={styles.content}>
         {inline && (
           <div className={styles.docked}>
-            <div className={styles.dockedBar}>
-              <IconButton
-                ref={historyRef}
-                icon="history"
-                title="Agent sessions"
-                aria-haspopup="dialog"
-                aria-expanded={historyOpen}
-                onClick={() => {
-                  setSelected(new Set(docked ? [docked] : []));
-                  if (!historyOpen) setExternalShown(EXTERNAL_PAGE);
-                  setHistoryOpen((open) => !open);
-                }}
-              />
-              <span
-                className={styles.dockedTitle}
-                title={dockedTitle ?? undefined}
-                onPointerDown={(e) => docked && dragTask(e, docked)}
-              >
-                {homeOpen ? <T>New Agent Task</T> : dockedTitle}
-              </span>
+            <div ref={tabBarRef} className={styles.dockedBar} data-agent-tabs>
+              <ToolWindowContentTabs>
+                <Tabs
+                  variant="compact"
+                  layout="squeeze"
+                  aria-label="Agent sessions"
+                  activeId={activeTab}
+                  onSelect={(id) => activateDockedTab(id)}
+                  onClose={(id) => {
+                    focusAfterClose.current = true;
+                    closeDockedTab(id);
+                  }}
+                  items={(dockedTabs.length ? dockedTabs : [activeTab]).map((id) => {
+                    if (id === HOME) return { id, label: "New Agent Task" };
+                    const title = tasks.get(id)?.title ?? id;
+                    return {
+                      id,
+                      label: (
+                        <span title={title} onPointerDown={(e) => dragTask(e, id)}>
+                          {title}
+                        </span>
+                      ),
+                      text: title,
+                      verbatim: true,
+                      trailing: <TaskStatusMark task={id} />,
+                    };
+                  })}
+                  trailing={
+                    <>
+                      <IconButton icon="plus" action="agents.newTask" />
+                      <IconButton
+                        ref={historyRef}
+                        icon="history"
+                        action="agents.sessionHistory"
+                        title="Agent Session History"
+                        aria-label="Agent sessions"
+                        aria-haspopup="dialog"
+                        aria-expanded={historyOpen}
+                      />
+                    </>
+                  }
+                />
+              </ToolWindowContentTabs>
             </div>
-            <div className={styles.dockedSession}>
-              {homeOpen ? (
-                <HomeEditor docked />
-              ) : (
-                docked && (
-                  <SessionEditor
-                    docked
-                    input={{
-                      kind: SESSION_KIND,
-                      key: sessionKey(docked),
-                      data: { task: docked, title: tasks.get(docked)?.title },
-                    }}
-                  />
-                )
-              )}
-            </div>
+            {/* Keep the draft's project picker and any pending start alive while browsing sessions. */}
+            {(homeOpen || dockedTabs.includes(HOME)) && (
+              <div className={styles.dockedSession} hidden={!homeOpen}>
+                <ToolWindowShownProvider value={homeOpen}>
+                  <HomeEditor docked />
+                </ToolWindowShownProvider>
+              </div>
+            )}
+            {docked && (
+              <div className={styles.dockedSession}>
+                <SessionEditor
+                  docked
+                  input={{
+                    kind: SESSION_KIND,
+                    key: sessionKey(docked),
+                    data: { task: docked, title: tasks.get(docked)?.title },
+                  }}
+                />
+              </div>
+            )}
           </div>
         )}
         {!inline && taskList}

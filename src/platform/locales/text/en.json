@@ -681,6 +681,7 @@
   "Agent Observability tracks MCP servers, built-in tools, skills, memory/rules, and plugin usage per task, turn, and subagent locally with zero mandatory cloud dependency.": "Agent Observability tracks MCP servers, built-in tools, skills, memory/rules, and plugin usage per task, turn, and subagent locally with zero mandatory cloud dependency.",
   "Agent Plugins": "Agent Plugins",
   "Agent Reference": "Agent Reference",
+  "Agent Session History": "Agent Session History",
   "Agent Settings": "Agent Settings",
   "Agent Skills": "Agent Skills",
   "Agent file": "Agent file",
