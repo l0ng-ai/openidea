@@ -191,6 +191,13 @@ describe("switchMatches", () => {
     useProject.setState({ settings: { languages: { php: { languageLevel: "7.4" } } } as unknown as Settings });
     expect(converted("switch ($x) { case 1: return 1; default: return 2; }")).toBeNull();
   });
+
+  it("compares the text of the assigned key, not only the variables in it", () => {
+    const code = (key: string) =>
+      `switch ($x) { case 1: $row["new_$k"] = 'a'; break; default: $row["${key}_$k"] = 'b'; }`;
+    expect(converted(code("old"))).toBeNull();
+    expect(converted(code("new"))).toBe(`$row["new_$k"] = match ($x) {\n    1 => 'a',\n    default => 'b',\n};`);
+  });
 });
 
 describe("Alt+Enter and the inspection", () => {
