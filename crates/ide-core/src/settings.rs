@@ -2912,7 +2912,11 @@ impl MavenSettings {
     /// Anything else is dropped: a bad `-T` would make every Maven run fail.
     pub fn thread_count(&self) -> Option<&str> {
         let value = self.threads.trim();
-        let number = value.strip_suffix('C').unwrap_or(value);
+        let Some(number) = value.strip_suffix('C') else {
+            // Maven parses a fixed thread count with Integer.parseInt.
+            let valid = value.bytes().all(|b| b.is_ascii_digit()) && value.parse::<i32>().is_ok_and(|n| n > 0);
+            return valid.then_some(value);
+        };
         let mut decimal = number.split('.');
         let well_formed = number.parse::<f64>().is_ok_and(|n| n > 0.0)
             && decimal.clone().count() <= 2
@@ -4164,12 +4168,16 @@ mod maven_linkage_tests {
         // A thread count, and a core multiplier whose fraction may be decimal.
         assert_eq!(threads("4").as_deref(), Some("4"));
         assert_eq!(threads(" 2 ").as_deref(), Some("2"));
+        assert_eq!(threads("2147483647").as_deref(), Some("2147483647"));
         assert_eq!(threads("1C").as_deref(), Some("1C"));
         assert_eq!(threads("2.0C").as_deref(), Some("2.0C"));
         assert_eq!(threads("0.5C").as_deref(), Some("0.5C"));
         // Everything else a `-T` would make every Maven run reject is dropped.
         assert_eq!(threads("abc").as_deref(), None);
         assert_eq!(threads("4x").as_deref(), None);
+        assert_eq!(threads("2.5").as_deref(), None);
+        assert_eq!(threads("2.0").as_deref(), None);
+        assert_eq!(threads("2147483648").as_deref(), None);
         assert_eq!(threads("0").as_deref(), None);
         assert_eq!(threads("-4").as_deref(), None);
         assert_eq!(threads("1e3").as_deref(), None);
