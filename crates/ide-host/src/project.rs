@@ -685,6 +685,14 @@ impl Host {
         }
         {
             let settings = settings.clone();
+            lsp.stop_idle_servers_after(move || {
+                let general = settings.effective().general.clone();
+                let minutes = u64::from(general.stop_idle_language_servers_minutes.max(1));
+                general.stop_idle_language_servers.then(|| std::time::Duration::from_secs(minutes * 60))
+            });
+        }
+        {
+            let settings = settings.clone();
             let data_dir = self.local_data_dir.clone();
             let root = root.to_path_buf();
             lsp.set_servers_hook(Box::new(move |language, defined| {
