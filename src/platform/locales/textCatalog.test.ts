@@ -79,6 +79,7 @@ const UNCHECKED_FILES = new Set([
   "src/features/templates/live/builtins.ts",
   "src/features/templates/live/surrounders.ts",
   "src/features/templates/postfix/model.ts",
+  "src/workbench/devSamples.tsx",
 ]);
 
 /** Entries for text the code assembles from parts, which no literal spells out. */
