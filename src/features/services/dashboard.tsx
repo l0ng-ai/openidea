@@ -7,6 +7,7 @@
  * proven in `openidea-kubernetes` (`ResourceDetails.tsx`).
  */
 import { writeClipboardText } from "@/platform/clipboard";
+import { executeAction } from "@/platform/actions";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import type {
@@ -53,6 +54,7 @@ import {
   targetBusy,
 } from "./ops";
 import { openCreateContainerDialog } from "./createContainer";
+import { displayEnvValue } from "./containerEnv";
 import { openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToContainerComposeSource, openComposeFile } from "./composeSource";
 import {
@@ -826,22 +828,33 @@ function StatusBadge({ state, text }: { state: string; text?: string }) {
   return <span className={clsx(styles.statusBadge, tone)}>{text ?? state}</span>;
 }
 
-function KeyValueTable({ rows, emptyText }: { rows: ReadonlyArray<readonly [string, string]>; emptyText?: ReactNode }) {
+function KeyValueTable({
+  rows,
+  emptyText,
+  maskSensitive = false,
+}: {
+  rows: ReadonlyArray<readonly [string, string]>;
+  emptyText?: ReactNode;
+  maskSensitive?: boolean;
+}) {
   if (!rows.length) {
     return emptyText ? <div className={styles.emptySection}>{emptyText}</div> : null;
   }
   return (
     <div className={styles.kvTable} tabIndex={0} onKeyDown={copySelectionOnKeyDown}>
-      {rows.map(([k, v]) => (
-        <div key={k} className={styles.kvRow}>
-          <span className={styles.kvKey} title={k}>
-            {k}
-          </span>
-          <span className={styles.kvVal} title={v}>
-            {v || "—"}
-          </span>
-        </div>
-      ))}
+      {rows.map(([k, v]) => {
+        const value = maskSensitive ? displayEnvValue(k, v) : v || "—";
+        return (
+          <div key={k} className={styles.kvRow}>
+            <span className={styles.kvKey} title={k}>
+              {k}
+            </span>
+            <span className={styles.kvVal} title={value}>
+              {value}
+            </span>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -1126,6 +1139,7 @@ export function ContainerDashboard({
     node: { kind: "container", key: `container:${container.id}`, container },
   };
   const busy = useServices((s) => targetBusy(target, s));
+  const taskBusy = useServices((s) => !!s.task);
   const inspect = useMemo(() => parseContainerInspect(inspectText, container.ports), [inspectText, container.ports]);
   const ports = useMemo(() => inspect?.ports ?? parsePortMappings(container.ports), [inspect, container.ports]);
   const matchedImage = useMemo(() => findImageForContainer(snapshot, container), [snapshot, container]);
@@ -1483,10 +1497,20 @@ export function ContainerDashboard({
         </>
       ) : null}
 
-      <SectionBanner>
+      <SectionBanner
+        action={
+          <Button
+            size="small"
+            disabled={!!busy || taskBusy}
+            onClick={() => void executeAction("docker.editEnvironment", { conn, container })}
+          >
+            <T>Edit Environment Variables</T>
+          </Button>
+        }
+      >
         <T>Environment Variables</T>
       </SectionBanner>
-      <KeyValueTable rows={inspect?.env ?? []} emptyText={<T>No environment variables</T>} />
+      <KeyValueTable rows={inspect?.env ?? []} emptyText={<T>No environment variables</T>} maskSensitive />
 
       {labels.length > 0 && (
         <>
@@ -1720,7 +1744,7 @@ export function ImageDashboard({
           <SectionBanner>
             <T>Environment Variables</T>
           </SectionBanner>
-          <KeyValueTable rows={inspect.env} />
+          <KeyValueTable rows={inspect.env} maskSensitive />
         </>
       )}
 

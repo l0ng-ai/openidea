@@ -11,11 +11,13 @@ mod machine;
 mod model;
 mod podman;
 mod process;
+mod recreate;
 mod registry;
 
 pub use chosen::{DockerDetection, detect, start, test_cli};
 pub use connection::*;
 pub use model::*;
+pub use recreate::{DockerEnvVar, recreate_container};
 pub use registry::*;
 
 use ide_core::container::{chosen as chosen_kind, is_podman};
@@ -203,7 +205,7 @@ fn command(ep: &ResolvedEndpoint<'_>, args: &[&str]) -> IdeResult<Command> {
         _ => arg,
     }));
     cmd.env("DOCKER_CLI_HINTS", "false").env("NO_COLOR", "1");
-    tracing::debug!(?args, "docker");
+    tracing::debug!(args = ?recreate::redact_args(args), "docker");
     Ok(cmd)
 }
 
@@ -792,7 +794,7 @@ fn run_streaming(
     cancel: &CancellationToken,
     on_output: &dyn Fn(String),
 ) -> IdeResult<()> {
-    on_output(format!("docker {}", args.join(" ")));
+    on_output(format!("docker {}", recreate::redact_args(args).join(" ")));
     let mut cmd = command(ep, args)?;
     if let Some(dir) = config {
         registry_config(&mut cmd, dir);

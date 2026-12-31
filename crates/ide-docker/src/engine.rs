@@ -1043,6 +1043,57 @@ fn path_segment(id: &str) -> String {
     out
 }
 
+#[derive(Deserialize)]
+struct ApiCreated {
+    #[serde(rename = "Id")]
+    id: String,
+}
+
+/// Creates a container from a complete Engine API create payload.
+pub(crate) fn create_container(addr: &Address, name: &str, body: &str, timeout: Duration) -> IdeResult<String> {
+    let path = format!("/containers/create?name={}", path_segment(name));
+    let response = check(request_json(addr, "POST", &path, body, timeout)?)?;
+    let created = serde_json::from_str::<ApiCreated>(&response)
+        .map_err(|e| IdeError::internal(format!("the Docker daemon did not return the new container id: {e}")))?;
+    if created.id.is_empty() {
+        Err(IdeError::internal("the Docker daemon returned an empty container id"))
+    } else {
+        Ok(created.id)
+    }
+}
+
+/// Starts one container.
+pub(crate) fn start_container(addr: &Address, id: &str, timeout: Duration) -> IdeResult<()> {
+    let path = format!("/containers/{}/start", path_segment(id));
+    let response = request(addr, "POST", &path, timeout)?;
+    if response.status == 304 { Ok(()) } else { check(response).map(drop) }
+}
+
+/// Stops one container, waiting for Docker's default grace period.
+pub(crate) fn stop_container(addr: &Address, id: &str, timeout: Duration) -> IdeResult<()> {
+    let path = format!("/containers/{}/stop?t=10", path_segment(id));
+    let response = request(addr, "POST", &path, timeout)?;
+    if response.status == 304 { Ok(()) } else { check(response).map(drop) }
+}
+
+/// Renames one container.
+pub(crate) fn rename_container(addr: &Address, id: &str, name: &str, timeout: Duration) -> IdeResult<()> {
+    let path = format!("/containers/{}/rename?name={}", path_segment(id), path_segment(name));
+    check(request(addr, "POST", &path, timeout)?).map(drop)
+}
+
+/// Removes one container, forcefully when requested.
+pub(crate) fn remove_container(addr: &Address, id: &str, force: bool, timeout: Duration) -> IdeResult<()> {
+    let path = format!("/containers/{}{}", path_segment(id), if force { "?force=1" } else { "" });
+    check(request(addr, "DELETE", &path, timeout)?).map(drop)
+}
+
+/// Raw inspect JSON of one container, addressed by id or name.
+pub(crate) fn inspect_container(addr: &Address, id: &str, timeout: Duration) -> IdeResult<String> {
+    let path = format!("/containers/{}/json", path_segment(id));
+    check(request(addr, "GET", &path, timeout)?)
+}
+
 /// Docker sends `null` for an empty list or map, such as `"Labels": null` on a volume
 /// created without labels; read it as empty rather than failing the whole listing.
 fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
@@ -1705,6 +1756,34 @@ mod tests {
                 network,
             ]
         );
+    }
+
+    #[test]
+    fn container_create_returns_the_new_id_and_encodes_the_name() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            while !request.ends_with('}') {
+                let mut buf = [0u8; 512];
+                let n = sock.read(&mut buf).unwrap();
+                assert!(n > 0, "incomplete request: {request}");
+                request.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+            sock.write_all(
+                b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"Id\":\"c2\"}",
+            )
+            .unwrap();
+            request
+        });
+        let addr = Address::Tcp { host: "127.0.0.1".into(), port };
+        let id = create_container(&addr, "shop/oi new", r#"{"Image":"shop"}"#, Duration::from_secs(5)).unwrap();
+        assert_eq!(id, "c2");
+        let request = server.join().unwrap();
+        let (head, body) = request.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("POST /containers/create?name=shop%2Foi%20new HTTP/1.1\r\n"));
+        assert_eq!(body, r#"{"Image":"shop"}"#);
     }
 
     #[test]
