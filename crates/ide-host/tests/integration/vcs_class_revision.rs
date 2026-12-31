@@ -6,7 +6,7 @@ use ide_host::{Host, ops};
 use ide_jsonrpc::{Handler, Peer};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use std::{path::Path, process::Command, sync::Arc, time::Duration};
+use std::{path::Path, process::Command, sync::Arc, time::Duration, time::SystemTime};
 
 fn git(root: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -91,10 +91,7 @@ async fn fixture() -> (tempfile::TempDir, Host, Arc<Decompiler>, String, String)
     (temp, host, decompiler, first, second)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn class_revisions_decompile_are_cached_and_fail_clearly() {
-    let (temp, host, decompiler, first, second) = fixture().await;
-    let root = ide_core::canonicalize(temp.path()).unwrap().join("project");
+async fn wait_for_repo(host: &Host) {
     for _ in 0..500 {
         if !host.project("main").unwrap().repos().is_empty() {
             break;
@@ -102,6 +99,13 @@ async fn class_revisions_decompile_are_cached_and_fail_clearly() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(!host.project("main").unwrap().repos().is_empty(), "the repository is discovered");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn class_revisions_decompile_are_cached_and_fail_clearly() {
+    let (temp, host, decompiler, first, second) = fixture().await;
+    let root = ide_core::canonicalize(temp.path()).unwrap().join("project");
+    wait_for_repo(&host).await;
     let class = root.join("Foo.class");
     let uri = |revision: &str| common::revision_uri(&root, revision, &class);
 
@@ -161,7 +165,67 @@ async fn class_revisions_decompile_are_cached_and_fail_clearly() {
     )
     .await
     .unwrap_err();
-    assert!(failed.message.contains("Cannot decompile Bar.class at"), "{failed}");
+    assert!(failed.message.contains("Cannot decompile"), "{failed}");
+    assert!(failed.message.contains("Bar.class"), "{failed}");
+    assert!(failed.message.contains(&third), "{failed}");
     assert!(failed.message.contains("mock decompiler failed"), "{failed}");
+    host.close_project("main");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn working_copy_class_is_decompiled_from_disk() {
+    let (temp, host, decompiler, _first, _second) = fixture().await;
+    let root = ide_core::canonicalize(temp.path()).unwrap().join("project");
+    wait_for_repo(&host).await;
+    let class = root.join("Foo.class");
+    // An uncommitted local change: the working-copy revision reads these bytes, not HEAD's blob.
+    std::fs::write(&class, b"working copy version").unwrap();
+    *decompiler.answer.lock() = Ok("package p;\nclass Foo { int working = 1; }\n".into());
+    let working = ops::vcs::revision_virtual_document(&host, "main", &common::revision_uri(&root, "WT", &class), None)
+        .await
+        .unwrap();
+    assert!(working.decompiled);
+    assert_eq!(working.text, "package p;\nclass Foo { int working = 1; }\n");
+    // The decompiler saw a materialized copy of the working bytes.
+    let cache = host.local_data_dir.join("cache").join("decompiled-class-revisions");
+    let digests: Vec<_> = std::fs::read_dir(&cache).unwrap().flatten().map(|entry| entry.path()).collect();
+    assert_eq!(digests.len(), 1, "one content digest was materialized");
+    assert_eq!(std::fs::read(digests[0].join("Foo.class")).unwrap(), b"working copy version");
+
+    // A class deleted from the working copy is absent, not a decompile failure.
+    std::fs::remove_file(&class).unwrap();
+    let missing = ops::vcs::revision_virtual_document(&host, "main", &common::revision_uri(&root, "WT", &class), None)
+        .await
+        .unwrap_err();
+    assert!(missing.message.contains("absent at this revision"), "{missing}");
+    host.close_project("main");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn old_decompiled_class_revisions_are_removed_when_a_new_one_is_written() {
+    let (temp, host, _decompiler, first, _second) = fixture().await;
+    let root = ide_core::canonicalize(temp.path()).unwrap().join("project");
+    wait_for_repo(&host).await;
+    let cache = host.local_data_dir.join("cache").join("decompiled-class-revisions");
+    let old_dir = cache.join("old-digest");
+    let recent_dir = cache.join("recent-digest");
+    std::fs::create_dir_all(&old_dir).unwrap();
+    std::fs::create_dir_all(&recent_dir).unwrap();
+    let old_file = old_dir.join("Old.class");
+    let recent_file = recent_dir.join("Recent.class");
+    std::fs::write(&old_file, b"old").unwrap();
+    std::fs::write(&recent_file, b"recent").unwrap();
+    let month_ago = SystemTime::now() - Duration::from_secs(30 * 24 * 60 * 60);
+    std::fs::OpenOptions::new().write(true).open(&old_file).unwrap().set_modified(month_ago).unwrap();
+
+    let class = root.join("Foo.class");
+    let doc = ops::vcs::revision_virtual_document(&host, "main", &common::revision_uri(&root, &first, &class), None)
+        .await
+        .unwrap();
+    assert!(doc.decompiled);
+    assert!(!old_dir.exists(), "a revision unused for 30 days is removed");
+    assert!(recent_dir.exists(), "a recently used revision is kept");
+    let entries = std::fs::read_dir(&cache).unwrap().flatten().count();
+    assert_eq!(entries, 2, "the new revision and the recent one remain");
     host.close_project("main");
 }

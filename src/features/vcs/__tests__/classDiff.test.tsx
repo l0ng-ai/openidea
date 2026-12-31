@@ -29,6 +29,7 @@ vi.mock("@/platform/ipc", async (original) => {
 
 import { DiffEditor } from "../DiffEditor";
 import { readDiffSide } from "../diffInput";
+import { IpcError } from "@/platform/ipc";
 import { useVcs } from "../store";
 
 const OLD = "a".repeat(40);
@@ -102,6 +103,37 @@ describe("diffing decompiled classes", () => {
     expect(mocks.virtualDocument).not.toHaveBeenCalled();
   });
 
+  it("decompiles the working copy and file sides through the working-copy revision", async () => {
+    mocks.lspVirtualDocument.mockImplementation(async (uri: string) => ({
+      status: "ok",
+      data: virtual(uri, "class A { int v = 2; }"),
+    }));
+    expect(await readDiffSide("/p/out/A.class", { type: "worktree" })).toBe("class A { int v = 2; }");
+    expect(revisionOf(mocks.lspVirtualDocument.mock.calls[0]![0])).toEqual({
+      repo: "/p",
+      revision: "WT",
+      path: "/p/out/A.class",
+    });
+    expect(await readDiffSide("/p/out/A.class", { type: "file", path: "/p/other/B.class" })).toBe(
+      "class A { int v = 2; }",
+    );
+    expect(revisionOf(mocks.lspVirtualDocument.mock.calls[1]![0])).toEqual({
+      repo: "/p",
+      revision: "WT",
+      path: "/p/other/B.class",
+    });
+    expect(mocks.virtualDocument).not.toHaveBeenCalled();
+  });
+
+  it("treats a class absent at a revision or in the working copy as an empty side", async () => {
+    mocks.lspVirtualDocument.mockRejectedValue(
+      new IpcError({ kind: "notFound", message: "file is absent at this revision" }),
+    );
+    expect(await readDiffSide("/p/out/A.class", { type: "rev", rev: "HEAD" })).toBeNull();
+    expect(await readDiffSide("/p/out/A.class", { type: "worktree" })).toBeNull();
+    expect(mocks.vcsFileAt).not.toHaveBeenCalled();
+  });
+
   it("reports decompile failures clearly", async () => {
     mocks.lspVirtualDocument.mockRejectedValue(new Error("Cannot decompile A.class at HEAD: no Java language server"));
     await expect(readDiffSide("/p/out/A.class", { type: "rev", rev: "HEAD" })).rejects.toThrow(
@@ -138,6 +170,39 @@ describe("diffing decompiled classes", () => {
       await waitFor(() => expect(mounted.container.textContent).toContain("class A { int value = 1; }"));
       expect(mounted.container.textContent).toContain("class A { int value = 2; }");
       expect(mocks.virtualDocument.mock.calls.map(([uri]) => revisionOf(uri).revision).sort()).toEqual([OLD, NEW]);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it("shows a local class change against the decompiled working copy", async () => {
+    mocks.lspVirtualDocument.mockImplementation(async (uri: string) => {
+      const revision = revisionOf(uri).revision;
+      return {
+        status: "ok",
+        data: virtual(
+          uri,
+          revision === "WT" ? "package p;\nclass A { int value = 2; }" : "package p;\nclass A { int value = 1; }",
+        ),
+      };
+    });
+    const input = {
+      kind: "diff",
+      key: "diff:/p/out/A.class",
+      data: {
+        path: "/p/out/A.class",
+        left: { type: "rev", rev: "HEAD" },
+        right: { type: "worktree" },
+      },
+    } as unknown as EditorInput;
+    const mounted = render(<DiffEditor input={input} />);
+    try {
+      await waitFor(() => expect(mounted.container.textContent).toContain("class A { int value = 1; }"));
+      expect(mounted.container.textContent).toContain("class A { int value = 2; }");
+      expect(mocks.lspVirtualDocument.mock.calls.map(([uri]) => revisionOf(uri).revision).sort()).toEqual([
+        "HEAD",
+        "WT",
+      ]);
     } finally {
       mounted.unmount();
     }
