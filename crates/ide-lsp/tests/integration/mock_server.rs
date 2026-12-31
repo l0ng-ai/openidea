@@ -17827,3 +17827,323 @@ async fn references_partial_result_token_preserves_first_pass_during_widening() 
 
     h.mgr.shutdown_all().await;
 }
+
+/// `basedpyright` `reportCallIssue` missing-argument errors for cross-file Pydantic `Field(<default>, ...)`
+/// fields are dropped when every reported parameter has a positional default, and rewritten when a
+/// genuinely required field (`Field(...)`) is also missing. Multiple calls to the same model share
+/// one `textDocument/definition` lookup, and both live `publishDiagnostics` and `Inspect Code` agree.
+#[tokio::test(flavor = "multi_thread")]
+async fn basedpyright_pydantic_positional_field_defaults_sanitized_across_files() {
+    let caps = json!({
+        "textDocumentSync": 2,
+        "definitionProvider": true,
+    });
+    let h = harness_configured("python", "py", &[("basedpyright", caps)], |_| {});
+
+    let registry_path = h.root.join("registry.py");
+    std::fs::write(
+        &registry_path,
+        concat!(
+            "from typing import Any, Optional\n",
+            "from pydantic import BaseModel, Field\n",
+            "\n",
+            "class ToolResult(BaseModel):\n",
+            "    success: bool = Field(..., description=\"required\")\n",
+            "    output: Any = Field(None, description=\"optional\")\n",
+            "    error: Optional[str] = Field(None, description=\"optional\")\n",
+            "    truncated: bool = Field(False, description=\"optional\")\n",
+        ),
+    )
+    .unwrap();
+
+    let handler_src = concat!(
+        "from registry import ToolResult\n",
+        "\n",
+        "def run():\n",
+        "    a = ToolResult(success=False, error=\"bad\")\n",
+        "    b = ToolResult(success=False, error=\"again\")\n",
+        "    c = ToolResult(error=\"missing success\")\n",
+        "    return a, b, c\n",
+    );
+    let (doc, handler_path) = h.open("handler.py", handler_src);
+    h.wait_status("basedpyright", ServerStatus::Ready).await;
+    let s = h.launcher.state("basedpyright");
+    eventually(|| !s.notified("textDocument/didOpen").is_empty()).await;
+
+    let reg_uri = uri_of(&registry_path);
+    *s.responder.lock() = Some(Arc::new(move |_, method, _| {
+        if method == "textDocument/definition" {
+            return Some(json!([{
+                "uri": reg_uri,
+                "range": { "start": { "line": 3, "character": 6 }, "end": { "line": 3, "character": 16 } }
+            }]));
+        }
+        None
+    }));
+
+    s.peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({
+                "uri": uri_of(&handler_path),
+                "diagnostics": [
+                    {
+                        "range": { "start": { "line": 3, "character": 8 }, "end": { "line": 3, "character": 46 } },
+                        "severity": 1,
+                        "code": "reportCallIssue",
+                        "source": "basedpyright",
+                        "message": "Arguments missing for parameters \"output\", \"truncated\""
+                    },
+                    {
+                        "range": { "start": { "line": 4, "character": 8 }, "end": { "line": 4, "character": 48 } },
+                        "severity": 1,
+                        "code": "reportCallIssue",
+                        "source": "basedpyright",
+                        "message": "Arguments missing for parameters \"output\", \"truncated\""
+                    },
+                    {
+                        "range": { "start": { "line": 5, "character": 8 }, "end": { "line": 5, "character": 43 } },
+                        "severity": 1,
+                        "code": "reportCallIssue",
+                        "source": "basedpyright",
+                        "message": "Arguments missing for parameters \"success\", \"output\", \"truncated\""
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+
+    eventually(|| {
+        h.events.lock().iter().any(|e| matches!(e, IdeEvent::Diagnostics { path: p, .. } if **p == *handler_path))
+    })
+    .await;
+
+    let emitted = h
+        .events
+        .lock()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            IdeEvent::Diagnostics { path: p, items, .. } if **p == *handler_path => Some(items.clone()),
+            _ => None,
+        })
+        .expect("diagnostics event");
+    assert_eq!(emitted.len(), 1, "expected the two false positives to be dropped, leaving only missing `success`");
+    assert_eq!(emitted[0].range.start.line, 5);
+    assert_eq!(emitted[0].message, "Argument missing for parameter \"success\"");
+    assert_eq!(
+        s.requested("textDocument/definition").len(),
+        1,
+        "repeated calls to ToolResult in one publish must share a single definition request"
+    );
+
+    let inspected = h
+        .mgr
+        .document_diagnostics(doc, None, inspect_opts(), &CancellationToken::new())
+        .await
+        .unwrap()
+        .expect("inspect result");
+    assert_eq!(inspected.len(), 1);
+    assert_eq!(inspected[0].range.start.line, 5);
+    assert_eq!(inspected[0].message, "Argument missing for parameter \"success\"");
+
+    h.mgr.shutdown_all().await;
+}
+
+/// Cross-file inheritance (`caller.py` -> `sub.py` -> `base.py` -> `pydantic.BaseModel`)
+/// walks base classes via transient definition lookups and respects subclass overrides
+/// that make an inherited field required again.
+#[tokio::test(flavor = "multi_thread")]
+async fn basedpyright_pydantic_positional_defaults_follow_cross_file_inheritance() {
+    let caps = json!({
+        "textDocumentSync": 2,
+        "definitionProvider": true,
+    });
+    let h = harness_configured("python", "py", &[("basedpyright", caps)], |_| {});
+
+    let base_path = h.root.join("base.py");
+    std::fs::write(
+        &base_path,
+        concat!(
+            "from typing import Any, Optional\n",
+            "from pydantic import BaseModel, Field\n",
+            "\n",
+            "class BaseResult(BaseModel):\n",
+            "    output: Any = Field(None)\n",
+            "    title: Optional[str] = Field(None)\n",
+        ),
+    )
+    .unwrap();
+
+    let sub_path = h.root.join("sub.py");
+    std::fs::write(
+        &sub_path,
+        concat!(
+            "from pydantic import Field\n",
+            "from base import BaseResult\n",
+            "\n",
+            "class SubResult(BaseResult):\n",
+            "    title: str = Field(...)\n",
+            "    extra: bool = Field(False)\n",
+        ),
+    )
+    .unwrap();
+
+    let caller_src = "from sub import SubResult\n\ndef run():\n    return SubResult()\n";
+    let (_, caller_path) = h.open("caller.py", caller_src);
+    h.wait_status("basedpyright", ServerStatus::Ready).await;
+    let s = h.launcher.state("basedpyright");
+    eventually(|| !s.notified("textDocument/didOpen").is_empty()).await;
+
+    let caller_uri = uri_of(&caller_path);
+    let sub_uri = uri_of(&sub_path);
+    let base_uri = uri_of(&base_path);
+    *s.responder.lock() = Some(Arc::new(move |_, method, params| {
+        if method != "textDocument/definition" {
+            return None;
+        }
+        let uri = params["textDocument"]["uri"].as_str()?;
+        if uri == caller_uri {
+            return Some(json!([{
+                "uri": sub_uri,
+                "range": { "start": { "line": 3, "character": 6 }, "end": { "line": 3, "character": 15 } }
+            }]));
+        }
+        if uri == sub_uri {
+            return Some(json!([{
+                "uri": base_uri,
+                "range": { "start": { "line": 3, "character": 6 }, "end": { "line": 3, "character": 16 } }
+            }]));
+        }
+        None
+    }));
+
+    s.peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({
+                "uri": uri_of(&caller_path),
+                "diagnostics": [
+                    {
+                        "range": { "start": { "line": 3, "character": 11 }, "end": { "line": 3, "character": 22 } },
+                        "severity": 1,
+                        "code": "reportCallIssue",
+                        "source": "basedpyright",
+                        "message": "Arguments missing for parameters \"output\", \"title\", \"extra\""
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+
+    eventually(|| {
+        h.events.lock().iter().any(|e| matches!(e, IdeEvent::Diagnostics { path: p, .. } if **p == *caller_path))
+    })
+    .await;
+
+    let emitted = h
+        .events
+        .lock()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            IdeEvent::Diagnostics { path: p, items, .. } if **p == *caller_path => Some(items.clone()),
+            _ => None,
+        })
+        .expect("diagnostics event");
+    assert_eq!(emitted.len(), 1);
+    assert_eq!(emitted[0].message, "Argument missing for parameter \"title\"");
+
+    h.mgr.shutdown_all().await;
+}
+
+/// Cross-file models with a custom `def __init__` and plain Python functions are never suppressed.
+#[tokio::test(flavor = "multi_thread")]
+async fn basedpyright_keeps_missing_arguments_for_custom_init_and_functions() {
+    let caps = json!({
+        "textDocumentSync": 2,
+        "definitionProvider": true,
+    });
+    let h = harness_configured("python", "py", &[("basedpyright", caps)], |_| {});
+
+    let defs_path = h.root.join("defs.py");
+    std::fs::write(
+        &defs_path,
+        concat!(
+            "from typing import Optional\n",
+            "from pydantic import BaseModel, Field\n",
+            "\n",
+            "class CustomInit(BaseModel):\n",
+            "    x: Optional[str] = Field(None)\n",
+            "    def __init__(self, x: str):\n",
+            "        super().__init__(x=x)\n",
+            "\n",
+            "def helper(x: int):\n",
+            "    return x\n",
+        ),
+    )
+    .unwrap();
+
+    let caller_src = "from defs import CustomInit, helper\n\ndef run():\n    a = CustomInit()\n    b = helper()\n";
+    let (_, caller_path) = h.open("caller.py", caller_src);
+    h.wait_status("basedpyright", ServerStatus::Ready).await;
+    let s = h.launcher.state("basedpyright");
+    eventually(|| !s.notified("textDocument/didOpen").is_empty()).await;
+
+    let defs_uri = uri_of(&defs_path);
+    *s.responder.lock() = Some(Arc::new(move |_, method, params| {
+        if method != "textDocument/definition" {
+            return None;
+        }
+        let line = params["position"]["line"].as_u64()?;
+        let target_line = if line == 3 { 3 } else { 8 };
+        Some(json!([{
+            "uri": defs_uri,
+            "range": { "start": { "line": target_line, "character": 0 }, "end": { "line": target_line, "character": 1 } }
+        }]))
+    }));
+
+    s.peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({
+                "uri": uri_of(&caller_path),
+                "diagnostics": [
+                    {
+                        "range": { "start": { "line": 3, "character": 8 }, "end": { "line": 3, "character": 20 } },
+                        "severity": 1,
+                        "code": "reportCallIssue",
+                        "source": "basedpyright",
+                        "message": "Argument missing for parameter \"x\""
+                    },
+                    {
+                        "range": { "start": { "line": 4, "character": 8 }, "end": { "line": 4, "character": 16 } },
+                        "severity": 1,
+                        "code": "reportCallIssue",
+                        "source": "basedpyright",
+                        "message": "Argument missing for parameter \"x\""
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+
+    eventually(|| {
+        h.events.lock().iter().any(|e| matches!(e, IdeEvent::Diagnostics { path: p, .. } if **p == *caller_path))
+    })
+    .await;
+
+    let emitted = h
+        .events
+        .lock()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            IdeEvent::Diagnostics { path: p, items, .. } if **p == *caller_path => Some(items.clone()),
+            _ => None,
+        })
+        .expect("diagnostics event");
+    assert_eq!(emitted.len(), 2, "custom __init__ and plain function errors must not be dropped");
+
+    h.mgr.shutdown_all().await;
+}

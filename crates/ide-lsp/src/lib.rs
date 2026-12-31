@@ -42,6 +42,7 @@ mod notebook;
 mod phoxite;
 mod plugin_requests;
 mod pull;
+mod pydantic_field;
 mod python_lsp;
 mod razor;
 mod roslyn;
