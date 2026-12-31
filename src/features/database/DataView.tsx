@@ -40,7 +40,15 @@ import {
   type MenuItem,
 } from "@/ui";
 import { useFloatingPager } from "./floatingPager";
-import { EXPORT_FORMATS, SQL_FORMATS, exportData, selectionWhere, type ExportData, type ExportFormat } from "./export";
+import {
+  EXPORT_FORMATS,
+  SQL_FORMATS,
+  exportData,
+  exportOrReport,
+  selectionWhere,
+  type ExportData,
+  type ExportFormat,
+} from "./export";
 import {
   boundRange,
   Grid,
@@ -98,11 +106,12 @@ const EXTRACTOR_GROUPS: ReadonlyArray<{ label: string; items: { id: ExtractorFor
       { id: "csvHeader", label: "CSV with header" },
       { id: "tsv", label: "TSV" },
       { id: "tsvHeader", label: "TSV with header" },
+      ...EXPORT_FORMATS.filter((format) => format.separator),
     ],
   },
   {
     label: "Other formats",
-    items: EXPORT_FORMATS.filter(({ id }) => !SQL_FORMATS.has(id) && id !== "csv" && id !== "tsv"),
+    items: EXPORT_FORMATS.filter(({ id, sql, separator }) => !sql && !separator && id !== "csv" && id !== "tsv"),
   },
 ];
 
@@ -122,7 +131,7 @@ export function exportMenu(data: ExportData, source: string, extractor: Extracto
     ...EXPORT_FORMATS.map((f): MenuItem => ({
       label: tx`Copy as ${txPart(f.label)}`,
       icon: "copy",
-      run: () => void writeClipboardText(exportData(f.id, data)),
+      run: () => void exportOrReport(() => writeClipboardText(exportData(f.id, data))),
     })),
   ];
 }
@@ -228,9 +237,10 @@ export function viewMenu(
       label: "Export Table to Clipboard",
       icon: "copy",
       run: () =>
-        void Promise.resolve(extractor.table()).then(
-          (data) => data && writeClipboardText(exportData(fileFormat(extractor.value), data)),
-        ),
+        void exportOrReport(async () => {
+          const data = await extractor.table();
+          if (data) await writeClipboardText(exportData(fileFormat(extractor.value), data));
+        }),
     },
   ];
 }
@@ -240,6 +250,7 @@ function sqlCopies(run: (format: ExportFormat) => void): MenuItem[] {
   const copy = (format: ExportFormat) => () => run(format);
   return [
     { label: "SQL INSERT", run: copy("sql") },
+    { label: "SQL-Insert-Multirow", run: copy("sqlMultirow") },
     { label: "SQL UPDATE", run: copy("sqlUpdates") },
     { label: "SQL DELETE", run: copy("sqlDeletes") },
     { label: "Where Clause", run: copy("where") },

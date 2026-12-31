@@ -22,7 +22,7 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { Checkbox, Dialog, Icon, lockDragCursor, Popup, SelectListbox, showContextMenu, T, type MenuItem } from "@/ui";
-import { exportData } from "./export";
+import { exportData, exportOrReport, type ExportFormat, type SqlFormat } from "./export";
 import { isNumericColumn, parseGridPaste, toCsv, toOneRow, toTsv, type Cell, type GridEditRow } from "./model";
 import { columnIcon } from "./nodes";
 import { parseInsertPaste } from "./pasteInsert";
@@ -48,6 +48,7 @@ import {
 } from "./cellEditors";
 import {
   cellGridChanged,
+  COPY_AS,
   copyAggregate,
   registerCellGrid,
   type CellActions,
@@ -83,7 +84,7 @@ const HEAT_CLASS: Record<Heat["end"], string | undefined> = {
 };
 
 /** The grid's own copy formats (the extractor drop-down chooses one for plain ⌘C). */
-export type CopyFormat = "tsv" | "csv" | "tsvHeader" | "csvHeader" | "onerow" | "json" | "markdown" | "html";
+export type CopyFormat = Exclude<ExportFormat, SqlFormat> | "tsvHeader" | "csvHeader";
 
 /** SQL extractors format a selection using table metadata supplied by the data view. */
 export type SelectionFormatter = (rows: number[], cols: number[]) => Promise<string | null>;
@@ -646,7 +647,10 @@ export function Grid(props: GridProps) {
     return (r: number) => rows.has(r);
   })();
 
-  const copy = async (format: CopyFormat | SelectionFormatter, wholeRows = false) => {
+  const copy = (format: CopyFormat | SelectionFormatter, wholeRows = false) =>
+    exportOrReport(() => copyCells(format, wholeRows));
+
+  const copyCells = async (format: CopyFormat | SelectionFormatter, wholeRows: boolean) => {
     if (!sel) return;
     const n = norm(sel);
     const cols =
@@ -673,12 +677,19 @@ export function Grid(props: GridProps) {
       return;
     }
     // Use the grid snapshot to keep row order, pending edits and full values without loading the entire page.
-    if (format === "json" || format === "markdown" || format === "html") {
+    if (
+      format !== "tsv" &&
+      format !== "tsvHeader" &&
+      format !== "csv" &&
+      format !== "csvHeader" &&
+      format !== "onerow"
+    ) {
       const text = exportData(format, {
         columns: cols.map((col) => columns[col]!),
         rows,
         table: "",
         driver: props.driver ?? "sqlite",
+        rowNumber: (i) => shownRowNumber(picked[i]!),
       });
       await write(text);
       return;
@@ -1144,15 +1155,11 @@ export function Grid(props: GridProps) {
       {
         label: "Copy as",
         submenu: [
-          { kind: "action", action: "db.copyAsTsv", label: "TSV", arg: cellActions.current },
-          { kind: "action", action: "db.copyWithHeader", label: "TSV with header", arg: cellActions.current },
-          { kind: "action", action: "db.copyAsCsv", label: "CSV", arg: cellActions.current },
-          { kind: "action", action: "db.copyAsCsvHeader", label: "CSV with header", arg: cellActions.current },
-          { kind: "separator" },
-          { kind: "action", action: "db.copyAsJson", label: "JSON", arg: cellActions.current },
-          { kind: "action", action: "db.copyAsMarkdown", label: "Markdown", arg: cellActions.current },
-          { kind: "action", action: "db.copyAsHtml", label: "HTML", arg: cellActions.current },
-          { kind: "action", action: "db.copyAsOneRow", label: "One-Row", arg: cellActions.current },
+          ...Object.entries(COPY_AS).flatMap(([format, { id, label }]): MenuItem[] => [
+            // Delimited text comes first; the other formats start at JSON.
+            ...(format === "json" ? [{ kind: "separator" } as const] : []),
+            { kind: "action", action: id, label, arg: cellActions.current },
+          ]),
           ...(() => {
             const more = props.copyAs?.(copy) ?? [];
             return more.length ? [{ kind: "separator" } as const, ...more] : [];
