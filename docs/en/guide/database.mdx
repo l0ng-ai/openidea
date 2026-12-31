@@ -238,7 +238,8 @@ Closing a selected result activates its left neighbor, or its right neighbor if 
   - **Options**: **Whole Table** (the default) places a value in the range of all numeric columns, **Each Column Independently** in the range of its own column. A range covers the loaded rows (in a query workspace, the page shown), so a local filter or the search bar's **Filter rows** does not change the colors.
   - **Color Boolean Columns** (on by default) also shades the true and false cells of boolean columns while a mapping is on.
   - A selected cell, a search match and a cell with a pending change keep their own colors.
-- Every data grid shades each row that holds a selected cell, its row number included. With **Alternate row colors** on, that color differs from the stripes.
+- **Settings › Editor › Color Scheme › Database** sets how every data grid draws NULL cells and stripes. Give **Null data** a background to make missing values stand out; a selected cell, a search match and a cell with a pending change keep their own colors, and an empty string is not NULL. **Alternating row color** is the color of the stripes.
+- Every data grid shades each row that holds a selected cell, its row number included. With **Alternate row colors** on, that color comes from the interface theme and does not follow **Alternating row color**.
 
 ### Edit data
 

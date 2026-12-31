@@ -1569,7 +1569,9 @@ export function Grid(props: GridProps) {
                 const isSelected = selected(r, c);
                 const isMatch = !!props.isMatch?.(r, c);
                 const isModified = !!props.isModified?.(r, c);
-                const heat = isSelected || isMatch || isModified || state !== null ? null : heatOfCell(c, val);
+                // A selected, matched or edited cell keeps that colour: no wash and no NULL colours of the scheme.
+                const plain = !isSelected && !isMatch && !isModified && state === null;
+                const heat = plain ? heatOfCell(c, val) : null;
                 const cut = props.truncated?.(r, c) ?? null;
                 const [shown, total] = [val?.length ?? 0, cut ?? 0];
                 // Boolean cells show a checkbox while the grid is editable (DataGrip); Space toggles too.
@@ -1587,6 +1589,7 @@ export function Grid(props: GridProps) {
                       columnClass(c),
                       numeric[c] && styles.cellNumber,
                       heat && HEAT_CLASS[heat.end],
+                      plain && val === null && styles.cellNull,
                       isMatch && styles.cellMatch,
                       currentMatch?.row === r && currentMatch.col === c && styles.cellMatchCurrent,
                       isSelected && styles.cellSelected,
