@@ -116,7 +116,7 @@ pub fn load_linked_with_jdk(
     settings: &ide_core::settings::MavenSettings,
     gradle_settings: &ide_core::settings::GradleSettings,
     sbt_settings: &ide_core::settings::SbtSettings,
-    maven_jdk_version: Option<u32>,
+    maven_jdk_version: Option<String>,
     android_variants: &std::collections::BTreeMap<String, String>,
     others: &maven::OpenParents,
     skip_build_dir: impl Fn(&Path) -> bool,
@@ -163,7 +163,7 @@ pub fn load_declared_maven(
     cache_dir: &Path,
     maven_repo: Option<PathBuf>,
     settings: &ide_core::settings::MavenSettings,
-    maven_jdk_version: Option<u32>,
+    maven_jdk_version: Option<String>,
     others: &maven::OpenParents,
     skip_maven_dir: impl Fn(&Path) -> bool,
 ) -> Option<MavenModel> {

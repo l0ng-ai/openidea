@@ -10,14 +10,18 @@ import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from "@tiptap/re
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import "@/editor/lsp/markdownMath.css";
+import { useActions } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { useProject } from "@/platform/project";
+import type { MenuSlotItem } from "@/workbench/contributions";
 import { Icon } from "@/ui";
 import { svgDataUrlSize } from "@/ui/svgSize";
 import { isMdxPath } from "../../fileKinds";
 import { imageUrl } from "../../previewImages";
 import { resolveDocsRootAssetPath } from "../../previewMedia";
+import { runCodeBlockItem, useCodeBlockItems } from "../codeBlockActions";
+import type { ResolvedCodeBlockRange } from "../codeBlockRange";
 import { renderMermaidSvg } from "../mermaid";
 import { PREVIEW_SOURCE_EDIT_DELAY } from "../previewTasks";
 import { remoteImageUrl, resolveLink } from "../render";
@@ -27,6 +31,7 @@ import styles from "./MarkdownRichEditor.module.css";
 export interface RichEditorHostContextValue {
   filePath: string;
   readOnly: boolean;
+  resolveCodeBlockRange?: (pos: number | undefined) => ResolvedCodeBlockRange | null;
 }
 
 export const RichEditorHostContext = createContext<RichEditorHostContextValue>({
@@ -50,13 +55,32 @@ function allowedRootsFor(filePath: string): string[] {
 // Fenced Code Block (with language input + Mermaid / Math live preview)
 // ---------------------------------------------------------------------------
 
-export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewProps) {
+export function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewProps) {
+  const { filePath, readOnly, resolveCodeBlockRange } = useContext(RichEditorHostContext);
   const language = typeof node.attrs.language === "string" ? node.attrs.language : "";
   const langLower = language.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
   const isMermaid = langLower === "mermaid";
   const isMath = langLower === "math";
   const bodyText = node.textContent;
   const editable = editor.isEditable;
+  const blockReadOnly = readOnly || !editable;
+  const contributedActions = useCodeBlockItems({ language: langLower, readOnly: blockReadOnly, viewMode: "live" });
+  const actions = useActions((s) => (contributedActions.length ? s.actions : null));
+  const primaryAction = contributedActions.find((item) => item.primary);
+
+  const runContributedAction = (item: MenuSlotItem) =>
+    runCodeBlockItem(
+      item,
+      {
+        path: filePath,
+        language: langLower,
+        info: language,
+        text: bodyText,
+        readOnly: blockReadOnly,
+        viewMode: "live",
+      },
+      resolveCodeBlockRange?.(getPos()) ?? null,
+    );
 
   const [editingSource, setEditingSource] = useState(false);
   const [mermaidEntry, setMermaidEntry] = useState<{
@@ -119,11 +143,33 @@ export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewPr
           spellCheck={false}
           onChange={(e) => updateAttributes({ language: e.target.value || null })}
         />
-        {(isMermaid || isMath) && (
-          <button type="button" className={styles.nodeActionBtn} onClick={() => setEditingSource((v) => !v)}>
-            <Icon name="edit" size={12} />
-            <span>{editingSource ? tx("Hide source") : tx("Edit source")}</span>
-          </button>
+        {(contributedActions.length > 0 || isMermaid || isMath) && (
+          <div className={styles.codeHeaderActions}>
+            {contributedActions.map((item) => (
+              <button
+                key={item.action}
+                type="button"
+                className={styles.nodeActionBtn}
+                title={item.label}
+                data-md-code-action={item.action}
+                onClick={() => runContributedAction(item)}
+              >
+                <Icon name={actions?.get(item.action)?.icon ?? item.icon ?? "plugin"} size={12} />
+                <span>{item.label}</span>
+              </button>
+            ))}
+            {(isMermaid || isMath) && (
+              <button
+                type="button"
+                className={styles.nodeActionBtn}
+                title={editingSource ? tx("Hide source") : tx("Edit source")}
+                onClick={() => setEditingSource((v) => !v)}
+              >
+                <Icon name="edit" size={12} />
+                <span>{editingSource ? tx("Hide source") : tx("Edit source")}</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
 
@@ -139,7 +185,13 @@ export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewPr
           className={styles.mermaidPreview}
           contentEditable={false}
           data-md-mermaid-preview=""
-          onDoubleClick={() => {
+          onDoubleClick={(e) => {
+            if (primaryAction) {
+              e.preventDefault();
+              e.stopPropagation();
+              runContributedAction(primaryAction);
+              return;
+            }
             if (editable) setEditingSource(true);
           }}
         >
@@ -159,7 +211,13 @@ export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewPr
           ref={mathPreviewRef}
           className={styles.mathBlockPreview}
           contentEditable={false}
-          onDoubleClick={() => {
+          onDoubleClick={(e) => {
+            if (primaryAction) {
+              e.preventDefault();
+              e.stopPropagation();
+              runContributedAction(primaryAction);
+              return;
+            }
             if (editable) setEditingSource(true);
           }}
         />

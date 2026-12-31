@@ -79,6 +79,7 @@ function connectionDetail(state: ConnectionState): string | undefined {
   const a = state.snapshot?.availability;
   if (!a) return state.error ?? (state.loading ? "connecting…" : undefined);
   if (a.kind === "notInstalled") return tx("Docker or Podman not found");
+  if (a.kind === "unusable") return tx("cannot be used");
   if (a.kind === "daemonDown") return "not running";
   return a.context ?? undefined;
 }

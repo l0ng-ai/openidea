@@ -70,7 +70,7 @@ export async function makeMethodStatic(view: EditorView, path: string, doc: numb
   let usages: Location[];
   try {
     const refs = await lspRequest(() =>
-      commands.lspReferences(nextRequestId(), doc, fix.at, false, true, false, new Channel()),
+      commands.lspReferences(nextRequestId(), doc, fix.at, false, true, false, false, new Channel()),
     );
     if (refs.incomplete) throw new Error("incomplete");
     usages = refs.locations;

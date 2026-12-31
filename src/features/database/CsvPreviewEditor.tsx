@@ -9,7 +9,7 @@ import { useTabs } from "@/editor/core/controller";
 import { executeAction, getAction } from "@/platform/actions";
 import { useContextKeys } from "@/platform/context";
 import { canOpenWithSystemApp } from "@/platform/fileManager";
-import { useTx } from "@/platform/i18n";
+import { txNumber, useTx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { bindingsFor, isFindStroke, normalizeBinding, registerKeyClaim } from "@/platform/keymap";
 import { Checkbox, Icon, T } from "@/ui";
@@ -263,7 +263,7 @@ export function CsvPreviewEditor({ input }: { input: EditorInput }) {
             <Checkbox label="First row is header" checked={snapshot.header} onChange={setHeader} />
             <span className={styles.spacer} />
             <span className={styles.csvSummary}>
-              {tx`Delimiter: ${delimiter}`} · {tx`${count} rows`}
+              {tx`Delimiter: ${delimiter}`} · {tx`${txNumber(count)} rows`}
             </span>
           </div>
           <div className={styles.fill}>

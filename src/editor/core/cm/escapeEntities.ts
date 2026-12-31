@@ -52,7 +52,7 @@ function htmlName(c: string): string | undefined {
   return htmlNames.get(c);
 }
 
-/** An entity or character reference starts here (the parser has no node for one in an unquoted value). */
+/** The parser leaves references inside unquoted attributes and textarea text without their own nodes. */
 const REFERENCE = /^&(?:[a-z][a-z0-9]*|#[0-9]+|#x[0-9a-f]+);/i;
 
 /** `node` (a tag start) is followed right away by a tag name. */
@@ -76,12 +76,12 @@ function isCharacterData(state: EditorState, tree: Tree, pos: number, c: string)
       const end = state.sliceDoc(node.from, node.to).indexOf(">");
       return end < 0 || pos > node.from + end;
     }
-    case "TextareaText":
     case "InvalidEntity":
     case "IncompleteTag":
       return true;
+    case "TextareaText":
     case "UnquotedAttributeValue":
-      return !REFERENCE.test(state.sliceDoc(pos, node.to));
+      return c !== "&" || !REFERENCE.test(state.sliceDoc(pos, node.to));
     case "AttributeValue": {
       const quote = state.sliceDoc(node.from, node.from + 1);
       if (quote !== '"' && quote !== "'") return true;

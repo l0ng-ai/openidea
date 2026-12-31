@@ -539,6 +539,38 @@ pub(crate) fn restore_unstaged(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
     run_paths(r, &["restore", "--worktree"], &rel)
 }
 
+pub(crate) fn restore_revision(r: &Repo, paths: &[PathBuf], rev: &str) -> IdeResult<()> {
+    let repo = r.gix()?;
+    let tree =
+        crate::repo::tree_of(&repo, rev)?.ok_or_else(|| IdeError::not_found(format!("unknown revision {rev}")))?;
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        let rel = r.given_rel_path(path)?;
+        // A directory pathspec would restore the whole subtree. Pin the validated tree
+        // even if a branch moves between this check and the checkout.
+        let entry = tree.lookup_entry_by_path(Path::new(&rel)).map_err(gx)?;
+        if !entry.is_some_and(|e| e.mode().is_blob_or_symlink()) {
+            return Err(IdeError::invalid(format!("No file to restore at {rev}: {rel}")));
+        }
+        // Git can remove an obstructing directory or parent file during checkout.
+        let mut dest = r.root().to_path_buf();
+        let mut parts = Path::new(&rel).components().peekable();
+        while let Some(part) = parts.next() {
+            dest.push(part);
+            match dest.symlink_metadata() {
+                Ok(m) if parts.peek().is_some() && m.is_dir() => {}
+                Ok(m) if parts.peek().is_none() && (m.is_file() || m.is_symlink()) => {}
+                Ok(_) => return Err(IdeError::invalid(format!("Cannot restore over {}", dest.display()))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        files.push(rel);
+    }
+    let source = format!("--source={}", tree.id);
+    run_paths(r, &["restore", "--worktree", "--overlay", &source], &files)
+}
+
 pub(crate) fn unstage(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
     let rel = case_rename::with_both_names(r, r.rel_paths(paths)?)?;
     if r.has_head()? {
@@ -1645,7 +1677,9 @@ pub(crate) fn checkout_with(
             let local = check_rev(&local)?;
             let remote = check_rev(&remote)?;
             crate::preserve::save(r, "Local changes saved before checkout")?;
-            let out = cli::run_raw(r.root(), &["rebase", "--end-of-options", remote, local], None)?;
+            let out = r.run_rebase(&["rebase", "--end-of-options", remote, local], |args| {
+                cli::run_raw(r.root(), args, None)
+            })?;
             if out.code == Some(0) {
                 crate::preserve::restore(r)?;
                 return Ok(CheckoutOutcome::Done);
@@ -2181,7 +2215,7 @@ fn merge_overwritten_files(r: &Repo, stderr: &str) -> IdeResult<Option<Vec<Strin
 pub(crate) fn rebase(r: &Repo, onto: &str) -> IdeResult<()> {
     let onto = unambiguous_branch_name(r, check_rev(onto)?);
     crate::preserve::around(r, "Local changes saved before rebase", || {
-        run(r.root(), &["rebase", onto], None).map(|_| ())
+        r.run_rebase(&["rebase", onto], |args| run(r.root(), args, None).map(|_| ()))
     })
 }
 
@@ -2211,7 +2245,9 @@ pub(crate) fn rebase_branch(
     check()?;
     crate::preserve::around(r, "Local changes saved before rebase", || {
         check()?;
-        cli::run_streaming(r.root(), &["rebase", unambiguous_branch_name(r, target)], cancel, out)?;
+        r.run_rebase(&["rebase", unambiguous_branch_name(r, target)], |args| {
+            cli::run_streaming(r.root(), args, cancel, out)
+        })?;
         completed_rebase(r, plan.head.branch.as_deref())
     })
 }
@@ -2254,16 +2290,17 @@ pub(crate) fn checkout_rebase(
     check_checkout_rebase_refs(r, plan, branch)?;
     crate::preserve::around(r, "Local changes saved before rebase", || {
         check_checkout_rebase_refs(r, plan, branch)?;
+        let mut args = vec!["rebase", &plan.base.commit];
         if let Some(remote) = &plan.remote
             && (plan.branch_tip.is_none() || remote.drop_local_commits)
         {
             let start = format!("refs/remotes/{}", remote.name);
             let create = if plan.branch_tip.is_some() { "-C" } else { "-c" };
             cli::run_streaming(r.root(), &["switch", create, branch, &start], cancel, out)?;
-            cli::run_streaming(r.root(), &["rebase", &plan.base.commit], cancel, out)?;
         } else {
-            cli::run_streaming(r.root(), &["rebase", &plan.base.commit, branch], cancel, out)?;
+            args.push(branch);
         }
+        r.run_rebase(&args, |args| cli::run_streaming(r.root(), args, cancel, out))?;
         completed_rebase(r, Some(branch))
     })
 }

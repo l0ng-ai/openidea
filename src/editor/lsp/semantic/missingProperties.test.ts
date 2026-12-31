@@ -228,6 +228,12 @@ describe("Add missing properties in YAML", () => {
     completions = { name: "name: ", port: "port: ${1:8080}", any: "any", spec: "spec:\n  a: $1\n  b:\n    c: $2" };
   });
 
+  it("adds a property after whitespace-only content in a block scalar", async () => {
+    expect(await fix("yaml", "«top»:\n  x: |\n    text\n     \n", "name")).toBe(
+      "top:\n  x: |\n    text\n     \n  name: ‹›\n",
+    );
+  });
+
   it("adds them after the last key, with what they require inside", async () => {
     expect(await fix("yaml", "# x\n«a»: 1\nlast: 2 # c\n# end\n", "spec", "any", "port")).toBe(
       "# x\na: 1\nlast: 2 # c\nspec:\n  a: ‹›\n  b:\n    c: \nany: \nport: 8080\n# end\n",
@@ -275,6 +281,28 @@ describe("Add missing properties in YAML", () => {
     expect(await fix("yaml", "«b»:\n  c: 1\n", "name")).toBeNull();
     expect(await fix("yaml", "a: &x { c: 1 }\nw:\n  «b»: *x\n", "name")).toBeNull();
     expect(await fix("yaml", "a: 1\n«b»:\n  c: 1\n", "name")).toBe("a: 1\nb:\n  c: 1\n  name: ‹›\n");
+  });
+
+  it("adds a separator after a quoted key that itself contains a colon and a space", async () => {
+    const doc = "«top»:\n  x: 1\n";
+    expect(await fix("yaml", doc, "app: port")).toBe('top:\n  x: 1\n  "app: port": ‹›\n');
+    completions = { port: "'app: port'" };
+    expect(await fix("yaml", doc, "app: port")).toBe("top:\n  x: 1\n  'app: port': ‹›\n");
+    completions = { port: '"app: port": ${1:8080}' };
+    expect(await fix("yaml", doc, "app: port")).toBe('top:\n  x: 1\n  "app: port": ‹›8080\n');
+  });
+
+  it("recognizes anchored and string-tagged YAML keys before adding missing properties", async () => {
+    expect(await fix("yaml", "«top»:\n  &key name: a\n", "name")).toBeNull();
+    expect(await fix("yaml", '«top»:\n  !!str &key "na\\u006de": a\n', "name", "port")).toBe(
+      'top:\n  !!str &key "na\\u006de": a\n  port: ‹›8080\n',
+    );
+  });
+
+  it("checks escaped YAML keys by value before adding a missing property", async () => {
+    expect(await fix("yaml", "«x»x: 1\n'it''s': 2\n", "it's")).toBeNull();
+    expect(await fix("yaml", '«x»x: 1\n"na\\u006de": 2\n', "name")).toBeNull();
+    expect(await fix("yaml", '«x»x: 1\n"na\\\\u006de": 2\n', "name")).toBe('xx: 1\n"na\\\\u006de": 2\nname: ‹›\n');
   });
 
   it("is not offered for mappings in braces, names already there, or broken text", async () => {

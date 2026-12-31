@@ -1,7 +1,7 @@
 use super::Channel;
 use crate::{Host, Project};
 use ide_command::command;
-use ide_core::{CancellationToken, IdeError, IdeResult, IpcBytes, RequestId, TextChange};
+use ide_core::{CancellationToken, IdeError, IdeResult, IpcBytes, IpcPath, RequestId, TextChange};
 use ide_vfs::FileEntry;
 use ide_workspace::DeletionUndo;
 use serde::{Deserialize, Serialize};
@@ -284,16 +284,60 @@ impl DirFilter {
 pub async fn fs_read_dir(host: &Host, window: &str, path: PathBuf) -> IdeResult<Vec<FileEntry>> {
     // Runs on the blocking pool: on a network share (`\\wsl.localhost`) every stat is slow.
     let project = host.project(window);
-    host.blocking(move || {
-        let Ok(p) = project else { return ide_vfs::read_dir(&path, &[]) };
-        let (root, excludes) = dir_excludes_for(&p, &path);
-        if root != p.root {
-            // An external member is outside the primary watcher but still has its own exclusion root.
-            return ide_vfs::read_dir_in(&path, &root, &excludes);
-        }
-        p.watcher.read_dir(&path, &excludes)
-    })
-    .await
+    host.blocking(move || read_project_dir(project.ok().as_deref(), &path)).await
+}
+
+fn read_project_dir(project: Option<&Project>, path: &Path) -> IdeResult<Vec<FileEntry>> {
+    let Some(p) = project else { return ide_vfs::read_dir(path, &[]) };
+    let (root, excludes) = dir_excludes_for(p, path);
+    if root != p.root {
+        // An external member is outside the primary watcher but still has its own exclusion root.
+        return ide_vfs::read_dir_in(path, &root, &excludes);
+    }
+    p.watcher.read_dir(path, &excludes)
+}
+
+/// The files below `root` with one of `extensions` (no dot, any case), nearest folders first, as a
+/// walk with [`fs_read_dir`] finds them but in one request: over a remote connection each folder
+/// is a round trip. Skips excluded folders, folders named in `skip` and those starting with a dot;
+/// git-ignored files are included.
+#[command(trust = always)]
+pub async fn fs_find_by_extension(
+    host: &Host,
+    window: &str,
+    root: PathBuf,
+    extensions: Vec<String>,
+    skip: Vec<String>,
+    request: RequestId,
+) -> IdeResult<Vec<IpcPath>> {
+    let project = host.project(window);
+    let cancel = host.begin_request(request);
+    let result = host
+        .blocking(move || {
+            let project = project.ok();
+            let mut found = Vec::new();
+            let mut queue = std::collections::VecDeque::from([root]);
+            while let Some(dir) = queue.pop_front() {
+                if cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+                for entry in read_project_dir(project.as_deref(), &dir)? {
+                    if entry.kind == ide_vfs::EntryKind::Dir {
+                        if !entry.excluded && !entry.name.starts_with('.') && !skip.contains(&entry.name) {
+                            queue.push_back(entry.path.into());
+                        }
+                    } else if let Some((_, extension)) = entry.name.rsplit_once('.')
+                        && extensions.iter().any(|e| e.eq_ignore_ascii_case(extension))
+                    {
+                        found.push(entry.path);
+                    }
+                }
+            }
+            Ok(found)
+        })
+        .await;
+    host.end_request(request);
+    result
 }
 
 /// Reload from Disk: what changed at or below `paths` without the file watcher hearing of it
@@ -922,13 +966,13 @@ pub(crate) fn inside_any_root(path: &Path, roots: &[PathBuf]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        CopyProgress, FileLinesQuery, copy_entry, copy_items, fs_canonicalize, fs_read_file_lines, fs_read_text,
-        fs_read_texts, fs_replace_file_bytes, inside_any_root, window_project,
+        CopyProgress, FileLinesQuery, copy_entry, copy_items, fs_canonicalize, fs_find_by_extension,
+        fs_read_file_lines, fs_read_text, fs_read_texts, fs_replace_file_bytes, inside_any_root, window_project,
     };
     use crate::ops::Channel;
     use crate::{Host, HostConfig};
     use ide_core::error::ErrorKind;
-    use ide_core::{CancellationToken, Pos, Range, TextEdit};
+    use ide_core::{CancellationToken, Pos, Range, RequestId, TextEdit};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -940,6 +984,22 @@ mod tests {
         assert!(!inside_any_root(Path::new("/work/app2/spec.pdf"), &roots));
         assert!(!inside_any_root(Path::new("/home/me/.ssh/id_rsa"), &roots));
         assert!(!inside_any_root(Path::new("/work/spec.pdf"), &[]));
+    }
+
+    #[tokio::test]
+    async fn finds_files_by_extension_nearest_folders_first_and_skips_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        for file in ["src/deep/B.csproj", "src/A.CSPROJ", "App.sln", "bin/C.csproj", ".hidden/D.csproj", "src/a.cs"] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        let extensions = vec!["csproj".to_owned(), "sln".to_owned()];
+        let found = fs_find_by_extension(&host, "main", root.clone(), extensions, vec!["bin".to_owned()], RequestId(1));
+        let found: Vec<PathBuf> = found.await.unwrap().into_iter().map(Into::into).collect();
+        assert_eq!(found, ["App.sln", "src/A.CSPROJ", "src/deep/B.csproj"].map(|f| root.join(f)));
     }
 
     #[tokio::test]
@@ -1302,6 +1362,7 @@ ide_command::domain!(
     fs_delete_with_undo,
     fs_diff_texts,
     fs_entry_kind,
+    fs_find_by_extension,
     fs_find_package_dir,
     fs_has_trash,
     fs_read_dir,

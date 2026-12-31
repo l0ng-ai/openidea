@@ -818,6 +818,82 @@ describe("comment with line comment", () => {
   });
 });
 
+describe("comment with line comment on a blank line, not at the first column", async () => {
+  const load = async (name: string) => (await loadSupport(findLanguageDescription(name, "")!))!;
+  const [rust, java, python, ruby, shell, yaml] = await Promise.all(
+    ["Rust", "Java", "Python", "Ruby", "Shell", "YAML"].map(load),
+  );
+  const run = (text: string, support: Extension, unit = "    ") => {
+    const v = make(text, [
+      support!,
+      indentUnit.of(unit),
+      EditorState.tabSize.of(4),
+      history(),
+      lineCommentStyle.of({ atFirstColumn: false, addSpace: true }),
+    ]);
+    commentLine(v);
+    return v;
+  };
+
+  it.each([
+    ["before the closing brace", "fn a() {\n    b();\n|\n}", "fn a() {\n    b();\n    // |\n}"],
+    ["with an indent of its own", "fn a() {\n    b();\n    |\n}", "fn a() {\n    b();\n    // |\n}"],
+    ["the first of two", "fn a() {\n    b();\n|\n\n}", "fn a() {\n    b();\n    // |\n\n}"],
+    ["the last of two", "fn a() {\n    b();\n\n|\n}", "fn a() {\n    b();\n\n    // |\n}"],
+    ["the first of two above code", "fn a() {\n|\n\n    b();\n}", "fn a() {\n    // |\n\n    b();\n}"],
+    ["in an empty block", "fn a() {\n|\n}", "fn a() {\n    // |\n}"],
+    [
+      "in a nested block",
+      "fn a() {\n    if b {\n        c();\n|\n    }\n}",
+      "fn a() {\n    if b {\n        c();\n        // |\n    }\n}",
+    ],
+    ["below a comment", "fn a() {\n    // b\n|\n}", "fn a() {\n    // b\n    // |\n}"],
+    ["outside any block", "fn a() {}\n|\n\nfn b() {}", "fn a() {}\n// |\n\nfn b() {}"],
+    ["at two carets", "fn a() {\n|\n    b();\n|\n}", "fn a() {\n    // |\n    b();\n    // |\n}"],
+    ["in a selection of blank lines", "fn a() {\n    b();\n[\n\n]}", "fn a() {\n    b();\n[    //\n    //\n]}"],
+  ])("goes where code would: %s", (_name, text, expected) => {
+    expect(show(run(text, rust!))).toBe(expected);
+  });
+
+  it("indents with tabs where the code does", () => {
+    expect(show(run("fn a() {\n\tb();\n|\n}", rust!, "\t"))).toBe("fn a() {\n\tb();\n\t// |\n}");
+    expect(show(run("fn a() {\n\tb();\n\t|\n}", rust!, "\t"))).toBe("fn a() {\n\tb();\n\t// |\n}");
+  });
+
+  it("does so in other languages", () => {
+    const method = "class A {\n    void b() {\n        c();\n|\n    }\n}";
+    expect(show(run(method, java!))).toBe(method.replace("|", "        // |"));
+    expect(show(run("def a\n  b\n|\nend", ruby!, "  "))).toBe("def a\n  b\n  # |\nend");
+    expect(show(run("if a; then\n  b\n|\nfi", shell!, "  "))).toBe("if a; then\n  b\n  # |\nfi");
+  });
+
+  it("stays with the code below, or at the line's own indent, where only the indent makes a block", () => {
+    const nested = "def a():\n    if b:\n        c()\n|\n    d()";
+    expect(show(run(nested, python!))).toBe(nested.replace("|", "    # |"));
+    expect(show(run("def a():\n    b()\n    |\n\nc()", python!))).toBe("def a():\n    b()\n    # |\n\nc()");
+  });
+
+  it("takes a key named like a closing word for a key", () => {
+    const text = "a:\n  b:\n    c: 1\n|\nend: 2";
+    expect(show(run(text, yaml!, "  "))).toBe(text.replace("|", "# |"));
+  });
+
+  it("keeps to a label below", () => {
+    const text =
+      "class A {\n    void b() {\n        switch (c) {\n            case 1:\n                d();\n|\n            case 2:\n        }\n    }\n}";
+    expect(show(run(text, java!))).toBe(text.replace("|", "            // |"));
+  });
+
+  it("leaves nothing behind when run again, and undoes in one step", () => {
+    const v = run("fn a() {\n    b();\n    |\n}", rust!);
+    commentLine(v);
+    expect(v.state.doc.toString()).toBe("fn a() {\n    b();\n\n}");
+    const w = run("fn a() {\n    b();\n    |\n}", rust!);
+    undo(w);
+    expect(show(w)).toBe("fn a() {\n    b();\n    |\n}");
+  });
+});
+
 describe("enter in a line comment", async () => {
   const ext = await languages.find((l) => l.name === "JavaScript")!.load();
 
