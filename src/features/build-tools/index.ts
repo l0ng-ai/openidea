@@ -16,6 +16,7 @@ import { projectSession } from "@/platform/projectSession";
 import { isRemoteWindow, useRemote } from "@/platform/remote";
 import { effectivePomUri } from "@/platform/virtualDocs";
 import {
+  registerBuildStepRunner,
   registerEditorKind,
   registerMenuGroup,
   registerOverlay,
@@ -26,7 +27,7 @@ import {
   editorService,
 } from "@/workbench/contributions";
 import { lazyComponent } from "@/ui";
-import { SbtView, sbtExpandableKeys, useSbtTree } from "./SbtView";
+import { sbtExpandableKeys, useSbtTree } from "./sbtTree";
 import { EditStartersHost, springPom } from "./EditStarters";
 import { ExecutePopupHost } from "./ExecutePopup";
 import { downloadArtifactArg, downloadMavenArtifact } from "./downloadArtifact";
@@ -89,6 +90,7 @@ import {
   useBuild,
 } from "./store";
 
+const SbtView = lazyComponent(() => import("./SbtView").then((m) => m.SbtView));
 const GradleView = lazyComponent(() => import("./BuildToolView").then((m) => m.GradleView));
 const MavenView = lazyComponent(() => import("./BuildToolView").then((m) => m.MavenView));
 
@@ -329,6 +331,7 @@ export function activate(): () => void {
   const scheduleRecheck = () => schedule(false);
   const disposers: Array<() => void> = [
     registerPomUsages(),
+    registerBuildStepRunner((step) => import("./goalTriggers").then((m) => m.runGoalTriggers(step))),
     registerOverlay({ id: "spring.editStarters", component: EditStartersHost }),
     useRemote.subscribe((s, prev) => {
       if (s.session !== prev.session && useBuild.getState().starters) useBuild.setState({ starters: null });
@@ -446,6 +449,10 @@ export function activate(): () => void {
       scheduleRecheck();
     }),
     onIdeEvent("projectRootsChanged", scheduleRecheck),
+    // The Java server may just have downloaded an artifact that is published without a POM.
+    onIdeEvent("lspRefresh", (e) => {
+      if (e.kind === "javaClasspath" && useBuild.getState().model?.maven?.missingPoms?.length) scheduleRecheck();
+    }),
     // Launch settings affect the model's commands and file exclusions affect Maven discovery.
     onIdeEvent("settingsChanged", (e) => {
       if (e.key === "languages.java.maven.autoDiscover") {

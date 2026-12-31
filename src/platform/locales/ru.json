@@ -228,7 +228,7 @@
   "menu.file.openFile": "Открыть файл…",
   "menu.remote.connect": "Удалённая разработка…",
   "menu.remote.disconnect": "Отключиться от удалённого хоста",
-  "menu.remote.stopBackend": "Остановить удалённый бэкенд",
+  "menu.remote.stopBackend": "Остановить проект",
   "menu.navigationBar": "Панель навигации",
   "menu.run.updateApplication": "Обновить приложение",
   "menu.ssh.startSession": "Запустить сессию SSH…",

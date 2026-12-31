@@ -64,6 +64,7 @@ import {
 import { errorMessage, logConsole, runOp, saveAll } from "./ops";
 import { conflictedFiles, currentRepo, refreshNow, useVcs } from "./store";
 import { repositoryPath } from "./repositoryPaths";
+import toolbarStyles from "@/ui/Toolbar.module.css";
 import styles from "./common.module.css";
 import viewStyles from "./CommitView.module.css";
 import shelfStyles from "./Shelf.module.css";
@@ -179,10 +180,10 @@ function filesBelow<F>(node: FileTreeNode<F>, out: F[] = []): F[] {
  * A checkable tree of changed files under the repository's node, grouped by directory (Shelve,
  * Unshelve, Create Patch), as IDEA's changes tree: a directory's box checks or clears every file
  * below it and shows a dash when only some are included. With `diffOf`, double-click, Enter and
- * Show Diff open a file's diff (the tree's files as the chain) and Space toggles the selected rows,
+ * Show Diff open a file's diff (the tree's files as the chain). Space toggles the selected rows,
  * as in IDEA's changes browsers.
  */
-function ChangeChecklist<F>({
+export function ChangeChecklist<F>({
   files,
   keyOf,
   relPath,
@@ -267,7 +268,7 @@ function ChangeChecklist<F>({
       ref={content}
       className={clsx(styles.fileTree, className)}
       onKeyDownCapture={(e) => {
-        if (!showDiff || e.key !== " " || e.metaKey || e.ctrlKey || e.altKey) return;
+        if (e.key !== " " || e.metaKey || e.ctrlKey || e.altKey) return;
         const nodes = selectedNodes();
         if (!nodes.length) return;
         e.preventDefault();
@@ -957,7 +958,11 @@ export function ShelfPanel() {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("shelfFocus", false);
       }}
     >
-      <div className={viewStyles.toolbar} role="toolbar" aria-label={tx("Shelf")}>
+      <div
+        className={clsx(viewStyles.toolbar, toolbarStyles.toolWindowToolbar)}
+        role="toolbar"
+        aria-label={tx("Shelf")}
+      >
         <IconButton icon="refresh" action="vcs.shelf.refresh" size="small" />
         <span className={viewStyles.sep} />
         <IconButton

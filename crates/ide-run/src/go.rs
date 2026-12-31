@@ -29,8 +29,8 @@ pub fn plan(root: &Path, config: &RunConfig) -> IdeResult<Option<Plan>> {
     if get("scope") == "directory" {
         let target = module.join(get("target"));
         build.cwd = Some(target.into());
-        if let Some(arg) = build.args.iter_mut().skip(1).find(|a| a.as_str() == get("target")) {
-            *arg = ".".into();
+        if let Some(at) = target_position(&build.args, get("target")) {
+            build.args[at] = ".".into();
         }
     }
     if test {
@@ -96,6 +96,73 @@ pub fn plan(root: &Path, config: &RunConfig) -> IdeResult<Option<Plan>> {
         None
     };
     Ok(Some(Plan { build, run }))
+}
+
+/// Build flags that take a value as the next argument (`-tags x`); the others are switches.
+pub const BUILD_FLAGS_WITH_VALUE: &[&str] = &[
+    "-C",
+    "-asmflags",
+    "-buildmode",
+    "-compiler",
+    "-coverpkg",
+    "-covermode",
+    "-exec",
+    "-gccgoflags",
+    "-gcflags",
+    "-installsuffix",
+    "-ldflags",
+    "-mod",
+    "-modfile",
+    "-o",
+    "-overlay",
+    "-p",
+    "-pgo",
+    "-pkgdir",
+    "-tags",
+    "-toolexec",
+];
+
+/// `go test` flags passed to the test binary (`-run X` becomes `-test.run=X`).
+pub const TEST_FLAGS_WITH_VALUE: &[&str] = &[
+    "-bench",
+    "-benchtime",
+    "-blockprofile",
+    "-count",
+    "-coverprofile",
+    "-cpu",
+    "-cpuprofile",
+    "-fuzz",
+    "-fuzztime",
+    "-list",
+    "-memprofile",
+    "-mutexprofile",
+    "-outputdir",
+    "-parallel",
+    "-run",
+    "-shuffle",
+    "-skip",
+    "-timeout",
+    "-trace",
+];
+
+/// Where the package or file `target` stands in a go command line. A flag's value or an argument
+/// of the test program can spell the same (`-tags integration integration`).
+fn target_position(args: &[String], target: &str) -> Option<usize> {
+    let test = args.first().is_some_and(|a| a == "test");
+    let mut i = 1;
+    while let Some(arg) = args.get(i) {
+        if test && matches!(arg.as_str(), "-args" | "--args" | "--") {
+            return None;
+        }
+        if arg == target {
+            return Some(i);
+        }
+        let name = arg.strip_prefix('-').filter(|name| name.starts_with('-')).unwrap_or(arg);
+        let takes_value = BUILD_FLAGS_WITH_VALUE.contains(&name)
+            || test && TEST_FLAGS_WITH_VALUE.contains(&name.replacen("-test.", "-", 1).as_str());
+        i += if takes_value { 2 } else { 1 };
+    }
+    None
 }
 
 /// Uses Go's own build-file selection, including platform suffixes, cgo and build tags.
@@ -268,11 +335,8 @@ pub fn prepare_test_file(root: &Path, config: &mut RunConfig) -> IdeResult<()> {
     command.current_dir(dir);
     crate::process::configure_environment(&mut command, root, config)?;
     let exclusions = file_test_exclusions(command, &file, &config.args)?;
-    let at = config
-        .args
-        .iter()
-        .position(|a| a == target)
-        .ok_or_else(|| IdeError::invalid("Go test file target is missing"))?;
+    let at =
+        target_position(&config.args, target).ok_or_else(|| IdeError::invalid("Go test file target is missing"))?;
     config.args[at] = ide_core::canonicalize(dir)?.to_string_lossy().into_owned();
     exclude_tests(&mut config.args, &exclusions, false);
     Ok(())

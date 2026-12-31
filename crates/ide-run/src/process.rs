@@ -196,6 +196,21 @@ struct Entry {
     code: Mutex<Option<i32>>,
     stopping: AtomicBool,
     stop_done: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    #[cfg(unix)]
+    daemon_app: DaemonApp,
+}
+
+/// The application a Gradle daemon forked for a run. It is outside the run's process group, which
+/// holds only the Gradle client.
+#[cfg(unix)]
+#[derive(Default)]
+struct DaemonApp {
+    /// Found when the run is stopped.
+    jvm: Mutex<Option<ide_jvm_attach::DaemonJvm>>,
+    /// A second Stop or a kill came: the run no longer waits for `jvm`.
+    forced: AtomicBool,
+    /// Another run of the configuration was active beside this one: the token names both.
+    shares_token: AtomicBool,
 }
 
 impl Entry {
@@ -210,6 +225,23 @@ impl Entry {
             tx
         });
         (already_stopping, guard)
+    }
+
+    #[cfg(unix)]
+    fn waits_for_daemon_app(&self) -> bool {
+        !self.daemon_app.forced.load(Ordering::Acquire)
+            && self.daemon_app.jvm.lock().as_ref().is_some_and(|jvm| jvm.is_running())
+    }
+
+    fn stop_waiting_for_daemon_app(&self) {
+        #[cfg(unix)]
+        self.daemon_app.forced.store(true, Ordering::Release);
+    }
+
+    /// Set for a run delegated to a Gradle daemon; the same for every run of the configuration.
+    #[cfg(unix)]
+    fn run_token(&self) -> Option<&str> {
+        self.config.args.iter().find_map(|arg| arg.strip_prefix(ide_jvm_attach::RUN_TOKEN_PROPERTY))
     }
 
     fn emit_output(&self, chunk: OutputChunk) {
@@ -784,6 +816,7 @@ impl ProcessManager {
         {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
+            deliver_interrupt(&mut cmd);
         }
         #[cfg(windows)]
         {
@@ -847,6 +880,8 @@ impl ProcessManager {
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
             stop_done: Mutex::new(None),
+            #[cfg(unix)]
+            daemon_app: DaemonApp::default(),
         });
         self.register(entry.clone());
 
@@ -1019,6 +1054,8 @@ impl ProcessManager {
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
             stop_done: Mutex::new(None),
+            #[cfg(unix)]
+            daemon_app: DaemonApp::default(),
         });
         self.register(entry.clone());
         entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
@@ -1113,6 +1150,8 @@ impl ProcessManager {
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
             stop_done: Mutex::new(None),
+            #[cfg(unix)]
+            daemon_app: DaemonApp::default(),
         });
         self.register(entry.clone());
         entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
@@ -1177,6 +1216,13 @@ impl ProcessManager {
     fn register(&self, entry: Arc<Entry>) {
         let mut runs = self.runs.lock();
         runs.retain(|_, e| !(e.config_id == entry.config_id && e.exited.load(Ordering::Acquire)));
+        #[cfg(unix)]
+        if let Some(token) = entry.run_token() {
+            for other in runs.values().filter(|e| !e.exited.load(Ordering::Acquire) && e.run_token() == Some(token)) {
+                other.daemon_app.shares_token.store(true, Ordering::Release);
+                entry.daemon_app.shares_token.store(true, Ordering::Release);
+            }
+        }
         let finished: Vec<RunId> = runs.values().filter(|e| e.exited.load(Ordering::Acquire)).map(|e| e.id).collect();
         if finished.len() >= MAX_FINISHED {
             for id in &finished[..=finished.len() - MAX_FINISHED] {
@@ -1240,6 +1286,9 @@ impl ProcessManager {
     pub fn stop_with_grace(&self, id: RunId, grace: Duration) -> IdeResult<()> {
         let entry = self.entry(id)?;
         let (already_stopping, stop_guard) = entry.begin_stop();
+        if already_stopping {
+            entry.stop_waiting_for_daemon_app();
+        }
         if entry.pid.lock().is_none() {
             return Ok(());
         }
@@ -1278,11 +1327,15 @@ impl ProcessManager {
                     // Read the pid on its own: a guard held through the chain would deadlock
                     // `exits_within`, which locks the pid again.
                     let pid = *entry.pid.lock();
-                    if entry.pty.is_none()
-                        && let Some(pid) = pid
-                        && entry.job.as_ref().is_some_and(|job| crate::windows_console::interrupt(job, pid))
-                        && exits_within(grace)
-                    {
+                    let interrupted = if entry.pty.is_some() {
+                        // Typed into the terminal, ^C reaches the program as Ctrl+C.
+                        entry.stdin.lock().as_ref().is_some_and(|stdin| stdin.write(b"\x03").is_ok())
+                    } else {
+                        pid.is_some_and(|pid| {
+                            entry.job.as_ref().is_some_and(|job| crate::windows_console::interrupt(job, pid))
+                        })
+                    };
+                    if interrupted && exits_within(grace) {
                         return;
                     }
                     if current_group_alive(&entry) {
@@ -1290,7 +1343,18 @@ impl ProcessManager {
                     }
                 }
                 #[cfg(unix)]
-                kill_tree(&entry, false);
+                {
+                    // Looked up while the client still runs: the daemon ends the application with it.
+                    let client = *entry.pid.lock();
+                    if entry.stop.is_none()
+                        && let (Some(token), Some(client)) = (entry.run_token(), client)
+                    {
+                        let jvm = ide_jvm_attach::DaemonJvm::find(token, client);
+                        *entry.daemon_app.jvm.lock() =
+                            jvm.filter(|_| !entry.daemon_app.shares_token.load(Ordering::Acquire));
+                    }
+                    kill_tree(&entry, false);
+                }
                 // On Unix a first Stop only asks the process tree to exit, as IDEA does: it waits for
                 // the shutdown to finish (a Spring Boot app can take seconds) and a second Stop
                 // is what kills. Killing on a timer here cut shutdown logs off with SIGKILL.
@@ -1372,6 +1436,7 @@ impl ProcessManager {
     pub fn detach_project_kills(&self, root: &Path) -> DetachedProcessKills {
         let mut targets = Vec::new();
         for entry in self.runs.lock().values().filter(|e| e.project_root == root) {
+            entry.stop_waiting_for_daemon_app();
             if !entry.exited.load(Ordering::Acquire) && entry.pid.lock().is_some() {
                 entry.stopping.store(true, Ordering::Release);
                 targets.push(entry.clone());
@@ -1388,6 +1453,7 @@ impl ProcessManager {
     pub fn kill_all(&self) {
         for entry in self.runs.lock().values() {
             entry.stopping.store(true, Ordering::Release);
+            entry.stop_waiting_for_daemon_app();
             if !entry.exited.load(Ordering::Acquire) && entry.pid.lock().is_some() {
                 kill_tree(entry, true);
             }
@@ -1400,6 +1466,7 @@ impl ProcessManager {
         let entries: Vec<_> = self.runs.lock().values().cloned().collect();
         let mut stops = tokio::task::JoinSet::new();
         for entry in entries {
+            entry.stop_waiting_for_daemon_app();
             if entry.pid.lock().is_none() {
                 continue;
             }
@@ -1541,6 +1608,7 @@ fn run_followup(
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
+        deliver_interrupt(&mut cmd);
     }
     #[cfg(windows)]
     {
@@ -1934,6 +2002,28 @@ fn unix_kill(pid: libc::pid_t, sig: libc::c_int) -> libc::c_int {
     unsafe { libc::kill(pid, sig) }
 }
 
+/// Lets the SIGINT of a first Stop reach the program although the IDE was started with it ignored
+/// (in the background of a script, say): programs inherit that, and a JVM leaves it so.
+#[cfg(unix)]
+fn deliver_interrupt(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    let mut current = std::mem::MaybeUninit::<libc::sigaction>::uninit();
+    // SAFETY: a null new action only reads the current one into `current`.
+    let ignored = unsafe {
+        libc::sigaction(libc::SIGINT, std::ptr::null(), current.as_mut_ptr()) == 0
+            && current.assume_init().sa_sigaction == libc::SIG_IGN
+    };
+    if ignored {
+        // SAFETY: `signal` is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+                Ok(())
+            });
+        }
+    }
+}
+
 #[cfg(unix)]
 fn kill_tree(entry: &Entry, force: bool) {
     if let Some(elevated) = entry.elevated.lock().as_ref() {
@@ -2193,6 +2283,13 @@ fn spawn_pump(
                 while current_group_alive(&entry) {
                     std::thread::sleep(Duration::from_millis(50));
                 }
+                if entry.waits_for_daemon_app() {
+                    // The group is gone, so its id may go to another process while this waits.
+                    *entry.pid.lock() = None;
+                    while entry.waits_for_daemon_app() {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
             }
         }
         // Without a job the exited flag is the only probe, and it always reads "alive"
@@ -2363,6 +2460,8 @@ mod tests {
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
             stop_done: Mutex::new(None),
+            #[cfg(unix)]
+            daemon_app: DaemonApp::default(),
         })
     }
 
@@ -2766,6 +2865,8 @@ mod tests {
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
             stop_done: Mutex::new(None),
+            #[cfg(unix)]
+            daemon_app: DaemonApp::default(),
         });
         // Use a deeper queue than production so Exited can sit ahead of a flood of output.
         let (tx, rx) = mpsc::sync_channel(10_000);

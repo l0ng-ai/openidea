@@ -230,24 +230,27 @@ function caretInComment(tree: Tree, pos: number): boolean {
   return false;
 }
 
-/** How far back an open bracket is looked for: every character is checked against the tree. */
+/** How far back an open bracket is looked for. */
 const BRACKET_LOOKBACK = 10_000;
 
-/** Whether `pos` is inside brackets still open before it. */
+/**
+ * Whether `pos` is inside brackets still open before it.
+ * Only bracket characters can change the depth, so the syntax tree is consulted
+ * only at brackets and inside literals/comments found there.
+ */
 function insideBrackets(state: EditorState, tree: Tree, before: number): boolean {
   let depth = 0;
   for (let i = before - 1; i >= Math.max(0, before - BRACKET_LOOKBACK); i--) {
+    const ch = state.sliceDoc(i, i + 1);
+    if (ch !== "(" && ch !== ")" && ch !== "[" && ch !== "]" && ch !== "{" && ch !== "}") continue;
     const literal = enclosingLiteralOrComment(tree, i);
     if (literal) {
       i = literal.from;
       continue;
     }
-    const ch = state.sliceDoc(i, i + 1);
     if (ch === ")" || ch === "]" || ch === "}") depth++;
-    else if (ch === "(" || ch === "[" || ch === "{") {
-      if (depth === 0) return true;
-      depth--;
-    }
+    else if (depth === 0) return true;
+    else depth--;
   }
   return false;
 }

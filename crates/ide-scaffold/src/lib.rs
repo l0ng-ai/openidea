@@ -15,7 +15,7 @@ pub use catalog::{
     ParsedGenerator, PluginPolicy, catalog, parse_plugin_generator, register_plugin_generator, set_plugin_policy,
     unregister_plugin_generator,
 };
-pub use engine::{Emit, create, free_name, name_error, needs_program, options, requirements, target_taken};
+pub use engine::{Emit, create, create_new, free_name, name_error, needs_program, options, requirements, target_taken};
 pub use model::{
     ChoiceOption, CreateRequest, Dependency, DependencyGroup, Field, FieldKind, GeneratorInfo, Requirement,
     ScaffoldEvent, Values,

@@ -1,6 +1,7 @@
 import { languages } from "@codemirror/language-data";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { TreeCursor } from "@lezer/common";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { contributedQuickFixes, type EditorDocContext } from "@/editor/api";
 import { diagnosticsFor, setFileDiagnostics } from "@/editor/lsp/diagnostics";
@@ -294,12 +295,25 @@ describe("divisionByZeroFindings", () => {
     expect(check("1 / -1")).toEqual([]);
     expect(check("1 / None")).toEqual([]);
     expect(check("None / 0")).toEqual([]);
+    expect(check("1 + 0\na and b\n1 ** 0\nx = 1\nx += 2\n")).toEqual([]);
+  });
+
+  it("ignores other operators without walking their subtrees", () => {
+    const state = stateOf("a = 1\nb = a + 2 * 3\nc = a and b or a\nx = 1\nx += 2\n");
+    const iterate = vi.spyOn(TreeCursor.prototype, "iterate");
+    try {
+      expect(divisionByZeroFindings(state)).toEqual([]);
+      expect(iterate).not.toHaveBeenCalled();
+    } finally {
+      iterate.mockRestore();
+    }
   });
 
   it("skips incomplete expressions", () => {
     expect(check("1 /\n")).toEqual([]);
     expect(check("x /= \n")).toEqual([]);
     expect(check("1 / (\n")).toEqual([]);
+    expect(check("1 + (0\n")).toEqual([]);
   });
 });
 

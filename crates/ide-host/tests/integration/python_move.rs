@@ -367,6 +367,151 @@ async fn refuses_shadowed_names_and_shadowed_destinations() {
     assert_eq!(p.text("a.py").await, source);
 }
 
+/// Names inside the moved code and the destination that mean something else after the move.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs pylsp on PATH"]
+async fn the_moved_code_keeps_what_its_names_mean() {
+    let p = Project::new(&[
+        ("pkg/__init__.py", ""),
+        ("pkg/a/__init__.py", "ZERO = 0\n"),
+        ("pkg/a/util.py", "ONE = 1\n"),
+        (
+            "pkg/a/src.py",
+            "from ..b.dst import helper as h\n\ndata = 5\n\n\ndef f(start=h()):\n    from . import ZERO\n    from .util import ONE\n    data = [h() for data in range(2)]\n    return start, ZERO, ONE, data, (lambda h: h)(9)\n",
+        ),
+        ("pkg/b/__init__.py", ""),
+        ("pkg/b/dst.py", "data = 7\n\n\ndef helper():\n    return 3\n"),
+        ("main.py", "from pkg.a.src import f\nfrom pkg.b import dst\n\nprint(f(), dst.data)\n"),
+    ])
+    .await;
+    let before = p.output().await;
+    p.try_move("pkg/a/src.py", &["f"], "pkg/b/dst.py").await.unwrap();
+    let dst = p.text("pkg/b/dst.py").await;
+    assert!(
+        dst.contains("def f(start=helper()):\n    from pkg.a import ZERO\n    from pkg.a.util import ONE\n"),
+        "{dst}"
+    );
+    assert!(dst.contains("(lambda h: h)(9)") && !dst.contains("import data"), "{dst}");
+    assert_eq!(p.output().await, before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs pylsp on PATH"]
+async fn refuses_a_move_that_a_local_name_would_capture() {
+    let source =
+        "from use import helper as h\n\n\ndef f():\n    return 1\n\n\ndef g(helper):\n    return h() + helper\n";
+    let p = Project::new(&[
+        ("a.py", source),
+        ("use.py", "import a\n\n\ndef helper():\n    f = a.f()\n    return f\n"),
+        ("param.py", "import a\n\n\ndef outer(f):\n    return lambda: a.f() + f\n"),
+        ("held.py", "import a\n\n\nclass K:\n    f = a.f()\n    again = a.f()\n"),
+        ("fine.py", "import a\n\n\nclass K:\n    f = a.f()\n\n    def m(self):\n        return a.f()\n"),
+    ])
+    .await;
+    for (name, dest, reason) in [
+        ("f", "use.py", "use.py:5: 'f' is a local name here"),
+        ("f", "param.py", "param.py:5: 'f' is a local name here"),
+        ("f", "held.py", "held.py:6: 'f' is a local name here"),
+        ("g", "use.py", "'helper' of use.py as 'h'"),
+    ] {
+        let error = p.try_move("a.py", &[name], dest).await.unwrap_err();
+        assert!(error.contains(reason), "{name} -> {dest}: {error}");
+    }
+    assert_eq!(p.text("a.py").await, source);
+    p.try_move("a.py", &["f"], "fine.py").await.unwrap();
+    let fine = p.text("fine.py").await;
+    assert!(fine.contains("    f = f()\n\n    def m(self):\n        return f()\n"), "{fine}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs pylsp on PATH"]
+async fn refuses_a_destination_that_assigns_the_moved_name() {
+    let source = "limit = 10\ntable = {}\n";
+    let p = Project::new(&[
+        ("a.py", source),
+        ("store.py", "import a\n\n\ndef put():\n    a.limit = 3\n"),
+        ("add.py", "import a\n\n\ndef put():\n    a.limit += 3\n"),
+        ("top.py", "import a\n\na.limit = 3\n"),
+        ("drop.py", "import a\n\n\ndef put():\n    del a.limit\n"),
+        ("shared.py", "from a import limit\n\n\ndef put():\n    global limit\n    limit = 3\n"),
+        ("again.py", "from a import limit\n\nlimit = 3\n"),
+        (
+            "item.py",
+            "import a\nfrom a import table\n\n\ndef put():\n    global table\n    a.table['x'] = 3\n    return table\n",
+        ),
+        ("main.py", "import item\n\nprint(item.put())\n"),
+    ])
+    .await;
+    let before = p.output().await;
+    for (dest, reason) in [
+        ("store.py", "store.py:5: 'a.limit' is assigned here"),
+        ("add.py", "add.py:5: 'a.limit' is assigned here"),
+        ("top.py", "top.py:3: 'a.limit' is assigned here"),
+        ("drop.py", "drop.py:5: 'a.limit' is assigned here"),
+        ("shared.py", "'limit' is written through 'global' in shared.py"),
+        ("again.py", "'limit' is already defined in again.py"),
+    ] {
+        let error = p.try_move("a.py", &["limit"], dest).await.unwrap_err();
+        assert!(error.contains(reason), "{dest}: {error}");
+    }
+    assert_eq!(p.text("a.py").await, source);
+    // changing what the name holds is not assigning the name, `global` alone is not either
+    p.try_move("a.py", &["table"], "item.py").await.unwrap();
+    assert!(p.text("item.py").await.contains("    table['x'] = 3\n"));
+    assert_eq!(p.output().await, before);
+}
+
+/// `helper = wrap(helper)` after the import: importing `helper` again would lose the wrapper.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs pylsp on PATH"]
+async fn refuses_moved_code_that_needs_an_import_assigned_again() {
+    let source = "from lib import helper, plain, typed\n\n\ndef wrap(f):\n    return lambda: 'wrapped ' + f()\n\n\n\
+                  helper = wrap(helper)\nif helper:\n    plain = wrap(plain)\ntyped: object\n\n\n\
+                  def f():\n    return helper()\n\n\ndef g():\n    return plain()\n\n\ndef h():\n    return typed()\n";
+    let fallback = "try:\n    from lib import helper\nexcept ImportError:\n    helper = None\n\n\n\
+                    def k():\n    return helper()\n";
+    let p = Project::new(&[
+        ("a.py", source),
+        ("fallback.py", fallback),
+        ("lib.py", "def helper():\n    return 'helper'\n\n\nplain = typed = helper\n"),
+        ("main.py", "from a import f, g, h\nfrom fallback import k\n\nprint(f(), g(), h(), k())\n"),
+    ])
+    .await;
+    let before = p.output().await;
+    for (name, import) in [("f", "helper"), ("g", "plain")] {
+        for dest in ["lib.py", "new.py"] {
+            let error = p.try_move("a.py", &[name], dest).await.unwrap_err();
+            assert!(error.contains(&format!("'{import}' is imported or assigned in several places")), "{error}");
+        }
+    }
+    // an annotation assigns nothing, and a fallback for a failed import is still an import
+    p.try_move("a.py", &["h"], "new.py").await.unwrap();
+    assert!(p.text("new.py").await.starts_with("from lib import typed\n"));
+    p.try_move("fallback.py", &["k"], "lib.py").await.unwrap();
+    assert!(!p.text("lib.py").await.contains("import"));
+    assert_eq!(p.output().await, before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs pylsp on PATH"]
+async fn warns_when_a_later_assignment_no_longer_reaches_a_module() {
+    let p = Project::new(&[
+        (
+            "a.py",
+            "state = None\n\n\ndef init():\n    global state\n    state = 5\n\n\ndef read():\n    return state\n\n\n\
+             def fetch():\n    return 1\n\n\ndef alone():\n    return 2\n\n\ndef run():\n    return fetch()\n",
+        ),
+        ("has.py", "from a import state\n"),
+        ("fake.py", "import a\n\na.fetch = lambda: 3\na.alone = lambda: 4\n"),
+    ])
+    .await;
+    // also when the destination imports the name already
+    let warnings = p.try_move("a.py", &["read"], "has.py").await.unwrap();
+    assert_eq!(warnings, ["'state' is written through 'global' in a.py; has.py won't see the new value."]);
+    let warnings = p.try_move("a.py", &["fetch", "alone"], "c.py").await.unwrap();
+    assert_eq!(warnings, ["fake.py:3: 'fetch' is assigned here; a no longer sees the new value."]);
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs pylsp on PATH"]

@@ -241,6 +241,12 @@ const GENERAL = editorPage({
           },
           children: [
             { t: "check", key: `${P}.general.softWrapIndent`, label: "Use original line's indent for wrapped parts" },
+            {
+              t: "check",
+              key: `${P}.general.softWrapAtMargin`,
+              label: 'Wrap at the "Hard wrap at" column',
+              hint: "The column is set in Code Style. An editor narrower than that still wraps at its edge.",
+            },
           ],
         },
       ],
@@ -709,7 +715,7 @@ const TABS = editorPage({
   id: "editor.general.editorTabs",
   title: "Editor Tabs",
   order: 5,
-  keywords: ["tab limit", "preview tab", "close button", "pinned", "squeeze", "rows"],
+  keywords: ["tab limit", "preview tab", "close button", "pinned", "squeeze", "rows", "vertical tabs"],
   sections: [
     {
       title: "Appearance",
@@ -725,6 +731,12 @@ const TABS = editorPage({
             { value: "right", label: "Right" },
             { value: "none", label: "None" },
           ],
+        },
+        {
+          t: "custom",
+          label: "Group tabs by module",
+          keywords: ["group", "module", "project"],
+          component: GroupByModule,
         },
         {
           t: "custom",
@@ -791,6 +803,28 @@ const TABS = editorPage({
     },
   ],
 });
+
+const GROUP_BY_MODULE_LABEL = "Group tabs by module";
+
+/** Group tabs by module: tabs placed left or right list each module's tabs under its name. */
+function GroupByModule() {
+  const [on, setOn] = useSetting<boolean>(`${P}.tabs.groupByModule`);
+  const [placement] = useSetting<string>(`${P}.tabs.placement`);
+  const matched = useLabelMatch(GROUP_BY_MODULE_LABEL);
+  return (
+    <>
+      <div className={clsx(styles.check, matched && styles.matched)} data-search-match={matched || undefined}>
+        <Checkbox
+          checked={!!on}
+          disabled={placement !== "left" && placement !== "right"}
+          onChange={setOn}
+          label={<SearchLabel text={GROUP_BY_MODULE_LABEL} />}
+        />
+      </div>
+      <div className={styles.checkHint}>{tx("Applies to tabs placed left or right.")}</div>
+    </>
+  );
+}
 
 /** Show tabs in: one row (scroll or squeeze when they don't fit) or multiple rows. */
 function TabRows() {
@@ -1387,6 +1421,14 @@ const INLAY_HINTS = editorPage({
               t: "check",
               key: `${P}.inlay.codeVisionInheritors`,
               label: "Inheritors",
+              children: [
+                {
+                  t: "select",
+                  key: `${P}.inlay.codeVisionInheritorsPosition`,
+                  label: "Position",
+                  options: CODE_VISION_POSITIONS,
+                },
+              ],
             },
             {
               t: "check",

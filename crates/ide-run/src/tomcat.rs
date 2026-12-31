@@ -525,7 +525,8 @@ pub fn state_dir(base: &Path, config: &RunConfig) -> PathBuf {
 }
 
 /// The archive records a build leaves in a deployment's state directory, kept across launches.
-const ARTIFACT_RECORDS: [&str; 3] = ["artifact-path.txt", "artifact-id.txt", "artifact-project.txt"];
+const ARTIFACT_RECORDS: [&str; 4] =
+    ["artifact-path.txt", "artifact-id.txt", "artifact-options.txt", "artifact-project.txt"];
 
 pub fn free_port() -> IdeResult<u16> {
     Ok(TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port())

@@ -23,6 +23,8 @@ import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
 import { CONSOLE_LEVELS, ConsoleModel } from "./console";
 import { ConsoleView } from "./ConsoleView";
 import { TerminalConsole } from "./TerminalConsole";
+import { compileOutputFilters } from "@/platform/outputFilters";
+import { toolOutputFilters } from "./externalTools";
 import { runDirectory } from "./navigate";
 import { containerTarget, remoteLabel } from "./remote";
 import {
@@ -68,7 +70,7 @@ import { showApplicationUpdate, useApplicationUpdates } from "./applicationUpdat
 import { isUpdatable } from "./updatePolicies";
 import { useFlutterRunApps } from "@/workbench/flutterRunApps";
 import { canHotReload, hotReload, hotRestart, supportsHotReload } from "./flutterHotReload";
-import { configIcon } from "./configs";
+import { configIcon, configLabel } from "./configs";
 import { agentName } from "./agentConfig";
 import { archivedAgentSessions, closeAgentArchive } from "./agentRuns";
 import styles from "./Run.module.css";
@@ -129,6 +131,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
   const updating = useApplicationUpdates((s) => s.ids.has(session.id));
   const version = useRun((s) => s.versions[session.id] ?? 0);
   const rt = runtime(session.id);
+  const testsVersion = rt?.tests?.version ?? 0;
   const [follow, setFollow] = useState(true);
   // Settings › Console › Use soft wraps is shared by every run tab, so the toolbar toggle
   // writes it instead of keeping a per-tab override that a tab switch would drop.
@@ -197,6 +200,8 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
   const testsRunning = testsRun(session, rt?.tests) === "running";
   const cwd = runDirectory(session.config.cwd);
   const container = containerTarget(session.config);
+  const filterPatterns = useWorkflowSettings((s) => toolOutputFilters(session.config, s.externalTools));
+  const filters = useMemo(() => filterPatterns && compileOutputFilters(filterPatterns), [filterPatterns]);
   const baseConfig = useRun(() => baseConfigOf(session));
   // IDEA's test tree offers the configuration's other executors (Run with Coverage, Profile…).
   const executorMap = useRunExecutors((s) => s.executors);
@@ -204,10 +209,10 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
     () => runExecutors(executorMap).filter((e) => e.supports(baseConfig)),
     [executorMap, baseConfig],
   );
-  // Test results mutate in place; their version refreshes the selection.
+  // Test results mutate in place; their own version refreshes the selection.
   const failedSelection = useMemo(
     () => (running ? [] : rerunFailedConfigs(baseConfig, failedTests(session.id))),
-    [running, baseConfig, session.id, version], // eslint-disable-line react-hooks/exhaustive-deps
+    [running, baseConfig, session.id, testsVersion], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const [resolvedSelection, setResolvedSelection] = useState<{
     request: Promise<RunConfig[]>;
@@ -234,7 +239,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
     const node = selectedTest ? rt?.tests?.get(selectedTest) : undefined;
     const model = node && testConsole([node]);
     return model?.size ? model : null;
-  }, [selectedTest, rt, version]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selectedTest, rt, testsVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const logFiles = useMemo(() => parsePluginLogFiles(session.config), [session.config]);
   const logOwner = useMemo(() => pluginOwnerFromConfig(session.config), [session.config]);
@@ -303,7 +308,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
         />
       ) : (
         <>
-          {rt.tests && <TestStatusBar results={rt.tests} version={version} running={testsRunning} />}
+          {rt.tests && <TestStatusBar results={rt.tests} version={testsVersion} running={testsRunning} />}
           {rt.console.dropped > 0 && !testModel && (
             <div
               className={styles.notice}
@@ -349,6 +354,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
               // A test run's Previous / Next Occurrence go through its failed tests.
               occurrences={rt.tests ? undefined : showLifecycle ? "run" : SERVICES_WINDOW}
               levels={levels}
+              filters={filters}
               input={
                 !testModel && acceptsInput(session)
                   ? {
@@ -573,7 +579,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
             <SplitPanel id="tests" minSize={stackedTests ? "28%" : "140px"}>
               <TestTreeView
                 results={rt.tests}
-                version={version}
+                version={testsVersion}
                 cwd={cwd}
                 module={session.config.module}
                 container={container}
@@ -622,9 +628,13 @@ export function testsRun(session: RunSession, tests: { finished: boolean } | nul
   return isLive(session) && !(session.watching && tests?.finished) ? "running" : "done";
 }
 
-function sessionItems(sessions: readonly RunSession[], targets: readonly RunTargetValid[]): TabItem[] {
+function sessionItems(
+  sessions: readonly RunSession[],
+  targets: readonly RunTargetValid[],
+  configs: readonly RunConfig[],
+): TabItem[] {
   return sessions.map((s) => {
-    const label = remoteLabel(s.config, targets);
+    const label = remoteLabel({ ...s.config, name: configLabel(s.config, configs) }, targets);
     const outcome =
       s.status === "finished"
         ? tx`Finished in ${formatDuration((s.endedAt ?? s.startedAt) - s.startedAt)}, exit code ${s.exitCode ?? "?"}`
@@ -661,6 +671,7 @@ function currentTab(
 
 /** Session (and stack trace) tabs in the tool window header. */
 export function RunTabs() {
+  const configs = useRun((s) => s.configs);
   const sessions = useRun((s) => s.sessions);
   const traces = useStackTraces((s) => s.tabs);
   const runTargets = useWorkflowSettings((s) => s.runTargets);
@@ -671,7 +682,7 @@ export function RunTabs() {
   const archived = archivedAgentSessions(sessions, tabLimit);
   const shown = archived.length ? sessions.filter((s) => !archived.includes(s)) : sessions;
   const items: TabItem[] = [
-    ...sessionItems(shown, runTargets),
+    ...sessionItems(shown, runTargets, configs),
     ...traces.map((t) => ({ id: t.id, label: t.title, text: t.title, closable: true, tooltip: t.title })),
   ];
   const activeId = "session" in current ? current.session.id : current.trace.id;

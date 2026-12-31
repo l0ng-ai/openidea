@@ -41,6 +41,7 @@ import { goLiterals } from "./goLiterals";
 import { literalBounds } from "./javaLiterals";
 import { jsonBraces, jsonBrackets, jsonColon, jsonComma, jsonPropertyKey, rustMacro, rustSelf } from "./highlight";
 import { jsonEscapes } from "./jsonEscapes";
+import { yamlValueColors } from "./yamlValueColors";
 import { docCommentTags } from "./docCommentTags";
 import { SCRIPT_RANGE_LANGUAGES, inScriptRange, scriptRangesField } from "./scriptRanges";
 import { COMMENT_HOSTS, withCommentInjections } from "./commentHosts";
@@ -241,7 +242,10 @@ const OWN_MODES = [
   }),
   LanguageDescription.of({
     name: "LaTeX",
-    load: () => import("./latex").then((m) => new LanguageSupport(m.latexLanguage)),
+    load: async () => {
+      const [{ latexLanguage }, { latexPairing }] = await Promise.all([import("./latex"), import("./latexPairing")]);
+      return new LanguageSupport(latexLanguage, latexPairing);
+    },
   }),
   LanguageDescription.of({
     name: "Typst",
@@ -356,6 +360,11 @@ const OWN_MODES = [
   LanguageDescription.of({ name: "Angular Template", load: () => import("./angular").then((m) => m.angular()) }),
   LanguageDescription.of({ name: "Thymeleaf", load: () => import("./thymeleaf").then((m) => m.thymeleafSupport()) }),
   LanguageDescription.of({
+    name: "EJS",
+    extensions: ["ejs"],
+    load: () => import("./ejs").then((m) => m.ejs()),
+  }),
+  LanguageDescription.of({
     name: "ERB",
     alias: ["erb", "rhtml"],
     extensions: ["erb", "rhtml"],
@@ -434,6 +443,17 @@ const OWN_MODES = [
   LanguageDescription.of({
     name: "Go",
     load: () => import("./go").then((m) => m.go()),
+  }),
+  // Overrides the language-data PHP mode, whose grammar ends the class at PHP 8.4's `private(set)`.
+  LanguageDescription.of({
+    name: "PHP",
+    load: async () => {
+      const [stock, { phpWithSetVisibility }] = await Promise.all([
+        languageData.find((l) => l.name === "PHP")!.load(),
+        import("./php"),
+      ]);
+      return phpWithSetVisibility(stock);
+    },
   }),
   // Overrides the language-data HTML mode so versioned `<script>` types highlight as JavaScript.
   LanguageDescription.of({
@@ -880,6 +900,9 @@ function bareExceptIndent(state: EditorState, pos: number): number | undefined {
   const line = state.doc.lineAt(pos);
   if (!/^\s*except:/.test(line.text)) return undefined;
   const own = line.text.search(/\S/);
+  // At column 0 no line above has a smaller indent (blank lines are -1, the rest >= 0), so the scan could only
+  // walk to line 1 and return undefined.
+  if (own <= 0) return undefined;
   for (let n = line.number - 1; n >= 1; n--) {
     const text = state.doc.line(n).text;
     const indent = text.search(/\S/);
@@ -989,7 +1012,7 @@ const EXTRA_SUPPORT: Record<string, Extension[]> = {
   PHP: [caseBodyIndent],
   JSON: [jsonEscapes],
   Kotlin: [kotlinContinuation, kotlinLanguageComments(templateLanguage)],
-  YAML: [yamlIndent],
+  YAML: [yamlIndent, yamlValueColors],
   JavaScript: [jsChainIndent],
   TypeScript: [jsChainIndent],
   JSX: [jsChainIndent],

@@ -5,6 +5,7 @@ import { fieldEcho } from "@/editor/TextField";
 import { setContext } from "@/platform/context";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { useCommit } from "./commitStore";
+import { AUTHOR_TRAILER_RE } from "./commitTrailers";
 
 const LIST_ITEM_RE = /^(?:[-*+]\s|\d+[.)]\s)/;
 const QUOTE_OR_COMMENT_RE = /^[>#]/;
@@ -16,7 +17,7 @@ const CHERRY_PICK_RE = /^\(cherry picked from commit [0-9a-f]+\)$/;
 const TABLE_ROW_RE = /^\|.*\|\s*$/;
 /** A link in a reference list, alone on its line: `[1] https://…`, `[docs]: https://… "title"`. */
 const LINK_REFERENCE_RE =
-  /^\[(?:\^?\d+\]|[^\]]+\]:)\s+<?[a-z][a-z0-9+.-]*:\/\/\S+(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*$/i;
+  /^\[(?:\^?\d+\]\s+<?[a-z][a-z0-9+.-]*:\/\/\S+|[^\]]+\]:\s+(?:<[^<>]+>|[^\s<>]+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*$/i;
 /** A numbered note: `[1] text`, `[^1]: text`. */
 const NOTE_RE = /^\[\^?\d+\]:?(?:\s|$)/;
 /** A Markdown code fence: three or more backticks or tildes; backticks take no info string with a backtick. */
@@ -27,8 +28,24 @@ function isPreservedBodyLine(line: string): boolean {
   if (/^\s/.test(line)) return true;
   if (LIST_ITEM_RE.test(line)) return true;
   if (QUOTE_OR_COMMENT_RE.test(line)) return true;
-  if (TRAILER_RE.test(line) || CHERRY_PICK_RE.test(line)) return true;
+  if (TRAILER_RE.test(line) || AUTHOR_TRAILER_RE.test(line) || CHERRY_PICK_RE.test(line)) return true;
   return false;
+}
+
+/**
+ * Which of `breaks` (offsets of spaces in `text`, ascending) to wrap at so that the line fits `limit`.
+ * Avoids starting the next line with what would read as a quote, a list item or a trailer. Never
+ * starts it with `#`, even if the line gets too long: git drops such a line as a comment when the
+ * message is edited again.
+ */
+export function findLineBreak(text: string, breaks: readonly number[], limit: number): number | undefined {
+  const isKept = (at: number) => text[at + 1] !== "#";
+  const fitting = breaks.filter((at) => at <= limit).reverse();
+  return (
+    fitting.find((at) => !isPreservedBodyLine(text.slice(at + 1))) ??
+    fitting.find(isKept) ??
+    breaks.find((at) => at > limit && isKept(at))
+  );
 }
 
 function wrapParagraph(lines: readonly string[], limit: number): string[] {
@@ -39,19 +56,15 @@ function wrapParagraph(lines: readonly string[], limit: number): string[] {
     if (words.length > 0 && cited && cited.length <= limit) words[words.length - 1] = cited;
     else words.push(word);
   }
-  if (words.length === 0) return [];
   const wrapped: string[] = [];
-  let current = words[0]!;
-  for (let i = 1; i < words.length; i++) {
-    const word = words[i]!;
-    if (current.length + 1 + word.length <= limit) {
-      current += ` ${word}`;
-    } else {
-      wrapped.push(current);
-      current = word;
-    }
+  while (words.length > 0) {
+    const text = words.join(" ");
+    let end = -1;
+    const breaks = words.slice(0, -1).map((word) => (end += word.length + 1));
+    const at = text.length > limit ? findLineBreak(text, breaks, limit) : undefined;
+    wrapped.push(text.slice(0, at));
+    words.splice(0, at === undefined ? words.length : breaks.indexOf(at) + 1);
   }
-  wrapped.push(current);
   return wrapped;
 }
 

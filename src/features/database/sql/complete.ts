@@ -6,6 +6,7 @@
  * dialect functions and the keywords that may follow.
  */
 import type { DbCompletion, DbCompletionColumn, DbCompletionTable } from "@/platform/ipc";
+import { isTable, TABLE_KIND_SQL } from "../nodes";
 import type { Analysis, Clause, TableRef } from "./analyze";
 import {
   DATA_TYPES,
@@ -14,6 +15,7 @@ import {
   isReserved,
   joinKeywords,
   nameMatcher,
+  PLPGSQL_KEYWORDS,
   predicateKeywords,
   statementStarters,
   type SqlDriver,
@@ -31,7 +33,9 @@ export type CandidateKind =
   | "schema"
   | "alias"
   | "join"
-  | "type";
+  | "type"
+  | "variable"
+  | "parameter";
 
 export interface SqlCandidate {
   /** Filter / display text. */
@@ -54,6 +58,7 @@ export interface SqlCandidate {
   /** Column decorations. */
   primaryKey?: boolean;
   foreignKey?: boolean;
+  nullable?: boolean;
   /** Side-panel documentation (plain text). */
   doc?: string;
 }
@@ -215,7 +220,7 @@ export function sqlCandidates({
     eq(t.schema, defaultSchema) || driver === "sqlite" ? qn(t.name) : `${qn(t.schema)}.${qn(t.name)}`;
   const tableCandidate = (t: DbCompletionTable, boost: number, qualified = false): SqlCandidate => ({
     label: t.name,
-    kind: t.kind !== "table" ? "view" : "table",
+    kind: isTable(t.kind) ? "table" : "view",
     tail: t.schema ? `(${t.schema})` : undefined,
     type: sourceName,
     insert: qualified ? `${qn(t.schema)}.${qn(t.name)}` : tableText(t),
@@ -237,10 +242,16 @@ export function sqlCandidates({
     boost,
     primaryKey: !!c.primaryKey,
     foreignKey: isFk(table, c.name),
+    nullable: c.nullable,
     doc: c.dataType
       ? `${owner}.${c.name} ${c.dataType}${c.nullable === false ? " NOT NULL" : ""}${c.primaryKey ? " PRIMARY KEY" : ""}`
       : undefined,
   });
+
+  const variables = () => {
+    for (const v of a.variables ?? [])
+      out.push({ label: v.name, kind: v.kind, type: v.type?.toUpperCase(), insert: v.text, boost: 42 });
+  };
 
   if (ctx.kind === "exclude") {
     const seen = new Set<string>();
@@ -268,6 +279,9 @@ export function sqlCandidates({
         const t = refTable(ref);
         return columnsOf(ref).map((c) => columnCandidate(c, refName(ref), t, 50));
       }
+      const variable = a.variables?.find((v) => eq(v.name, first));
+      const row = variable?.row && findTable(variable.row.schema, variable.row.name);
+      if (row) return row.columns.map((c) => columnCandidate(c, variable.name, row, 50));
     }
     if (a.qualifier.length === 1) {
       // DuckDB rejects two-part names when a catalog and a schema share the qualifier.
@@ -306,8 +320,25 @@ export function sqlCandidates({
     return t ? t.columns.map((c) => columnCandidate(c, t.name, t, 50)) : [];
   }
 
+  const closer = a.routine?.closer;
+  if (closer && ctx.kind !== "statement") keywords([closer], 12);
+
   switch (ctx.kind) {
     case "statement":
+      if (a.routine?.place) {
+        const { place } = a.routine;
+        keywords(PLPGSQL_KEYWORDS[place], place === "type" ? 10 : -10);
+        if (place === "statement" || place === "target") variables();
+        if (place === "type") {
+          keywords(
+            DATA_TYPES[driver].map((t) => t.toUpperCase()),
+            20,
+          );
+          // `orders.total%TYPE`, `orders%ROWTYPE`
+          out.push(...tables.map((t) => tableCandidate(t, 0)));
+        }
+        return out;
+      }
       // Below the live templates (`sel`, `ins`…), as in IDEA.
       keywords(statementStarters(driver), -10);
       return out;
@@ -320,7 +351,7 @@ export function sqlCandidates({
       for (const t of tables) {
         schemas.add(t.schema);
         const local = eq(t.schema, defaultSchema) || driver === "sqlite";
-        out.push(tableCandidate(t, local ? (t.kind !== "table" ? 28 : 30) : 0, !local));
+        out.push(tableCandidate(t, local ? (isTable(t.kind) ? 30 : 28) : 0, !local));
       }
       for (const s of schemas) if (!eq(s, defaultSchema) || schemas.size > 1) out.push(schemaCandidate(s, 5));
       for (const d of catalog?.databases ?? []) out.push(schemaCandidate(d, 3, "(database)"));
@@ -442,6 +473,7 @@ export function sqlCandidates({
         out.push(columnsCandidate(r, names, 30, inner.length > 1));
     }
     if (assigning) return;
+    variables();
     if (!inner.length && a.fromInsert !== null && clause === "select") {
       // No FROM yet: any column, and accepting it adds the FROM.
       let n = 0;
@@ -700,5 +732,5 @@ function tableDoc(t: DbCompletionTable): string {
   const cols = t.columns.map(
     (c) => `  ${c.name.padEnd(width)}  ${c.dataType}${c.nullable ? "" : " NOT NULL"}${c.primaryKey ? " PK" : ""}`,
   );
-  return `${t.kind === "materializedView" ? "MATERIALIZED VIEW" : t.kind === "view" ? "VIEW" : "TABLE"} ${t.schema}.${t.name}\n${cols.join("\n")}`;
+  return `${TABLE_KIND_SQL[t.kind].toUpperCase()} ${t.schema}.${t.name}\n${cols.join("\n")}`;
 }

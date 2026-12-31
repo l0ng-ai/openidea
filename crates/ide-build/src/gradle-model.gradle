@@ -71,7 +71,7 @@ def androidModel = { Project p ->
     m.flavorDimensions = (get { a.flavorDimensions } ?: get { a.flavorDimensionList } ?: []).collect { it.toString() }
     m.productFlavors = a.productFlavors.collect { f ->
         [name: f.name, dimension: get { f.dimension }, applicationId: get { f.applicationId },
-         applicationIdSuffix: get { f.applicationIdSuffix }]
+         applicationIdSuffix: get { f.applicationIdSuffix }, isDefault: get { f.isDefault } == true]
     }
     m.sourceSets = a.sourceSets.collect { s ->
         def set = [name: s.name, src: (files(s.java) + files(get { s.kotlin })).unique(), res: files(s.res),

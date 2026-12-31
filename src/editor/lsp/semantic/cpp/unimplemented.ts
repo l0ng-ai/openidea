@@ -57,7 +57,14 @@ export interface Prototype {
   templated: boolean;
 }
 
-type Scope = { kind: "namespace" | "record" | "other"; name: string; signals: boolean; templated: boolean };
+type Scope = {
+  kind: "namespace" | "record" | "other";
+  name: string;
+  signals: boolean;
+  templated: boolean;
+  /** Where the statement starts when it is a `typedef struct { … } Name;`, which goes on after the `}`. */
+  typedefAt?: number;
+};
 
 const SKIP_START =
   /^(typedef|using|friend|return|static_assert|namespace|extern\s+template|template\s+(class|struct)\b)/;
@@ -108,8 +115,12 @@ function scopeOf(header: string, parent: Scope | undefined): Scope {
   if (/^extern\s*"/.test(h)) return { ...other, kind: "namespace" };
   if (/(^|\s)namespace\b/.test(h))
     return { ...other, kind: "namespace", name: /namespace\s+([\w:]+)/.exec(h)?.[1] ?? "" };
-  // The last `class` keyword: `template <class T> class Box` declares `Box`.
-  const record = /^.*\b(class|struct|union)\b\s*(?:\[\[[^\]]*\]\]\s*)*(?:[A-Z_][A-Z0-9_]*\s+)?(\w*)[^(){};=]*$/.exec(h);
+  // The last `class` keyword: `template <class T> class Box` declares `Box`. An upper-case word is a
+  // macro (`class API Box`) only in front of a name: `class URL : Base` declares `URL`.
+  const record =
+    /^.*\b(class|struct|union)\b\s*(?:\[\[[^\]]*\]\]\s*)*(?:[A-Z_][A-Z0-9_]*\s+(?!final\b)(?=\w))?(\w*)[^(){};=]*$/.exec(
+      h,
+    );
   if (record && !/\benum\b/.test(h))
     return { kind: "record", name: record[2] ?? "", signals: false, templated: /\btemplate\s*</.test(h) };
   return other;
@@ -141,6 +152,9 @@ function firstParen(s: string): number {
   }
   return -1;
 }
+
+/** Names of the namespaces and classes in `stack`, outermost first. */
+const scopePath = (stack: readonly Scope[]) => stack.filter((s) => s.kind !== "other" && s.name).map((s) => s.name);
 
 /** The prototype a statement (`masked[start, end)`, `end` its `;`) declares, if it is one. */
 function prototype(masked: string, start: number, end: number, stack: readonly Scope[]): Prototype | null {
@@ -180,20 +194,19 @@ function prototype(masked: string, start: number, end: number, stack: readonly S
     declTo: end,
     open: declFrom + open,
     close: declFrom + close,
-    scopes: stack.filter((s) => s.kind !== "other" && s.name).map((s) => s.name),
+    scopes: scopePath(stack),
     member: scope?.kind === "record",
     templated: stack.some((s) => s.templated) || /\btemplate\s*</.test(before),
   };
 }
 
 /**
- * The function declarations without a body in `text`: at file scope, in namespaces, `extern "C"`
- * blocks and classes (not in a class's Qt `signals:` section, whose bodies moc writes).
+ * Calls `visit` for each statement of `masked` (`masked[start, end)`) at file scope, in namespaces,
+ * `extern "C"` blocks and classes, inside `stack`. `end` is its `;`, or the `{` of its body
+ * (a `typedef struct { … } Name;` is visited at both).
  */
-export function functionPrototypes(text: string): Prototype[] {
-  const masked = maskCode(text);
+function eachStatement(masked: string, visit: (start: number, end: number, stack: readonly Scope[]) => void) {
   const stack: Scope[] = [];
-  const out: Prototype[] = [];
   let start = 0;
   // Parentheses open in the current statement, and braces opened inside them (`int r = {1, 2}` as a
   // default argument): those are part of the statement, not a body.
@@ -209,16 +222,16 @@ export function functionPrototypes(text: string): Prototype[] {
     if (scope?.kind !== "other" && (c === "(" || c === ")")) parens = Math.max(0, parens + (c === "(" ? 1 : -1));
     if (c === "{" || c === "}" || c === ";") parens = 0;
     if (c === "{") {
-      stack.push(scopeOf(masked.slice(start, i), scope));
+      if (scope?.kind !== "other") visit(start, i, stack);
+      const header = masked.slice(start, i);
+      stack.push({ ...scopeOf(header, scope), typedefAt: /^\s*typedef\b/.test(header) ? start : undefined });
       start = i + 1;
     } else if (c === "}") {
-      stack.pop();
-      start = i + 1;
+      start = stack.pop()?.typedefAt ?? i + 1;
     } else if (scope?.kind === "other") {
       continue;
     } else if (c === ";") {
-      const p = prototype(masked, start, i, stack);
-      if (p) out.push(p);
+      visit(start, i, stack);
       start = i + 1;
     } else if (c === ":" && masked[i + 1] !== ":" && masked[i - 1] !== ":" && scope?.kind === "record") {
       const label =
@@ -231,7 +244,85 @@ export function functionPrototypes(text: string): Prototype[] {
       }
     }
   }
+}
+
+/**
+ * The function declarations without a body in `text`: at file scope, in namespaces, `extern "C"`
+ * blocks and classes (not in a class's Qt `signals:` section, whose bodies moc writes).
+ */
+export function functionPrototypes(text: string): Prototype[] {
+  const masked = maskCode(text);
+  const out: Prototype[] = [];
+  eachStatement(masked, (start, end, stack) => {
+    const p = masked[end] === ";" ? prototype(masked, start, end, stack) : null;
+    if (p) out.push(p);
+  });
   return out;
+}
+
+/** A class, struct, union or enum that a statement declares or defines (not `struct Item *next`). */
+const TYPE_NAME =
+  /^(?:typedef\s|template\s*<.*>)?\s*(?:class|struct|union|enum(?:\s+(?:class|struct))?)\b\s*(?:(?:\[\[[^\]]*\]\]|\w+\s*\((?:[^()]|\([^()]*\))*\))\s*)*(?:[A-Z_][A-Z0-9_]*\s+(?!final\b)(?=\w))?(\w+)\s*(?:$|final\b|:(?!:))/;
+/** `using Name = …`, or a name brought in with `using Base::Name`. */
+const USING_NAME =
+  /^(?:template\s*<.*>\s*)?using\s+(?!namespace\b)(?:(\w+)\s*(?:\[\[[^\]]*\]\]\s*)?=|[^=]*::\s*(\w+)$)/;
+/** A constant, which may be a template argument (`std::array<int, kSize>`). */
+const CONSTANT_NAME = /^(?=[^=(]*\b(?:static|const|constexpr)\b)[^=(]*[\s*&>](\w+)\s*(?:=|$)/;
+
+/** The names of types and constants that `stmt` declares. */
+function declaredNames(stmt: string): string[] {
+  const s = stmt
+    .replace(/\{[^]*\}/, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const name = TYPE_NAME.exec(s)?.[1];
+  if (name) return [name];
+  const using = USING_NAME.exec(s);
+  if (using) return [using[1] ?? using[2]!];
+  if (s.startsWith("typedef "))
+    // `typedef int Id, *IdPtr`, `typedef void (*Handler)(int)`, `typedef char Name[8]`.
+    return splitTopLevel(s).flatMap(
+      (part) =>
+        /\(\s*(?:\w+::)*\s*[*&]+\s*(\w+)/.exec(part)?.[1] ?? /(\w+)\s*(?:\[[^\]]*\]\s*)*$/.exec(part)?.[1] ?? [],
+    );
+  const constant = CONSTANT_NAME.exec(s)?.[1];
+  return constant ? [constant] : [];
+}
+
+/** The names declared in `masked`, by the namespace or class they are in (`"net::Bluetooth"`, `""` at file scope). */
+function namesByScope(masked: string): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  eachStatement(masked, (start, end, stack) => {
+    const path = scopePath(stack).join("::");
+    const names = out.get(path) ?? new Set();
+    out.set(path, names);
+    const stmt = masked.slice(start, end);
+    for (const name of declaredNames(stmt)) names.add(name);
+    // The enumerators of an unscoped enum are names of the scope around it.
+    if (masked[end] === "{" && /^\s*(?:typedef\s+)?enum\b(?!\s+(?:class|struct)\b)/.test(stmt))
+      for (const [, name] of masked.slice(end, masked.indexOf("}", end)).matchAll(/[{,]\s*(\w+)/g)) names.add(name!);
+  });
+  return out;
+}
+
+/**
+ * `type`, the return type of `p`, as it reads at file scope: a name declared in the classes and
+ * namespaces around `p` gets them in front (`Item` → `net::Cache::Item`). Only the return type needs
+ * it: what follows the function's qualified name is looked up in its class already.
+ */
+function qualifiedType(type: string, masked: string, p: Prototype): string {
+  const scopes = p.scopes.flatMap((s) => s.split("::"));
+  if (!scopes.length) return type;
+  const names = namesByScope(masked.slice(0, p.declFrom));
+  // Comments, literals and what follows a `::` are matched whole, so no name is found in them.
+  const token = /\/\*[^]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|::\s*(?:template\s+)?\w+|\w+/g;
+  return type.replace(token, (word) => {
+    for (let n = scopes.length; n > 0; n--) {
+      const path = scopes.slice(0, n).join("::");
+      if (names.get(path)?.has(word)) return `${path}::${word}`;
+    }
+    return word;
+  });
 }
 
 /** Whether go to definition on a prototype at `line` of `path` found nothing but the prototype itself. */
@@ -274,29 +365,33 @@ function defaultAt(masked: string, from: number, to: number): number {
   return to;
 }
 
+/** `code` without its `//` comments, which would swallow what follows once its lines are joined. */
+const withoutLineComments = (code: string) =>
+  code.replace(/"(?:\\.|[^"\\\n])*"|\/\*[^]*?\*\/|\/\/[^\n]*/g, (token) => (token.startsWith("//") ? " " : token));
+
 /**
  * The out-of-class definition of `p`, qualified with its namespaces and classes, with an empty body:
  * without default arguments and the specifiers only a declaration takes (`virtual`, `static` of a
- * member, `explicit`, `override`, attributes).
+ * member, `extern "C"`, `explicit`, `override`, attributes). A return type declared in those
+ * namespaces and classes is qualified too.
  */
 export function definitionText(text: string, p: Prototype): string {
   const masked = maskCode(text);
   const drop = p.member
     ? /\b(explicit|virtual|static|inline|extern|friend|Q_INVOKABLE|Q_SCRIPTABLE|Q_SLOT)\b|\[\[[^\]]*\]\]/g
-    : /\b(inline|extern|Q_INVOKABLE)\b|\[\[[^\]]*\]\]/g;
-  const head = text.slice(p.declFrom, p.from).replace(drop, " ").replace(/\s+/g, " ").trim();
+    : /\bextern\s*"[^"]*"|\b(inline|extern|Q_INVOKABLE)\b|\[\[[^\]]*\]\]/g;
+  const code = (from: number, to: number) => withoutLineComments(text.slice(from, to));
+  const head = qualifiedType(code(p.declFrom, p.from).replace(drop, " ").replace(/\s+/g, " ").trim(), masked, p);
   const params = topLevelParts(masked, p.open + 1, p.close)
     .map(([from, to]) =>
-      text
-        .slice(from, defaultAt(masked, from, to))
+      code(from, defaultAt(masked, from, to))
         .replace(/\s+/g, " ")
         .trim(),
     )
     .filter(Boolean)
     .join(", ");
-  const tail = text
-    .slice(p.close + 1, p.declTo)
-    .replace(/\b(override|final)\b/g, " ")
+  const tail = code(p.close + 1, p.declTo)
+    .replace(/\b(override|final|Q_DECL_OVERRIDE|Q_DECL_FINAL)\b/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   const name = [...p.scopes, p.name].join("::");
@@ -315,9 +410,11 @@ export function implementInline(view: EditorView, p: Prototype) {
   const inline = !p.member && isHeader(path) && !/\b(inline|constexpr|consteval|template)\b/.test(head);
   const body = ` {\n${indent}${unit}\n${indent}}`;
   const shift = inline ? "inline ".length : 0;
+  // `inline` can't stand in front of `extern "C"` or an attribute.
+  const lead = /^(?:extern\s*"[^"]*"\s*|\[\[[^\]]*\]\]\s*)*/.exec(head)![0].length;
   view.dispatch({
     changes: [
-      ...(inline ? [{ from: p.declFrom, insert: "inline " }] : []),
+      ...(inline ? [{ from: p.declFrom + lead, insert: "inline " }] : []),
       { from: p.declTo, to: p.declTo + 1, insert: body },
     ],
     selection: EditorSelection.cursor(p.declTo + shift + ` {\n${indent}${unit}`.length),

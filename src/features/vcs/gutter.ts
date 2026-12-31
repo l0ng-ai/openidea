@@ -29,6 +29,7 @@ import type { HunkKind, LineHunk } from "@/bindings";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { gitEnabled } from "@/platform/gitEnabled";
 import { useProject } from "@/platform/project";
+import { rootOfPath } from "@/platform/projectRoots";
 import { onWorkflowSettingsChange } from "@/platform/workflowSettings";
 import {
   LaneMarker,
@@ -43,7 +44,7 @@ import {
 import { renamedFromPath } from "./changes";
 import { currentHunkText, lineStarts, rollbackEdit } from "./hunks";
 import { hasIndex, onStagingAreaChange, stagingAreaOn } from "./staging";
-import { hasNoCommits, repoOf, setLinkedFileChanged, statusOf, useVcs } from "./store";
+import { hasNoCommits, linkedFileHasHistory, repoOf, setLinkedFileChanged, statusOf, useVcs } from "./store";
 import { tx } from "@/platform/i18n";
 import { runOp } from "./ops";
 
@@ -438,6 +439,9 @@ class HunkFetcher implements PluginValue {
     if (u.docChanged) {
       popupHooks?.docChanged(this.view);
       this.schedule(300);
+    } else if (u.focusChanged && u.view.hasFocus && hasLinkedHistory(u.state)) {
+      // The unregistered target's HEAD can change without a workspace VCS event.
+      this.schedule(60);
     }
   }
 
@@ -453,11 +457,15 @@ class HunkFetcher implements PluginValue {
     const inRepository = available && !!repoOf(this.path);
     const canProbe = !!useProject.getState().project && gitEnabled();
     // Both positive and negative probes are reused on edits.
-    const probe = () =>
-      (this.linkedHistoryProbe ??= call(commands.vcsLinkedFileHasHistory(this.path)).catch(() => false));
+    const probe = () => (this.linkedHistoryProbe ??= linkedFileHasHistory(this.path));
     const current = () => !this.destroyed && ticket === this.seq;
     try {
-      const mayBeLinked = !inRepository || hasNoCommits(statusOf(this.path)) || !!this.linkedHistoryProbe;
+      // A containing repository can track the symlink without owning its excluded children.
+      const mayBeLinked =
+        !inRepository ||
+        !!this.linkedHistoryProbe ||
+        hasNoCommits(statusOf(this.path)) ||
+        rootOfPath(this.path)?.kind === "excluded";
       let linked = canProbe && mayBeLinked && (await probe());
       if (!current()) return;
       if (!inRepository && !linked) {
@@ -475,15 +483,18 @@ class HunkFetcher implements PluginValue {
       const hunks = staged ?? (!staging || linked ? await call(commands.vcsLineHunks(this.path)) : []);
       if (!current()) return;
       this.view.dispatch({ effects: [setHunksEffect.of(hunks), setLinkedHistory.of(linked)] });
-      setLinkedFileChanged(this.path, linked && hunks.length > 0);
+      setLinkedFileChanged(this.path, linked ? hunks.length > 0 : null);
       if (staged) popupHooks?.stagingChanged?.(this.view);
     } catch {
-      if (current()) this.clearHunks();
+      if (!current()) return;
+      this.linkedHistoryProbe = undefined;
+      // Do not forget a confirmed link on a failed refresh. Its next focus or close retries.
+      if (editorHunks(this.view.state).length) this.view.dispatch({ effects: setHunksEffect.of([]) });
     }
   }
 
   private clearHunks() {
-    setLinkedFileChanged(this.path, false);
+    setLinkedFileChanged(this.path, null);
     const { state } = this.view;
     if (editorHunks(state).length || hasLinkedHistory(state))
       this.view.dispatch({ effects: [setHunksEffect.of([]), setLinkedHistory.of(false)] });
@@ -518,6 +529,7 @@ export function scrollMarks(state: EditorState): ScrollbarMark[] {
 }
 
 const laneTheme = EditorView.baseTheme({
+  ".cm-gutters.cm-vcs-overChange, .cm-gutters.cm-vcs-overChange *": { cursor: "pointer" },
   ".cm-openidea-laneBar[data-git-staging=staged], .cm-openidea-laneBar[data-git-staging=both]": {
     boxSizing: "border-box",
     border: "1px solid var(--lane-color)",
@@ -540,6 +552,24 @@ const laneTheme = EditorView.baseTheme({
   ".cm-openidea-laneDeleted[data-git-staging=both]::before": { clipPath: "polygon(0 50%, 100% 50%, 0 100%)" },
 });
 
+/** The change under the pointer when it is on (or right next to) the change lane, and its line. */
+function laneChangeAt(view: EditorView, event: MouseEvent): { hunk: EditorHunk; at: number } | null {
+  const deletedMarker = event.target instanceof Element ? event.target.closest(".cm-openidea-laneDeleted") : null;
+  const lane = view.dom.querySelector(".cm-openidea-lane");
+  if (!lane) return null;
+  if (!deletedMarker) {
+    const rect = lane.getBoundingClientRect();
+    if (event.clientX < rect.left - 1 || event.clientX > rect.right + 3) return null;
+    if (event.clientY < rect.top || event.clientY > rect.bottom) return null;
+  }
+  const markerRect = deletedMarker?.getBoundingClientRect();
+  const y = markerRect ? markerRect.top + markerRect.height / 2 + 1 : event.clientY;
+  const block = view.lineBlockAtHeight(y - view.documentTop);
+  const hunk = hunkAtPos(view.state, block.from);
+  if (!hunk || (deletedMarker && hunk.kind !== "deleted")) return null;
+  return { hunk, at: block.from };
+}
+
 /**
  * Clicks on (or right next to) the change lane open the hunk popup. The lane
  * lives outside `contentDOM`, where `EditorView.domEventHandlers` never see
@@ -547,30 +577,28 @@ const laneTheme = EditorView.baseTheme({
  */
 export function laneMouseDown(view: EditorView, event: MouseEvent, path: string): boolean {
   if (event.button !== 0 || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return false;
-  const deletedMarker = event.target instanceof Element ? event.target.closest(".cm-openidea-laneDeleted") : null;
-  const lane = view.dom.querySelector(".cm-openidea-lane");
-  if (!lane) return false;
-  if (!deletedMarker) {
-    const rect = lane.getBoundingClientRect();
-    if (event.clientX < rect.left - 1 || event.clientX > rect.right + 3) return false;
-    if (event.clientY < rect.top || event.clientY > rect.bottom) return false;
-  }
-  const markerRect = deletedMarker?.getBoundingClientRect();
-  const y = markerRect ? markerRect.top + markerRect.height / 2 + 1 : event.clientY;
-  const block = view.lineBlockAtHeight(y - view.documentTop);
-  const hunk = hunkAtPos(view.state, block.from);
-  if (!hunk || (deletedMarker && hunk.kind !== "deleted")) return false;
+  const change = laneChangeAt(view, event);
+  if (!change) return false;
   event.preventDefault();
   event.stopPropagation();
-  showHunkPopup(view, hunk, path, block.from);
+  showHunkPopup(view, change.hunk, path, change.at);
   return true;
 }
 
 function laneClicks(path: string): Extension {
   return ViewPlugin.define((view) => {
     const onDown = (e: MouseEvent) => void laneMouseDown(view, e, path);
+    // The hand shows exactly where a click opens a change, as in IDEA.
+    const onMove = (e: MouseEvent) =>
+      view.dom.querySelector(".cm-gutters")?.classList.toggle("cm-vcs-overChange", !!laneChangeAt(view, e));
     view.scrollDOM.addEventListener("mousedown", onDown, true);
-    return { destroy: () => view.scrollDOM.removeEventListener("mousedown", onDown, true) };
+    view.scrollDOM.addEventListener("mousemove", onMove);
+    return {
+      destroy: () => {
+        view.scrollDOM.removeEventListener("mousedown", onDown, true);
+        view.scrollDOM.removeEventListener("mousemove", onMove);
+      },
+    };
   });
 }
 
@@ -617,6 +645,25 @@ export function gotoChange(
   view.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: "center" }) });
   view.focus();
   return target;
+}
+
+/** The change on the caret's line, as a click on its marker finds it. */
+export function hunkAtCaret(view: EditorView): EditorHunk | undefined {
+  return hunkAtPos(view.state, caretLineFrom(view));
+}
+
+/** The start of the caret's line; a fold is one line, also with the caret after it. */
+const caretLineFrom = (view: EditorView) => view.lineBlockAt(view.state.selection.main.head).from;
+
+/** Opens the change popup under the caret's line, scrolled into view first. */
+export function showChangeAtCaret(view: EditorView, path: string) {
+  if (!hunkAtCaret(view)) return;
+  view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head) });
+  // The popup is placed by the line's coordinates, known after the scroll.
+  requestAnimationFrame(() => {
+    const hunk = view.dom.isConnected && hunkAtCaret(view);
+    if (hunk) showHunkPopup(view, hunk, path, caretLineFrom(view));
+  });
 }
 
 /** Hunks touched by the selection (a deletion counts on the line its marker is on). */

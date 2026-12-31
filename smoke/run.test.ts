@@ -24,6 +24,7 @@ import {
   waitForExit,
 } from "@/features/run/store";
 import { produceResolved, projectContext } from "@/features/run/contextRun";
+import { produceDirectory } from "@/features/run/producers";
 import { nodeStatus } from "@/features/run/testing/results";
 import { connectDesktop } from "./desktop";
 import { repoRoot, Server } from "./server";
@@ -43,6 +44,8 @@ interface Case {
     /** The failure's location ends with this file. */
     file: string;
   };
+  /** Run on a folder of the project view: how many tests pass. */
+  folder?: { path: string; passed: number };
 }
 
 const env = (config: RunConfig, vars: Record<string, string>): RunConfig => ({
@@ -183,14 +186,25 @@ class PassingOrderBookTest {
 }
 `,
       );
+      writeFileSync(
+        join(root, "src/test/java/com/example/ParentPackageTest.java"),
+        `package com.example;
+
+class ParentPackageTest {
+    @org.junit.jupiter.api.Test void passes() {}
+}
+`,
+      );
     },
     tests: {
       config: "maven:test",
       failing: (c) => args(c, ["-DopenideaFail=true"]),
-      passed: 3,
+      passed: 4,
       failed: "intentionallyFails",
       file: "OrderBookTest.java",
     },
+    // The package's own test and those of `com.example.orders`.
+    folder: { path: "src/test/java/com/example", passed: 4 },
   },
   kotlin: {
     fixture: "kotlin-gradle",
@@ -296,6 +310,16 @@ async function runToEnd(config: RunConfig, timeoutMs = 8 * 60_000): Promise<{ id
 
 async function smoke(c: Case) {
   await open(c);
+
+  if (c.folder) {
+    const input = projectContext();
+    const produced = produceDirectory({ ...input, path: `${input.root}/${c.folder.path}` });
+    const { id, output } = await runToEnd(produced!.config!);
+    expect(runtime(id)!.tests!.counts(), output.slice(-80).join("\n")).toMatchObject({
+      passed: c.folder.passed,
+      failed: 0,
+    });
+  }
 
   if (c.run) {
     const output: string[] = [];

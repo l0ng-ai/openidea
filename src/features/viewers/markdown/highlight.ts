@@ -116,7 +116,30 @@ export function collectRuns(root: Node): TextRun[] {
   return runs;
 }
 
-function rangeInRun(run: TextRun, from: number, to: number): Range | null {
+function createHighlightRange(startNode: Text, startOffset: number, endNode: Text, endOffset: number): AbstractRange {
+  if (typeof StaticRange === "function") {
+    return new StaticRange({
+      startContainer: startNode,
+      startOffset,
+      endContainer: endNode,
+      endOffset,
+    });
+  }
+  const range = (startNode.ownerDocument ?? document).createRange();
+  range.setStart(startNode, startOffset);
+  range.setEnd(endNode, endOffset);
+  return range;
+}
+
+function toLiveRange(range: AbstractRange): Range {
+  if (range instanceof Range) return range;
+  const live = (range.startContainer.ownerDocument ?? document).createRange();
+  live.setStart(range.startContainer, range.startOffset);
+  live.setEnd(range.endContainer, range.endOffset);
+  return live;
+}
+
+function rangeInRun(run: TextRun, from: number, to: number): AbstractRange | null {
   let startPiece: TextPiece | undefined;
   let endPiece: TextPiece | undefined;
   for (const p of run.pieces) {
@@ -127,10 +150,7 @@ function rangeInRun(run: TextRun, from: number, to: number): Range | null {
     }
   }
   if (!startPiece || !endPiece) return null;
-  const range = document.createRange();
-  range.setStart(startPiece.node, from - startPiece.start);
-  range.setEnd(endPiece.node, to - endPiece.start);
-  return range;
+  return createHighlightRange(startPiece.node, from - startPiece.start, endPiece.node, to - endPiece.start);
 }
 
 function isWholeWordMatch(text: string, start: number, end: number): boolean {
@@ -151,11 +171,20 @@ export interface PreviewMatchOptions {
 }
 
 /** DOM ranges matching `options` under `root`, in document order. */
-export function findMatchesInNode(root: Node, options: PreviewMatchOptions, limit = MAX_COUNT): Range[] {
+export function findMatchesInNode(root: Node, options: PreviewMatchOptions, limit = MAX_COUNT): AbstractRange[] {
   return matchesInRuns(collectRuns(root), options, limit);
 }
 
-function matchesInRuns(runs: readonly TextRun[], options: PreviewMatchOptions, limit: number): Range[] {
+/** DOM ranges matching `options` under `root`, reusing the cached preview text index. */
+export function findIndexedMatches(
+  root: HTMLElement,
+  options: PreviewMatchOptions,
+  limit = MAX_COUNT,
+): AbstractRange[] {
+  return matchesInRuns(previewIndex(root).runs, options, limit);
+}
+
+function matchesInRuns(runs: readonly TextRun[], options: PreviewMatchOptions, limit: number): AbstractRange[] {
   if (!options.search || limit <= 0) return [];
   const source = options.regexp ? options.search : options.search.replace(REGEX_SPECIALS, "\\$&");
   let re: RegExp;
@@ -164,7 +193,7 @@ function matchesInRuns(runs: readonly TextRun[], options: PreviewMatchOptions, l
   } catch {
     return [];
   }
-  const out: Range[] = [];
+  const out: AbstractRange[] = [];
   for (const run of runs) {
     re.lastIndex = 0;
     let found: RegExpExecArray | null;
@@ -193,7 +222,7 @@ interface PreviewIndex {
   blocks: PreviewBlock[];
   runs: TextRun[];
   query?: string;
-  matches?: Range[][];
+  matches?: AbstractRange[][];
 }
 
 const previewIndexes = new WeakMap<HTMLElement, PreviewIndex>();
@@ -229,7 +258,7 @@ function lowerBound(lines: readonly number[], line: number): number {
 export function findPreviewMatches(
   root: HTMLElement,
   find: LiveMarkdownFind,
-): { ranges: Range[]; current: Range | null } {
+): { ranges: AbstractRange[]; current: AbstractRange | null } {
   const index = previewIndex(root);
   const key = JSON.stringify([find.search, find.caseSensitive, find.wholeWord, find.regexp]);
   if (index.query !== key) {
@@ -263,19 +292,35 @@ export function findPreviewMatches(
   return { ranges, current: ranges[find.currentMatchIndex] ?? null };
 }
 
-function isSameRange(a: Range, b: Range): boolean {
+function isSameRange(a: AbstractRange, b: AbstractRange): boolean {
+  if (
+    a.startContainer === b.startContainer &&
+    a.startOffset === b.startOffset &&
+    a.endContainer === b.endContainer &&
+    a.endOffset === b.endOffset
+  ) {
+    return true;
+  }
+  // Single-text-node ranges in distinct Text nodes cannot contain each other.
+  if (
+    a.startContainer === a.endContainer &&
+    b.startContainer === b.endContainer &&
+    a.startContainer.nodeType === Node.TEXT_NODE &&
+    b.startContainer.nodeType === Node.TEXT_NODE &&
+    a.startContainer !== b.startContainer
+  ) {
+    return false;
+  }
   try {
+    const ra = toLiveRange(a);
+    const rb = toLiveRange(b);
     return (
-      (a.compareBoundaryPoints(Range.START_TO_START, b) <= 0 && a.compareBoundaryPoints(Range.END_TO_END, b) >= 0) ||
-      (b.compareBoundaryPoints(Range.START_TO_START, a) <= 0 && b.compareBoundaryPoints(Range.END_TO_END, a) >= 0)
+      (ra.compareBoundaryPoints(Range.START_TO_START, rb) <= 0 &&
+        ra.compareBoundaryPoints(Range.END_TO_END, rb) >= 0) ||
+      (rb.compareBoundaryPoints(Range.START_TO_START, ra) <= 0 && rb.compareBoundaryPoints(Range.END_TO_END, ra) >= 0)
     );
   } catch {
-    return (
-      a.startContainer === b.startContainer &&
-      a.startOffset === b.startOffset &&
-      a.endContainer === b.endContainer &&
-      a.endOffset === b.endOffset
-    );
+    return false;
   }
 }
 
@@ -316,9 +361,9 @@ export function previewSelectionOf(root: HTMLElement): { text: string; range: Ra
 export function selectionMatchesInNode(
   root: HTMLElement,
   text: string,
-  excludeRange: Range | null = null,
+  excludeRange: AbstractRange | null = null,
   maxMatches = MAX_SELECTION_MATCHES,
-): Range[] {
+): AbstractRange[] {
   if (text.length < MIN_SELECTION_LENGTH || text.length > MAX_SELECTION_LENGTH || text.includes("\n") || !text.trim())
     return [];
   const all = matchesInRuns(
@@ -331,7 +376,7 @@ export function selectionMatchesInNode(
 }
 
 /** True when `range` is not hidden inside a collapsed `<details>` element. */
-export function isRangeShown(range: Range, root: HTMLElement): boolean {
+export function isRangeShown(range: AbstractRange, root: HTMLElement): boolean {
   for (let el = range.startContainer.parentElement; el && el !== root; el = el.parentElement) {
     if (el instanceof HTMLDetailsElement && !el.open) {
       const summary = el.querySelector(":scope > summary");
@@ -342,7 +387,11 @@ export function isRangeShown(range: Range, root: HTMLElement): boolean {
 }
 
 /** Opens any collapsed `<details>` ancestors containing `range`. */
-export function openDetailsContaining(range: Range, root: HTMLElement, toggled?: Map<number, boolean>): boolean {
+export function openDetailsContaining(
+  range: AbstractRange,
+  root: HTMLElement,
+  toggled?: Map<number, boolean>,
+): boolean {
   let opened = false;
   let allDetails: HTMLDetailsElement[] | undefined;
   for (let el = range.startContainer.parentElement; el && el !== root; el = el.parentElement) {
@@ -360,9 +409,10 @@ export function openDetailsContaining(range: Range, root: HTMLElement, toggled?:
 }
 
 /** Scrolls `range` into view inside `root` when layout rects are available. */
-export function revealPreviewRange(range: Range, root: HTMLElement): boolean {
+export function revealPreviewRange(range: AbstractRange, root: HTMLElement): boolean {
+  const live = toLiveRange(range);
   const destination = () => {
-    const r = range.getBoundingClientRect();
+    const r = live.getBoundingClientRect();
     const box = root.getBoundingClientRect();
     if (r.height <= 0 || box.height <= 0) return null;
     return r.top < box.top + 24 || r.bottom > box.bottom - 24
@@ -391,7 +441,7 @@ const PRIORITIES: Record<string, number> = {
 export function usePreviewHighlights(enabled = true) {
   const set = usePaneHighlights(enabled);
   return useCallback(
-    (name: string, root: HTMLElement, ranges: readonly Range[]) => {
+    (name: string, root: HTMLElement, ranges: readonly AbstractRange[]) => {
       set(
         name,
         root,

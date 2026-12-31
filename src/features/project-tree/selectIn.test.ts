@@ -179,6 +179,15 @@ describe("Select In (⌥F1)", () => {
     ]);
   });
 
+  it("keeps the file manager and associated app text-only in Select In and shared Open In actions", () => {
+    disposers.push(registerProjectActions());
+    const finder = resolveMenuItems(selectInTargets("/p/a.ts")).find((item) => item.label === revealLabel());
+    expect(finder!.icon).toBeUndefined();
+    expect(getAction("project.revealInFinder")!.icon).toBeUndefined();
+    expect(getAction("project.openWithAssociatedApp")!.icon).toBeUndefined();
+    expect(getAction("project.openInTerminal")!.icon).toBe("terminal");
+  });
+
   it("leaves out the OS file manager in an SSH window", () => {
     useRemote.setState({ session: SSH });
     expect(labels(selectInTargets("/p/src/a.ts"))).not.toContain(revealLabel());

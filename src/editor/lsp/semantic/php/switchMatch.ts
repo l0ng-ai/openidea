@@ -14,7 +14,9 @@
  * throws where `switch` would do nothing; every branch but the last must end with `break;`, except
  * after `return` or `throw`. Branches with other statements, `break 2`, the `switch (): endswitch;`
  * form, comments and incomplete code are left alone. Note that `match` compares with `===`, where
- * `switch` compares with `==`. The check reads only the syntax tree.
+ * `switch` compares with `==`: next to a boolean, as in `switch (true)`, the other side is cast to
+ * `bool`, so the same branch runs. A `switch` that mixes boolean and other conditions is left alone,
+ * unless its value is a boolean. The check reads only the syntax tree.
  */
 import { ensureSyntaxTree, getIndentUnit, indentString, syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension, Text } from "@codemirror/state";
@@ -84,6 +86,62 @@ function tokens(node: SyntaxNode, doc: Text): string {
   return out.join(" ");
 }
 
+/** PHP's own functions that return a boolean, with the `isset` and `empty` constructs. */
+const BOOLEAN_CALL = new RegExp(
+  `^\\\\?(?:${[
+    "isset|empty|defined|checkdate|in_array|array_is_list|array_key_exists|str_(?:contains|starts_with|ends_with)",
+    "is_(?:a|array|bool|callable|countable|double|float|int|integer|iterable|long|null|numeric|object|resource|scalar|string)",
+    "is_(?:dir|executable|file|finite|infinite|link|nan|readable|subclass_of|writable|writeable)",
+    "ctype_\\w+|(?:class|enum|file|function|interface|method|property|trait)_exists",
+  ].join("|")})$`,
+  "i",
+);
+
+/** Whether the syntax of `node` alone says that its value is a boolean. */
+function isBoolean(node: SyntaxNode, doc: Text): boolean {
+  const parts = childrenOf(node);
+  switch (node.name) {
+    case "Boolean":
+      return true;
+    case "QualifiedName":
+      return /^\\(?:true|false)$/i.test(text(doc, node));
+    case "ParenthesizedExpression":
+      return parts.length === 3 && isBoolean(parts[1]!, doc);
+    case "UnaryExpression":
+      return text(doc, parts[0]!) === "!";
+    case "CastExpression":
+      return /^bool(?:ean)?$/i.test(text(doc, parts[1]!));
+    case "CallExpression":
+      return BOOLEAN_CALL.test(text(doc, parts[0]!));
+    case "BinaryExpression": {
+      const operator = parts[1]!;
+      if (operator.name !== "CompareOp" && operator.name !== "LogicOp") return false;
+      return !["<=>", "??", "|>"].includes(text(doc, operator));
+    }
+    default:
+      return false;
+  }
+}
+
+/** Expressions that `(bool)` applies to as a whole. */
+const CAST_OPERANDS = new Set([
+  "CallExpression",
+  "Integer",
+  "MemberExpression",
+  "ParenthesizedExpression",
+  "ScopedExpression",
+  "String",
+  "SubscriptExpression",
+  "VariableName",
+]);
+
+/** `node` as a boolean: `preg_match($p, $s)` becomes `(bool) preg_match($p, $s)`. */
+function booleanText(node: SyntaxNode, doc: Text): string {
+  const source = text(doc, node);
+  if (isBoolean(node, doc)) return source;
+  return CAST_OPERANDS.has(node.name) ? `(bool) ${source}` : `(bool) (${source})`;
+}
+
 type Arm =
   | { kind: "assign"; target: SyntaxNode; value: string }
   | { kind: "return"; value: string }
@@ -123,8 +181,8 @@ function findingOf(statement: SyntaxNode, state: EditorState): SwitchMatch | nul
   const branches = childrenOf(block).filter((n) => n.name === "CaseStatement" || n.name === "DefaultStatement");
   if (!branches.length) return null;
 
-  const arms: Array<{ conditions: string[] | null; arm: Arm }> = [];
-  let pending: string[] = [];
+  const arms: Array<{ conditions: SyntaxNode[] | null; arm: Arm }> = [];
+  let pending: SyntaxNode[] = [];
   let isDefault = false;
   for (const [index, branch] of branches.entries()) {
     const parts = childrenOf(branch);
@@ -133,7 +191,7 @@ function findingOf(statement: SyntaxNode, state: EditorState): SwitchMatch | nul
     if (branch.name === "DefaultStatement") isDefault = true;
     else {
       if (separator !== 2) return null;
-      pending.push(text(doc, parts[1]!));
+      pending.push(parts[1]!);
     }
     const statements = parts.slice(separator + 1);
     // An empty branch falls through to the next one.
@@ -143,6 +201,8 @@ function findingOf(statement: SyntaxNode, state: EditorState): SwitchMatch | nul
     }
     const found = armOf(statements, doc);
     if (!found || (!found.breaks && index < branches.length - 1)) return null;
+    // The conditions next to `default` are dropped, but a later branch could match them.
+    if (isDefault && pending.length && index < branches.length - 1) return null;
     arms.push({ conditions: isDefault ? null : pending, arm: found.arm });
     pending = [];
     isDefault = false;
@@ -162,6 +222,15 @@ function findingOf(statement: SyntaxNode, state: EditorState): SwitchMatch | nul
     head = `${text(doc, first.target)} = `;
   } else return null;
 
+  // `==` compares as booleans when either side is one.
+  const value = subject.firstChild!.nextSibling!;
+  const conditions = arms.flatMap((a) => a.conditions ?? []);
+  const booleanSubject = isBoolean(value, doc);
+  const castSubject = !booleanSubject && conditions.some((c) => isBoolean(c, doc));
+  // `case true:` takes 2 as well as true, and `case 2:` takes only 2: no one value of the subject fits both.
+  if (castSubject && !conditions.every((c) => isBoolean(c, doc))) return null;
+  const conditionText = (c: SyntaxNode) => (booleanSubject ? booleanText(c, doc) : text(doc, c));
+
   const line = doc.lineAt(statement.from);
   const indent = /^\s*/.exec(line.text)![0];
   // The arms keep the indentation of the first `case` when it starts a line.
@@ -172,9 +241,9 @@ function findingOf(statement: SyntaxNode, state: EditorState): SwitchMatch | nul
       ? caseIndent
       : indent + indentString(state, getIndentUnit(state));
   const body = arms
-    .map(({ conditions, arm }) => `${armIndent}${conditions ? conditions.join(", ") : "default"} => ${arm.value},`)
+    .map((a) => `${armIndent}${a.conditions?.map(conditionText).join(", ") ?? "default"} => ${a.arm.value},`)
     .join("\n");
-  const insert = `${head}match ${text(doc, subject)} {\n${body}\n${indent}};`;
+  const insert = `${head}match ${castSubject ? `(${booleanText(value, doc)})` : text(doc, subject)} {\n${body}\n${indent}};`;
   return {
     keywordFrom: keyword.from,
     keywordTo: keyword.to,

@@ -60,10 +60,41 @@ class FakeWebSocket {
 
 describe("webBridge", () => {
   const originalWs = globalThis.WebSocket;
+  const originalFetch = globalThis.fetch;
+  const server = { version: "0.1.38", protocol: 2, os: "linux", arch: "x86_64", home: "/home/dev" };
+
+  const activateWeb = () => {
+    const meta = document.createElement("meta");
+    meta.name = "openidea-web";
+    meta.content = "1";
+    document.head.appendChild(meta);
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+  };
+
+  const connectPage = () => document.getElementById("web-connect");
+
+  const flushUntil = async (ready: () => boolean, message: string, left = 40): Promise<void> => {
+    if (ready()) return;
+    if (left <= 0) throw new Error(message);
+    await Promise.resolve();
+    await flushUntil(ready, message, left - 1);
+  };
+
+  const waitForConnectPage = async () => {
+    await flushUntil(() => connectPage() !== null, "connect page did not appear");
+    return connectPage()!;
+  };
+
+  const waitForRetryWait = async () => {
+    const page = await waitForConnectPage();
+    await flushUntil(() => vi.getTimerCount() > 0, "retry wait did not start");
+    return page;
+  };
 
   beforeEach(() => {
     FakeWebSocket.instances = [];
     document.head.innerHTML = "";
+    document.getElementById("web-connect")?.remove();
     sessionStorage.clear();
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
     delete (window as unknown as Record<string, unknown>).__TAURI_EVENT_PLUGIN_INTERNALS__;
@@ -74,10 +105,15 @@ describe("webBridge", () => {
       serverHome: "",
       serverOs: "linux",
     });
+    globalThis.fetch = vi.fn(async () => {
+      throw new TypeError("Failed to fetch");
+    }) as unknown as typeof fetch;
   });
 
   afterEach(() => {
     globalThis.WebSocket = originalWs;
+    globalThis.fetch = originalFetch;
+    document.getElementById("web-connect")?.remove();
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -114,6 +150,8 @@ describe("webBridge", () => {
   });
 
   it("installs Tauri internals over WebSocket, handles invoke, channels, events, and plugin shims", async () => {
+    // The dropped socket at the end schedules a reconnect, which must not open a socket in a later test.
+    vi.useFakeTimers();
     const meta = document.createElement("meta");
     meta.name = "openidea-web";
     meta.content = "1";
@@ -122,7 +160,7 @@ describe("webBridge", () => {
     globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
 
     const boot = initWebRuntime();
-    await new Promise((r) => setTimeout(r, 0));
+    await Promise.resolve();
     const ws = FakeWebSocket.instances[0]!;
     expect(ws.sent[0]).toEqual({ type: "hello", window: "main" });
 
@@ -333,19 +371,145 @@ describe("webBridge", () => {
     expect(FakeWebSocket.instances).toHaveLength(7);
   });
 
-  it("does not retry when the first connection closes before it is ready", async () => {
+  it.each([
+    ["closes before it is ready", (ws: FakeWebSocket) => ws.close()],
+    ["fails with an error and then closes", (ws: FakeWebSocket) => ws.fail()],
+  ])("retries the first connection when it %s, then boots once ready", async (_, drop) => {
     vi.useFakeTimers();
-    const meta = document.createElement("meta");
-    meta.name = "openidea-web";
-    meta.content = "1";
-    document.head.appendChild(meta);
-    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+    activateWeb();
 
     const boot = initWebRuntime();
     await Promise.resolve();
-    FakeWebSocket.instances[0]!.close();
-    await expect(boot).rejects.toThrow("Could not connect to OpenIDEA server");
+    drop(FakeWebSocket.instances[0]!);
+    const page = await waitForRetryWait();
+    expect(page.textContent).toContain("Cannot reach the OpenIDEA server");
+    expect(page.textContent).toContain("Trying again…");
+    const retry = page.querySelector("button");
+    expect(retry?.textContent).toBe("Retry now");
+    expect(retry?.getAttribute("type")).toBe("button");
+    expect(document.activeElement).toBe(retry);
+
+    await vi.advanceTimersByTimeAsync(499);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+
+    FakeWebSocket.instances[1]!.receive({ type: "ready", window: "main", instance: "a", server });
+    await expect(boot).resolves.toBe(true);
+    expect(connectPage()).toBeNull();
+    expect(useWebConnection.getState().status).toBe("connected");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+  });
+
+  it("lets Retry now skip the wait before the next first-connection attempt", async () => {
+    vi.useFakeTimers();
+    activateWeb();
+
+    const boot = initWebRuntime();
+    await Promise.resolve();
+    FakeWebSocket.instances[0]!.fail();
+    const page = await waitForRetryWait();
+    page.querySelector("button")!.click();
+    await Promise.resolve();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+
+    FakeWebSocket.instances[1]!.receive({ type: "ready", window: "main", instance: "a", server });
+    await expect(boot).resolves.toBe(true);
+    expect(connectPage()).toBeNull();
+  });
+
+  it("keeps Retry now focused over later failed attempts, even when the server never answers", async () => {
+    vi.useFakeTimers();
+    activateWeb();
+    globalThis.fetch = vi.fn(
+      (_url: unknown, init?: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+        }),
+    ) as unknown as typeof fetch;
+
+    const boot = initWebRuntime();
+    await Promise.resolve();
+    FakeWebSocket.instances[0]!.fail();
+    const retry = (await waitForConnectPage()).querySelector("button");
+    await vi.advanceTimersByTimeAsync(5_500);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    FakeWebSocket.instances[1]!.fail();
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    expect(retry?.isConnected).toBe(true);
+    expect(document.activeElement).toBe(retry);
+
+    FakeWebSocket.instances[2]!.receive({ type: "ready", window: "main", instance: "a", server });
+    await expect(boot).resolves.toBe(true);
+  });
+
+  it("uses the page address and a separate server session for a project tab", async () => {
+    vi.useFakeTimers();
+    activateWeb();
+    const base = document.createElement("base");
+    base.href = "https://host.example/ide/";
+    document.head.append(base);
+    const frame = Object.assign(document.createElement("iframe"), {
+      openIdeaTab: { label: "web-2", root: "/second project" },
+    });
+    vi.spyOn(window, "frameElement", "get").mockReturnValue(frame);
+    globalThis.fetch = vi.fn(async () => new Response("unauthorized", { status: 401 })) as unknown as typeof fetch;
+
+    void initWebRuntime();
+    await Promise.resolve();
+    const socket = FakeWebSocket.instances[0]!;
+    expect(socket.url).toBe("wss://host.example/ide/api/ws");
+    expect(socket.sent[0]).toEqual({ type: "hello", window: "web-2", project: "/second project" });
+    socket.fail();
+    const page = await waitForConnectPage();
+    await flushUntil(() => Boolean(page.textContent?.includes("refused")), "refused page did not appear", 20);
+    expect(globalThis.fetch).toHaveBeenCalledWith(new URL(base.href), expect.anything());
+  });
+
+  it("stops retrying when the server refuses the connection", async () => {
+    vi.useFakeTimers();
+    activateWeb();
+    globalThis.fetch = vi.fn(async () => new Response("unauthorized", { status: 401 })) as unknown as typeof fetch;
+
+    const boot = initWebRuntime();
+    let settled = false;
+    void boot.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    await Promise.resolve();
+    FakeWebSocket.instances[0]!.fail();
+    const page = await waitForConnectPage();
+    await flushUntil(() => Boolean(page.textContent?.includes("refused")), "refused page did not appear", 20);
+    expect(page.textContent).toContain("The OpenIDEA server refused this connection.");
+    expect(page.querySelector("button")).toBeNull();
+
     await vi.advanceTimersByTimeAsync(60_000);
     expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(settled).toBe(false);
+    expect(connectPage()).not.toBeNull();
+  });
+
+  it("retries the first connection after the handshake times out", async () => {
+    vi.useFakeTimers();
+    activateWeb();
+
+    const boot = initWebRuntime();
+    await Promise.resolve();
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await waitForRetryWait();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+
+    FakeWebSocket.instances[1]!.receive({ type: "ready", window: "main", instance: "a", server });
+    await expect(boot).resolves.toBe(true);
   });
 });

@@ -12,6 +12,7 @@ import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
 import { continuesLine, operandText } from "./conditional";
 import { hasSyntaxError } from "./invertIf";
+import { comprehensionTargets, loopVariablesClash } from "./loopVariables";
 import { pythonSyntax } from "./syntax";
 
 type Kind = "list" | "set" | "dict";
@@ -123,6 +124,23 @@ function parseComprehension(state: EditorState, comprehension: SyntaxNode): { it
   return { item, clauses };
 }
 
+/** Whether evaluating `target` again for every item, as the loop does, could give another result. */
+function changesInLoop(
+  state: EditorState,
+  target: SyntaxNode,
+  comprehension: SyntaxNode,
+  variables: Set<string>,
+): boolean {
+  // `a[:]` is a copy each time it is read, so appending to it is lost.
+  let changes = !!target.getChild(":");
+  target.cursor().iterate(({ name, from, to }) => {
+    if (/^(?:Call|Await|Yield|Named)Expression$/.test(name)) changes = true;
+    if (name === "VariableName" && variables.has(state.sliceDoc(from, to))) changes = true;
+  });
+  // `d[k] = [f(v) for v in d.values()]` would add `k` to `d` before reading it.
+  return changes || (target.lastChild?.name === "]" && usesTarget(state, comprehension, target.firstChild!));
+}
+
 /** Whether `node` uses the assignment's own target, which the loop would find emptied. */
 function usesTarget(state: EditorState, node: SyntaxNode, target: SyntaxNode): boolean {
   const text = state.sliceDoc(target.from, target.to);
@@ -152,6 +170,10 @@ function planAt(view: EditorView): Plan | null {
   if (!target || (target.name !== "VariableName" && target.name !== "MemberExpression")) return null;
   // `items = [x for x in items]` reads the old list, which `items = []` would drop first.
   if (usesTarget(state, comprehension, target)) return null;
+
+  const variables = comprehensionTargets(state, comprehension);
+  if (changesInLoop(state, target, comprehension, variables)) return null;
+  if (loopVariablesClash(state, statement, comprehension, variables, tree.length)) return null;
 
   // Comments inside the statement would have no place to go.
   let hasComment = false;

@@ -239,6 +239,12 @@ export function StructureView() {
   return outline ? <CustomStructureTree key={tabId} outline={outline} path={path} /> : <TextStructureView />;
 }
 
+const outlineKey = (n: OutlineNode) => n.key;
+const outlineLabel = (n: OutlineNode) =>
+  n.item.kind === "widget" ? `${n.item.name} ${n.item.detail ?? ""}` : n.item.name;
+const outlineChildren = (n: OutlineNode) => (n.children.length ? n.children : undefined);
+const outlineExpandable = (n: OutlineNode) => n.children.length > 0;
+
 function TextStructureView() {
   useLiveOutline();
   const path = useOutline((s) => s.path);
@@ -246,7 +252,8 @@ function TextStructureView() {
   const loading = useOutline((s) => s.loading);
   const error = useOutline((s) => s.error);
   const autoscroll = useStructureOptions((s) => s.autoscrollFromSource);
-  const caret = useTracking((s) => s.caret);
+  // Watch the caret only while following it, so typing in the editor doesn't re-render the outline.
+  const caret = useTracking((s) => (autoscroll ? s.caret : null));
   const shownLine = useShownLine(path);
   const markdown = useOutline(isMarkdownOutline);
   const doc = useOutline((s) => s.doc);
@@ -311,10 +318,10 @@ function TextStructureView() {
         aria-label="Structure"
         handleRef={tree}
         roots={nodes}
-        getKey={(n) => n.key}
-        getLabel={(n) => (n.item.kind === "widget" ? `${n.item.name} ${n.item.detail ?? ""}` : n.item.name)}
-        getChildren={(n) => (n.children.length ? n.children : undefined)}
-        isExpandable={(n) => n.children.length > 0}
+        getKey={outlineKey}
+        getLabel={outlineLabel}
+        getChildren={outlineChildren}
+        isExpandable={outlineExpandable}
         expanded={expanded}
         onExpandedChange={(keys) => setStructureExpansion(doc, expandable, keys)}
         onSelectionChange={(_next, lead) => {

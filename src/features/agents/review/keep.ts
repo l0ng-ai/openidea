@@ -2,11 +2,14 @@
 import type { EditorView } from "@codemirror/view";
 import type { AgentReviewKeep } from "@/bindings";
 import { whenSynced, type EditorDocContext } from "@/editor/api";
+import { useDocMeta } from "@/editor/core/model/document";
+import { isSvgPath } from "@/platform/fileTypes";
 import { call, commands } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
+import type { Mark } from "./answers";
 import { reviewField, setReview, type ReviewHunk } from "./hunks";
 import { planAfter } from "./navigation";
-import { queuedFile, queuePath } from "./store";
+import { keepTargets, queuedFile, queuePath } from "./store";
 
 const warn = (title: string, body?: string) => notifications().notify({ level: "warning", title, body });
 const failed = (e: unknown) =>
@@ -22,7 +25,7 @@ export async function keepInEditor(view: EditorView, ctx: EditorDocContext, hunk
   const after = planAfter(view, ctx.path, hunk);
   try {
     await whenSynced(view);
-    const refused = await call(commands.agentReviewKeep([target]));
+    const refused = await keepTargets([target]);
     if (!refused.length) return await after.go();
     warn("This change is no longer the same; review it again");
     view.dispatch({ effects: setReview.of(await call(commands.agentReviewHunks(queuePath(ctx.path)))) });
@@ -37,8 +40,47 @@ export async function keepInEditor(view: EditorView, ctx: EditorDocContext, hunk
 export async function keepFiles(targets: readonly AgentReviewKeep[]): Promise<void> {
   if (!targets.length) return;
   try {
-    const refused = await call(commands.agentReviewKeep([...targets]));
+    const refused = await keepTargets(targets);
     if (refused.length) warn("Some changes are new since they were shown; they still wait");
+  } catch (e) {
+    failed(e);
+  }
+}
+
+/**
+ * Keeps the file at `path` with every change, as a view without the review's marks showed it:
+ * `shown` is its text there, `null` when it has none to show (a binary file, an image). In the
+ * queue, or only for that view's task when the queue doesn't hold it; nothing when refused.
+ */
+export async function keepShown(path: string, shown: string | null, deleted: boolean): Promise<Mark | undefined> {
+  const refuse = (title = "This change is no longer the same; review it again") => {
+    warn(title);
+    return undefined;
+  };
+  try {
+    if (queuedFile(path)) {
+      if (shown === null) return refuse("The text of this file isn't shown here; open it to keep its changes");
+      const { pending, text, path: real, revision } = await call(commands.agentReviewHunks(queuePath(path)));
+      if (pending || shown !== text) return refuse();
+      const refused = await keepTargets([{ path: real, revision, hunk: null }]);
+      return refused.length ? refuse() : { by: "queue", text };
+    }
+    if (!deleted && shown !== null) {
+      // The buffer on screen may be the user's, not saved yet.
+      if (useDocMeta.getState()[path]?.dirty) return { by: "tab", text: shown };
+      const [now] = await call(commands.fsDiffTexts([{ path, text: shown }]));
+      if (now?.kind === "changes" && !now.changes.length) return { by: "tab", text: shown };
+      // Too large to compare, it goes by its stamp as well.
+      if (now?.kind !== "noText") return refuse();
+    }
+    const [stamp = null] = await call(commands.fsStamps([path]));
+    if (deleted !== (stamp === null)) return refuse();
+    if (deleted) return { by: "tab", stamp };
+    // A stamp of the replacement must not answer for a different kind of file on screen.
+    const { binary } = await call(commands.fsProbe(path));
+    if (shown !== null && binary) return refuse();
+    if (shown === null && !binary && !isSvgPath(path)) return refuse();
+    return { by: "tab", stamp };
   } catch (e) {
     failed(e);
   }

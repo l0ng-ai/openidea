@@ -575,7 +575,9 @@ fn interactive_rebase_reword_keeps_lines_starting_with_a_hash() {
 
 #[test]
 fn interactive_rebase_squash_without_message_combines_messages() {
-    let (fx, ids) = linear();
+    let (fx, mut ids) = linear();
+    fx.git(&["commit", "--amend", "-m", "c4\n\n# details"]);
+    ids[3] = fx.head();
     let (cancel, out) = quiet();
     fx.repo()
         .interactive_rebase(
@@ -586,8 +588,7 @@ fn interactive_rebase_squash_without_message_combines_messages() {
         )
         .unwrap();
     let msg = fx.git(&["log", "-1", "--format=%B"]);
-    assert!(msg.contains("c3") && msg.contains("c4"), "{msg}");
-    assert!(!msg.contains('#'), "comment lines must be stripped: {msg}");
+    assert_eq!(msg, "c3\n\nc4\n\n# details");
 }
 
 #[test]
@@ -2762,6 +2763,37 @@ fn revision_patch_applies_only_the_selected_paths() {
 }
 
 #[test]
+fn patch_overwrites_the_files_it_creates_only_when_asked() {
+    let fx = Fixture::new();
+    fx.write("kept.txt", "base\n");
+    fx.commit_all("initial");
+    let created = "diff --git a/new.txt b/new.txt\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+from patch\n";
+    // Staged, then edited again: what Create Patch of a new file leaves behind.
+    fx.write("new.txt", "staged\n");
+    fx.git(&["add", "new.txt"]);
+    fx.write("new.txt", "local\n");
+    let repo = fx.repo();
+
+    let preview = repo.patch_preview(created).unwrap();
+    assert!(preview[0].exists && !preview[0].applies);
+    assert!(repo.apply_patch(created).is_err());
+    assert_eq!(fx.read("new.txt"), "local\n");
+
+    // A file the patch cannot change: the whole patch fails, and the set-aside file comes back.
+    let failing = format!(
+        "{created}diff --git a/kept.txt b/kept.txt\nindex 2222222..3333333 100644\n--- a/kept.txt\n+++ b/kept.txt\n@@ -1 +1 @@\n-other\n+changed\n"
+    );
+    assert!(repo.apply_patch_overwriting(&failing, None).is_err());
+    assert_eq!(fx.read("new.txt"), "local\n");
+    assert_eq!(fx.read("kept.txt"), "base\n");
+
+    let outcome = repo.apply_patch_overwriting(created, Some(&["new.txt".to_owned()])).unwrap();
+    assert_eq!(outcome.applied, ["new.txt"]);
+    assert_eq!(fx.read("new.txt"), "from patch\n");
+    assert!(!repo.patch_preview(created).unwrap()[0].applies);
+}
+
+#[test]
 fn selected_patch_keeps_its_conflict_sides_as_files_are_resolved() {
     let fx = Fixture::new();
     let files = ["one.txt", "two.txt"];
@@ -2850,6 +2882,49 @@ fn patch_diff_reads_the_local_and_patched_versions_without_writing_the_repositor
     assert!(fx.exists("old-name.txt"));
     assert!(!fx.exists("new-name.txt"));
     assert!(!fx.exists("add.txt"));
+}
+
+#[test]
+fn no_prefix_patch_keeps_real_directories_in_preview_and_selected_apply() {
+    let fx = Fixture::new();
+    let paths = ["a/note.txt", "b/café.txt", "b/note.txt"];
+    fx.write("note.txt", "old\n");
+    for path in paths {
+        fx.write(path, "old\n");
+    }
+    fx.commit_all("base");
+    for path in paths {
+        fx.write(path, "new\n");
+    }
+    let patch = fx.git(&["-c", "core.quotePath=true", "diff", "--no-prefix"]);
+    fx.git(&["restore", "."]);
+
+    let repo = fx.repo();
+    let files = repo.patch_preview(&patch).unwrap();
+    assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), paths);
+    assert!(files.iter().all(|f| f.applies && f.old_path.is_none()));
+    let outcome = repo.apply_selected_patch(&patch, &["b/note.txt".into()]).unwrap();
+    assert_eq!(outcome.applied, ["b/note.txt"]);
+    assert_eq!(fx.read("b/note.txt"), "new\n");
+    assert_eq!(fx.read("a/note.txt"), "old\n");
+    assert_eq!(fx.read("note.txt"), "old\n");
+}
+
+#[test]
+fn selected_patch_stops_at_the_next_file_after_an_empty_context_line() {
+    let fx = Fixture::new();
+    fx.write("one.txt", "head\n\nold\n");
+    fx.write("two.txt", "old\n");
+    fx.commit_all("base");
+    let repo = fx.repo();
+    let patch = "--- a/one.txt\n+++ b/one.txt\n@@ -1,3 +1,3 @@\n head\n\n-old\n+new\n\
+                 --- a/two.txt\n+++ b/two.txt\n@@ -1 +1 @@\n-old\n+new\n";
+    let outcome = repo.apply_selected_patch(patch, &["one.txt".into()]).unwrap();
+    assert_eq!(fx.read("one.txt"), "head\n\nnew\n");
+    assert_eq!(fx.read("two.txt"), "old\n");
+    assert_eq!(outcome.applied, ["one.txt"]);
+    repo.apply_selected_patch(patch, &["two.txt".into()]).unwrap();
+    assert_eq!(fx.read("two.txt"), "new\n");
 }
 
 #[test]

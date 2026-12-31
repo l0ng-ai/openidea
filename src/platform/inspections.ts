@@ -336,6 +336,10 @@ export const WORKFLOW_CYCLIC_NEEDS_PRODUCER = "github-workflow-cyclic-needs";
 export const EDITORCONFIG_INVALID_VALUE_PRODUCER = "editorconfig-invalid-value";
 export const EDITORCONFIG_DUPLICATE_PROPERTY_PRODUCER = "editorconfig-duplicate-property";
 export const EDITORCONFIG_MISPLACED_ROOT_PRODUCER = "editorconfig-misplaced-root";
+export const EDITORCONFIG_DUPLICATE_SECTION_PRODUCER = "editorconfig-duplicate-section";
+export const EDITORCONFIG_SPACE_IN_PATTERN_PRODUCER = "editorconfig-space-in-pattern";
+export const EDITORCONFIG_OVERRIDDEN_PROPERTY_PRODUCER = "editorconfig-overridden-property";
+export const EDITORCONFIG_REDUNDANT_PROPERTY_PRODUCER = "editorconfig-redundant-property";
 
 /** Markdown tables of contents that differ from the headings (`features/viewers/markdown/outdatedTable.ts`). */
 export const MARKDOWN_OUTDATED_TOC_PRODUCER = "markdown-outdated-toc";
@@ -345,11 +349,21 @@ export const MARKDOWN_OUTDATED_TOC_INSPECTION = "builtin:markdown-outdated-toc";
 export const MARKDOWN_HEADER_SPACE_PRODUCER = "markdown-header-space";
 export const MARKDOWN_HEADER_SPACE_INSPECTION = "builtin:markdown-header-space";
 
+/** Markdown table cells cut inside a code span (`features/viewers/markdown/pipeInCodeSpan.ts`). */
+export const MARKDOWN_PIPE_IN_CODE_SPAN_PRODUCER = "markdown-pipe-in-code-span";
+export const MARKDOWN_PIPE_IN_CODE_SPAN_INSPECTION = "builtin:markdown-pipe-in-code-span";
+
+/** Markdown links to files with spaces in the address (`features/viewers/markdown/linkSpaces.ts`). */
+export const MARKDOWN_LINK_SPACES_PRODUCER = "markdown-link-spaces";
+export const MARKDOWN_LINK_SPACES_INSPECTION = "builtin:markdown-link-spaces";
+
 /** Markdown `[label]: address` lines (`features/viewers/markdown/linkDefinitionInspections.ts`). */
 export const MARKDOWN_UNUSED_LINK_DEFINITION_PRODUCER = "markdown-unused-link-definition";
 export const MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION = "builtin:markdown-unused-link-definition";
 export const MARKDOWN_DUPLICATE_LINK_DEFINITION_PRODUCER = "markdown-duplicate-link-definition";
 export const MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION = "builtin:markdown-duplicate-link-definition";
+export const MARKDOWN_UNRESOLVED_LINK_LABEL_PRODUCER = "markdown-unresolved-link-label";
+export const MARKDOWN_UNRESOLVED_LINK_LABEL_INSPECTION = "builtin:markdown-unresolved-link-label";
 
 /** Django template names in `{% extends %}` / `{% include %}` that resolve to no template (`features/django/templateInspections.ts`). */
 export const DJANGO_MISSING_TEMPLATE_PRODUCER = "django-missing-template";
@@ -430,6 +444,33 @@ export const JS_ARROW_FUNCTION_BRACES_INSPECTION = "builtin:js-arrow-function-br
 /** WebStorm's string concatenation inspection (`editor/lsp/semantic/javascript/stringConcatenation.ts`). */
 export const JS_STRING_CONCATENATION_PRODUCER = "js-string-concatenation-template";
 export const JS_STRING_CONCATENATION_INSPECTION = "builtin:js-string-concatenation-template";
+/** IDEA's duplicate branch in alternation inspection (`editor/lsp/semantic/javascript/duplicateAlternationBranch.ts`). */
+export const REGEXP_DUPLICATE_BRANCH_PRODUCER = "regexp-duplicate-alternation-branch";
+export const REGEXP_DUPLICATE_BRANCH_INSPECTION = "builtin:regexp-duplicate-alternation-branch";
+/** IDEA's empty branch in alternation inspection (`editor/lsp/semantic/javascript/emptyAlternationBranch.ts`). */
+export const REGEXP_EMPTY_ALTERNATION_BRANCH_PRODUCER = "regexp-empty-alternation-branch";
+export const REGEXP_EMPTY_ALTERNATION_BRANCH_INSPECTION = "builtin:regexp-empty-alternation-branch";
+/** IDEA's consecutive spaces inspection (`editor/lsp/semantic/javascript/repeatedSpace.ts`). */
+export const REGEXP_REPEATED_SPACE_PRODUCER = "regexp-repeated-space";
+export const REGEXP_REPEATED_SPACE_INSPECTION = "builtin:regexp-repeated-space";
+/** IDEA's duplicate character in character class inspection (`editor/lsp/semantic/javascript/duplicateClassCharacter.ts`). */
+export const REGEXP_DUPLICATE_CHARACTER_PRODUCER = "regexp-duplicate-character-in-class";
+export const REGEXP_DUPLICATE_CHARACTER_INSPECTION = "builtin:regexp-duplicate-character-in-class";
+/** IDEA's suspicious back reference inspection (`editor/lsp/semantic/javascript/suspiciousBackReference.ts`). */
+export const REGEXP_SUSPICIOUS_BACK_REFERENCE_PRODUCER = "regexp-suspicious-back-reference";
+export const REGEXP_SUSPICIOUS_BACK_REFERENCE_INSPECTION = "builtin:regexp-suspicious-back-reference";
+/** IDEA's single character alternation inspection (`editor/lsp/semantic/javascript/singleCharAlternation.ts`). */
+export const REGEXP_SINGLE_CHAR_ALTERNATION_PRODUCER = "regexp-single-char-alternation";
+export const REGEXP_SINGLE_CHAR_ALTERNATION_INSPECTION = "builtin:regexp-single-char-alternation";
+/** IDEA's unnecessary non-capturing group inspection (`editor/lsp/semantic/javascript/unnecessaryNonCapturingGroup.ts`). */
+export const REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_PRODUCER = "regexp-unnecessary-non-capturing-group";
+export const REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_INSPECTION = "builtin:regexp-unnecessary-non-capturing-group";
+/** IDEA's redundant character escape inspection (`editor/lsp/semantic/javascript/redundantEscape.ts`). */
+export const REGEXP_REDUNDANT_ESCAPE_PRODUCER = "regexp-redundant-escape";
+export const REGEXP_REDUNDANT_ESCAPE_INSPECTION = "builtin:regexp-redundant-escape";
+/** IDEA's begin or end anchor in unexpected position inspection (`editor/lsp/semantic/javascript/unexpectedAnchor.ts`). */
+export const REGEXP_UNEXPECTED_ANCHOR_PRODUCER = "regexp-unexpected-anchor";
+export const REGEXP_UNEXPECTED_ANCHOR_INSPECTION = "builtin:regexp-unexpected-anchor";
 /** PhpStorm's unnecessary stop statement inspection (`editor/lsp/semantic/php/unnecessaryStopStatement.ts`). */
 export const PHP_UNNECESSARY_STOP_STATEMENT_PRODUCER = "php-unnecessary-stop-statement";
 export const PHP_UNNECESSARY_STOP_STATEMENT_INSPECTION = "builtin:php-unnecessary-stop-statement";
@@ -470,6 +511,14 @@ export const PHP_SHORT_TERNARY_PRODUCER = "php-short-ternary";
 export const PHP_SHORT_TERNARY_INSPECTION = "builtin:php-short-ternary";
 export const PHP_REDUNDANT_CAST_PRODUCER = "php-redundant-cast";
 export const PHP_REDUNDANT_CAST_INSPECTION = "builtin:php-redundant-cast";
+export const PHP_STATIC_CLOSURE_PRODUCER = "php-static-closure";
+export const PHP_STATIC_CLOSURE_INSPECTION = "builtin:php-static-closure";
+export const PHP_NULLSAFE_PRODUCER = "php-nullsafe";
+export const PHP_NULLSAFE_INSPECTION = "builtin:php-nullsafe";
+export const PHP_FIRST_CLASS_CALLABLE_PRODUCER = "php-first-class-callable";
+export const PHP_FIRST_CLASS_CALLABLE_INSPECTION = "builtin:php-first-class-callable";
+export const PHP_IMPLODE_ORDER_PRODUCER = "php-implode-order";
+export const PHP_IMPLODE_ORDER_INSPECTION = "builtin:php-implode-order";
 
 /** PhpStorm's unnecessary else branch inspection (`editor/lsp/semantic/php/unnecessaryElseBranch.ts`). */
 export const PHP_UNNECESSARY_ELSE_BRANCH_PRODUCER = "php-unnecessary-else-branch";
@@ -537,6 +586,10 @@ export const PYTHON_PROPERTY_DEFINITION_INSPECTION = "builtin:python-property-de
 export const PYTHON_DUPLICATE_DICT_KEYS_PRODUCER = "python-duplicate-dict-keys";
 export const PYTHON_DUPLICATE_DICT_KEYS_INSPECTION = "builtin:python-duplicate-dict-keys";
 
+/** PyCharm's "Redundant semicolon" inspection (`features/analysis/pythonTrailingSemicolon.ts`). */
+export const PYTHON_TRAILING_SEMICOLON_PRODUCER = "python-trailing-semicolon";
+export const PYTHON_TRAILING_SEMICOLON_INSPECTION = "builtin:python-trailing-semicolon";
+
 /** JetBrains' "Missing required 'alt' attribute" accessibility inspection (`features/analysis/htmlRequiredAltAttribute.ts`). */
 export const HTML_REQUIRED_ALT_ATTRIBUTE_PRODUCER = "html-required-alt-attribute";
 export const HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION = "builtin:html-required-alt-attribute";
@@ -571,6 +624,26 @@ export const HTML_REQUIRED_TITLE_ELEMENT_INSPECTION = "builtin:html-required-tit
 /** JetBrains' "Empty tag" inspection (`features/analysis/htmlEmptySelfClosingTag.ts`). */
 export const HTML_EMPTY_SELF_CLOSING_TAG_PRODUCER = "html-empty-self-closing-tag";
 export const HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION = "builtin:html-empty-self-closing-tag";
+
+/** IDEA's "Duplicate 'id' attribute" inspection in HTML files (`features/analysis/htmlDuplicateId.ts`). */
+export const HTML_DUPLICATE_ID_PRODUCER = "html-duplicate-id";
+export const HTML_DUPLICATE_ID_INSPECTION = "builtin:html-duplicate-id";
+
+/** JetBrains' "Obsolete tag" inspection (`features/analysis/htmlDeprecatedTag.ts`). */
+export const HTML_DEPRECATED_TAG_PRODUCER = "html-deprecated-tag";
+export const HTML_DEPRECATED_TAG_INSPECTION = "builtin:html-deprecated-tag";
+
+/** JetBrains' "Missing closing tag" inspection (`features/analysis/htmlMissingClosingTag.ts`). */
+export const HTML_MISSING_CLOSING_TAG_PRODUCER = "html-missing-closing-tag";
+export const HTML_MISSING_CLOSING_TAG_INSPECTION = "builtin:html-missing-closing-tag";
+
+/** JetBrains' "Redundant measure unit" inspection (`features/analysis/cssRedundantUnit.ts`). */
+export const CSS_REDUNDANT_UNIT_PRODUCER = "css-redundant-unit";
+export const CSS_REDUNDANT_UNIT_INSPECTION = "builtin:css-redundant-unit";
+
+/** JetBrains' "Overwritten property" inspection (`features/analysis/cssOverwrittenProperty.ts`). */
+export const CSS_OVERWRITTEN_PROPERTY_PRODUCER = "css-overwritten-property";
+export const CSS_OVERWRITTEN_PROPERTY_INSPECTION = "builtin:css-overwritten-property";
 
 /** IDEA's "Empty element content" inspection (`features/analysis/xmlEmptyTagBody.ts`). */
 export const XML_EMPTY_TAG_BODY_PRODUCER = "xml-empty-tag-body";
@@ -1024,6 +1097,42 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: "builtin:editorconfig-duplicate-section",
+    producer: EDITORCONFIG_DUPLICATE_SECTION_PRODUCER,
+    name: "Duplicate section",
+    group: "EditorConfig",
+    description:
+      "Reports sections of .editorconfig with the same file pattern. Alt+Enter merges two of them when no file gets another value from it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: "builtin:editorconfig-space-in-pattern",
+    producer: EDITORCONFIG_SPACE_IN_PATTERN_PRODUCER,
+    name: "Space in file pattern",
+    group: "EditorConfig",
+    description:
+      "Reports spaces around the alternatives in a file pattern of .editorconfig: [*.{js, ts}] does not match .ts files. Alt+Enter removes them.",
+    defaultLevel: "warning",
+  },
+  {
+    id: "builtin:editorconfig-overridden-property",
+    producer: EDITORCONFIG_OVERRIDDEN_PROPERTY_PRODUCER,
+    name: "Overridden property",
+    group: "EditorConfig",
+    description:
+      "Reports properties in .editorconfig that a later section sets again for all the same files, as [*] after [*.md] does. Alt+Enter removes them.",
+    defaultLevel: "warning",
+  },
+  {
+    id: "builtin:editorconfig-redundant-property",
+    producer: EDITORCONFIG_REDUNDANT_PROPERTY_PRODUCER,
+    name: "Redundant property",
+    group: "EditorConfig",
+    description:
+      "Reports properties in .editorconfig that repeat the value the same files already have from an earlier section. Alt+Enter removes them.",
+    defaultLevel: "weakWarning",
+  },
+  {
     id: MARKDOWN_OUTDATED_TOC_INSPECTION,
     producer: MARKDOWN_OUTDATED_TOC_PRODUCER,
     name: "Outdated table of contents",
@@ -1042,6 +1151,24 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: MARKDOWN_PIPE_IN_CODE_SPAN_INSPECTION,
+    producer: MARKDOWN_PIPE_IN_CODE_SPAN_PRODUCER,
+    name: "Unescaped pipe in code span",
+    group: "Markdown",
+    description:
+      "Reports code spans in a Markdown table with an unescaped '|', such as `a|b`: it starts a new cell there too. In the header, it keeps the table from showing. Alt+Enter escapes it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MARKDOWN_LINK_SPACES_INSPECTION,
+    producer: MARKDOWN_LINK_SPACES_PRODUCER,
+    name: "Links should not contain spaces",
+    group: "Markdown",
+    description:
+      "Reports links and images of a Markdown file whose address is a file path with spaces, such as '[Notes](some file.md)': Markdown shows them as text. Alt+Enter replaces the spaces with '%20'.",
+    defaultLevel: "warning",
+  },
+  {
     id: MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION,
     producer: MARKDOWN_UNUSED_LINK_DEFINITION_PRODUCER,
     name: "Unused link definition",
@@ -1056,6 +1183,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Markdown",
     description:
       "Reports link definitions in Markdown ([label]: address) whose label an earlier one has. The first one applies.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MARKDOWN_UNRESOLVED_LINK_LABEL_INSPECTION,
+    producer: MARKDOWN_UNRESOLVED_LINK_LABEL_PRODUCER,
+    name: "Unresolved link label",
+    group: "Markdown",
+    description:
+      "Reports labels in Markdown links and images, such as [text][label], that no link definition ([label]: address) of the file has. They show as plain text. [label] without a text is reported only for images.",
     defaultLevel: "warning",
   },
   {
@@ -1226,6 +1362,96 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       'Reports a + chain that joins string literals and expressions, such as "result: " + a + ".", and offers to replace it with a template literal: `result: ${a}.`. The chain must start with a string literal and contain at least one expression; chains of constants and chains with comments are left alone.',
     // As in WebStorm, INFORMATION means no highlighting by default; the action is offered at the caret either way.
     defaultLevel: "none",
+  },
+  {
+    id: REGEXP_DUPLICATE_BRANCH_INSPECTION,
+    suppressId: "RegExpDuplicateAlternationBranch",
+    producer: REGEXP_DUPLICATE_BRANCH_PRODUCER,
+    name: "Duplicate branch in alternation",
+    group: "RegExp",
+    description:
+      "Reports a branch that repeats an earlier one in a regular expression literal in JavaScript and TypeScript, such as the second alpha in /alpha|bravo|alpha/. It can never match anything the first one doesn't. Alt+Enter removes it. Branches with a capturing group are left alone, because removing one would renumber the groups after it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_EMPTY_ALTERNATION_BRANCH_INSPECTION,
+    suppressId: "RegExpEmptyAlternationBranch",
+    producer: REGEXP_EMPTY_ALTERNATION_BRANCH_PRODUCER,
+    name: "Empty branch in alternation",
+    group: "RegExp",
+    description:
+      "Reports an empty branch in an alternation in a regular expression literal in JavaScript and TypeScript, such as the one in /(alpha||bravo)/. It matches the empty string, which is usually not what is meant. Alt+Enter removes it. A single empty branch at the start or the end of an alternation is not reported.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_REPEATED_SPACE_INSPECTION,
+    suppressId: "RegExpRepeatedSpace",
+    producer: REGEXP_REPEATED_SPACE_PRODUCER,
+    name: "Consecutive spaces",
+    group: "RegExp",
+    description:
+      "Reports two or more consecutive spaces in a regular expression literal in JavaScript and TypeScript. It is hard to see how many there are. Alt+Enter replaces them with a single space and a counted quantifier.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_DUPLICATE_CHARACTER_INSPECTION,
+    suppressId: "RegExpDuplicateCharacterInClass",
+    producer: REGEXP_DUPLICATE_CHARACTER_PRODUCER,
+    name: "Duplicate character in character class",
+    group: "RegExp",
+    description:
+      "Reports a character or a predefined class such as \\w that repeats an earlier one in a character class of a regular expression literal in JavaScript and TypeScript, such as the second a in /[aabc]/. It can be removed without changing what the expression matches, and Alt+Enter does so. Characters that a range or a predefined class in the same brackets already covers are not reported.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_SUSPICIOUS_BACK_REFERENCE_INSPECTION,
+    suppressId: "RegExpSuspiciousBackref",
+    producer: REGEXP_SUSPICIOUS_BACK_REFERENCE_PRODUCER,
+    name: "Suspicious back reference",
+    group: "RegExp",
+    description:
+      "Reports a back reference to a group that can't have matched when it is reached, in a regular expression literal in JavaScript and TypeScript: the group is defined later, as in /\\1(abc)/, is in another branch, as in /a(b)c|(xy)\\1z/, contains the reference, or is in a negative lookaround. In JavaScript such a reference matches the empty string, so the expression matches more than it says.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_SINGLE_CHAR_ALTERNATION_INSPECTION,
+    suppressId: "RegExpSingleCharAlternation",
+    producer: REGEXP_SINGLE_CHAR_ALTERNATION_PRODUCER,
+    name: "Single character alternation",
+    group: "RegExp",
+    description:
+      "Reports an alternation of single characters in a regular expression literal in JavaScript and TypeScript, such as a|b|c. The character class [abc] matches the same, is simpler and can be faster. Alt+Enter replaces the alternation with it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_INSPECTION,
+    suppressId: "RegExpUnnecessaryNonCapturingGroup",
+    producer: REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_PRODUCER,
+    name: "Unnecessary non-capturing group",
+    group: "RegExp",
+    description:
+      "Reports a non-capturing group that changes nothing in a regular expression literal in JavaScript and TypeScript, such as the one in /abc (?:def) ghi/. Without it the expression matches the same and is easier to read. Alt+Enter removes its parentheses.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_REDUNDANT_ESCAPE_INSPECTION,
+    suppressId: "RegExpRedundantEscape",
+    producer: REGEXP_REDUNDANT_ESCAPE_PRODUCER,
+    name: "Redundant character escape",
+    group: "RegExp",
+    description:
+      "Reports an escaped character that means the same without its backslash in a regular expression literal in JavaScript and TypeScript, such as the ones in /\\-\\;[\\.]/, which is /-;[.]/. Escaped braces and square brackets are not reported: they are easier to read with the backslash. Alt+Enter removes the backslash.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_UNEXPECTED_ANCHOR_INSPECTION,
+    suppressId: "RegExpUnexpectedAnchor",
+    producer: REGEXP_UNEXPECTED_ANCHOR_PRODUCER,
+    name: "Begin or end anchor in unexpected position",
+    group: "RegExp",
+    description:
+      "Reports a ^ or $ that can't match where it is, in a regular expression literal in JavaScript and TypeScript: something always comes before the ^, as in /a^b/, or after the $, as in /a$b/. With the m flag they also match at line terminators, so /a\\n^b/m is not reported. An anchor meant as a character needs a backslash: \\^ or \\$.",
+    defaultLevel: "warning",
   },
   {
     id: DJANGO_CLOSE_TAG_INSPECTION,
@@ -1414,6 +1640,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Python",
     description:
       "Reports a dictionary literal or dict() call that lists the same statically known key more than once, with every occurrence of the duplicate key range. String keys are compared by decoded value (quote style, prefixes and escapes included, raw strings keep backslashes, plain f-strings without replacement fields count, bytes stay separate from str); numbers are compared by value across int, float and complex spellings (1, 1.0, 1e0, 0x1 and 1+0j collide; True, False and None are kept as written and are not equated with 1 and 0); plain names and dotted attribute chains are compared by their source text. Calls, subscripts, collections, comprehensions, unpacking, parenthesized keys and f-strings with replacement fields are skipped, and so is any literal whose escapes cannot be decoded reliably. dict() keyword arguments and a single list or tuple literal of two-element tuples are checked when dict is not bound or imported anywhere in the file. Alt+Enter offers 'Remove this key' for dictionary literals, deleting the entry and its separator comma when the entry has no comments and removing its lines would not break formatting; dict() calls get no quick fix. This is a syntax-only check: PyCharm's type inference is not available and bytes and str keys are deliberately not conflated. '# noinspection PyDictDuplicateKeys' suppresses it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_TRAILING_SEMICOLON_INSPECTION,
+    suppressId: "PyTrailingSemicolon",
+    producer: PYTHON_TRAILING_SEMICOLON_PRODUCER,
+    name: "Redundant semicolon",
+    group: "Python",
+    description:
+      "Reports a semicolon after the last statement of a line, where it separates nothing. In a script with '# %%' cells, a semicolon after a top-level expression is left alone: it hides the expression's output. Alt+Enter removes the semicolon.",
     defaultLevel: "warning",
   },
   {
@@ -1615,6 +1851,43 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "weakWarning",
   },
   {
+    id: PHP_STATIC_CLOSURE_INSPECTION,
+    producer: PHP_STATIC_CLOSURE_PRODUCER,
+    name: "Closure can be static",
+    group: "PHP",
+    description:
+      "Reports closures and arrow functions that never use '$this', such as 'function ($x) { return $x * 2; }', which can be declared 'static' so that they do not keep the object they were created in alive. Alt+Enter offers 'Make closure static'. Closures that read '$this' anywhere inside, nested closures included, or that include another file, comments inside and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 5.4. It is off by default, because frameworks such as Pest and Laravel bind closures to an object, which fails for a static closure. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+    defaultEnabled: false,
+  },
+  {
+    id: PHP_NULLSAFE_INSPECTION,
+    producer: PHP_NULLSAFE_PRODUCER,
+    name: "Ternary can be replaced with '?->'",
+    group: "PHP",
+    description:
+      "Reports ternaries such as '$a !== null ? $a->b() : null' and '$a === null ? null : $a->b', which the nullsafe operator spells as '$a?->b()'. Alt+Enter offers 'Replace with '?->''. The checked expression must be a variable, property, array element or static property without calls, 'new', '++'/'--' or assignments, the other branch must be 'null', and the value must access a member of the checked expression with '->', possibly followed by more calls, properties or array elements. Only strict comparisons are reported; comments inside and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 8.0. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_FIRST_CLASS_CALLABLE_INSPECTION,
+    producer: PHP_FIRST_CLASS_CALLABLE_PRODUCER,
+    name: "'Closure::fromCallable()' can be replaced with a first-class callable",
+    group: "PHP",
+    description:
+      "Reports 'Closure::fromCallable()' calls with a function name, a 'Class::method' string, '[$this, 'method']', '[Foo::class, 'method']' or '['Foo', 'method']', which the first-class callable syntax spells as 'strlen(...)', '$this->method(...)' or 'Foo::method(...)'. Alt+Enter offers 'Replace with first-class callable'. A name taken from a string gets a leading '\\' in a file with a namespace or 'use' imports, since a string is always fully qualified. Other variables, which may hold an object or a class name, and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 8.1. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_IMPLODE_ORDER_INSPECTION,
+    producer: PHP_IMPLODE_ORDER_PRODUCER,
+    name: "Legacy 'implode()' argument order",
+    group: "PHP",
+    description:
+      "Reports 'implode()' and 'join()' calls whose separator, a string literal, comes last, such as 'implode($pieces, ',')'. PHP 7.4 deprecated this order and PHP 8.0 removed it. Alt+Enter offers 'Swap arguments', which gives 'implode(',', $pieces)'. Calls whose first argument is also a string literal are left alone. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
     id: YAML_INCOMPATIBLE_TYPES_INSPECTION,
     suppressId: "YAMLIncompatibleTypes",
     producer: YAML_INCOMPATIBLE_TYPES_PRODUCER,
@@ -1657,6 +1930,57 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: CSS_OVERWRITTEN_PROPERTY_INSPECTION,
+    suppressId: "CssOverwrittenProperties",
+    producer: CSS_OVERWRITTEN_PROPERTY_PRODUCER,
+    name: "Overwritten property",
+    group: "CSS",
+    description:
+      "Reports a declaration that has no effect because another one in the same rule sets the same property, or a shorthand that includes it, such as 'margin-top: 1px' before 'margin: 0'. Alt+Enter offers 'Remove overwritten declaration'. A declaration that may be there for browsers that don't know the later value, such as 'height: 100vh' before 'height: 100dvh', is left alone, and so are values with different Sass or Less variables. CSS, Sass and Less files are checked, and the styles in HTML, Vue and Svelte files.",
+    defaultLevel: "warning",
+  },
+  {
+    id: CSS_REDUNDANT_UNIT_INSPECTION,
+    suppressId: "CssRedundantUnit",
+    producer: CSS_REDUNDANT_UNIT_PRODUCER,
+    name: "Redundant measure unit",
+    group: "CSS",
+    description:
+      "Reports a zero length written with its unit, such as 'margin: 0px', since a zero length needs none. Alt+Enter offers 'Remove unit', which writes '0'. Only units that can be removed without changing the result are reported: values of custom properties, Sass and Less variables, arithmetic, calc() and other math functions, 'flex' and 'line-height' (where a plain 0 is a number) and other kinds of units, such as '0%' or '0s', are left alone. CSS, Sass and Less files are checked, and the styles in HTML, Vue and Svelte files.",
+    defaultLevel: "warning",
+  },
+  {
+    id: HTML_DUPLICATE_ID_INSPECTION,
+    suppressId: "XmlDuplicatedId",
+    producer: HTML_DUPLICATE_ID_PRODUCER,
+    name: "Duplicate 'id' attribute",
+    group: "HTML",
+    description:
+      "Reports each id that more than one element of an HTML file has. The content of a <template> or <noscript> element and of a Thymeleaf fragment is checked on its own. Files with template engine tags such as {% if %}, <% %>, <?php or {{#if}}, ids filled in by a template, and elements shown on a condition (v-if, *ngIf, th:if) with their content are left alone.",
+    defaultLevel: "error",
+  },
+  {
+    id: HTML_DEPRECATED_TAG_INSPECTION,
+    suppressId: "HtmlDeprecatedTag",
+    producer: HTML_DEPRECATED_TAG_PRODUCER,
+    name: "Obsolete tag",
+    group: "HTML",
+    description:
+      "Reports elements that the HTML standard no longer has, such as <center>, <font>, <strike> or <marquee>. Alt+Enter replaces an element with a tag that looks the same, such as <s> for <strike>, or with CSS, where that keeps the look. Files with an HTML 4 or XHTML 1 doctype and the content of SVG and MathML are left alone.",
+    defaultLevel: "warning",
+  },
+  {
+    id: HTML_MISSING_CLOSING_TAG_INSPECTION,
+    suppressId: "HtmlMissingClosingTag",
+    producer: HTML_MISSING_CLOSING_TAG_PRODUCER,
+    name: "Missing closing tag",
+    group: "HTML",
+    description:
+      "Reports elements whose closing tag is left out where HTML allows it, such as <li>, <p>, <td> or <option>. Some coding styles require it. Alt+Enter adds the tag where the element ends. Nothing is highlighted unless you choose a higher severity. Files with template engine tags such as {% if %}, <% %>, <?php or {{#if}} are left alone.",
+    // As in JetBrains, INFORMATION means no highlighting by default (`none` maps to the hint severity).
+    defaultLevel: "none",
+  },
+  {
     id: PHP_UNNECESSARY_ELSE_BRANCH_INSPECTION,
     suppressId: "PhpUnnecessaryElseBranchInspection",
     producer: PHP_UNNECESSARY_ELSE_BRANCH_PRODUCER,
@@ -1680,6 +2004,20 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
 
 const BUILTIN_BY_PRODUCER = new Map(BUILTIN_INSPECTIONS.map((b) => [b.producer, b]));
 const BUILTIN_BY_ID = new Map(BUILTIN_INSPECTIONS.map((b) => [b.id, b]));
+
+/**
+ * Default levels for language-server diagnostic codes that should not open at
+ * the level the server reports. A profile's severity override still wins.
+ */
+const SERVER_CODE_DEFAULT_LEVELS: Readonly<Record<string, InspectionLevel>> = {
+  // marksman's "Link to non-existent document": missing `[[notes]]` targets are common.
+  "lsp:marksman:2": "warning",
+};
+
+/** Default level of inspection `id`, or `undefined` when it uses the reported level. */
+export function defaultLevelOf(id: string): InspectionLevel | undefined {
+  return BUILTIN_BY_ID.get(id)?.defaultLevel ?? SERVER_CODE_DEFAULT_LEVELS[id];
+}
 
 /** Whether inspection `id` is on when a profile doesn't say. */
 export function enabledByDefault(id: string): boolean {
@@ -1753,12 +2091,13 @@ export function applyProfile<D extends Diagnostic>(
   let changed = false;
   const out: D[] = [];
   for (const d of items) {
-    const code = d.code ? profile[codeInspectionId(base, d.code)] : undefined;
+    const codeId = d.code ? codeInspectionId(base, d.code) : undefined;
+    const code = codeId ? profile[codeId] : undefined;
     if (code?.enabled === false) {
       changed = true;
       continue;
     }
-    const level = code?.severity ?? own?.severity ?? fallback;
+    const level = code?.severity ?? own?.severity ?? (codeId && defaultLevelOf(codeId)) ?? fallback;
     const severity = level ? levelSeverity(level) : d.severity;
     if (level === "typo") {
       changed = true;
@@ -1803,8 +2142,9 @@ export function applyProfileSeverity<D extends Diagnostic>(
   let changed = false;
   const out: D[] = [];
   for (const d of items) {
-    const code = d.code ? profile[codeInspectionId(base, d.code)] : undefined;
-    const level = code?.severity ?? own?.severity ?? fallback;
+    const codeId = d.code ? codeInspectionId(base, d.code) : undefined;
+    const code = codeId ? profile[codeId] : undefined;
+    const level = code?.severity ?? own?.severity ?? (codeId && defaultLevelOf(codeId)) ?? fallback;
     const severity = level ? levelSeverity(level) : d.severity;
     if (level === "typo") {
       changed = true;

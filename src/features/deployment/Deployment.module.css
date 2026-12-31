@@ -28,6 +28,7 @@
   pointer-events: none;
 }
 .toolbar {
+  composes: toolWindowToolbar from "../../ui/Toolbar.module.css";
   height: 32px;
   flex: none;
   display: flex;

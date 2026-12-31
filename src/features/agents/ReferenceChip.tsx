@@ -28,7 +28,9 @@ import {
   resolveTyped,
   type Mention,
 } from "./composerModel";
+import { languageFile, languageTitle } from "./codeLanguages";
 import { linkInfo, linkSpans, type LinkKind } from "./composerLinks";
+import { formatSpans, type FormatSpan, type TextRange } from "./messageFormat";
 import styles from "./ReferenceChip.module.css";
 
 export { styles as chipStyles };
@@ -205,7 +207,8 @@ export function ReferenceChip({ path, mention }: { path: string; mention: Mentio
 }
 
 /**
- * Message text with its references as chips, `/commands` tagged, `>` quotes and ``` blocks as cards.
+ * Message text with its references as chips, `/commands` tagged, simple Markdown applied, `>` quotes
+ * and ``` blocks as cards.
  * `cwd` is the directory references resolve in.
  */
 /** `names` are `@` mentions of swarm members, which stay text instead of becoming file chips. */
@@ -261,40 +264,64 @@ export function ReferencedText({ text, cwd, names }: { text: string; cwd: string
   );
 }
 
+/** `text` with its links and references as chips, `/commands` tagged and its Markdown marks applied. */
 function inline(text: string, cwd: string, names?: ReadonlySet<string>): ReactNode[] {
-  const out: ReactNode[] = [];
+  const chips: (TextRange & { node: ReactNode })[] = [];
+  const files: TextRange[] = [];
+  const addMentions = (start: number, end: number) => {
+    let to = start;
+    for (const token of messageTokens(text.slice(start, end))) {
+      const from = to;
+      to += token.value.length;
+      if (token.kind === "text") continue;
+      if (token.kind === "command") {
+        chips.push({ from, to, node: <span className={styles.command}>{token.value}</span> });
+        continue;
+      }
+      const mention = names?.has(token.value.slice(1)) ? null : parseMention(token.value);
+      if (!mention) continue;
+      files.push({ from, to });
+      chips.push({ from, to, node: <ReferenceChip path={resolveTyped(cwd, mention.rel)} mention={mention} /> });
+    }
+  };
   let last = 0;
   for (const link of linkSpans(text)) {
-    out.push(...mentions(text.slice(last, link.from), cwd, out.length, names));
-    out.push(<LinkChip key={out.length} url={link.url} label={link.label} />);
+    addMentions(last, link.from);
+    chips.push({ from: link.from, to: link.to, node: <LinkChip url={link.url} label={link.label} /> });
     last = link.to;
   }
-  out.push(...mentions(text.slice(last), cwd, out.length, names));
-  return out;
-}
-
-/** `text` with its references as chips and `/commands` tagged; keys count on from `key`. */
-function mentions(text: string, cwd: string, key: number, names?: ReadonlySet<string>): ReactNode[] {
-  if (!text) return [];
-  return messageTokens(text).map((token, n) => {
-    const i = key + n;
-    if (token.kind === "text")
-      // oxlint-disable-next-line react/no-array-index-key -- tokens can repeat; position is the identity
-      return <Fragment key={i}>{token.value}</Fragment>;
-    if (token.kind === "command")
-      return (
-        // oxlint-disable-next-line react/no-array-index-key -- tokens can repeat; position is the identity
-        <span key={i} className={styles.command}>
-          {token.value}
-        </span>
-      );
-    const mention = names?.has(token.value.slice(1)) ? null : parseMention(token.value);
-    if (!mention)
-      // oxlint-disable-next-line react/no-array-index-key -- tokens can repeat; position is the identity
-      return <Fragment key={i}>{token.value}</Fragment>;
-    // oxlint-disable-next-line react/no-array-index-key -- tokens can repeat; position is the identity
-    return <ReferenceChip key={i} path={resolveTyped(cwd, mention.rel)} mention={mention} />;
-  });
+  addMentions(last, text.length);
+  const spans = formatSpans(text, chips, files);
+  const render = ({ from, to }: TextRange): ReactNode[] => {
+    const out: ReactNode[] = [];
+    let at = from;
+    const parts = [...chips, ...spans].filter((p) => p.from >= from && p.to <= to);
+    // The outer of two that start together goes first; those inside it are drawn with it.
+    for (const part of parts.sort((a, b) => a.from - b.from || b.to - a.to)) {
+      if (part.from < at) continue;
+      if (part.from > at) out.push(text.slice(at, part.from));
+      out.push(<Fragment key={part.from}>{"node" in part ? part.node : formatted(part)}</Fragment>);
+      at = part.to;
+    }
+    if (at < to) out.push(text.slice(at, to));
+    return out;
+  };
+  // The marks stay in the text, unseen, so copying a selection gives what was typed.
+  const mark = (from: number, to: number) => <span className={styles.mark}>{text.slice(from, to)}</span>;
+  const formatted = ({ kind, from, to, inner }: FormatSpan): ReactNode => {
+    if (kind === "bullet") return <span className={styles.bullet}>{mark(from, to)}</span>;
+    const Tag = kind === "code" ? "code" : kind === "em" ? "em" : "strong";
+    return (
+      <>
+        {mark(from, inner.from)}
+        <Tag className={kind === "code" ? styles.code : undefined}>
+          {kind === "code" ? text.slice(inner.from, inner.to) : render(inner)}
+        </Tag>
+        {mark(inner.to, to)}
+      </>
+    );
+  };
+  return render({ from: 0, to: text.length });
 }
 
 const HOVER_DELAY = 400;
@@ -444,8 +471,8 @@ function cardTitle(info: string): { icon: string; title: string } {
     const title = tx(KIND_TITLES[kind]);
     return { icon: KIND_ICONS[kind], title: label ? `${title} · ${label}` : title };
   }
-  const name = language && label === language ? languageForPath(`x.${language}`) : null;
-  return { icon: language ? fileIconName(`x.${language}`) : "file", title: name ?? (label || tx("Code")) };
+  const name = language && label === language ? (languageForPath(`x.${language}`) ?? languageTitle(language)) : null;
+  return { icon: language ? fileIconName(languageFile(language)) : "file", title: name ?? (label || tx("Code")) };
 }
 
 const lineCount = (count: number, t: typeof tx) => (count === 1 ? t("1 line") : t`${count} lines`);

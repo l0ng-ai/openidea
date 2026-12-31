@@ -4,6 +4,57 @@ use ide_core::{IdeError, IdeResult};
 use ide_extension::{Package, UiDecl, decode};
 use ide_plugin::Invocation;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use tokio::sync::watch;
+
+#[derive(Hash, PartialEq, Eq)]
+struct Scope {
+    plugin: String,
+    root: PathBuf,
+    window: Option<String>,
+}
+
+#[derive(Default)]
+enum Visibility {
+    #[default]
+    Manifest,
+    Hidden,
+    Overrides(HashMap<String, ide_plugin::ToolVisibility>),
+}
+
+impl Visibility {
+    fn exposed(&self, name: &str) -> bool {
+        match self {
+            Self::Manifest => true,
+            Self::Hidden => false,
+            Self::Overrides(items) => items.get(name).is_none_or(|item| item.exposed),
+        }
+    }
+}
+
+type Answer = Arc<OnceLock<Arc<Visibility>>>;
+
+pub(super) struct VisibilityCache {
+    entries: parking_lot::Mutex<HashMap<Scope, Answer>>,
+    changes: watch::Sender<()>,
+}
+
+impl VisibilityCache {
+    pub(super) fn new() -> Self {
+        Self { entries: Default::default(), changes: watch::Sender::new(()) }
+    }
+
+    pub(super) fn invalidate_plugin(&self, plugin: &str) {
+        self.entries.lock().retain(|key, _| key.plugin != plugin);
+        self.changes.send_replace(());
+    }
+
+    pub(super) fn forget_window(&self, window: &str) {
+        self.entries.lock().retain(|key, _| key.window.as_deref() != Some(window));
+    }
+}
 
 pub(super) const POINT: &str = "mcpTools";
 #[derive(Deserialize)]
@@ -62,8 +113,78 @@ pub(super) fn declaration(pkg: &Package, value: toml::Value) -> Result<UiDecl, S
 }
 
 impl PluginHost {
-    /// Live declarations only, refreshed on every list/call. Ambiguous normalized names fail closed.
-    pub fn mcp_tools(&self, root: &std::path::Path) -> Vec<(String, String, ide_mcp::Tool)> {
+    pub(crate) fn mcp_changes(&self) -> watch::Receiver<()> {
+        self.shared.mcp_visibility.changes.subscribe()
+    }
+
+    pub(crate) fn mcp_settings_changed(&self, root: Option<&Path>) {
+        let cache = &self.shared.mcp_visibility;
+        cache.entries.lock().retain(|key, _| root.is_some_and(|r| r != key.root));
+        cache.changes.send_replace(());
+    }
+
+    fn visibility(&self, id: &str, root: &Path, window: Option<&str>) -> Arc<Visibility> {
+        let key = Scope { plugin: id.into(), root: root.into(), window: window.map(str::to_owned) };
+        // Never hold the map lock across Wasm. Invalidating removes the cell, so a late
+        // answer cannot repopulate the cache after settings change or a window closes.
+        let cell = self.shared.mcp_visibility.entries.lock().entry(key).or_default().clone();
+        cell.get_or_init(|| {
+            Arc::new(self.query_visibility(id, root, window).unwrap_or_else(|error| {
+                tracing::warn!(plugin = id, %error, "MCP visibility query failed, using declared tools");
+                Visibility::Manifest
+            }))
+        })
+        .clone()
+    }
+
+    fn query_visibility(&self, id: &str, root: &Path, window: Option<&str>) -> IdeResult<Visibility> {
+        let plugin = self.get(id)?;
+        if !plugin.meta.lock().pending.is_empty() {
+            return Ok(Visibility::Manifest);
+        }
+        // Discovery must not activate a legacy MCP provider.
+        if !*plugin.mcp_visibility.get_or_init(|| {
+            let Some(wasm) = &plugin.manifest().wasm else { return false };
+            match self.engine.compile_cached(&plugin.dir().join(wasm), &self.component_cache()) {
+                Ok(component) => self.engine.exports(&component, "mcp-tool-visibility"),
+                Err(error) => {
+                    tracing::warn!(plugin = id, %error, "cannot inspect MCP visibility export");
+                    false
+                }
+            }
+        }) {
+            return Ok(Visibility::Manifest);
+        }
+        let invocation = Invocation {
+            client: window.map(str::to_owned),
+            workspace_root: (!root.as_os_str().is_empty()).then(|| root.to_owned()),
+            ..Default::default()
+        };
+        let items = self.code_call(id, invocation, "checking MCP tool visibility", |rt, inv| rt.exposed_tools(inv))?;
+        if items.is_empty() {
+            return Ok(Visibility::Hidden);
+        }
+        let mut overrides = HashMap::new();
+        for item in items {
+            if item.name.len() > 40
+                || item.description.as_ref().is_some_and(|d| d.trim().is_empty() || d.len() > 4096)
+                || overrides.insert(item.name.clone(), item).is_some()
+            {
+                return Err(IdeError::invalid("invalid MCP tool visibility override"));
+            }
+        }
+        Ok(Visibility::Overrides(overrides))
+    }
+
+    pub(crate) fn require_exposed(&self, plugin: &str, tool: &str, root: &Path, window: Option<&str>) -> IdeResult<()> {
+        if !self.visibility(plugin, root, window).exposed(tool) {
+            return Err(IdeError::unavailable(format!("tool-not-exposed: {}", tool_name(plugin, tool))));
+        }
+        Ok(())
+    }
+
+    /// Live declarations only. Resolve name collisions before applying visibility.
+    pub(crate) fn declared_mcp_tools(&self, root: &Path) -> Vec<(String, String, ide_mcp::Tool)> {
         let mut tools = vec![];
         for item in self.ui.items(POINT, None) {
             let Ok(plugin) = self.get(&item.plugin_id) else { continue };
@@ -99,6 +220,32 @@ impl PluginHost {
         tools.retain(|(_, _, tool)| counts[&tool.name] == 1);
         tools
     }
+
+    pub fn mcp_tools(&self, root: &Path) -> Vec<(String, String, ide_mcp::Tool)> {
+        self.mcp_tools_for_window(root, None)
+    }
+
+    pub(crate) fn mcp_tools_for_window(
+        &self,
+        root: &Path,
+        window: Option<&str>,
+    ) -> Vec<(String, String, ide_mcp::Tool)> {
+        let mut tools = self.declared_mcp_tools(root);
+        let mut answers = HashMap::new();
+        tools.retain_mut(|(plugin, name, tool)| {
+            let cell = answers.entry(plugin.clone()).or_insert_with(|| self.visibility(plugin, root, window));
+            let visibility = cell.as_ref();
+            if let Visibility::Overrides(items) = visibility
+                && let Some(description) = items.get(name).and_then(|item| item.description.as_ref())
+                && let Ok(p) = self.get(plugin)
+            {
+                tool.description = format!("{} (plugin: {} [{}])", description, p.manifest().name, plugin);
+            }
+            visibility.exposed(name)
+        });
+        tools
+    }
+
     pub fn call_mcp_tool(
         &self,
         plugin: &str,
@@ -113,10 +260,11 @@ impl PluginHost {
         let root =
             invocation.workspace_root.as_ref().ok_or_else(|| IdeError::invalid("MCP requires a project window"))?;
         let (_, _, declared) = self
-            .mcp_tools(std::path::Path::new(root))
+            .declared_mcp_tools(root)
             .into_iter()
             .find(|(p, n, _)| p == plugin && n == tool)
             .ok_or_else(|| IdeError::not_found("plugin MCP tool is no longer available"))?;
+        self.require_exposed(plugin, tool, root, invocation.client.as_deref())?;
         let args: serde_json::Value = serde_json::from_str(arguments).map_err(|e| IdeError::invalid(e.to_string()))?;
         let arguments = arguments_for(&declared.input_schema, args)?;
         let tool = tool.to_owned();
@@ -167,7 +315,7 @@ impl PluginHost {
             })?;
         self.sink.emit(
             Some(window),
-            PluginEvent::RevealView { plugin_id: view.plugin_id.clone(), view: view.view_id.clone() },
+            PluginEvent::RevealView { plugin_id: view.plugin_id.clone(), view: view.view_id.clone(), anchor: None },
         );
         Ok(view)
     }

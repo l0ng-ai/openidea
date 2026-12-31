@@ -9,6 +9,7 @@ mod agent_mcp;
 mod agent_model_refresh;
 #[cfg(unix)]
 mod agent_review;
+mod agent_search;
 #[cfg(unix)]
 mod android_problems;
 #[cfg(unix)]
@@ -40,6 +41,7 @@ mod ij_svn_roots;
 mod ilspy;
 mod java_analyzer_encoding;
 mod java_analyzer_exclusions;
+mod java_analyzer_hard_wrap;
 mod java_build;
 mod java_builds_while_open;
 mod jdtls_excluded_checkout;
@@ -157,6 +159,8 @@ mod vcs_shelf_roots;
 mod vcs_watcher_moved_repository;
 mod vcs_worktrees;
 mod web_content_refs;
+#[cfg(unix)]
+mod web_server_claude_ide;
 #[cfg(windows)]
 mod windows_host;
 mod workspace_edits;

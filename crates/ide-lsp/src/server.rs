@@ -27,6 +27,8 @@ pub struct Running {
     pub generation: u64,
     pub peer: Peer,
     pub caps: Arc<RwLock<ServerCaps>>,
+    /// `serverInfo.version`; `None` when the server gives none, or not a semantic one.
+    pub version: Option<semver::Version>,
     /// `workspace/didChangeWatchedFiles` registrations.
     pub watchers: Arc<RwLock<crate::file_watch::FileWatchers>>,
     /// The registrations by document selector of a `dynamic-documents` server.
@@ -219,6 +221,8 @@ pub struct Server {
     started: Mutex<Option<Instant>>,
     /// Why the current instance's `initialize` failed, for the crash report.
     start_error: Mutex<Option<(u64, String)>>,
+    /// The instance whose outbound write made no progress, so it stopped reading stdin.
+    stopped_reading: Mutex<Option<u64>>,
     stderr: Mutex<VecDeque<String>>,
     /// The instance whose JetBrains preview build reported, while running, that its license
     /// ran out: it stops serving after a short grace period, and only an update helps.
@@ -234,6 +238,8 @@ pub struct Server {
     pulled: Mutex<HashMap<PathBuf, Pulled>>,
     /// Latest pull-diagnostics request per file; a newer pull or close cancels the previous one.
     pulls: Mutex<HashMap<PathBuf, (u64, CancellationToken)>>,
+    /// Latest `publishDiagnostics` sequence per file so async sanitization cannot publish stale data.
+    publish_seq: Mutex<HashMap<PathBuf, u64>>,
     /// The latest edit that asked for the other open files to be pulled once typing pauses.
     pub(crate) dependents_pull: std::sync::atomic::AtomicU64,
     /// Per path, the pull whose request is waiting for an answer.
@@ -252,6 +258,7 @@ pub struct Server {
     /// Woken whenever a `$/progress` task ends or the server's loading state changes.
     phase_notify: Notify,
     transient: Mutex<HashMap<PathBuf, Transient>>,
+    pub(crate) usage: Mutex<crate::idle::Usage>,
     pub java_build_lock: Arc<tokio::sync::Mutex<()>>,
     /// Classpath folders still missing after a full build (a module without output), so a
     /// launch rebuilds for a missing output folder only once.
@@ -350,6 +357,7 @@ impl Server {
             crashes: Mutex::new(0),
             started: Mutex::new(None),
             start_error: Mutex::new(None),
+            stopped_reading: Mutex::new(None),
             stderr: Mutex::new(VecDeque::new()),
             expired_while_running: Mutex::new(None),
             progress: Mutex::new(HashMap::new()),
@@ -358,6 +366,7 @@ impl Server {
             pushed: Mutex::new(HashMap::new()),
             pulled: Mutex::new(HashMap::new()),
             pulls: Mutex::new(HashMap::new()),
+            publish_seq: Mutex::new(HashMap::new()),
             dependents_pull: std::sync::atomic::AtomicU64::new(0),
             pulling: Mutex::new(HashMap::new()),
             pull_after: Mutex::new(HashMap::new()),
@@ -367,6 +376,7 @@ impl Server {
             loading: Mutex::new(None),
             phase_notify: Notify::new(),
             transient: Mutex::new(HashMap::new()),
+            usage: Mutex::default(),
             java_build_lock: Arc::new(tokio::sync::Mutex::new(())),
             java_absent_outputs: Mutex::new(Default::default()),
             startup_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -546,6 +556,8 @@ impl Server {
         *self.start_cancel.lock() = CancellationToken::new();
         *self.started.lock() = None;
         *self.start_error.lock() = None;
+        self.end_idle_stop(&mut st);
+        self.usage.lock().last = Instant::now();
         // A crash report quotes only this instance's output, not its predecessors'.
         self.stderr.lock().clear();
         self.import_state.send_replace(None);
@@ -600,6 +612,11 @@ impl Server {
     /// Records why instance `generation` failed to initialize, so its crash report says so.
     pub fn set_start_error(&self, generation: u64, reason: String) {
         *self.start_error.lock() = Some((generation, reason));
+    }
+
+    /// Records that instance `generation` stopped reading its input.
+    pub fn set_stopped_reading(&self, generation: u64) {
+        *self.stopped_reading.lock() = Some(generation);
     }
 
     /// Wakes requests waiting for the instance (after status and documents are in place).
@@ -734,6 +751,7 @@ impl Server {
             other => {
                 st.conn = other;
                 if final_stop {
+                    self.end_idle_stop(&mut st);
                     self.queue_status(&mut st, ServerStatus::Stopped, None);
                     self.phase.send_replace(Phase::Down);
                 }
@@ -755,7 +773,8 @@ impl Server {
             return;
         }
         self.queue_cleanup(&mut st);
-        self.queue_status(&mut st, ServerStatus::Stopped, None);
+        let idle = self.usage.lock().stopped.then(|| crate::idle::STOPPED.to_owned());
+        self.queue_status(&mut st, ServerStatus::Stopped, idle);
         st.conn = Conn::Idle;
         self.phase.send_replace(if st.restarting { Phase::Starting } else { Phase::Down });
         drop(st);
@@ -772,11 +791,13 @@ impl Server {
         let tail = self.stderr_tail(5);
         let cfg = self.effective_config();
         let start_error = self.start_error.lock().take().filter(|(g, _)| *g == generation).map(|(_, r)| r);
-        let mut message = match (&start_error, code, &cfg.connect) {
-            (Some(reason), _, _) => format!("{} failed to start: {reason}", self.name),
-            (None, Some(c), _) => format!("{} exited with code {c}", self.name),
-            (None, None, Some(addr)) => format!("{}: the connection to the server ({addr}) closed", self.name),
-            (None, None, None) => format!("{} terminated unexpectedly", self.name),
+        let stopped_reading = self.stopped_reading.lock().take().is_some_and(|g| g == generation);
+        let mut message = match (&start_error, stopped_reading, code, &cfg.connect) {
+            (Some(reason), _, _, _) => format!("{} failed to start: {reason}", self.name),
+            (None, true, _, _) => format!("{} stopped reading its input", self.name),
+            (None, false, Some(c), _) => format!("{} exited with code {c}", self.name),
+            (None, false, None, Some(addr)) => format!("{}: the connection to the server ({addr}) closed", self.name),
+            (None, false, None, None) => format!("{} terminated unexpectedly", self.name),
         };
         if !tail.is_empty() {
             message.push_str(":\n");
@@ -878,13 +899,47 @@ impl Server {
             });
         }
         self.progress_ended();
-        for path in self.take_diagnostic_paths() {
+        // What an idle server said about files nobody opened (a `tsconfig.json`) still holds.
+        if !self.usage.lock().stopped {
+            self.queue_diagnostics_cleared(st, self.take_diagnostic_paths());
+        }
+    }
+
+    fn queue_diagnostics_cleared(&self, st: &mut State, paths: Vec<PathBuf>) {
+        for path in paths {
             st.events.push_back(IdeEvent::Diagnostics {
                 path: path.into(),
                 source: self.name.clone(),
                 items: Vec::new(),
             });
         }
+    }
+
+    /// Starting again or stopping for good: the diagnostics an idle stop kept go.
+    fn end_idle_stop(&self, st: &mut State) {
+        if std::mem::take(&mut self.usage.lock().stopped) {
+            self.queue_diagnostics_cleared(st, self.take_diagnostic_paths());
+        }
+    }
+
+    /// Drops the diagnostics an idle stop kept for files that changed since.
+    pub(crate) fn idle_files_changed<'a>(&self, sink: &SharedSink, paths: impl Iterator<Item = &'a PathBuf>) {
+        if !self.usage.lock().stopped {
+            return;
+        }
+        let mut st = self.state.lock();
+        let gone: Vec<PathBuf> = {
+            let mut shown = self.diagnostics.lock();
+            paths.filter(|p| shown.remove(*p).is_some()).cloned().collect()
+        };
+        self.queue_diagnostics_cleared(&mut st, gone);
+        drop(st);
+        self.publish(sink);
+    }
+
+    /// Whether a request or a task of the server reports progress; a stalled one doesn't count.
+    pub(crate) fn reports_progress(&self) -> bool {
+        !self.state.lock().request_progress.is_empty() || self.progress.lock().values().any(|p| !p.stalled)
     }
 
     pub(crate) fn track_request_progress<'a>(
@@ -1449,6 +1504,19 @@ impl Server {
         self.pulls.lock().get(path).is_some_and(|(cur, _)| *cur == id)
     }
 
+    /// Advances and returns the publication sequence for `path` (superseding any earlier async
+    /// diagnostic sanitization still in flight).
+    pub fn next_publish_seq(&self, path: &Path) -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.publish_seq.lock().insert(path.to_owned(), id);
+        id
+    }
+
+    pub fn is_latest_publish_seq(&self, path: &Path, id: u64) -> bool {
+        self.publish_seq.lock().get(path).is_some_and(|&cur| cur == id)
+    }
+
     fn combine(&self, path: PathBuf) -> Vec<lsp::Diagnostic> {
         let mut items = self.pushed.lock().get(&path).cloned().unwrap_or_default();
         if let Some(pulled) = self.pulled.lock().get(&path) {
@@ -1474,6 +1542,12 @@ impl Server {
 
     pub fn diagnostics_for(&self, path: &Path) -> Vec<lsp::Diagnostic> {
         self.diagnostics.lock().get(path).cloned().unwrap_or_default()
+    }
+
+    /// The stored diagnostics of `path` that `keep` accepts, cloned in their stored order.
+    pub fn diagnostics_matching(&self, path: &Path, keep: impl Fn(&lsp::Diagnostic) -> bool) -> Vec<lsp::Diagnostic> {
+        let d = self.diagnostics.lock();
+        d.get(path).map(|items| items.iter().filter(|d| keep(d)).cloned().collect()).unwrap_or_default()
     }
 
     /// Every published diagnostic, by file.
@@ -1799,6 +1873,18 @@ mod tests {
     }
 
     #[test]
+    fn a_server_that_stopped_reading_its_input_says_so_and_restarts() {
+        let sink: SharedSink = Arc::new(|_: IdeEvent| {});
+        let s = server();
+        let generation = s.begin_start().unwrap();
+        s.set_stopped_reading(generation);
+        assert_eq!(s.on_closed(generation, &sink, None), Some(Some(Duration::from_millis(500))));
+        let message = s.status_message().unwrap();
+        assert!(message.starts_with("s stopped reading its input"), "{message}");
+        assert!(message.contains("Restarting…"), "{message}");
+    }
+
+    #[test]
     fn a_superseded_start_is_not_announced() {
         let s = server();
         let generation = s.begin_start().unwrap();
@@ -2063,5 +2149,20 @@ mod tests {
         assert!(!s.release_transient(&path, 1));
         assert!(s.holds_transient(&path), "the current generation still holds the file");
         assert!(s.release_transient(&path, 2));
+    }
+
+    #[test]
+    fn diagnostics_matching_keeps_only_the_accepted_diagnostics_in_stored_order() {
+        let s = server();
+        let path = PathBuf::from("/p/a.mk");
+        let diag = |line: u32| lsp::Diagnostic {
+            range: lsp::Range::new(lsp::Position::new(line, 0), lsp::Position::new(line, 5)),
+            ..Default::default()
+        };
+        s.set_diagnostics(path.clone(), vec![diag(1), diag(5), diag(10)]);
+        let kept = s.diagnostics_matching(&path, |d| d.range.start.line >= 5);
+        let lines: Vec<u32> = kept.iter().map(|d| d.range.start.line).collect();
+        assert_eq!(lines, [5, 10], "the matching diagnostics keep their stored order");
+        assert!(s.diagnostics_matching(Path::new("/p/missing.mk"), |_| true).is_empty());
     }
 }

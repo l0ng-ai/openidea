@@ -17,7 +17,9 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { inspectionsAt } from "@/editor/lsp/diagnostics";
+import { isBinding } from "@/editor/lsp/semantic/python/dictForm";
 import { stringExpression } from "@/editor/lsp/semantic/python/docstring";
+import { bindingScope, readsName } from "@/editor/lsp/semantic/python/loopVariables";
 import { tx } from "@/platform/i18n";
 import {
   enabledByDefault,
@@ -27,8 +29,8 @@ import {
   type ProfileOverrides,
 } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { fileBoundNames } from "./pythonBoundNames";
 import { nodesNamed } from "./pythonNodes";
-import { collectBindings } from "./pythonShadowingBuiltins";
 import { isSuppressed, suppressControls } from "./pythonSuppression";
 import {
   latestSyntaxFacts,
@@ -174,6 +176,86 @@ function isInitCallEntry(entry: SyntaxNode, doc: Text): boolean {
   return !!statement && isInitCallStatement(statement, doc);
 }
 
+const within = (node: SyntaxNode, outer: SyntaxNode) => node.from >= outer.from && node.to <= outer.to;
+
+function mentions(node: SyntaxNode, name: string, doc: Text): boolean {
+  let found = false;
+  node.cursor().iterate((n) => {
+    if (n.name === "VariableName" && doc.sliceString(n.from, n.to) === name) found = true;
+    return !found;
+  });
+  return found;
+}
+
+interface NameUse {
+  /** The name in a statement that binds it or in `global` or `nonlocal`. */
+  node: SyntaxNode;
+  /** The scope the name is bound in, or null for `global` and `nonlocal`. */
+  owner: SyntaxNode | null;
+}
+
+const nodesByTree = new WeakMap<Tree, Map<string, SyntaxNode[]>>();
+const usesByTree = new WeakMap<Tree, Map<string, NameUse[]>>();
+
+/** Where `name` is bound or declared in the file. Defaults that read the same names share the work. */
+function bindingsOf(name: string, state: EditorState, tree: Tree): NameUse[] {
+  let nodes = nodesByTree.get(tree);
+  if (!nodes) {
+    nodesByTree.set(tree, (nodes = new Map()));
+    for (const node of nodesNamed(tree, "VariableName")) {
+      const text = state.sliceDoc(node.from, node.to);
+      const same = nodes.get(text);
+      if (same) same.push(node);
+      else nodes.set(text, [node]);
+    }
+  }
+  let known = usesByTree.get(tree);
+  if (!known) usesByTree.set(tree, (known = new Map()));
+  let uses = known.get(name);
+  if (!uses) {
+    uses = [];
+    for (const node of nodes.get(name) ?? []) {
+      if (node.parent!.name === "ScopeStatement") uses.push({ node, owner: null });
+      else if (isBinding(state, node)) uses.push({ node, owner: bindingScope(node) });
+    }
+    known.set(name, uses);
+  }
+  return uses;
+}
+
+/**
+ * Whether the default `value` means the same in the body of `fn`, on each call, as on its `def` line,
+ * once: `[i]` doesn't when `i` is a loop variable, an attribute of the class around `fn` or a
+ * parameter of `fn`.
+ */
+function movesIntoBody(fn: SyntaxNode, value: SyntaxNode, state: EditorState, tree: Tree): boolean {
+  const { doc } = state;
+  const names = new Set<string>();
+  let movable = true;
+  value.cursor().iterate((n) => {
+    if (/^(?:NamedExpression|YieldExpression|AwaitExpression|async)$/.test(n.name)) movable = false;
+    else if (n.name === "VariableName") names.add(doc.sliceString(n.from, n.to));
+    return movable;
+  });
+  if (!movable) return false;
+  for (const name of names) if (!readsName(state, value, name)) names.delete(name);
+  if (!names.size) return true;
+  // The rest of a long file, which may change the names, may not be parsed yet.
+  if (tree.length < doc.length) return false;
+
+  let loop: SyntaxNode | null = null;
+  for (let up = fn.parent; up; up = up.parent) if (/^(?:For|While)Statement$/.test(up.name)) loop = up;
+  const around = bindingScope(fn);
+  const changes = ({ node, owner }: NameUse) => {
+    if (within(node, value)) return false;
+    if (!owner || (owner.name === fn.name && owner.from === fn.from)) return true;
+    if (owner.name === "ClassDefinition") return around.name === owner.name && around.from === owner.from;
+    // A value given before the `def` runs is still there when the function is called.
+    return within(fn, owner) && (node.from > fn.from || (!!loop && within(node, loop)));
+  };
+  return ![...names].some((name) => bindingsOf(name, state, tree).some(changes));
+}
+
 /** Whether `entry` occupies whole lines at `indent`, with no code before or after it. */
 function ownLineEntry(doc: Text, entry: SyntaxNode, indent: string): boolean {
   const first = doc.lineAt(entry.from);
@@ -260,7 +342,8 @@ function guardChange(
     if (!isDocstringEntry(entries[index]!, doc) || !ownLineEntry(doc, entries[index]!, bodyIndent)) return null;
     index++;
   }
-  while (index < entries.length && isInitCallEntry(entries[index]!, doc)) {
+  // `super().__init__(x)` needs the guard before it.
+  while (index < entries.length && isInitCallEntry(entries[index]!, doc) && !mentions(entries[index]!, name, doc)) {
     if (!ownLineEntry(doc, entries[index]!, bodyIndent)) return null;
     index++;
   }
@@ -396,73 +479,20 @@ function isMutableDefault(node: SyntaxNode, doc: Text, shadowed: ReadonlySet<str
   return isEmptyCall(args!, doc);
 }
 
-/** Names bound by an import statement, in the way Python binds them. */
-function importNames(statement: SyntaxNode, doc: Text): string[] {
-  const children = childrenOf(statement);
-  let importAt = -1;
-  let fromImport = false;
-  for (let i = 0; i < children.length; i++) {
-    const text = doc.sliceString(children[i]!.from, children[i]!.to);
-    if (text === "from") fromImport = true;
-    else if (text === "import") {
-      importAt = i;
-      break;
-    }
-  }
-  if (importAt < 0) return [];
-  const segments: SyntaxNode[][] = [[]];
-  for (let i = importAt + 1; i < children.length; i++) {
-    const child = children[i]!;
-    if (doc.sliceString(child.from, child.to) === ",") {
-      segments.push([]);
-      continue;
-    }
-    if (child.name === "Comment") continue;
-    segments[segments.length - 1]!.push(child);
-  }
-  const out: string[] = [];
-  for (const segment of segments) {
-    if (!segment.length) continue;
-    const asAt = segment.findIndex((child) => doc.sliceString(child.from, child.to) === "as");
-    if (asAt >= 0) {
-      const alias = segment.slice(asAt + 1).find((child) => child.name === "VariableName");
-      if (alias) out.push(doc.sliceString(alias.from, alias.to));
-      continue;
-    }
-    if (fromImport || segment.some((child) => child.name === "VariableName")) {
-      const first = segment.find((child) => child.name === "VariableName");
-      if (first) out.push(doc.sliceString(first.from, first.to));
-    }
-  }
-  return out;
-}
-
-/** Names the file binds anywhere, including imports, so calls to them are not treated as builtins. */
-function shadowedNames(tree: Tree, doc: Text): Set<string> {
-  const names = new Set<string>();
-  for (const binding of collectBindings(tree, doc)) names.add(binding.name);
-  for (const statement of nodesNamed(tree, "ImportStatement")) {
-    for (const name of importNames(statement, doc)) names.add(name);
-  }
-  for (const node of nodesNamed(tree, "VariableName")) {
-    const parent = node.parent?.name;
-    if (parent === "CapturePattern" || parent === "TypeParam" || parent === "TypeDefinition")
-      names.add(doc.sliceString(node.from, node.to));
-  }
-  return names;
-}
-
 /** Mutable default arguments in `state`, in source order. */
 export function defaultArgumentFindings(state: EditorState, tree?: Tree): DefaultArgumentFinding[] {
   tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const doc = state.doc;
-  const shadowed = shadowedNames(tree, doc);
+  const shadowed = fileBoundNames(tree, doc);
   const out: DefaultArgumentFinding[] = [];
   for (const node of nodesNamed(tree, "FunctionDefinition")) {
     const body = node.getChild("Body");
     for (const param of parameterDefaults(node, doc)) {
       if (!isMutableDefault(param.defaultNode, doc, shadowed)) continue;
-      const bodyFix = body ? guardChange(node, body, param.name, param.defaultValue, state) : null;
+      const bodyFix =
+        body && movesIntoBody(node, param.defaultNode, state, tree)
+          ? guardChange(node, body, param.name, param.defaultValue, state)
+          : null;
       const changes: DefaultArgumentChange[] | null = bodyFix
         ? [{ from: param.nameFrom, to: param.defaultNode.to, insert: `${param.name}=None` }, bodyFix]
         : null;

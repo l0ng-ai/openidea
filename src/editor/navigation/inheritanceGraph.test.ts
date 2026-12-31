@@ -52,6 +52,7 @@ const {
   updateInheritanceGraphForEdits,
 } = await import("./inheritanceGraph");
 const { moveResults } = await import("@/editor/resultPositions");
+const { classAt, projectPythonHierarchy } = await import("./pythonHierarchy");
 
 beforeEach(() => {
   readFiles.mockReset();
@@ -84,7 +85,21 @@ describe("inheritanceGraphPaths", () => {
     const { index } = await projectPythonIndex();
     expect((await index.resolve("Base", "/p/a.py")).map((c) => c.path)).toEqual(["/p/base.py"]);
     updateInheritanceGraphForChanged([pkg]);
-    expect((await inheritanceGraphPaths())?.has(pkg)).toBe(true);
+    const paths = await inheritanceGraphPaths();
+    expect(paths?.has(pkg)).toBe(true);
+    // `/p/a.py` is both a class-bearing file and an import source: listed once.
+    expect(paths ? [...paths].sort() : []).toEqual(["/p/a.py", "/p/base.py", "/p/other.py", pkg]);
+  });
+
+  it("reflects classes replaced in the loaded project index", async () => {
+    const project = await projectPythonIndex();
+    const paths = await inheritanceGraphPaths();
+    expect(paths?.has("/p/new.py")).toBe(false);
+    project.index.replaceClasses("/p/new.py", [cls("/p/new.py", "New")]);
+    project.index.replaceClasses("/p/base.py", []);
+    expect(paths?.has("/p/new.py")).toBe(true);
+    expect(paths?.has("/p/base.py")).toBe(false);
+    expect(paths ? [...paths].sort() : []).toEqual(["/p/a.py", "/p/new.py"]);
   });
 
   it("follows a patched graph and becomes null again when forgotten", async () => {
@@ -95,6 +110,7 @@ describe("inheritanceGraphPaths", () => {
     const paths = await inheritanceGraphPaths();
     expect(paths?.has("/p/a.py")).toBe(true);
     expect(paths?.has("/p/base.py")).toBe(true);
+    expect(paths ? [...paths].sort() : []).toEqual(["/p/a.py", "/p/base.py"]);
     forgetInheritanceGraph();
     expect(inheritanceGraphPaths()).toBeNull();
   });
@@ -253,6 +269,17 @@ describe("projectPythonIndex across a patched save", () => {
     expect(patched.index.byName.has("Old")).toBe(false);
     expect(patched.index.byName.get("New")?.map((c) => c.name)).toEqual(["New"]);
     expect(await projectPythonIndex()).toBe(patched);
+  });
+
+  it("answers classAt from the patched hierarchy, without a separate line index", async () => {
+    openPaths.push("/p/a.py");
+    await projectPythonHierarchy();
+    live = [cls("/p/a.py", "New", ["Base"])];
+    updateInheritanceGraphForChanged(["/p/a.py"]);
+    const hierarchy = await projectPythonHierarchy();
+    expect(classAt(hierarchy, "/p/a.py", { line: 0, col: 0 })?.name).toBe("New");
+    expect(classAt(hierarchy, "/p/base.py", { line: 0, col: 0 })?.name).toBe("Base");
+    expect(classAt(hierarchy, "/p/missing.py", { line: 0, col: 0 })).toBeNull();
   });
 });
 

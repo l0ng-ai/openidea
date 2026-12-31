@@ -39,6 +39,23 @@ export function removeMapping(mappings: readonly DeploymentMappingValid[], index
   return mappings.filter((_, i) => i !== index);
 }
 
+/** Match the workspace overlay, including copies made with the old whole-list editor. */
+export function sameServer(a: DeploymentServerValid, b: DeploymentServerValid) {
+  return a.id === b.id || (a.name.trim() || a.id) === (b.name.trim() || b.id);
+}
+
+export function projectServers(project: DeploymentServerValid[], global: DeploymentServerValid[], saved = global) {
+  // A temporary name collision while typing must not unmount the field being edited.
+  return [
+    ...project,
+    ...global.filter(
+      (s) =>
+        !project.some((p) => sameServer(p, s)) ||
+        (!project.some((p) => p.id === s.id) && saved.some((g) => g.id === s.id && g.name !== s.name)),
+    ),
+  ];
+}
+
 /** "Server 3" — the first free "Server <n>" name. */
 export function nextServerName(servers: readonly DeploymentServerValid[]): string {
   const names = new Set(servers.map((s) => s.name));

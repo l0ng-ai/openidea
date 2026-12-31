@@ -30,6 +30,7 @@
   const outlineNavigateListeners = [];
   const runConfigListeners = [];
   const tabListeners = [];
+  const viewListeners = [];
   const progressListeners = [];
   const fileDropListeners = [];
   const fileDragStateListeners = [];
@@ -253,6 +254,8 @@
       for (const l of runConfigListeners) safely(l, m.runConfig);
     } else if (webTabFrame && m.webTab && typeof m.webTab === "object") {
       for (const l of tabListeners) safely(l, m.webTab);
+    } else if (m.viewGeometry && typeof m.viewGeometry === "object") {
+      for (const l of viewListeners) safely(l, m.viewGeometry);
     } else if (progressFrame && typeof m.progressDocument === "number") {
       progressDocument = m.progressDocument;
       progressPort = e.ports[0];
@@ -345,10 +348,10 @@
 
   /** Where the overlay floats over the window. */
   const overlayApi = Object.freeze({
-    /** `{ anchor, width, height }`: one of nine anchors (`top-left` … `bottom-right`) and the size in pixels. */
+    /** `{ anchor, width, height, x?, y? }`: one of nine anchors or `custom`, and the size in pixels. */
     get: () => call("overlay.get"),
-    /** Moves or resizes the overlay (any of `anchor`, `width`, `height`; sizes 40–800, within the window); resolves with `get()`. */
-    place: ({ anchor, width, height } = {}) => call("overlay.place", { anchor, width, height }),
+    /** Moves or resizes the overlay (any of `anchor`, `x`, `y`, `width`, `height`; sizes 40–800, within the window); resolves with `get()`. */
+    place: ({ anchor, x, y, width, height } = {}) => call("overlay.place", { anchor, x, y, width, height }),
   });
 
   /** The run configuration being edited (`[[contributes.runConfigTypes]]`). */
@@ -459,6 +462,14 @@
     },
   });
 
+  /** The view's rectangle in the IDE window and the IDE window's screen rectangle. */
+  const viewApi = Object.freeze({
+    /** `{ view: { x, y, width, height }, window: { x, y, width, height }, devicePixelRatio }` in CSS pixels. */
+    geometry: () => call("view.geometry"),
+    /** Called with `geometry()` when the view moves or resizes, at most once a frame. */
+    onGeometry: listen(viewListeners),
+  });
+
   window.openidea = Object.freeze({
     /** To the plugin's code (`ViewEvent::Message`, or `ViewEvent::TabMessage` inside a web tab). */
     postMessage: (text) => window.parent.postMessage({ tag: TAG, text: String(text) }, "*"),
@@ -512,9 +523,18 @@
         if (i !== -1) fileDragStateListeners.splice(i, 1);
       };
     },
+    view: viewApi,
     ...(editorPanel ? { editor: editorApi } : {}),
     ...(overlayFrame ? { overlay: overlayApi } : {}),
-    ...(dialogFrame ? { dialog: Object.freeze({ close: () => call("dialog.close") }) } : {}),
+    ...(dialogFrame
+      ? {
+          dialog: Object.freeze({
+            close: () => call("dialog.close"),
+            /** Resizes the dialog (any of `width`, `height`, clamped to allowed bounds); resolves with `{ width, height }`. */
+            resize: ({ width, height } = {}) => call("dialog.resize", { width, height }),
+          }),
+        }
+      : {}),
     ...(runConfigFrame ? { runConfig: runConfigApi } : {}),
     ...(webTabFrame ? { tab: tabApi } : {}),
     ...(progressFrame ? { progress: progressApi } : {}),

@@ -5,28 +5,67 @@
  */
 import { EditorSelection, type EditorState } from "@codemirror/state";
 import type { Command } from "@codemirror/view";
-import { syntaxTree } from "@codemirror/language";
+import { language, syntaxTree } from "@codemirror/language";
 import type { SyntaxNode } from "@lezer/common";
+import { sqlListRange } from "./sqlClauses";
 
 const OPEN = "([{";
 const CLOSE = ")]}";
-const NOT_CODE = /String|Comment|Regexp|Char|Template/;
-/** Text whose quotes, commas and brackets are not the list's: comments, a Rust lifetime (`'a`). */
-const NOT_LIST = /lifetime|comment/i;
+const NOT_CODE = /String|Comment|Reg[Ee]xp|Char|Template|^Escape/;
+/** Strings, characters and regular expressions. */
+const LITERAL = /string|regexp|^char|rune|textblock|quoted|heredoc|nowdoc|templatetype/i;
+/** Text whose quotes, commas and brackets are not the list's: comments, a Rust lifetime (`'a`), Markdown's `\(`. */
+const NOT_LIST = /lifetime|comment|^escape/i;
 const COMMENT = /comment/i;
 /** The start of a comment that ends with its line, not `--[[` (Lua) or `#=` (Julia). */
 const LINE_COMMENT = /^(?:\/\/|#(?!=)|--(?!\[=*\[)|['!%;])/;
 const COMMENT_CLOSE = /(?:\*\/|\*\)|-\}|\]=*\]|=#|#>)$/;
+/** Parser nodes whose brackets hold statements or members, not a comma list. */
+const CODE_NODE =
+  /^(?!Match)\w*Block$|^(?:Class|Interface|Record|Struct|Constructor|Module|AnnotationType|Switch)Body$|^(?:DeclarationList|SpecList)$/;
+/** The start of a C# type or namespace, not the variable in `record with { … }`. */
+const TYPE_DECLARATION = /^\s*(?:\[[^\]]*\]\s*)*(?:\w+\s+)*(?:namespace|class|struct|interface|record)\s+(?!with\b)\w/m;
 /** Lists longer than this are not scanned. */
 const MAX_SCAN = 20_000;
 
-/** Whether a bracket at `pos` counts; one in a stream parser's comment does when the comment reaches `until`. */
+/** Whether `node` is a literal, not the divisions in `w / 2, h / 2` that a stream parser takes for a regular expression. */
+function isLiteral(state: EditorState, node: SyntaxNode): boolean {
+  if (node.type.isTop || !LITERAL.test(node.name)) return false;
+  if (!/special|^regexp/.test(node.name) || state.sliceDoc(node.from, node.from + 1) !== "/") return true;
+  return !/[\p{L}\p{N}_)\]}"'!?][ \t]*$/u.test(state.sliceDoc(Math.max(0, node.from - 20), node.from));
+}
+
+/** Whether `node` is a literal from quote to quote, not a line or a part around `${…}`, which stream parsers have nodes for. */
+function isWholeLiteral(state: EditorState, node: SyntaxNode): boolean {
+  if (!isLiteral(state, node)) return false;
+  if (/^[A-Z]/.test(node.name)) return true;
+  if (/[\w}]/.test(state.sliceDoc(Math.max(0, node.from - 1), node.from))) return false;
+  const quote = /^[@$]{0,2}(["'`])/.exec(state.sliceDoc(node.from, node.from + 3));
+  return !!quote && node.to - node.from > quote[0].length && state.sliceDoc(node.to - 1, node.to) === quote[1];
+}
+
+/** Whether a bracket at `pos` counts; one in a stream parser's comment or a literal does when that reaches `until`. */
 function inCode(state: EditorState, pos: number, until: number): boolean {
   const tree = syntaxTree(state);
   const node = tree.resolveInner(pos, 1);
   // The document node is code even when named like a string (PHP's `Template`).
   if (!tree.length || node.type.isTop) return true;
-  return !NOT_CODE.test(node.name) && (!COMMENT.test(node.name) || node.to >= until);
+  if (NOT_CODE.test(node.name)) return false;
+  return node.to >= until || !(COMMENT.test(node.name) || isWholeLiteral(state, node));
+}
+
+/** The end of the string, character or regular expression at `pos`, or -1. */
+function literalEnd(state: EditorState, pos: number): number {
+  let node = syntaxTree(state).resolveInner(pos, 1);
+  // An opening quote may have a node of its own.
+  while (!isLiteral(state, node) && node.parent?.from === pos) node = node.parent;
+  return isLiteral(state, node) ? node.to : -1;
+}
+
+/** Whether the quote at `pos` is part of a word: a C++ `1'000`, a Haskell `x'`, a YAML `it's`. */
+function inWord(state: EditorState, pos: number): boolean {
+  const node = syntaxTree(state).resolveInner(pos, 1);
+  return /^\w[\w']*$/.test(state.sliceDoc(Math.max(node.from, pos - 50), pos));
 }
 
 /** `[open, close]` offsets of the innermost bracket pair around `pos` that holds a comma list. */
@@ -55,10 +94,10 @@ function matchingClose(state: EditorState, open: number, ch: string): number | n
   const doc = state.doc;
   const want = CLOSE[OPEN.indexOf(ch)]!;
   const node = syntaxTree(state).resolveInner(open, 1);
-  // A list in a comment ends in it.
-  const comment = COMMENT.test(node.name);
-  const max = Math.min(comment ? node.to : doc.length, open + MAX_SCAN);
-  const until = comment ? open : Infinity;
+  // A list in a comment or literal ends in it.
+  const text = COMMENT.test(node.name) || isWholeLiteral(state, node);
+  const max = Math.min(text ? node.to : doc.length, open + MAX_SCAN);
+  const until = text ? open : Infinity;
   let depth = 0;
   for (let p = open + 1; p < max; p++) {
     const c = doc.sliceString(p, p + 1);
@@ -151,25 +190,13 @@ function withoutLineComments(state: EditorState, from: number, to: number): { fr
   return { from, to: after < 0 ? to : after };
 }
 
-/** The trimmed top-level elements between `from` and `to`. */
-export function listElements(state: EditorState, from: number, to: number): { from: number; to: number }[] {
+/** Calls `visit` for each character between `from` and `to` outside literals and nested brackets. */
+function scanTopLevel(state: EditorState, from: number, to: number, visit: (c: string, pos: number) => void): void {
   const text = state.sliceDoc(from, to);
-  const notList = (pos: number) => NOT_LIST.test(syntaxTree(state).resolveInner(pos, 1).name);
-  // Stream parsers' comments are searched for lists too: there everything is comment.
-  const inComment = from > 0 && notList(from - 1);
-  const out: { from: number; to: number }[] = [];
+  const inComment = startsInComment(state, from);
+  const inString = from > 0 && isLiteral(state, syntaxTree(state).resolveInner(from - 1, 1));
   let depth = 0;
   let quote: string | null = null;
-  let start = 0;
-  const push = (end: number) => {
-    const whole = { from: from + start, to: from + end };
-    const item = inComment ? whole : withoutLineComments(state, whole.from, whole.to);
-    if (!item) return;
-    const raw = state.sliceDoc(item.from, item.to);
-    const lead = raw.length - raw.trimStart().length;
-    const trimmed = raw.trim();
-    if (trimmed) out.push({ from: item.from + lead, to: item.from + lead + trimmed.length });
-  };
   for (let i = 0; i < text.length; i++) {
     const c = text[i]!;
     if (quote) {
@@ -177,20 +204,192 @@ export function listElements(state: EditorState, from: number, to: number): { fr
       else if (c === quote) quote = null;
       continue;
     }
-    if (/["'`,<()[\]{}]/.test(c) && !inComment && notList(from + i)) continue;
-    if (c === '"' || c === "'" || c === "`") quote = c;
+    if (/["'`,;<()[\]{}]/.test(c) && !inComment) {
+      if (NOT_LIST.test(syntaxTree(state).resolveInner(from + i, 1).name)) continue;
+      const end = inString ? -1 : literalEnd(state, from + i);
+      if (end >= 0) {
+        i = end - from - 1;
+        continue;
+      }
+    }
+    // Quotes the tree has no literal for, as in Markdown code.
+    if (c === '"' || c === "`" || (c === "'" && !inWord(state, from + i))) quote = c;
     else if (c === "<") {
       const end = angleEnd(state, from + i, to);
       if (end > 0) i = end - from - 1;
     } else if ("([{".includes(c)) depth++;
     else if (")]}".includes(c)) depth--;
-    else if (c === "," && depth === 0) {
-      push(i);
-      start = i + 1;
+    else if (depth === 0) visit(c, from + i);
+  }
+}
+
+/** Whether a list from `from` is inside a stream parser's comment: there everything is comment. */
+function startsInComment(state: EditorState, from: number): boolean {
+  return from > 0 && NOT_LIST.test(syntaxTree(state).resolveInner(from - 1, 1).name);
+}
+
+/** Whether `node` is a Python comprehension, or the arguments that are a generator: `f(a for a, b in c)`. */
+function isComprehension(node: SyntaxNode): boolean {
+  return /Comprehension/.test(node.name) || (node.name === "ArgList" && !!node.getChild("for"));
+}
+
+/**
+ * The comma list without brackets that `node` has at `pos`: the parameters of a Python lambda or a Rust closure,
+ * the targets of a comprehension (`for a, b in c`), the Go names that share a type (`a, b int`).
+ */
+function ownList(node: SyntaxNode, pos: number): { from: number; to: number } | null {
+  let first = node.firstChild;
+  let last = node.lastChild;
+  if (isComprehension(node)) {
+    first = node.getChildren("for").findLast((child) => child.to <= pos)?.nextSibling ?? null;
+    last = node.getChildren("in").find((child) => first && child.from > first.from)?.prevSibling ?? null;
+  } else if (node.name === "ParamList" && node.parent?.name === "ClosureExpression") {
+    // Without the `|` on both sides.
+    first = first?.nextSibling ?? null;
+    last = last?.prevSibling ?? null;
+  } else if (node.name === "Parameter" || node.name === "TypeParam") {
+    last = node.getChildren(",").at(-1)?.nextSibling ?? null;
+    while (last && COMMENT.test(last.name)) last = last.nextSibling;
+  } else if (node.name !== "ParamList" || node.parent?.name !== "LambdaExpression") return null;
+  if (!first || !last || pos < first.from || pos > last.to) return null;
+  const list = { from: first.from, to: last.to };
+  return node.getChildren(",").some((comma) => comma.from > list.from && comma.to <= list.to) ? list : null;
+}
+
+/** The innermost list without brackets around `pos`, or null. */
+function enclosingOwnList(state: EditorState, pos: number): { from: number; to: number } | null {
+  let found: { from: number; to: number } | null = null;
+  for (const side of [-1, 1] as const) {
+    for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, side); node; node = node.parent) {
+      const list = ownList(node, pos);
+      if (!list) continue;
+      if (!found || list.from > found.from) found = list;
+      break;
     }
   }
-  push(text.length);
+  return found;
+}
+
+/** The trimmed top-level elements between `from` and `to`. */
+export function listElements(state: EditorState, from: number, to: number): { from: number; to: number }[] {
+  const inComment = startsInComment(state, from);
+  const out: { from: number; to: number }[] = [];
+  let start = from;
+  const push = (end: number) => {
+    const whole = { from: start, to: end };
+    const item = inComment ? whole : withoutLineComments(state, whole.from, whole.to);
+    if (!item) return;
+    const raw = state.sliceDoc(item.from, item.to);
+    const lead = raw.length - raw.trimStart().length;
+    const trimmed = raw.trim();
+    if (trimmed) out.push({ from: item.from + lead, to: item.from + lead + trimmed.length });
+  };
+  scanTopLevel(state, from, to, (c, pos) => {
+    if (c !== ",") return;
+    const parent = syntaxTree(state).resolveInner(pos, 1).parent;
+    const own = parent && parent.from >= from ? ownList(parent, pos) : null;
+    // A comma between the parameters of a lambda belongs to the element that the lambda is in.
+    if (own && (own.from > from || own.to < to)) return;
+    push(pos);
+    start = pos + 1;
+  });
+  push(to);
   return out;
+}
+
+/** The text before the bracket at `open`, from the end of the statement or block before it. */
+function headOf(state: EditorState, open: number): string {
+  return /[^;{}]*$/.exec(state.sliceDoc(Math.max(0, open - 1000), open))![0];
+}
+
+/** Whether the braces from `from` hold code, in a language whose parser has no node for a block; `head` is the text before them. */
+function isBlock(state: EditorState, from: number, to: number, head: string): boolean {
+  const start = skipTrivia(state, from, to);
+  const text = state.sliceDoc(start, Math.min(to, start + 200));
+  switch (state.facet(language)?.name) {
+    case "kotlin":
+      return !/\benum\s/.test(head);
+    case "groovy":
+      // An array is a list: `int[] a = {1, 2}`, `@A({b, c})`.
+      return !/\benum\s|\]\s*(?:\w+\s*=\s*)?$|@[\w.]+\s*\((?:[^()]*=)?\s*$/.test(head);
+    case "scala":
+      return !/\.\s*$/.test(head);
+    case "swift":
+    case "powershell":
+    case "r":
+      return true;
+    case "csharp":
+      return TYPE_DECLARATION.test(head.slice(head.lastIndexOf("=") + 1)) || TYPE_DECLARATION.test(text);
+    case "ruby":
+      // A hash has a key first: `a: 1`, `"a" => 1`, `**a`.
+      if (/^\|/.test(text)) return true;
+      return (
+        /[\w)?!]\s*$/.test(head) && !/\breturn\s*$/.test(head) && !/^(?:\*\*|[^,\n]*(?:=>|[\w"']:(?!:)))/.test(text)
+      );
+    case "perl":
+      return (
+        !/^(?:\$?\w+|"[^"\n]*"|'[^'\n]*')\s*=>/.test(text) && /(?:\)|\b(?:sub(?:\s+\w+)?|else|do|eval))\s*$/.test(head)
+      );
+    case "shell":
+      // `{a,b}` is an expansion.
+      return /\s/.test(state.sliceDoc(from, from + 1));
+    default:
+      return false;
+  }
+}
+
+/** Whether a block that the JavaScript parser read is an object: `{ "a": 1, b: 2 }` where a statement may start. */
+function isObject(state: EditorState, block: SyntaxNode): boolean {
+  const first = block.firstChild?.nextSibling;
+  if (!first || !/^(?:Labeled|Expression)Statement$/.test(first.name)) return false;
+  const text = state.sliceDoc(first.from, block.to);
+  return /^(?:"[^"\n]*"|'[^'\n]*'|[\w$]+)\s*[:,]/.test(text) && !text.includes(";");
+}
+
+/** The values of the CSS declaration at `pos` in `block`: `transition: a 1s, b 2s`. */
+function declaredValues(state: EditorState, block: SyntaxNode, pos: number): [number, number] | null {
+  const declaration = block.getChildren("Declaration").find((d) => d.from <= pos && pos <= d.to);
+  const colon = declaration?.getChild(":");
+  if (!declaration || !colon || pos < colon.to) return null;
+  const end = declaration.getChild("Important")?.from ?? declaration.to;
+  return [colon.to, state.sliceDoc(end - 1, end) === ";" ? end - 1 : end];
+}
+
+/** The part of the brackets at `open` and `close` that is a comma list around `pos`, or null when they hold code. */
+function listRange(state: EditorState, open: number, close: number, pos: number): [number, number] | null {
+  const bracket = state.sliceDoc(open, open + 1);
+  let node = syntaxTree(state).resolveInner(open, 1);
+  if (node.name === bracket && node.parent) node = node.parent;
+  if (node.from === open && CODE_NODE.test(node.name) && !isObject(state, node))
+    return declaredValues(state, node, pos);
+  if (isComprehension(node)) return null;
+  // Only the SQL parser has a node with this name.
+  if (node.name === "Parens" && node.from === open) return sqlListRange(state, node, open, close, pos);
+  const name = state.facet(language)?.name ?? "";
+  const head = headOf(state, open);
+  const loop = bracket === "(" && /\bfor(?:each)?(?:\s+await)?\s*$/.test(head);
+  let from = open + 1;
+  let to = close;
+  scanTopLevel(state, open + 1, close, (c, at) => {
+    if (c !== ";" || name === "yaml" || name === "properties") return;
+    // The end of `&nbsp;`, which not every parser has a node for; `&a;` may be an address in code.
+    if (/Entity|CharacterReference|^JSXEscape/.test(syntaxTree(state).resolveInner(at, -1).name)) return;
+    if (bracket !== "{" && !loop && /&#?\w+$/.test(state.sliceDoc(Math.max(from, at - 12), at))) return;
+    if (at < pos) from = at + 1;
+    else to = Math.min(to, at);
+  });
+  const first = from === open + 1;
+  const whole = first && to === close;
+  // The start of a `for (int i = 0, j = 1; …)` declares; its last part is a list.
+  if (bracket === "(") return !whole && first && loop ? null : [from, to];
+  // Text in a string or comment, and rows of a table: `{1, 2; 3, 4}`.
+  const inText = startsInComment(state, open + 1) || isLiteral(state, syntaxTree(state).resolveInner(open, 1));
+  if (bracket === "[" || inText || /^(?:octave|lua)$/.test(name)) return [from, to];
+  // A TypeScript type may have both separators.
+  if (node.name === "ObjectType") return [from, to];
+  // Only the constants of an enum end with a `;`.
+  if (!whole && !(first && (/^Enum/.test(node.name) || /\benum\s/.test(head)))) return null;
+  return isBlock(state, open + 1, close, head) ? null : [from, to];
 }
 
 /** The swap Move Element would make at `pos`, or null when there is no neighbour. */
@@ -203,8 +402,12 @@ export function elementSwap(
   let items: { from: number; to: number }[] = [];
   for (let at = pos, depth = 0; items.length < 2; depth++) {
     const list = depth < 16 ? enclosingList(state, at) : null;
+    const own = enclosingOwnList(state, at);
+    if (own && own.from > (list?.[0] ?? -1)) items = listElements(state, own.from, own.to);
+    if (items.length > 1) break;
     if (!list) return null;
-    items = listElements(state, list[0] + 1, list[1]);
+    const range = listRange(state, list[0], list[1], at);
+    items = range ? listElements(state, ...range) : [];
     at = list[0];
   }
   // The last element starting at or before the caret (the one before a comma it follows).

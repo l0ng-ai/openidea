@@ -245,6 +245,12 @@ function isClaimed(e: KeyboardEvent, stroke: string): boolean {
   return false;
 }
 
+/** Whether the target of `e` keeps the keystroke (Vim's Ctrl+W): shortcuts handled outside the dispatcher leave it alone too. */
+export function keyClaimed(e: KeyboardEvent): boolean {
+  const stroke = strokeOf(e);
+  return !!stroke && isClaimed(e, stroke);
+}
+
 type MenuShortcutMatch = (() => void) | "disabled" | "prefix";
 
 interface MenuShortcutScope {
@@ -766,12 +772,16 @@ const NAVIGATION_KEYS: Readonly<Record<string, { key: string; shift: boolean }>>
   "editor.right": { key: "ArrowRight", shift: false },
   "editor.lineStart": { key: "Home", shift: false },
   "editor.lineEnd": { key: "End", shift: false },
+  "editor.pageUp": { key: "PageUp", shift: false },
+  "editor.pageDown": { key: "PageDown", shift: false },
   "editor.upWithSelection": { key: "ArrowUp", shift: true },
   "editor.downWithSelection": { key: "ArrowDown", shift: true },
   "editor.leftWithSelection": { key: "ArrowLeft", shift: true },
   "editor.rightWithSelection": { key: "ArrowRight", shift: true },
   "editor.lineStartWithSelection": { key: "Home", shift: true },
   "editor.lineEndWithSelection": { key: "End", shift: true },
+  "editor.pageUpWithSelection": { key: "PageUp", shift: true },
+  "editor.pageDownWithSelection": { key: "PageDown", shift: true },
 };
 /** The navigation keys the dispatcher sends in place of a caret action's own key. */
 const translatedKeys = new WeakSet<Event>();
@@ -799,6 +809,7 @@ function pressNavigationKey(target: HTMLElement, { key, shift }: { key: string; 
 
 /** A text field's caret moved as its own key would: by a character, or to the start / end of its text. */
 function moveFieldCaret(field: HTMLInputElement | HTMLTextAreaElement, key: string, shift: boolean): boolean {
+  if (key === "PageUp" || key === "PageDown") return false;
   let start: number | null, end: number | null;
   try {
     ({ selectionStart: start, selectionEnd: end } = field);
@@ -885,14 +896,15 @@ function whenContextForKey(e: KeyboardEvent, ctx: ContextKeys): ContextKeys {
   // A dialog beside the workbench (`Dialog`'s `modeless="window"`) opens no popup layer.
   const ownWindow = el?.closest("[data-modeless-window]");
   if (!isPlainTextField(node) && !ctx.popupOpen && !ownWindow && !(editor && ctx.diffEditorFocus)) return ctx;
-  return {
-    ...ctx,
-    editorTextFocus: false,
-    diffEditorFocus: false,
-    embeddedEditorFocus: false,
-    suspendEditorKeys: true,
-  };
+  return { ...ctx, ...NO_EDITOR_FOCUS };
 }
+
+const NO_EDITOR_FOCUS: ContextKeys = {
+  editorTextFocus: false,
+  diffEditorFocus: false,
+  embeddedEditorFocus: false,
+  suspendEditorKeys: true,
+};
 
 /** A previously assigned standalone key keeps its original scope. A copy of a shared key stays local. */
 export function shortcutKeyWhen(
@@ -913,7 +925,21 @@ export function shortcutKeyWhen(
 export function actionForShortcut(id: string, binding?: string): Action | undefined {
   const action = getAction(id);
   if (!action?.sharedKeyWhen) return action;
-  return { ...action, keyWhen: shortcutKeyWhen(action, useKeymap.getState(), binding) };
+  const keyWhen =
+    binding && runsInFocusedEditor(binding)
+      ? action.sharedKeyWhen
+      : shortcutKeyWhen(action, useKeymap.getState(), binding);
+  return { ...action, keyWhen };
+}
+
+/** Whether `binding` now runs an action that needs the focused text editor, such as Delete Line. */
+function runsInFocusedEditor(binding: string): boolean {
+  const ctx = getContext();
+  const elsewhere: ContextKeys = { ...ctx, ...NO_EDITOR_FOCUS, editorFocus: false, textEditorActive: false };
+  return idsForBinding(binding).some((id) => {
+    const action = getAction(id);
+    return !!action && isActionKeyEnabled(action, ctx) && !isActionKeyEnabled(action, elsewhere);
+  });
 }
 
 function actionEnabledForKey(action: NonNullable<ReturnType<typeof getAction>>, e: KeyboardEvent): boolean {
@@ -1038,6 +1064,7 @@ export const FORWARDABLE_ACTIONS: ReadonlySet<string> = new Set([
   "file.save",
   "file.settings",
   "editor.closeTab",
+  "editor.maximizeInSplit",
   "navigate.back",
   "navigate.forward",
   "navigate.lastEditLocation",

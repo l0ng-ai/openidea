@@ -50,6 +50,32 @@ describe("commit message inspections", () => {
     expect(wrapAtMargin(text, text.length, 12)).toEqual({ text: "subject\n\nhello world\nagain", caret: text.length });
     expect(wrapAtMargin("a very long subject line", 5, 5)).toBeNull();
   });
+
+  const typed = (body: string, limit: number) => {
+    let text = "subject\n\n";
+    for (const char of body) {
+      text += char;
+      text = wrapAtMargin(text, text.length, limit)?.text ?? text;
+    }
+    return text.split("\n").slice(2);
+  };
+
+  it("wraps on the word after the margin, not on the space typed there", () => {
+    expect(typed("hello world ", 11)).toEqual(["hello world "]);
+    expect(messageProblems("subject\n\nhello world ", { ...cfg, limitBody: true, bodyLimit: 11 })).toEqual([]);
+    expect(typed("hello world again", 11)).toEqual(["hello world", "again"]);
+  });
+
+  it.each([
+    ["the rows are lost, see #1234 there", 24, ["the rows are", "lost, see #1234 there"]],
+    ["rows are lost as #1234 says", 16, ["rows are", "lost as #1234", "says"]],
+    ["averylongword #1234 is the reason", 15, ["averylongword #1234", "is the reason"]],
+    ["  averylongword #1234 is it", 17, ["  averylongword #1234", "is it"]],
+    ["- averylongword #1234 is it", 17, ["- averylongword #1234", "is it"]],
+    ["averylongword issue #1234 is it", 20, ["averylongword", "issue #1234 is it"]],
+  ])("never wraps right before an issue number while typing %s", (body, limit, lines) => {
+    expect(typed(body, limit)).toEqual(lines);
+  });
 });
 
 describe("issue navigation", () => {

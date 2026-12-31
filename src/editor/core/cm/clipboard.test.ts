@@ -480,6 +480,10 @@ describe("line-wise paste", () => {
   it.each([
     { name: "one line", doc: "one\ntwo\nthree", carets: [1], heads: [4], twice: "one\none\ntwo\nthree" },
     { name: "two lines", doc: "one\ntwo\nthree", carets: [1, 5], heads: [4, 8], twice: null },
+    { name: "a blank second line", doc: "one\n\nthree", carets: [1, 4], heads: [4, 5], twice: null },
+    { name: "an unterminated last line", doc: "one\ntwo\nthree", carets: [1, 9], heads: [4, 13], twice: null },
+    { name: "an empty last line", doc: "one\ntwo\n", carets: [1, 8], heads: [4, 8], twice: null },
+    { name: "an adjacent empty last line", doc: "one\n", carets: [1, 4], heads: [4], twice: null },
   ])("keeps the line breaks when $name is pasted over the lines Copy selected", ({ doc, carets, heads, twice }) => {
     for (const run of [paste, (view: EditorView, text: string) => dispatchPaste(view, text)]) {
       const view = make(doc, carets, [EditorState.allowMultipleSelections.of(true)]);
@@ -492,6 +496,25 @@ describe("line-wise paste", () => {
       run(view, text);
       expect(view.state.doc.toString()).toBe(twice);
     }
+  });
+
+  it("preserves the selected empty last line when pasting the copy from history", () => {
+    const view = make("one\n", [1, 4]);
+    const text = copy(view);
+    recordClipboard("other");
+    const entry = clipboardHistory()[1]!;
+    recordClipboard(entry.text, entry.linewise);
+    dispatchPaste(view, text);
+    expect(view.state.doc.toString()).toBe("one\n");
+  });
+
+  it.each(["target\nnext", "target\n", "one\n"])("keeps the copied blank line when replacing one line in %j", (doc) => {
+    const text = copy(make("one\n\nthree", [1, 4]));
+    const view = make(doc);
+    const end = doc.indexOf("\n") + 1;
+    view.dispatch({ selection: { anchor: 0, head: end } });
+    dispatchPaste(view, text);
+    expect(view.state.doc.toString()).toBe("one\n\n" + doc.slice(end));
   });
 
   it("adds no line break when a copied line replaces part of a line", () => {

@@ -98,6 +98,21 @@ function flattenAnd(state: EditorState, node: SyntaxNode, out: SyntaxNode[]): vo
   out.push(node);
 }
 
+/**
+ * Whether a `not` applies to the first `and` operand of `node`: `not a < b and b < c` is
+ * `(not a < b) and b < c`, but the parser puts the whole `and` expression under the `not`.
+ */
+function firstOperandNegated(node: SyntaxNode): boolean {
+  let parent = node.parent;
+  while (parent?.name === "BinaryExpression" && parent.from === node.from) parent = parent.parent;
+  return parent?.name === "UnaryExpression" && parent.firstChild?.name === "not";
+}
+
+/** `a in b`, `a is b` and their negations. As an operand, one is the start of a longer comparison chain. */
+function isMembershipOrIdentity(node: SyntaxNode): boolean {
+  return node.name === "BinaryExpression" && !!(node.getChild("in") ?? node.getChild("is"));
+}
+
 function segmentText(chain: ComparisonChain, start: number, end: number): string {
   let text = chain.operands[start]!.text;
   for (let i = start; i < end; i++) text += ` ${chain.ops[i]!} ${chain.operands[i + 1]!.text}`;
@@ -200,9 +215,13 @@ function rightSimplifiedMatch(left: ComparisonChain, right: ComparisonChain): Co
   return null;
 }
 
-/** `isRightSimplified(leftExpression, rightExpression) || isLeftSimplified(leftExpression, rightExpression)`. */
+/**
+ * `isRightSimplified(leftExpression, rightExpression) || isLeftSimplified(leftExpression, rightExpression)`,
+ * unless it moves a comparison such as `a in b` from the start of a chain, where it means something else.
+ */
 function matchChains(left: ComparisonChain, right: ComparisonChain): ComparisonChain | null {
-  return rightSimplifiedMatch(left, right) ?? leftSimplifiedMatch(left, right);
+  const merged = rightSimplifiedMatch(left, right) ?? leftSimplifiedMatch(left, right);
+  return merged?.operands.slice(1).some((operand) => isMembershipOrIdentity(operand.node)) ? null : merged;
 }
 
 function hasConstantInMiddle(chain: ComparisonChain): boolean {
@@ -228,7 +247,8 @@ function findingForAnd(state: EditorState, node: SyntaxNode, ignoreConstant: boo
   if (unsupportedChain(state, node)) return null;
   const conjuncts: SyntaxNode[] = [];
   flattenAnd(state, node, conjuncts);
-  if (conjuncts.length < 2) return null;
+  const first = firstOperandNegated(node) ? 1 : 0;
+  if (conjuncts.length - first < 2) return null;
   const leftComparison = comparisonChain(state, conjuncts[conjuncts.length - 2]!);
   const rightComparison = comparisonChain(state, conjuncts[conjuncts.length - 1]!);
   if (!leftComparison || !rightComparison) return null;
@@ -236,7 +256,7 @@ function findingForAnd(state: EditorState, node: SyntaxNode, ignoreConstant: boo
   if (!merged) return null;
   let start = conjuncts.length - 2;
   // Flatten a longer `and` chain when the comparison before the matched pair continues it.
-  while (start > 0) {
+  while (start > first) {
     const before = comparisonChain(state, conjuncts[start - 1]!);
     if (!before) break;
     const combined = matchChains(before, merged);

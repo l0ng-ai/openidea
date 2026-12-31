@@ -45,23 +45,42 @@
   user-select: none;
   cursor: grab;
 }
-.headerDrag[data-movable] {
-  opacity: 0.45;
+.columnDragging,
+.columnDragging * {
   cursor: grabbing;
+  user-select: none;
 }
-/* The column being dragged over shows where it lands: an accent line on its leading edge. */
-.headerDrop[data-movable],
-.headerDrop[data-movable] * {
-  cursor: grabbing;
+.columnDragging .rowNumber {
+  z-index: 3;
 }
-.headerDrop::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 2px;
-  background: var(--accent);
+.columnDragging .headerCell,
+.columnDragging .cell {
+  transition: transform var(--dur-fast) var(--ease);
+}
+.columnLeft {
+  transform: translateX(calc(-1 * var(--column-width)));
+}
+.columnRight {
+  transform: translateX(var(--column-width));
+}
+/* Lift the real cells so selection, formatting and virtualization stay in sync. */
+.columnDragging .columnLifted {
+  z-index: 2;
+  transform: translate3d(var(--column-offset, 0px), 0, 0);
+  transition: none;
+  box-shadow:
+    -5px 0 8px -5px var(--border-button),
+    5px 0 8px -5px var(--border-button);
+}
+.headerCell.columnLifted {
+  background: var(--bg-hover);
+  box-shadow: inset 0 -2px var(--accent);
+}
+:where(.cell.columnLifted) {
+  background: var(--bg-editor);
+}
+:where(.rowStripe, .rowCurrent) :where(.cell.columnLifted) {
+  background: var(--bg-current-line);
 }
 
 .sortable:hover {
@@ -350,6 +369,10 @@
   color: var(--fg-secondary);
   white-space: nowrap;
 }
+.unusedKey {
+  color: var(--fg-faint);
+  text-decoration: line-through;
+}
 .treeError {
   color: var(--danger);
 }
@@ -369,6 +392,10 @@
   border-radius: 50%;
   background: var(--db-connected);
   border: 0.5px solid var(--db-connected-ring);
+}
+.treeWarning {
+  display: inline-flex;
+  flex: none;
 }
 /* The schema count of a data source (IDEA draws it in a small frame). */
 .treeBadge {
@@ -427,7 +454,7 @@
 }
 .textTool {
   flex: none;
-  height: 20px;
+  height: var(--size-icon-button-small);
   padding: 0 3px;
   border-radius: var(--radius-small);
   font-size: var(--fs-small);
@@ -453,7 +480,7 @@
   flex-direction: column;
 }
 .dbToolbar {
-  composes: toolWindowActions from "../../ui/Toolbar.module.css";
+  composes: toolWindowActions toolWindowToolbar from "../../ui/Toolbar.module.css";
   min-height: 32px;
   flex: none;
   display: flex;
@@ -466,11 +493,23 @@
   min-width: var(--size-icon-button-small);
   height: var(--size-icon-button-small);
 }
+/* Plugin buttons need the room of the group spacing to stay on the first row at the default width. */
+.dbToolbarWithPlugins {
+  composes: dbToolbar;
+  composes: toolWindowToolbarTight from "../../ui/Toolbar.module.css";
+}
+.dbToolbarPlugins {
+  display: flex;
+  gap: inherit;
+}
+.dbToolbarPlugins:empty {
+  display: none;
+}
 .dbToolbarSep {
   flex: none;
   width: 1px;
-  height: 16px;
-  margin: 0 4px;
+  height: var(--toolbar-separator-size, 16px);
+  margin: 0 var(--toolbar-separator-margin, 4px);
   background: var(--border);
 }
 .treeHost {
@@ -498,6 +537,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.leftOutLabel {
+  composes: nodeLabel;
+  color: var(--fg-muted);
+}
+.boldLabel {
+  composes: nodeLabel;
+  font-weight: 600;
 }
 .sourceFolderDrop {
   background: var(--accent-soft);
@@ -969,8 +1016,8 @@
 /* The range the console's next run would submit (DataGrip's current-statement border). */
 :global(.cm-openidea-db-preview) {
   box-sizing: border-box;
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--bg-sql-statement, var(--accent)) 8%, transparent);
+  border: 1px solid var(--border-sql-statement, var(--accent));
   border-radius: 3px;
 }
 :global(.cm-openidea-db-elapsed) {
@@ -1086,6 +1133,24 @@
   max-height: 120px;
   overflow-y: auto;
   overflow-wrap: anywhere;
+}
+.virtualKeyForm {
+  display: grid;
+  grid-template-columns: minmax(0, 30%) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+.virtualKeyTable {
+  overflow-wrap: anywhere;
+}
+.virtualKeyPairs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+}
+.virtualKeyPair {
+  display: contents;
 }
 .formLabelLeft {
   color: var(--fg-secondary);
@@ -1337,6 +1402,11 @@
   justify-content: flex-start;
 }
 
+/* Allow room for all three groups. The popup shrinks and scrolls in smaller windows. */
+.extractorList.extractorList {
+  max-height: calc(16 * var(--h-list-row));
+}
+
 /* Result views: grid + Record / Value / Aggregates panel. */
 .dataView {
   display: flex;
@@ -1362,10 +1432,18 @@
 .headerFilterOn {
   color: var(--accent);
 }
+/* A status bar item without an action: a BarButton's text. */
+.gridPosition {
+  padding: 0 4px;
+  color: var(--fg-secondary);
+  font-size: var(--fs-chrome);
+  white-space: pre;
+}
 .filterPill {
   position: absolute;
   right: 12px;
-  bottom: 12px;
+  /* Above the floating pager, where there is one. */
+  bottom: calc(12px + var(--grid-end-room, 0px));
   display: flex;
   gap: var(--space-2);
   align-items: center;
@@ -1931,6 +2009,7 @@
 
 /* The grid beside the Record / Value / Aggregates panel, under its search bar. */
 .dataMain {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -1970,12 +2049,16 @@
   background: var(--bg-text-search-result-current);
 }
 
-.pagerDock {
-  flex: none;
+/* IDEA's floating pager: over the bottom of the grid, which leaves room for it after its last row
+   (`useFloatingPager`). Above the grid's header, which a very short grid would otherwise draw over it. */
+.pagerFloat {
+  position: absolute;
+  inset: auto 0 var(--space-3);
+  z-index: 2;
   display: flex;
   justify-content: center;
-  padding: var(--space-1) var(--space-2) var(--space-2);
-  background: var(--bg-editor);
+  padding: 0 var(--space-2);
+  pointer-events: none;
 }
 .resultPager {
   display: flex;
@@ -1992,6 +2075,7 @@
   font-size: var(--fs-small);
   box-shadow: var(--shadow-popup, none);
   white-space: nowrap;
+  pointer-events: auto;
 }
 .resultPagerRange {
   padding: 0 6px;

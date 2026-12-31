@@ -445,12 +445,14 @@ impl ClientHandler {
             return;
         }
         let mut params = params;
-        crate::virtual_doc::normalize_uris(&mut params);
         // One malformed diagnostic must not take the others of the file with it.
         let raw = params.get_mut("diagnostics").map(Value::take);
         if let Some(fields) = params.as_object_mut() {
             fields.insert("diagnostics".into(), json!([]));
         }
+        // Normalize the remaining fields (the document URI and the like) only: the diagnostics
+        // were taken out, and `lenient_diagnostics` normalizes each of them once.
+        crate::virtual_doc::normalize_uris(&mut params);
         let mut params: lsp::PublishDiagnosticsParams = match serde_json::from_value(params) {
             Ok(p) => p,
             Err(e) => {
@@ -520,11 +522,58 @@ impl ClientHandler {
                 &mut params.diagnostics,
             );
         }
+        let publish_seq = self.server.next_publish_seq(&path);
+        if crate::pydantic_field::has_candidates(&self.server.name, &params.diagnostics) {
+            let doc_text = mgr
+                .text_for_path(&path)
+                .or_else(|| std::fs::read_to_string(&path).ok().map(|t| Arc::new(crate::text::DocText::new(&t))));
+            let run = self.server.initialized_gen(self.generation);
+            let can_def = run.as_ref().is_some_and(|r| r.caps.read().has("definitionProvider"));
+            if let Some(pending) = crate::pydantic_field::begin_sanitize(
+                &self.server.name,
+                &path,
+                &params.uri,
+                doc_text,
+                enc,
+                can_def,
+                &mut params.diagnostics,
+            ) && let Some(run) = run
+            {
+                let (weak, server, generation) = (self.mgr.clone(), self.server.clone(), self.generation);
+                let mut diagnostics = params.diagnostics;
+                mgr.runtime.spawn(async move {
+                    let Some(mgr) = weak.upgrade() else { return };
+                    crate::pydantic_field::finish_sanitize(&mgr, &server, &run, pending, &mut diagnostics).await;
+                    if !server.is_latest_publish_seq(&path, publish_seq) {
+                        return;
+                    }
+                    if server.external_diagnostics.load(std::sync::atomic::Ordering::Acquire)
+                        && !mgr.docs.lock().values().any(|d| d.path == path)
+                    {
+                        return;
+                    }
+                    let handler = ClientHandler::new(Arc::downgrade(&mgr), server, generation);
+                    handler.finish_publish_diagnostics(&mgr, path, diagnostics, obsolete, enc);
+                });
+                return;
+            }
+        }
+        self.finish_publish_diagnostics(mgr, path, params.diagnostics, obsolete, enc);
+    }
+
+    fn finish_publish_diagnostics(
+        &self,
+        mgr: &LspManager,
+        path: PathBuf,
+        diagnostics: Vec<lsp::Diagnostic>,
+        obsolete: bool,
+        enc: Encoding,
+    ) {
         let Some(shown) = self.server.with_live_generation(self.generation, |_| {
             if obsolete {
-                self.server.set_obsolete_diagnostics(path.clone(), params.diagnostics)
+                self.server.set_obsolete_diagnostics(path.clone(), diagnostics)
             } else {
-                self.server.set_diagnostics(path.clone(), params.diagnostics)
+                self.server.set_diagnostics(path.clone(), diagnostics)
             }
         }) else {
             return;
@@ -1308,5 +1357,73 @@ mod tests {
         assert!(!server.is_loading());
         // A status event may be published, but no task events.
         assert!(server.progress.lock().is_empty());
+    }
+
+    #[test]
+    fn lenient_diagnostics_normalizes_uris_in_related_information() {
+        let uri = "file:///C:/项目/my app/a.py";
+        let encoded = "file:///C:/%E9%A1%B9%E7%9B%AE/my%20app/a.py";
+        let range = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } });
+        let items = json!([{
+            "range": range,
+            "message": "x",
+            "relatedInformation": [{
+                "location": { "uri": uri, "range": range },
+                "message": "see",
+            }],
+        }]);
+        let parsed = lenient_diagnostics("pyright", items);
+        assert_eq!(parsed.len(), 1);
+        let related = parsed[0].related_information.as_ref().expect("related information is kept");
+        assert_eq!(related.len(), 1);
+        assert_eq!(related[0].location.uri.as_str(), encoded);
+        assert_eq!(related[0].message, "see");
+        assert!(lenient_diagnostics("pyright", Value::Null).is_empty());
+    }
+
+    /// `publish_diagnostics` takes the diagnostics out before normalizing the remaining
+    /// parameters: the top-level `uri` is still escaped, and each diagnostic's own subtree
+    /// (its `relatedInformation` URI here) is escaped once by `lenient_diagnostics`.
+    #[test]
+    fn publish_diagnostics_normalizes_the_uri_and_every_valid_diagnostic() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink: SharedSink = {
+            let events = events.clone();
+            Arc::new(move |event: IdeEvent| events.lock().unwrap().push(event))
+        };
+        let languages = Arc::new(ide_language::LanguageRegistry::from_configs(vec![]));
+        let mgr = LspManager::new(PathBuf::from("/p"), languages, sink);
+        let cfg: ide_language::LanguageServerConfig =
+            toml::from_str("name = \"basedpyright\"\ncommand = \"basedpyright\"").unwrap();
+        let server = Arc::new(crate::server::Server::new(cfg, PathBuf::from("/p"), LanguageId::new("python")));
+        let generation = server.begin_start().unwrap();
+        let handler = ClientHandler::new(Arc::downgrade(&mgr), server, generation);
+        let uri = "file:///C:/项目/my app/a.py";
+        let range = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } });
+        handler.on_notification(
+            "textDocument/publishDiagnostics",
+            json!({
+                "uri": uri,
+                "diagnostics": [
+                    {
+                        "range": range,
+                        "message": "kept",
+                        "relatedInformation": [{
+                            "location": { "uri": uri, "range": range },
+                            "message": "see",
+                        }],
+                    },
+                    { "message": "malformed: no range" },
+                ],
+            }),
+        );
+        let events = events.lock().unwrap();
+        let Some(IdeEvent::Diagnostics { path, items, .. }) = events.first() else {
+            panic!("expected a diagnostics event, got {events:?}");
+        };
+        let expected = crate::uri::uri_to_path("file:///C:/%E9%A1%B9%E7%9B%AE/my%20app/a.py").unwrap();
+        assert_eq!(*path, expected);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].message, "kept");
     }
 }

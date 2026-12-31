@@ -3,8 +3,9 @@
 use ide_core::{CancellationToken, IdeResult, error::ErrorKind};
 use ide_db::{
     CellValue, DataSource, DbDriver, DbKeyKind, DbManager, DbOptions, DbProperty, DbRowEdit, DbSchemaSelection,
-    DbTableKind, DbVisibilityChange, QueryResult, SortKey,
+    DbTableKind, DbTransactionOutcome, DbVirtualForeignKey, DbVisibilityChange, QueryResult, SortKey,
 };
+use sqlx::{ConnectOptions as _, Connection as _};
 use std::time::Duration;
 
 async fn setup() -> (tempfile::TempDir, DbManager) {
@@ -283,6 +284,32 @@ async fn count(db: &DbManager) -> String {
 }
 
 #[tokio::test]
+async fn commit_without_an_open_manual_transaction_reports_no_transaction() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    db.set_manual_commit("s1", true).await?;
+    assert_eq!(db.finish_transaction("s1", true).await?, DbTransactionOutcome::NoTransaction);
+    Ok(())
+}
+
+#[tokio::test]
+async fn commit_in_auto_mode_reports_no_transaction() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    assert_eq!(db.finish_transaction("s1", true).await?, DbTransactionOutcome::NoTransaction);
+    Ok(())
+}
+
+#[tokio::test]
+async fn commit_after_insert_reports_committed() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    db.set_manual_commit("s1", true).await?;
+    db.execute("s1", "INSERT INTO users (name) VALUES ('dee')", 1, &CancellationToken::new()).await?;
+    assert_eq!(db.finish_transaction("s1", true).await?, DbTransactionOutcome::Committed);
+    db.set_manual_commit("s1", false).await?;
+    assert_eq!(count(&db).await, "4");
+    Ok(())
+}
+
+#[tokio::test]
 async fn manual_commit_keeps_a_transaction_until_commit_or_rollback() -> IdeResult<()> {
     let (_tmp, db) = setup().await;
     let c = CancellationToken::new();
@@ -360,6 +387,11 @@ async fn visibility_edits_preserve_the_held_transaction() -> IdeResult<()> {
     )?;
     assert!(db.source("s1")?.introspection.all_schemas);
     assert_eq!(count(&db).await, "4", "the scoped save must keep the live transaction");
+    source = db.source("s1")?;
+    source.virtual_foreign_keys = vec![DbVirtualForeignKey { table: "users".into(), ..Default::default() }];
+    db.save_sources(vec![source.clone()]).await?;
+    assert_eq!(db.source("s1")?.virtual_foreign_keys, source.virtual_foreign_keys);
+    assert_eq!(count(&db).await, "4", "declaring a virtual foreign key must keep the live transaction");
 
     db.reconcile_sources().await;
     let root = tmp.path();
@@ -616,5 +648,48 @@ async fn a_dropped_or_cancelled_read_only_query_leaves_the_pool_writable() -> Id
     }
     let rows = pool.execute("SELECT count(*) FROM users WHERE name LIKE 'after%'", 1, &c).await?.rows;
     assert_eq!(rows, vec![vec![Some("20".into())]]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn lists_the_elements_of_every_table_of_a_schema() -> IdeResult<()> {
+    let (tmp, db) = setup().await;
+    let c = CancellationToken::new();
+    for stmt in [
+        "CREATE TABLE order_items (line INT, order_id INT, user INT REFERENCES Users ON DELETE CASCADE, \
+         PRIMARY KEY (order_id, line))",
+        "CREATE TRIGGER items_added AFTER INSERT ON order_items BEGIN SELECT 1; END",
+    ] {
+        db.execute("s1", stmt, 1, &c).await?;
+    }
+    // A virtual table whose extension isn't loaded here, as sqlite-vec makes them. The new schema version
+    // makes the open connections read the schema again.
+    let raw = sqlx::sqlite::SqliteConnectOptions::new().filename(tmp.path().join("app.db"));
+    let mut raw = raw.pragma("writable_schema", "ON").connect().await.unwrap();
+    let vectors = "INSERT INTO sqlite_master \
+                   VALUES ('table', 'vectors', 'vectors', 0, 'CREATE VIRTUAL TABLE vectors USING vec0(item)'); \
+                   PRAGMA schema_version = 1000";
+    sqlx::raw_sql(vectors).execute(&mut raw).await.unwrap();
+    raw.close().await.unwrap();
+    assert_eq!(
+        crate::common::element_lines(&db.table_elements("s1", "main").await?),
+        [
+            "order_items key (order_id, line)",
+            "order_items index sqlite_autoindex_order_items_1 (order_id, line) unique true Some(Primary)",
+            "order_items foreign key - (user) to Users (id) Some(Cascade)",
+            "order_items trigger items_added after insert",
+            // A rowid key has no index.
+            "users key (id)",
+            "users index users_name (name) unique true None",
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_has_no_server_or_database_objects() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    let objects = db.server_objects("s1").await?;
+    assert_eq!((objects.server, objects.database), (vec![], vec![]));
     Ok(())
 }

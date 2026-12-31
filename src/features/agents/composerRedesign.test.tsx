@@ -332,6 +332,55 @@ describe("Composer expand, raw paste, markdown editing, and selection lines", ()
     expect(textOf(box)).toBe("line 1\nline 2");
   });
 
+  it("resizes the message box from its top grip and clamps the height", () => {
+    const originalInnerHeight = window.innerHeight;
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 1000 });
+    try {
+      renderBox();
+      const handle = screen.getByRole("separator", { name: "Resize input" });
+      const shell = handle.closest("[data-agent-composer]") as HTMLElement;
+
+      fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientY: 300 });
+      fireEvent.pointerMove(handle, { pointerId: 1, clientY: 200 });
+      expect(shell.style.getPropertyValue("--composer-user-height")).toBe("144px");
+      fireEvent.pointerUp(handle, { pointerId: 1, clientY: 200 });
+      expect(shell.style.getPropertyValue("--composer-user-height")).toBe("144px");
+      expect(shell).toHaveAttribute("data-resized");
+
+      // Dragging far up stops at the expanded editor's cap (560px).
+      fireEvent.pointerDown(handle, { button: 0, pointerId: 2, clientY: 300 });
+      fireEvent.pointerMove(handle, { pointerId: 2, clientY: -1000 });
+      expect(shell.style.getPropertyValue("--composer-user-height")).toBe("560px");
+      fireEvent.pointerUp(handle, { pointerId: 2, clientY: -1000 });
+
+      // Dragging far down stops at the field's auto-height minimum (44px).
+      fireEvent.pointerDown(handle, { button: 0, pointerId: 3, clientY: 300 });
+      fireEvent.pointerMove(handle, { pointerId: 3, clientY: 2000 });
+      expect(shell.style.getPropertyValue("--composer-user-height")).toBe("44px");
+      fireEvent.pointerUp(handle, { pointerId: 3, clientY: 2000 });
+      expect(shell.style.getPropertyValue("--composer-user-height")).toBe("44px");
+    } finally {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: originalInnerHeight });
+    }
+  });
+
+  it("adjusts the message box height from the grip keyboard and resets on double-click", () => {
+    renderBox();
+    const handle = screen.getByRole("separator", { name: "Resize input" });
+    const shell = handle.closest("[data-agent-composer]") as HTMLElement;
+
+    fireEvent.keyDown(handle, { key: "ArrowUp" });
+    expect(shell.style.getPropertyValue("--composer-user-height")).toBe("60px");
+    fireEvent.keyDown(handle, { key: "ArrowDown", shiftKey: true });
+    expect(shell.style.getPropertyValue("--composer-user-height")).toBe("44px");
+    fireEvent.keyDown(handle, { key: "ArrowUp", shiftKey: true });
+    expect(shell.style.getPropertyValue("--composer-user-height")).toBe("108px");
+
+    fireEvent.doubleClick(handle);
+    expect(shell.style.getPropertyValue("--composer-user-height")).toBe("");
+    expect(shell).not.toHaveAttribute("data-resized");
+  });
+
   it("bypasses smart paste transformations after Cmd/Ctrl+Shift+V", () => {
     renderBox();
     const box = screen.getByRole("textbox", { name: "Message" });

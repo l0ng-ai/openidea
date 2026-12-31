@@ -577,23 +577,32 @@ export function divisionByZeroFindings(state: EditorState, tree?: Tree): Divisio
   };
   const visit = (node: SyntaxNode) => {
     if (node.name === "BinaryExpression") {
-      const children = childrenOf(node);
-      if (children.length !== 3 || hasError(node)) return;
-      const [dividend, op, divisor] = children;
-      if (op!.name !== "ArithOp") return;
-      const operator = doc.sliceString(op!.from, op!.to);
+      const opNode = node.getChild("ArithOp");
+      if (!opNode) return;
+      const operator = doc.sliceString(opNode.from, opNode.to);
       if (operator !== "/" && operator !== "//" && operator !== "%") return;
-      check(dividend!, divisor!, operator, scopeAt(node), node.from, node.to);
+      const children = childrenOf(node);
+      if (
+        children.length !== 3 ||
+        children[1]!.name !== "ArithOp" ||
+        children[1]!.from !== opNode.from ||
+        children[1]!.to !== opNode.to ||
+        hasError(node)
+      )
+        return;
+      check(children[0]!, children[2]!, operator, scopeAt(node), node.from, node.to);
       return;
     }
     if (node.name === "UpdateStatement") {
+      const opNode = node.getChild("UpdateOp");
+      if (!opNode) return;
+      const op = doc.sliceString(opNode.from, opNode.to);
+      const operator = op === "/=" ? "/" : op === "//=" ? "//" : op === "%=" ? "%" : null;
+      if (!operator) return;
       if (hasError(node)) return;
       const children = childrenOf(node);
       const opAt = children.findIndex((child) => child.name === "UpdateOp");
       if (opAt < 0) return;
-      const op = doc.sliceString(children[opAt]!.from, children[opAt]!.to);
-      const operator = op === "/=" ? "/" : op === "//=" ? "//" : op === "%=" ? "%" : null;
-      if (!operator) return;
       const targets = children.slice(0, opAt);
       const values = children.slice(opAt + 1);
       if (targets.length !== 1 || values.length !== 1) return;

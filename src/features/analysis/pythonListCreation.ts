@@ -57,29 +57,17 @@ interface AppendCall {
   arg: string;
 }
 
-function hasError(node: SyntaxNode): boolean {
-  let error = node.type.isError;
-  if (!error)
-    node.cursor().iterate((n) => {
-      if (n.type.isError) {
-        error = true;
-        return false;
-      }
-      return true;
-    });
-  return error;
-}
-
-function hasComment(node: SyntaxNode): boolean {
-  let found = false;
+function hasErrorOrComment(node: SyntaxNode): boolean {
+  if (node.type.isError || node.name === "Comment") return true;
+  let bad = false;
   node.cursor().iterate((n) => {
-    if (n.name === "Comment") {
-      found = true;
+    if (n.type.isError || n.name === "Comment") {
+      bad = true;
       return false;
     }
     return true;
   });
-  return found;
+  return bad;
 }
 
 function childrenOf(node: SyntaxNode): SyntaxNode[] {
@@ -102,7 +90,6 @@ function bracketed(node: SyntaxNode, open: string, close: string, doc: Text): Sy
 
 /** Existing elements of the list literal, or null when it contains comments or errors. */
 function literalItems(doc: Text, literal: SyntaxNode): string[] | null {
-  if (hasError(literal) || hasComment(literal)) return null;
   const inner = bracketed(literal, "[", "]", doc);
   if (!inner) return null;
   const items: string[] = [];
@@ -137,7 +124,7 @@ function mentions(node: SyntaxNode, name: string, doc: Text): boolean {
 
 /** The single argument of `name.append(arg)` in `statement`, or null when it is something else. */
 function appendCall(doc: Text, statement: SyntaxNode, target: string): AppendCall | null {
-  if (hasError(statement) || hasComment(statement)) return null;
+  if (hasErrorOrComment(statement)) return null;
   const parts = childrenOf(statement);
   if (parts.length !== 1 || parts[0]!.name !== "CallExpression") return null;
   const call = parts[0]!;
@@ -164,12 +151,12 @@ function appendCall(doc: Text, statement: SyntaxNode, target: string): AppendCal
 }
 
 function findingForAssignment(node: SyntaxNode, doc: Text): ListCreationFinding | null {
-  if (hasError(node) || hasComment(node)) return null;
   const parts = childrenOf(node);
   if (parts.length !== 3) return null;
   const [targetNode, op, literal] = parts;
   if (targetNode!.name !== "VariableName" || op!.name !== "AssignOp") return null;
   if (doc.sliceString(op!.from, op!.to) !== "=" || literal!.name !== "ArrayExpression") return null;
+  if (hasErrorOrComment(node)) return null;
   const target = doc.sliceString(targetNode!.from, targetNode!.to);
   const elements = literalItems(doc, literal!);
   if (!elements) return null;

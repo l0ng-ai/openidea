@@ -32,7 +32,16 @@ import {
 import { promptInput } from "@/workbench/inputDialogs";
 import { pickServices } from "./serviceImport";
 import { runWithExecutor } from "./executors";
-import { CATEGORY_ORDER, categoryOf, commandLine, configIcon, KIND_OPTIONS, kindLabel } from "./configs";
+import {
+  CATEGORY_ORDER,
+  categoryOf,
+  commandLine,
+  configIcon,
+  KIND_OPTIONS,
+  kindLabel,
+  moduleSuffixes,
+} from "./configs";
+import { configuredBrowserFor } from "./browserField";
 import { openUrl } from "./navigate";
 import { showApplicationUpdate } from "./applicationUpdate";
 import { isUpdatable } from "./updatePolicies";
@@ -404,22 +413,6 @@ function serviceLoading(s: ServiceSession | undefined): boolean {
 }
 
 /**
- * Labels of one type's configurations: a name used in several modules carries its module directory.
- */
-function configLabels(entries: readonly RunConfig[]): Map<string, string> {
-  const count = new Map<string, number>();
-  for (const c of entries) count.set(c.name, (count.get(c.name) ?? 0) + 1);
-  const labels = new Map<string, string>();
-  for (const c of entries) {
-    const relativeCwd =
-      c.cwd && !c.cwd.startsWith("/") && !c.cwd.startsWith("\\") && !/^[A-Za-z]:/.test(c.cwd) ? c.cwd : null;
-    const module = c.module ?? relativeCwd;
-    labels.set(c.id, (count.get(c.name) ?? 0) > 1 && module ? `${c.name} (${module})` : c.name);
-  }
-  return labels;
-}
-
-/**
  * Groups by configuration type, then by the configurations' folders (first, as in
  * Run/Debug Configurations): only the types added in this window list their
  * configurations, and a configuration removed from the window stays out even
@@ -445,7 +438,7 @@ export function runServiceItems(
     const hiddenIds = new Set(hidden[kind] ?? []);
     const visible = entries.filter((c) => !hiddenIds.has(c.id));
     const ordered = orderServices(visible, order[kind]);
-    const labels = configLabels(visible);
+    const suffix = moduleSuffixes(visible);
     const item = (c: RunConfig): ServiceTreeItem => {
       const s = latest.get(c.id);
       const failed = serviceFailed(s);
@@ -453,7 +446,7 @@ export function runServiceItems(
       const icon = failed ? "error" : serviceDebugger(s) ? "debug" : s && liveServiceSession(s) ? "run" : configIcon(c);
       return {
         key: CONFIG_PREFIX + c.id,
-        label: labels.get(c.id) ?? c.name,
+        label: c.name + suffix(c),
         icon,
         ...(loading ? { loading: true } : {}),
         detail: executionDetail(s),
@@ -673,7 +666,7 @@ async function startAll(kind: string, restart: boolean, folder?: string, debug =
 }
 
 function browserActions(sessions: readonly ServiceSession[]): ServiceItemAction[] {
-  const urls = new Map<string, string>();
+  const urls = new Map<string, { name: string; browser?: string }>();
   for (const s of sessions) {
     if (!liveServiceSession(s)) continue;
     const port = (s.run && isLive(s.run) ? s.run.httpPort : undefined) ?? serviceDebugger(s)?.httpPort;
@@ -682,8 +675,9 @@ function browserActions(sessions: readonly ServiceSession[]): ServiceItemAction[
     const path = (s.run && isLive(s.run) ? s.run.httpPath : undefined) ?? serviceDebugger(s)?.httpPath ?? "";
     const url =
       s.config.kind === "tomcat" ? tomcatBrowserUrl(s.config) : `http://localhost:${port}${path ? `${path}/` : ""}`;
-    urls.set(url, s.config.name);
+    urls.set(url, { name: s.config.name, browser: configuredBrowserFor(s.config) });
   }
+  const launch = (url: string, browser?: string) => void (browser ? openUrl(url, { browser }) : openUrl(url));
   return [
     {
       id: "open-browser",
@@ -691,15 +685,18 @@ function browserActions(sessions: readonly ServiceSession[]): ServiceItemAction[
       icon: "web",
       disabled: !urls.size,
       run: () => {
-        if (urls.size === 1) return void openUrl(urls.keys().next().value!);
+        if (urls.size === 1) {
+          const [url, entry] = urls.entries().next().value!;
+          return launch(url, entry.browser);
+        }
         if (!urls.size) return;
         showContextMenu(
           { x: window.innerWidth / 2, y: window.innerHeight / 2 },
-          [...urls].map(([url, name]) => ({
-            label: `${name} — ${url}`,
+          [...urls].map(([url, entry]) => ({
+            label: `${entry.name} — ${url}`,
             verbatim: true,
             icon: "web",
-            run: () => void openUrl(url),
+            run: () => launch(url, entry.browser),
           })),
         );
       },
@@ -1022,7 +1019,7 @@ function menu(item: ServiceTreeItem): MenuItem[] {
       { label: "Edit Configuration…", icon: "edit", run: () => void executeAction("run.editConfigs", config.id) },
       {
         label: "Jump to Source",
-        icon: "external-link",
+        icon: "edit-source",
         shortcut: "F4",
         disabled: !hasSource(config),
         run: () => void jumpToConfigSource(config),

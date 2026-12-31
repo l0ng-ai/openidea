@@ -36,6 +36,7 @@ import { libraryArchiveRoot } from "@/platform/virtualDocs";
 import { registerProjectViewRoot, type ProjectViewRootContribution } from "@/workbench/contributions";
 import { goModNavigationExtension } from "./goModNavigation";
 import { installJavaRuntimeProvider } from "./javaRuntime";
+import { pageGate } from "@/workbench/mobile/pageGate";
 
 export const EXTERNAL_LIBRARIES_LABEL = "External Libraries";
 
@@ -301,6 +302,8 @@ export function activate(): () => void {
   let request: RequestId | undefined;
   /** The project whose libraries are shown (and `settled`). */
   let shownFor: string | null = null;
+  /** The project they were shown for before the last refresh. */
+  let previousFor: string | null = null;
   const clear = () => {
     useProjectRoots.setState({ librariesListed: false });
     disposeRoot();
@@ -346,19 +349,12 @@ export function activate(): () => void {
     oldReadOnly();
     if (stale) invalidateNavigationProviders();
   };
-  const refresh = () => {
-    const id = ++seq;
-    if (request !== undefined) void commands.cancelRequest(request).catch(() => {});
-    request = undefined;
+  const load = () => {
+    const id = seq;
     const project = useProject.getState().project;
-    if (!project || project.trusted === false || !isTauri()) return clear();
-    // Another project's libraries must not show (or fill in) while this one's are discovered.
-    const previous = shownFor;
-    if (shownFor !== project.root) {
-      clear();
-      shownFor = project.root;
-    }
-    if (!previous) showOpenedLibrary(useEditorRegistry.getState().active?.ctx.path ?? null);
+    if (!project) return;
+    shownFor = project.root;
+    if (!previousFor) showOpenedLibrary(useEditorRegistry.getState().active?.ctx.path ?? null);
     let collected: LibraryGroup[] = [];
     const show = (groups: LibraryGroup[]) => {
       if (id !== seq) return;
@@ -386,6 +382,21 @@ export function activate(): () => void {
       .finally(() => {
         if (request === current) request = undefined;
       });
+  };
+  const gate = pageGate("project", load);
+  const refresh = () => {
+    ++seq;
+    if (request !== undefined) void commands.cancelRequest(request).catch(() => {});
+    request = undefined;
+    const project = useProject.getState().project;
+    if (!project || project.trusted === false || !isTauri()) {
+      gate.cancel();
+      return clear();
+    }
+    previousFor = shownFor;
+    // Another project's libraries must not show (or fill in) while this one's are discovered.
+    if (shownFor !== project.root) clear();
+    gate.request();
   };
   const showOpenedLibrary = (path: string | null, force = false) => {
     if (!path || !shownFor) return;

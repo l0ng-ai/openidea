@@ -13,6 +13,7 @@ import { useProject } from "@/platform/project";
 import { CELL_PREVIEW_LIMIT, cellPreview } from "./cellPreview";
 import { exportData } from "./export";
 import { installCellActions } from "./cellActions";
+import { mockGridClipboard } from "./gridClipboardTestUtils";
 import { installValueEditorActions } from "./valueEditorActions";
 
 let disposeCellActions: () => void;
@@ -27,12 +28,7 @@ beforeEach(() => {
 });
 afterEach(() => disposeCellActions());
 
-const { measure, hitElement } = vi.hoisted(() => {
-  const hitElement = { current: null as Element | null };
-  // The header drag reads the element under the cursor off the document.
-  document.elementFromPoint = () => hitElement.current;
-  return { measure: vi.fn(), hitElement };
-});
+const { measure } = vi.hoisted(() => ({ measure: vi.fn() }));
 
 vi.mock("@tanstack/react-virtual", async () => {
   const { useMemo } = await import("react");
@@ -139,18 +135,51 @@ describe("database grid", () => {
       />,
     );
     const headers = screen.getAllByRole("columnheader");
-    // The drag is plain mouse tracking: press a header, move onto another, release there.
-    fireEvent.mouseDown(headers[2]!, { button: 0, clientX: 200, clientY: 10 });
-    hitElement.current = headers[0]!;
-    act(() => {
-      fireEvent.pointerMove(window, { clientX: 10, clientY: 10 });
-    });
-    expect(screen.getAllByRole("columnheader")[0]!.className).toContain("headerDrop");
-    act(() => {
-      fireEvent.pointerUp(window);
-    });
-    expect(onMoveColumn).toHaveBeenCalledWith(2, 0);
+    const grid = screen.getByRole("grid");
+    vi.spyOn(grid, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 500, 120));
+    fireEvent.mouseDown(headers[2]!, { button: 0, clientX: 240, clientY: 10 });
+    fireEvent.pointerMove(window, { clientX: 64, clientY: 10 });
+    expect(headers[2]!.className).toContain("columnLifted");
+    expect(screen.getAllByRole("gridcell")[2]!.className).toContain("columnLifted");
+    expect(headers[0]!.className).toContain("columnRight");
+    expect(onMoveColumn).not.toHaveBeenCalled();
+    fireEvent.pointerUp(window, { clientX: 64, clientY: 10 });
+    expect(onMoveColumn).toHaveBeenCalledExactlyOnceWith(2, 0);
+    expect(headers[2]!.className).not.toContain("columnLifted");
   });
+  it.each(["escape", "pointercancel", "blur", "outside", "back"])(
+    "cancels a column drag without sorting (%s)",
+    (reason) => {
+      const onMoveColumn = vi.fn();
+      const onSort = vi.fn();
+      render(
+        <Grid
+          columns={[
+            { name: "a", type: "text" },
+            { name: "b", type: "text" },
+          ]}
+          rowCount={1}
+          value={() => "x"}
+          onMoveColumn={onMoveColumn}
+          onSort={onSort}
+        />,
+      );
+      const grid = screen.getByRole("grid");
+      vi.spyOn(grid, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 500, 120));
+      const header = screen.getAllByRole("columnheader")[0]!;
+      fireEvent.mouseDown(header, { button: 0, clientX: 60, clientY: 10 });
+      fireEvent.pointerMove(window, { clientX: 170, clientY: 10 });
+      expect(header.className).toContain("columnLifted");
+      if (reason === "escape") fireEvent.keyDown(window, { key: "Escape" });
+      if (reason === "pointercancel") fireEvent.pointerCancel(window);
+      if (reason === "blur") fireEvent.blur(window);
+      fireEvent.pointerUp(window, { clientX: reason === "back" ? 60 : 170, clientY: reason === "outside" ? 200 : 10 });
+      expect(onMoveColumn).not.toHaveBeenCalled();
+      expect(onSort).not.toHaveBeenCalled();
+      expect(grid.style.getPropertyValue("--column-offset")).toBe("");
+      expect(header.className).not.toContain("columnLifted");
+    },
+  );
   it("sorts the column when the header is pressed and released without moving", () => {
     const onSort = vi.fn();
     render(
@@ -164,7 +193,6 @@ describe("database grid", () => {
     );
     const header = screen.getByRole("columnheader");
     fireEvent.mouseDown(header, { button: 0 });
-    // hitElement stays null: the pointer never moved onto another header.
     act(() => {
       fireEvent.pointerUp(window);
     });
@@ -340,6 +368,272 @@ describe("database grid", () => {
       [1, 1, status],
     ]);
   });
+  it.each(["csv", "tsv", "json", "markdown", "html", "onerow", "sql"] as const)(
+    "keeps the original rectangle between data grids when copying as %s",
+    async (format) => {
+      const { writeText, clipboardData } = mockGridClipboard();
+      const columns = [
+        { name: "a", type: "text" },
+        { name: "b", type: "text" },
+      ];
+      const rows = [
+        [null, ""],
+        ["a\tb", "c\nd"],
+      ];
+      const onPasteRows = vi.fn();
+      render(
+        <>
+          <DataView
+            columns={columns}
+            rowCount={2}
+            value={(r, c) => rows[r]![c]!}
+            panel={null}
+            onPanelChange={() => {}}
+            extractor={{
+              value: format,
+              onChange: () => {},
+              // The second row is a pending insert, absent from the exported page.
+              table: () => ({ columns, rows: rows.slice(0, 1), table: "items", driver: "sqlite" }),
+            }}
+          />
+          <Grid columns={columns} rowCount={1} value={() => null} editable onEdit={vi.fn()} onPasteRows={onPasteRows} />
+        </>,
+      );
+      const [source, target] = screen.getAllByRole("grid");
+      const cells = within(source!).getAllByRole("gridcell");
+      fireEvent.mouseDown(cells[0]!, { button: 0 });
+      fireEvent.mouseEnter(cells[3]!);
+      fireEvent.mouseUp(window);
+      await act(async () => {
+        fireEvent.keyDown(source!, { key: "c", ctrlKey: true });
+      });
+      const text = writeText.mock.lastCall![0] as string;
+      if (format === "sql") expect(text).toContain("a\tb");
+      if (format === "json") expect(JSON.parse(text)).toHaveLength(2);
+      fireEvent.mouseDown(within(target!).getAllByRole("gridcell")[0]!, { button: 0 });
+      fireEvent.mouseUp(window);
+      fireEvent.paste(target!, { clipboardData });
+      expect(onPasteRows).toHaveBeenCalledWith(0, [
+        { row: 0, values: rows[0] },
+        { row: 1, values: rows[1] },
+      ]);
+    },
+  );
+
+  it("rejects an oversized paste before changing any cells", () => {
+    const onPasteRows = vi.fn();
+    const message = vi.spyOn(console, "info").mockImplementation(() => {});
+    render(
+      <Grid
+        columns={[
+          { name: "a", type: "text" },
+          { name: "b", type: "text" },
+        ]}
+        rowCount={1}
+        value={() => null}
+        editable
+        onEdit={vi.fn()}
+        onPasteRows={onPasteRows}
+      />,
+    );
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[1]!, { button: 0 });
+    fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => "a\tb\nc\td" } });
+    expect(onPasteRows).not.toHaveBeenCalled();
+    expect(message).toHaveBeenCalledWith(expect.stringContaining("Not enough columns"));
+    message.mockRestore();
+  });
+
+  it("pastes through the grid context menu", async () => {
+    const readText = vi.fn().mockResolvedValue("left\tright");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText } });
+    const onPasteRows = vi.fn();
+    render(
+      <>
+        <ContextMenuHost />
+        <Grid
+          columns={[
+            { name: "a", type: "text" },
+            { name: "b", type: "text" },
+          ]}
+          rowCount={1}
+          value={() => null}
+          editable
+          onEdit={vi.fn()}
+          onPasteRows={onPasteRows}
+        />
+      </>,
+    );
+    const cell = screen.getAllByRole("gridcell")[0]!;
+    fireEvent.mouseDown(cell, { button: 2 });
+    fireEvent.contextMenu(cell, { clientX: 5, clientY: 5 });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("menuitem", { name: /^Paste/ }));
+    });
+    expect(onPasteRows).toHaveBeenCalledWith(0, [{ row: 0, values: ["left", "right"] }]);
+  });
+
+  it.each(["North, East", "", null])("fills the entire mouse selection from one copied cell (%j)", async (value) => {
+    const { clipboardData } = mockGridClipboard();
+    const onPasteRows = vi.fn();
+    render(
+      <Grid
+        columns={["a", "b", "c"].map((name) => ({ name, type: "text" }))}
+        rowCount={3}
+        value={() => value}
+        editable
+        onEdit={vi.fn()}
+        onPasteRows={onPasteRows}
+      />,
+    );
+    const grid = screen.getByRole("grid");
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[0]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    await act(async () => fireEvent.keyDown(grid, { key: "c", ctrlKey: true }));
+    fireEvent.mouseDown(cells[8]!, { button: 0 });
+    fireEvent.mouseEnter(cells[3]!);
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData });
+    expect(onPasteRows).toHaveBeenCalledExactlyOnceWith(0, [
+      { row: 1, values: [value, value, value] },
+      { row: 2, values: [value, value, value] },
+    ]);
+    expect(cells.filter((cell) => cell.getAttribute("aria-selected") === "true")).toHaveLength(6);
+  });
+
+  it("pastes a copied rectangle once at the top left of a larger selection", async () => {
+    const { clipboardData } = mockGridClipboard();
+    const onPasteRows = vi.fn();
+    render(
+      <Grid
+        columns={["a", "b", "c"].map((name) => ({ name, type: "text" }))}
+        rowCount={4}
+        value={(r, c) => String(r * 3 + c)}
+        editable
+        onEdit={vi.fn()}
+        onPasteRows={onPasteRows}
+      />,
+    );
+    const grid = screen.getByRole("grid");
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[0]!, { button: 0 });
+    fireEvent.mouseEnter(cells[4]!);
+    fireEvent.mouseUp(window);
+    await act(async () => fireEvent.keyDown(grid, { key: "c", ctrlKey: true }));
+    fireEvent.mouseDown(cells[11]!, { button: 0 });
+    fireEvent.mouseEnter(cells[6]!);
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData });
+    expect(onPasteRows).toHaveBeenCalledExactlyOnceWith(0, [
+      { row: 2, values: ["0", "1"] },
+      { row: 3, values: ["3", "4"] },
+    ]);
+  });
+
+  it("fills only selected non-deleted rows from the paste menu", async () => {
+    const readText = vi.fn().mockResolvedValue("same");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText } });
+    const onPasteRows = vi.fn();
+    render(
+      <>
+        <ContextMenuHost />
+        <Grid
+          columns={["a", "b"].map((name) => ({ name, type: "text" }))}
+          rowCount={4}
+          value={() => null}
+          editable
+          onEdit={vi.fn()}
+          rowState={(row) => (row === 1 ? "deleted" : null)}
+          onPasteRows={onPasteRows}
+        />
+      </>,
+    );
+    const rows = screen.getAllByRole("row").slice(1);
+    for (const row of [0, 1, 3]) {
+      fireEvent.mouseDown(rows[row]!.firstElementChild!, { button: 0, metaKey: row !== 0 });
+      fireEvent.mouseUp(window);
+    }
+    fireEvent.contextMenu(screen.getByRole("grid"), { clientX: 5, clientY: 5 });
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: /^Paste/ })));
+    expect(onPasteRows).toHaveBeenCalledExactlyOnceWith(0, [
+      { row: 0, values: ["same", "same"] },
+      { row: 3, values: ["same", "same"] },
+    ]);
+  });
+
+  it("keeps a copied TSV column of comma-containing values in one column", () => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const onPasteRows = vi.fn();
+    render(
+      <Grid
+        columns={[
+          { name: "region", type: "text" },
+          { name: "status", type: "text" },
+        ]}
+        rowCount={2}
+        value={(row) => (row === 0 ? "North, East" : "South, West")}
+        editable
+        onEdit={vi.fn()}
+        onPasteRows={onPasteRows}
+      />,
+    );
+    const cells = screen.getAllByRole("gridcell");
+    const grid = screen.getByRole("grid");
+    fireEvent.mouseDown(cells[0]!, { button: 0 });
+    fireEvent.mouseEnter(cells[2]!);
+    fireEvent.mouseUp(window);
+    fireEvent.keyDown(grid, { key: "c", ctrlKey: true });
+    fireEvent.paste(grid, { clipboardData: { getData: () => writeText.mock.calls[0]![0] } });
+    expect(onPasteRows).toHaveBeenCalledWith(0, [
+      { row: 0, values: ["North, East"] },
+      { row: 1, values: ["South, West"] },
+    ]);
+  });
+
+  it("does not reuse a previous NULL when external text matches a grid copy", async () => {
+    const { writeText } = mockGridClipboard();
+    const onPasteRows = vi.fn();
+    render(
+      <Grid
+        columns={[{ name: "a", type: "text" }]}
+        rowCount={1}
+        value={() => null}
+        editable
+        onEdit={vi.fn()}
+        onPasteRows={onPasteRows}
+      />,
+    );
+    fireEvent.mouseDown(screen.getByRole("gridcell"), { button: 0 });
+    fireEvent.mouseUp(window);
+    const grid = screen.getByRole("grid");
+    await act(async () => fireEvent.keyDown(grid, { key: "c", ctrlKey: true }));
+    expect(writeText).toHaveBeenCalledWith('""');
+    await act(async () => fireEvent.paste(grid, { clipboardData: { getData: () => '""' } }));
+    expect(onPasteRows).toHaveBeenCalledWith(0, [{ row: 0, values: [""] }]);
+  });
+
+  it("does not reload a truncated cell with a pending NULL", async () => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const loadFull = vi.fn().mockResolvedValue(["original"]);
+    render(
+      <Grid
+        columns={[{ name: "a", type: "text" }]}
+        rowCount={1}
+        value={() => null}
+        truncated={() => 9999}
+        isModified={() => true}
+        loadFull={loadFull}
+      />,
+    );
+    fireEvent.mouseDown(screen.getByRole("gridcell"), { button: 0 });
+    fireEvent.mouseUp(window);
+    await act(async () => fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true }));
+    expect(loadFull).not.toHaveBeenCalled();
+    expect(writeText).toHaveBeenCalledWith('""');
+  });
+
   it("keeps comma-containing values intact in plain text and TSV pastes", () => {
     const onEdit = vi.fn();
     render(
@@ -1070,6 +1364,33 @@ describe("boolean cells (issue #2331, phase 1)", () => {
     expect(onEdit.mock.calls).toEqual([[0, 0, "t"]]);
   });
 
+  it("edits a PostgreSQL timestamp as shown and writes it as the server spells it", () => {
+    const onEdit = vi.fn();
+    render(
+      <Grid
+        columns={[{ name: "created_at", type: "timestamp with time zone" }]}
+        rowCount={2}
+        // The second one is how older CockroachDB servers send it.
+        value={(r) => ["2026-12-30 16:16:42.05828+00", "2026-12-30 16:16:42+00:00"][r]!}
+        editable
+        onEdit={onEdit}
+        driver="postgres"
+      />,
+    );
+    const edit = (row: number, text?: string) => {
+      fireEvent.doubleClick(screen.getAllByRole("gridcell")[row]!);
+      const editor = screen.getByRole("textbox") as HTMLInputElement;
+      const opened = editor.value;
+      if (text !== undefined) fireEvent.change(editor, { target: { value: text } });
+      fireEvent.keyDown(editor, { key: "Enter" });
+      return opened;
+    };
+    expect([edit(0), edit(1)]).toEqual(["2026-12-30 16:16:42.058280 +00:00", "2026-12-30 16:16:42.000000 +00:00"]);
+    expect(onEdit.mock.calls).toEqual([]); // closed as they were: no edit
+    edit(0, "2026-12-30 17:00:00.500000 +00:00");
+    expect(onEdit.mock.calls).toEqual([[0, 0, "2026-12-30 17:00:00.5+00"]]);
+  });
+
   it("finds, lists and edits a PostgreSQL boolean by the text its cell shows", () => {
     const onEdit = vi.fn();
     render(
@@ -1266,7 +1587,7 @@ describe("Set NULL / Set DEFAULT (issue #2331, phase 1)", () => {
     expect(isActionEnabled(action, source)).toBe(false);
   });
 
-  it("sets NULL on the selection from the context menu and ⌘⌫, skipping NOT NULL columns", async () => {
+  it("sets NULL on the selection from the context menu and ⌥⌘N, skipping NOT NULL columns", async () => {
     const onEdit = vi.fn();
     render(
       <>
@@ -1276,7 +1597,10 @@ describe("Set NULL / Set DEFAULT (issue #2331, phase 1)", () => {
     );
     const cells = screen.getAllByRole("gridcell");
     fireEvent.mouseDown(cells[0]!, { button: 0 });
+    // ⌘⌫ is Delete Rows in the table editor, not Set NULL.
     fireEvent.keyDown(screen.getByRole("grid"), { key: "Backspace", metaKey: true });
+    expect(onEdit).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "n", code: "KeyN", metaKey: true, altKey: true });
     expect(onEdit).toHaveBeenCalledTimes(1); // only column a; b is NOT NULL
     expect(onEdit).toHaveBeenCalledWith(0, 0, null);
 
@@ -1303,7 +1627,12 @@ describe("Set NULL / Set DEFAULT (issue #2331, phase 1)", () => {
     const onEdit = vi.fn();
     render(<Grid columns={[columns[0]!]} rowCount={3} value={() => "old"} editable onEdit={onEdit} />);
     selectSeparateRows();
-    fireEvent.keyDown(screen.getByRole("grid"), { key: "Backspace", metaKey: true, shiftKey });
+    fireEvent.keyDown(
+      screen.getByRole("grid"),
+      shiftKey
+        ? { key: "Backspace", metaKey: true, shiftKey }
+        : { key: "n", code: "KeyN", metaKey: true, altKey: true },
+    );
     expect(onEdit.mock.calls).toEqual([
       [0, 0, value],
       [2, 0, value],
@@ -1315,7 +1644,7 @@ describe("Set NULL / Set DEFAULT (issue #2331, phase 1)", () => {
     render(<Grid columns={[columns[0]!, columns[2]!]} rowCount={3} value={() => "old"} editable onEdit={onEdit} />);
     selectSeparateRows();
     fireEvent.keyDown(screen.getByRole("grid"), { key: "ArrowLeft", shiftKey: true });
-    fireEvent.keyDown(screen.getByRole("grid"), { key: "Backspace", metaKey: true });
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "n", code: "KeyN", metaKey: true, altKey: true });
     expect(onEdit.mock.calls).toEqual([
       [0, 0, null],
       [0, 1, null],
@@ -1484,7 +1813,11 @@ describe("cell action routing", () => {
       const cell = screen.getByRole("gridcell");
       fireEvent.mouseDown(cell, { button: 0 });
       const modifiers = preset === "intellij-windows" ? { ctrlKey: true } : { metaKey: true };
-      fireEvent.keyDown(screen.getByRole("grid"), { key: "Backspace", ...modifiers });
+      const setNull =
+        preset === "intellij-macos"
+          ? { key: "n", code: "KeyN", metaKey: true, altKey: true }
+          : { key: "Backspace", ...modifiers };
+      fireEvent.keyDown(screen.getByRole("grid"), setNull);
       expect(onEdit).toHaveBeenLastCalledWith(0, 0, null);
       fireEvent.keyDown(screen.getByRole("grid"), { key: "Backspace", shiftKey: true, ...modifiers });
       expect(onEdit).toHaveBeenLastCalledWith(0, 0, "reset");
@@ -1670,7 +2003,7 @@ describe("the data view's context menu (DataGrip)", () => {
 
     open();
     fireEvent.click(screen.getByRole("menuitem", { name: /Data Extractor/ }));
-    expect(screen.getByRole("menuitemcheckbox", { name: /^CSV/ })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("menuitemcheckbox", { name: /^CSV$/ })).toHaveAttribute("aria-checked", "true");
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /SQL Inserts/ }));
     expect(onExtractor).toHaveBeenCalledWith("sql");
 
@@ -1689,7 +2022,61 @@ describe("the data view's context menu (DataGrip)", () => {
     );
   });
 
-  it("copies the selected whole rows as SQL INSERT / UPDATE / DELETE (#6143)", async () => {
+  it.each([
+    ["sqlUpdates", "UPDATE cities SET city = 'Edited' WHERE id = 2;"],
+    ["sqlDeletes", "DELETE FROM cities WHERE id = 2;"],
+    ["where", "WHERE id = 2 AND city = 'Beijing'"],
+    ["sql", "INSERT INTO cities (id, city) VALUES (1, 'Edited');"],
+  ] as const)("uses the stored row identity for %s with a pending key edit", async (format, expected) => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const keyed = [{ ...columns[0]!, primaryKey: true }, columns[1]!];
+    const table = () => ({ columns: keyed, rows: data, table: "cities", driver: "postgres" as const });
+    render(
+      <DataView
+        columns={keyed}
+        rowCount={2}
+        value={(_, col) => (col ? "Edited" : "1")}
+        panel={null}
+        onPanelChange={() => {}}
+        extractor={{ value: format, onChange: () => {}, table }}
+      />,
+    );
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[2]!, { button: 0 });
+    fireEvent.mouseEnter(cells[3]!);
+    fireEvent.mouseUp(window);
+    await act(async () => fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true }));
+    expect(writeText).toHaveBeenCalledWith(expected);
+  });
+
+  it.each(["where", "sqlUpdates", "sqlDeletes"] as const)(
+    "does not copy %s for uncommitted inserts",
+    async (format) => {
+      const writeText = vi.fn();
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+      const message = vi.spyOn(console, "info").mockImplementation(() => {});
+      const table = () => ({ columns, rows: [], table: "cities", driver: "postgres" as const });
+      render(
+        <DataView
+          columns={columns}
+          rowCount={1}
+          value={value}
+          panel={null}
+          onPanelChange={() => {}}
+          extractor={{ value: format, onChange: () => {}, table }}
+        />,
+      );
+      fireEvent.mouseDown(screen.getAllByRole("gridcell")[0]!, { button: 0 });
+      fireEvent.mouseUp(window);
+      await act(async () => fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true }));
+      expect(writeText).not.toHaveBeenCalled();
+      expect(message).toHaveBeenCalledWith(expect.stringContaining("unsaved new rows"));
+      message.mockRestore();
+    },
+  );
+
+  it("distinguishes selected cells from whole rows in the copy menu (#6143)", async () => {
     const writeText = vi.fn((_text: string) => Promise.resolve());
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     const keyed = [{ ...columns[0]!, primaryKey: true }, columns[1]!];
@@ -1709,15 +2096,23 @@ describe("the data view's context menu (DataGrip)", () => {
     );
     // Only the second row's city cell: the statements still cover its whole row.
     fireEvent.mouseDown(screen.getAllByRole("gridcell")[3]!, { button: 0 });
-    const copyAs = async (entry: string) => {
+    const copyAs = async (entry: string, submenu = true) => {
+      writeText.mockClear();
       fireEvent.contextMenu(screen.getByRole("grid"), { clientX: 5, clientY: 5 });
-      fireEvent.click(screen.getByRole("menuitem", { name: /^Copy as/ }));
+      if (submenu) fireEvent.click(screen.getByRole("menuitem", { name: /^Copy as/ }));
       await act(async () => void fireEvent.click(screen.getByRole("menuitem", { name: new RegExp(`^${entry}`) })));
       return writeText.mock.lastCall?.[0];
     };
     expect(await copyAs("SQL INSERT")).toBe("INSERT INTO cities (id, city) VALUES (2, 'Beijing');");
     expect(await copyAs("SQL UPDATE")).toBe("UPDATE cities SET city = 'Beijing' WHERE id = 2;");
     expect(await copyAs("SQL DELETE")).toBe("DELETE FROM cities WHERE id = 2;");
+    expect(await copyAs("Where Clause")).toBe("WHERE city = 'Beijing'");
+    expect(await copyAs("JSON")).toBe('[\n  {\n    "city": "Beijing"\n  }\n]');
+    expect(await copyAs("Copy with Header", false)).toBe("city\nBeijing");
+    expect(await copyAs("Copy Rows as TSV", false)).toBe("id\tcity\n2\tBeijing");
+    expect(await copyAs("Copy Rows as CSV", false)).toBe("id,city\r\n2,Beijing");
+    expect(await copyAs("TSV with header")).toBe("city\nBeijing");
+    expect(await copyAs("CSV with header")).toBe("city\r\nBeijing");
   });
 
   it.each([
@@ -1845,6 +2240,33 @@ describe("the data view's context menu (DataGrip)", () => {
     expect(writeText).toHaveBeenCalledExactlyOnceWith("WHERE city IN ('Shanghai', 'Beijing')");
   });
 
+  it.each([
+    ["json", '[\n  {\n    "city": "Beijing"\n  }\n]'],
+    ["markdown", "| city |\n| --- |\n| Beijing |"],
+    ["csvHeader", "city\r\nBeijing"],
+    ["tsvHeader", "city\nBeijing"],
+    ["html", "<table>\n<thead><tr><th>city</th></tr></thead>\n<tbody>\n<tr><td>Beijing</td></tr>\n</tbody>\n</table>"],
+  ] as const)("copies only selected cells as %s on Ctrl+C", async (format, expected) => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const table = vi.fn(() => ({ columns, rows: data, table: "cities", driver: "postgres" as const }));
+    render(
+      <DataView
+        columns={columns}
+        rowCount={2}
+        value={value}
+        panel={null}
+        onPanelChange={() => {}}
+        extractor={{ value: format, onChange: () => {}, table }}
+      />,
+    );
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[3]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true });
+    await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith(expected));
+    expect(table).not.toHaveBeenCalled();
+  });
+
   it("keeps non-SQL extractors working from the context menu Copy item", async () => {
     const writeText = vi.fn((_text: string) => Promise.resolve());
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
@@ -1857,7 +2279,6 @@ describe("the data view's context menu (DataGrip)", () => {
           value={value}
           panel={null}
           onPanelChange={() => {}}
-          copyFormat="csv"
           extractor={{ value: "csv", onChange: () => {}, table }}
         />
         <ContextMenuHost />

@@ -480,13 +480,15 @@ async fn copy_file(from: &Path, to: &Path) -> IdeResult<()> {
     Ok(())
 }
 
-async fn set_mtime(path: &str, seconds: u32) {
+/// Sets the time of a file on this machine; when that fails, the file only looks newer.
+pub async fn set_mtime(path: impl AsRef<Path>, seconds: u32) {
+    let path = path.as_ref();
     let result = async {
         let file = tokio::fs::OpenOptions::new().write(true).open(path).await?.into_std().await;
         file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(u64::from(seconds)))
     };
     if let Err(e) = result.await {
-        tracing::debug!("Cannot set the time of {path}: {e}");
+        tracing::debug!("Cannot set the time of {}: {e}", path.display());
     }
 }
 

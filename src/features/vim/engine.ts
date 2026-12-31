@@ -27,7 +27,7 @@ import {
 } from "./conflicts";
 import { useVimMode, type VimModeState } from "./mode";
 import { resolveActionId, type RcCommand, type SetOp } from "./rc";
-import { showVimActionList } from "./ActionList";
+import { showVimActionList } from "./actionListState";
 import {
   defineWindowCommands,
   installWindowKeymaps,

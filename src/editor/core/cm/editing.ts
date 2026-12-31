@@ -42,10 +42,18 @@ import { SearchCursor } from "@codemirror/search";
 import { lineContinuation } from "./lineContinuation";
 import { newlineAndIndent } from "./newline";
 import { humpLeft, humpRight, wordStartLeft, type WordEdges } from "../model/camelHumps";
-import { cycleIdentifierCase, wordSpan, type IdentifierCase } from "../model/identifierCase";
+import {
+  cycleIdentifierCase,
+  nextIdentifierCase,
+  toIdentifierCase,
+  wordSpan,
+  type IdentifierCase,
+} from "../model/identifierCase";
 import { restartSticky } from "./stickySelection";
 import { documentLanguage } from "./renderedDocs";
 import { stringSeam } from "./joinStrings";
+import { stringContinuationLines } from "./reformatOnBrace";
+import { regExpEscapes, textEscapes } from "./textEscapes";
 import { isYamlEntry, planYamlMove } from "./yamlMove";
 import { charAround } from "@/platform/codePoints";
 import type { WordMoveStops } from "@/platform/editorSettings";
@@ -454,7 +462,22 @@ const GUARD = /Function|Method|Class|Interface|Constructor|Enum|Struct|Trait|Imp
 const NOT_GUARD = /Body|Block|Call|Name|Type|Keyword|Modifier|List|Param|Signature|Invocation|Reference|Access/;
 
 const isContainer = (n: Node | null) => !n || !n.parent || CONTAINER.test(n.type.name);
-const isGuard = (n: Node) => GUARD.test(n.type.name) && !NOT_GUARD.test(n.type.name);
+const isGuard = (n: Node) =>
+  (GUARD.test(n.type.name) && !NOT_GUARD.test(n.type.name)) || isMemberBody(n) || isMethodBody(n);
+
+/** The members of a class or another type, also of an anonymous one, or the arms of a `match`: no place for a statement from around it. */
+const isMemberBody = (n: Node) =>
+  /^(ClassBody|RecordBody|StructBody|InterfaceBody|EnumBody|AnnotationTypeBody|ModuleBody|MatchBlock)$/.test(
+    n.type.name,
+  ) ||
+  (n.type.name === "DeclarationList" && !/Namespace|Linkage|Mod/.test(n.parent?.type.name ?? ""));
+
+/** The block of an object literal's method, an initializer or a `match` arm, which have no function node of their own. */
+const isMethodBody = (n: Node) =>
+  n.type.name === "StaticBlock" ||
+  (n.type.name === "Block" &&
+    !!n.parent &&
+    (/^(Property|MatchArm|StaticInitializer)$/.test(n.parent.type.name) || isMemberBody(n.parent)));
 
 function firstToken(state: EditorState, lineNo: number): number | null {
   const line = state.doc.line(lineNo);
@@ -468,21 +491,52 @@ function statementStartingAt(state: EditorState, lineNo: number): Node | null {
   if (pos === null) return null;
   for (let n: Node | null = syntaxTree(state).resolveInner(pos, 1); n && n.parent; n = n.parent) {
     if (n.from !== pos) return null;
-    if (isContainer(n.parent)) return n;
+    if (isContainer(n.parent) && n.type.name !== "{") return n;
   }
   return null;
 }
 
-/** Lines a moved statement stops at: blank lines, statement starts and closing braces of blocks. */
-const isStopLine = (state: EditorState, lineNo: number) =>
-  firstToken(state, lineNo) === null || !!statementStartingAt(state, lineNo);
+/** The outermost string, comment or bracketed part around `pos` within its statement; null between statements. */
+function partAround(state: EditorState, pos: number): Node | null {
+  let part: Node | null = null;
+  for (let n: Node | null = syntaxTree(state).resolveInner(pos, 0); n && n.parent; n = n.parent) {
+    if (CONTAINER.test(n.type.name)) break;
+    const inside = /Comment|String|Heredoc|Nowdoc|TextBlock/.test(n.type.name);
+    let depth = 0;
+    for (let c = inside ? null : n.firstChild; c && c.to <= pos; c = c.nextSibling)
+      if (/^[([{]$/.test(c.type.name)) depth++;
+      else if (/^[)\]}]$/.test(c.type.name)) depth--;
+    if (inside || depth > 0) part = n;
+  }
+  return part;
+}
+
+/**
+ * The nearest line from `lineNo` on, going by `step`, that a moved statement stops at: a blank line
+ * between statements, a statement start or the closing brace of a block. Past either end of the
+ * document when there is none.
+ */
+function stopLine(state: EditorState, lineNo: number, step: 1 | -1): number {
+  const { doc } = state;
+  while (lineNo >= 1 && lineNo <= doc.lines) {
+    if (firstToken(state, lineNo) === null) {
+      const part = partAround(state, doc.line(lineNo).from);
+      if (!part) break;
+      // Its last line starts inside it, its first one may start the statement.
+      lineNo = step > 0 ? doc.lineAt(part.to).number + 1 : doc.lineAt(part.from).number;
+    } else if (statementStartingAt(state, lineNo)) break;
+    else lineNo += step;
+  }
+  return lineNo;
+}
 
 /** The statement containing the first token of the caret line. */
 function statementAround(state: EditorState, pos: number): Node | null {
   const start = firstToken(state, state.doc.lineAt(pos).number);
   if (start === null) return null;
   for (let n: Node | null = syntaxTree(state).resolveInner(start, 1); n && n.parent; n = n.parent)
-    if (isContainer(n.parent)) return n;
+    // A `{` on a line of its own belongs to the statement it opens the block of.
+    if (isContainer(n.parent) && n.type.name !== "{") return n;
   return null;
 }
 
@@ -494,7 +548,7 @@ function statementEndingOn(state: EditorState, lineNo: number): Node | null {
   for (let n: Node | null = syntaxTree(state).resolveInner(end, -1); n && n.parent; n = n.parent) {
     if (!isContainer(n.parent)) continue;
     const owner = n.parent.parent;
-    if (n.to === n.parent.to && owner && isGuard(owner)) continue;
+    if (n.to === n.parent.to && (isGuard(n.parent) || (owner && isGuard(owner)))) continue;
     return state.doc.lineAt(n.to).number === lineNo ? n : null;
   }
   return null;
@@ -503,7 +557,8 @@ function statementEndingOn(state: EditorState, lineNo: number): Node | null {
 /** A function / class (or a statement holding one, e.g. a call with a callback) moves as one unit. */
 function holdsGuard(n: Node): boolean {
   if (isGuard(n)) return true;
-  for (let c = n.firstChild; c; c = c.nextSibling) if (!CONTAINER.test(c.type.name) && holdsGuard(c)) return true;
+  for (let c = n.firstChild; c; c = c.nextSibling)
+    if ((isGuard(c) || !CONTAINER.test(c.type.name)) && holdsGuard(c)) return true;
   return false;
 }
 
@@ -670,8 +725,7 @@ export function planStatementMove(state: EditorState, up: boolean): StatementMov
     const prev = statementEndingOn(state, e);
     if (prev && prev.from < cur.from && holdsGuard(prev)) s = leadingCommentStart(state, doc.lineAt(prev.from).number);
     else {
-      s = e;
-      while (s >= 1 && !isStopLine(state, s)) s--;
+      s = stopLine(state, e, -1);
       if (s < 1) return "noop";
     }
   } else {
@@ -686,11 +740,7 @@ export function planStatementMove(state: EditorState, up: boolean): StatementMov
       if (decl && holdsGuard(decl) && leadingCommentStart(state, doc.lineAt(decl.from).number) <= s) next = decl;
     }
     if (next && next.to > cur.to && holdsGuard(next)) e = doc.lineAt(next.to).number;
-    else {
-      e = s + 1;
-      while (e <= doc.lines && !isStopLine(state, e)) e++;
-      e--;
-    }
+    else e = stopLine(state, s + 1, 1) - 1;
   }
   if (crossesGuard(state, cur, s, e)) return "noop";
   const moved: LineSpan = { from: doc.line(a).from, to: doc.line(b).to };
@@ -767,7 +817,10 @@ function jsonCommas(state: EditorState, lines: number[]): ChangeSet {
   return state.changes(changes);
 }
 
-/** Shifts the lines of `[from, to]` so the first one gets the indentation the language computes for it. */
+/**
+ * Shifts the lines of `[from, to]` so the first one gets the indentation the language computes for it.
+ * Lines that start inside a multi-line string are part of its value and stay as they are.
+ */
 function shiftToIndentation(state: EditorState, from: number, to: number) {
   if (!syntaxTree(state).length) return null;
   const first = state.doc.lineAt(from);
@@ -775,10 +828,12 @@ function shiftToIndentation(state: EditorState, from: number, to: number) {
   if (proper === null) return null;
   const delta = proper - countColumn(/^\s*/.exec(first.text)![0], state.tabSize);
   if (!delta) return null;
+  const inString = stringContinuationLines(state, from, to);
   const changes: ChangeSpec[] = [];
   for (let pos = from; pos <= to;) {
     const line = state.doc.lineAt(pos);
     pos = line.to + 1;
+    if (inString.has(line.number)) continue;
     const ws = /^\s*/.exec(line.text)![0];
     if (ws.length === line.length) continue;
     const col = Math.max(0, countColumn(ws, state.tabSize) + delta);
@@ -1893,27 +1948,40 @@ export const joinLines: Command = (view) => {
   return true;
 };
 
-/** Escape sequences keep their case: `\n` must not become `\N`. */
-function caseOf(state: EditorState, from: number, to: number, lower: boolean): string {
-  const text = state.sliceDoc(from, to);
-  const conv = (t: string) => (lower ? t.toLowerCase() : t.toUpperCase());
-  const keep: Array<[number, number]> = [];
+/** The parts of `from..to` between its escape sequences; one without letters (`\_`) does not divide it. */
+function besidesEscapes(state: EditorState, from: number, to: number): Array<{ from: number; to: number }> {
+  const escapes = [...textEscapes(state, from, to), ...regExpEscapes(state, from, to)];
   syntaxTree(state).iterate({
     from,
     to,
     enter: (n) => {
-      if (/Escape/.test(n.type.name)) keep.push([Math.max(n.from, from) - from, Math.min(n.to, to) - from]);
+      // JSX's `{…}`, Less's `~"…"` and Jinja's `{% autoescape %}` have such names too.
+      if (/escape/i.test(n.type.name) && state.sliceDoc(n.from, n.from + 1) === "\\")
+        escapes.push({ from: n.from, to: n.to });
     },
   });
-  if (!keep.length) return conv(text);
-  let out = "";
-  let pos = 0;
-  for (const [a, b] of keep) {
-    if (a < pos) continue;
-    out += conv(text.slice(pos, a)) + text.slice(a, b);
-    pos = b;
+  escapes.sort((a, b) => a.from - b.from);
+  const parts: Array<{ from: number; to: number }> = [];
+  let at = from;
+  for (const e of escapes) {
+    if (!/[\p{L}\p{N}]/u.test(state.sliceDoc(e.from, e.to))) continue;
+    if (e.from > at) parts.push({ from: at, to: e.from });
+    at = Math.max(at, e.to);
   }
-  return out + conv(text.slice(pos));
+  if (at < to) parts.push({ from: at, to });
+  return parts;
+}
+
+/** Escape sequences keep their case: `\n` must not become `\N`. */
+function caseOf(state: EditorState, from: number, to: number, lower: boolean): string {
+  let out = "";
+  let pos = from;
+  for (const part of besidesEscapes(state, from, to)) {
+    const text = state.sliceDoc(part.from, part.to);
+    out += state.sliceDoc(pos, part.from) + (lower ? text.toLowerCase() : text.toUpperCase());
+    pos = part.to;
+  }
+  return out + state.sliceDoc(pos, to);
 }
 
 interface CaseEdit {
@@ -1928,17 +1996,8 @@ function caseTargets(state: EditorState, expand: (pos: number) => SelectionRange
   return EditorSelection.create(ranges, state.selection.mainIndex);
 }
 
-function changeCase(
-  view: EditorView,
-  targets: EditorSelection,
-  edit: (range: SelectionRange) => CaseEdit | null,
-): boolean {
-  const edits: CaseEdit[] = [];
-  for (const range of targets.ranges) {
-    if (range.empty) continue;
-    const change = edit(range);
-    if (change) edits.push(change);
-  }
+function changeCase(view: EditorView, targets: EditorSelection, edit: (range: SelectionRange) => CaseEdit[]): boolean {
+  const edits = targets.ranges.flatMap((range) => (range.empty ? [] : edit(range)));
   if (!edits.length) return false;
   const changes = view.state.changes(edits);
   const selection = targets.map(changes);
@@ -1956,7 +2015,7 @@ export const toggleCase: Command = (view) => {
   const targets = caseTargets(state, (pos) => state.wordAt(pos));
   // Escapes keep their spelling (`\u00AF`), so only the letters lower-casing would change count.
   const lower = targets.ranges.some((t) => caseOf(state, t.from, t.to, true) !== state.sliceDoc(t.from, t.to));
-  return changeCase(view, targets, ({ from, to }) => ({ from, to, insert: caseOf(state, from, to, lower) }));
+  return changeCase(view, targets, ({ from, to }) => [{ from, to, insert: caseOf(state, from, to, lower) }]);
 };
 
 /** Toggle Case of plain text, as in a text field: lower case when it has an upper-case letter, else upper. */
@@ -1993,7 +2052,7 @@ export const cycleCase = (
 ): boolean => {
   const { state } = view;
   if (state.readOnly) return false;
-  /** The `-`-joined name at or right before `pos`. */
+  /** The `-`-joined name at or right before `pos`, without the letters of an escape sequence next to it. */
   const nameAt = (pos: number): { from: number; to: number } | null => {
     const char = (at: number) => {
       if (at < 0 || at >= state.doc.length) return false;
@@ -2005,20 +2064,25 @@ export const cycleCase = (
     let to = pos;
     while (char(from - 1)) from--;
     while (char(to)) to++;
-    return { from, to };
+    return besidesEscapes(state, from, to).find((part) => part.from <= pos && pos <= part.to) ?? null;
   };
-  const edit = (name: { from: number; to: number }) => {
-    const span = wordSpan(state.sliceDoc(name.from, name.to));
-    if (!span) return null;
-    const from = name.from + span.from;
-    const to = name.from + span.to;
-    const insert = cycleIdentifierCase(state.sliceDoc(from, to), enabled);
-    return insert === null ? null : { from, to, insert };
+  /** The names between the escape sequences of `range`, all in the style that comes next for the first one. */
+  const edit = (range: { from: number; to: number }): CaseEdit[] => {
+    let style: IdentifierCase | null = null;
+    return besidesEscapes(state, range.from, range.to).flatMap((part) => {
+      const span = wordSpan(state.sliceDoc(part.from, part.to));
+      if (!span) return [];
+      const from = part.from + span.from;
+      const to = part.from + span.to;
+      const text = state.sliceDoc(from, to);
+      style ??= nextIdentifierCase(text, enabled);
+      return style ? [{ from, to, insert: toIdentifierCase(text, style) }] : [];
+    });
   };
   const targets = caseTargets(state, (pos) => {
     const name = nameAt(pos);
-    const change = name && edit(name);
-    return change && EditorSelection.range(change.from, change.to);
+    const change = name && edit(name)[0];
+    return change ? EditorSelection.range(change.from, change.to) : null;
   });
   return changeCase(view, targets, edit);
 };

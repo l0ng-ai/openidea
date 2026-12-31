@@ -114,6 +114,17 @@ pub(crate) struct Found {
     /// Names of the configurations a compound starts.
     pub members: Vec<String>,
     pub ignored: Vec<String>,
+    pub origin: Origin,
+    /// What the `run` steps before the launch start, in order; their targets are names.
+    pub run_steps: Vec<Origin>,
+}
+
+/// Names are unique only among configurations of one type in one JetBrains project.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Origin {
+    pub project_dir: PathBuf,
+    /// Empty in a step that doesn't tell.
+    pub type_: String,
 }
 
 /// Configurations from `source` under `root`, given the ones the project has now (`existing`,
@@ -163,21 +174,38 @@ pub(crate) fn finish(source: RunImportSource, entries: Vec<Entry>, existing: &[R
     let mut imported: Vec<(usize, ImportedRunConfig)> = Vec::new();
     let mut skipped: Vec<(usize, SkippedRunConfig)> = Vec::new();
     let mut compounds = Vec::new();
+    let mut origins: HashMap<String, Origin> = HashMap::new();
+    // Names in the file of configurations that aren't the existing ones they clash with.
+    let mut other_kinds: HashSet<String> = HashSet::new();
+    let mut run_steps: HashMap<usize, Vec<Origin>> = HashMap::new();
     let skip = |name: String, reason| SkippedRunConfig { name, reason };
 
     // Compounds last: their members may be any configuration of the file.
     for (i, e) in entries.into_iter().enumerate() {
         match e.result {
             Err(reason) => skipped.push((i, skip(e.name, reason))),
-            Ok(_) if by_name.contains_key(&e.name) => skipped.push((i, skip(e.name, SkipReason::NameTaken))),
+            Ok(found) if by_name.contains_key(&e.name) => {
+                if existing.iter().any(|c| c.id == by_name[&e.name] && c.kind != found.config.kind) {
+                    other_kinds.insert(e.name.clone());
+                }
+                skipped.push((i, skip(e.name, SkipReason::NameTaken)));
+            }
             Ok(found) if found.config.kind == "compound" => {
+                run_steps.insert(i, found.run_steps.clone());
                 // Reserve the name so a later configuration can't take it.
                 by_name.insert(e.name.clone(), String::new());
                 compounds.push((i, e.name, found));
             }
             Ok(mut found) => {
+                origins.insert(e.name.clone(), found.origin);
+                run_steps.insert(i, found.run_steps);
                 // ponytail: only against the project's configurations; entries of one file may differ in ignored keys.
-                if let Some(same) = existing.iter().find(|c| same_run(c, &found.config)) {
+                // Before launch steps or another build make it more than the detected one of its command.
+                let same = existing.iter().find(|c| same_run(c, &found.config)).filter(|c| {
+                    found.config.extras.before_launch.is_empty()
+                        && c.extras.build_policy == found.config.extras.build_policy
+                });
+                if let Some(same) = same {
                     // A compound naming it starts the one there is.
                     by_name.insert(e.name.clone(), same.id.clone());
                     skipped.push((i, skip(e.name, SkipReason::SameAs { existing: same.name.clone() })));
@@ -204,6 +232,46 @@ pub(crate) fn finish(source: RunImportSource, entries: Vec<Entry>, existing: &[R
             Err(member) => skipped.push((i, skip(name, SkipReason::MissingMember { member }))),
         }
     }
+    for (i, entry) in &mut imported {
+        let mut steps = run_steps.remove(i).unwrap_or_default().into_iter();
+        let own_id = entry.config.id.clone();
+        let count = entry.config.extras.before_launch.len();
+        entry.config.extras.before_launch.retain_mut(|task| {
+            if task.kind != "run" {
+                return true;
+            }
+            let step = steps.next().unwrap_or_default();
+            // Another configuration may have taken the name; one the project had before has no origin.
+            let same = !other_kinds.contains(&task.target)
+                && origins.get(&task.target).is_none_or(|o| {
+                    o.project_dir == step.project_dir && (step.type_.is_empty() || o.type_ == step.type_)
+                });
+            // A launch can't wait for a compound; an imported one has no id in `by_name`.
+            let id = by_name.get(&task.target).filter(|id| {
+                same && !id.is_empty()
+                    && **id != own_id
+                    && !existing.iter().any(|c| c.id == **id && c.kind == "compound")
+            });
+            if let Some(id) = id {
+                task.target.clone_from(id);
+            } else {
+                entry.ignored.push(format!("before launch ('{}')", task.target));
+            }
+            id.is_some()
+        });
+        // The build a Java application does itself follows: one more before it was for the steps now gone.
+        let RunConfig { kind, extras, .. } = &mut entry.config;
+        if extras.before_launch.len() < count
+            && matches!(kind.as_str(), "application" | "spring-boot")
+            && extras.build_policy.is_none()
+            && extras.before_launch.last().is_some_and(|t| t.kind == "build")
+        {
+            extras.before_launch.pop();
+        }
+        entry.ignored.sort();
+        entry.ignored.dedup();
+    }
+    keep_with_local_steps(&mut imported, existing);
     imported.sort_by_key(|(i, _)| *i);
     skipped.sort_by_key(|(i, _)| *i);
     RunImport {
@@ -211,6 +279,27 @@ pub(crate) fn finish(source: RunImportSource, entries: Vec<Entry>, existing: &[R
         file: source.file().to_owned(),
         imported: imported.into_iter().map(|(_, c)| c).collect(),
         skipped: skipped.into_iter().map(|(_, s)| s).collect(),
+    }
+}
+
+/// A configuration that starts one of `run.local.toml` goes there too: whoever
+/// gets the shared `run.toml` doesn't have the other one.
+fn keep_with_local_steps(imported: &mut [(usize, ImportedRunConfig)], existing: &[RunConfig]) {
+    let local = existing.iter().chain(imported.iter().map(|(_, c)| &c.config)).filter(|c| c.extras.local);
+    let mut local: HashSet<String> = local.map(|c| c.id.clone()).collect();
+    loop {
+        let before = local.len();
+        for (_, entry) in imported.iter_mut() {
+            let extras = &mut entry.config.extras;
+            let mut starts = extras.before_launch.iter().filter(|t| t.kind == "run").map(|t| &t.target);
+            if starts.any(|id| local.contains(id)) || extras.compound.iter().any(|id| local.contains(id)) {
+                extras.local = true;
+                local.insert(entry.config.id.clone());
+            }
+        }
+        if local.len() == before {
+            return;
+        }
     }
 }
 
@@ -319,6 +408,18 @@ pub fn split_args(line: &str) -> Vec<String> {
         out.push(cur);
     }
     out
+}
+
+/// The command line [`split_args`] reads back as `args` (like `formatArgs` in `src/platform/commandLine.ts`).
+pub(crate) fn join_args(args: &[String]) -> String {
+    let quote = |a: &String| match a.as_str() {
+        "" => "''".to_owned(),
+        a if a.contains(|c: char| c.is_whitespace() || "'\"\\$`".contains(c)) => {
+            format!("'{}'", a.replace('\'', r"'\''"))
+        }
+        a => a.to_owned(),
+    };
+    args.iter().map(quote).collect::<Vec<_>>().join(" ")
 }
 
 /// An absolute path inside the project, written relative to `dir` (the run's working

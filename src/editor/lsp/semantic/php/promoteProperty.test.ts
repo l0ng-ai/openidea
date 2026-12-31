@@ -201,6 +201,11 @@ describe("PHP property promotion", () => {
     expect(parameter("private int $x;", "#[Tag] int $x = 1 + 2, ...$r")).toBe("#[Tag] private int $x = 1 + 2, ...$r");
   });
 
+  it("keeps private(set)", () => {
+    expect(parameter("public private(set) int $x;", "int $x")).toBe("public private(set) int $x");
+    expect(parameter("Protected(Set) readonly int $x;", "int $x")).toBe("Protected(Set) readonly int $x");
+  });
+
   it("requires the same type, however it is spelled", () => {
     expect(parameter("private ?Foo $x;", "null¦foo $x")).toBe("private null|foo $x");
     expect(parameter("private A¦B $x;", "B ¦ A $x")).toBe("private B | A $x");

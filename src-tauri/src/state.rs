@@ -27,7 +27,10 @@ pub struct AppState {
     pub askpass: Option<ide_ssh::askpass::AskpassServer>,
     /// Remote development connections, by window label.
     pub remote_dev: crate::remote_dev::Connections,
+    /// Passwords saved in remote windows of hosts without a credential store.
+    pub host_secrets: ide_host::client_secrets::HostSecrets,
     pub new_project_hosts: crate::remote_dev::NewProjectHosts,
+    pub typed_folders: ide_ssh::folders::TypedFolders,
     /// Paired remote hosts reachable over iroh P2P.
     pub iroh: Arc<crate::remote_iroh::RemoteIroh>,
     /// Phones paired with this desktop, and their connections.
@@ -169,7 +172,9 @@ impl AppState {
             sink: global_sink,
             plugins: crate::commands::plugin::create_host(&app, &data_dir, &host)?,
             remote_dev: crate::remote_dev::Connections::default(),
+            host_secrets: ide_host::client_secrets::HostSecrets::new(&data_dir),
             new_project_hosts: Default::default(),
+            typed_folders: Default::default(),
             iroh,
             mobile,
             built_in_server: crate::built_in_server::BuiltInServer::default(),
@@ -322,13 +327,13 @@ fn system_ui_language() -> Option<String> {
 }
 
 /// The window that shows a credential prompt asked while `focused` has focus. Settings (Test
-/// Connection asks for a key's passphrase) and Get from VCS (a clone asks for a password) show it
+/// Connection asks for a key's passphrase) and the Clone and New Project windows show it
 /// themselves: they stay above their project window, which would hide the prompt. Other
 /// auxiliary windows hand it to their project window.
 fn askpass_window(focused: &str) -> String {
     use crate::windows::AuxKind;
     match crate::windows::auxiliary(focused) {
-        Some((AuxKind::Settings | AuxKind::Clone, _)) => focused.to_owned(),
+        Some((AuxKind::Settings | AuxKind::Clone | AuxKind::NewProject, _)) => focused.to_owned(),
         _ => AppState::owner_window(focused).to_owned(),
     }
 }
@@ -373,6 +378,6 @@ mod tests {
         assert_eq!(super::askpass_window("main"), "main");
         assert_eq!(super::askpass_window("settings-main"), "settings-main");
         assert_eq!(super::askpass_window("clone-project-2"), "clone-project-2");
-        assert_eq!(super::askpass_window("new-project-main"), "main");
+        assert_eq!(super::askpass_window("new-project-main"), "new-project-main");
     }
 }

@@ -15,6 +15,7 @@ test("editor Git submenu offers the registered file and repository actions in gr
     /Show Diff/,
     /Compare with Branch…/,
     /Compare with Revision…/,
+    /Compare with Latest Repository Version/,
     /Show History$/,
     /Show Current Revision/,
     /Show History for Selection/,
