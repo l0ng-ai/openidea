@@ -1,8 +1,11 @@
 /** Hot reload from the Run tool window: `app.restart` requests to `flutter run --machine` (see `flutterMachine.ts`). */
 import type { RunConfig } from "@/platform/ipc";
+import { withRunTarget } from "@/platform/runTargetSelection";
 import { flutterRunOptions } from "@/workbench/flutterDevices";
+import { maybeEditorService } from "@/workbench/contributions";
 import { useFlutterRunApps } from "@/workbench/flutterRunApps";
-import { acceptsInput, isLive, useRun, writeTerminal, type RunSession } from "./store";
+import { withExpandedRunMacros } from "./cwdMacros";
+import { acceptsInput, isLive, prepareLaunch, rerunConfig, useRun, writeTerminal, type RunSession } from "./store";
 
 /** Options that turn off `flutter run`'s hot mode. */
 const NO_HOT = new Set(["--release", "--profile", "--jit-release", "--no-hot", "--trace-startup"]);
@@ -43,6 +46,40 @@ function restart(sessionId: string, fullRestart: boolean) {
 
 export const hotReload = (sessionId: string) => restart(sessionId, false);
 export const hotRestart = (sessionId: string) => restart(sessionId, true);
+
+const envKey = (env: RunConfig["env"]) => JSON.stringify(Object.entries(env).sort(([a], [b]) => (a < b ? -1 : 1)));
+
+/** Both start the app the same way: a hot restart applies no change to these. */
+const sameCommand = (a: RunConfig, b: RunConfig) =>
+  a.command === b.command &&
+  a.cwd === b.cwd &&
+  a.target === b.target &&
+  JSON.stringify(a.args) === JSON.stringify(b.args) &&
+  envKey(a.env) === envKey(b.env);
+
+/**
+ * Run on an app that is already running hot restarts it, as in the Flutter plugin, instead of
+ * building it again. False when it needs a relaunch: it can't take a restart (yet), or its
+ * configuration starts it differently now.
+ */
+export async function hotRestartOnRun(sessionId: string): Promise<boolean> {
+  const running = () => useRun.getState().sessions.find((s) => s.id === sessionId);
+  const session = running();
+  if (!session || !canHotReload(session)) return false;
+  // A macro that no longer resolves is reported by the relaunch.
+  const config = await withExpandedRunMacros(withRunTarget(rerunConfig(session))).catch(() => null);
+  if (!config || !sameCommand(session.config, config)) return false;
+  if (!(await prepareLaunch(config))) return true;
+  // Saving is best effort, as for a launch.
+  await maybeEditorService()
+    ?.saveAll()
+    .catch(() => undefined);
+  // The app may have ended meanwhile.
+  const current = running();
+  if (!current || !canHotReload(current)) return false;
+  hotRestart(sessionId);
+  return true;
+}
 
 /** Marks the apps of ended Run tabs as ended, and forgets those of closed ones. */
 export function syncFlutterRunApps(sessions: readonly RunSession[]) {
