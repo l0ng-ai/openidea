@@ -38,7 +38,7 @@ const local = {
   appearance: { theme: "dark" },
   editor: { fontSize: 19, tabSize: 8 },
   terminal: { fontSize: 18, shellPath: "/local" },
-  agents: { fitWindowWidth: true, newTaskApprovals: "ask" },
+  agents: { conversationWidth: "wide", newTaskApprovals: "ask" },
 };
 const remote = {
   keymap: "intellij-linux",
@@ -48,7 +48,7 @@ const remote = {
   appearance: { theme: "light" },
   editor: { fontSize: 13, tabSize: 2 },
   terminal: { fontSize: 13, shellPath: "/remote" },
-  agents: { fitWindowWidth: false, newTaskApprovals: "bypass", mcpServers: { docs: { command: "npx" } } },
+  agents: { conversationWidth: "normal", newTaskApprovals: "bypass", mcpServers: { docs: { command: "npx" } } },
 };
 const served = new Set(["settings_get", "settings_set", "project_current", "project_rename", "workspace_update"]);
 let invoke: ReturnType<typeof vi.fn>;
@@ -537,7 +537,7 @@ describe("remote client settings", () => {
       ...local,
       editor: { fontSize: 19, tabSize: 2 },
       terminal: { fontSize: 18, shellPath: "/remote" },
-      agents: { fitWindowWidth: true, newTaskApprovals: "bypass", mcpServers: { docs: { command: "npx" } } },
+      agents: { conversationWidth: "wide", newTaskApprovals: "bypass", mcpServers: { docs: { command: "npx" } } },
     });
     expect(invoke).toHaveBeenCalledWith("settings_get_global", {}, undefined);
   });

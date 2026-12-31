@@ -6686,8 +6686,8 @@ export type AgentSettings_Deserialize = {
 	showClaudeStatusLine?: boolean,
 	/**  Streaming text is revealed at a steady pace rather than chunk by chunk. */
 	smoothText?: boolean,
-	/**  Conversations and the composer expand to the full width of the pane instead of staying in a centred column. */
-	fitWindowWidth?: boolean,
+	/**  How wide the column of conversations and the composer is. */
+	conversationWidth?: ConversationWidth,
 	/**  The prompt shows the Optimize Prompt button left of Send. */
 	optimizePromptButton?: boolean,
 	/**  The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation). */
@@ -6805,8 +6805,8 @@ export type AgentSettings_Serialize = {
 	showClaudeStatusLine: boolean,
 	/**  Streaming text is revealed at a steady pace rather than chunk by chunk. */
 	smoothText: boolean,
-	/**  Conversations and the composer expand to the full width of the pane instead of staying in a centred column. */
-	fitWindowWidth: boolean,
+	/**  How wide the column of conversations and the composer is. */
+	conversationWidth: ConversationWidth,
 	/**  The prompt shows the Optimize Prompt button left of Send. */
 	optimizePromptButton: boolean,
 	/**  The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation). */
@@ -10267,6 +10267,15 @@ export type Conversation = {
 	/**  The images left out of `entries` (their `data` is empty), to read with `agent_entry_image`. */
 	images: MobileImageRef[],
 };
+
+/**  How wide the column of a conversation is, in a pane with room for it. */
+export type ConversationWidth = 
+/**  `--agent-conversation-width`. */
+"normal" | 
+/**  `--agent-conversation-width-wide`. */
+"wide" | 
+/**  The whole pane. */
+"full";
 
 /**  GitHub Copilot's default sign-in status alongside the accounts available through `gh`. */
 export type CopilotAuthStatus = {
@@ -16538,7 +16547,10 @@ export type JavaSettings = {
 	 *  (VS Code's `java.jdt.ls.vmargs`).
 	 */
 	jdtlsVmArgs?: string,
-	/**  Share one JDT LS across builds in an ordinary project window; other windows remain separate. */
+	/**
+	 *  Share one JDT LS across builds in an ordinary project window; other windows remain separate.
+	 *  Maven builds that depend on each other share one either way.
+	 */
 	jdtlsShared?: boolean,
 	/**
 	 *  JDK homes added by hand (Platform Settings › SDKs › Add JDK from Disk…), listed with the

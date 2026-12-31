@@ -1,4 +1,4 @@
-import type { AgentEntry, AgentImage, AgentTask } from "@/bindings";
+import type { AgentEntry, AgentImage, AgentTask, ConversationWidth } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { useFormFactor } from "@/platform/formFactor";
 import { canRevealInFileManager, revealInFileManager, revealInFileManagerLabel } from "@/platform/fileManager";
@@ -108,7 +108,7 @@ function markUnmeasuredRows(el: HTMLElement) {
 }
 
 /**
- * Effective inline width that conversation rows lay out to. In capped mode (`!fitWindowWidth`),
+ * Effective inline width that conversation rows lay out to. In capped mode (Normal or Wide),
  * resizing a wide pane only shifts horizontal margins while every row stays at the same capped
  * width; comparing the row width avoids unmarking and synchronously re-laying out the whole
  * history on every resize settle.
@@ -125,12 +125,12 @@ function useOffscreenRows(
   ref: RefObject<HTMLElement | null>,
   visible: boolean,
   enabled: boolean,
-  fitWindowWidth: boolean,
+  conversationWidth: ConversationWidth,
   fontZoom: number,
   onRemeasure?: () => void,
 ) {
   // The row layout width, column mode and font zoom the marked rows were laid out at.
-  const measured = useRef<{ width: number; fitWindowWidth: boolean; fontZoom: number } | null>(null);
+  const measured = useRef<{ width: number; conversationWidth: ConversationWidth; fontZoom: number } | null>(null);
   const onRemeasureRef = useRef(onRemeasure);
   useLayoutEffect(() => {
     onRemeasureRef.current = onRemeasure;
@@ -147,13 +147,13 @@ function useOffscreenRows(
     const width = effectiveRowWidth(el);
     if (
       measured.current?.width === width &&
-      measured.current.fitWindowWidth === fitWindowWidth &&
+      measured.current.conversationWidth === conversationWidth &&
       measured.current.fontZoom === fontZoom
     )
       return;
-    measured.current = { width, fitWindowWidth, fontZoom };
+    measured.current = { width, conversationWidth, fontZoom };
     unmarkMeasuredRows(el);
-  }, [ref, visible, enabled, fitWindowWidth, fontZoom]);
+  }, [ref, visible, enabled, conversationWidth, fontZoom]);
   const visibleRef = useRef(visible);
   useLayoutEffect(() => {
     visibleRef.current = visible;
@@ -180,11 +180,11 @@ function useOffscreenRows(
       const width = effectiveRowWidth(el);
       if (
         measured.current?.width === width &&
-        measured.current.fitWindowWidth === fitWindowWidth &&
+        measured.current.conversationWidth === conversationWidth &&
         measured.current.fontZoom === fontZoom
       )
         return false;
-      measured.current = { width, fitWindowWidth, fontZoom };
+      measured.current = { width, conversationWidth, fontZoom };
       unmarkMeasuredRows(el);
       return true;
     };
@@ -264,7 +264,7 @@ function useOffscreenRows(
       authors.disconnect();
       resize.disconnect();
     };
-  }, [ref, enabled, fitWindowWidth, fontZoom]);
+  }, [ref, enabled, conversationWidth, fontZoom]);
   useEffect(() => {
     const el = ref.current;
     if (!el || !enabled || !visible) return;
@@ -675,7 +675,7 @@ export function Stream({
     }, HIDDEN_TRIM_MS);
     return () => window.clearTimeout(timer);
   }, [visible, follow]);
-  const { toolCalls, fitWindowWidth } = useAgentSettings();
+  const { toolCalls, conversationWidth } = useAgentSettings();
   const setSlack = useCallback((px: number) => {
     slack.current = px;
     if (px) ref.current?.style.setProperty("--stream-slack", `${px}px`);
@@ -766,7 +766,7 @@ export function Stream({
     },
     [follow, holdShownRow, pinEnd, updateJumpVisibility],
   );
-  useOffscreenRows(ref, visible, !finding, fitWindowWidth, fontZoom, restoreOnReveal);
+  useOffscreenRows(ref, visible, !finding, conversationWidth, fontZoom, restoreOnReveal);
   /** Take the row at the top of the view again, after a scroll that is meant. */
   const takeShownRow = useCallback(() => {
     shownRow.current = null;
