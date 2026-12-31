@@ -162,6 +162,11 @@ pub struct MavenProject {
     pub aggregated: bool,
     pub plugins: Vec<MavenPlugin>,
     pub dependencies: Vec<MavenDependency>,
+    /// Exclusions by dependency management key. A sync replaces the dependency tree
+    /// but its output does not include the exclusions declared on each edge.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub dependency_exclusions: HashMap<String, Vec<(String, String)>>,
     /// Local classpath entries from the POM. The synced dependency tree has coordinates only.
     #[serde(skip)]
     pub system_paths: Vec<PathBuf>,
@@ -196,6 +201,15 @@ pub struct MavenProject {
 }
 
 impl MavenProject {
+    pub(crate) fn exclusions_for(&self, dep: &MavenDependency) -> &[(String, String)] {
+        if self.dependency_exclusions.is_empty() {
+            return &[];
+        }
+        let key =
+            format!("{}:{}:{}:{}", dep.group_id, dep.artifact_id, dep.kind, dep.classifier.as_deref().unwrap_or(""));
+        self.dependency_exclusions.get(&key).map_or(&[], Vec::as_slice)
+    }
+
     pub fn key(&self) -> String {
         format!("{}:{}", self.group_id, self.artifact_id)
     }
@@ -418,6 +432,9 @@ pub fn artifact_file(
     let (ext, effective_classifier) = match kind {
         "" | "jar" | "bundle" | "maven-plugin" | "ejb" | "eclipse-plugin" => ("jar", classifier),
         "test-jar" => ("jar", classifier.or(Some("tests"))),
+        "java-source" => ("jar", classifier.or(Some("sources"))),
+        "javadoc" => ("jar", classifier.or(Some("javadoc"))),
+        "ejb-client" => ("jar", classifier.or(Some("client"))),
         other => (other, classifier),
     };
     let mut path = repo.to_path_buf();
@@ -491,9 +508,14 @@ struct RawDep {
     scope: Option<String>,
     system_path: Option<String>,
     optional: Option<String>,
+    exclusions: Vec<(String, String)>,
 }
 
 impl RawDep {
+    fn resolved_exclusions(&self, props: &HashMap<String, String>) -> Vec<(String, String)> {
+        self.exclusions.iter().map(|(g, a)| (interpolate(g, props), interpolate(a, props))).collect()
+    }
+
     /// Inheritance uses raw keys. Dependency management matches after property expansion.
     fn resolved_key(&self, props: &HashMap<String, String>) -> String {
         let key = self.key();
@@ -649,6 +671,11 @@ fn read_dep(e: &Element) -> Option<RawDep> {
         scope: e.text_of("scope"),
         system_path: e.text_of("systemPath"),
         optional: e.text_of("optional"),
+        exclusions: e
+            .list("exclusions", "exclusion")
+            .into_iter()
+            .filter_map(|x| Some((x.text_of("groupId")?, x.text_of("artifactId")?)))
+            .collect(),
     })
 }
 
@@ -1547,6 +1574,7 @@ impl Resolver {
                 classifier: d.classifier.as_deref().map(|v| interpolate(v, &props)),
                 version: d.version.as_deref().map(|v| interpolate(v, &props)),
                 scope: d.scope.as_deref().map(|v| interpolate(v, &props)),
+                exclusions: d.resolved_exclusions(&props),
                 ..d.clone()
             })
             .collect();
@@ -1615,7 +1643,10 @@ impl Resolver {
             set("project.parent.groupId", &p.group_id);
             set("project.parent.artifactId", &p.artifact_id);
             set("project.parent.version", &p.version);
-            set("parent.version", &p.version);
+            // Maven falls back to the legacy parent.* aliases after explicit properties.
+            props.entry("parent.groupId".into()).or_insert_with(|| p.group_id.clone());
+            props.entry("parent.artifactId".into()).or_insert_with(|| p.artifact_id.clone());
+            props.entry("parent.version".into()).or_insert_with(|| p.version.clone());
         }
         props
     }
@@ -1737,13 +1768,17 @@ pub fn goal_prefix(artifact_id: &str) -> String {
     artifact_id.strip_suffix("-plugin").unwrap_or(artifact_id).to_owned()
 }
 
-/// Goals of every plugin jar read so far, by the path of that jar.
-static DESCRIPTOR: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+#[derive(Clone)]
+struct PluginDescriptor {
+    prefix: Option<String>,
+    goals: Vec<String>,
+}
 
-/// `<goal>` names of the plugin descriptor inside its jar (`META-INF/maven/plugin.xml`),
-/// which is where Maven itself takes the list `plugin:help` prints. Empty when the jar
-/// is not in the local repository yet.
-fn descriptor_goals(repo: &Path, group_id: &str, artifact_id: &str, version: &str) -> Vec<String> {
+/// Descriptors of plugin jars read so far, by the path of the jar.
+static DESCRIPTOR: OnceLock<Mutex<HashMap<String, PluginDescriptor>>> = OnceLock::new();
+
+/// The prefix and goals Maven reads from `META-INF/maven/plugin.xml` in the plugin jar.
+fn plugin_descriptor(repo: &Path, group_id: &str, artifact_id: &str, version: &str) -> Option<PluginDescriptor> {
     // Keyed by the jar itself, not by its coordinates: a repository can be replaced
     // between runs, and a test's empty repository must not answer for another's.
     // One `push` per group segment: the layout is `<repo>/<group as directories>/…` on
@@ -1752,16 +1787,16 @@ fn descriptor_goals(repo: &Path, group_id: &str, artifact_id: &str, version: &st
     dir.extend(group_id.split('.'));
     dir.push(artifact_id);
     dir.push(version);
-    let Some(jar) = plugin_jar(&dir, artifact_id, version) else { return Vec::new() };
+    let jar = plugin_jar(&dir, artifact_id, version)?;
     let key = jar.to_string_lossy().into_owned();
     let cache = DESCRIPTOR.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(cached) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-        return cached.clone();
+        return Some(cached.clone());
     }
     // A failed read is not remembered: the jar may be half written by Maven right now.
-    let Some(goals) = read_descriptor(&jar) else { return Vec::new() };
-    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, goals.clone());
-    goals
+    let descriptor = read_descriptor(&jar)?;
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, descriptor.clone());
+    Some(descriptor)
 }
 
 /// The plugin's jar in its version directory: `<artifactId>-<version>.jar`, or — for a
@@ -1791,7 +1826,7 @@ fn plugin_jar(dir: &Path, artifact_id: &str, version: &str) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
-fn read_descriptor(jar: &Path) -> Option<Vec<String>> {
+fn read_descriptor(jar: &Path) -> Option<PluginDescriptor> {
     let file = std::fs::File::open(jar).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
     let mut entry = archive.by_name("META-INF/maven/plugin.xml").ok()?;
@@ -1803,7 +1838,7 @@ fn read_descriptor(jar: &Path) -> Option<Vec<String>> {
     goals.retain(|g| !g.is_empty());
     goals.sort();
     goals.dedup();
-    Some(goals)
+    Some(PluginDescriptor { prefix: root.text_of("goalPrefix"), goals })
 }
 
 /// Goals of well-known plugins, for a jar that is not in the local repository yet.
@@ -1970,10 +2005,14 @@ pub(crate) fn plugin(
     local_repo: Option<&Path>,
 ) -> MavenPlugin {
     let mut all: Vec<String> = known_goals(artifact_id).iter().map(|g| (*g).to_owned()).collect();
+    let mut prefix = None;
     let repo = local_repo.map(Path::to_path_buf).or_else(default_local_repo);
     // An unresolved `${…}` version names no jar: the table and the bound goals stand in.
-    if let (Some(repo), Some(version)) = (repo.as_deref(), version.as_deref().filter(|v| !v.contains("${"))) {
-        for g in descriptor_goals(repo, group_id, artifact_id, version) {
+    if let (Some(repo), Some(version)) = (repo.as_deref(), version.as_deref().filter(|v| !v.contains("${")))
+        && let Some(descriptor) = plugin_descriptor(repo, group_id, artifact_id, version)
+    {
+        prefix = descriptor.prefix;
+        for g in descriptor.goals {
             if !all.contains(&g) {
                 all.push(g);
             }
@@ -1989,7 +2028,7 @@ pub(crate) fn plugin(
         group_id: group_id.to_owned(),
         artifact_id: artifact_id.to_owned(),
         version,
-        prefix: goal_prefix(artifact_id),
+        prefix: prefix.unwrap_or_else(|| goal_prefix(artifact_id)),
         goals: all,
     }
 }
@@ -2251,6 +2290,38 @@ pub fn internal_build_dirs(
         out.push(dir.to_path_buf());
     }
     out
+}
+
+/// Whether a project of one of the independent builds inside `root` ([`internal_build_dirs`])
+/// depends on a project of another one, in the version it has there.
+pub fn builds_use_each_other(
+    root: &Path,
+    settings: &ide_core::settings::MavenSettings,
+    skip_dir: impl Fn(&Path) -> bool,
+) -> bool {
+    // The usual project is one build, and needs no model.
+    if internal_build_dirs(root, settings, &skip_dir).len() < 2 {
+        return false;
+    }
+    let model = load_linked_skipping(root, settings, skip_dir);
+    let inside = |p: &&MavenProject| !p.aggregated && !p.dir.starts_with("..") && !Path::new(&p.dir).is_absolute();
+    // By POM, the builds listing it: a module of two builds is no link between them.
+    let mut builds: HashMap<&str, HashSet<&str>> = HashMap::new();
+    let mut artifacts: HashMap<(&str, &str, &str), &str> = HashMap::new();
+    for top in model.projects.iter().filter(inside) {
+        for p in reactor_projects(&model, top) {
+            builds.entry(&p.pom).or_default().insert(&top.pom);
+            artifacts.insert((&p.group_id, &p.artifact_id, &p.version), &p.pom);
+        }
+    }
+    model.projects.iter().filter_map(|p| Some((p, builds.get(p.pom.as_str())?))).any(|(p, own)| {
+        p.dependencies.iter().any(|d| {
+            let Some(version) = d.version.as_deref() else { return false };
+            artifacts
+                .get(&(d.group_id.as_str(), d.artifact_id.as_str(), version))
+                .is_some_and(|pom| builds[pom].is_disjoint(own))
+        })
+    })
 }
 
 /// Directories of linked `pom.xml` files that sit outside `root` (the opened project
@@ -2850,6 +2921,14 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
                 ..MavenDependency::default()
             })
             .collect();
+        let dependency_exclusions = ctx
+            .deps
+            .iter()
+            .filter_map(|dep| {
+                let source = if dep.exclusions.is_empty() { management(dep)? } else { dep };
+                (!source.exclusions.is_empty()).then(|| (dep.resolved_key(&props), source.resolved_exclusions(&props)))
+            })
+            .collect();
         let system_paths: Vec<PathBuf> = ctx
             .deps
             .iter()
@@ -2964,6 +3043,7 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
             aggregated,
             plugins,
             dependencies,
+            dependency_exclusions,
             system_paths,
             maven_system_paths,
             local_parents: Vec::new(),
@@ -3946,13 +4026,7 @@ impl Resolver {
         };
         let (group_id, version, props) = self.inherited_properties(path, project_dir, packaging, 0);
         let dir = path.parent().unwrap_or(Path::new(""));
-        let mut map =
-            self.properties_for(&pom, &Inherited { group_id, version, properties: props, ..Inherited::default() }, dir);
-        if let Some(p) = &pom.parent {
-            map.entry("parent.groupId".into()).or_insert_with(|| p.group_id.clone());
-            map.entry("parent.artifactId".into()).or_insert_with(|| p.artifact_id.clone());
-        }
-        map
+        self.properties_for(&pom, &Inherited { group_id, version, properties: props, ..Inherited::default() }, dir)
     }
 
     /// Collects managed dependencies in Maven precedence order (child own > child active profiles >
@@ -4153,7 +4227,7 @@ pub fn duplicate_dependencies_with(
     let ctx =
         Inherited { group_id: group_id.clone(), version: version.clone(), properties: props, ..Inherited::default() };
     let build_props = |resolver: &Resolver, props: HashMap<String, String>| {
-        let mut map = resolver.properties_for(
+        resolver.properties_for(
             &pom,
             &Inherited {
                 group_id: group_id.clone(),
@@ -4162,12 +4236,7 @@ pub fn duplicate_dependencies_with(
                 ..Inherited::default()
             },
             dir,
-        );
-        if let Some(p) = &pom.parent {
-            map.entry("parent.groupId".into()).or_insert_with(|| p.group_id.clone());
-            map.entry("parent.artifactId".into()).or_insert_with(|| p.artifact_id.clone());
-        }
-        map
+        )
     };
     let base_props = build_props(&resolver, ctx.properties.clone());
     let (active_profiles, _) = resolver.selection(&pom, dir, pom.packaging());
@@ -5354,22 +5423,13 @@ fn property_target(text: &str, path: &Path, name: &str, options: &PomNavigationO
     let name = name.strip_prefix("pom.").map(|n| format!("project.{n}")).unwrap_or_else(|| name.to_owned());
     let mut resolver = options.resolver();
     let chain = parent_chain(path, text, options.local_repo.clone());
-    // `project.parent.*` (and the legacy `parent.*` spellings) are declared by the
-    // clicked POM's own `<parent>` section.
-    let parent_key = match name.as_str() {
-        "project.parent.groupId"
-        | "project.parent.artifactId"
-        | "project.parent.version"
-        | "parent.groupId"
-        | "parent.version" => {
-            let key = name.rsplit('.').next().unwrap();
-            Some(&name[name.len() - key.len()..])
-        }
-        _ => None,
-    };
-    if let Some(key) = parent_key {
-        if !matches!(key, "groupId" | "artifactId" | "version") {
-            return None; // No other `project.parent.*` property has a declaration.
+    // As in properties_for, an explicit parent.* property takes precedence over the legacy alias.
+    let parent_key = name.strip_prefix("project.parent.").or_else(|| name.strip_prefix("parent."));
+    if let Some(key @ ("groupId" | "artifactId" | "version")) = parent_key {
+        if name.starts_with("parent.")
+            && let Some(found) = properties_target(&chain, &name, &mut resolver)
+        {
+            return Some(found);
         }
         let root = xml::parse(&chain[0].1).filter(|e| e.name == "project")?;
         let e = root.child("parent")?.child(key)?;
@@ -5782,6 +5842,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn builds_use_each_other_only_through_a_dependency_on_the_version_that_is_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        let pom = |dir: &str, artifact: &str, packaging: &str, body: &str| {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            let text = format!(
+                "<project><modelVersion>4.0.0</modelVersion><groupId>com.demo</groupId>\
+                 <artifactId>{artifact}</artifactId><version>1.0</version><packaging>{packaging}</packaging>{body}</project>"
+            );
+            std::fs::write(root.join(dir).join("pom.xml"), text).unwrap();
+        };
+        let depends = |version: &str| {
+            format!(
+                "<dependencies><dependency><groupId>com.demo</groupId><artifactId>module-biz</artifactId>\
+                 <version>{version}</version></dependency></dependencies>"
+            )
+        };
+        let settings = ide_core::settings::MavenSettings::default();
+        let linked = || builds_use_each_other(&root, &settings, |_| false);
+
+        pom("biz", "biz-project", "pom", "<modules><module>module-biz</module></modules>");
+        pom("biz/module-biz", "module-biz", "jar", "");
+        pom("biz/module-web", "module-web", "jar", "");
+        assert!(!linked(), "one build");
+        pom("app", "app-group", "pom", "<modules><module>app-server</module></modules>");
+        pom("app/app-server", "app-server", "jar", "");
+        assert!(!linked(), "independent builds");
+        pom("app/app-server", "app-server", "jar", &depends("2.0"));
+        assert!(!linked(), "a released version from the repository");
+        pom("app/app-server", "app-server", "jar", &depends("1.0"));
+        assert!(linked());
+        assert!(!builds_use_each_other(&root, &settings, |dir| dir.ends_with("biz")), "excluded folder");
+
+        // Inside one build modules may use each other.
+        pom("app/app-server", "app-server", "jar", "");
+        pom("biz", "biz-project", "pom", "<modules><module>module-biz</module><module>module-web</module></modules>");
+        pom("biz/module-web", "module-web", "jar", &depends("1.0"));
+        assert!(!linked());
+    }
+
+    #[test]
     fn mvnd_is_told_by_its_launcher_name() {
         for mvnd in ["mvnd", "/opt/mvnd/bin/mvnd", "mvnd.cmd", "mvnd.exe", "mvnd.sh", "MVND.CMD"] {
             assert!(is_mvnd_command(mvnd), "{mvnd}");
@@ -5800,11 +5901,11 @@ mod tests {
     }
 
     /// A plugin jar in `repo` whose descriptor declares `goals`.
-    fn write_plugin_jar(repo: &Path, group: &str, artifact: &str, version: &str, goals: &[&str]) {
+    fn write_plugin_jar(repo: &Path, group: &str, artifact: &str, version: &str, prefix: &str, goals: &[&str]) {
         let dir = repo.join(group.replace('.', "/")).join(artifact).join(version);
         std::fs::create_dir_all(&dir).unwrap();
         let mojos: String = goals.iter().map(|g| format!("<mojo><goal>{g}</goal></mojo>")).collect();
-        let descriptor = format!("<plugin><mojos>{mojos}</mojos></plugin>");
+        let descriptor = format!("<plugin><goalPrefix>{prefix}</goalPrefix><mojos>{mojos}</mojos></plugin>");
         let file = std::fs::File::create(dir.join(format!("{artifact}-{version}.jar"))).unwrap();
         let mut zip = zip::ZipWriter::new(file);
         zip.start_file("META-INF/maven/plugin.xml", zip::write::SimpleFileOptions::default()).unwrap();
@@ -5954,6 +6055,19 @@ mod tests {
     }
 
     #[test]
+    fn plugin_uses_the_goal_prefix_from_its_descriptor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let load = || plugin("org.example", "widget-maven-plugin", Some("1.0".into()), &[], Some(repo));
+        assert_eq!(load().prefix, "widget", "use the artifact name until the jar arrives");
+        write_plugin_jar(repo, "org.example", "widget-maven-plugin", "1.0", "tools", &["ping"]);
+        let p = load();
+        assert_eq!(p.prefix, "tools");
+        assert_eq!(p.goals, ["ping"]);
+        assert_eq!(load().prefix, "tools", "the cached descriptor keeps the prefix");
+    }
+
+    #[test]
     fn a_plugin_lists_the_goals_its_jar_declares() {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path();
@@ -5962,6 +6076,7 @@ mod tests {
             "org.apache.maven.plugins",
             "maven-checkstyle-plugin",
             "3.3.1",
+            "",
             &["checkstyle", "checkstyle-aggregate", "help", "check"],
         );
         let p = plugin(
@@ -6144,7 +6259,7 @@ mod tests {
     #[test]
     fn effective_pom_goals_come_from_the_local_repository_it_is_given() {
         let tmp = tempfile::tempdir().unwrap();
-        write_plugin_jar(tmp.path(), "org.apache.maven.plugins", "maven-demo-plugin", "1.0", &["run", "help"]);
+        write_plugin_jar(tmp.path(), "org.apache.maven.plugins", "maven-demo-plugin", "1.0", "", &["run", "help"]);
         let text = "<project><groupId>g</groupId><artifactId>a</artifactId><build><plugins>\
             <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-demo-plugin</artifactId>\
             <version>1.0</version><executions><execution><goals><goal>run</goal></goals></execution></executions>\
@@ -7008,6 +7123,28 @@ mod tests {
         let alias = tmp.path().join("alias");
         std::os::unix::fs::symlink(&real, &alias).unwrap();
         assert_eq!(build_files(&alias, &load_with_repo(&alias, None)).len(), 2);
+    }
+
+    #[test]
+    fn parent_coordinate_aliases_resolve_in_imported_dependencies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = "<groupId>org.sample</groupId><artifactId>family</artifactId><version>1.0</version>";
+        let props = "<properties><parent.groupId>org.alt</parent.groupId><parent.artifactId>suite</parent.artifactId>\
+            <parent.version>2.0</parent.version></properties>";
+        for (properties, expected) in
+            [("", ("org.sample", "family-core", "1.0")), (props, ("org.alt", "suite-core", "2.0"))]
+        {
+            let child = format!(
+                "<project><parent>{parent}</parent><artifactId>app</artifactId>{properties}\
+                 <dependencies><dependency><groupId>${{parent.groupId}}</groupId>\
+                 <artifactId>${{parent.artifactId}}-core</artifactId><version>${{parent.version}}</version>\
+                 </dependency></dependencies></project>"
+            );
+            write_parent_child(tmp.path(), &format!("<project>{parent}<packaging>pom</packaging></project>"), &child);
+            let model = load_with_repo(&tmp.path().join("app"), None);
+            let dep = &model.projects[0].dependencies[0];
+            assert_eq!((dep.group_id.as_str(), dep.artifact_id.as_str(), dep.version.as_deref().unwrap()), expected);
+        }
     }
 
     #[test]
@@ -7933,6 +8070,19 @@ mod tests {
     }
 
     #[test]
+    fn classified_artifact_files_use_the_maven_handler_defaults() {
+        let repo = Path::new("repo");
+        let dir = repo.join("org/example/lib/1");
+        for (kind, default) in
+            [("java-source", "sources"), ("javadoc", "javadoc"), ("ejb-client", "client"), ("test-jar", "tests")]
+        {
+            let file = |classifier| artifact_file(repo, "org.example", "lib", "1", kind, classifier).unwrap();
+            assert_eq!(file(None), dir.join(format!("lib-1-{default}.jar")), "{kind}");
+            assert_eq!(file(Some("custom")), dir.join("lib-1-custom.jar"), "{kind}");
+        }
+    }
+
+    #[test]
     fn dependency_tree_output() {
         let out = "\
 [INFO] --- dependency:3.7.0:tree (default-cli) @ multi-parent ---
@@ -8076,6 +8226,21 @@ mod tests {
   <artifactId>parent</artifactId>
   <version>1.0</version>
 "#;
+
+    #[test]
+    fn parent_coordinate_aliases_navigate_to_the_effective_value() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pom.xml");
+        let text = "<project><parent><groupId>org.sample</groupId><artifactId>family</artifactId><version>1.0</version>\
+            <relativePath/></parent><artifactId>app</artifactId><properties><parent.version>2.0</parent.version>\
+            </properties></project>";
+        for (name, value) in
+            [("parent.artifactId", "family"), ("parent.version", "2.0"), ("project.parent.version", "1.0")]
+        {
+            let target = property_target(text, &path, name, &PomNavigationOptions::default()).unwrap();
+            assert_eq!(target.range.start, at(text, value));
+        }
+    }
 
     #[test]
     fn a_property_reference_finds_its_definition_in_the_same_pom() {

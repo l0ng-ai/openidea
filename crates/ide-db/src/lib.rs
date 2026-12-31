@@ -2,6 +2,7 @@
 //! execution ([`conn`]), introspection, table data paging / editing ([`sql`])
 //! and statement splitting ([`split`]), for SQLite, PostgreSQL and MySQL/MariaDB.
 
+mod agent_queries;
 pub mod catalog;
 mod clickhouse;
 mod console_session;
@@ -31,6 +32,7 @@ pub use watch::SourcesWatch;
 pub mod workspace;
 pub mod workspace_input;
 
+pub use agent_queries::validate_agent_query;
 pub use catalog::{CatalogDatabase, CatalogSchema, SourceCatalog};
 pub use conn::{Held, Pool, QueryResult, ResultColumn, TruncatedCell};
 pub use history::HistoryEntry;
@@ -1516,6 +1518,9 @@ impl DbManager {
         let rows = if strict { result? } else { result.unwrap_or_default() };
         let v = rows.into_iter().next().and_then(|r| r.into_iter().next().flatten());
         let mut message = v.unwrap_or_else(|| "Connected".into());
+        if pool.tls_dropped() {
+            message.push_str("\nThe TLS handshake failed, so this connection is not encrypted.");
+        }
         if pool.transaction_read_only() {
             message.push_str(
                 "\nRead-only queries use BEGIN READ ONLY because this endpoint rejected the startup setting.",

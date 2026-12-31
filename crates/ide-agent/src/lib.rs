@@ -1502,8 +1502,11 @@ fn task_file(s: &TaskState) -> TaskFile {
     {
         *TASK_FILE_COPIES.lock().entry(s.task.id.clone()).or_default() += 1;
     }
+    // The header carries what the task tree lists without reading a conversation.
+    let mut task = s.task.clone();
+    task.subagents = Box::new(s.history.conversation.subagent_summaries());
     TaskFile {
-        task: s.task.clone(),
+        task,
         session_id: s.session_id.clone(),
         entries: s.history.conversation.main.entries.clone(),
         wanted: s.wanted.clone(),
@@ -1842,6 +1845,12 @@ impl TaskState {
         let mut task = self.task.clone();
         task.turn_ended = !self.busy
             && (task.status == AgentStatus::NeedsInput || task.status == AgentStatus::Running && self.waits.is_some());
+        // A projection of the conversation's subagent cards, so the task tree lists them without
+        // loading a conversation: recomputed while one is loaded, else the saved projection the
+        // restore read from the task file, which must stay unread until something asks for it.
+        if self.history.is_loaded() {
+            task.subagents = Box::new(self.history.conversation.subagent_summaries());
+        }
         if let Some(pending) = &self.pending_model
             && let Some(model) = task.config.iter_mut().find(|o| o.id == pending.model.id)
         {
@@ -3182,6 +3191,7 @@ impl AgentManager {
             imported: true,
             expired_checkpoints: None,
             previous_agents: Box::default(),
+            subagents: Box::default(),
             project_root: Some(IpcPath(project)),
             id,
             title: found.title,
@@ -3294,6 +3304,7 @@ impl AgentManager {
             imported: false,
             expired_checkpoints: None,
             previous_agents: Box::default(),
+            subagents: Box::default(),
             project_root: Some(IpcPath(project)),
             id,
             title: found.title,
@@ -3601,6 +3612,7 @@ impl AgentManager {
             imported: false,
             expired_checkpoints: None,
             previous_agents: Box::default(),
+            subagents: Box::default(),
             project_root,
             id,
             title,
@@ -3918,6 +3930,7 @@ impl AgentManager {
                 imported: false,
                 expired_checkpoints: None,
                 previous_agents: Box::default(),
+                subagents: Box::default(),
                 project_root: project_root.clone(),
                 id: item.id,
                 title: title.clone(),
@@ -5379,6 +5392,22 @@ impl AgentManager {
             .ok_or_else(|| IdeError::unavailable("no connected agent"))?;
         let model = task.state.lock().task.model.clone();
         self.shared.read_limits(&live, Some((id, model.as_deref()))).await
+    }
+
+    /// The account the connected agent of task `id` is signed in to; `None` when it reports none,
+    /// as with an API key.
+    pub async fn account(&self, id: &str) -> IdeResult<Option<String>> {
+        let live = self.task(id)?.live.lock().clone().filter(|l| !l.peer.is_closed());
+        let Some(live) = live.filter(|l| matches!(l.quota.as_deref(), Some(quota::Source::Native))) else {
+            return Ok(None);
+        };
+        let request =
+            live.peer.request::<_, Option<String>>("_openidea/account", json!({ "sessionId": live.session }), None);
+        let account = tokio::time::timeout(Duration::from_secs(20), request)
+            .await
+            .map_err(|_| IdeError::unavailable("the agent did not report its account"))?
+            .map_err(|_| IdeError::unavailable("the agent did not report its account"))?;
+        Ok(account.filter(|a| !a.trim().is_empty()))
     }
 
     pub async fn context_usage(&self, id: &str) -> IdeResult<AgentContextUsage> {
@@ -7716,6 +7745,14 @@ impl AgentTask {
             self.background.clear();
             let waiting = std::mem::take(&mut self.steering);
             self.queue.splice(0..0, waiting);
+            // Subagents of a turn that did not survive are as stopped as the turn is.
+            for sub in self.subagents.iter_mut() {
+                if matches!(sub.status, AgentSubagentStatus::Running | AgentSubagentStatus::NeedsInput) {
+                    sub.status = AgentSubagentStatus::Cancelled;
+                    sub.ended_ms = Some(now_ms());
+                    sub.cancellable = false;
+                }
+            }
         }
         // Archived tasks' next sessions report their own commands.
         if self.status == AgentStatus::Archived {
@@ -15620,6 +15657,7 @@ async fn start_judge_task(
         imported: false,
         expired_checkpoints: None,
         previous_agents: Box::default(),
+        subagents: Box::default(),
         project_root: Some(IpcPath(root)),
         id,
         title: format!("Judge: {base_title}"),

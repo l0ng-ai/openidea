@@ -1,0 +1,23 @@
+name: Cancel CI of closed PRs
+on:
+  pull_request:
+    branches: [main]
+    types: [closed]
+
+permissions: {}
+
+# Joining the group of the pull request's CI run (ci.yml) cancels that run as soon as this one is
+# created, without waiting for a runner. By number: after a merge, github.ref is the base branch.
+# cancel-on-close.yml still cancels the pull request's other workflows.
+concurrency:
+  group: ci-refs/pull/${{ github.event.pull_request.number }}/merge
+  cancel-in-progress: true
+
+jobs:
+  # A workflow needs a job. This one never runs (the action is always closed), so it takes no runner.
+  cancel:
+    name: Cancel CI
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"

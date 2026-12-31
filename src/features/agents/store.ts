@@ -108,6 +108,8 @@ import {
   isWaitingForNetwork,
   providerLogo,
   sessionKey,
+  subagentKey,
+  subagentSummaryTitle,
   updateEntryInPlace,
   upsertEntry,
 } from "./model";
@@ -2077,6 +2079,30 @@ export function openTask(task: string, options: { focus?: boolean; replaceHome?:
   openTaskInEditor(task, options.focus ?? true);
 }
 
+/**
+ * Opens a subagent's read-only page: its own tab beside the parent (the docked session shows it in
+ * place). A subagent is not a task, so the tab keys on `agent:<task>/<subagent>`.
+ */
+export function openSubagent(task: string, subagent: string, options: { focus?: boolean } = {}) {
+  if (routeToWindow(task)) return;
+  forgetClosed(task);
+  if (sessionLocation() === "toolWindow") {
+    showDockedTask(task, false, subagent);
+    return;
+  }
+  useAgents.setState({ lastTask: task, homeOpen: false, lastComposer: task });
+  const parent = useAgents.getState().tasks.get(task);
+  const sub = parent?.subagents?.find((s) => s.id === subagent);
+  void editorService().openInput(
+    {
+      kind: SESSION_KIND,
+      key: subagentKey(task, subagent),
+      data: { task, subagent, title: parent?.title, subTitle: sub ? subagentSummaryTitle(sub) : undefined },
+    },
+    { focus: options.focus ?? true },
+  );
+}
+
 function openTaskInEditor(task: string, focus = true) {
   // The title rides along so a restored tab has it before the tasks load.
   const title = useAgents.getState().tasks.get(task)?.title;
@@ -2084,10 +2110,10 @@ function openTaskInEditor(task: string, focus = true) {
 }
 
 function dockedSelection(id?: string) {
-  if (!id) return { docked: null, homeOpen: false };
-  if (id === HOME) return { docked: null, homeOpen: true, lastComposer: HOME };
+  if (!id) return { docked: null, dockedSubagent: null, homeOpen: false };
+  if (id === HOME) return { docked: null, dockedSubagent: null, homeOpen: true, lastComposer: HOME };
   forgetClosed(id);
-  return { docked: id, homeOpen: false, lastTask: id, lastComposer: id };
+  return { docked: id, dockedSubagent: null, homeOpen: false, lastTask: id, lastComposer: id };
 }
 
 /** Prefer the tab to the right of the selection, then its left neighbour. */
@@ -2132,8 +2158,9 @@ export function closeDockedTab(id: string) {
   if (id !== HOME) releaseClosedTaskCache(id);
 }
 
-function showDockedTask(task: string, replaceHome = false) {
+function showDockedTask(task: string, replaceHome = false, subagent: string | null = null) {
   activateDockedTab(task, replaceHome);
+  if (subagent) useAgents.setState({ dockedSubagent: subagent });
   toolWindowService().show(TOOL_WINDOW, true);
   void editorService().closeInput?.(sessionKey(task));
 }
@@ -2165,7 +2192,7 @@ export function setSessionLocation(location: SessionLocation) {
       .sort((a, b) => (b.updatedMs ?? b.createdMs ?? 0) - (a.updatedMs ?? a.createdMs ?? 0))[0]?.id;
   const previousDocked = s.docked;
   saveSessionLocation(location);
-  useAgents.setState({ docked: null, homeOpen: false, dockedTabs: [] });
+  useAgents.setState({ docked: null, dockedSubagent: null, homeOpen: false, dockedTabs: [] });
   // The docked task itself reopens in the new location unless the New Task page takes its place.
   if (previousDocked && (home || previousDocked !== task)) releaseClosedTaskCache(previousDocked);
   if (home) {
@@ -2180,7 +2207,7 @@ export function setSessionLocation(location: SessionLocation) {
 /** Back from the session or New Task page shown in the tool window to the task list (a phone). */
 export function closeInline() {
   const { docked } = useAgents.getState();
-  useAgents.setState({ docked: null, homeOpen: false, dockedTabs: [] });
+  useAgents.setState({ docked: null, dockedSubagent: null, homeOpen: false, dockedTabs: [] });
   if (docked) releaseClosedTaskCache(docked);
 }
 
@@ -2198,7 +2225,7 @@ export function undockTask() {
 export function openTaskInEditorLocation(task: string) {
   const previousDocked = useAgents.getState().docked;
   saveSessionLocation("editor");
-  useAgents.setState({ docked: null, homeOpen: false, dockedTabs: [] });
+  useAgents.setState({ docked: null, dockedSubagent: null, homeOpen: false, dockedTabs: [] });
   if (previousDocked && previousDocked !== task) releaseClosedTaskCache(previousDocked);
   openTask(task);
 }

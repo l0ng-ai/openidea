@@ -142,7 +142,13 @@ Diffs open in an editor tab.
 | Jump to source             | `F4` or `⌘↓`  | `F4`                       |
 | Diff settings              | `⇧⌘D`         | `Ctrl+Shift+D`             |
 
-The toolbar switches between **Side-by-side Viewer** and **Unified Viewer**, and has **Collapse Unchanged Fragments**. Its **Diff Options** menu sets **Synchronize Scrolling**, **Align Changes In Side-by-Side Diff**, which differences to ignore (trailing and leading, all whitespace, or empty lines too) and what to highlight (lines, words, split changes, characters or nothing). **Appearance** in that menu shows whitespaces, line numbers, indent guides and breadcrumbs, and turns on **Soft-Wrap**, which is off by default and independent of the editor. When the right side is your working file you can edit it; right-click a change for **Stage Change (git add hunk)**. Gutter arrows apply a change from one side to the other, which also reverts it. Where both sides have lines, hold ⌘ (Ctrl on Windows and Linux) and click the arrow to add the lines below the other side's instead of replacing them; comparisons with the staged version always replace.
+Use **Go to Changed File** next to the file arrows to pick a file from the change set. The three lists on the toolbar switch between **Side-by-side viewer** and **Unified viewer**, set which whitespace to ignore and choose what to highlight (lines, words, split changes, characters or nothing).
+
+**Collapse Unchanged Fragments** hides unchanged lines. **Synchronize Scrolling** scrolls both panes together. It appears in the side-by-side viewer when **Align Changes In Side-by-Side Diff** is off.
+
+Open **Settings** (the gear) to align changes, show whitespaces, line numbers or indent guides, and choose where to show **Breadcrumbs**. **Soft-Wrap** is off by default and independent of the editor. In a narrow diff, **Settings** also contains the controls that no longer fit on the toolbar.
+
+A lock marks a read-only side. You can edit your working file on the right. Right-click a change for **Stage Change (git add hunk)**. Gutter arrows apply a change from one side to the other, which also reverts it. Where both sides have lines, hold ⌘ (Ctrl on Windows and Linux) and click the arrow to add the lines below the other side's instead of replacing them; comparisons with the staged version always replace.
 
 Other ways to compare:
 

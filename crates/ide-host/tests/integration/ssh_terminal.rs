@@ -277,3 +277,72 @@ async fn direct_ssh_host_ops_work_without_an_open_project() {
 
     host.shutdown().await;
 }
+
+/// Runs a configuration on the SSH target `box`, whose answer to a command is `served over SSH` and exit
+/// code 4, and gives what an agent's `read_run_output` and `list_runs` say once it failed.
+async fn read_ssh_run(sync: bool) -> (serde_json::Value, serde_json::Value) {
+    use ide_host::mcp::Registry;
+    use ide_mcp::ToolRegistry;
+    use serde_json::{Value, json};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
+    let (host, _events) = host_with_ssh_box(&base, Arc::new(|_| ("served over SSH\n".into(), 4))).await;
+    let root = base.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("app.js"), "1").unwrap();
+    // A file where the target folder should be: nothing can be uploaded.
+    std::fs::create_dir_all(base.join("server")).unwrap();
+    std::fs::write(base.join("server/taken"), "").unwrap();
+    host.open_project("main", &root).unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
+    let folder = if sync { "/taken" } else { "/srv" };
+    let target = json!([{ "kind": "ssh", "id": "t", "name": "Build box", "sshConfig": "box", "projectRoot": folder,
+        "syncBeforeRun": sync }]);
+    let project = ide_workspace::settings::SettingsScope::Project;
+    ide_host::ops::project::set_settings(&host, "main", project, "runTargets", &target.to_string()).unwrap();
+    let config: ide_run::RunConfig = serde_json::from_value(json!({
+        "id": "far", "name": "far", "kind": "shell", "command": "serve", "args": [], "cwd": null, "env": {},
+        "detected": false, "isTest": false, "debugAdapter": null, "target": "t",
+    }))
+    .unwrap();
+    let on_output = ide_host::ops::Channel::new(|_| {});
+    let run = ide_host::ops::run::run_start(&host, "main", config, on_output, None).await.unwrap().id;
+    let call = |name: &'static str, args: Value| {
+        let (host, root) = (host.clone(), root.clone());
+        async move {
+            let call = move || {
+                Registry::new(host).call(&root, name, &args.to_string(), ide_core::CancellationToken::new()).unwrap()
+            };
+            serde_json::from_str::<Value>(&tokio::task::spawn_blocking(call).await.unwrap()).unwrap()
+        }
+    };
+    let mut read = Value::Null;
+    for _ in 0..1000 {
+        read = call("read_run_output", json!({ "runId": run.0 })).await;
+        if read["state"] == "failed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let listed = call("list_runs", json!({})).await["runs"][0].clone();
+    assert_eq!((&listed["runId"], &listed["startedBy"]), (&json!(run.0), &json!("user")), "{listed}");
+    host.close_project("main");
+    (read, listed)
+}
+
+/// An SSH run has no process on this machine; an agent still sees it and reads its output.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_reads_a_run_on_an_ssh_target() {
+    let (read, listed) = read_ssh_run(false).await;
+    assert_eq!((read["output"].as_str(), read["exitCode"].as_i64()), (Some("served over SSH\n"), Some(4)), "{read}");
+    assert!(listed.get("pid").is_none() && read.get("error").is_none(), "{listed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_is_told_why_a_run_could_not_run_on_its_target() {
+    let (read, listed) = read_ssh_run(true).await;
+    let error = read["error"].as_str().unwrap_or_default();
+    assert!(error.starts_with("Cannot run on the target: "), "{read}");
+    assert_eq!((read["output"].as_str(), &listed["error"]), (Some(""), &read["error"]), "nothing else: {read}");
+}

@@ -35,6 +35,7 @@ import {
 import { saveDiagram } from "@/features/viewers/markdown/mermaidTools";
 import { closeDialog, revealInTree, useDatabase } from "./store";
 import { withDiagramKeys } from "./virtualKeys";
+import { columnIcon } from "./nodes";
 import { diagramKey, diagramModel, type DiagramData, type DiagramNode, type DiagramTable } from "./erDiagram";
 import {
   BADGE,
@@ -544,7 +545,7 @@ const TableBox = memo(function TableBox({
             <g key={c.name || i} data-column={c.name} transform={`translate(0 ${top})`}>
               {c.indexes.length > 0 && <title>{c.indexes.join(", ")}</title>}
               <g transform={`translate(${PAD} ${(ROW_HEIGHT - ICON) / 2})`}>
-                <Icon name={c.primaryKey ? "db-column-key" : c.foreignKey ? "db-column-fk" : "db-column"} size={ICON} />
+                <Icon name={columnIcon(c)} size={ICON} />
               </g>
               <text className={styles.name} x={PAD + ICON + GAP} y={ROW_HEIGHT / 2} dominantBaseline="central">
                 {c.name}

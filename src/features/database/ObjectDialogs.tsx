@@ -33,7 +33,7 @@ import {
   type SelectOption,
 } from "@/ui";
 import { parseSourceUrl, sourceLabel, splitTarget } from "./model";
-import { nodeTarget, schemaObjectOf, tableOf, type DbNode } from "./nodes";
+import { columnIcon, nodeTarget, schemaObjectOf, tableOf, type DbNode } from "./nodes";
 import {
   alterTableSql,
   canAlterColumn,
@@ -1258,7 +1258,14 @@ function ModifyTableForm({
                         data-dropped={c.dropped || undefined}
                         onMouseDown={() => setSelected({ group: "column", key: c.key })}
                       >
-                        <Icon name={c.primaryKey ? "db-column-key" : "db-column"} size={16} />
+                        <Icon
+                          name={columnIcon({
+                            primaryKey: c.primaryKey,
+                            // ClickHouse has it in the type, and no Not null check box here.
+                            nullable: driver === "clickhouse" || !c.notNull,
+                          })}
+                          size={16}
+                        />
                         <span className={styles.nodeLabel}>{c.name || "<unnamed>"}</span>
                         <span className={styles.treeType}>{c.dataType}</span>
                       </div>

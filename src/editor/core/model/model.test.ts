@@ -10,6 +10,7 @@ import {
   closeUnmodified,
   cycleTab,
   findTab,
+  groupTabs,
   initialTabsState,
   moveTab,
   openTab,
@@ -21,6 +22,7 @@ import {
   tabOptions,
   togglePin,
   unsplitAll,
+  type Tab,
   type TabsState,
 } from "./tabs";
 import { movedPath } from "@/platform/fileOps";
@@ -224,6 +226,16 @@ describe("tab model", () => {
     s = sortTabs(s, s.activePane, (t) => t.input.path!);
     expect(labels(s)).toEqual(["d^", "a", "B", "c"]);
     expect(sortTabs(s, s.activePane, (t) => t.input.path!)).toBe(s);
+  });
+
+  it("groups tabs by module after the pinned ones, the last group at the end", () => {
+    let s = initialTabsState();
+    for (const p of ["app/a", "x", "lib/b", "app/c", "pin", "lib/d"]) s = open(s, p, { index: Infinity });
+    s = togglePin(s, s.activePane, s.panes[s.activePane]!.tabs.find((t) => t.input.path === "pin")!.id);
+    const group = (t: Tab) => (t.input.path!.includes("/") ? t.input.path!.split("/")[0]! : "other");
+    s = groupTabs(s, s.activePane, group, "other");
+    expect(labels(s)).toEqual(["pin^", "app/a", "app/c", "lib/b", "lib/d", "x"]);
+    expect(groupTabs(s, s.activePane, group, "other")).toBe(s);
   });
 });
 

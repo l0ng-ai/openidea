@@ -345,12 +345,15 @@ export function activate(): () => void {
       kind: SESSION_KIND,
       component: lazyComponent(() => import("./SessionEditor").then((m) => m.SessionEditor)),
       title: (input) => {
-        const data = input.data as { task: string; title?: string };
-        return useAgents.getState().tasks.get(data.task)?.title ?? data.title ?? "Agent Task";
+        const data = input.data as { task: string; subagent?: string; subTitle?: string; title?: string };
+        const task = useAgents.getState().tasks.get(data.task)?.title ?? data.title ?? "Agent Task";
+        // A subagent's own tab says which subagent it is; the parent's title stays the anchor.
+        return data.subagent ? `${task} · ${data.subTitle ?? data.subagent}` : task;
       },
       rename: (input, title) => {
-        const task = (input.data as { task?: string } | undefined)?.task;
-        if (task) return commitSessionTitle(task, title);
+        const data = input.data as { task?: string; subagent?: string } | undefined;
+        // A subagent's page has no title of its own to rename.
+        if (data?.task && !data.subagent) return commitSessionTitle(data.task, title);
       },
       icon: (input) => {
         const task = useAgents.getState().tasks.get((input.data as { task: string }).task);
@@ -363,18 +366,24 @@ export function activate(): () => void {
       listedInRecent: true,
       canNavigate: (input, open) => {
         if (open) return true;
-        const task = (input.data as { task?: string } | undefined)?.task;
-        if (!task) return false;
+        const data = input.data as { task?: string; subagent?: string } | undefined;
+        if (!data?.task) return false;
         const s = useAgents.getState();
-        return !s.loaded || s.tasks.has(task);
+        if (!s.loaded) return true;
+        const task = s.tasks.get(data.task);
+        if (!task) return false;
+        // The subagent may be gone (rolled back or forgotten) while its parent lives on.
+        return !data.subagent || (task.subagents ?? []).some((sub) => sub.id === data.subagent);
       },
       onTabClose: (tabId) => clearAgentTabFontZoom(tabId),
       prepareWindowInput: prepareTaskWindowInput,
       onClose: (input) => {
-        const task = (input.data as { task?: string } | undefined)?.task;
-        if (!task) return;
-        releaseClosedTaskCache(task);
-        taskTabClosed(task);
+        const data = input.data as { task?: string; subagent?: string } | undefined;
+        if (!data?.task) return;
+        // Closing a subagent's page leaves the parent exactly as it was.
+        if (data.subagent) return;
+        releaseClosedTaskCache(data.task);
+        taskTabClosed(data.task);
       },
       ...(auxiliaryWindow()
         ? {}
@@ -388,7 +397,10 @@ export function activate(): () => void {
       order: 10,
       items: (_, { input }) => {
         if (input?.kind !== SESSION_KIND) return [];
-        const task = useAgents.getState().tasks.get((input.data as { task: string }).task);
+        const data = input.data as { task: string; subagent?: string };
+        // A subagent is not a task: its page offers the way back, not the task's menu.
+        if (data.subagent) return [{ label: "Back to Task", icon: "arrow-left", action: "agents.backToTask" }];
+        const task = useAgents.getState().tasks.get(data.task);
         // A submenu: the task and the tab each have their own Pin and Rename….
         return task ? [{ label: "Task", icon: "toolwindow-agents", submenu: taskMenu([task]) }] : [];
       },

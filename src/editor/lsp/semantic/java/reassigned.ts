@@ -103,7 +103,7 @@ function reassignedVariables(tree: Tree, doc: Text): Map<number, Reassigned> {
       if (c.name === "Modifiers") final = c.getChild("final") != null;
     const v: Variable = {
       param,
-      initialized: def.nextSibling?.name === "AssignOp",
+      initialized: owner.name === "VariableDeclarator" && owner.getChild("AssignOp") !== null,
       scope: scope.node,
       names: [def.from],
       writes: [],
