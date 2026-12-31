@@ -20,6 +20,13 @@ describe("Copy string concatenation text to the clipboard", () => {
     });
   });
 
+  it("copies null literals as text and keeps placeholders for unknown values", () => {
+    expect(at('class X { String s = "id=|" + null; }')?.text).toBe("id=null");
+    expect(at('class X { String s = (null) + " o|k"; }')?.text).toBe("null ok");
+    expect(at('class X { String f(String v) { return "i|d=" + null + "/" + v; } }')?.text).toBe("id=null/?");
+    expect(at("class X { Object o = nu|ll; }")).toBeNull();
+  });
+
   it("is offered with the caret on any part of the expression", () => {
     expect(at(`class X { String f(int n) { return "not " + n| + " yet"; } }`)?.text).toBe("not ? yet");
     expect(at(`class X { String f(int n) { return "a" +| n; } }`)?.text).toBe("a?");
