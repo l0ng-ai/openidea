@@ -480,6 +480,8 @@ async fn local_deployment_runs_on_the_project_host() {
         "db_test_tunnel",
         "db_set_ssh_secret",
         "db_trust_ssh_host",
+        "db_agent_queries",
+        "db_set_agent_queries",
         "db_connected",
         "db_unencrypted",
         "db_connect",

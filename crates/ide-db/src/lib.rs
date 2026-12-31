@@ -2,6 +2,7 @@
 //! execution ([`conn`]), introspection, table data paging / editing ([`sql`])
 //! and statement splitting ([`split`]), for SQLite, PostgreSQL and MySQL/MariaDB.
 
+mod agent_queries;
 pub mod catalog;
 mod clickhouse;
 mod console_session;
@@ -31,6 +32,7 @@ pub use watch::SourcesWatch;
 pub mod workspace;
 pub mod workspace_input;
 
+pub use agent_queries::validate_agent_query;
 pub use catalog::{CatalogDatabase, CatalogSchema, SourceCatalog};
 pub use conn::{Held, Pool, QueryResult, ResultColumn, TruncatedCell};
 pub use history::HistoryEntry;
