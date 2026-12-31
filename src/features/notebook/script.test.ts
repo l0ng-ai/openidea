@@ -187,6 +187,14 @@ describe("scriptToCells", () => {
     }
   });
 
+  it("round-trips a cell magic whose name starts with an underscore", () => {
+    const cells = [
+      { cellType: "code", source: "%%_preview\nhello" },
+      { cellType: "code", source: "print(1)" },
+    ];
+    expect(scriptToCells(notebookToScript(cells))).toEqual(cells);
+  });
+
   it("reads back lines that start with %%", () => {
     for (const source of [
       "```mermaid\n%% the flow\ngraph TD\n  %% indented\n```",
