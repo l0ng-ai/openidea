@@ -21,11 +21,32 @@ pub struct Literal {
     pub kind: LiteralKind,
 }
 
+/// Nodes with string content whose own kind doesn't say "string": PHP heredocs and shell commands,
+/// Ruby symbols, regular expressions and `%x`, TypeScript template literal types, CFML `catch` types.
+const HOLDS_STRING_CONTENT: &[&str] = &[
+    "heredoc_body",
+    "shell_command_expression",
+    "bare_symbol",
+    "delimited_symbol",
+    "regex",
+    "subshell",
+    "template_literal_type",
+    "catch_type",
+];
+
 fn kind_of(node: &Node<'_>) -> Option<LiteralKind> {
     if !node.is_named() {
         return None;
     }
     let kind = node.kind();
+    // The text of a literal is inside its node, which the walk doesn't enter. Met on its own it is
+    // left over from error recovery and can run to the end of the file (Kotlin 2.2's `$$"…"`, a
+    // string that is still being typed), unless the literal's node isn't called a string.
+    if matches!(kind, "string_content" | "string_fragment" | "template_fragment")
+        && !node.parent().is_some_and(|parent| HOLDS_STRING_CONTENT.contains(&parent.kind()))
+    {
+        return None;
+    }
     if is_comment(kind) {
         Some(LiteralKind::Comment)
     } else if kind.contains("string") || matches!(kind, "char_literal" | "character_literal" | "rune_literal") {

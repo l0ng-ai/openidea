@@ -8,6 +8,8 @@ file that changes.
 rope finds the function, its calls and its overrides and renames parameters (it knows scopes).
 The parameter list and the call arguments are rewritten here from the `ast`: rope's own
 rewriting drops annotations, keyword-only markers and positional arguments after a removal.
+The docstring entries that describe the parameters (Sphinx, Epytext, Google and NumPy styles)
+follow renames and removals, also in the overrides and in the class docstring of `__init__`.
 """
 
 import ast
@@ -336,6 +338,113 @@ def definition_edit(d, rows):
     items = [param_text(r, d.rows[r["originalIndex"]] if r["originalIndex"] >= 0 else None) for r in rows]
     start, end = d.region(whole=not items)
     return start, end, join_items(d.src, start, end, items)
+
+
+# ---------------------------------------------------------------- docstrings
+
+
+MARKER_PARAM = re.compile(r"^[ \t]*[:@](?:param|parameter|type)\s+(?:[\w.*\[\], |]+\s+)?\*{0,2}(\w+)\s*:")
+GOOGLE_PARAM = re.compile(r"^[ \t]*\*{0,2}(\w+)\s*(?:\(.*?\))?\s*:")
+NUMPY_PARAM = re.compile(r"^[ \t]*\*{0,2}(\w+)\s*(?::|$)")
+SECTION_HEADER = re.compile(r"^[ \t]*(\w[\w ]*?)\s*:\s*$")
+NUMPY_HEADER = re.compile(r"^\s*(?:Other )?Parameters\s*$")
+DASHES = re.compile(r"^\s*-{3,}\s*$")
+# the sections whose entries describe parameters, Google style
+PARAM_SECTIONS = {"args", "arguments", "parameters", "other parameters", "other params"}
+
+
+def docstring_edits(src, node, renames, removed):
+    """The edits updating the parameter entries of `node`'s docstring for a Change Signature:
+    a renamed parameter takes its new name in the entry that describes it, a removed one loses
+    the entry with its description. Prose and the other entries stay as they are. Handles the
+    Sphinx (`:param x:`), Epytext (`@param x:`), Google (`Args:`) and NumPy (`Parameters`) styles.
+    """
+    if not renames and not removed:
+        return []
+    first = node.body[0] if node.body else None
+    if not isinstance(first, ast.Expr) or not isinstance(first.value, ast.Constant) or not isinstance(first.value.value, str):
+        return []
+    start, end = src.span(first)
+    raw = src.text[start:end]
+    pre = re.match(r"[A-Za-z]*", raw).group(0)
+    body = raw[len(pre):]
+    triple = body[:3] if body[:3] in ('"""', "'''") else ""
+    if triple:
+        if len(body) < 6 or not body.endswith(triple):
+            return []
+        inner_at, inner_end = len(pre) + 3, len(raw) - 3
+    else:  # a single-quoted string cannot hold multiline entries
+        if len(body) < 2 or body[0] not in "\"'" or not body.endswith(body[0]) or "\n" in body:
+            return []
+        inner_at, inner_end = len(pre) + 1, len(raw) - 1
+    inner = raw[inner_at:inner_end]
+    lines = inner.splitlines(keepends=True)
+    at = start + inner_at
+    offs, off = [], 0
+    for line in lines:
+        offs.append(off)
+        off += len(line)
+
+    def pos(i, col=0):
+        return at + offs[i] + col
+
+    def indent(line):
+        return len(line) - len(line.lstrip())
+
+    def entry_end(i):
+        """The first line after the entry at `i`: its description is indented deeper, and may
+        hold blank lines."""
+        last = i
+        for j in range(i + 1, len(lines)):
+            if not lines[j].strip():
+                continue
+            if indent(lines[j]) <= indent(lines[i]):
+                break
+            last = j
+        return last + 1
+
+    out = []
+    pattern, header, level = MARKER_PARAM, 0, None  # `level`: how far a section's entries are indented
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if not line.strip():
+            i += 1
+            continue
+        if i + 1 < len(lines) and DASHES.match(lines[i + 1]):  # a NumPy section
+            pattern, level = (NUMPY_PARAM, indent(line)) if NUMPY_HEADER.match(line) else (MARKER_PARAM, None)
+            i += 2
+            continue
+        if pattern is GOOGLE_PARAM:
+            if level is None and indent(line) > header:
+                level = indent(line)
+            elif level is None or indent(line) < level:
+                pattern, level = MARKER_PARAM, None
+        if pattern is MARKER_PARAM:
+            h = SECTION_HEADER.match(line)
+            if h and h.group(1).lower() in PARAM_SECTIONS:
+                pattern, header, level = GOOGLE_PARAM, indent(line), None
+                i += 1
+                continue
+        m = pattern.match(line) if level is None or indent(line) == level else None
+        if not m:
+            i += 1
+            continue
+        end_line, name = entry_end(i), m.group(1)
+        if name in removed:
+            out.append((pos(i), pos(end_line - 1, len(lines[end_line - 1])), ""))
+        elif name in renames:
+            out.append((pos(i, m.start(1)), pos(i, m.end(1)), renames[name]))
+        i = end_line
+    return out
+
+
+def class_of(tree, func):
+    """The class whose body holds the function `func`, for the docstring of a constructor."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and any(isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef)) and b.lineno == func.lineno for b in node.body):
+            return node
+    return None
 
 
 # ---------------------------------------------------------------- calls
@@ -972,6 +1081,13 @@ def change(req):
                 raise Refused(f"Cannot rename '{d.rows[i].base()}' to '{name}': another parameter has that name")
             if name in in_body:
                 warnings.append(f"'{name}' is already used in the body of '{old_name}': the renamed parameter '{d.rows[i].base()}' will share it.")
+        # what the docstring entries of the changed functions describe: the names before the change
+        doc_renames = {d.rows[i].base(): name for i, name in renamed if d.rows[i].kind != "marker"}
+        doc_removed = {
+            row.base()
+            for row in d.rows
+            if row.kind != "marker" and row.index not in kept and row.base() not in doc_renames
+        }
 
         ctor = cs.others[0] if cs.others else None
         ctors = {ctor} - {None}
@@ -1111,6 +1227,15 @@ def change(req):
                             es, ee, et = definition_edit(od, rows if own else override_rows(rows, target, od))
                             if et != s.text[es:ee]:
                                 definitions.append((es, ee, et))
+                            # the docstring of each changed function keeps describing its parameters:
+                            # rope renames only the code, the entries still carry the old names
+                            for ds, de, dt in docstring_edits(s, od.node, doc_renames, doc_removed):
+                                add(resource.real_path, ds, de, dt)
+                            if od.node.name == "__init__":
+                                cls = class_of(tree, od.node)
+                                if cls:
+                                    for ds, de, dt in docstring_edits(s, cls, doc_renames, doc_removed):
+                                        add(resource.real_path, ds, de, dt)
                         elif occ.is_called():
                             node = calls.get(end)
                             if node is None:

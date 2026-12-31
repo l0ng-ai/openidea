@@ -31,6 +31,7 @@ import {
 } from "@floating-ui/react-dom";
 import { screenInsets } from "./screenInsets";
 import { lockDragCursor } from "./dragCursor";
+import { useExitFade } from "./exitFade";
 import { FOCUSABLE, onWindowDeactivate, openLayer, trapTab } from "./popupState";
 import { tx } from "@/platform/i18n";
 import styles from "./Popup.module.css";
@@ -301,6 +302,7 @@ function PopupInner({
     whileElementsMounted: resizable || maxWidthOverAnchor !== undefined ? watchPopupSize : autoUpdate,
   });
   const elRef = useRef<HTMLDivElement | null>(null);
+  useExitFade(elRef);
   const onCloseRef = useRef(onClose);
   useLayoutEffect(() => {
     onCloseRef.current = onClose;

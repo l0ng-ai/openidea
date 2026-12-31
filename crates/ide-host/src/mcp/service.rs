@@ -4,11 +4,11 @@
 use super::McpBackgroundProject;
 use crate::Host;
 use ide_command::command;
-use ide_core::{IdeResult, IpcPath};
+use ide_core::{IdeError, IdeResult, IpcPath};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -70,6 +70,7 @@ impl McpService {
                 tracing::warn!(%error, "applying the background project policy failed");
             }
         });
+        host.claude_ide.apply(host);
         let settings = host.global_settings.effective().mcp_server;
         let mut server = self.server.lock();
         if !settings.enabled {
@@ -154,6 +155,15 @@ impl McpService {
                 *self.error.lock() = Some(e.to_string());
             }
         }
+    }
+
+    /// Where the server listens, or why it doesn't run.
+    pub(crate) fn listening(&self) -> IdeResult<SocketAddr> {
+        if let Some(server) = self.server.lock().as_ref() {
+            return Ok(SocketAddr::new(server.address(), server.port()));
+        }
+        let error = self.error.lock().clone();
+        Err(IdeError::unavailable(error.unwrap_or_else(|| "the MCP server is off".into())))
     }
 
     /// Stops the server on exit (its discovery file goes with it).
@@ -305,10 +315,13 @@ pub async fn mcp_unload_background_project(host: &Arc<Host>, root: IpcPath) -> I
 }
 
 #[command(trust = trusted)]
-pub fn mcp_ui_ready(host: &Host, window: &str, ready: bool) -> IdeResult<()> {
+pub fn mcp_ui_ready(host: &Arc<Host>, window: &str, ready: bool) -> IdeResult<()> {
     let window = host.owner_window(window);
     host.project(window)?;
     host.mcp_requests.set_ready(window, ready);
+    if ready {
+        host.claude_ide.start(host, window);
+    }
     Ok(())
 }
 

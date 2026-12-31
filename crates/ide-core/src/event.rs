@@ -110,6 +110,9 @@ pub enum McpUiRequest {
     /// Removes breakpoints from the window's own list. With no path, removes every line
     /// breakpoint; with a path but no line, removes all of that file's breakpoints.
     RemoveBreakpoints { path: Option<String>, line: Option<u32> },
+    /// Shows an edit an agent wants to make in the diff viewer, with Accept and Reject. The agent
+    /// writes the file itself. `old_text` is `None` for a new file.
+    ReviewEdit { path: crate::IpcPath, old_text: Option<String>, new_text: String },
     /// Flushes the editor's pending breakpoint syncs before an agent reads the backend list.
     FlushBreakpoints,
 }

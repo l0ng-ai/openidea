@@ -274,6 +274,10 @@ export const JAVA_MISSORTED_MODIFIERS_INSPECTION = "builtin:java-missorted-modif
 export const JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_PRODUCER = "java-text-label-in-switch-statement";
 export const JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_INSPECTION = "builtin:java-text-label-in-switch-statement";
 
+/** Producer key of the C-style array declaration inspection's diagnostics. */
+export const JAVA_C_STYLE_ARRAY_DECLARATION_PRODUCER = "java-c-style-array-declaration";
+export const JAVA_C_STYLE_ARRAY_DECLARATION_INSPECTION = "builtin:java-c-style-array-declaration";
+
 /** Producer key of the Typo inspection's diagnostics. */
 export const SPELLING_PRODUCER = "spelling";
 export const SPELLING_INSPECTION = "builtin:spelling";
@@ -340,6 +344,8 @@ export const EDITORCONFIG_DUPLICATE_SECTION_PRODUCER = "editorconfig-duplicate-s
 export const EDITORCONFIG_SPACE_IN_PATTERN_PRODUCER = "editorconfig-space-in-pattern";
 export const EDITORCONFIG_OVERRIDDEN_PROPERTY_PRODUCER = "editorconfig-overridden-property";
 export const EDITORCONFIG_REDUNDANT_PROPERTY_PRODUCER = "editorconfig-redundant-property";
+export const EDITORCONFIG_UNNECESSARY_BRACES_PRODUCER = "editorconfig-unnecessary-braces";
+export const EDITORCONFIG_REDUNDANT_ALTERNATIVE_PRODUCER = "editorconfig-redundant-alternative";
 
 /** Markdown tables of contents that differ from the headings (`features/viewers/markdown/outdatedTable.ts`). */
 export const MARKDOWN_OUTDATED_TOC_PRODUCER = "markdown-outdated-toc";
@@ -459,6 +465,9 @@ export const REGEXP_DUPLICATE_CHARACTER_INSPECTION = "builtin:regexp-duplicate-c
 /** IDEA's suspicious back reference inspection (`editor/lsp/semantic/javascript/suspiciousBackReference.ts`). */
 export const REGEXP_SUSPICIOUS_BACK_REFERENCE_PRODUCER = "regexp-suspicious-back-reference";
 export const REGEXP_SUSPICIOUS_BACK_REFERENCE_INSPECTION = "builtin:regexp-suspicious-back-reference";
+/** IDEA's octal escape inspection (`editor/lsp/semantic/javascript/octalEscape.ts`). */
+export const REGEXP_OCTAL_ESCAPE_PRODUCER = "regexp-octal-escape";
+export const REGEXP_OCTAL_ESCAPE_INSPECTION = "builtin:regexp-octal-escape";
 /** IDEA's single character alternation inspection (`editor/lsp/semantic/javascript/singleCharAlternation.ts`). */
 export const REGEXP_SINGLE_CHAR_ALTERNATION_PRODUCER = "regexp-single-char-alternation";
 export const REGEXP_SINGLE_CHAR_ALTERNATION_INSPECTION = "builtin:regexp-single-char-alternation";
@@ -468,6 +477,9 @@ export const REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_INSPECTION = "builtin:regexp
 /** IDEA's redundant character escape inspection (`editor/lsp/semantic/javascript/redundantEscape.ts`). */
 export const REGEXP_REDUNDANT_ESCAPE_PRODUCER = "regexp-redundant-escape";
 export const REGEXP_REDUNDANT_ESCAPE_INSPECTION = "builtin:regexp-redundant-escape";
+/** IDEA's regular expression can be simplified inspection (`editor/lsp/semantic/javascript/simplifiableRegExp.ts`). */
+export const REGEXP_SIMPLIFIABLE_PRODUCER = "regexp-simplifiable";
+export const REGEXP_SIMPLIFIABLE_INSPECTION = "builtin:regexp-simplifiable";
 /** IDEA's begin or end anchor in unexpected position inspection (`editor/lsp/semantic/javascript/unexpectedAnchor.ts`). */
 export const REGEXP_UNEXPECTED_ANCHOR_PRODUCER = "regexp-unexpected-anchor";
 export const REGEXP_UNEXPECTED_ANCHOR_INSPECTION = "builtin:regexp-unexpected-anchor";
@@ -547,6 +559,9 @@ export const PYTHON_LIST_CREATION_PRODUCER = "python-list-creation";
 export const PYTHON_LIST_CREATION_INSPECTION = "builtin:python-list-creation";
 export const PYTHON_INCORRECT_DOCSTRING_PRODUCER = "python-incorrect-docstring";
 export const PYTHON_INCORRECT_DOCSTRING_INSPECTION = "builtin:python-incorrect-docstring";
+/** PyCharm's "Missing or empty docstring" inspection (`features/analysis/pythonMissingDocstring.ts`). */
+export const PYTHON_MISSING_DOCSTRING_PRODUCER = "python-missing-docstring";
+export const PYTHON_MISSING_DOCSTRING_INSPECTION = "builtin:python-missing-docstring";
 export const PYTHON_NESTED_DECORATORS_PRODUCER = "python-nested-decorators";
 export const PYTHON_NESTED_DECORATORS_INSPECTION = "builtin:python-nested-decorators";
 export const PYTHON_DICT_CREATION_PRODUCER = "python-dict-creation";
@@ -644,6 +659,10 @@ export const CSS_REDUNDANT_UNIT_INSPECTION = "builtin:css-redundant-unit";
 /** JetBrains' "Overwritten property" inspection (`features/analysis/cssOverwrittenProperty.ts`). */
 export const CSS_OVERWRITTEN_PROPERTY_PRODUCER = "css-overwritten-property";
 export const CSS_OVERWRITTEN_PROPERTY_INSPECTION = "builtin:css-overwritten-property";
+
+/** JetBrains' "Missing generic font family name" inspection (`features/analysis/cssGenericFontFamily.ts`). */
+export const CSS_GENERIC_FONT_FAMILY_PRODUCER = "css-generic-font-family";
+export const CSS_GENERIC_FONT_FAMILY_INSPECTION = "builtin:css-generic-font-family";
 
 /** IDEA's "Empty element content" inspection (`features/analysis/xmlEmptyTagBody.ts`). */
 export const XML_EMPTY_TAG_BODY_PRODUCER = "xml-empty-tag-body";
@@ -1133,6 +1152,24 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "weakWarning",
   },
   {
+    id: "builtin:editorconfig-unnecessary-braces",
+    producer: EDITORCONFIG_UNNECESSARY_BRACES_PRODUCER,
+    name: "Unnecessary braces",
+    group: "EditorConfig",
+    description:
+      "Reports braces around a single name in a file pattern of .editorconfig: in other tools [*.{js}] can match only files that end with .{js}. Alt+Enter removes the braces.",
+    defaultLevel: "warning",
+  },
+  {
+    id: "builtin:editorconfig-redundant-alternative",
+    producer: EDITORCONFIG_REDUNDANT_ALTERNATIVE_PRODUCER,
+    name: "Duplicate or redundant pattern",
+    group: "EditorConfig",
+    description:
+      "Reports alternatives in a file pattern of .editorconfig that are listed twice, as in [*.{js,ts,js}], or that another one covers, as in [{*.js,*}]. Alt+Enter removes them.",
+    defaultLevel: "warning",
+  },
+  {
     id: MARKDOWN_OUTDATED_TOC_INSPECTION,
     producer: MARKDOWN_OUTDATED_TOC_PRODUCER,
     name: "Outdated table of contents",
@@ -1414,6 +1451,17 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: REGEXP_OCTAL_ESCAPE_INSPECTION,
+    suppressId: "RegExpOctalEscape",
+    producer: REGEXP_OCTAL_ESCAPE_PRODUCER,
+    name: "Octal escape",
+    group: "RegExp",
+    description:
+      "Reports an octal escape in a regular expression literal in JavaScript and TypeScript, such as /\\033\\[/. It is easily confused with a back reference: /\\1/ is an octal escape only as long as the expression has no group. Alt+Enter replaces it with a hexadecimal escape: \\x1b.",
+    // As in IDEA, INFORMATION means no highlighting by default; the action is offered at the caret either way.
+    defaultLevel: "none",
+  },
+  {
     id: REGEXP_SINGLE_CHAR_ALTERNATION_INSPECTION,
     suppressId: "RegExpSingleCharAlternation",
     producer: REGEXP_SINGLE_CHAR_ALTERNATION_PRODUCER,
@@ -1442,6 +1490,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports an escaped character that means the same without its backslash in a regular expression literal in JavaScript and TypeScript, such as the ones in /\\-\\;[\\.]/, which is /-;[.]/. Escaped braces and square brackets are not reported: they are easier to read with the backslash. Alt+Enter removes the backslash.",
     defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_SIMPLIFIABLE_INSPECTION,
+    suppressId: "RegExpSimplifiable",
+    producer: REGEXP_SIMPLIFIABLE_PRODUCER,
+    name: "Regular expression can be simplified",
+    group: "RegExp",
+    description:
+      "Reports a part of a regular expression literal in JavaScript and TypeScript that has a shorter equivalent: [a] is a, [^\\d] is \\D, [a-a] is [a], xx* is x+, and the quantifiers {0,1}, {0,} and {1,} are ?, * and +. A quantifier {1} is redundant. Alt+Enter replaces or removes it.",
+    defaultLevel: "weakWarning",
   },
   {
     id: REGEXP_UNEXPECTED_ANCHOR_INSPECTION,
@@ -1530,6 +1588,17 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports function parameters that have no entry in a structured docstring and docstring parameter entries that are not function parameters. reStructuredText (:param x: and its aliases), Epytext (@param x:), Google (Args:, Arguments:, Parameters:) and NumPy (Parameters, Other Parameters) docstrings are recognised. Functions without a docstring or with a plain docstring, module and class docstrings, and a first parameter named self or cls are left alone. Alt+Enter adds a missing parameter entry or removes an unexpected one in the docstring's format. This is a syntax-only check.",
     defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_MISSING_DOCSTRING_INSPECTION,
+    suppressId: "PyMissingOrEmptyDocstring",
+    producer: PYTHON_MISSING_DOCSTRING_PRODUCER,
+    name: "Missing or empty docstring",
+    group: "Python",
+    description:
+      "Reports public modules, classes and functions that have no docstring, and docstrings with no text. Names that start with an underscore, tests, property setters and deleters, overloads and empty files are left alone, and so are a class and a method when a base class documents them, or may document them because it is defined in another file. Alt+Enter on a function name inserts a docstring stub. The inspection is off by default, as in PyCharm.",
+    defaultLevel: "weakWarning",
+    defaultEnabled: false,
   },
   {
     id: PYTHON_NESTED_DECORATORS_INSPECTION,
@@ -1920,6 +1989,17 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: JAVA_C_STYLE_ARRAY_DECLARATION_INSPECTION,
+    suppressId: "CStyleArrayDeclaration",
+    producer: JAVA_C_STYLE_ARRAY_DECLARATION_PRODUCER,
+    name: "C-style array declaration",
+    group: "Java",
+    description:
+      "Reports array brackets written after a variable name or a method's parameter list, such as 'String args[]' or 'int sizes()[]'. Alt+Enter offers 'Replace with Java-style array declaration' to write them after the type: 'String[] args', 'int[] sizes()'. Variables declared together with different brackets, such as 'int a[], b;', are split into separate declarations. Record components and varargs parameters, where such brackets don't compile, and incomplete code are left alone. The check reads only the syntax tree.",
+    defaultLevel: "warning",
+    options: [{ key: "ignoreVariables", label: "Ignore C-style declarations in variables", default: false }],
+  },
+  {
     id: HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION,
     suppressId: "CheckEmptyScriptTag",
     producer: HTML_EMPTY_SELF_CLOSING_TAG_PRODUCER,
@@ -1927,6 +2007,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "HTML",
     description:
       "Reports an HTML element that takes a closing tag but is written self-closing, such as <div/>, <script/> or <iframe/>, because browsers ignore the slash and put what follows the tag inside the element. Void elements such as <br/> and <img/>, custom elements (tag names with a hyphen), namespaced names, content inside SVG or MathML, tags that have their closing tag, as in <div/>text</div>, and files in other languages are left alone. Alt+Enter offers 'Expand tag', rewriting <div/> as <div></div> and keeping the tag's attributes. The check reads only the syntax tree.",
+    defaultLevel: "warning",
+  },
+  {
+    id: CSS_GENERIC_FONT_FAMILY_INSPECTION,
+    suppressId: "CssNoGenericFontName",
+    producer: CSS_GENERIC_FONT_FAMILY_PRODUCER,
+    name: "Missing generic font family name",
+    group: "CSS",
+    description:
+      "Reports a 'font-family' or 'font' that names no generic font family, such as 'sans-serif', 'serif' or 'monospace', since the browser's default font shows where none of the listed fonts is installed. Values with variables or functions, '@font-face' and fonts of icons, symbols or emoji are left alone. There is no quick fix. CSS, Sass and Less files are checked, and the styles in HTML, Vue and Svelte files.",
     defaultLevel: "warning",
   },
   {
@@ -2024,6 +2114,27 @@ export function enabledByDefault(id: string): boolean {
   return BUILTIN_BY_ID.get(id)?.defaultEnabled ?? true;
 }
 
+/** Language-server codes a built-in inspection reports too, in the files open in the editor, by its id. */
+const REPLACED_SERVER_CODES: Readonly<Record<string, string>> = {
+  "lsp:java-analyzer:c-style-array": JAVA_C_STYLE_ARRAY_DECLARATION_INSPECTION,
+};
+
+/** Whether server code `id` is left to its built-in inspection, which `profile` has on. */
+function isReplaced(profile: ProfileOverrides, id: string): boolean {
+  const builtin = REPLACED_SERVER_CODES[id];
+  return !!builtin && (profile[builtin]?.enabled ?? enabledByDefault(builtin));
+}
+
+/** Whether `diagnostics` are all left to a built-in inspection, which has fixes of its own. */
+export function areReplaced(profile: ProfileOverrides, diagnostics: readonly Diagnostic[]): boolean {
+  return (
+    diagnostics.length > 0 &&
+    diagnostics.every(
+      (d) => !!d.code && isReplaced(profile, codeInspectionId(producerInspectionId(producerOf(d)), d.code)),
+    )
+  );
+}
+
 /** Option `key` of inspection `id` under `profile` (its default when unset). */
 export function inspectionOption(profile: ProfileOverrides, id: string, key: string): boolean {
   const value = profile[id]?.options?.[key];
@@ -2083,6 +2194,7 @@ export function applyProfile<D extends Diagnostic>(
   profile: ProfileOverrides,
   producer: string,
   items: readonly D[],
+  keepReplaced = false,
 ): readonly D[] {
   const base = producerInspectionId(producer);
   const own = profile[base];
@@ -2093,7 +2205,7 @@ export function applyProfile<D extends Diagnostic>(
   for (const d of items) {
     const codeId = d.code ? codeInspectionId(base, d.code) : undefined;
     const code = codeId ? profile[codeId] : undefined;
-    if (code?.enabled === false) {
+    if (code?.enabled === false || (!keepReplaced && codeId && isReplaced(profile, codeId))) {
       changed = true;
       continue;
     }
@@ -2112,7 +2224,10 @@ export function applyProfile<D extends Diagnostic>(
   return changed ? out : items;
 }
 
-/** Applies `profile` to diagnostics of mixed producers (Inspect Code results). */
+/**
+ * Applies `profile` to diagnostics of mixed producers (Inspect Code results). They come from the
+ * servers alone, so a code that a built-in inspection replaces in the editor stays.
+ */
 export function applyProfileMixed<D extends Diagnostic>(profile: ProfileOverrides, items: readonly D[]): D[] {
   const byProducer = new Map<string, D[]>();
   for (const d of items) {
@@ -2121,7 +2236,7 @@ export function applyProfileMixed<D extends Diagnostic>(profile: ProfileOverride
     if (!list) byProducer.set(p, (list = []));
     list.push(d);
   }
-  return [...byProducer].flatMap(([p, list]) => applyProfile(profile, p, list));
+  return [...byProducer].flatMap(([p, list]) => applyProfile(profile, p, list, true));
 }
 
 /**

@@ -48,6 +48,48 @@
   color: var(--fg-subtle);
   font-size: var(--fs-tiny);
 }
+.groupTrailing {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: auto;
+  margin-right: var(--space-2);
+  color: var(--fg-subtle);
+  font-size: var(--fs-tiny);
+}
+.indexingStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.hitCount {
+  flex: none;
+  color: var(--fg-subtle);
+  font-size: var(--fs-tiny);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.hitKind {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  white-space: nowrap;
+}
+.hitSnippet {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
 /* A task is being dragged over this group: dropping it puts the task there. */
 .dropOver {
   background: var(--bg-hover);

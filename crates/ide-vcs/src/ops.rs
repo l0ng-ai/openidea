@@ -164,7 +164,7 @@ pub(crate) fn continue_op<T>(r: &Repo, stage: bool, run_command: impl FnOnce(&[&
         "revert" => &["revert", "--continue"],
         _ => &["am", "--continue"],
     };
-    let result = run_command(args);
+    let result = if op == "rebase" { r.run_rebase(args, run_command) } else { run_command(args) };
     let finished = finish_operation(r);
     crate::preserve::with_restored(result, finished)
 }
@@ -231,7 +231,8 @@ pub(crate) fn skip_op<T>(r: &Repo, run_command: impl FnOnce(&[&str]) -> IdeResul
     if op == "merge" {
         return Err(IdeError::invalid("a merge cannot be skipped; abort it instead"));
     }
-    let result = run_command(&[op, "--skip"]);
+    let args = &[op, "--skip"];
+    let result = if op == "rebase" { r.run_rebase(args, run_command) } else { run_command(args) };
     let finished = finish_operation(r);
     crate::preserve::with_restored(result, finished)
 }
@@ -490,7 +491,7 @@ pub(crate) fn run_rebase_todo(
     // staged (git's --autostash would bring them all back unstaged).
     crate::preserve::save(r, "Local changes saved before rebase")?;
     let env = [("GIT_SEQUENCE_EDITOR", std::ffi::OsStr::new(&editor))];
-    let result = cli::run_streaming_env(r.root(), args, &env, cancel, out);
+    let result = r.run_rebase(args, |args| cli::run_streaming_env(r.root(), args, &env, cancel, out));
     // A stopped rebase still needs the message files for its remaining `exec` lines.
     let finished = finish_operation(r);
     crate::preserve::with_restored(result, finished)

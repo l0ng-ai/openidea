@@ -46,6 +46,8 @@ const PROSE_LANGS = new Set([
 const PARSE_BUDGET_MS = 50;
 /** Matches `@codemirror/language`'s `MaxIndentScanDist` when scanning StreamLanguage state. */
 const MAX_STREAM_SCAN = 10_000;
+/** The longest command, in characters, whose end is looked for. */
+const MAX_COMMAND = 100_000;
 
 /**
  * Lezer node names representing string literals (including PHP heredocs/nowdocs,
@@ -278,9 +280,51 @@ function findStreamCheckpoint(
 }
 
 /**
+ * Runs a `StreamLanguage` mode from the nearest cached `stateAfter` checkpoint on `tree` before `from`:
+ * `visit` gets each line up to `endLine` with the state it starts in and the style a word at its start would get,
+ * and may return `false` to stop. Returns `false` when the checkpoint is too far away.
+ */
+function scanStream(
+  state: EditorState,
+  lang: StreamLanguage<unknown>,
+  tree: Tree,
+  from: number,
+  endLine: number,
+  visit: (n: number, st: unknown, nextStyle: () => string | null) => boolean | void,
+  onToken?: (n: number, text: string, from: number, to: number, style: string | null) => void,
+): boolean {
+  const internal = lang as unknown as InternalStreamLanguage;
+  const parser = internal.streamParser;
+  const unit = state.tabSize;
+  const copy = (s: unknown) =>
+    parser.copyState ? parser.copyState(s) : s && typeof s === "object" ? { ...(s as object) } : s;
+  const checkpoint =
+    internal.stateAfter && tree.length > 0 ? findStreamCheckpoint(internal.stateAfter, copy, tree, 0, from) : null;
+  const resumePos = checkpoint ? Math.min(checkpoint.pos + 1, state.doc.length) : 0;
+  if (from - resumePos > MAX_STREAM_SCAN) return false;
+  const st = checkpoint ? checkpoint.state : parser.startState(unit);
+  for (let n = state.doc.lineAt(resumePos).number; n <= endLine; n++) {
+    if (visit(n, st, () => parser.token(new StringStream("x", unit, unit), copy(st))) === false) return true;
+    const text = state.doc.line(n).text;
+    if (!text.length) {
+      parser.blankLine?.(st, unit);
+    } else {
+      const stream = new StringStream(text, unit, unit);
+      while (!stream.eol()) {
+        const before = stream.pos;
+        const style = parser.token(stream, st);
+        if (stream.pos === before) stream.next();
+        onToken?.(n, text, before, stream.pos, style);
+        stream.start = stream.pos;
+      }
+    }
+  }
+  return true;
+}
+
+/**
  * For `StreamLanguage` modes (whose line-by-line tokens never span `\n`), returns the
- * 1-based line numbers in `[from, to]` that begin inside an unclosed string literal
- * (resuming from the nearest cached `stateAfter` checkpoint on `tree` in O(block)).
+ * 1-based line numbers in `[from, to]` that begin inside an unclosed string literal.
  */
 function streamStringContinuationLines(
   state: EditorState,
@@ -292,42 +336,87 @@ function streamStringContinuationLines(
   const out = new Set<number>();
   const lang = state.facet(languageFacet);
   if (!(lang instanceof StreamLanguage)) return out;
-  const internal = lang as unknown as InternalStreamLanguage;
-  const parser = internal.streamParser;
-  const unit = state.tabSize;
-  const copy = (s: unknown) =>
-    parser.copyState ? parser.copyState(s) : s && typeof s === "object" ? { ...(s as object) } : s;
-  const checkpoint =
-    internal.stateAfter && tree.length > 0 ? findStreamCheckpoint(internal.stateAfter, copy, tree, 0, from) : null;
-  const resumePos = checkpoint ? Math.min(checkpoint.pos + 1, state.doc.length) : 0;
-  if (from - resumePos > MAX_STREAM_SCAN) return null;
-  const st = checkpoint ? checkpoint.state : parser.startState(unit);
   const startLine = state.doc.lineAt(from).number;
-  const endLine = state.doc.lineAt(to).number;
-  const scanStartLine = state.doc.lineAt(resumePos).number;
-  for (let n = scanStartLine; n <= endLine; n++) {
-    if (n >= startLine && n > 1) {
-      if (
-        hasActiveLiteralFrame(st, innermost) ||
-        isStringToken(parser.token(new StringStream("x", unit, unit), copy(st)))
-      ) {
-        out.add(n);
-      }
+  const scanned = scanStream(state, lang, tree, from, state.doc.lineAt(to).number, (n, st, nextStyle) => {
+    if (n >= startLine && n > 1 && (hasActiveLiteralFrame(st, innermost) || isStringToken(nextStyle()))) out.add(n);
+  });
+  return scanned ? out : null;
+}
+
+/** What a shell or PowerShell line leaves open: `$(`, strings, and heredocs, whose text starts on the next line. */
+function openFrames(st: unknown): number {
+  const { frames, heredocs } = st as { frames: unknown[]; heredocs?: unknown[] };
+  return frames.length + (heredocs?.length ?? 0);
+}
+
+/** How the code of a line, with `"` for its strings, ends when the next line belongs to it. */
+const CONTINUED = {
+  shell: { spliced: /(?:^|[^\\])(?:\\\\)*\\$/, operator: /(?:^|[^\\])(?:\|&?|&&)\s*$/ },
+  powershell: { spliced: /`$/, operator: /(?:^|[^`])(?:\||&&|[,=]|(?:^|[^+])\+|\s-(?:and|or|xor))\s*$/i },
+};
+/** What goes on with the PowerShell command before it. */
+const POWERSHELL_CLAUSE = /^\s*(?:\{|\||&&|(?:else|elseif|catch|finally)\b)/i;
+
+/**
+ * The last line of the command that goes on after line `last` of the shell or PowerShell code from line `first`:
+ * a heredoc, a string, `$( … )`, a pipeline or a continued line is open there, or a bracket in PowerShell. `last`
+ * when nothing is, or it doesn't end.
+ */
+export function commandEndLine(state: EditorState, first: number, last: number): number {
+  const lang = state.facet(languageFacet);
+  if (!(lang instanceof StreamLanguage) || (lang.name !== "shell" && lang.name !== "powershell")) return last;
+  const powershell = lang.name === "powershell";
+  const { doc } = state;
+  const tree = ensureSyntaxTree(state, doc.line(last).to, PARSE_BUDGET_MS) ?? syntaxTree(state);
+  const limit = doc.lineAt(Math.min(doc.length, doc.line(last).to + MAX_COMMAND)).number;
+  const loop = powershell && /^\s*do\b/i.test(doc.line(first).text);
+  let current: unknown = null;
+  let frames = 0;
+  let brackets = 0;
+  let inHeredoc = false;
+  let code = "";
+  let spliced = false;
+  let operator = false;
+  let end: number | null = null;
+  const isOpen = () => {
+    // Comments, blank lines and the text of a heredoc may come after an operator.
+    spliced = CONTINUED[lang.name as "shell"].spliced.test(code);
+    if (code.trim()) operator = CONTINUED[lang.name as "shell"].operator.test(code);
+    code = "";
+    return openFrames(current) > frames || brackets > 0 || spliced || operator;
+  };
+  const visit = (n: number, st: unknown, nextStyle: () => string | null) => {
+    if (n < first) return true;
+    const style = nextStyle();
+    const inText = style === "comment" || isStringToken(style);
+    if (n === first) {
+      // The lines are the text of a string or a comment.
+      if (inText) return false;
+      frames = openFrames(st);
+      current = st;
     }
-    const text = state.doc.line(n).text;
-    if (!text.length) {
-      parser.blankLine?.(st, unit);
-    } else {
-      const stream = new StringStream(text, unit, unit);
-      while (!stream.eol()) {
-        const before = stream.pos;
-        parser.token(stream, st);
-        if (stream.pos === before) stream.next();
-        stream.start = stream.pos;
-      }
+    inHeredoc = !!(st as { heredocs?: unknown[] }).heredocs?.length;
+    const open = isOpen() || inText;
+    if (n <= last) return true;
+    const { text } = doc.line(n);
+    if (open || (powershell && (POWERSHELL_CLAUSE.test(text) || (loop && /^\s*(?:while|until)\b/i.test(text))))) {
+      end = null;
+      return true;
     }
-  }
-  return out;
+    end ??= n - 1;
+    return powershell && /^\s*(?:#.*)?$/.test(text);
+  };
+  scanStream(state, lang, tree, doc.line(first).from, limit, visit, (n, text, from, to, style) => {
+    if (n < first || inHeredoc) return;
+    const token = text.slice(from, to);
+    // The shell mode takes the `#` in `a#b` for a comment.
+    if (style === "comment" && (powershell || !/[^\s;&|()]$/.test(text.slice(0, from)))) return;
+    code += isStringToken(style) ? '"' : token;
+    if (!powershell || isStringToken(style) || token.startsWith("`")) return;
+    for (const ch of token) brackets += "([{".includes(ch) ? 1 : ")]}".includes(ch) ? -1 : 0;
+  });
+  // The command may end with the document.
+  return end ?? (current && limit === doc.lines && !isOpen() ? limit : last);
 }
 
 /**

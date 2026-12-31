@@ -807,7 +807,8 @@ export function installCommitMessages(): () => void {
     latestMessages = NO_COMMIT_MESSAGES;
     applyCommitMessages();
     const repo = repoFor(s);
-    if (!repo || !isTauri()) return;
+    // Only project windows show the commit message.
+    if (!repo || !isTauri() || auxiliaryWindow()) return;
     let active = true;
     let pending = true;
     const request = nextRequestId();

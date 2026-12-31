@@ -5270,6 +5270,7 @@ version = "0.1.64"
 dependencies = [
  "criterion",
  "encoding_rs",
+ "flate2",
  "ide-core",
  "parking_lot 0.12.5",
  "serde",

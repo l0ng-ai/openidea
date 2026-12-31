@@ -117,6 +117,10 @@ impl Drop for ChannelDropGuard {
 /// of a persistent daemon ([`crate::clients::Clients`]).
 pub trait PeerHandle: Send + Sync + 'static {
     fn current(&self) -> Option<Peer>;
+    /// The desktop that keeps the secrets of a command server window `window` made.
+    fn desktop_of(&self, _window: &str) -> Option<Peer> {
+        self.current()
+    }
     fn install(&self, peer: Peer) -> (u64, Option<Peer>);
     fn clear(&self, generation: u64) -> bool;
 }
@@ -140,6 +144,7 @@ impl PeerHandle for OnceLock<Peer> {
 pub struct Call {
     pub host: Arc<Host>,
     pub window: String,
+    pub(crate) client: Option<ClientKind>,
     pub args: Value,
     channel_sink: ChannelSink,
 }
@@ -370,7 +375,7 @@ impl Dispatcher {
             return Err(IdeError::unavailable(format!("command {cmd} is not available")));
         };
         host.authorize_call(&window, trust, &args)?;
-        let call = Call { host, window, args, channel_sink };
+        let call = Call { host, window, client: None, args, channel_sink };
         handler(call).await
     }
 }
@@ -763,6 +768,11 @@ impl Handler for ServerHandler {
         let internal = |e: serde_json::Error| (codes::INTERNAL_ERROR, e.to_string());
         match method {
             "initialize" => {
+                if params.get("acceptEncoding").and_then(Value::as_str) == Some("gzip")
+                    && let Some(peer) = self.peer.current()
+                {
+                    peer.compress_output();
+                }
                 if let Some((daemon, generation)) = daemon {
                     daemon.initialize(&self.host, &params, generation).map_err(error_reply)?;
                 }
@@ -786,19 +796,21 @@ impl Handler for ServerHandler {
                             format!("window {} belongs to another client", call.window),
                         )));
                     }
-                    let window = match daemon {
+                    let (window, client) = match daemon {
                         Some((daemon, generation)) => {
                             // A client that calls before `initialize` (an earlier version) gives no name.
                             if daemon.kind(generation) == ClientKind::Pending {
                                 daemon.initialize(&self.host, &Value::Null, generation).map_err(error_reply)?;
                             }
-                            daemon.kind(generation).server_window(&call.window).map_err(error_reply)?
+                            let client = daemon.kind(generation);
+                            (client.server_window(&call.window).map_err(error_reply)?, Some(client))
                         }
-                        None => call.window,
+                        None => (call.window, None),
                     };
                     let c = Call {
                         host: self.host.clone(),
                         window,
+                        client,
                         args: call.args,
                         channel_sink: channels.sink(peer_channel_sink(self.peer.clone())),
                     };
@@ -813,7 +825,8 @@ impl Handler for ServerHandler {
                         ));
                     };
                     self.host.authorize_call(&c.window, trust, &c.args).map_err(error_reply)?;
-                    self.host.runtime.block_on(handler(c)).map_err(error_reply)
+                    let command = ide_ssh::secrets::called_by(c.window.clone(), handler(c));
+                    self.host.runtime.block_on(command).map_err(error_reply)
                 })();
                 for id in channels.unclaimed() {
                     end_channel(&*self.peer, id);

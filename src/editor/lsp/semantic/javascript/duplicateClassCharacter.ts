@@ -22,7 +22,7 @@ interface ClassElement extends RegExpProblem {
 }
 
 /** The character or shorthand such as `\w` at `from`, or null for one this doesn't read. */
-function atomAt(body: string, from: number, unicode: boolean): ClassElement | null {
+export function atomAt(body: string, from: number, unicode: boolean): ClassElement | null {
   let code = body.codePointAt(from)!;
   let to = from + String.fromCodePoint(code).length;
   if (body[from] === "\\") {
@@ -47,7 +47,7 @@ function atomAt(body: string, from: number, unicode: boolean): ClassElement | nu
 }
 
 /** The elements of a class, given the text between its brackets, or null when there is one this doesn't read. */
-function classElements(body: string, flags: string): ClassElement[] | null {
+export function classElements(body: string, flags: string): ClassElement[] | null {
   if (flags.includes("v") && SET_NOTATION.test(body)) return null;
   const unicode = /[uv]/.test(flags);
   const out: ClassElement[] = [];

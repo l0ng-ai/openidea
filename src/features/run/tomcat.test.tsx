@@ -368,7 +368,7 @@ describe("Tomcat Local", () => {
     const config = newConfigOfType(tomcatType, []);
     const change = vi.fn();
     render(<TomcatSettings config={config} onChange={change} />);
-    expect(screen.queryByLabelText("Browser")).toBeNull();
+    expect(screen.getByRole("button", { name: "Browser" }).textContent).toContain("Default");
     expect(screen.queryByLabelText("with JavaScript debugger")).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: "Startup/Connection" }));
     fireEvent.click(screen.getByRole("option", { name: "Debug" }));
@@ -665,5 +665,11 @@ describe("Tomcat launch build progress and startup detection", () => {
     expect(tomcatBrowserUrl(c)).toBe("http://localhost:9090/app/");
     c.params.browserUrl = "  http://127.0.0.1:9090/custom  ";
     expect(tomcatBrowserUrl(c)).toBe("http://127.0.0.1:9090/custom");
+  });
+
+  it("exposes a per-configuration Browser selector beside Open browser after launch", () => {
+    const browserField = tomcatType.fields.find((f) => f.key === "browser");
+    expect(browserField).toMatchObject({ key: "browser", label: "Browser", control: "select" });
+    expect(browserField?.options).toEqual([{ value: "", label: "Default" }]);
   });
 });

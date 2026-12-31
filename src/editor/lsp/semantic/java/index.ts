@@ -3,6 +3,7 @@ import type { Text } from "@codemirror/state";
 import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange } from "../languages";
 import { numberLiteralIntentions } from "../numberLiterals";
 import { javaBreakStringIntentions } from "./breakString";
+import { javaCStyleArrayDeclarationFixes, javaCStyleArrayDeclarationIntentions } from "./cStyleArrayDeclaration";
 import { javaCopyStringIntentions } from "./copyString";
 import { javaDeclarationRanges, javaFieldClass } from "./declarations";
 import {
@@ -147,6 +148,7 @@ const javaSemantics: LanguageSemantics = {
     ...forLoopReplaceableByWhileIntentions(view),
     ...javaUnnecessaryBlockStatementIntentions(view),
     ...javaSwapIfStatementsIntentions(view),
+    ...javaCStyleArrayDeclarationIntentions(view),
     ...javaMultipleVariablesInDeclarationIntentions(view),
     ...javaDefaultNotLastCaseInSwitchIntentions(view),
     ...javaMissortedModifiersIntentions(view),
@@ -155,6 +157,8 @@ const javaSemantics: LanguageSemantics = {
     ...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to),
     ...forLoopReplaceableByWhileFixes(view, from, to),
     ...javaUnnecessaryBlockStatementFixes(view, from, to),
+    // Before the split of the same declaration: Apply Quick Fix on the brackets takes the first.
+    ...javaCStyleArrayDeclarationFixes(view, from, to),
     ...javaMultipleVariablesInDeclarationFixes(view, from, to),
     ...javaDefaultNotLastCaseInSwitchFixes(view, from, to),
     ...javaMissortedModifiersFixes(view, from, to),
