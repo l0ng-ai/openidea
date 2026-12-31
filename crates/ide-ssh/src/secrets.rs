@@ -6,12 +6,13 @@
 //! Older versions kept the secrets themselves in that file: they are moved to the
 //! credential store on first use. Without a credential store (a headless Linux
 //! host) such a file is still read and forgetting a secret rewrites it without
-//! that one, but no new secret is written to disk: saving fails and callers keep
-//! the secret for the session only.
+//! that one, but no new secret is written to disk: `openidea-server` keeps new ones
+//! with the connected desktop ([`set_fallback`]); otherwise saving fails and callers
+//! keep the secret for the session only.
 
 use ide_core::{IdeError, IdeResult};
 pub use keyring_core::{Error as StoreError, Result as StoreResult};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -39,6 +40,40 @@ pub trait Vault: Send + Sync {
     fn get(&self, service: &str, key: &str) -> StoreResult<String>;
     fn set(&self, service: &str, key: &str, secret: &str) -> StoreResult<()>;
     fn delete(&self, service: &str, key: &str) -> StoreResult<()>;
+    /// Whether an entry it doesn't have is gone, and not just kept somewhere else.
+    fn complete(&self) -> bool {
+        true
+    }
+}
+
+static FALLBACK: RwLock<Option<Arc<dyn Vault>>> = RwLock::new(None);
+
+/// Keeps the secrets of this process in `vault` while there is no credential store.
+pub fn set_fallback(vault: Arc<dyn Vault>) {
+    *FALLBACK.write() = Some(vault);
+}
+
+tokio::task_local! {
+    static CALLER: String;
+}
+
+/// Runs `call`, a command `window` made: its secrets belong with that window's desktop.
+pub async fn called_by<F: Future>(window: String, call: F) -> F::Output {
+    CALLER.scope(window, call).await
+}
+
+/// The window whose command is running, if any.
+pub fn caller() -> Option<String> {
+    CALLER.try_with(Clone::clone).ok()
+}
+
+/// `f` for another thread, where it still has this task's [`caller`].
+pub fn for_caller<R>(f: impl FnOnce() -> R) -> impl FnOnce() -> R {
+    let caller = caller();
+    move || match caller {
+        Some(window) => CALLER.sync_scope(window, f),
+        None => f(),
+    }
 }
 
 /// `keyring_core`'s default store: the OS's, unless a test installed another one.
@@ -55,6 +90,10 @@ impl DefaultStore {
 
 impl Vault for DefaultStore {
     fn available(&self) -> bool {
+        #[cfg(any(test, feature = "testing"))]
+        if testing::ABSENT.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
         if keyring_core::get_default_store().is_some() {
             return true;
         }
@@ -78,6 +117,42 @@ impl Vault for DefaultStore {
 
     fn delete(&self, service: &str, key: &str) -> StoreResult<()> {
         self.entry(service, key)?.delete_credential()
+    }
+}
+
+/// [`DefaultStore`], or the [`set_fallback`] one on a machine without it.
+struct StoreOrFallback;
+
+impl StoreOrFallback {
+    fn vault(&self) -> Arc<dyn Vault> {
+        if !DefaultStore.available()
+            && let Some(fallback) = FALLBACK.read().clone()
+        {
+            return fallback;
+        }
+        Arc::new(DefaultStore)
+    }
+}
+
+impl Vault for StoreOrFallback {
+    fn available(&self) -> bool {
+        self.vault().available()
+    }
+
+    fn get(&self, service: &str, key: &str) -> StoreResult<String> {
+        self.vault().get(service, key)
+    }
+
+    fn set(&self, service: &str, key: &str, secret: &str) -> StoreResult<()> {
+        self.vault().set(service, key, secret)
+    }
+
+    fn delete(&self, service: &str, key: &str) -> StoreResult<()> {
+        self.vault().delete(service, key)
+    }
+
+    fn complete(&self) -> bool {
+        self.vault().complete()
     }
 }
 
@@ -120,15 +195,21 @@ fn new_id() -> String {
 /// The Linux Secret Service client is blocking (`zbus`) and starts a runtime of
 /// its own; calling it while a runtime already drives the current thread panics
 /// with "Cannot start a runtime from within a runtime". The store may also wait
-/// on an OS prompt, so run it on a plain thread when called from async code.
+/// on an OS prompt, or a [`set_fallback`] one on an answer this runtime receives, so
+/// run it on a plain thread when called from async code, and let the runtime go on.
 fn off_runtime<R: Send>(f: impl FnOnce() -> R + Send) -> R {
-    if tokio::runtime::Handle::try_current().is_err() {
-        return f();
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else { return f() };
+    let f = for_caller(f);
+    let run = || {
+        std::thread::scope(|scope| match scope.spawn(f).join() {
+            Ok(value) => value,
+            Err(panic) => std::panic::resume_unwind(panic),
+        })
+    };
+    match runtime.runtime_flavor() {
+        tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(run),
+        _ => run(),
     }
-    std::thread::scope(|scope| match scope.spawn(f).join() {
-        Ok(value) => value,
-        Err(panic) => std::panic::resume_unwind(panic),
-    })
 }
 
 impl SecretFile {
@@ -142,7 +223,12 @@ impl SecretFile {
     }
 
     pub fn with_legacy(path: PathBuf, legacy: Legacy) -> Self {
-        Self::with_vault(path, legacy, Arc::new(DefaultStore))
+        Self::with_vault(path, legacy, Arc::new(StoreOrFallback))
+    }
+
+    /// Never kept in the [`set_fallback`] store.
+    pub fn without_fallback(path: PathBuf) -> Self {
+        Self { vault: Arc::new(DefaultStore), ..Self::new(path) }
     }
 
     pub fn with_vault(path: PathBuf, legacy: Legacy, vault: Arc<dyn Vault>) -> Self {
@@ -158,8 +244,10 @@ impl SecretFile {
                         Ok(secret) => Some(secret),
                         Err(StoreError::NoEntry) => {
                             // Removed outside the app: stop listing it.
-                            index.keys.remove(key);
-                            self.write_logged(&index);
+                            if self.vault.complete() {
+                                index.keys.remove(key);
+                                self.write_logged(&index);
+                            }
                             None
                         }
                         Err(e) => {
@@ -182,8 +270,15 @@ impl SecretFile {
                 Contents::Plaintext(_, why) => return Err(unavailable(&why)),
             };
             let service = service(&index.id);
+            let new = index.keys.insert(key.to_owned());
+            // One kept elsewhere may be saved and its answer lost: listed first, it can be forgotten.
+            let listed = new && !self.vault.complete();
+            if listed {
+                self.write(&index)?;
+            }
             self.vault.set(&service, key, secret).map_err(|e| unavailable(&e.to_string()))?;
-            if index.keys.insert(key.to_owned())
+            if new
+                && !listed
                 && let Err(e) = self.write(&index)
             {
                 let _ = self.vault.delete(&service, key);
@@ -209,8 +304,11 @@ impl SecretFile {
                             return;
                         }
                     }
-                    index.keys.remove(key);
-                    self.write_logged(&index);
+                    // Another desktop that has it finds it by this index.
+                    if self.vault.complete() {
+                        index.keys.remove(key);
+                        self.write_logged(&index);
+                    }
                 }
                 Contents::Plaintext(mut old, _) => {
                     if old.remove(key).is_none() {
@@ -230,7 +328,8 @@ impl SecretFile {
         })
     }
 
-    /// Every stored key, sorted (the secrets themselves stay private).
+    /// Every stored key, sorted (the secrets themselves stay private). With a store that is not
+    /// [`Vault::complete`], one may have no secret: [`Self::get`] tells.
     pub fn keys(&self) -> Vec<String> {
         off_runtime(|| {
             let _g = LOCK.lock();
@@ -415,6 +514,13 @@ pub(crate) fn openssh_keychain_passphrase(key: &Path) -> Option<String> {
 pub mod testing {
     use std::path::{Path, PathBuf};
 
+    pub(super) static ABSENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Makes this process a machine without a credential store, for all its tests.
+    pub fn use_no_store() {
+        ABSENT.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Makes an in-memory credential store the default, so that the test never
     /// touches the user's keychain. Call it before the first secret is saved.
     pub fn use_memory_store() {
@@ -450,6 +556,7 @@ mod tests {
     #[derive(Default)]
     struct FakeVault {
         absent: bool,
+        elsewhere: bool,
         entries: Mutex<HashMap<(String, String), String>>,
         failing: Mutex<HashMap<String, fn() -> StoreError>>,
     }
@@ -493,6 +600,9 @@ mod tests {
         fn delete(&self, service: &str, key: &str) -> StoreResult<()> {
             self.check(key)?;
             self.entries.lock().remove(&(service.to_owned(), key.to_owned())).map(|_| ()).ok_or(StoreError::NoEntry)
+        }
+        fn complete(&self) -> bool {
+            !self.elsewhere
         }
     }
 
@@ -709,6 +819,24 @@ mod tests {
         let vault = Arc::new(FakeVault::default());
         assert!(with_fake(&path, &vault).set("a", "pw").is_err());
         assert_eq!(vault.secrets(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_secret_kept_elsewhere_is_listed_before_it_is_sent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("ssh-passwords.json");
+        let vault = Arc::new(FakeVault { elsewhere: true, ..Default::default() });
+        vault.fail("a", platform);
+        let file = with_fake(&path, &vault);
+        let blocked = path.with_extension("json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(!file.set("a", "pw").unwrap_err().message.contains("locked"), "not sent without an index");
+        std::fs::remove_dir(&blocked).unwrap();
+
+        assert!(file.set("a", "pw").unwrap_err().message.contains("locked"));
+        assert_eq!(with_fake(&path, &vault).keys(), ["a"], "it may have been saved");
+        vault.heal();
+        assert_eq!(file.get("a"), None);
     }
 
     #[test]

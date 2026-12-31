@@ -1353,7 +1353,7 @@ impl DbManager {
         // The OS may wait for the user to unlock the credential store. A cancelled connection
         // must be able to stop waiting without starting its helper when the prompt is answered.
         let store = Arc::clone(self.store_of(source));
-        tokio::task::spawn_blocking(move || store.get(&key)).await.ok().flatten()
+        tokio::task::spawn_blocking(ide_ssh::secrets::for_caller(move || store.get(&key))).await.ok().flatten()
     }
 
     async fn password(&self, source: &DataSource) -> Option<String> {

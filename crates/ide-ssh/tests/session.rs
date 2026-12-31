@@ -632,6 +632,42 @@ async fn retrying_second_factor_keeps_the_key_passphrase() {
     assert!(!manager.password_saved(&config.id));
 }
 
+/// The desktop files a host's saved passwords under the label of the session it uses.
+#[tokio::test]
+async fn a_shared_session_keeps_its_address_when_its_alias_changes() {
+    let env = env().await;
+    let other_port = sshd(Arc::default()).await;
+    let alias = env._tmp.path().join("config");
+    let point_to = |port: u16| {
+        let text = format!(
+            "Host box\n  HostName 127.0.0.1\n  Port {port}\n  User coder\n  IdentityAgent none\n  \
+             StrictHostKeyChecking accept-new\n"
+        );
+        std::fs::write(&alias, text).unwrap();
+    };
+    let files = SshFiles { config: Some(alias.clone()), ..env.files.clone() };
+    let manager = SshManager::with_files(env._tmp.path().join("passwords.json"), files);
+    manager.set_configs(vec![SshConfiguration {
+        id: "box".into(),
+        host: "box".into(),
+        auth: SshAuth::OpenSsh,
+        ..Default::default()
+    }]);
+    point_to(env.ssh_port);
+    let first = manager.session("box").await.unwrap();
+    assert_eq!(first.label(), format!("coder@127.0.0.1:{}", env.ssh_port));
+
+    point_to(other_port);
+    let shared = manager.session("box").await.unwrap();
+    assert!(Arc::ptr_eq(&first, &shared));
+    assert_eq!(shared.label(), format!("coder@127.0.0.1:{}", env.ssh_port));
+
+    // Reconnected: the new address, and the old session keeps its own.
+    manager.forget("box", &shared);
+    assert_eq!(manager.session("box").await.unwrap().label(), format!("coder@127.0.0.1:{other_port}"));
+    assert_eq!(first.label(), format!("coder@127.0.0.1:{}", env.ssh_port));
+}
+
 #[tokio::test]
 async fn second_factor_rejects_a_wrong_password_or_cancellation() {
     let env = env().await;
