@@ -155,6 +155,12 @@ async fn serves_projects_files_documents_search_and_runs() {
     invoke(&peer, "project_trust_set", json!({"path": project, "trusted": true, "folder": false})).await.unwrap();
     let current = invoke(&peer, "project_current", json!({})).await.unwrap();
     assert_eq!(current["name"], "demo");
+    // Rename Project runs where the project is; an empty name brings the folder's back.
+    let renamed = invoke(&peer, "project_rename", json!({"name": " Shop "})).await.unwrap();
+    assert_eq!((&renamed["name"], &renamed["displayName"]), (&json!("Shop"), &json!("Shop")));
+    assert_eq!(invoke(&peer, "project_current", json!({})).await.unwrap()["displayName"], "Shop");
+    let renamed = invoke(&peer, "project_rename", json!({"name": ""})).await.unwrap();
+    assert_eq!(renamed["displayName"], "demo");
 
     // A SQL batch sends each outcome precisely once before the request reply.
     let file = project.join("test.sqlite");
