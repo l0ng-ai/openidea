@@ -179,6 +179,7 @@ import { call, commands } from "@/platform/ipc";
 import type { FileStatus } from "@/bindings";
 import { OperationBanner } from "./operations";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
+import { StatusErrorBanner } from "./StatusErrorBanner";
 import { refreshChanges, runOp } from "./ops";
 import { ShelfPanel } from "./shelf";
 import { tabItems, useStashTabCounts } from "./contentTabs";
@@ -898,7 +899,7 @@ function ChangesPanel() {
       className={styles.split}
       storageKey={preview ? "openidea.vcs.commitPreviewSplit" : undefined}
     >
-      <SplitPanel id="commit" defaultSize="62%" minSize="20%">
+      <SplitPanel id="commit" defaultSize="62%" minSize="20%" className={styles.commitPane}>
         <SplitGroup orientation="vertical" className={styles.commitSplit} storageKey="openidea.vcs.commitMessageSplit">
           <SplitPanel id="changes" defaultSize="62%" minSize="120px" className={styles.changesPanel}>
             <ChangesTree mode="commit" amended={amended} runner={runner} />
@@ -1064,6 +1065,7 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
 
   const repos = useVcs((s) => s.roots);
   const unavailableRoots = useVcs((s) => s.unavailableRoots);
+  const unread = useVcs((s) => s.statusError !== null);
   const heads = useVcs((s) => s.heads);
   const projectRoot = useProject((s) => s.project?.root ?? null);
   // The groups and folders the user collapsed survive a restart (#8478).
@@ -1376,6 +1378,7 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
       </div>
       {mode !== "dialog" && <OperationBanner />}
       {mode !== "dialog" && <UnavailableReposBanner />}
+      <StatusErrorBanner />
       {ignored?.failed && (
         <span role="status" className={styles.empty}>
           <T>Could not load ignored files</T>
@@ -1516,7 +1519,9 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                   ? unavailableRoots.length > 1
                     ? "Repositories are unavailable"
                     : "Repository is unavailable"
-                  : "No local changes"}
+                  : unread
+                    ? "Could not load local changes"
+                    : "No local changes"}
               </T>
             </span>
           }
@@ -1815,6 +1820,7 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
   const excluded = useCommit((s) => s.excludedStagedRepos);
   const hasRepository = !scope || [...scope].some((repo) => !excluded.has(repo));
   const hasAvailableRepo = useVcs((s) => s.roots.length > 0 || s.unavailableRoots.length === 0);
+  const statusUnread = useVcs((s) => s.statusError !== null);
   const run = async (push: boolean, rebaseFixup = false) => {
     if (!hasAvailableRepo || useCommit.getState().operation) return;
     const fixup = rebaseFixup ? pendingFixup(useCommit.getState().message, useCommit.getState().fixupTarget) : null;
@@ -1826,6 +1832,7 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
   };
   const canCommit =
     hasAvailableRepo &&
+    !statusUnread &&
     hasRepository &&
     (included > 0 || amend || merging) &&
     !busy &&
