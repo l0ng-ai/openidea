@@ -364,26 +364,34 @@ fn gradle_versions(
     cancel: &CancellationToken,
     repositories: &gradle::RepositorySet,
 ) -> IdeResult<Vec<String>> {
+    use gradle::RepositoryKind;
     let google = MavenRepository { id: "google-maven", base: maven::GOOGLE_MAVEN };
     let central = MavenRepository { id: "maven-central-versions", base: maven::MAVEN_CENTRAL };
     let portal = MavenRepository { id: "gradle-plugin-portal", base: maven::GRADLE_PLUGIN_PORTAL };
+    gradle_versions_with(package, repositories, |kind| match kind {
+        RepositoryKind::Google => cache.versions(&google, package, cancel),
+        RepositoryKind::MavenCentral => cache.versions(&central, package, cancel),
+        RepositoryKind::PluginPortal => cache.versions(&portal, package, cancel),
+        RepositoryKind::MavenLocal => Ok(Vec::new()),
+        RepositoryKind::Maven { url } if url.starts_with("https://") => {
+            cache.versions(&ExternalMaven { base: url.clone() }, package, cancel)
+        }
+        RepositoryKind::Maven { .. } => Ok(Vec::new()),
+    })
+}
+
+fn gradle_versions_with(
+    package: &str,
+    repositories: &gradle::RepositorySet,
+    mut fetch: impl FnMut(&gradle::RepositoryKind) -> IdeResult<Vec<String>>,
+) -> IdeResult<Vec<String>> {
+    use gradle::RepositoryKind;
     let group = package.split_once(':').map(|(group, _)| group).unwrap_or("");
     let artifact = package.split_once(':').map(|(_, artifact)| artifact).unwrap_or("");
     let plugin_marker = !group.is_empty() && artifact == format!("{group}.gradle.plugin");
-    let declared = if plugin_marker { &repositories.plugins } else { &repositories.libraries };
-    if !declared.is_empty() {
-        for repository in declared.iter().filter(|repository| repository.matches(group)) {
-            let versions = match &repository.kind {
-                gradle::RepositoryKind::Google => cache.versions(&google, package, cancel)?,
-                gradle::RepositoryKind::MavenCentral => cache.versions(&central, package, cancel)?,
-                gradle::RepositoryKind::PluginPortal => cache.versions(&portal, package, cancel)?,
-                gradle::RepositoryKind::MavenLocal => Vec::new(),
-                gradle::RepositoryKind::Maven { url } if url.starts_with("https://") => {
-                    let source = ExternalMaven { base: url.clone() };
-                    cache.versions(&source, package, cancel)?
-                }
-                gradle::RepositoryKind::Maven { .. } => Vec::new(),
-            };
+    if let Some(declared) = repositories.repositories_for(group, plugin_marker) {
+        for repository in declared {
+            let versions = fetch(&repository.kind)?;
             if !versions.is_empty() {
                 return Ok(versions);
             }
@@ -396,15 +404,19 @@ fn gradle_versions(
         || group.starts_with("com.google.android.")
         || group.starts_with("com.google.firebase")
         || group.starts_with("com.google.gms");
-    let order: Vec<&MavenRepository> = if plugin_marker {
-        if google_group { vec![&google, &portal, &central] } else { vec![&portal, &google, &central] }
+    let order = if plugin_marker {
+        if google_group {
+            vec![RepositoryKind::Google, RepositoryKind::PluginPortal, RepositoryKind::MavenCentral]
+        } else {
+            vec![RepositoryKind::PluginPortal, RepositoryKind::Google, RepositoryKind::MavenCentral]
+        }
     } else if google_group {
-        vec![&google, &central]
+        vec![RepositoryKind::Google, RepositoryKind::MavenCentral]
     } else {
-        vec![&central, &google]
+        vec![RepositoryKind::MavenCentral, RepositoryKind::Google]
     };
     for source in order {
-        let versions = cache.versions(source, package, cancel)?;
+        let versions = fetch(&source)?;
         if !versions.is_empty() {
             return Ok(versions);
         }
@@ -1123,6 +1135,88 @@ mod tests {
     }
 
     #[test]
+    fn gradle_exclusive_private_group_does_not_use_public_cache() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = ide_workspace::dependencies::VersionCache::new(temp.path().to_path_buf());
+        let cancel = CancellationToken::new();
+        let settings = r#"
+dependencyResolutionManagement {
+    repositories {
+        mavenCentral()
+        exclusiveContent {
+            forRepository { maven { url = uri("http://packages.invalid/maven") } }
+            filter { includeGroup("com.synthetic.private") }
+        }
+    }
+}
+"#;
+        let repositories = gradle::repository_set(settings, "");
+        let private = "com.synthetic.private:fixture";
+        let public = "com.synthetic.public:fixture";
+        // The public cache is synthetic. HTTP is deliberately unsupported for metadata
+        // requests, so no real package name or network request is involved in this test.
+        for coordinate in [private, public] {
+            cache.versions(&CachedMavenCentral, coordinate, &cancel).unwrap();
+        }
+        assert_eq!(gradle_versions(&cache, public, &cancel, &repositories).unwrap(), ["2.1.0", "2.0.0"]);
+        assert!(
+            gradle_versions(&cache, private, &cancel, &repositories).unwrap().is_empty(),
+            "exclusive private coordinates must not consume even a warm public cache"
+        );
+    }
+
+    #[test]
+    fn gradle_exclusive_routes_do_not_fetch_unapproved_metadata() {
+        use gradle::RepositoryKind;
+        let settings = r#"
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        exclusiveContent {
+            forRepository { maven { url = uri("https://plugins.invalid/maven") } }
+            filter { includeGroup("synthetic.plugin") }
+        }
+    }
+}
+dependencyResolutionManagement {
+    repositories {
+        mavenCentral()
+        exclusiveContent {
+            forRepository { maven { url = uri("https://packages.invalid/maven") } }
+            filter { includeGroup("synthetic.private") }
+        }
+        exclusiveContent {
+            forRepository { maven { url = uri(unresolvedUrl) } }
+            filter { includeGroup("synthetic.unknown") }
+        }
+    }
+}
+"#;
+        let repositories = gradle::repository_set(settings, "");
+        for (coordinate, expected) in [
+            ("synthetic.private:fixture", vec![RepositoryKind::Maven { url: "https://packages.invalid/maven".into() }]),
+            ("synthetic.unknown:fixture", vec![]),
+            ("synthetic.public:fixture", vec![RepositoryKind::MavenCentral]),
+            (
+                "synthetic.plugin:synthetic.plugin.gradle.plugin",
+                vec![RepositoryKind::Maven { url: "https://plugins.invalid/maven".into() }],
+            ),
+            ("synthetic.plugin:library", vec![RepositoryKind::MavenCentral]),
+        ] {
+            let mut calls = Vec::new();
+            let result = gradle_versions_with(coordinate, &repositories, |kind| {
+                calls.push(kind.clone());
+                // Even an empty/unavailable exclusive source may not fall
+                // through to another repository.
+                Ok(Vec::new())
+            })
+            .unwrap();
+            assert!(result.is_empty());
+            assert_eq!(calls, expected, "{coordinate}");
+        }
+    }
+
+    #[test]
     fn gates_backend_catalog_paths_by_gradle_convention_or_settings() {
         assert!(is_declared_gradle_catalog("", Path::new("/p/gradle/libs.versions.toml")));
         assert!(is_declared_gradle_catalog(
@@ -1135,6 +1229,92 @@ mod tests {
         ));
         assert!(!is_declared_gradle_catalog("", Path::new("/p/gradle/deps.toml")));
         assert!(!is_declared_gradle_catalog("", Path::new("/p/config/deps.versions.toml")));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn gradle_catalog_exclusive_route_preserves_local_and_configured_only() {
+        struct CachedExclusive;
+        impl DependencyVersionSource for CachedExclusive {
+            fn id(&self) -> &'static str {
+                "gradle-maven"
+            }
+            fn cache_key(&self, coordinates: &str) -> Option<String> {
+                ExternalMaven { base: "https://packages.invalid/maven".into() }.cache_key(coordinates)
+            }
+            fn fetch(&self, _: &str, _: &CancellationToken) -> IdeResult<Vec<String>> {
+                Ok(vec!["3.0.0".into()])
+            }
+        }
+
+        for configured_only in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let base = ide_core::canonicalize(temp.path()).unwrap();
+            let root = base.join("project");
+            std::fs::create_dir_all(root.join("gradle")).unwrap();
+            std::fs::create_dir_all(base.join("config")).unwrap();
+            let m2 = base.join("m2");
+            std::fs::create_dir_all(m2.join("com/synthetic/private/fixture/1.2.0")).unwrap();
+            std::fs::write(m2.join("com/synthetic/private/fixture/1.2.0/fixture-1.2.0.pom"), "").unwrap();
+            std::fs::write(
+                base.join("config/settings.toml"),
+                format!(
+                    r#"[languages.java.gradle]
+userHome = "{}"
+[languages.java.maven]
+localRepository = "{}"
+[toolDownloads]
+configuredRegistriesOnly = {configured_only}
+"#,
+                    base.join("gradle-home").to_string_lossy().replace('\\', "/"),
+                    m2.to_string_lossy().replace('\\', "/"),
+                ),
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("settings.gradle.kts"),
+                r#"
+dependencyResolutionManagement {
+    repositories {
+        mavenCentral()
+        exclusiveContent {
+            forRepository { maven { url = uri("https://packages.invalid/maven") } }
+            filter { includeGroup("com.synthetic.private") }
+        }
+    }
+}
+"#,
+            )
+            .unwrap();
+            let path = root.join("gradle/libs.versions.toml");
+            std::fs::write(
+                &path,
+                r#"[libraries]
+private = "com.synthetic.private:fixture:1.0.0"
+public = "com.synthetic.public:fixture:1.0.0"
+"#,
+            )
+            .unwrap();
+            let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+            let project = host.open_project("main", &root).unwrap();
+            let info = project.documents.open(&path).unwrap();
+            let cancel = CancellationToken::new();
+            for coordinate in ["com.synthetic.private:fixture", "com.synthetic.public:fixture"] {
+                host.dependency_versions.versions(&CachedMavenCentral, coordinate, &cancel).unwrap();
+            }
+            host.dependency_versions.versions(&CachedExclusive, "com.synthetic.private:fixture", &cancel).unwrap();
+            let all = dependency_versions(&host, "main", info.id, None, RequestId(434)).await.unwrap();
+            assert_eq!(all.len(), 2);
+            let private = all.iter().find(|d| d.dependency.package == "com.synthetic.private:fixture").unwrap();
+            let public = all.iter().find(|d| d.dependency.package == "com.synthetic.public:fixture").unwrap();
+            if configured_only {
+                assert_eq!(private.versions, ["1.2.0"]);
+                assert!(public.versions.is_empty());
+            } else {
+                assert_eq!(private.versions, ["3.0.0", "1.2.0"]);
+                assert_eq!(public.versions, ["2.1.0", "2.0.0"]);
+            }
+            host.close_project("main");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
