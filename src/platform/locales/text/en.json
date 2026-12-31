@@ -10611,5 +10611,7 @@
   "Generated Objects": "Generated Objects",
   "Show Generated Oracle Tables": "Show Generated Oracle Tables",
   "Preview Pending Changes": "Preview Pending Changes",
-  "Cannot preview the changes": "Cannot preview the changes"
+  "Cannot preview the changes": "Cannot preview the changes",
+  "Group tabs by module": "Group tabs by module",
+  "Applies to tabs placed left or right.": "Applies to tabs placed left or right."
 }

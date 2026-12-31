@@ -113,6 +113,7 @@ import {
 import { DocumentManager, useDocMeta } from "./model/document";
 import { attachDocument } from "./model/attachment";
 import { installDiskSync } from "./diskSync";
+import { keepTabsGrouped } from "./tabGroups";
 import {
   closedDocuments,
   combinedError,
@@ -502,6 +503,7 @@ export class EditorController implements SlotHost {
         }
         if (next !== current) useTabs.setState(next, true);
       }),
+      keepTabsGrouped(useTabs),
     );
     tabOptions.activateOnClose = editorPrefs().tabs.activateOnClose as typeof tabOptions.activateOnClose;
     let prevSettings = useProject.getState().settings;
