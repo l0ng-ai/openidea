@@ -40,6 +40,7 @@ describe(".NET query lifecycle", () => {
       return { id: 7 };
     });
     expect(await dotnet(["msbuild"], "/repo")).toContain('{"ok":true}');
+    expect(host.start.mock.calls[0]![0].params, "no run of the user's for agents").toEqual({ "mcp.helperRun": "true" });
   });
   it("keeps output the channel delivers after the exit event", async () => {
     host.start.mockImplementation(async (_config, channel) => {
