@@ -524,6 +524,41 @@ function externalReviewKey(source: DataSource): string | null {
   ]);
 }
 
+/**
+ * Whether agents may query a database without a read-only session the IDE can verify. The backend keeps
+ * it on this machine for the server `source` names, apart from the data source.
+ */
+function useAgentQueries(source: DataSource) {
+  const applies = source.driver === "sqlServer" || source.driver === "mysql";
+  // An older server of a remote window has no such permission.
+  const [saved, setSaved] = useState<boolean | null>(null);
+  const [allowed, setAllowed] = useState(false);
+  const first = useRef(source);
+  useEffect(() => {
+    if (!applies) return;
+    let active = true;
+    void call(commands.dbAgentQueries(first.current)).then(
+      (allow) => {
+        if (!active) return;
+        setSaved(allow === true);
+        setAllowed(allow === true);
+      },
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, [applies]);
+  return {
+    offered: applies && saved !== null,
+    allowed,
+    setAllowed,
+    save: async (next: DataSource) => {
+      if (applies && saved !== null && (allowed || saved)) await call(commands.dbSetAgentQueries(next, allowed));
+    },
+  };
+}
+
 /** Only the desktop can resolve the actual SSH host or attest to a previous approval. */
 function usePgpassReview(source: DataSource | null, ssh: DbSsh) {
   const request =
@@ -915,6 +950,7 @@ export function SourceDialog({
         (!duckdb || jdbcUrl.startsWith(DUCKDB_JDBC_PREFIX));
   const lakeDriver = jdbcProfile?.className === "org.duckdb.DuckDBDriver";
   const pgpassAvailable = externalAvailable && hostOs() !== "windows" && !externalTunnel && !urlOnly;
+  const agentQueries = useAgentQueries(s);
   const review = usePgpassReview(
     pgpass &&
       pgpassAvailable &&
@@ -1194,6 +1230,7 @@ export function SourceDialog({
       if (source.duckLake) await call(commands.dbApproveDucklakeSource(source));
       else if (jdbc && !source.global) await call(commands.dbApproveJdbcSource(source));
       if (source.externalTunnel) await call(commands.dbApproveExternalTunnel(source));
+      await agentQueries.save(source);
       await saveSource(
         source,
         lakeMode || windowsAuth || pgpass
@@ -1921,6 +1958,24 @@ export function SourceDialog({
         onChange={(readOnly) => set({ readOnly })}
         label="Read-only"
       />
+      {agentQueries.offered && (
+        <>
+          <span />
+          <Checkbox
+            checked={agentQueries.allowed}
+            onChange={agentQueries.setAllowed}
+            label="Let agents run queries without a verified read-only session"
+          />
+          <span className={styles.formWide}>
+            <span className={styles.formHint}>
+              <T>
+                For the MCP server's execute_sql_query tool. Each query asks for your confirmation. Use an account that
+                can only read: the IDE can't verify that nothing is changed.
+              </T>
+            </span>
+          </span>
+        </>
+      )}
       {duckDbMemory ? (
         <span className={styles.formWide}>
           <T>In-memory DuckDB databases require write access.</T>

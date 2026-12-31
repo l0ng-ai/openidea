@@ -1182,20 +1182,28 @@ document.getElementById("f").addEventListener("submit", async (e) => {
 </script>
 </body>
 </html>"#;
-    page_headers(Response::builder())
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let html = if password { PASSWORD_HTML } else { TOKEN_HTML };
+    page_headers(Response::builder(), &format!("'nonce-{nonce}'"))
         .status(StatusCode::UNAUTHORIZED)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
         .header(header::CACHE_CONTROL, "no-store")
-        .body(Full::new(Bytes::from_static(if password { PASSWORD_HTML } else { TOKEN_HTML }.as_bytes())))
+        .body(Full::new(Bytes::from(html.replace("<script>", &format!("<script nonce=\"{nonce}\">")))))
         .unwrap()
 }
 
+/// What the workbench may run, as in the desktop app (`tauri.conf.json`).
+const WORKBENCH_SCRIPTS: &str = "'self' 'wasm-unsafe-eval'";
+
 /// Headers of the pages the browser shows (the workbench and the sign-in page): no other site
-/// may frame them, which would let it trick a click into the IDE, and nothing is guessed from
-/// content or leaked through `Referer`.
-fn page_headers(builder: hyper::http::response::Builder) -> hyper::http::response::Builder {
+/// may frame them, which would let it trick a click into the IDE, only the scripts of `scripts`
+/// (CSP sources) run, and nothing is guessed from content or leaked through `Referer`.
+fn page_headers(builder: hyper::http::response::Builder, scripts: &str) -> hyper::http::response::Builder {
+    let policy = format!(
+        "script-src {scripts}; worker-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+    );
     builder
-        .header(header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'; object-src 'none'; base-uri 'self'")
+        .header(header::CONTENT_SECURITY_POLICY, policy)
         .header(header::X_FRAME_OPTIONS, "DENY")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::REFERRER_POLICY, "no-referrer")
@@ -1731,7 +1739,7 @@ async fn serve_index_html(web_dir: &Path, head_only: bool, gzip: bool) -> Respon
     };
     let len = payload.len();
     let body = if head_only { Bytes::new() } else { payload };
-    let mut builder = page_headers(Response::builder())
+    let mut builder = page_headers(Response::builder(), WORKBENCH_SCRIPTS)
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
         .header(header::CONTENT_LENGTH, len.to_string())
@@ -1756,6 +1764,30 @@ mod tests {
         assert_eq!(headers[header::X_FRAME_OPTIONS], "DENY");
         assert!(headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("frame-ancestors 'none'"));
         assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    }
+
+    #[tokio::test]
+    async fn pages_run_only_their_own_scripts() {
+        use http_body_util::BodyExt;
+        let policy = |response: &Response<Full<Bytes>>| {
+            response.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().to_owned()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("index.html"), "<html><head></head><body></body></html>").unwrap();
+        let workbench = policy(&serve_index_html(dir.path(), false, false).await);
+        assert!(workbench.contains("script-src 'self' 'wasm-unsafe-eval';"), "{workbench}");
+
+        for password in [true, false] {
+            let response = login_page_response(password);
+            let policy = policy(&response);
+            let nonce = policy.split("'nonce-").nth(1).and_then(|rest| rest.split('\'').next()).unwrap();
+            assert!(policy.starts_with(&format!("script-src 'nonce-{nonce}';")), "{policy}");
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let html = std::str::from_utf8(&body).unwrap();
+            assert_eq!(html.matches("<script").count(), 1);
+            assert!(html.contains(&format!("<script nonce=\"{nonce}\">")));
+        }
+        assert_ne!(policy(&login_page_response(false)), policy(&login_page_response(false)));
     }
 
     #[test]

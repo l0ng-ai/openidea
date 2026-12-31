@@ -470,7 +470,9 @@ async fn a_restricted_project_searches_only_its_own_folder() {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join("a.rs"), "pub fn beside_marker() {}\n").unwrap();
     }
-    ide_workspace::workspace::Workspace::attach(&root, "primary", vec![root.clone(), attached.clone()]).unwrap();
+    let projects = vec![root.clone(), attached.clone()];
+    ide_workspace::workspace::Workspace::attach(&root, "primary", projects.clone()).unwrap();
+    h.host.trust.attach(&root, &projects, std::slice::from_ref(&attached)).unwrap();
     let project = h.host.open_project("primary", &root).unwrap();
     assert_eq!(project.content_roots(), [attached]);
     for tool in ["search_text", "search_symbol"] {
