@@ -1406,6 +1406,13 @@ export const commands = {
 	fsDiffTexts: (files: KnownText[]) => typedError<TextDiff[], IdeError>(__TAURI_INVOKE("fs_diff_texts", { files })),
 	fsEntryKind: (path: string) => typedError<EntryKind, IdeError>(__TAURI_INVOKE("fs_entry_kind", { path })),
 	/**
+	 *  The files below `root` with one of `extensions` (no dot, any case), nearest folders first, as a
+	 *  walk with [`fs_read_dir`] finds them but in one request: over a remote connection each folder
+	 *  is a round trip. Skips excluded folders, folders named in `skip` and those starting with a dot;
+	 *  git-ignored files are included.
+	 */
+	fsFindByExtension: (root: string, extensions: string[], skip: string[], request: RequestId) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("fs_find_by_extension", { root, extensions, skip, request })),
+	/**
 	 *  The folder of the Java package `name` in the first of `roots` (folders or `<archive>!`) that has
 	 *  it, preferring one that also has the longer package `within`.
 	 */
