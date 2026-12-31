@@ -529,6 +529,7 @@ export function scrollMarks(state: EditorState): ScrollbarMark[] {
 }
 
 const laneTheme = EditorView.baseTheme({
+  ".cm-gutters.cm-vcs-overChange, .cm-gutters.cm-vcs-overChange *": { cursor: "pointer" },
   ".cm-openidea-laneBar[data-git-staging=staged], .cm-openidea-laneBar[data-git-staging=both]": {
     boxSizing: "border-box",
     border: "1px solid var(--lane-color)",
@@ -551,6 +552,24 @@ const laneTheme = EditorView.baseTheme({
   ".cm-openidea-laneDeleted[data-git-staging=both]::before": { clipPath: "polygon(0 50%, 100% 50%, 0 100%)" },
 });
 
+/** The change under the pointer when it is on (or right next to) the change lane, and its line. */
+function laneChangeAt(view: EditorView, event: MouseEvent): { hunk: EditorHunk; at: number } | null {
+  const deletedMarker = event.target instanceof Element ? event.target.closest(".cm-openidea-laneDeleted") : null;
+  const lane = view.dom.querySelector(".cm-openidea-lane");
+  if (!lane) return null;
+  if (!deletedMarker) {
+    const rect = lane.getBoundingClientRect();
+    if (event.clientX < rect.left - 1 || event.clientX > rect.right + 3) return null;
+    if (event.clientY < rect.top || event.clientY > rect.bottom) return null;
+  }
+  const markerRect = deletedMarker?.getBoundingClientRect();
+  const y = markerRect ? markerRect.top + markerRect.height / 2 + 1 : event.clientY;
+  const block = view.lineBlockAtHeight(y - view.documentTop);
+  const hunk = hunkAtPos(view.state, block.from);
+  if (!hunk || (deletedMarker && hunk.kind !== "deleted")) return null;
+  return { hunk, at: block.from };
+}
+
 /**
  * Clicks on (or right next to) the change lane open the hunk popup. The lane
  * lives outside `contentDOM`, where `EditorView.domEventHandlers` never see
@@ -558,30 +577,28 @@ const laneTheme = EditorView.baseTheme({
  */
 export function laneMouseDown(view: EditorView, event: MouseEvent, path: string): boolean {
   if (event.button !== 0 || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return false;
-  const deletedMarker = event.target instanceof Element ? event.target.closest(".cm-openidea-laneDeleted") : null;
-  const lane = view.dom.querySelector(".cm-openidea-lane");
-  if (!lane) return false;
-  if (!deletedMarker) {
-    const rect = lane.getBoundingClientRect();
-    if (event.clientX < rect.left - 1 || event.clientX > rect.right + 3) return false;
-    if (event.clientY < rect.top || event.clientY > rect.bottom) return false;
-  }
-  const markerRect = deletedMarker?.getBoundingClientRect();
-  const y = markerRect ? markerRect.top + markerRect.height / 2 + 1 : event.clientY;
-  const block = view.lineBlockAtHeight(y - view.documentTop);
-  const hunk = hunkAtPos(view.state, block.from);
-  if (!hunk || (deletedMarker && hunk.kind !== "deleted")) return false;
+  const change = laneChangeAt(view, event);
+  if (!change) return false;
   event.preventDefault();
   event.stopPropagation();
-  showHunkPopup(view, hunk, path, block.from);
+  showHunkPopup(view, change.hunk, path, change.at);
   return true;
 }
 
 function laneClicks(path: string): Extension {
   return ViewPlugin.define((view) => {
     const onDown = (e: MouseEvent) => void laneMouseDown(view, e, path);
+    // The hand shows exactly where a click opens a change, as in IDEA.
+    const onMove = (e: MouseEvent) =>
+      view.dom.querySelector(".cm-gutters")?.classList.toggle("cm-vcs-overChange", !!laneChangeAt(view, e));
     view.scrollDOM.addEventListener("mousedown", onDown, true);
-    return { destroy: () => view.scrollDOM.removeEventListener("mousedown", onDown, true) };
+    view.scrollDOM.addEventListener("mousemove", onMove);
+    return {
+      destroy: () => {
+        view.scrollDOM.removeEventListener("mousedown", onDown, true);
+        view.scrollDOM.removeEventListener("mousemove", onMove);
+      },
+    };
   });
 }
 
