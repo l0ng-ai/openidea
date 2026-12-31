@@ -416,12 +416,12 @@ async fn a_restricted_project_loads_only_the_folders_the_user_attached() {
     assert!(project.content_roots().is_empty());
 
     host.trust.decide(&picked, true, false).unwrap();
-    ops::project::attach_workspace(&host, "main", &picked).unwrap();
+    ide_host::ops::project::attach_workspace(&host, "main", &picked).unwrap();
     assert_eq!(project.content_roots(), std::slice::from_ref(&picked));
     assert!(TrustStore::load(&base.join("app/config"), &host.data_dir).loads(&root, &picked), "kept after a restart");
     // Saving the workspace approves nothing it already listed.
     let all = vec![root.clone(), nested, listed.clone(), picked.clone()];
-    ops::project::save_workspace(&host, "main", "Renamed", all).unwrap();
+    ide_host::ops::project::save_workspace(&host, "main", "Renamed", all).unwrap();
     assert_eq!(project.content_roots(), std::slice::from_ref(&picked));
 
     // The listed project keeps the window restricted, but its folder loads now.
@@ -431,7 +431,7 @@ async fn a_restricted_project_loads_only_the_folders_the_user_attached() {
     host.set_project_trust(&root, false, false).await.unwrap();
     assert_eq!(project.content_roots(), std::slice::from_ref(&picked));
 
-    ops::project::save_workspace(&host, "main", "Primary", vec![root.clone()]).unwrap();
+    ide_host::ops::project::save_workspace(&host, "main", "Primary", vec![root.clone()]).unwrap();
     assert!(!host.trust.loads(&root, &picked), "detaching forgets it");
     host.shutdown().await;
 }
