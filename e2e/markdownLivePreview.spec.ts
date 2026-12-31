@@ -642,6 +642,99 @@ test("edits hyperlinks in place via the anchored Preview Pill and Dual-Field Edi
   expect(rawSource).toContain("## Alerts [Runbook](./runbook.md)");
 });
 
+test("autocompletes #headings and relative ./ files inside the Live Preview Link Editor", async ({
+  workbench: page,
+}) => {
+  const sample = ["# Service Runbook", "", "## Telemetry Overview", "", "## Escalation Steps", "", "See ", ""].join(
+    "\n",
+  );
+
+  await openSample(page, sample);
+  await page.evaluate(async () => {
+    const backendModule = "/src/editor/core/backend.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendModule);
+    docBackend().files.set("/dev/acme-api/docs/architecture.md", "# Architecture\n");
+    docBackend().files.set("/dev/acme-api/docs/oncall.md", "# On-Call\n");
+  });
+
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+  const rich = page.locator("[data-markdown-rich-editor]");
+  await expect(rich).toBeVisible();
+
+  const para = rich.locator("p", { hasText: "See" });
+  await para.click();
+  await page.keyboard.press(LINE_END_KEY);
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+
+  const dialog = page.getByRole("dialog", { name: "Insert link" });
+  await expect(dialog).toBeVisible();
+  const textInput = dialog.getByLabel("Link text");
+  const urlInput = dialog.getByLabel("Link URL");
+
+  // Type `#` to autocomplete in-document headings.
+  await urlInput.click();
+  await urlInput.fill("#");
+  const listbox = dialog.getByRole("listbox", { name: "Link suggestions" });
+  await expect(listbox).toBeVisible();
+  await expect(listbox.getByRole("option")).toHaveCount(3);
+
+  if (EVIDENCE) {
+    await page.screenshot({ path: `${EVIDENCE}/p2-headings-light.png`, animations: "disabled" });
+    await page.evaluate(async () => {
+      const themePath = "/src/workbench/theme.ts";
+      await (await import(/* @vite-ignore */ themePath)).setTheme("dark");
+    });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.screenshot({ path: `${EVIDENCE}/p2-headings-dark.png`, animations: "disabled" });
+    await page.evaluate(async () => {
+      const themePath = "/src/workbench/theme.ts";
+      await (await import(/* @vite-ignore */ themePath)).setTheme("light");
+    });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  }
+
+  // First Escape closes only the suggestions list; dialog remains open.
+  await urlInput.press("Escape");
+  await expect(listbox).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+
+  // Type `./` to browse relative folders/files and drill into `./docs/`.
+  await urlInput.fill("./");
+  await expect(listbox).toBeVisible();
+  await expect(listbox.getByRole("option", { name: /docs\// })).toBeVisible();
+  if (EVIDENCE) {
+    await page.screenshot({ path: `${EVIDENCE}/p2-files-light.png`, animations: "disabled" });
+  }
+  await listbox.getByRole("option", { name: /docs\// }).click();
+  await expect(urlInput).toHaveValue("./docs/");
+  await expect(listbox.getByRole("option", { name: /architecture\.md/ })).toBeVisible();
+  if (EVIDENCE) {
+    await page.evaluate(async () => {
+      const themePath = "/src/workbench/theme.ts";
+      await (await import(/* @vite-ignore */ themePath)).setTheme("dark");
+    });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.screenshot({ path: `${EVIDENCE}/p2-files-dark.png`, animations: "disabled" });
+    await page.evaluate(async () => {
+      const themePath = "/src/workbench/theme.ts";
+      await (await import(/* @vite-ignore */ themePath)).setTheme("light");
+    });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  }
+  await listbox.getByRole("option", { name: /architecture\.md/ }).click();
+  await expect(urlInput).toHaveValue("./docs/architecture.md");
+  await expect(textInput).toHaveValue("architecture.md");
+  await urlInput.press("Enter");
+  await expect(dialog).toHaveCount(0);
+
+  const rawSource = await page.evaluate(async () => {
+    const apiModule = "/src/editor/api.ts";
+    const { editorsFor } = await import(/* @vite-ignore */ apiModule);
+    return editorsFor("/dev/acme-api/README.md")[0]?.view.state.doc.toString() ?? "";
+  });
+  expect(rawSource).toContain("[architecture.md](./docs/architecture.md)");
+});
+
 test("balances wide Markdown table columns in Preview Only and Live Preview", async ({ workbench: page }) => {
   const columns = Array.from({ length: 16 }, (_, i) => i);
   const sample = [
