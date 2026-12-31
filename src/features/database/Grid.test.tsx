@@ -1936,6 +1936,7 @@ describe("the data view's context menu (DataGrip)", () => {
   it.each([
     ["sqlUpdates", "UPDATE cities SET city = 'Edited' WHERE id = 2;"],
     ["sqlDeletes", "DELETE FROM cities WHERE id = 2;"],
+    ["where", "WHERE id = 2 AND city = 'Beijing'"],
     ["sql", "INSERT INTO cities (id, city) VALUES (1, 'Edited');"],
   ] as const)("uses the stored row identity for %s with a pending key edit", async (format, expected) => {
     const writeText = vi.fn();
@@ -1952,34 +1953,39 @@ describe("the data view's context menu (DataGrip)", () => {
         extractor={{ value: format, onChange: () => {}, table }}
       />,
     );
-    fireEvent.mouseDown(screen.getAllByRole("gridcell")[3]!, { button: 0 });
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[2]!, { button: 0 });
+    fireEvent.mouseEnter(cells[3]!);
     fireEvent.mouseUp(window);
     await act(async () => fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true }));
     expect(writeText).toHaveBeenCalledWith(expected);
   });
 
-  it("does not generate destructive SQL for uncommitted inserts", async () => {
-    const writeText = vi.fn();
-    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
-    const message = vi.spyOn(console, "info").mockImplementation(() => {});
-    const table = () => ({ columns, rows: [], table: "cities", driver: "postgres" as const });
-    render(
-      <DataView
-        columns={columns}
-        rowCount={1}
-        value={value}
-        panel={null}
-        onPanelChange={() => {}}
-        extractor={{ value: "sqlDeletes", onChange: () => {}, table }}
-      />,
-    );
-    fireEvent.mouseDown(screen.getAllByRole("gridcell")[0]!, { button: 0 });
-    fireEvent.mouseUp(window);
-    await act(async () => fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true }));
-    expect(writeText).not.toHaveBeenCalled();
-    expect(message).toHaveBeenCalledWith(expect.stringContaining("unsaved new rows"));
-    message.mockRestore();
-  });
+  it.each(["where", "sqlUpdates", "sqlDeletes"] as const)(
+    "does not copy %s for uncommitted inserts",
+    async (format) => {
+      const writeText = vi.fn();
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+      const message = vi.spyOn(console, "info").mockImplementation(() => {});
+      const table = () => ({ columns, rows: [], table: "cities", driver: "postgres" as const });
+      render(
+        <DataView
+          columns={columns}
+          rowCount={1}
+          value={value}
+          panel={null}
+          onPanelChange={() => {}}
+          extractor={{ value: format, onChange: () => {}, table }}
+        />,
+      );
+      fireEvent.mouseDown(screen.getAllByRole("gridcell")[0]!, { button: 0 });
+      fireEvent.mouseUp(window);
+      await act(async () => fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true }));
+      expect(writeText).not.toHaveBeenCalled();
+      expect(message).toHaveBeenCalledWith(expect.stringContaining("unsaved new rows"));
+      message.mockRestore();
+    },
+  );
 
   it("distinguishes selected cells from whole rows in the copy menu (#6143)", async () => {
     const writeText = vi.fn((_text: string) => Promise.resolve());
