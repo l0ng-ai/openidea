@@ -6243,6 +6243,7 @@
   "Waiting to reconnect to Node.js on {address}": "正在等待重新連線到 {address} 上的 Node.js",
   "Waits for {lock}, held by {owner}": "等待 {lock}，該鎖由 {owner} 持有",
   "Subagent": "子 agent",
+  "Subagents at work": "工作中的子 agent",
   "Stop Subagent": "停止子 agent",
   "Stop Test Discovery": "停止發現測試",
   "Stop Watching": "停止監視",

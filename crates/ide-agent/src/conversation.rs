@@ -345,7 +345,8 @@ impl Conversation {
             })
             .collect();
         out.sort_by(|a, b| a.started_ms.total_cmp(&b.started_ms));
-        out.truncate(MAX_SUBAGENT_SUMMARIES);
+        // Keep the latest: those are the ones that may still be working.
+        out.drain(..out.len().saturating_sub(MAX_SUBAGENT_SUMMARIES));
         out
     }
 
@@ -837,6 +838,19 @@ mod tests {
         // Dropping the card drops its row, and the row of everything it started.
         c.truncate(0);
         assert!(c.subagent_summaries().is_empty());
+    }
+
+    #[test]
+    fn a_long_subagent_list_keeps_the_latest() {
+        let mut c = Conversation::default();
+        for i in 0..MAX_SUBAGENT_SUMMARIES + 5 {
+            let update = json!({"sessionUpdate": "subagent_update", "sessionId": format!("s{i}"), "title": "Explore"});
+            c.apply(None, &update, i as f64);
+        }
+        let summaries = c.subagent_summaries();
+        assert_eq!(summaries.len(), MAX_SUBAGENT_SUMMARIES);
+        assert_eq!(summaries[0].id, "s5");
+        assert_eq!(summaries.last().unwrap().id, format!("s{}", MAX_SUBAGENT_SUMMARIES + 4));
     }
 
     #[test]

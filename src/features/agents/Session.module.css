@@ -2363,6 +2363,76 @@
   align-items: center;
   padding: 0 var(--space-2) var(--space-2);
 }
+.subagentStrip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+}
+/* Flat like the toolbar chips: no frame at rest, the toolbar hover when the pointer is on it. */
+.subagentChip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 340px;
+  height: 22px;
+  border-radius: var(--radius-toolbar-button);
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: var(--fs-small);
+}
+.subagentChip:hover {
+  background: var(--bg-toolbar-hover);
+  color: var(--fg);
+}
+.subagentChipMain,
+.subagentChipDetails {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.subagentChipMain {
+  min-width: 0;
+  gap: var(--space-1-5);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-toolbar-button) 0 0 var(--radius-toolbar-button);
+}
+.subagentChipDetails {
+  flex-shrink: 0;
+  gap: var(--space-1);
+  max-width: 168px;
+  padding: 0 var(--space-1-5) 0 var(--space-1);
+  border-left: 1px solid var(--border);
+  border-radius: 0 var(--radius-toolbar-button) var(--radius-toolbar-button) 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  font-variant-numeric: tabular-nums;
+}
+.subagentChipMain:hover,
+.subagentChipDetails:hover {
+  color: var(--fg);
+}
+.subagentChipDetailsText {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.subagentChipTitle,
+.subagentChipType {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.subagentChipType {
+  flex-shrink: 0;
+  max-width: 96px;
+  color: var(--fg-muted);
+}
 
 /* Questions and forms use the same inset selection rows as the workbench lists. */
 .questionCard {
@@ -3357,26 +3427,6 @@
   align-items: center;
   gap: var(--space-1);
   font-family: var(--agent-font-code, var(--font-mono));
-  font-variant-numeric: tabular-nums;
-}
-
-/* A subagent in the list the composer's chip opens: its marker, its one line, status and time. */
-.subagentRowTitle {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.subagentRowStatus {
-  flex: none;
-  color: var(--fg-subtle);
-}
-.subagentRowTime {
-  flex: none;
-  min-width: 5ch;
-  text-align: end;
-  color: var(--fg-subtle);
   font-variant-numeric: tabular-nums;
 }
 

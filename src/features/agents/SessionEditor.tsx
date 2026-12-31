@@ -8,7 +8,7 @@ import { isWorktreeSession } from "./worktreePath";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { Button, EmptyState, Icon, IconButton, T } from "@/ui";
-import { usePaneShown, type EditorInput } from "@/workbench/contributions";
+import { maybeEditorService, usePaneShown, type EditorInput } from "@/workbench/contributions";
 import clsx from "clsx";
 import {
   type ComponentProps,
@@ -274,8 +274,7 @@ function TaskSession({
   /** Subagent pages only read: back goes up a level, and out of a subagent's own tab to its task. */
   const goBack = () => {
     if (!docked && tabSubagent && path.length <= 1) {
-      void executeAction("editor.closeTab");
-      openTask(id);
+      void Promise.resolve(maybeEditorService()?.closeInput?.(input.key)).then(() => openTask(id));
       return;
     }
     const next = path.slice(0, -1);
@@ -358,7 +357,7 @@ function TaskSession({
             </div>
             <div className={styles.subagentFooter}>
               <Button variant="ghost" icon="arrow-left" onClick={goBack}>
-                <T>{tabSubagent && path.length <= 1 ? "Back to task" : "Back to conversation"}</T>
+                <T>{tabSubagent && path.length <= 1 ? "Back to Task" : "Back to conversation"}</T>
               </Button>
             </div>
           </>

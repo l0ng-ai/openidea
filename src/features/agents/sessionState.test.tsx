@@ -605,65 +605,6 @@ it("opens a subagent from the list beside the context meter", async () => {
   );
 });
 
-it("lists the session's subagents in a drawer from the activity strip, each with its status", async () => {
-  backend.entries = new Map([
-    [
-      "A",
-      [
-        {
-          ...subagent,
-          id: "one",
-          title: "cd /repo && audit",
-          description: "Audit apps/admin-portal",
-          status: "done",
-          startedMs: 1_000,
-          endedMs: 16_000,
-        },
-        {
-          ...subagent,
-          id: "two",
-          title: "Explore",
-          status: "running",
-          startedMs: Date.now(),
-          endedMs: null,
-          cancellable: true,
-        },
-      ],
-    ],
-  ]);
-  useAgents.setState({ entries: new Map(backend.entries) });
-  render(<SessionEditor input={input("A")} />);
-
-  const chip = await screen.findByRole("button", { name: /2 subagents/ });
-  expect(chip).toHaveAttribute("aria-expanded", "false");
-  fireEvent.click(chip);
-  expect(chip).toHaveAttribute("aria-expanded", "true");
-
-  const rows = within(screen.getByTestId("subagent-drawer")).getAllByRole("button");
-  // One line per subagent, the task it was given rather than the command it ran.
-  expect(rows.map((row) => row.textContent)).toEqual([
-    expect.stringContaining("Audit apps/admin-portal"),
-    expect.stringContaining("Explore"),
-  ]);
-  expect(rows[0]).toHaveTextContent("Done");
-  expect(rows[0]).toHaveTextContent("15s");
-  expect(rows[1]).toHaveTextContent("Running");
-
-  editors.openInput.mockClear();
-  fireEvent.click(rows[1]!);
-  expect(editors.openInput).toHaveBeenCalledWith(
-    expect.objectContaining({
-      key: subagentKey("A", "two"),
-      data: expect.objectContaining({ task: "A", subagent: "two" }),
-    }),
-    expect.anything(),
-  );
-
-  fireEvent.click(chip);
-  expect(screen.queryByTestId("subagent-drawer")).toBeNull();
-  expect(chip).toHaveAttribute("aria-expanded", "false");
-});
-
 it("shows the original provider on an archived subagent's reply", async () => {
   const active = { ...task("A"), previousAgents: [{ provider: "claude", endEntry: 2 }] };
   useAgents.setState({ tasks: new Map([["A", active]]), providers: [] });
@@ -688,7 +629,7 @@ it("closes a subagent's own page and opens its task from the back button", async
   editors.openInput.mockClear();
   render(<SessionEditor input={childInput("A", "child")} />);
   await screen.findByText("Child answer");
-  fireEvent.click(screen.getByRole("button", { name: "Back to task" }));
+  fireEvent.click(screen.getByRole("button", { name: "Back to Task" }));
   await waitFor(() =>
     expect(editors.openInput).toHaveBeenCalledWith(
       expect.objectContaining({ key: sessionKey("A"), data: expect.objectContaining({ task: "A" }) }),
