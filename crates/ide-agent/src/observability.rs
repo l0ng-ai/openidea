@@ -2987,6 +2987,7 @@ mod tests {
             updated_ms: 1_010_000.0,
             config: Vec::new(),
             commands: Vec::new(),
+            subagent_types: Vec::new(),
             usage: Some(AgentUsage { used: 42_000, size: 200_000, cost: None }),
             queue: Vec::new(),
             steering: Vec::new(),

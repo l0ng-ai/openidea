@@ -211,7 +211,7 @@ export function ReferenceChip({ path, mention }: { path: string; mention: Mentio
  * and ``` blocks as cards.
  * `cwd` is the directory references resolve in.
  */
-/** `names` are `@` mentions of swarm members, which stay text instead of becoming file chips. */
+/** `names` are `@` mentions of subagents and swarm members, which stay text instead of becoming file chips. */
 export function ReferencedText({ text, cwd, names }: { text: string; cwd: string; names?: ReadonlySet<string> }) {
   const [root, setRoot] = useState<HTMLSpanElement | null>(null);
   useReferenceHover(root);

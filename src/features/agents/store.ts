@@ -24,6 +24,7 @@ import type {
   AgentProvider,
   AgentRecordedChange,
   AgentSkillMode,
+  AgentSubagentType,
   AgentTask,
   Isolation,
   NewAgentBatchTarget,
@@ -841,9 +842,14 @@ async function subscribeTasks(channel: Channel<AgentEvent>) {
   if (phoneServes("agent_subscribe_mobile") && typeof DecompressionStream !== "undefined") {
     try {
       const snapshot = await call(commands.agentSubscribeMobile(channel, windowLabel()));
-      const [tasks, commandsByIndex, indices] =
-        await decodeSnapshot<[AgentTask[], AgentCommand[], number[][]]>(snapshot);
-      for (const [i, task] of tasks.entries()) task.commands = indices[i]!.map((id) => commandsByIndex[id]!);
+      // An older host sends no subagents.
+      const [tasks, commandsByIndex, indices, subagentsByIndex = [], subagentIndices = []] =
+        await decodeSnapshot<[AgentTask[], AgentCommand[], number[][], AgentSubagentType[]?, number[][]?]>(snapshot);
+      for (const [i, task] of tasks.entries()) {
+        task.commands = indices[i]!.map((id) => commandsByIndex[id]!);
+        const subagents = subagentIndices[i];
+        if (subagents?.length) task.subagentTypes = subagents.map((id) => subagentsByIndex[id]!);
+      }
       return tasks;
     } catch (error) {
       if (
