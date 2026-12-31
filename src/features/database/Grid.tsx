@@ -22,6 +22,7 @@ import clsx from "clsx";
 import { Checkbox, Dialog, Icon, lockDragCursor, Popup, SelectListbox, showContextMenu, T, type MenuItem } from "@/ui";
 import { exportData } from "./export";
 import { isNumericColumn, parseGridPaste, toCsv, toOneRow, toTsv, type Cell } from "./model";
+import { columnIcon } from "./nodes";
 import { parseInsertPaste } from "./pasteInsert";
 import { literalKind, sqlLiteral } from "./sqlLiteral";
 import { initialJsonText, isJsonColumn, isJsonValue } from "./jsonValue";
@@ -1313,11 +1314,7 @@ export function Grid(props: GridProps) {
                   (movable ? "\nDrag onto another header to move the column before it" : "")
                 }
               >
-                <Icon
-                  name={c.primaryKey ? "db-column-key" : c.foreignKey ? "db-column-fk" : "db-column"}
-                  size={16}
-                  className={styles.headerIcon}
-                />
+                <Icon name={columnIcon(c)} size={16} className={styles.headerIcon} />
                 <span className={styles.headerName}>{c.name}</span>
                 {props.onFilter && (
                   <button

@@ -49,6 +49,7 @@ import {
   type GridRange,
 } from "./Grid";
 import type { Cell } from "./model";
+import { columnIcon } from "./nodes";
 import {
   AGGREGATE_ROWS,
   aggregateText,
@@ -1003,7 +1004,7 @@ function RecordField(props: {
     <>
       <label className={styles.recordField}>
         <span className={styles.recordLabel}>
-          <Icon name={c.primaryKey ? "db-column-key" : c.foreignKey ? "db-column-fk" : "db-column"} size={16} />
+          <Icon name={columnIcon(c)} size={16} />
           {c.name}
           {c.type && c.type !== "NULL" && <span className={styles.treeType}>{c.type}</span>}
         </span>
