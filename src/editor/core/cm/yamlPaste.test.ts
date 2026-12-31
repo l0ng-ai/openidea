@@ -290,6 +290,18 @@ describe("pasting lines into a YAML list", () => {
     expect(await pasted(before, text)).toBe(after);
   });
 
+  it.each([
+    ["\u00a0left\nright\u3000", ["\u00a0left", "right\u3000"]],
+    ["- \u00a0\n- end\u00a0\n", ["\u00a0", "end\u00a0"]],
+    ["-\u00a0value\nnext", ["-\u00a0value", "next"]],
+    ["\u00a0\n\u3000", ["\u00a0", "\u3000"]],
+    ["---\u00a0key\nnext", ["---\u00a0key", "next"]],
+    ["- key: value\u3000\n", [{ key: "value\u3000" }]],
+  ] as const)("keeps Unicode spaces in the plain scalars of %j", async (text, expected) => {
+    const result = await pasted("- |", text);
+    expect(parse(result.replace("|", ""))).toEqual(expected);
+  });
+
   it("does not repeat the marker of a script", async () => {
     expect(await pasted("- ~", "- run: |\n    a\n    b\n- c")).toBe("- run: |\n    a\n    b\n- c~");
     expect(await pasted("- ~", "- run: |+\n    a\n- c\n")).toBe("- run: |+\n    a\n- c~");
