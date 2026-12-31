@@ -13,6 +13,7 @@ import { useProject } from "@/platform/project";
 import { CELL_PREVIEW_LIMIT, cellPreview } from "./cellPreview";
 import { exportData } from "./export";
 import { installCellActions } from "./cellActions";
+import { mockGridClipboard } from "./gridClipboardTestUtils";
 import { installValueEditorActions } from "./valueEditorActions";
 
 let disposeCellActions: () => void;
@@ -370,8 +371,7 @@ describe("database grid", () => {
   it.each(["csv", "tsv", "json", "markdown", "html", "onerow", "sql"] as const)(
     "keeps the original rectangle between data grids when copying as %s",
     async (format) => {
-      const writeText = vi.fn();
-      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+      const { writeText, clipboardData } = mockGridClipboard();
       const columns = [
         { name: "a", type: "text" },
         { name: "b", type: "text" },
@@ -412,7 +412,7 @@ describe("database grid", () => {
       if (format === "json") expect(JSON.parse(text)).toHaveLength(2);
       fireEvent.mouseDown(within(target!).getAllByRole("gridcell")[0]!, { button: 0 });
       fireEvent.mouseUp(window);
-      fireEvent.paste(target!, { clipboardData: { getData: () => text.replace(/\r\n/g, "\n") } });
+      fireEvent.paste(target!, { clipboardData });
       expect(onPasteRows).toHaveBeenCalledWith(0, [
         { row: 0, values: rows[0] },
         { row: 1, values: rows[1] },
@@ -500,6 +500,49 @@ describe("database grid", () => {
       { row: 0, values: ["North, East"] },
       { row: 1, values: ["South, West"] },
     ]);
+  });
+
+  it("does not reuse a previous NULL when external text matches a grid copy", async () => {
+    const { writeText } = mockGridClipboard();
+    const onPasteRows = vi.fn();
+    render(
+      <Grid
+        columns={[{ name: "a", type: "text" }]}
+        rowCount={1}
+        value={() => null}
+        editable
+        onEdit={vi.fn()}
+        onPasteRows={onPasteRows}
+      />,
+    );
+    fireEvent.mouseDown(screen.getByRole("gridcell"), { button: 0 });
+    fireEvent.mouseUp(window);
+    const grid = screen.getByRole("grid");
+    await act(async () => fireEvent.keyDown(grid, { key: "c", ctrlKey: true }));
+    expect(writeText).toHaveBeenCalledWith('""');
+    await act(async () => fireEvent.paste(grid, { clipboardData: { getData: () => '""' } }));
+    expect(onPasteRows).toHaveBeenCalledWith(0, [{ row: 0, values: [""] }]);
+  });
+
+  it("does not reload a truncated cell with a pending NULL", async () => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const loadFull = vi.fn().mockResolvedValue(["original"]);
+    render(
+      <Grid
+        columns={[{ name: "a", type: "text" }]}
+        rowCount={1}
+        value={() => null}
+        truncated={() => 9999}
+        isModified={() => true}
+        loadFull={loadFull}
+      />,
+    );
+    fireEvent.mouseDown(screen.getByRole("gridcell"), { button: 0 });
+    fireEvent.mouseUp(window);
+    await act(async () => fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true }));
+    expect(loadFull).not.toHaveBeenCalled();
+    expect(writeText).toHaveBeenCalledWith('""');
   });
 
   it("keeps comma-containing values intact in plain text and TSV pastes", () => {
@@ -1888,6 +1931,54 @@ describe("the data view's context menu (DataGrip)", () => {
       "aria-checked",
       "false",
     );
+  });
+
+  it.each([
+    ["sqlUpdates", "UPDATE cities SET city = 'Edited' WHERE id = 2;"],
+    ["sqlDeletes", "DELETE FROM cities WHERE id = 2;"],
+    ["sql", "INSERT INTO cities (id, city) VALUES (1, 'Edited');"],
+  ] as const)("uses the stored row identity for %s with a pending key edit", async (format, expected) => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const keyed = [{ ...columns[0]!, primaryKey: true }, columns[1]!];
+    const table = () => ({ columns: keyed, rows: data, table: "cities", driver: "postgres" as const });
+    render(
+      <DataView
+        columns={keyed}
+        rowCount={2}
+        value={(_, col) => (col ? "Edited" : "1")}
+        panel={null}
+        onPanelChange={() => {}}
+        extractor={{ value: format, onChange: () => {}, table }}
+      />,
+    );
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[3]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    await act(async () => fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true }));
+    expect(writeText).toHaveBeenCalledWith(expected);
+  });
+
+  it("does not generate destructive SQL for uncommitted inserts", async () => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const message = vi.spyOn(console, "info").mockImplementation(() => {});
+    const table = () => ({ columns, rows: [], table: "cities", driver: "postgres" as const });
+    render(
+      <DataView
+        columns={columns}
+        rowCount={1}
+        value={value}
+        panel={null}
+        onPanelChange={() => {}}
+        extractor={{ value: "sqlDeletes", onChange: () => {}, table }}
+      />,
+    );
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[0]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    await act(async () => fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true }));
+    expect(writeText).not.toHaveBeenCalled();
+    expect(message).toHaveBeenCalledWith(expect.stringContaining("unsaved new rows"));
+    message.mockRestore();
   });
 
   it("distinguishes selected cells from whole rows in the copy menu (#6143)", async () => {

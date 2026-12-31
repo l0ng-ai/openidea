@@ -46,6 +46,8 @@ export interface ExportData {
   /** `primaryKey` columns identify a row in SQL Updates, SQL Deletes and Where Clause. */
   columns: ReadonlyArray<{ name: string; type: string; primaryKey?: boolean }>;
   rows: ReadonlyArray<readonly Cell[]>;
+  /** Stored values for UPDATE/DELETE predicates when the selection includes pending edits. */
+  originalRows?: ReadonlyArray<readonly Cell[]>;
   /** The exported table's name (the query's table, when it reads one). */
   table: string;
   /** The table as SQL statements name it, qualified and quoted; `table` quoted by default. */
@@ -176,7 +178,12 @@ export function exportData(
       return [...lines, "</tbody>", "</table>"].join("\n");
     }
     case "markdown": {
-      const cell = (v: Cell) => (v ?? "").replace(/\|/g, "\\|").replace(/\r\n?|\n/g, " ");
+      // A pipe needs an odd number of backslashes. Double the literal ones before escaping the pipe.
+      const cell = (v: Cell) =>
+        (v ?? "")
+          .replace(/\\+/g, (run, at: number, text: string) => (text[at + run.length] === "|" ? run + run : run))
+          .replace(/\|/g, "\\|")
+          .replace(/\r\n?|\n/g, " ");
       const t = laidOut(d, options);
       const width = t.head?.length ?? t.rows[0]?.length ?? 0;
       // A Markdown table always has a header row: blank when left out.
@@ -252,7 +259,8 @@ function sqlStatements(format: ExportFormat, d: ExportData, numeric: readonly bo
     const body = d.rows.length === 1 ? where(d.rows[0]!) : d.rows.map((r) => `(${where(r)})`).join(" OR ");
     return `${note}WHERE ${body}`;
   }
-  if (format === "sqlDeletes") return note + d.rows.map((r) => `DELETE FROM ${table} WHERE ${where(r)};`).join("\n");
+  const originals = d.originalRows ?? d.rows;
+  if (format === "sqlDeletes") return note + originals.map((r) => `DELETE FROM ${table} WHERE ${where(r)};`).join("\n");
   // Updates set the other columns (every column when no key is known or all are keys).
   const set =
     keys.length < names.length && keys.length ? names.flatMap((_, i) => (keys.includes(i) ? [] : [i])) : match;
@@ -260,8 +268,8 @@ function sqlStatements(format: ExportFormat, d: ExportData, numeric: readonly bo
     note +
     d.rows
       .map(
-        (r) =>
-          `UPDATE ${table} SET ${set.map((i) => `${names[i]} = ${literal(r[i], i)}`).join(", ")} WHERE ${where(r)};`,
+        (r, index) =>
+          `UPDATE ${table} SET ${set.map((i) => `${names[i]} = ${literal(r[i], i)}`).join(", ")} WHERE ${where(originals[index]!)};`,
       )
       .join("\n")
   );

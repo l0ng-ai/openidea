@@ -662,6 +662,10 @@ describe("pasting Copy as INSERT into a new row", () => {
   it("stages overflow from a multi-row paste in the table editor", async () => {
     await open();
     fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[cells.length - 3]!, { button: 0 });
+    fireEvent.mouseEnter(cells[cells.length - 2]!);
+    fireEvent.mouseUp(window);
     paste("2,Bea\r\n3,Cam");
     expect(backend.applyEdits).not.toHaveBeenCalled();
     await submit();

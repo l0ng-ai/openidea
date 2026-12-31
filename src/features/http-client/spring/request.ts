@@ -167,7 +167,8 @@ export function skeleton(type: string, lookup: (name: string) => ClassDecl | nul
   const t = bareType(type);
   if (NUMBER.test(t)) return 0;
   if (BOOLEAN.test(t)) return false;
-  if (STRING.test(t)) return "";
+  // Jackson encodes primitive byte arrays as Base64 strings.
+  if (STRING.test(t) || t === "byte[]" || t === "ByteArray") return "";
   if (COLLECTION.test(t)) return [];
   if (MAP.test(t) || t === "Object" || t === "Any" || !t) return {};
   const cls = lookup(t.replace(/<.*$/, ""));
@@ -179,7 +180,7 @@ export function skeleton(type: string, lookup: (name: string) => ClassDecl | nul
     if (!parent || chain.includes(parent)) break;
     chain.unshift((c = parent));
   }
-  const obj: { [k: string]: Json } = {};
+  const obj: { [k: string]: Json } = Object.create(null);
   for (const c of chain) {
     for (const p of c.ctorParams) if (!(p.name in obj)) obj[p.name] = skeleton(p.type, lookup, depth + 1);
     for (const f of c.fields) if (!f.isStatic && !(f.name in obj)) obj[f.name] = skeleton(f.type, lookup, depth + 1);

@@ -211,6 +211,16 @@ class SearchController {
     );
   });
 
+  it("keeps DTO properties whose names are inherited from Object.prototype", () => {
+    const file = parseSource(`record Payload(String constructor, Details details) {}
+class Details {
+  public int valueOf;
+  public boolean __proto__;
+}`);
+    const body = skeleton("Payload", (name) => file.classes.find((c) => c.name === name) ?? null);
+    expect(JSON.stringify(body)).toBe('{"constructor":"","details":{"valueOf":0,"__proto__":false}}');
+  });
+
   it("renders requests with path variables, query and JSON body", () => {
     const host = "http://localhost:8080";
     expect(renderRequest(byMethod(eps, "list"), { host })).toBe(
@@ -690,6 +700,14 @@ server.servlet.context-path=/v1\\u0032`);
 });
 
 describe("body types from other files", () => {
+  it("uses JSON strings for byte arrays but keeps boxed and nested arrays as lists", () => {
+    const java = parseSource("record Upload(byte[] data, Byte[] boxed, int[] counts, byte[][] parts) {}");
+    const kotlin = parseSource("data class Attachment(val bytes: ByteArray?, val counts: IntArray)");
+    const lookup = (name: string) => [...java.classes, ...kotlin.classes].find((c) => c.name === name) ?? null;
+    expect(skeleton("Upload", lookup)).toEqual({ data: "", boxed: [], counts: [], parts: [] });
+    expect(skeleton("Attachment", lookup)).toEqual({ bytes: "", counts: [] });
+  });
+
   it("follows the import to the same source root, then the controller's directory", async () => {
     const files: Record<string, string> = {
       "/p/src/main/java/com/example/demo/dto/CreateUser.java":

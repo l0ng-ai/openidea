@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { mockGridClipboard } from "./gridClipboardTestUtils";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -260,8 +261,7 @@ describe("editable result grid", () => {
   });
 
   it("pastes a copied rectangle from one cell and stages overflow as new rows", async () => {
-    const writeText = vi.fn();
-    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const { writeText, clipboardData } = mockGridClipboard();
     show(
       "SELECT * FROM users",
       [{ name: "id" }, { name: "name" }],
@@ -276,12 +276,12 @@ describe("editable result grid", () => {
     fireEvent.mouseDown(cells[0]!, { button: 0 });
     fireEvent.mouseEnter(cells[3]!);
     fireEvent.mouseUp(window);
-    fireEvent.keyDown(grid, { key: "c", ctrlKey: true });
+    await act(async () => fireEvent.keyDown(grid, { key: "c", ctrlKey: true }));
     expect(writeText).toHaveBeenCalledWith('1,"North, East"\r\n2,"Line\n""two"""');
     fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
     fireEvent.mouseDown(screen.getAllByRole("gridcell")[4]!, { button: 0 });
     fireEvent.mouseUp(window);
-    fireEvent.paste(grid, { clipboardData: { getData: () => writeText.mock.calls[0]![0] } });
+    fireEvent.paste(grid, { clipboardData });
     expect(screen.getAllByRole("gridcell")).toHaveLength(8);
     expect(backend.applyEdits).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Submit" })));
@@ -303,9 +303,25 @@ describe("editable result grid", () => {
     ]);
   });
 
+  it("keeps external multiline comma text in the selected column", async () => {
+    show(
+      "SELECT * FROM users",
+      [{ name: "id" }, { name: "name" }],
+      [
+        ["1", "Ann"],
+        ["2", "Bob"],
+      ],
+    );
+    await act(async () => render(<ResultsView />));
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[0]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => "North, East\nSouth, West" } });
+    expect(cells.map((cell) => cell.textContent)).toEqual(["North, East", "Ann", "South, West", "Bob"]);
+  });
+
   it("pastes one copied CSV row from a single cell without splitting unrelated prose", async () => {
-    const writeText = vi.fn();
-    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const { clipboardData } = mockGridClipboard();
     show(
       "SELECT * FROM users",
       [{ name: "id" }, { name: "name" }],
@@ -320,13 +336,13 @@ describe("editable result grid", () => {
     fireEvent.mouseDown(cells[0]!, { button: 0 });
     fireEvent.mouseEnter(cells[1]!);
     fireEvent.mouseUp(window);
-    fireEvent.keyDown(grid, { key: "c", ctrlKey: true });
+    await act(async () => fireEvent.keyDown(grid, { key: "c", ctrlKey: true }));
     fireEvent.mouseDown(cells[2]!, { button: 0 });
     fireEvent.mouseUp(window);
     fireEvent.paste(grid, { clipboardData: { getData: () => "North, East" } });
     expect(cells[2]).toHaveTextContent("North, East");
     expect(cells[3]).toHaveTextContent("Bob");
-    fireEvent.paste(grid, { clipboardData: { getData: () => writeText.mock.calls[0]![0] } });
+    fireEvent.paste(grid, { clipboardData });
     expect(cells[2]).toHaveTextContent("1");
     expect(cells[3]).toHaveTextContent("Ann");
   });

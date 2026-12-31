@@ -94,6 +94,14 @@ describe("Java string values", () => {
     expect(textBlockValue('"""\n\u3000\u3000a\u3000\n\u3000\u3000b\u00a0"""')).toBe("a\nb\u00a0");
   });
 
+  it("translates Unicode whitespace before stripping text block indentation", () => {
+    const block = '"""\n    \\u0020a|\\u0020\n    b\\u000a    c\n    \\s\\\\u0020\n    """';
+    expect(at("class X { String s = " + block + "; }")).toEqual({
+      concatenation: false,
+      text: " a\nb\nc\n \\u0020\n",
+    });
+  });
+
   it("translates Unicode escapes before interpreting string escapes", () => {
     expect(at('class X { String s = "a|\\u005cnb"; }')?.text).toBe("a\nb");
     expect(unescape("\\u005c\\u006e")).toBe("\n");
