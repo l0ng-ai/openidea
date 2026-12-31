@@ -2102,7 +2102,8 @@ fn paths_in_gradle_arguments_and_variables() {
     let dir = tempfile::tempdir().unwrap();
     let root = ide_core::canonicalize(dir.path()).unwrap();
     write(&root, "settings.gradle", "");
-    let input = root.join("data/in.txt").to_string_lossy().into_owned();
+    // As written after the variable, on Windows too.
+    let input = format!("{}/data/in.txt", root.display());
     let configs = [
         gradle_config(
             "relative",
