@@ -367,6 +367,111 @@ describe("database grid", () => {
       [1, 1, status],
     ]);
   });
+  it.each(["csv", "tsv", "json", "markdown", "html", "onerow", "sql"] as const)(
+    "keeps the original rectangle between data grids when copying as %s",
+    async (format) => {
+      const writeText = vi.fn();
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+      const columns = [
+        { name: "a", type: "text" },
+        { name: "b", type: "text" },
+      ];
+      const rows = [
+        [null, ""],
+        ["a\tb", "c\nd"],
+      ];
+      const onPasteRows = vi.fn();
+      render(
+        <>
+          <DataView
+            columns={columns}
+            rowCount={2}
+            value={(r, c) => rows[r]![c]!}
+            panel={null}
+            onPanelChange={() => {}}
+            extractor={{
+              value: format,
+              onChange: () => {},
+              // The second row is a pending insert, absent from the exported page.
+              table: () => ({ columns, rows: rows.slice(0, 1), table: "items", driver: "sqlite" }),
+            }}
+          />
+          <Grid columns={columns} rowCount={1} value={() => null} editable onEdit={vi.fn()} onPasteRows={onPasteRows} />
+        </>,
+      );
+      const [source, target] = screen.getAllByRole("grid");
+      const cells = within(source!).getAllByRole("gridcell");
+      fireEvent.mouseDown(cells[0]!, { button: 0 });
+      fireEvent.mouseEnter(cells[3]!);
+      fireEvent.mouseUp(window);
+      await act(async () => {
+        fireEvent.keyDown(source!, { key: "c", ctrlKey: true });
+      });
+      const text = writeText.mock.lastCall![0] as string;
+      if (format === "sql") expect(text).toContain("a\tb");
+      if (format === "json") expect(JSON.parse(text)).toHaveLength(2);
+      fireEvent.mouseDown(within(target!).getAllByRole("gridcell")[0]!, { button: 0 });
+      fireEvent.mouseUp(window);
+      fireEvent.paste(target!, { clipboardData: { getData: () => text.replace(/\r\n/g, "\n") } });
+      expect(onPasteRows).toHaveBeenCalledWith(0, [
+        { row: 0, values: rows[0] },
+        { row: 1, values: rows[1] },
+      ]);
+    },
+  );
+
+  it("rejects an oversized paste before changing any cells", () => {
+    const onPasteRows = vi.fn();
+    const message = vi.spyOn(console, "info").mockImplementation(() => {});
+    render(
+      <Grid
+        columns={[
+          { name: "a", type: "text" },
+          { name: "b", type: "text" },
+        ]}
+        rowCount={1}
+        value={() => null}
+        editable
+        onEdit={vi.fn()}
+        onPasteRows={onPasteRows}
+      />,
+    );
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[1]!, { button: 0 });
+    fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => "a\tb\nc\td" } });
+    expect(onPasteRows).not.toHaveBeenCalled();
+    expect(message).toHaveBeenCalledWith(expect.stringContaining("Not enough columns"));
+    message.mockRestore();
+  });
+
+  it("pastes through the grid context menu", async () => {
+    const readText = vi.fn().mockResolvedValue("left\tright");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText } });
+    const onPasteRows = vi.fn();
+    render(
+      <>
+        <ContextMenuHost />
+        <Grid
+          columns={[
+            { name: "a", type: "text" },
+            { name: "b", type: "text" },
+          ]}
+          rowCount={1}
+          value={() => null}
+          editable
+          onEdit={vi.fn()}
+          onPasteRows={onPasteRows}
+        />
+      </>,
+    );
+    const cell = screen.getAllByRole("gridcell")[0]!;
+    fireEvent.mouseDown(cell, { button: 2 });
+    fireEvent.contextMenu(cell, { clientX: 5, clientY: 5 });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("menuitem", { name: /^Paste/ }));
+    });
+    expect(onPasteRows).toHaveBeenCalledWith(0, [{ row: 0, values: ["left", "right"] }]);
+  });
+
   it("keeps a copied TSV column of comma-containing values in one column", () => {
     const writeText = vi.fn();
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });

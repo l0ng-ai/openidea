@@ -46,6 +46,8 @@ import {
   duplicateRows,
   revertRows,
   rowsHaveEdits,
+  stageGridEdits,
+  type GridEditRow,
   splitTarget,
   type Cell,
   type PendingEdits,
@@ -445,30 +447,15 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     }
   };
 
-  const editRows = (left: number, rows: { row: number; values: Cell[] }[]) => {
-    if (!editable || busy) return;
-    setEdits((e) => {
-      const updates = new Map(e.updates);
-      const inserts = [...e.inserts];
-      for (const { row, values } of rows) {
-        const inserted = row >= loaded;
-        const fields = new Map(inserted ? inserts[row - loaded] : updates.get(row));
-        values.forEach((value, offset) => {
-          const displayCol = left + offset;
-          const col = order?.[displayCol] ?? displayCol;
-          if (!sources[col]) return; // An aliased or computed column still occupies its clipboard position.
-          const name = resultNames[col]!;
-          if (!inserted && r && cellOf(r, row, col) === value) fields.delete(name);
-          else fields.set(name, value);
-        });
-        if (inserted) {
-          if (row - loaded < inserts.length) inserts[row - loaded] = fields;
-          else if (fields.size) inserts.push(fields);
-        } else if (fields.size) updates.set(row, fields);
-        else updates.delete(row);
-      }
-      return { ...e, updates, inserts };
-    });
+  const editRows = (left: number, rows: GridEditRow[]) => {
+    if (!editable || busy || !r) return;
+    const columnName = (displayCol: number) => {
+      const col = order?.[displayCol] ?? displayCol;
+      return sources[col] ? resultNames[col]! : null;
+    };
+    setEdits((e) =>
+      stageGridEdits(e, loaded, left, rows, columnName, (row, col) => cellOf(r, row, order?.[col] ?? col)),
+    );
   };
 
   const onResetCell = (row: number, col: number) => {
