@@ -36,6 +36,8 @@ export const commands = {
 	 *  local checkout, uncommitted; files the checkout changed itself are left alone and reported.
 	 */
 	agentAcceptChanges: (task: string, paths: string[] | null) => typedError<AgentAcceptOutcome, IdeError>(__TAURI_INVOKE("agent_accept_changes", { task, paths })),
+	/**  The account a connected agent is signed in to, when it reports one. */
+	agentAccount: (task: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("agent_account", { task })),
 	/**  Answers a non-blocking question, without cancelling the current turn. */
 	agentAnswerQuestion: (task: string, question: string, answer: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_answer_question", { task, question, answer })),
 	agentArchive: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_archive", { task })),
@@ -859,6 +861,8 @@ export const commands = {
 	dbCreateDatabase: (id: string, template: string, statement: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_create_database", { id, template, statement })),
 	dbCreateDucklake: (jdbcDriver: string, directory: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_create_ducklake", { jdbcDriver, directory })),
 	dbDatabaseCatalog: (id: string, database: string) => typedError<DbCatalogSchema[], IdeError>(__TAURI_INVOKE("db_database_catalog", { id, database })),
+	/**  The names for the Database field, read with a login that Test Connection just accepted. */
+	dbDatabaseNames: (request: RequestId, source: DataSource_Deserialize, password: string | null, sshSecret: string | null) => typedError<string[], IdeError>(__TAURI_INVOKE("db_database_names", { request, source, password, sshSecret })),
 	dbDatabases: (id: string) => typedError<DbDatabases, IdeError>(__TAURI_INVOKE("db_databases", { id })),
 	dbDdl: (id: string, schema: string, table: string) => typedError<string, IdeError>(__TAURI_INVOKE("db_ddl", { id, schema, table })),
 	dbDisconnect: (id: string, wholeSource: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("db_disconnect", { id, wholeSource })),
@@ -2944,6 +2948,16 @@ export const commands = {
 	refactorPythonNotebookRename: (request: RequestId, oldName: string, newName: string, edit: WorkspaceEdit) => typedError<WorkspaceEdit, IdeError>(__TAURI_INVOKE("refactor_python_notebook_rename", { request, oldName, newName, edit })),
 	/**  Undoes a file move: moves back and reverts the reference updates. */
 	refactorUndoFileMove: (id: number) => typedError<UndoOutcome, IdeError>(__TAURI_INVOKE("refactor_undo_file_move", { id })),
+	/**
+	 *  The folders in `path`, to complete the project directory while it is typed. `None` without an
+	 *  open connection to `target`: typing never connects, dials or asks for a password.
+	 *  A dev container's project folder is on this machine. Cancel with `cancel_request(request)`.
+	 */
+	remoteBootstrapFolders: (target: RemoteTarget, path: string, request: RequestId) => typedError<{
+	names: string[],
+	/**  `false`: it didn't answer everything, so there may be others. */
+	complete: boolean,
+} | null, IdeError>(__TAURI_INVOKE("remote_bootstrap_folders", { target, path, request })),
 	/**  Browse before connecting, using the desktop's SSH configuration even in a remote window. */
 	remoteBootstrapList: (ssh: string, path: string) => typedError<RemoteEntry[], IdeError>(__TAURI_INVOKE("remote_bootstrap_list", { ssh, path })),
 	/**  Cancels an in-flight `remote_connect` attempt without dropping an already-active remote session. */
@@ -13963,6 +13977,13 @@ export type FoldRange = {
 	kind: FoldKind,
 };
 
+/**  What a host told about a directory. */
+export type Folders = {
+	names: string[],
+	/**  `false`: it didn't answer everything, so there may be others. */
+	complete: boolean,
+};
+
 export type FoldingOutlineVisibility = "hover" | "always";
 
 /**  Editor › General › Code Folding. */
@@ -16538,7 +16559,10 @@ export type JavaSettings = {
 	 *  (VS Code's `java.jdt.ls.vmargs`).
 	 */
 	jdtlsVmArgs?: string,
-	/**  Share one JDT LS across builds in an ordinary project window; other windows remain separate. */
+	/**
+	 *  Share one JDT LS across builds in an ordinary project window; other windows remain separate.
+	 *  Maven builds that depend on each other share one either way.
+	 */
 	jdtlsShared?: boolean,
 	/**
 	 *  JDK homes added by hand (Platform Settings › SDKs › Add JDK from Disk…), listed with the

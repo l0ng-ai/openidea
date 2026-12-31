@@ -9318,9 +9318,7 @@
   "Reconnect": "Переподключиться",
   "Reconnect to Remote Host": "Переподключиться к удалённому хосту",
   "Stop Remote Backend": "Остановить удалённый бэкенд",
-  "Stop Backend": "Остановить бэкенд",
   "Close Remote Development Window": "Закрыть окно удалённой разработки",
-  "Keep Backend Running": "Оставить бэкенд запущенным",
   "Could not stop the remote backend": "Не удалось остановить удалённый бэкенд",
   "Another window took over this remote session": "Другое окно перехватило этот удалённый сеанс",
   "Remote backend": "Удалённый бэкенд",
@@ -10329,5 +10327,10 @@
   "Reset Focus": "Сбросить фокус",
   "Focused on {name}": "Фокус: {name}",
   "Group tabs by module": "Группировать вкладки по модулям",
-  "Applies to tabs placed left or right.": "Действует, когда вкладки расположены слева или справа."
+  "Applies to tabs placed left or right.": "Действует, когда вкладки расположены слева или справа.",
+  "Stop Project": "Остановить проект",
+  "This project is also open in another window or on another device. Stopping it ends it there too.": "Этот проект также открыт в другом окне или на другом устройстве. При остановке он завершится и там.",
+  "Keep Project Running": "Оставить проект запущенным",
+  "Stop project": "Остановить проект",
+  "Keep project running": "Оставить проект запущенным"
 }

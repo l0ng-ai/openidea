@@ -211,6 +211,23 @@ pub async fn db_test(
     db.test(&source, password, ssh_secret).await
 }
 
+/// The names for the Database field, read with a login that Test Connection just accepted.
+#[command(trust = trusted)]
+pub async fn db_database_names(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    source: DataSource,
+    password: Option<String>,
+    ssh_secret: Option<String>,
+) -> IdeResult<Vec<String>> {
+    let db = host.project(window)?.db.clone();
+    let cancel = host.begin_project_request(window, request);
+    let result = db.database_names(&source, password, ssh_secret, &cancel).await;
+    host.end_request(request);
+    result
+}
+
 /// Data Source › SSH/SSL › Test SSH Tunnel.
 #[command(trust = trusted)]
 pub async fn db_test_tunnel(
@@ -1405,6 +1422,7 @@ ide_command::domain!(
     db_database_catalog,
     db_catalog_table_details,
     db_catalog_table_page,
+    db_database_names,
     db_databases,
     db_ddl,
     db_disconnect,
