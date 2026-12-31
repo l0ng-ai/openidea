@@ -2218,6 +2218,7 @@
   "Changes requested": "已请求更改",
   "Changes stashed": "已储藏更改",
   "Changes take effect after Apply without restarting the Java language server.": "应用后即生效，无需重启 Java 语言服务器。",
+  "java-analyzer uses only indentation and line width from profiles. It ignores mixed indentation and other options, including Javadoc rules.": "java-analyzer 只使用方案中的缩进和行宽，不使用混合缩进及其他选项（包括 Javadoc 规则）。",
   "Changes to include:": "要包括的更改：",
   "Changes to show": "显示的更改",
   "Changes to {parent}": "对 {parent} 的更改",
