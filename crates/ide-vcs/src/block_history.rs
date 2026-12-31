@@ -120,6 +120,8 @@ fn anchor_range(rel: &str, anchor: &BlockHistoryAnchor) -> String {
 
 fn log_args<'a>(options: &[&'a str], ranges: &'a [String], commit: &'a str) -> Vec<&'a str> {
     let mut args = cli::UTF8_LOG_OUTPUT.to_vec();
+    // Keep path bytes in ASCII escapes until unquote_path, even when decoding the patch as a legacy charset.
+    args.extend(["-c", "core.quotePath=true"]);
     args.extend(["log", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", FORMAT]);
     // A pure rename must not end the selected lines' history when diff.renames is off.
     args.push("-M");
