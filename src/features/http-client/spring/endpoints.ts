@@ -398,7 +398,9 @@ function annotation(p: Param, name: string): Annotation | undefined {
 
 /** Unnamed `@RequestParam` maps and `@RequestHeader` maps collect all values. */
 const isMap = (type: string) =>
-  /^(java\.util\.)?(Map|MultiValueMap|HttpHeaders|LinkedMultiValueMap|HashMap)\b/.test(type);
+  /^(java\.util\.)?(Map|HashMap)\b/.test(type) ||
+  /^(org\.springframework\.util\.)?(Linked)?MultiValueMap\b/.test(type) ||
+  /^(org\.springframework\.http\.)?HttpHeaders\b/.test(type);
 
 /** Only `!name` requires absence. Any "!" or "=" after the first "=" belongs to the value. */
 function condition(cond: string): { name: string; value?: string; negated?: boolean } {
