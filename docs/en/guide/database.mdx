@@ -230,6 +230,7 @@ Closing a selected result activates its left neighbor, or its right neighbor if 
 - A cell longer than 8,192 characters of a read-only query shows its start with a **truncated** tag. Copying it, editing it, opening it in the side panel (**Load whole value**) or exporting the page reads the whole value first. Local filter, search and sort see only the start.
 - **Search in results** and a per-column local filter on the loaded rows.
 - A side panel with **Record**, **Value** and **Aggregates** (count, distinct, nulls, sum, average, median, min, max).
+- **SQL**, next to the side panel's button, shows the statement that produced the result. In its popup, **Execute** runs the statement again, **Copy** copies its text, and **Navigate to Source** opens the console or SQL file at the statement.
 - The status bar shows what is selected in the grid that has the focus: the number of cells and rows, the first selected row and column, and an aggregate, the **Sum** at first (the count when the values are not numbers). Click the aggregate to copy it, to choose another one or to open the **Aggregates** panel.
 - JSON values get a JSON editor with **Reformat** and **Open in Window**. In a read-only grid, double-click a JSON cell or press `Enter` to view it.
 - **Alternate row colors** under **Settings** → **Tools** → **Database** shades every second row of every data grid, including query workspaces and CSV tables. **Alternate Row Colors** in Find Action toggles the same switch. It is off by default.

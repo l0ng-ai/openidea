@@ -1869,6 +1869,23 @@
   white-space: pre;
   user-select: text;
 }
+.statementPopup {
+  display: flex;
+  flex-direction: column;
+  min-width: 240px;
+}
+.statementText {
+  min-height: 0;
+  max-width: min(720px, 100vw - 32px);
+  max-height: min(320px, 50vh);
+  border-color: transparent;
+  border-radius: 0;
+}
+/* On the border: the line numbers paint over anything inside it. */
+.statementText:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: -1px;
+}
 .historyDialog {
   display: flex;
   gap: var(--space-3);
