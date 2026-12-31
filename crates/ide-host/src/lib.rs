@@ -4,6 +4,7 @@
 //! runs one on a remote machine and serves it over JSON-RPC ([`rpc`]).
 
 pub mod agent_secrets;
+pub mod ai_policy;
 pub mod android_env;
 pub mod automations;
 mod build_problems;
