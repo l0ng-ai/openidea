@@ -4,11 +4,11 @@
 use super::McpBackgroundProject;
 use crate::Host;
 use ide_command::command;
-use ide_core::{IdeResult, IpcPath};
+use ide_core::{IdeError, IdeResult, IpcPath};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -155,6 +155,15 @@ impl McpService {
                 *self.error.lock() = Some(e.to_string());
             }
         }
+    }
+
+    /// Where the server listens, or why it doesn't run.
+    pub(crate) fn listening(&self) -> IdeResult<SocketAddr> {
+        if let Some(server) = self.server.lock().as_ref() {
+            return Ok(SocketAddr::new(server.address(), server.port()));
+        }
+        let error = self.error.lock().clone();
+        Err(IdeError::unavailable(error.unwrap_or_else(|| "the MCP server is off".into())))
     }
 
     /// Stops the server on exit (its discovery file goes with it).
