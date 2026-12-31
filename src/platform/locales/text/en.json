@@ -9928,6 +9928,8 @@
   "HTTP": "HTTP",
   "Django HTML": "Django HTML",
   "Jinja HTML": "Jinja HTML",
+  "Border": "Border",
+  "Statement to execute": "Statement to execute",
   "Statement": "Statement",
   "Query": "Query",
   "C# script": "C# script",
