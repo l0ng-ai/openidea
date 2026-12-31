@@ -98,6 +98,46 @@ it("exports an Excel workbook to a file, with the sheet as preview", async () =>
   expect(text).not.toHaveBeenCalled();
 });
 
+it("starts Pipe-separated without the header that CSV starts with", async () => {
+  vi.mocked(writeClipboardText).mockClear();
+  const data: ExportData = {
+    columns: [{ name: "n", type: "text" }],
+    rows: [["a"]],
+    table: "items",
+    driver: "postgres",
+  };
+  render(<ExportDialog data={data} source="items" />);
+  await waitFor(() => expect(screen.getByLabelText("Output file")).toHaveValue("/home/test/items.csv"));
+  const header = screen.getByRole("checkbox", { name: "Add column header" });
+  expect(header).toBeChecked();
+  fireEvent.click(screen.getByRole("button", { name: "Extractor" }));
+  fireEvent.click(screen.getByRole("option", { name: "Pipe-separated" }));
+  expect(screen.getByLabelText("Output file")).toHaveValue("/home/test/items.txt");
+  expect(header).not.toBeChecked();
+  expect(screen.getByLabelText("Export preview").textContent).toBe("a\n");
+  fireEvent.click(header);
+  fireEvent.click(screen.getByRole("button", { name: "Copy to Clipboard" }));
+  await waitFor(() => expect(writeClipboardText).toHaveBeenCalledExactlyOnceWith("n\na\n"));
+});
+
+it("offers Pretty transposed, without the header options it does not have", async () => {
+  vi.mocked(writeClipboardText).mockClear();
+  const data: ExportData = {
+    columns: [{ name: "n", type: "text" }],
+    rows: [["a"], ["b"]],
+    table: "items",
+    driver: "postgres",
+  };
+  render(<ExportDialog data={data} source="items" initialFormat="pretty" />);
+  await waitFor(() => expect(screen.getByLabelText("Output file")).toHaveValue("/home/test/items.txt"));
+  expect(screen.getByRole("checkbox", { name: "Add column header" })).toBeDisabled();
+  expect(screen.getByRole("checkbox", { name: "Add row header" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Transpose" }));
+  expect(screen.getByLabelText("Export preview").textContent).toBe("+-+---+\n|n|a|b|\n+-+---+\n");
+  fireEvent.click(screen.getByRole("button", { name: "Copy to Clipboard" }));
+  await waitFor(() => expect(writeClipboardText).toHaveBeenCalledExactlyOnceWith("+-+---+\n|n|a|b|\n+-+---+\n"));
+});
+
 describe("large value export", () => {
   it("bounds preview values while exporting every row in full", async () => {
     const full = JSON.stringify({ text: "\u4e2d text ".repeat(200_000), tail: "complete" });

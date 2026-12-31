@@ -28,12 +28,14 @@ export function isNumericColumn(type: string, sample: readonly Cell[]): boolean 
   return values.length > 0 && values.every((v) => NUMBER.test(v));
 }
 
+const quoted = (text: string) => `"${text.replace(/"/g, '""')}"`;
+
 /** Tab-separated values (Excel / IDEA "Copy"): NULL is empty, tabs / newlines become spaces. */
 export function toTsv(header: readonly string[] | null, rows: ReadonlyArray<readonly Cell[]>): string {
   const clean = (v: Cell) => {
     const text = (v ?? "").replace(/[\t\r\n]+/g, " ");
     // Paste reads a leading quote as a delimiter and a leading U+FEFF as a byte-order mark.
-    return /^["\uFEFF]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    return /^["\uFEFF]/.test(text) ? quoted(text) : text;
   };
   // A final empty record would look like a trailing newline to the paste reader.
   const lines = rows.map((r, i) => (i === rows.length - 1 && r.length === 1 && !r[0] ? '""' : r.map(clean).join("\t")));
@@ -54,12 +56,28 @@ export function toOneRow(rows: ReadonlyArray<readonly Cell[]>, literal: (v: Cell
 export function toCsv(header: readonly string[] | null, rows: ReadonlyArray<readonly Cell[]>): string {
   const field = (v: Cell) => {
     const s = v ?? "";
-    return /^\uFEFF|[",\t\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    return /^\uFEFF|[",\t\r\n]/.test(s) ? quoted(s) : s;
   };
   const record = (row: readonly Cell[]) => (row.length === 1 && !row[0] ? '""' : row.map(field).join(","));
   const lines = rows.map(record);
   if (header) lines.unshift(record(header));
   return lines.join("\r\n");
+}
+
+/**
+ * IDEA's Pipe- and Semicolon-separated: a field that holds the separator, a line feed or a quote is quoted,
+ * and so is an empty text, unlike NULL. A line feed ends every record, the last one too.
+ */
+export function toSeparated(
+  separator: string,
+  header: readonly string[] | null,
+  rows: ReadonlyArray<readonly Cell[]>,
+): string {
+  const field = (v: Cell) => {
+    if (v === null) return "";
+    return !v || v.includes(separator) || /["\n]/.test(v) ? quoted(v) : v;
+  };
+  return [...(header ? [header] : []), ...rows].map((r) => `${r.map(field).join(separator)}\n`).join("");
 }
 
 /** Rows of RFC 4180 text with separator `sep` (quoted fields, `""`, CR LF); a trailing newline adds no row. */

@@ -1,46 +1,92 @@
 /**
- * Result-set export formats (IDEA's data extractors): CSV, TSV, JSON, SQL
- * INSERT statements, a Markdown table and One-Row (all values on one `, ` list).
+ * Result-set export formats (IDEA's data extractors): delimited text, SQL statements, JSON, XML,
+ * HTML, a Markdown or plain text table, a pandas DataFrame and One-Row (all values on one `, ` list).
  * Values arrive as text; numeric columns are written unquoted where the format
  * distinguishes them.
  */
 import type { DbCompletion, DbDriver } from "@/platform/ipc";
 import { jsonNumber } from "@/platform/losslessJson";
-import { cellFormat } from "./cellEditors";
-import { isNumericColumn, toCsv, toOneRow, toTsv, type Cell } from "./model";
+import { notifications } from "@/workbench/contributions";
+import { cellFormat, isBooleanType } from "./cellEditors";
+import { isNumericColumn, toCsv, toOneRow, toSeparated, toTsv, type Cell } from "./model";
 import { analyze } from "./sql/analyze";
 import { quoteIdent } from "./sql/complete";
 import { lex } from "./sql/lexer";
 import { findTable } from "./sql/resolve";
 import { literalKind, sqlLiteral } from "./sqlLiteral";
 
-export type ExportFormat =
-  | "csv"
-  | "tsv"
-  | "html"
-  | "json"
-  | "sql"
-  | "sqlUpdates"
-  | "sqlDeletes"
-  | "where"
-  | "markdown"
-  | "onerow";
+/** The Export Data dialog's options. */
+export interface ExportOptions {
+  columnHeader: boolean;
+  rowHeader: boolean;
+  transpose: boolean;
+}
 
-/** The formats written as SQL (highlighted as SQL in the Export Data preview). */
-export const SQL_FORMATS: ReadonlySet<ExportFormat> = new Set(["sql", "sqlUpdates", "sqlDeletes", "where"]);
+export const DEFAULT_EXPORT_OPTIONS: ExportOptions = { columnHeader: true, rowHeader: false, transpose: false };
+/** IDEA defines Pipe- and Semicolon-separated without a header. */
+const WITHOUT_HEADER: ExportOptions = { ...DEFAULT_EXPORT_OPTIONS, columnHeader: false };
 
-export const EXPORT_FORMATS: ReadonlyArray<{ id: ExportFormat; label: string; extension: string }> = [
-  { id: "csv", label: "CSV", extension: "csv" },
-  { id: "tsv", label: "TSV", extension: "tsv" },
-  { id: "html", label: "HTML", extension: "html" },
+/** What sets a format apart. The menus, the options and the types of the formats all follow from it. */
+export interface FormatEntry {
+  id: string;
+  label: string;
+  extension: string;
+  /** Written as SQL (highlighted as SQL in the Export Data preview). */
+  sql?: true;
+  /** What stands between two fields of delimited text; CSV and TSV have writers of their own. */
+  separator?: string;
+  /** The Export Data options that apply, as the format starts with them. */
+  options?: Partial<ExportOptions>;
+}
+
+const FORMATS = [
+  { id: "csv", label: "CSV", extension: "csv", options: DEFAULT_EXPORT_OPTIONS },
+  { id: "tsv", label: "TSV", extension: "tsv", options: DEFAULT_EXPORT_OPTIONS },
+  { id: "pipe", label: "Pipe-separated", extension: "txt", separator: "|", options: WITHOUT_HEADER },
+  { id: "semicolon", label: "Semicolon-separated", extension: "txt", separator: ";", options: WITHOUT_HEADER },
+  { id: "html", label: "HTML", extension: "html", options: DEFAULT_EXPORT_OPTIONS },
   { id: "json", label: "JSON", extension: "json" },
-  { id: "sql", label: "SQL Inserts", extension: "sql" },
-  { id: "sqlUpdates", label: "SQL Updates", extension: "sql" },
-  { id: "sqlDeletes", label: "SQL Deletes", extension: "sql" },
-  { id: "where", label: "Where Clause", extension: "sql" },
-  { id: "markdown", label: "Markdown", extension: "md" },
+  { id: "sql", label: "SQL Inserts", extension: "sql", sql: true },
+  { id: "sqlMultirow", label: "SQL-Insert-Multirow", extension: "sql", sql: true },
+  { id: "sqlUpdates", label: "SQL Updates", extension: "sql", sql: true },
+  { id: "sqlDeletes", label: "SQL Deletes", extension: "sql", sql: true },
+  { id: "where", label: "Where Clause", extension: "sql", sql: true },
+  { id: "markdown", label: "Markdown", extension: "md", options: DEFAULT_EXPORT_OPTIONS },
   { id: "onerow", label: "One-Row", extension: "txt" },
-];
+  { id: "pretty", label: "Pretty", extension: "txt", options: { transpose: false } },
+  { id: "python", label: "Python-DataFrame", extension: "py" },
+  { id: "xml", label: "XML", extension: "xml", options: { transpose: false } },
+] as const satisfies readonly FormatEntry[];
+
+type Format = (typeof FORMATS)[number];
+export type ExportFormat = Format["id"];
+export type SqlFormat = Extract<Format, { sql: true }>["id"];
+type SeparatedFormat = Extract<Format, { separator: string }>["id"];
+
+export const EXPORT_FORMATS: ReadonlyArray<FormatEntry & { id: ExportFormat }> = FORMATS;
+export const SQL_FORMATS: ReadonlySet<ExportFormat> = new Set(EXPORT_FORMATS.flatMap((f) => (f.sql ? [f.id] : [])));
+
+const entryOf = (format: ExportFormat) => EXPORT_FORMATS.find((f) => f.id === format)!;
+const separatorOf = (format: SeparatedFormat) => entryOf(format).separator!;
+
+/** The options a format is written with: those of `chosen` that apply to it, the rest as it starts. */
+export function exportOptions({ options = {} }: FormatEntry, chosen: Partial<ExportOptions> = {}): ExportOptions {
+  const applied = Object.entries(chosen).filter(([option]) => option in options);
+  return { ...DEFAULT_EXPORT_OPTIONS, ...options, ...Object.fromEntries(applied) };
+}
+
+/** Runs an export or a copy. One that fails says so, such as a text longer than the engine can hold. */
+export async function exportOrReport(run: () => unknown): Promise<void> {
+  try {
+    await run();
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot export data",
+      body: e instanceof Error ? e.message : String(e),
+    });
+  }
+}
 
 export interface ExportData {
   /** `primaryKey` columns identify a row in SQL Updates, SQL Deletes and Where Clause. */
@@ -90,16 +136,7 @@ function literals(d: ExportData, numeric: readonly boolean[]): (v: Cell | undefi
   return (v, col) => sqlLiteral(v ?? null, d.driver, kinds[col]);
 }
 
-/** The Export Data dialog's options (CSV, TSV and Markdown; JSON and SQL keep their shape). */
-export interface ExportOptions {
-  columnHeader: boolean;
-  rowHeader: boolean;
-  transpose: boolean;
-}
-
-export const DEFAULT_EXPORT_OPTIONS: ExportOptions = { columnHeader: true, rowHeader: false, transpose: false };
-
-/** The rows as the grid shows them, for the formats read as data; the SQL formats and One-Row write the stored values. */
+/** The rows as the grid shows them, as IDEA's extractors write them; the SQL formats of one statement per row and One-Row write the stored values. */
 function shownRows(d: ExportData): Cell[][] {
   const formats = d.columns.map((c) => cellFormat(c.type, d.driver));
   return d.rows.map((r) => r.map((v, i) => (v === null ? v : (formats[i]?.(v) ?? v))));
@@ -127,10 +164,105 @@ function jsonCell(v: Cell, numeric: boolean): string {
   return Number.isFinite(number) ? JSON.stringify(number) : JSON.stringify(v);
 }
 
+const escapeTags = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+
+/** Lines of a value as IDEA's Pretty splits it: a run of breaks counts once, without the spaces around it or empty last lines. */
+function linesOf(text: string): string[] {
+  const lines = text.split(/[\r\n]+/);
+  const last = lines.length - 1;
+  if (!last) return lines;
+  // Loops, as a pattern for the spaces before a break takes time that grows with the square of their number.
+  const trimmed = lines.map((line, i) => {
+    let from = 0;
+    let to = line.length;
+    if (i > 0) while (line[from] === " ") from++;
+    if (i < last) while (to > from && line[to - 1] === " ") to--;
+    return line.slice(from, to);
+  });
+  return trimmed.slice(0, trimmed.findLastIndex(Boolean) + 1);
+}
+
+/**
+ * IDEA's Pretty: a text table. A value with line breaks takes several lines, in a column as wide as the
+ * longest of them (IDEA makes it as wide as the whole value). Transposed, a column is a record of its
+ * name and its values.
+ */
+function prettyTable(names: readonly string[], rows: ReadonlyArray<readonly Cell[]>, transpose: boolean): string {
+  const head = names.map(linesOf);
+  const body = rows.map((r) => names.map((_, i) => linesOf(r[i] ?? "null")));
+  const records = transpose ? head.map((name, i) => [name, ...body.map((r) => r[i]!)]) : [head, ...body];
+  const longest = (texts: ReadonlyArray<string | readonly string[]>) =>
+    texts.reduce((n, t) => Math.max(n, t.length), 0);
+  const widths = (records[0] ?? []).map((_, i) => longest(records.flatMap((cells) => cells[i]!)));
+  const texts = records.map((cells) => {
+    const height = longest(cells);
+    const line = (_: unknown, n: number) =>
+      `|${cells.map((lines, i) => `${(lines[n] ?? "").padEnd(widths[i]!)}|`).join("")}\n`;
+    return Array.from({ length: height }, line).join("");
+  });
+  const [first = "", ...others] = widths.map((width) => "-".repeat(width));
+  if (transpose) {
+    const border = `+${[first, ...(others.length ? [others.join("-")] : [])].join("+")}+\n`;
+    return [...texts.map((text) => border + text), border].join("");
+  }
+  const border = `+${[first, ...others].join("+")}+\n`;
+  return [border, texts[0], ...(rows.length ? [border, ...texts.slice(1)] : []), border].join("");
+}
+
+/** A number as Python reads it: a leading zero makes `02134` a syntax error there. */
+const PYTHON_NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?(e[+-]?\d+)?$/i;
+
+/** IDEA's Python-DataFrame. It escapes only backslashes and single quotes, so a line break stays one. */
+function pythonDataFrame(d: ExportData, numeric: readonly boolean[]): string {
+  const text = (s: string) => `'${s.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
+  const rows = shownRows(d);
+  const columns = d.columns.map((c, i) => {
+    const boolean = isBooleanType(c.type, d.driver);
+    const literal = (v: Cell) => {
+      if (v === null) return "None";
+      if (boolean && (v === "true" || v === "false")) return v === "true" ? "True" : "False";
+      return (boolean || numeric[i]) && PYTHON_NUMBER.test(v) ? v : text(v);
+    };
+    return `${text(c.name)}: [${rows.map((r) => literal(r[i] ?? null)).join(", ")}]`;
+  });
+  return `import pandas as pd\n\ndata = {${columns.join(", ")}}\ndf = pd.DataFrame(data)\n`;
+}
+
+/**
+ * IDEA's XML: NULL is the text `null`, and a value that is XML already goes in as it is. Transposed, an
+ * element per column holds its value of every row.
+ */
+function xmlDocument(names: readonly string[], rows: ReadonlyArray<readonly Cell[]>, transpose: boolean): string {
+  const tags = names.map((name) => {
+    const tag = name.replace(/\W/gu, "_");
+    return /^[a-z]/i.test(tag) ? tag : `_${tag}`;
+  });
+  const content = (v: string) =>
+    v.startsWith("<") && v.endsWith(">") && (v.includes("</") || v.includes("/>"))
+      ? v
+      : escapeTags(v).replaceAll("'", "&#39;").replaceAll('"', "&quot;");
+  const element = (tag: string, children: readonly string[], values: readonly Cell[]) => [
+    `<${tag}>`,
+    ...children.map((child, i) => `  <${child}>${content(values[i] ?? "null")}</${child}>`),
+    `</${tag}>`,
+  ];
+  const rowTags = rows.map((_, i) => `row${i + 1}`);
+  const lines = transpose
+    ? tags.flatMap((tag, col) =>
+        element(
+          tag,
+          rowTags,
+          rows.map((r) => r[col] ?? null),
+        ),
+      )
+    : rows.flatMap((r) => element("row", tags, r));
+  return ['<?xml version="1.0" encoding="UTF-8"?>', "<data>", ...lines, "</data>", ""].join("\n");
+}
+
 export function exportData(
   format: ExportFormat,
   d: ExportData,
-  options: ExportOptions = DEFAULT_EXPORT_OPTIONS,
+  options: ExportOptions = exportOptions(entryOf(format)),
 ): string {
   const names = d.columns.map((c) => c.name);
   const numeric = d.columns.map((c, i) =>
@@ -156,6 +288,8 @@ export function exportData(
       });
       return rows.length ? `[\n${rows.join(",\n")}\n]` : "[]";
     }
+    case "sqlMultirow":
+      return multirowInsert(d, numeric);
     case "sql":
     case "sqlUpdates":
     case "sqlDeletes":
@@ -165,10 +299,7 @@ export function exportData(
       const { head, rows } = laidOut(d, options);
       // Escape values and column names so browsers render query results as text.
       const rowHtml = (row: readonly Cell[], tag: "th" | "td") => {
-        const cells = row.map((value) => {
-          const text = (value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-          return `<${tag}>${text}</${tag}>`;
-        });
+        const cells = row.map((value) => `<${tag}>${escapeTags(value ?? "")}</${tag}>`);
         return `<tr>${cells.join("")}</tr>`;
       };
       const lines = ["<table>"];
@@ -196,6 +327,17 @@ export function exportData(
     }
     case "onerow":
       return toOneRow(d.rows, literals(d, numeric));
+    case "pretty":
+      return prettyTable(names, shownRows(d), options.transpose);
+    case "python":
+      return pythonDataFrame(d, numeric);
+    case "xml":
+      return xmlDocument(names, shownRows(d), options.transpose);
+    default: {
+      // Delimited text with its own separator. The type check asks for a case for any other format.
+      const t = laidOut(d, options);
+      return toSeparated(separatorOf(format), t.head, t.rows);
+    }
   }
 }
 
@@ -233,6 +375,29 @@ export function selectionWhere(d: ExportData, rows: readonly number[], cols: rea
 
   const conditions = picked.map((row) => selected.map((col) => comparison(row, col)).join(" AND "));
   return conditions.length === 1 ? `WHERE ${conditions[0]}` : `WHERE ${conditions.map((c) => `(${c})`).join(" OR ")}`;
+}
+
+/**
+ * IDEA's SQL-Insert-Multirow: one INSERT with a tuple per row. Unlike SQL Inserts, booleans are words
+ * (SQL Server has none, so its `bit` stays quoted) and every other SQL Server text is Unicode.
+ */
+function multirowInsert(d: ExportData, numeric: readonly boolean[]): string {
+  const ident = (name: string) => quoteIdent(name, d.driver);
+  const booleans = d.columns.map((c) => isBooleanType(c.type, d.driver));
+  const literal = literals(
+    d,
+    numeric.map((n, i) => n || booleans[i]!),
+  );
+  const sqlServer = d.driver === "sqlServer";
+  const cell = (v: Cell, col: number) => {
+    const text = literal(v, col);
+    if (booleans[col]) return !sqlServer && (v === "true" || v === "false") ? v : text;
+    return sqlServer && text.startsWith("'") ? `N${text}` : text;
+  };
+  const tuples = shownRows(d).map((r) => `(${r.map(cell).join(", ")})`);
+  if (!tuples.length) return ";";
+  const names = d.columns.map((c) => ident(c.name)).join(", ");
+  return `INSERT INTO ${d.target ?? ident(d.table)} (${names})\nVALUES  ${tuples.join(",\n        ")};`;
 }
 
 /**
