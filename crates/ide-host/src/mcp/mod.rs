@@ -21,6 +21,7 @@ mod page;
 mod plugins;
 pub mod reports;
 mod search;
+mod serve;
 pub mod service;
 mod symbols;
 mod tool;
@@ -36,6 +37,7 @@ pub use reports::{
 };
 pub use run::agent::{AGENT_PARAM, AgentRun, AgentRuns, NAME_PREFIX, SHELL_PARAM, TARGET_PARAM};
 use serde_json::json;
+pub use serve::{Progress, cannot_serve, serve};
 pub use service::{McpServerStatus, McpService};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
