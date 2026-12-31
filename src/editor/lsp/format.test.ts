@@ -581,6 +581,46 @@ describe("Reformat Code in a view shown as a file (a merge result)", () => {
     views.forEach((view) => view.destroy());
     expect(formatText).not.toHaveBeenCalled();
   });
+
+  it("coalesces many single-line edits on a long minified JSON line before dispatching", async () => {
+    // Reproduces #15722: applying thousands of fine-grained token edits to a single long line
+    // causes O(E * L) memory blowup inside CodeMirror's `ChangeSet.apply`.
+    const items = Array.from({ length: 400 }, (_, i) => ({
+      id: i,
+      name: `item_${i}`,
+      tags: ["alpha", "beta"],
+      meta: { score: i, ok: i % 2 === 0 },
+    }));
+    const raw = JSON.stringify({ data: items });
+    const formatted = JSON.stringify({ data: items }, null, 2);
+    const edits: TextEdit[] = [];
+    for (let ri = 0, fi = 0; ri < raw.length && fi < formatted.length;) {
+      if (raw[ri] === formatted[fi]) {
+        ri++;
+        fi++;
+        continue;
+      }
+      const start = fi;
+      while (fi < formatted.length && (formatted[fi] === "\n" || formatted[fi] === " ")) fi++;
+      edits.push({
+        range: { start: { line: 0, col: ri }, end: { line: 0, col: ri } },
+        new_text: formatted.slice(start, fi),
+      });
+    }
+    expect(edits.length).toBeGreaterThan(5_000);
+
+    vi.spyOn(commands, "lspFormatText").mockResolvedValue({ status: "ok", data: edits });
+    const view = new EditorView({
+      state: EditorState.create({ doc: raw, extensions: formatAsFile.of("/p/big.json") }),
+    });
+    try {
+      const result = await formatDocument(view, { explicit: false });
+      expect(result).toEqual({ applied: true, changes: 1, lines: formatted.split("\n").length });
+      expect(view.state.doc.toString()).toBe(formatted);
+    } finally {
+      view.destroy();
+    }
+  });
 });
 
 describe("formatBlockRange (Smart Keys: Reformat block on typing '}')", () => {

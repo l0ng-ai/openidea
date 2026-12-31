@@ -186,7 +186,9 @@ const RENDERED_DOC_MENU: &str = "renderedDoc.context";
 /// The Maven and Gradle tool windows' context menus and toolbars: the command gets the selected
 /// nodes and their projects (API 1.26).
 const BUILD_TOOL_MENUS: [&str; 4] = ["maven.context", "maven.toolbar", "gradle.context", "gradle.toolbar"];
-const MENU_IDS: [&str; 29] = [
+/// Action buttons on fenced code blocks rendered in Markdown Live Preview and Preview Only (API 1.28).
+const MARKDOWN_CODE_BLOCK_MENU: &str = "markdown.codeBlock";
+const MENU_IDS: [&str; 30] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -216,6 +218,7 @@ const MENU_IDS: [&str; 29] = [
     BUILD_TOOL_MENUS[1],
     BUILD_TOOL_MENUS[2],
     BUILD_TOOL_MENUS[3],
+    MARKDOWN_CODE_BLOCK_MENU,
 ];
 const MAX_TITLE: usize = 256;
 const MAX_SETTINGS: usize = 200;
@@ -331,6 +334,10 @@ struct MenuDecl {
     submenu: Option<String>,
     #[serde(rename = "projectViewContext", default, skip_serializing_if = "Option::is_none")]
     project_view_context: Option<bool>,
+    /// For `markdown.codeBlock` (API 1.28): double-clicking the rendered block runs this
+    /// command while `when` holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    primary: Option<bool>,
 }
 
 pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
@@ -343,6 +350,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
             return Err("contributes.menus: projectViewContext only applies to projectView.context".into());
         }
         pkg.manifest.needs_api("contributes.menus.projectViewContext", 21)?;
+    }
+    if d.primary.is_some() && d.menu != MARKDOWN_CODE_BLOCK_MENU {
+        return Err("contributes.menus: `primary` only applies to markdown.codeBlock".into());
     }
     declared_command(pkg, MENUS, &d.command)?;
     if d.menu == RENDERED_DOC_MENU {
@@ -385,6 +395,14 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     }
     if d.menu == CUSTOM_EDITOR_TOOLBAR_MENU {
         pkg.manifest.needs_api(&format!("contributes.menus: {CUSTOM_EDITOR_TOOLBAR_MENU}"), 21)?;
+    }
+    if d.menu == MARKDOWN_CODE_BLOCK_MENU {
+        pkg.manifest.needs_api(&format!("contributes.menus: {MARKDOWN_CODE_BLOCK_MENU}"), 28)?;
+        if !pkg.manifest.capabilities.all().any(|c| *c == ide_extension::Capability::EditorRead) {
+            return Err(format!(
+                "contributes.menus: {MARKDOWN_CODE_BLOCK_MENU} needs the `editor.read` capability (the command gets the block's text)"
+            ));
+        }
     }
     if let Some(w) = &d.when {
         validate_when(w).map_err(|e| format!("contributes.menus: {e}"))?;
@@ -1787,6 +1805,10 @@ struct DialogDecl {
     /// API 1.24: a persistent dialog that leaves the workbench interactive.
     #[serde(default, skip_serializing_if = "is_false")]
     modeless: bool,
+    /// API 1.28: closes the modal dialog when clicking outside it in the IDE window,
+    /// without closing when the application window loses focus (unlike `popup = true`).
+    #[serde(rename = "dismissOnOutsideClick", default, skip_serializing_if = "is_false")]
+    dismiss_on_outside_click: bool,
 }
 
 const DIALOG_WIDTH: std::ops::RangeInclusive<u32> = 320..=1600;
@@ -1808,6 +1830,12 @@ pub(super) fn dialog(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String>
         pkg.manifest.needs_api(&format!("{what}: `modeless`"), 24)?;
         if d.popup {
             return Err(format!("{what}: `modeless` cannot be combined with `popup`"));
+        }
+    }
+    if d.dismiss_on_outside_click {
+        pkg.manifest.needs_api(&format!("{what}: `dismissOnOutsideClick`"), 28)?;
+        if d.modeless {
+            return Err(format!("{what}: `dismissOnOutsideClick` cannot be combined with `modeless`"));
         }
     }
     // `views.reveal(id)` opens it, so it can't share an id with a tool window.
@@ -2815,6 +2843,40 @@ command='picker'"#;
     }
 
     #[test]
+    fn markdown_code_block_menu_requires_api_1_28_and_editor_read_and_takes_no_submenu_or_view() {
+        let pkg_with = |api: &str, capabilities: &str| {
+            let manifest = ide_extension::Manifest::parse(&format!(
+                "id='mermaid'\nname='Mermaid'\nversion='1.0.0'\nengines.openidea='{api}'\n[capabilities]\nrequired=[{capabilities}]\n[[contributes.commands]]\nid='edit'\ntitle='Edit diagram'"
+            ))
+            .unwrap();
+            Package::new(manifest, std::path::PathBuf::from("/unused"))
+        };
+        let pkg = |api: &str| pkg_with(api, "'editor.read'");
+        let decl = || {
+            toml::from_str(
+                "menu='markdown.codeBlock'\ncommand='edit'\nwhen=\"markdownCodeBlockLang == 'mermaid' && !markdownCodeBlockReadOnly\"",
+            )
+            .unwrap()
+        };
+        assert!(menu(&pkg("^1.27"), decl()).unwrap_err().contains("1.28"));
+        assert!(menu(&pkg("^1.28"), decl()).is_ok());
+        assert!(menu(&pkg_with("^1.28", ""), decl()).unwrap_err().contains("editor.read"));
+        let primary = toml::from_str(
+            "menu='markdown.codeBlock'\ncommand='edit'\nprimary=true\nwhen=\"markdownCodeBlockLang == 'mermaid'\"",
+        )
+        .unwrap();
+        assert!(menu(&pkg("^1.28"), primary).is_ok());
+        let primary_elsewhere = toml::from_str("menu='editor.title'\ncommand='edit'\nprimary=true").unwrap();
+        assert!(menu(&pkg("^1.28"), primary_elsewhere).unwrap_err().contains("markdown.codeBlock"));
+        let grouped = toml::from_str("menu='markdown.codeBlock'\ncommand='edit'\nsubmenu='Diagrams'").unwrap();
+        assert!(menu(&pkg("^1.28"), grouped).unwrap_err().contains("only for context menus"));
+        let with_view = toml::from_str("menu='markdown.codeBlock'\ncommand='edit'\nview='preview'").unwrap();
+        assert!(menu(&pkg("^1.28"), with_view).is_err());
+        let undeclared = toml::from_str("menu='markdown.codeBlock'\ncommand='missing'").unwrap();
+        assert!(menu(&pkg("^1.28"), undeclared).is_err());
+    }
+
+    #[test]
     fn escape_bindings_need_api_1_10_and_a_when_clause() {
         let pkg = |api: &str| {
             let manifest = ide_extension::Manifest::parse(&format!(
@@ -3785,8 +3847,22 @@ height = 600
         // API 1.21: a popup dialog.
         let popup = source.replace("^1.18", "^1.21").replace("height = 600", "height = 600\npopup = true");
         assert_eq!(check(&popup).unwrap().json["popup"], true);
+        // API 1.28: modal dialog dismissed by clicking outside without closing on window blur.
+        let outside =
+            source.replace("^1.18", "^1.28").replace("height = 600", "height = 600\ndismissOnOutsideClick = true");
+        assert_eq!(check(&outside).unwrap().json["dismissOnOutsideClick"], true);
         for (bad, error) in [
             (source.replace("height = 600", "height = 600\npopup = true"), "1.21"),
+            (
+                source.replace("^1.18", "^1.27").replace("height = 600", "height = 600\ndismissOnOutsideClick = true"),
+                "1.28",
+            ),
+            (
+                source
+                    .replace("^1.18", "^1.28")
+                    .replace("height = 600", "height = 600\nmodeless = true\ndismissOnOutsideClick = true"),
+                "modeless",
+            ),
             (source.replace("^1.18", "^1.17"), "1.18"),
             (source.replace("width = 900", "width = 319"), "320–1600"),
             (source.replace("height = 600", "height = 1201"), "`height`"),

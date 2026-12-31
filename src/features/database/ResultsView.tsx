@@ -46,6 +46,8 @@ import {
   duplicateRows,
   revertRows,
   rowsHaveEdits,
+  stageGridEdits,
+  type GridEditRow,
   splitTarget,
   type Cell,
   type PendingEdits,
@@ -374,10 +376,11 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     );
   }, [detailsValue, sources, resultNames, eq]);
   // Nullability and defaults follow the table's details once they load (they gate Set NULL / Set DEFAULT).
+  // A computed or renamed column has none, also when it is named like a column of the table.
   const gridColumns = useMemo(
     () =>
-      columns.map((c) => {
-        const d = detailsValue?.columns.find((x) => eq(x.name, c.name));
+      columns.map((c, i) => {
+        const d = detailsValue?.columns.find((x) => eq(x.name, sources[i]));
         return {
           ...c,
           type: d?.dataType ?? c.type,
@@ -386,7 +389,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           default: d?.default ?? null,
         };
       }),
-    [columns, pk, detailsValue, eq],
+    [columns, pk, detailsValue, sources, eq],
   );
   const displayColumns = useMemo(() => order?.map((i) => gridColumns[i]!) ?? gridColumns, [order, gridColumns]);
   const readOnlySource = source?.readOnly ?? false;
@@ -444,24 +447,15 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     }
   };
 
-  const onEdit = (row: number, col: number, v: Cell) => {
-    if (!editable || busy || !sources[col]) return; // an aliased or computed column
-    const name = resultNames[col]!;
-    setEdits((e) => {
-      const next: PendingEdits = { updates: new Map(e.updates), deletes: new Set(e.deletes), inserts: [...e.inserts] };
-      if (row >= loaded) {
-        const ins = new Map(next.inserts[row - loaded]);
-        ins.set(name, v);
-        next.inserts[row - loaded] = ins;
-      } else {
-        const upd = new Map(next.updates.get(row));
-        if ((r ? cellOf(r, row, col) : null) === v) upd.delete(name);
-        else upd.set(name, v);
-        if (upd.size) next.updates.set(row, upd);
-        else next.updates.delete(row);
-      }
-      return next;
-    });
+  const editRows = (left: number, rows: GridEditRow[]) => {
+    if (!editable || busy || !r) return;
+    const columnName = (displayCol: number) => {
+      const col = order?.[displayCol] ?? displayCol;
+      return sources[col] ? resultNames[col]! : null;
+    };
+    setEdits((e) =>
+      stageGridEdits(e, loaded, left, rows, columnName, (row, col) => cellOf(r, row, order?.[col] ?? col)),
+    );
   };
 
   const onResetCell = (row: number, col: number) => {
@@ -788,7 +782,8 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
               rowState={(row) => (row >= loaded ? "inserted" : edits.deletes.has(row) ? "deleted" : null)}
               isModified={(row, col) => !!edits.updates.get(row)?.has(resultNames[order?.[col] ?? col]!)}
               editable={editable && !busy}
-              onEdit={(row, col, v) => onEdit(row, order?.[col] ?? col, v)}
+              onEdit={(row, col, v) => editRows(col, [{ row, values: [v] }])}
+              onPasteRows={editRows}
               onResetCell={(row, col) => onResetCell(row, order?.[col] ?? col)}
               revealColumn={revealColumn}
               revealCell={revealCell}

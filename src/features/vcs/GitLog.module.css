@@ -860,6 +860,9 @@
   text-decoration: none;
   cursor: pointer;
 }
+.line .issueLink {
+  text-decoration: underline;
+}
 .issueLink:hover {
   color: var(--link-hover);
   text-decoration: underline;

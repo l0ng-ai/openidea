@@ -12,7 +12,7 @@ OpenIDEA 以两种方式使用容器：
 查看、启动、停止和检查容器、镜像以及 Compose 服务，请用[服务](/zh/guide/services)工具窗口。
 
 只安装 Podman 也能使用开发容器、Docker 运行目标和容器中的解释器。
-两者都已安装时优先使用 Docker，也可以[设置 `OPENIDEA_DOCKER`](/zh/guide/services) 指定可执行文件。
+两者都已安装时默认使用 Docker。要改用 Podman 或测试可执行文件路径，请打开[设置 › 构建、执行、部署 › Docker](/zh/guide/services)。如果 `OPENIDEA_DOCKER` 指向有效的可执行文件，则优先使用该文件。
 如果 Podman 无法解析镜像短名称，请使用完整名称，例如 `docker.io/library/python:3.12-alpine`。
 
 ## 开发容器

@@ -3,6 +3,7 @@ import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import type { ContributedIntention } from "@/editor/api";
+import { decodeQuotedYamlKey } from "@/editor/core/cm/yamlKey";
 import { contentEnd } from "@/editor/core/cm/yamlMove";
 import { missingPropertyFixes, type MissingPlace } from "../missingProperties";
 
@@ -64,7 +65,9 @@ function placeIn(state: EditorState, from: number, to: number): MissingPlace | n
   const keyOnly = pairs.length === 1 && isItem(mapping);
   const names = pairs.map((pair) => {
     const key = pair.getChild("Key");
-    return key ? state.sliceDoc(key.from, key.to).replace(/^(["'])(.*)\1$/, "$2") : "";
+    if (!key) return "";
+    const raw = state.sliceDoc(key.from, key.to);
+    return key.firstChild?.name === "QuotedLiteral" ? (decodeQuotedYamlKey(raw) ?? raw) : raw;
   });
   return {
     has: new Set(names),
@@ -80,7 +83,9 @@ function placeIn(state: EditorState, from: number, to: number): MissingPlace | n
       // An array or object default ends with a line break.
       const broken = keyOnly || BROKEN.test(property);
       property = property.replace(broken ? /\n[^]*/ : /\n\s*$/, "");
-      if (!/:(\s|$)/.test(property)) property += ":";
+      // A colon inside a quoted key is data, even when followed by a space.
+      const afterKey = property.replace(/^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')/, "");
+      if (!/:(\s|$)/.test(afterKey)) property += ":";
       if (property.endsWith(":")) property += " ";
       return property.replaceAll("\n", `\n${indent}`);
     },

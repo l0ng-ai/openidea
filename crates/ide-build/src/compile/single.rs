@@ -11,7 +11,8 @@ use std::fs;
 // Older records include undeclared reactor test outputs even in runtime classpaths, record
 // reactor modules a module only needs as `provided` (#9537), or lack system-scope jars of
 // upstream reactor modules, or the jar of a module that only shades its dependencies (#13612).
-const CLASSPATH_CACHE_VERSION: u32 = 5;
+// Version 5 could put excluded reactor outputs back on the launch classpath (#15667).
+const CLASSPATH_CACHE_VERSION: u32 = 6;
 const GRADLE_COMPILE_CP_INIT_SCRIPT: &str = include_str!("../gradle-compile-cp.init.gradle");
 
 pub(super) fn is_java_file(file: &Path) -> IdeResult<String> {
@@ -211,8 +212,10 @@ pub fn find_javac(env: &BTreeMap<String, String>) -> String {
 fn launch_maven_projects<'a>(root: &Path, model: &'a BuildModel, module: &Path) -> Vec<&'a maven::MavenProject> {
     let Some(m) = &model.maven else { return Vec::new() };
     let module = if module.is_absolute() { module.to_path_buf() } else { root.join(module) };
-    let mut projects: Vec<_> =
-        maven_upstream_projects(root, m, &module, false, true).into_iter().map(|(project, _, _)| project).collect();
+    let mut projects: Vec<_> = maven_upstream_projects(root, m, &module, false, MavenTraversal::Runtime)
+        .into_iter()
+        .map(|(project, _, _)| project)
+        .collect();
     if projects.is_empty() {
         projects.extend(m.projects.iter().find(|p| root.join(&p.dir) == module));
     }
@@ -951,6 +954,23 @@ done
     }
 
     #[test]
+    fn spring_boot_classpath_honors_managed_exclusions_even_with_provided_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
+        fixture(&root);
+        let pom = fs::read_to_string(root.join("app/pom.xml")).unwrap();
+        let managed = "<dependencyManagement><dependencies><dependency><groupId>demo</groupId>\
+            <artifactId>lib</artifactId><version>1</version><exclusions><exclusion><groupId>*</groupId>\
+            <artifactId>shared</artifactId></exclusion></exclusions></dependency></dependencies></dependencyManagement>";
+        write(&root, "app/pom.xml", &pom.replace("</project>", &format!("{managed}</project>")));
+        write(&root, "app/target/ide-runtime-cp.txt", "");
+        let model = crate::load(&root, &root.join("cache"), None);
+        let target = module_target(&root, &model, &root.join("app"), false).unwrap();
+        let cp = target_classpath(&root, &model, &target, "runtime", true, "target/ide-runtime-cp.txt").unwrap();
+        assert_eq!(std::env::split_paths(&cp).collect::<Vec<_>>(), [root.join("lib/target/classes")]);
+    }
+
+    #[test]
     fn target_finds_the_owning_module_and_the_test_scope() {
         let dir = tempfile::tempdir().unwrap();
         let root_buf = ide_core::canonicalize(dir.path()).unwrap();
@@ -1526,7 +1546,7 @@ done
         fs::create_dir_all(&test_output).unwrap();
         let polluted = std::env::join_paths(std::env::split_paths(&first).chain([test_output])).unwrap();
         let mut calls = "x".to_owned();
-        for version in [None, Some(0), Some(4), Some(u32::MAX)] {
+        for version in [None, Some(0), Some(4), Some(5), Some(u32::MAX)] {
             let mut stale = current.clone();
             stale["classpath"] = polluted.to_string_lossy().as_ref().into();
             if let Some(version) = version {

@@ -132,6 +132,13 @@ describe("reformatCommitMessage", () => {
     );
   });
 
+  it("keeps author trailers without a space after the colon on their own lines", () => {
+    const message =
+      "Subject\n\nCo-authored-by:Alice Example <alice@example.org>\nacked-by:Bea Example <bea@example.org>";
+    expect(reformatCommitMessage(message, 30)).toBe(message);
+    expect(reformatCommitMessage(message, 120)).toBe(message);
+  });
+
   it("keeps git trailers, including BREAKING CHANGE and Closes #n, in their footer block", () => {
     const trailers = [
       "BREAKING CHANGE: the order book no longer accepts negative quantities at all",

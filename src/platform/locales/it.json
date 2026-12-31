@@ -248,7 +248,7 @@
   "menu.file.openFile": "Apri file…",
   "menu.remote.connect": "Sviluppo remoto…",
   "menu.remote.disconnect": "Disconnetti dall'host remoto",
-  "menu.remote.stopBackend": "Arresta backend remoto",
+  "menu.remote.stopBackend": "Arresta progetto",
   "menu.navigationBar": "Barra di navigazione",
   "menu.run.updateApplication": "Aggiorna applicazione",
   "menu.ssh.startSession": "Avvia sessione SSH…",

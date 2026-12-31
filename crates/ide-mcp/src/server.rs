@@ -220,7 +220,7 @@ impl Drop for McpServer {
     }
 }
 
-pub(crate) fn new_token() -> std::io::Result<String> {
+pub fn new_token() -> std::io::Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| std::io::Error::other(e.to_string()))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())

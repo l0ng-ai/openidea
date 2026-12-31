@@ -42,6 +42,7 @@ mod notebook;
 mod phoxite;
 mod plugin_requests;
 mod pull;
+mod pydantic_field;
 mod python_lsp;
 mod razor;
 mod roslyn;
@@ -136,6 +137,10 @@ const USAGES_TIMEOUT: Duration = Duration::from_secs(300);
 /// Finding out which usages write the symbol: the usages are shown already, so it has to be short.
 const ACCESS_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_ACCESS_FILES: usize = 200;
+
+/// Above this many changes in one edit, sync the full document text instead of replaying every
+/// change through `DocText::apply` and forwarding thousands of incremental LSP events.
+const MAX_INCREMENTAL_CHANGES: usize = 256;
 
 fn did_change_content(
     sync: SyncKind,
@@ -2585,10 +2590,10 @@ impl LspManager {
         let mut events: HashMap<u8, Vec<Value>> = HashMap::new();
         let text = Arc::make_mut(&mut d.text);
         let mut in_sync = true;
-        if had_swap {
-            // Both the local copy and the servers hold the revision's text.
-            // The workspace has already applied the edit: take its full text
-            // instead of replaying changes against the wrong content.
+        if had_swap || changes.len() > MAX_INCREMENTAL_CHANGES {
+            // Both the local copy and the servers hold the revision's text when `had_swap` is
+            // set; for a huge edit batch, replaying every change into `DocText` and sending
+            // thousands of incremental LSP events is O(E * N) here and in the server.
             text.set(&full_text());
             in_sync = false;
         } else {
@@ -5110,21 +5115,26 @@ impl LspManager {
     }
 
     /// Go to Source Definition: the JavaScript implementation of what `pos` refers to, not its
-    /// `.d.ts` declaration (vtsls' `typescript.goToSourceDefinition`).
+    /// `.d.ts` declaration (vtsls' `typescript.goToSourceDefinition`; web-ls and TypeScript 7
+    /// have a request of their own).
     pub async fn source_definition(&self, doc: DocId, pos: Pos, cancel: CancellationToken) -> IdeResult<Vec<Location>> {
-        let (t, result) = self
-            .vtsls_command(
-                doc,
-                "typescript.goToSourceDefinition",
-                |snap, t| Some(json!([snap.uri, snap.position(t, pos)])),
-                Some(&cancel),
-            )
-            .await?;
-        let locs: Vec<lsp::Location> = serde_json::from_value::<Option<_>>(result)
-            .map_err(|e| IdeError::internal(format!("typescript.goToSourceDefinition: {e}")))?
-            .unwrap_or_default();
+        const COMMAND: &str = "typescript.goToSourceDefinition";
+        let by_request =
+            |c: &ServerCaps| c.restriction.definition() && c.has_sub("experimental", "customSourceDefinitionProvider");
+        let by_command = |c: &ServerCaps| c.commands().iter().any(|c| c == COMMAND);
+        let feature = "go to source definition";
+        let (snap, targets) = self.doc_targets(doc, feature, |c| by_request(c) || by_command(c)).await?;
+        let (asked, others): (Vec<_>, Vec<_>) = targets.into_iter().partition(|t| by_request(&t.caps()));
+        if !asked.is_empty() {
+            let method = "custom/textDocument/sourceDefinition";
+            return self.goto_in(&snap, &asked, method, pos, Some(&cancel), None).await;
+        }
+        let t = others.iter().find(|t| t.server.name == "vtsls").ok_or_else(|| unsupported(&snap.servers, feature))?;
+        let params = json!({ "command": COMMAND, "arguments": [snap.uri, snap.position(t, pos)] });
+        let locs: Option<Vec<lsp::Location>> =
+            self.call(t, "workspace/executeCommand", params, Some(&cancel), LONG_TIMEOUT).await?;
         let conv = self.conv(t.enc());
-        Ok(locs.iter().filter_map(|l| conv.location(l)).collect())
+        Ok(locs.iter().flatten().filter_map(|l| conv.location(l)).collect())
     }
 
     /// Opens the `tsconfig.json` / `jsconfig.json` of `doc`'s project, or the TS Server log:
@@ -6323,7 +6333,7 @@ impl LspManager {
             match r {
                 Ok(hints) => {
                     let conv = self.conv(t.enc());
-                    let tsserver = t.server.config.tsserver_project;
+                    let all_parameters = t.server.config.tsserver_project || t.server.name == "web-ls";
                     let text = snap.text.as_str();
                     let acc = out.value.get_or_insert_with(Vec::new);
                     acc.extend(
@@ -6333,7 +6343,7 @@ impl LspManager {
                             .map(|h| convert::inlay_hint(&conv, &snap.path, h))
                             // The TypeScript servers send all parameter names: keep WebStorm's.
                             .filter(|h| {
-                                !tsserver
+                                !all_parameters
                                     || h.kind != InlayKind::Parameter
                                     || ts_parameter_hints::shown_at(&text[snap.text.byte_offset(h.position)..])
                             }),

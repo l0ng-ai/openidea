@@ -80,6 +80,7 @@ pub enum SettingsScope {
 /// whether new tasks ask for approvals).
 const USER_ONLY: &[&[&str]] = &[
     &["mcpServer"],
+    &["docker"],
     &["remoteDevelopment"],
     &["settingsSync"],
     &["editor", "customSchemes"],
@@ -2884,6 +2885,24 @@ servers = [{ id = "dev", name = "Preview", sshConfig = "ci" }]
         assert_eq!(store.reload().appearance.main_toolbar.unwrap().icons["action:terminal.newInEditor"], "debug");
         let s = store.set(SettingsScope::Global, "appearance.mainToolbar", Json::Null).unwrap();
         assert_eq!(s.appearance.main_toolbar, None);
+    }
+
+    #[test]
+    fn docker_engine_is_a_host_setting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::write(config.join("settings.toml"), "[editor]\ntabSize = 2\n").unwrap();
+        let store = SettingsStore::load(&config, Some(&project));
+        assert_eq!(store.effective().docker, Default::default());
+        let choice = json!({"engine":"podman","executable":"/opt/podman"});
+        assert!(store.set(SettingsScope::Project, "docker", choice.clone()).is_err());
+        store.set(SettingsScope::Global, "docker", choice.clone()).unwrap();
+        let loaded = SettingsStore::load(&config, Some(&project)).effective();
+        assert_eq!(serde_json::to_value(loaded.docker).unwrap(), choice);
+        assert_eq!(loaded.editor.tab_size, 2);
     }
 
     #[test]

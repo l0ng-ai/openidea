@@ -13,14 +13,19 @@ import { usePlatform } from "@/platform/platformInfo";
 import { resetNavigationModifier } from "@/platform/navigationModifier";
 
 type GotoResult = Awaited<ReturnType<typeof commands.lspGoto>>;
-const { lspGoto, lspHover, lspDocumentLinks } = vi.hoisted(() => ({
+const { lspGoto, lspSourceDefinition, lspHover, lspDocumentLinks } = vi.hoisted(() => ({
   lspGoto: vi.fn<typeof commands.lspGoto>(),
+  lspSourceDefinition: vi.fn<typeof commands.lspSourceDefinition>(),
   lspHover: vi.fn<typeof commands.lspHover>(async () => ({ status: "ok", data: null })),
   lspDocumentLinks: vi.fn<typeof commands.lspDocumentLinks>(async () => ({ status: "ok", data: [] })),
 }));
 vi.mock("@/platform/ipc", async (orig) => {
   const real = await orig<typeof import("@/platform/ipc")>();
-  return { ...real, isTauri: () => true, commands: { ...real.commands, lspGoto, lspHover, lspDocumentLinks } };
+  return {
+    ...real,
+    isTauri: () => true,
+    commands: { ...real.commands, lspGoto, lspSourceDefinition, lspHover, lspDocumentLinks },
+  };
 });
 
 const { gotoTargets, navigationExtension } = await import("./navigation");
@@ -28,6 +33,7 @@ const { lspDoc } = await import("./lsp");
 const { quickDefinition, requestHover } = await import("./hover");
 const { invalidateConfigurationNavigation, installConfigurationNavigationEvents } =
   await import("./configurationNavigation");
+const { gotoSourceDefinition } = await import("./typescriptCommands");
 const { closePopup } = await import("./popupStore");
 const { provideEditorService } = await import("@/workbench/contributions");
 const openFile = vi.fn(async (_path: string, _opts: unknown) => {});
@@ -254,6 +260,22 @@ describe.each(cases)("shared definition requests in $language", (c) => {
     first(ok([loc("/p/Earlier.java")]));
     await earlier;
     expect(openFile.mock.calls.map(([path]) => path)).toEqual(["/p/Later.java"]);
+  });
+
+  it("stays on the latest source definition when an earlier one answers later", async () => {
+    editor(c);
+    let answerFirst!: (r: GotoResult) => void;
+    lspSourceDefinition
+      .mockImplementationOnce(() => new Promise((r) => (answerFirst = r)))
+      .mockResolvedValueOnce(ok([loc("/p/later.js")]));
+    view.dispatch({ selection: { anchor: c.inside } });
+    const earlier = gotoSourceDefinition(view);
+    await vi.waitFor(() => expect(lspSourceDefinition).toHaveBeenCalledOnce());
+    view.dispatch({ selection: { anchor: c.other } });
+    await gotoSourceDefinition(view);
+    answerFirst(ok([loc("/p/earlier.js")]));
+    await earlier;
+    expect(openFile.mock.calls.map(([path]) => path)).toEqual(["/p/later.js"]);
   });
 
   it("does not show an older click's hint after a newer one", async () => {

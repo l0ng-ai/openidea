@@ -1346,7 +1346,7 @@ pub fn configure_gradle_import(
     }
 }
 
-pub(crate) fn merge_init_options(cfg: &mut LanguageServerConfig, layer: Value) {
+pub fn merge_init_options(cfg: &mut LanguageServerConfig, layer: Value) {
     let mut current =
         cfg.initialization_options.as_ref().and_then(|v| serde_json::to_value(v).ok()).unwrap_or_else(|| json!({}));
     if !current.is_object() {

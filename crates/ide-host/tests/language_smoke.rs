@@ -2044,6 +2044,23 @@ async fn java_multimodule() {
     multimodule("java", JAVA_MODULES, "java_multimodule").await;
 }
 
+/// Two Maven builds without a common parent; the library is in no repository.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs jdtls, JDK 21 and Maven"]
+async fn java_linked_builds() {
+    let smoke = Smoke::open("java", "java-linked-builds", &[], Duration::from_secs(300)).await;
+    let smoke = smoke.named("java_linked_builds");
+    let app = "app-group/app-server/src/main/java/com/example/app/App.java";
+    let library = "biz-project/module-biz/src/main/java/com/example/biz/BomMaterials.java";
+    smoke
+        .definition(
+            at(app, "new BomMaterials().describe", "describe"),
+            at(library, "public String describe", "describe"),
+        )
+        .await;
+    smoke.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "language smoke: needs jdtls, JDK 21 and Maven"]
 async fn java_overlapping_windows() {
