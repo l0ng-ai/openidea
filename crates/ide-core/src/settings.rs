@@ -809,6 +809,9 @@ pub enum McpBackgroundProjects {
 pub struct McpServerSettings {
     /// Serve the tools on [`Self::address`] while the IDE runs.
     pub enabled: bool,
+    /// Let `claude` in a terminal connect to the project's window: its edits open in the diff viewer
+    /// and it sees the selection. Independent of [`Self::enabled`].
+    pub claude_code_ide: bool,
     /// Run the tools that change the project or start processes without asking first
     /// (IDEA's brave mode). Read from the IDE's own settings only, never a project's.
     pub run_without_confirmation: bool,
@@ -867,6 +870,7 @@ impl Default for McpServerSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            claude_code_ide: true,
             run_without_confirmation: false,
             agent_tab_limit: 1,
             agent_archive_limit: 999,
