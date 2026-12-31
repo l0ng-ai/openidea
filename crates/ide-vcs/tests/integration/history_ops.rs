@@ -1,7 +1,10 @@
 //! Rebase / cherry-pick / revert / reset / tags, the shelf and patches, against
 //! throwaway repositories created with the git CLI.
 
-use ide_core::{CancellationToken, workflow_settings::EmptyCherryPickAction};
+use ide_core::{
+    CancellationToken,
+    workflow_settings::{EmptyCherryPickAction, FetchTagsMode},
+};
 use ide_vcs::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -90,8 +93,46 @@ fn diverged() -> Fixture {
 }
 
 #[test]
+fn update_preserves_resolved_merge_and_rebase() {
+    for operation in ["merge", "rebase"] {
+        let fx = diverged();
+        let repo = fx.repo();
+        let (cancel, out) = quiet();
+        if operation == "merge" {
+            assert!(repo.merge("main").is_err());
+        } else {
+            assert!(repo.rebase("main").is_err());
+        }
+        fx.write("f.txt", "resolved\n");
+        repo.stage(&[fx.path("f.txt")]).unwrap();
+        let tree = fx.git(&["write-tree"]);
+        assert!(repo.pull_for_project_update(false, FetchTagsMode::Auto, &cancel, &out).is_err());
+        assert_eq!(repo.operation().unwrap().as_deref(), Some(operation));
+        assert_eq!(fx.git(&["write-tree"]), tree);
+        assert!(repo.stashes().unwrap().is_empty());
+        repo.continue_operation(&cancel, &out).unwrap();
+        assert_eq!(fx.git(&["show", "HEAD:f.txt"]), "resolved");
+        if operation == "merge" {
+            assert_eq!(fx.git(&["rev-parse", "HEAD^2"]), fx.git(&["rev-parse", "main"]));
+        }
+    }
+}
+
+#[test]
+fn local_changes_are_put_aside_during_a_bisect() {
+    let fx = diverged();
+    fx.git(&["bisect", "start"]);
+    fx.write("f.txt", "local edit\n");
+    fx.repo().rebase("HEAD~1").unwrap();
+    assert_eq!(fx.read("f.txt"), "local edit\n");
+    assert!(fx.repo().stashes().unwrap().is_empty());
+}
+
+#[test]
 fn rebase_conflict_then_continue() {
     let fx = diverged();
+    let message = "#123 topic edit\n\n# details";
+    fx.git(&["commit", "--amend", "-m", message]);
     let repo = fx.repo();
     let (cancel, out) = quiet();
     assert!(repo.rebase("main").is_err());
@@ -105,8 +146,49 @@ fn rebase_conflict_then_continue() {
     repo.continue_operation(&cancel, &out).unwrap();
     assert_eq!(repo.branch_info().unwrap().operation, None);
     assert_eq!(fx.read("f.txt"), "resolved\n");
-    assert_eq!(fx.git(&["log", "-1", "--format=%s"]), "topic edit");
+    assert_eq!(fx.git(&["log", "-1", "--format=%B"]), message);
     assert_eq!(fx.git(&["rev-parse", "HEAD~1"]), fx.git(&["rev-parse", "main"]));
+}
+
+#[test]
+fn continuing_in_a_terminal_leaves_no_conflict_notes_in_the_message() {
+    let options = RebaseOptions::default();
+    for editor in [false, true] {
+        let fx = diverged();
+        let repo = fx.repo();
+        let (cancel, out) = quiet();
+        let result = if editor {
+            repo.rebase_with_editor(Some("main"), &options, &cancel, &out, &|edit| {
+                Some(RebaseEditorReply::from(edit.text))
+            })
+        } else {
+            repo.rebase("main")
+        };
+        assert!(result.is_err());
+        fx.write("f.txt", "resolved\n");
+        fx.git(&["add", "f.txt"]);
+        fx.git(&["-c", "core.editor=true", "rebase", "--continue"]);
+        assert_eq!(fx.git(&["log", "-1", "--format=%B"]), "topic edit");
+    }
+}
+
+#[test]
+fn continue_external_rebase_uses_the_original_comment_character() {
+    let fx = diverged();
+    let message = "topic edit\n\n# details";
+    fx.git(&["config", "core.commentChar", ";"]);
+    fx.git(&["commit", "--amend", "-m", message]);
+    let start = Command::new("git").current_dir(&fx.dir).args(["rebase", "main"]).output().unwrap();
+    assert!(!start.status.success());
+    let repo = fx.repo();
+    fx.write("f.txt", "resolved\n");
+    repo.stage(&[fx.path("f.txt")]).unwrap();
+    let (cancel, out) = quiet();
+    repo.rebase_editor_operation(RebaseEditorOperation::Continue { stage: false }, &cancel, &out, &|_| {
+        panic!("no editor for an external rebase")
+    })
+    .unwrap();
+    assert_eq!(fx.git(&["log", "-1", "--format=%B"]), message);
 }
 
 #[test]

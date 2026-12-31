@@ -55,6 +55,9 @@ proxy is used for the first connection (the host, or its first `ProxyJump`) and 
 
 Saved passwords and passphrases go to the macOS Keychain, Windows Credential Manager or the Secret Service on Linux,
 never to a settings file. The **+**, **−** and copy buttons above the list add, remove and duplicate configurations.
+In a remote window they are saved on the remote host; when it has no credential store (plain WSL, a server without a
+desktop), this computer's credential store keeps them for that host. In a dev container without a credential store they are
+kept only for the session.
 
 Older versions stored saved credentials in plaintext in `ssh-passwords.json`. On startup, OpenIDEA moves them into
 the OS credential store. If the file still contains passwords, unlock the store and choose **Retry migration**, or

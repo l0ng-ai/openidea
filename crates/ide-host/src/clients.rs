@@ -230,6 +230,24 @@ impl PeerHandle for Clients {
             .map(|c| c.peer.clone())
     }
 
+    /// The desktop whose window it is; the last one connected for a phone or a utility stream,
+    /// which keep no secrets of the host.
+    fn desktop_of(&self, window: &str) -> Option<Peer> {
+        let owner = {
+            let inner = self.inner.read();
+            let owns = |c: &&Client| c.kind.own_window(window).is_some();
+            let named = |c: &&Client| c.kind != ClientKind::Desktop(None);
+            let owner = inner.iter().filter(named).find(owns).or_else(|| inner.iter().find(owns))?;
+            match &owner.kind {
+                ClientKind::Desktop(name) if !name.as_deref().is_some_and(is_utility_client) => {
+                    Some(owner.peer.clone())
+                }
+                _ => None,
+            }
+        };
+        owner.or_else(|| self.current())
+    }
+
     fn install(&self, peer: Peer) -> (u64, Option<Peer>) {
         (self.add(peer, ClientKind::Pending), None)
     }
@@ -299,6 +317,34 @@ mod tests {
         main_peer.kill();
         sync_peer.kill();
         browse_peer.kill();
+    }
+
+    #[tokio::test]
+    async fn a_commands_secrets_belong_with_the_desktop_that_made_it() {
+        let clients = Clients::default();
+        let mut remotes = Vec::new();
+        let mut add = |kind| {
+            let (local, remote) = tokio::io::duplex(256);
+            remotes.push(remote);
+            let (r, w) = tokio::io::split(local);
+            let peer = Peer::connect(r, w, Arc::new(ide_jsonrpc::NoopHandler));
+            (clients.add(peer.clone(), kind), peer)
+        };
+        let (_, phone) = add(ClientKind::Phone("mobile-abc-".into()));
+        let (laptop_id, laptop) = add(ClientKind::Desktop(Some("laptop.main".into())));
+        let (_, tower) = add(ClientKind::Desktop(Some("tower.main".into())));
+
+        clients.desktop_of("laptop.main|main").unwrap().kill();
+        laptop.closed().await;
+        assert!(!tower.is_closed());
+        clients.remove(laptop_id);
+        assert!(clients.desktop_of("laptop.main|main").is_none(), "never another desktop's store");
+        // A phone or a utility stream keeps no secrets of the host.
+        let (_, sync) = add(ClientKind::Desktop(Some("tower.main-plugin-sync".into())));
+        clients.desktop_of("tower.main-plugin-sync|main").unwrap().kill();
+        tower.closed().await;
+        assert!(!phone.is_closed() && !sync.is_closed());
+        assert!(clients.desktop_of("mobile-abc-main").unwrap().is_closed());
     }
 
     /// The sink the daemon gives a window.

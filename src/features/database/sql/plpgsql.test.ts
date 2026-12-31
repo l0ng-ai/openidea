@@ -117,8 +117,8 @@ describe("completion in PostgreSQL routine bodies", () => {
   });
 
   it("reads the targets of SELECT INTO as variables", () => {
-    expect(labels(block("select total into | from orders;"))).toEqual([]);
-    expect(labels(block("select total into strict |"))).toEqual([]);
+    expect(labels(block("select total into | from orders;"), "table")).toEqual([]);
+    expect(labels(block("select total into strict |"), "table")).toEqual([]);
     const refs = at(block("select total into v_total from orders where |;")).refs;
     expect(refs.map((r) => r.name)).toEqual(["orders"]);
     expect(labels(block("insert into |"), "table")).toEqual(["orders", "customers"]);
@@ -158,5 +158,99 @@ describe("completion in PostgreSQL routine bodies", () => {
   it("leaves the checks of names as they were", () => {
     const sql = block("select missing from nowhere;");
     expect(new SqlResolver(sql, "postgres", model).problems()).toEqual([]);
+  });
+});
+
+describe("variables in PostgreSQL routine bodies", () => {
+  const variables = (sql: string) =>
+    complete(sql)
+      .filter((c) => c.kind === "variable" || c.kind === "parameter")
+      .map((c) => `${c.label} ${c.type ?? ""}`.trim());
+  const routine = (header: string, body: string) => `create or replace function ${header} as $$ ${body} $$;`;
+
+  it("offers declared variables and parameters with their types", () => {
+    const both = ["v_total NUMERIC", "p_id INTEGER"];
+    expect(variables(block("select total from orders where id = |;"))).toEqual(both);
+    expect(variables(block("if | then"))).toEqual(both);
+    expect(variables(block("insert into orders values (|);"))).toEqual(both);
+    expect(variables(block("|"))).toEqual(both);
+    expect(complete(block("v_total := |;")).find((c) => c.label === "p_id")?.kind).toBe("parameter");
+  });
+
+  it("offers only variables as the target of INTO", () => {
+    expect(labels(block("select total into | from orders;"))).toEqual(["v_total", "p_id"]);
+    expect(labels(block("select id, total into strict v_total, |"))).toEqual(["v_total", "p_id"]);
+    expect(variables(block("insert into |"))).toEqual([]);
+  });
+
+  it("leaves variables out where only a table or a column fits", () => {
+    expect(variables(block("select * from |;"))).toEqual([]);
+    expect(variables(block("update orders set |;"))).toEqual([]);
+    expect(variables(block("select o.| from orders o;"))).toEqual([]);
+  });
+
+  it("reads parameter lists", () => {
+    const of = (list: string, returns = "returns int") =>
+      variables(routine(`f(${list}) ${returns} language plpgsql`, "begin return |; end"));
+    expect(of("a int, in b numeric(10, 2) default 1, inout c text = 'x', variadic d int[]")).toEqual([
+      "a INT",
+      "b NUMERIC(10, 2)",
+      "c TEXT",
+      "d INT[]",
+    ]);
+    expect(of("a out int, b timestamp with time zone")).toEqual(["a INT", "b TIMESTAMP WITH TIME ZONE"]);
+    expect(of("int, double precision, timestamp with time zone, public.orders, int default 1")).toEqual([]);
+    expect(of("a int", "returns table (id int, email text)")).toEqual(["a INT", "id INT", "email TEXT"]);
+    expect(of("")).toEqual([]);
+    expect(variables(routine("f(a int) returns int language sql", "select | from orders"))).toEqual(["a INT"]);
+  });
+
+  it("reads declarations up to the caret", () => {
+    const declare = (list: string) => variables(`do $$ declare ${list} $$;`);
+    expect(
+      declare(
+        "a constant int := 1; b orders.total%type not null default 0; c cursor for select 1; begin perform |; end",
+      ),
+    ).toEqual(["a INT", "b ORDERS.TOTAL%TYPE", "c CURSOR"]);
+    expect(declare("a int; b int := |; c int; begin end")).toEqual(["a INT"]);
+    expect(
+      variables(routine("f(int) returns int language plpgsql", "declare n alias for $1; begin return |; end")),
+    ).toEqual(["n"]);
+  });
+
+  it("follows the scope of blocks and loops", () => {
+    const inner = "declare v_inner text; begin perform 1; end;";
+    expect(variables(block(`${inner.replace("perform 1", "perform |")}`))[0]).toBe("v_inner TEXT");
+    expect(variables(block(`${inner}\n  perform |;`))).toEqual(["v_total NUMERIC", "p_id INTEGER"]);
+    expect(variables(block("for i in 1..10 loop perform |; end loop;"))[0]).toBe("i INTEGER");
+    expect(variables(block("for i in 1..p_id loop perform |; end loop;"))[0]).toBe("i INTEGER");
+    expect(variables(block("for i in 1..10 loop perform 1; end loop; perform |;"))).not.toContain("i INTEGER");
+    expect(variables(block("for i in 1..10 loop if true then perform 1; end if; perform |; end loop;"))[0]).toBe(
+      "i INTEGER",
+    );
+    expect(variables(block("perform case when true then 1 end; perform |;"))).toContain("v_total NUMERIC");
+    expect(variables(block("case p_id when 1 then perform 1; end case; perform |;"))).toContain("v_total NUMERIC");
+  });
+
+  it("offers a name once, as the innermost block declares it", () => {
+    expect(variables(block("declare p_id text; begin perform |; end;"))).toEqual(["p_id TEXT", "v_total NUMERIC"]);
+  });
+
+  it("completes the columns of a row variable", () => {
+    const row = (type: string) => labels(procedure(`declare r ${type}; begin perform r.|; end;`));
+    expect(row("orders%rowtype")).toEqual(["id", "customer_id", "total"]);
+    expect(row("public.customers")).toEqual(["id", "email"]);
+    expect(row("record")).toEqual([]);
+    expect(
+      labels(
+        procedure("declare r orders%rowtype; begin for r in select * from orders loop perform r.|; end loop; end;"),
+      ),
+    ).toEqual(["id", "customer_id", "total"]);
+  });
+
+  it("writes a name as it was declared", () => {
+    const sql = procedure('declare vTotal int; "My Var" int; begin perform |; end;');
+    const inserted = complete(sql).filter((c) => c.kind === "variable");
+    expect(inserted.map((c) => c.insert)).toEqual(["vTotal", '"My Var"']);
   });
 });

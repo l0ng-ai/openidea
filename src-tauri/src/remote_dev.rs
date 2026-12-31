@@ -195,6 +195,9 @@ pub struct Connection {
     pub display_name: String,
     pub host: String,
     pub(crate) home: String,
+    /// Whose saved passwords this machine keeps for the server ([`ide_host::client_secrets`]), as
+    /// this machine reached it. `None`: none are kept (a dev container, or a host that could not be told).
+    secrets_host: Option<String>,
     /// The server's `std::env::consts::OS`: where the project's commands run.
     pub os: String,
     /// The server's `std::env::consts::ARCH`: which platform binary matches the host.
@@ -840,6 +843,14 @@ impl ClientHandler {
             .map(|c| c.project_key())
             .ok_or_else(|| (ide_jsonrpc::codes::INVALID_REQUEST, "The connection is closed".into()))
     }
+
+    /// The host whose saved passwords the server may use, whatever it asks for.
+    fn secrets_host(&self) -> Result<String, (i64, String)> {
+        let connection = self.connection.get().and_then(std::sync::Weak::upgrade);
+        connection
+            .and_then(|c| c.secrets_host.clone())
+            .ok_or_else(|| (ide_jsonrpc::codes::INVALID_REQUEST, "No passwords are kept for this remote host".into()))
+    }
 }
 
 impl Handler for ClientHandler {
@@ -886,6 +897,7 @@ impl Handler for ClientHandler {
     }
 
     fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
+        use ide_host::client_secrets::{HOST_SECRET_REQUEST, HOST_SECRET_WRITE, HostSecret, HostSecretWrite};
         use ide_host::plugins::remote_host::{
             AUTH_REQUEST, AuthRequest, SECRET_REQUEST, SECRET_WRITE, SecretRequest, SecretWrite,
         };
@@ -895,7 +907,9 @@ impl Handler for ClientHandler {
                 Ok(Value::Null)
             }
             // A remote plugin's request header needs a secret from this machine's keychain.
-            SECRET_REQUEST | SECRET_WRITE | AUTH_REQUEST if !self.trusted() => {
+            SECRET_REQUEST | SECRET_WRITE | AUTH_REQUEST | HOST_SECRET_REQUEST | HOST_SECRET_WRITE
+                if !self.trusted() =>
+            {
                 Err((ide_jsonrpc::codes::INVALID_REQUEST, "Project is in Restricted Mode".into()))
             }
             SECRET_REQUEST => {
@@ -912,6 +926,19 @@ impl Handler for ClientHandler {
                     self.app.state::<AppState>().plugins.remote_secret_write(Some(&self.project_key()?), request),
                 )
                 .unwrap_or(Value::Null))
+            }
+            // The remote host has no credential store of its own.
+            HOST_SECRET_REQUEST => {
+                let secret: HostSecret =
+                    serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
+                let value = self.app.state::<AppState>().host_secrets.get(&self.secrets_host()?, &secret);
+                Ok(serde_json::to_value(value).unwrap_or(Value::Null))
+            }
+            HOST_SECRET_WRITE => {
+                let write: HostSecretWrite =
+                    serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
+                let written = self.app.state::<AppState>().host_secrets.write(&self.secrets_host()?, &write);
+                Ok(serde_json::to_value(written).unwrap_or(Value::Null))
             }
             AUTH_REQUEST => {
                 let request: AuthRequest =
@@ -1451,10 +1478,13 @@ async fn connect(
     let mut exec = None;
     let mut attached = None;
     let mut iroh_conn = None;
+    let secrets_host;
     let (peer, session, host, title_tag) = match &target {
         RemoteTarget::Ssh { config: id } => {
             let config = state.ssh.config(id)?;
             let session = state.ssh.session(id).await?;
+            // The shared session may be older than a change to `~/.ssh/config`.
+            secrets_host = Some(format!("ssh:{}", session.label()));
             let attach = async {
                 let server = ensure_server(&state, &session, progress.clone()).await?;
                 progress(RemoteStage::Starting, None);
@@ -1471,6 +1501,13 @@ async fn connect(
         RemoteTarget::Wsl { distro } => {
             let bin = crate::remote_wsl::ensure_server(&state, distro, progress.clone()).await?;
             progress(RemoteStage::Starting, None);
+            secrets_host = match crate::remote_wsl::user(distro).await {
+                Ok(user) => Some(format!("wsl:{distro}:{user}")),
+                Err(e) => {
+                    tracing::warn!("saved passwords of {distro} are not available: {e}");
+                    None
+                }
+            };
             let attach_arg = if path.trim().is_empty() { "~" } else { path.trim() };
             let peer = crate::remote_wsl::spawn(distro, &bin, attach_arg, replace, handler, &tail)?;
             (peer, None, distro.clone(), format!("WSL: {distro}"))
@@ -1479,6 +1516,8 @@ async fn connect(
             let (peer, root, run, hold) =
                 crate::remote_container::connect(&state, folder, config, replace, handler, &tail, &progress).await?;
             path = root;
+            // Its folder and configuration stay the same when another image or user takes its place.
+            secrets_host = None;
             attached = Some(hold);
             exec = Some(Arc::new(run));
             let name = std::path::Path::new(folder)
@@ -1488,6 +1527,7 @@ async fn connect(
         }
         RemoteTarget::Iroh { host: host_id } => {
             progress(RemoteStage::Starting, None);
+            secrets_host = Some(format!("iroh:{host_id}"));
             let (conn, name, send, recv) =
                 tokio::time::timeout(OPEN_TIMEOUT, state.iroh.open_rpc(host_id)).await.map_err(open_timeout)??;
             iroh_conn = Some(conn);
@@ -1535,6 +1575,7 @@ async fn connect(
         display_name: project.display_name.clone(),
         host: host.clone(),
         home: info.home.clone(),
+        secrets_host,
         os: info.os.clone(),
         server_arch: info.arch.clone(),
         server_version: info.version.clone(),
@@ -3536,6 +3577,7 @@ mod tests {
             display_name: "app".into(),
             host: "host".into(),
             home: "/home/dev".into(),
+            secrets_host: None,
             os: "linux".into(),
             server_arch: "x86_64".into(),
             server_version: env!("CARGO_PKG_VERSION").into(),

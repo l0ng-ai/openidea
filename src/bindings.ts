@@ -22547,6 +22547,8 @@ export type RootKind = "source" | "test" | "resources" | "testResources" | "excl
 
 export type RouteSource = {
 	path: IpcPath,
+	/**  The content root outside the project folder it was found in. */
+	root?: IpcPath | null,
 	text: string,
 };
 
