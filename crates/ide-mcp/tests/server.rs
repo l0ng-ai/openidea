@@ -150,6 +150,7 @@ async fn initialize_list_and_call_tools() {
     assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
     assert_eq!(init["result"]["serverInfo"]["name"], "OpenIDEA");
     assert!(init["result"]["capabilities"]["tools"].is_object());
+    assert_eq!(init["result"]["capabilities"]["tools"]["listChanged"], false);
     let newer = rpc(&s, "initialize", json!({ "protocolVersion": "2099-01-01" })).await;
     assert_eq!(newer["result"]["protocolVersion"], "2025-06-18");
 
@@ -1143,4 +1144,46 @@ async fn an_older_ide_without_serves_folder_is_probed_with_tools_list() {
         real.stop();
         older.abort();
     }
+}
+
+#[tokio::test]
+async fn stdio_relays_tool_changes_from_the_authenticated_http_stream_until_eof() {
+    struct Dynamic(PathBuf, tokio::sync::watch::Sender<()>);
+    impl ToolRegistry for Dynamic {
+        fn projects(&self) -> Vec<PathBuf> {
+            vec![self.0.clone()]
+        }
+        fn tool_changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+            Some(self.1.subscribe())
+        }
+        fn tools(&self, _: &Path) -> Result<Vec<Tool>, String> {
+            Ok(vec![named("live")])
+        }
+        fn call(&self, _: &Path, _: &str, _: &str, _: ide_mcp::CancellationToken) -> Result<String, ToolCallError> {
+            unreachable!()
+        }
+    }
+    let (_tmp, base, discovery) = layout(&["project"]);
+    let project = base.join("project");
+    let changes = tokio::sync::watch::Sender::new(());
+    let _server = start_in(&discovery, Dynamic(project.clone(), changes.clone()));
+    let mut client = Client::start(&discovery, &project);
+    let init = client.ask("initialize", json!({})).await;
+    assert_eq!(init["result"]["capabilities"]["tools"]["listChanged"], true);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        assert_eq!(changes.receiver_count(), 1);
+        for _ in 0..2 {
+            changes.send_replace(());
+            let line = client.output.next_line().await.unwrap().unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"})
+            );
+            assert_eq!(client.ask("tools/list", json!({})).await["result"]["tools"][0]["name"], "live");
+        }
+        client.close().await;
+        changes.closed().await;
+    })
+    .await
+    .expect("the stream delivers changes and ends with the bridge");
 }

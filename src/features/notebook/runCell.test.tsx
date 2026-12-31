@@ -723,6 +723,76 @@ describe("Structure outline", () => {
     expect(outline()).toBeUndefined();
   });
 
+  it("updates a cell's label when its first line changes, and leaves the outline alone for later lines", async () => {
+    main = notebook(PATH, [cell("code-a", "code", "a = 1\nb = 2"), cell("text", "markdown", "# Title")]);
+    await main.session.load();
+    const tabId = "notebook-tab";
+    const { container } = render(
+      <EditorTabIdProvider value={tabId}>
+        <NotebookEditor input={{ kind: "notebook", key: PATH, path: PATH }} />
+      </EditorTabIdProvider>,
+    );
+    await settle();
+    const outline = () => useEditorOutlines.getState().byTab.get(tabId);
+    const labels = () => outline()?.nodes.map((node) => [node.id, node.label]);
+    expect(labels()).toEqual([
+      ["code-a", "a = 1"],
+      ["text", "Title"],
+    ]);
+
+    const view = editorIn(region(1, within(container)));
+    await act(async () => {
+      view.dispatch({ changes: { from: 6, insert: "changed = " } });
+      await main.session.settled();
+    });
+    await settle();
+    expect(labels()).toEqual([
+      ["code-a", "a = 1"],
+      ["text", "Title"],
+    ]);
+    const before = outline();
+
+    await act(async () => {
+      view.dispatch({ changes: { from: 0, to: 1, insert: "changed" } });
+      await main.session.settled();
+    });
+    await settle();
+    expect(labels()).toEqual([
+      ["code-a", "changed = 1"],
+      ["text", "Title"],
+    ]);
+    expect(outline()).not.toBe(before);
+  });
+
+  it("renumbers blank cells from their current position when an empty cell is inserted first", async () => {
+    main = notebook(PATH, [cell("blank", "code", ""), cell("code-a", "code", "a = 1")]);
+    await main.session.load();
+    const tabId = "notebook-tab";
+    render(
+      <EditorTabIdProvider value={tabId}>
+        <NotebookEditor input={{ kind: "notebook", key: PATH, path: PATH }} />
+      </EditorTabIdProvider>,
+    );
+    await settle();
+    const outline = () => useEditorOutlines.getState().byTab.get(tabId);
+    const labels = () => outline()?.nodes.map((node) => [node.id, node.label]);
+    expect(labels()).toEqual([
+      ["blank", "Cell 1"],
+      ["code-a", "a = 1"],
+    ]);
+
+    await act(async () => {
+      main.session.edit({ type: "insertCell", after: null, cellType: "code" });
+      await main.session.settled();
+    });
+    await settle();
+    expect(labels()).toEqual([
+      ["new-1", "Cell 1"],
+      ["blank", "Cell 2"],
+      ["code-a", "a = 1"],
+    ]);
+  });
+
   it("reveals the cell only in the pane whose outline navigated", async () => {
     await main.session.load();
     const first = render(

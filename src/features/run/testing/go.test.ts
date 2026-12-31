@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GoTestOutput, goJsonEvent, goParser } from "./go";
+import { GoTestOutput, goJsonEvent, goParser, sharedPackagePath } from "./go";
 import { TestResults } from "./results";
 import { withTestReporting } from "./index";
 import { findOutputLinks } from "../links";
@@ -149,5 +149,19 @@ describe("Go JSON tests", () => {
       args: ["test", "-json=false", "-tags", "demo", ".", "-args", "-json=false"],
     };
     expect(withTestReporting(config).args).toEqual(["test", "-json", "-tags", "demo", ".", "-args", "-json=false"]);
+  });
+});
+
+describe("sharedPackagePath", () => {
+  it.each([
+    [["m.org/shop/cart", "m.org/shop/orders/api"], "m.org/shop/"],
+    [["m.org/shop", "m.org/shop/cart"], "m.org/"],
+    [["m.org/shop/cart [m.org/shop/cart.test]", "m.org/shop/orders"], "m.org/shop/"],
+    [["m.org/shop/cart", "m.org/shopping/cart"], "m.org/"],
+    [["m.org/shop/cart"], ""],
+    [["a", "b"], ""],
+    [[], ""],
+  ])("of %j is %j", (packages, shared) => {
+    expect(sharedPackagePath(packages)).toBe(shared);
   });
 });

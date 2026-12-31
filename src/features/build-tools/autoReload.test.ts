@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { IpcError, type BuildModel, type MavenModel, type ProjectInfo } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import * as virtualDocs from "@/platform/virtualDocs";
 import { provideEditorService, type EditorService } from "@/workbench/contributions";
 import { cancelTask } from "@/workbench/tasks";
 import {
@@ -68,6 +69,35 @@ it("reloads a build made stale by a change outside the editor, not by an edit in
   // Maven may skip the projects nothing changed for.
   expect(mocks.sync.mock.calls[0]![7]).toBe(true);
   expect(useBuild.getState().model?.maven?.stale).toBe(true);
+});
+
+it("warns about a missing POM after a reload that worked, and does not reload again for it", async () => {
+  const effectivePom = vi.spyOn(virtualDocs, "invalidateEffectivePomDocuments");
+  const missingPoms = [{ dependency: "x:lib:9", modules: ["a", "b", "c", "d"] }];
+  const reloaded = { ...model(false), maven: { ...maven(false), missingPoms } };
+  mocks.model.mockResolvedValue(model(true));
+  mocks.sync.mockResolvedValue(reloaded);
+  noteExternalBuildChange();
+  await loadModel();
+  await vi.waitFor(() => expect(useBuild.getState().syncing.maven).toBeUndefined());
+  expect(mocks.notify).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      level: "warning",
+      title: "Maven sync finished with warnings",
+      body: "Missing POM: x:lib:9 (a, b, c, …)",
+      key: "build-missing-poms",
+    }),
+  );
+  // The rest of the IDE takes in the result of the reload.
+  expect(mocks.synced).toHaveBeenCalledExactlyOnceWith("maven", true);
+  expect(effectivePom).toHaveBeenCalledOnce();
+
+  mocks.model.mockResolvedValue(reloaded);
+  noteExternalBuildChange();
+  await loadModel();
+  noteExternalBuildChange();
+  await loadModel();
+  expect(mocks.sync).toHaveBeenCalledTimes(1);
 });
 
 it("reloads the stale Gradle builds after an external change, never one that was not loaded", async () => {

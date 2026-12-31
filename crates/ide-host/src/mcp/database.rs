@@ -78,7 +78,7 @@ fn database_field(source: &DataSource) -> String {
 /// lists them: all, or those matching the Schemas tab's patterns plus the configured one.
 fn databases_in_scope(source: &DataSource, databases: ide_db::Databases) -> Vec<String> {
     let scope = &source.introspection;
-    if source.options.single_database {
+    if source.options.single_database || source.auth == ide_db::DbAuth::Pgpass {
         return vec![databases.current];
     }
     if scope.all_databases {
@@ -115,6 +115,9 @@ async fn target(call: &Call, connection_id: &str, source: &DataSource) -> IdeRes
     };
     if database.contains(':') {
         return Err(IdeError::invalid("database must be a name from list_database_schemas' `databases`"));
+    }
+    if source.auth == ide_db::DbAuth::Pgpass && database != source.database {
+        return Err(IdeError::invalid("Choose the approved PostgreSQL database"));
     }
     let databases = bounded(call, METADATA_TIMEOUT, call.project().db.databases(connection_id))
         .await
@@ -303,12 +306,12 @@ Needs a trusted project; in Restricted Mode the call is refused.",
 fn list_schema_objects() -> Tool {
     Tool::new(
         "list_schema_objects",
-        "Lists a schema's tables, views, materialized views, routines (functions and procedures), packages, sequences
-and other objects, as `{ kind, name }`; table-like objects and routines also carry `comment`, `arguments` and
-`returns` when the database has them.
-Pass `kind` to filter (case-insensitive): `table`, `view`, `materializedView`, `function`, `procedure`, `package`,
-`sequence`, `routine` (functions and procedures), or another object kind the database reports. An unknown kind
-returns an empty list. Needs a trusted project; in Restricted Mode the call is refused.",
+        "Lists a schema's tables, foreign tables, views, materialized views, routines (functions and procedures),
+packages, sequences and other objects, as `{ kind, name }`; table-like objects and routines also carry
+`comment`, `arguments` and `returns` when the database has them.
+Pass `kind` to filter (case-insensitive): `table`, `foreignTable`, `view`, `materializedView`, `function`,
+`procedure`, `package`, `sequence`, `routine` (functions and procedures), or another object kind the database
+reports. An unknown kind returns an empty list. Needs a trusted project; in Restricted Mode the call is refused.",
         |call| async move {
             call.require_trust()?;
             let connection_id = call.str("connectionId")?;
@@ -337,7 +340,8 @@ returns an empty list. Needs a trusted project; in Restricted Mode the call is r
     .param(Param::optional(
         "kind",
         ParamType::String,
-        "Only objects of this kind: table, view, materializedView, function, procedure, package, sequence, routine",
+        "Only objects of this kind: table, foreignTable, view, materializedView, function, procedure, package, \
+         sequence, routine",
     ))
     .param(Param::optional("database", ParamType::String, DATABASE_PARAM))
 }
@@ -347,6 +351,7 @@ fn schema_objects(tables: Vec<ide_db::TableInfo>, objects: SchemaObjects, wanted
     for table in tables {
         let kind = match table.kind {
             DbTableKind::Table => "table",
+            DbTableKind::ForeignTable => "foreignTable",
             DbTableKind::View => "view",
             DbTableKind::MaterializedView => "materializedView",
         };
@@ -401,9 +406,9 @@ fn kind_matches(wanted: Option<&str>, kind: &str) -> bool {
 fn get_database_object_description() -> Tool {
     Tool::new(
         "get_database_object_description",
-        "Describes a table, view or materialized view: columns (type, nullability, default, primary key and comment),
-indexes, foreign keys, triggers and the object's comment, plus the owner, tablespace, access method,
-storage options and partitioning when the database reports them.
+        "Describes a table, foreign table, view or materialized view: columns (type, nullability, default, primary
+key and comment), indexes, foreign keys, triggers and the object's comment, plus the owner, tablespace,
+access method, storage options and partitioning when the database reports them.
 Describing routines, packages and sequences is not supported yet. Needs a trusted project; in
 Restricted Mode the call is refused.",
         |call| async move {
@@ -433,7 +438,7 @@ Restricted Mode the call is refused.",
                 let shown = database.as_deref().or((!configured.is_empty()).then_some(configured.as_str()));
                 let searched = place(shown, &schema);
                 return Err(IdeError::not_found(format!(
-                    "no table, view or materialized view {object_name} in {searched}"
+                    "no table, foreign table, view or materialized view {object_name} in {searched}"
                 )));
             }
             Output::json(json!({
@@ -447,17 +452,17 @@ Restricted Mode the call is refused.",
     )
     .param(Param::required("connectionId", ParamType::String, "Data source id from `list_database_connections`"))
     .param(Param::required("schema", ParamType::String, "Schema name from `list_database_schemas`"))
-    .param(Param::required("objectName", ParamType::String, "Table, view or materialized view name"))
+    .param(Param::required("objectName", ParamType::String, "Table, foreign table, view or materialized view name"))
     .param(Param::optional(
         "kind",
         ParamType::String,
-        "Object kind from `list_schema_objects`; only table, view and materializedView are described",
+        "Object kind from `list_schema_objects`; only table, foreignTable, view and materializedView are described",
     ))
     .param(Param::optional("database", ParamType::String, DATABASE_PARAM))
 }
 
 fn is_table_like_kind(kind: &str) -> bool {
-    ["table", "view", "materializedView"].iter().any(|known| kind.eq_ignore_ascii_case(known))
+    ["table", "foreignTable", "view", "materializedView"].iter().any(|known| kind.eq_ignore_ascii_case(known))
 }
 
 fn schema_object_kind<'a>(objects: &'a SchemaObjects, name: &str) -> Option<&'a str> {
@@ -475,7 +480,8 @@ fn schema_object_kind<'a>(objects: &'a SchemaObjects, name: &str) -> Option<&'a 
 
 fn description_unsupported(kind: &str) -> IdeError {
     IdeError::invalid(format!(
-        "describing a {kind} is not supported yet; this tool describes tables, views and materialized views only"
+        "describing a {kind} is not supported yet; this tool describes tables, foreign tables, views and \
+         materialized views only"
     ))
 }
 
@@ -514,6 +520,7 @@ include the data source URL, host or user.",
 }
 
 async fn execute_query(call: Call) -> IdeResult<Output> {
+    call.require_trust()?;
     let connection_id = call.str("connectionId")?;
     let sql = call.str("sql")?;
     let max_rows = match call.opt_i64("maxRows")? {
@@ -816,6 +823,9 @@ mod tests {
         source.introspection.databases = vec!["svc_?_dev".into()];
         assert_eq!(databases_in_scope(&source, databases()), ["postgres", "svc_a_dev", "svc_b_dev"]);
         source.options.single_database = true;
+        assert_eq!(databases_in_scope(&source, databases()), ["postgres"]);
+        source.options.single_database = false;
+        source.auth = ide_db::DbAuth::Pgpass;
         assert_eq!(databases_in_scope(&source, databases()), ["postgres"]);
     }
 

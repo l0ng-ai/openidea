@@ -46,11 +46,11 @@ import { activateFileTypes } from "./fileTypesRuntime";
 const PATH = "/p/src/notes.txt";
 // Alphabetical, as the popup lists them.
 const LANGS = [
-  { id: "plaintext", name: "Plain Text" },
-  { id: "python", name: "Python" },
-  { id: "typescript", name: "TypeScript" },
-  { id: "typst", name: "Typst" },
-  { id: "my-plugin-lang", name: "Zephyr (plugin)" },
+  { id: "plaintext", name: "Plain Text", extensions: ["txt"] },
+  { id: "python", name: "Python", extensions: [] },
+  { id: "typescript", name: "TypeScript", extensions: [] },
+  { id: "typst", name: "Typst", extensions: [] },
+  { id: "my-plugin-lang", name: "Zephyr (plugin)", extensions: [] },
 ];
 
 let dispose: () => void;
@@ -143,7 +143,7 @@ describe("Override File Type (#7553)", () => {
   });
 
   it("distinguishes languages from plugins with the same display name", async () => {
-    api.languages.mockResolvedValue([...LANGS, { id: "plugin-python", name: "Python" }]);
+    api.languages.mockResolvedValue([...LANGS, { id: "plugin-python", name: "Python", extensions: [] }]);
     languageListChanged();
     const search = await openPopup();
     fireEvent.change(search, { target: { value: "plugin-python" } });

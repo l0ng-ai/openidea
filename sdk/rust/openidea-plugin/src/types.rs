@@ -6,7 +6,7 @@
 pub enum Error {
     /// Not granted; names the capability (`editor.write`).
     Denied(String),
-    /// The document changed since the version the edit was made for.
+    /// The document or file changed since the version the edit was made for.
     Stale,
     NotFound(String),
     Invalid(String),
@@ -18,7 +18,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Denied(c) => write!(f, "permission denied: {c} is not granted"),
-            Self::Stale => f.write_str("the document changed in the meantime"),
+            Self::Stale => f.write_str("the document or file changed in the meantime"),
             Self::NotFound(m) => write!(f, "not found: {m}"),
             Self::Invalid(m) => write!(f, "invalid: {m}"),
             Self::Cancelled => f.write_str("cancelled"),
@@ -461,6 +461,8 @@ pub enum EventKind {
     /// `{path, line, col, settled}` with 0-based UTF-16 positions; `settled`
     /// marks the final position once the caret rests).
     CaretMoved,
+    /// The focused editor entered a different syntax context or language (API 1.27, requires `events`).
+    EditorContextChanged,
     /// Needs `events.input`.
     ActionPerformed,
     VcsChanged,
@@ -515,6 +517,7 @@ impl EventKind {
             Self::FilesChanged => "files-changed",
             Self::EditorFocused => "editor-focused",
             Self::CaretMoved => "caret-moved",
+            Self::EditorContextChanged => "editor-context-changed",
             Self::ActionPerformed => "action-performed",
             Self::VcsChanged => "vcs-changed",
             Self::ProblemsChanged => "problems-changed",

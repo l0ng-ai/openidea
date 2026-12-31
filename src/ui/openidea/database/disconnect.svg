@@ -1,4 +1,4 @@
 <!-- OpenIDEA: deactivate (disconnect a data source) -->
 <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-<path d="M8.5 13.5H3.5C2.95 13.5 2.5 13.05 2.5 12.5V3.5C2.5 2.95 2.95 2.5 3.5 2.5H12.5C13.05 2.5 13.5 2.95 13.5 3.5V8.5" stroke="#DB3B4B"/><path d="M10.5 10.5H12.5V14.5H10.5C9.95 14.5 9.5 14.05 9.5 13.5V11.5C9.5 10.95 9.95 10.5 10.5 10.5Z" stroke="#6C707E"/><path d="M12.5 11.5H14.5M12.5 13.5H14.5M9.5 12.5H8" stroke="#6C707E" stroke-linecap="round"/>
+<path d="M5.5 12.5H3C2.17 12.5 1.5 11.83 1.5 11V3C1.5 2.17 2.17 1.5 3 1.5H11C11.83 1.5 12.5 2.17 12.5 3V7.5" stroke="#DB3B4B"/><path d="M10.5 9.5H12.5V14.5H10.5C9.4 14.5 8.5 13.6 8.5 12.5V11.5C8.5 10.4 9.4 9.5 10.5 9.5Z" stroke="#6C707E"/><path d="M12.5 11H14.5M12.5 13H14.5M8.5 12H7.5" stroke="#6C707E" stroke-linecap="round"/>
 </svg>

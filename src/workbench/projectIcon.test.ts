@@ -1,5 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setCommandsRunElsewhere } from "@/platform/choosePath";
+import { usePlatform } from "@/platform/platformInfo";
 import { disableRemote, enableRemote, forgetRemote, rememberRemote, useRemote } from "@/platform/remote";
 import {
   canChangeProjectIcon,
@@ -41,6 +43,10 @@ function backend(cmd: string, args: Record<string, string>, disk = files): unkno
       return save(args.to!, read(args.from!));
     case "fs_replace_file_bytes":
       return save(args.path!, args.data!);
+    case "fs_entry_kind":
+      if (![...disk.keys()].some((path) => path.startsWith(`${args.path!}\\`)))
+        throw { kind: "notFound", message: "No such folder", data: null };
+      return "dir";
     case "fs_delete":
       disk.delete(args.path!);
       break;
@@ -127,6 +133,52 @@ describe("project icon", () => {
     const plain = renderHook(() => useProjectIcon("/work/plain"));
     await waitFor(() => expect(plain.result.current).toBeNull());
     expect(result.current).toBeNull();
+  });
+
+  describe("of a WSL project that is not open", () => {
+    const location = "wsl://Ubuntu/home/me/app";
+    const share = "\\\\wsl.localhost\\Ubuntu\\home\\me\\app";
+    const previous = usePlatform.getState().os;
+    beforeEach(() => {
+      usePlatform.setState({ os: "windows" });
+      files.set("C:\\pics\\logo.svg", "bG9nbw==");
+    });
+    afterEach(() => {
+      usePlatform.setState({ os: previous });
+      setCommandsRunElsewhere(false);
+    });
+
+    it("is copied to the distribution's share on Windows, and shown at once", async () => {
+      files.set(`${share}\\main.rs`, "");
+      files.set(`${share}\\.openidea\\icon.png`, "b2xk");
+      const { result } = renderHook(() => useProjectIcon(location));
+      expect(canChangeProjectIcon(location)).toBe(true);
+      await act(() => setProjectIcon(location, "C:\\pics\\logo.svg"));
+      expect(result.current).toBe("data:image/svg+xml;base64,bG9nbw==");
+      expect([...files.keys()].filter((path) => path.includes(".openidea"))).toEqual([`${share}\\.openidea\\icon.svg`]);
+    });
+
+    it("is not read from the share by a list, which would start the distribution", async () => {
+      files.set(`${share}\\.openidea\\icon.svg`, "bG9nbw==");
+      const plain = renderHook(() => useProjectIcon("/work/plain"));
+      const { result } = renderHook(() => useProjectIcon(location));
+      await waitFor(() => expect(plain.result.current).toBeNull());
+      expect(result.current).toBeNull();
+    });
+
+    it("does not bring back a project folder that is gone", async () => {
+      await expect(setProjectIcon(location, "C:\\pics\\logo.svg")).rejects.toThrow("No such folder");
+      expect([...files.keys()]).toEqual(["C:\\pics\\logo.svg"]);
+    });
+
+    it("can't be changed off Windows, from a phone, or for other remote projects", () => {
+      expect(canChangeProjectIcon("ssh://host/work/app")).toBe(false);
+      setCommandsRunElsewhere(true);
+      expect(canChangeProjectIcon(location)).toBe(false);
+      setCommandsRunElsewhere(false);
+      usePlatform.setState({ os: "linux" });
+      expect(canChangeProjectIcon(location)).toBe(false);
+    });
   });
 
   describe("of the remote project open in the window", () => {
@@ -249,6 +301,74 @@ describe("project icon", () => {
       await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
       expect(result.current).toBeNull();
       expect(JSON.stringify(localStorage)).not.toContain("example.com");
+    });
+
+    describe("when it is large", () => {
+      const large = "A".repeat(200_000);
+      const small = "data:image/png;base64,c21hbGw=";
+      let decoded: () => void;
+      let damaged = false;
+      const draw = vi.fn();
+      beforeEach(() => {
+        damaged = false;
+        draw.mockClear();
+        vi.stubGlobal(
+          "Image",
+          class {
+            src = "";
+            naturalWidth = 1024;
+            naturalHeight = 512;
+            decode = () =>
+              new Promise<void>((resolve, reject) => {
+                decoded = () => (damaged ? reject(new Error("damaged")) : resolve());
+              });
+          },
+        );
+        vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: draw } as never);
+        vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(small);
+      });
+      afterEach(() => vi.restoreAllMocks());
+
+      /** Its own project per test: what a window knows of an icon outlives the connection. */
+      const open = async (root: string) => {
+        hostFiles.set(`${root}/.openidea/icon.svg`, large);
+        enableRemote({
+          target: { kind: "wsl", distro: "Ubuntu" },
+          root,
+          host: "Ubuntu",
+          os: "linux",
+          commands: COMMANDS,
+        });
+        const { result } = renderHook(() => useProjectIcon(`wsl://Ubuntu${root}`));
+        await waitFor(() => expect(result.current).toBe(`data:image/svg+xml;base64,${large}`));
+        return result;
+      };
+
+      it("is seen at a smaller size, undistorted, while the project is not open", async () => {
+        const result = await open("/home/me/large1");
+        await act(async () => decoded());
+        act(() => disableRemote());
+        expect(result.current).toBe(small);
+        expect(draw).toHaveBeenCalledExactlyOnceWith(expect.anything(), 0, 32, 128, 64);
+      });
+
+      it("leaves the initials when it can't be drawn", async () => {
+        damaged = true;
+        const result = await open("/home/me/large2");
+        await act(async () => decoded());
+        act(() => disableRemote());
+        expect(result.current).toBeNull();
+      });
+
+      it("does not come back when it was reset meanwhile", async () => {
+        const result = await open("/home/me/large3");
+        await waitFor(() => expect(canChangeProjectIcon("wsl://Ubuntu/home/me/large3")).toBe(true));
+        await act(() => setProjectIcon("wsl://Ubuntu/home/me/large3", null));
+        await waitFor(() => expect(result.current).toBeNull());
+        await act(async () => decoded());
+        act(() => disableRemote());
+        expect(result.current).toBeNull();
+      });
     });
 
     it("is kept per host, and forgotten with the recent project", async () => {

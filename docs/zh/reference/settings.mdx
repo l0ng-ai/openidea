@@ -18,6 +18,10 @@ description: "OpenIDEA 的设置保存在哪里、全局文件与项目文件如
 
 每个文件只保存与下层不同的值。表（table）按键逐个合并；而单个值或数组会整个替换下层的值（例如在项目中设置 `files.exclude`，会替换全局的整个列表）。
 
+部署服务器是个例外。OpenIDEA 会同时显示两个文件中 `deployment.servers` 列出的服务器。如果名称或 ID 相同，则优先使用项目服务器。在**设置 › 部署**中取消勾选**仅对此项目可见**，即可将服务器移到全局设置文件中。如果通过 Git 共享项目设置文件，同事拉取更改后将失去这条配置。
+
+添加第一台项目服务器时，OpenIDEA 会将原有的全局默认服务器以 `deployment.defaultServer` 和 `deployment.defaultScope = "global"` 的形式记录在项目设置文件中。你也可以将项目服务器设为默认服务器。没有 `defaultScope` 的文件会保留原来的自动上传目标。旧版本会忽略此键，如果项目有自己的服务器列表，则只显示该列表。
+
 有些设置在项目文件中会被忽略：`mcpServer`、导入的配色方案（`editor.customSchemes`）和 `agents.newTaskApprovals` 只能全局配置。项目信任状态永远不会从设置文件中读取。
 
 项目文件不能放宽编码智能体的权限：`agentSecurity.allowedCommands`、`agents.defaults` 和 `agents.customModels` 只能全局配置；项目中的 `agentSecurity.blockedCommands` 会追加到全局列表中，而不是替换它。项目 `agents.mcpServers` 中的 MCP 服务器会保持关闭，直到你在 **设置 › 智能体 › MCP › 外部服务器** 中将其开启；服务器定义改变后也需要重新开启。
@@ -159,6 +163,8 @@ exclude = ["**/.git", "**/node_modules", "**/target", "**/dist"]
 
 文件自身的条目优先于 `.editorconfig`。文件夹的条目在 `.editorconfig` 未设置 `charset` 时生效，并优先于项目编码；最近的文件夹优先。编码未知或路径在项目之外的条目会被忽略。
 
+非 UTF-8 的 XML 文件按其 `<?xml … encoding="…"?>` 声明的编码读取和保存，除非其字节在该编码中无效；只有文件自身的条目优先于该声明。
+
 ### `[files]`
 
 | 键                       | 默认值                                        | 说明                                                                                                                                                                        |
@@ -169,7 +175,7 @@ exclude = ["**/.git", "**/node_modules", "**/target", "**/dist"]
 | `ignoredNames`           | 内置列表                                      | **忽略文件和文件夹**：在各处都隐藏的名称，例如 `.DS_Store`。                                                                                                                |
 | `customFileTypes`        | 无                                            | 在 **已识别的文件类型** 中添加的文件类型，按 id（以 `custom-` 开头）：`name`、`lineComment`、`blockCommentStart`、`blockCommentEnd`、`keywords`（最多四组）、`ignoreCase`。 |
 | `trimTrailingWhitespace` | `true`                                        | 保存时移除行尾空格。                                                                                                                                                        |
-| `ensureFinalNewline`     | `true`                                        | 保存的文件都以换行符结尾。                                                                                                                                                  |
+| `ensureFinalNewline`     | `false`                                       | 保存的文件都以换行符结尾。                                                                                                                                                  |
 | `localHistoryDays`       | `5`                                           | **本地历史记录保留时长**，按有改动的天数计算。                                                                                                                              |
 | `localHistoryMaxMb`      | `512`                                         | **每个项目的最大本地历史记录大小**，单位 MB。                                                                                                                               |
 
@@ -207,7 +213,7 @@ exclude = ["**/.git", "**/node_modules", "**/target", "**/dist"]
 
 ### `[proxy]`
 
-对应 设置 › 外观与行为 › 系统设置 › HTTP 代理。IDE 自身的下载、更新程序和 HTTP 客户端都会使用；配置手动代理时，IDE 启动的进程会获得 `HTTP_PROXY`、`HTTPS_PROXY` 和 `NO_PROXY` 环境变量。`auto` 模式下，如果 macOS 启用了 PAC 脚本（自动代理配置），这些进程会获得一个遵循该脚本的本地代理地址；进程环境中已指定代理时除外。
+对应 设置 › 外观与行为 › 系统设置 › HTTP 代理。IDE 自身的下载、更新程序和 HTTP 客户端都会使用；配置手动代理时，IDE 启动的进程会获得 `HTTP_PROXY`、`HTTPS_PROXY` 和 `NO_PROXY` 环境变量；运行配置、终端配置文件或项目环境自行设置的同名变量（不区分大小写）会取代 IDE 的。`auto` 模式下，如果 macOS 启用了 PAC 脚本（自动代理配置），这些进程会获得一个遵循该脚本的本地代理地址；进程环境中已指定代理时除外。
 
 | 键                       | 默认值         | 说明                                                                                        |
 | ------------------------ | -------------- | ------------------------------------------------------------------------------------------- |

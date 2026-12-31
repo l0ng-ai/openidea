@@ -16,10 +16,18 @@ import { useMarkdownModes } from "./modes";
 const path = "/p/README.md";
 const ctx: EditorDocContext = { doc: 1, path, language: "markdown", uiMode: null, readOnly: false };
 
+function rangeText(range: AbstractRange): string {
+  if (range instanceof Range) return range.toString();
+  const live = document.createRange();
+  live.setStart(range.startContainer, range.startOffset);
+  live.setEnd(range.endContainer, range.endOffset);
+  return live.toString();
+}
+
 function highlightTexts(name: string): string[] {
-  const registry = (globalThis as unknown as { CSS: { highlights: Map<string, Set<Range>> } }).CSS.highlights;
+  const registry = (globalThis as unknown as { CSS: { highlights: Map<string, Set<AbstractRange>> } }).CSS.highlights;
   const set = registry.get(name);
-  return set ? [...set].map((r) => r.toString()) : [];
+  return set ? [...set].map(rangeText) : [];
 }
 
 const defaultFindOptions: FindOptions = {
@@ -288,10 +296,11 @@ describe("Markdown preview search & selection highlights", () => {
     const paragraph = screen.getByRole("document", { name: "Markdown preview" }).querySelector("p")!;
     paragraph.innerHTML = "new <strong>token</strong>";
     await waitFor(() => {
-      const registry = (globalThis as unknown as { CSS: { highlights: Map<string, Set<Range>> } }).CSS.highlights;
+      const registry = (globalThis as unknown as { CSS: { highlights: Map<string, Set<AbstractRange>> } }).CSS
+        .highlights;
       const current = [...registry.get(FIND_CURRENT_HIGHLIGHT)!][0]!;
       expect(current.startContainer.parentElement?.tagName).toBe("STRONG");
-      expect(current.toString()).toBe("token");
+      expect(rangeText(current)).toBe("token");
     });
   });
 

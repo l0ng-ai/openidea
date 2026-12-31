@@ -1,3 +1,4 @@
+import { syntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { languages } from "@codemirror/language-data";
@@ -9,8 +10,10 @@ import { PYTHON_SINGLE_QUOTED_DOCSTRING_INSPECTION } from "@/platform/inspection
 import type { commands, PythonFacts } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { completedSyntaxState } from "@/test/syntax";
+import { indexedNodes, nodesNamed } from "./pythonNodes";
 import {
   pythonSingleQuotedDocstringExtension,
+  pythonSingleQuotedDocstringInspection,
   singleQuotedDocstringFindings,
   type SingleQuotedDocstringFinding,
 } from "./pythonSingleQuotedDocstring";
@@ -69,6 +72,14 @@ function mount(
 
 function scan(doc: string): SingleQuotedDocstringFinding[] {
   return singleQuotedDocstringFindings(completedSyntaxState(EditorState.create({ doc, extensions: [python] })));
+}
+
+/** `scan` with the shared node index already built, as in the shared syntax-inspection pass. */
+function scanIndexed(doc: string): SingleQuotedDocstringFinding[] {
+  const state = completedSyntaxState(EditorState.create({ doc, extensions: [python] }));
+  const tree = syntaxTree(state)!;
+  nodesNamed(tree, "IfStatement");
+  return singleQuotedDocstringFindings(state, tree);
 }
 
 /** The quote runs and fix of every finding of `doc`. */
@@ -172,6 +183,14 @@ describe("singleQuotedDocstringFindings", () => {
     expect(scan(src)[0]!.literalFrom).toBe(src.indexOf("'x'"));
   });
 
+  it("reports a parenthesized implicit concatenation as one docstring", () => {
+    const doc = "def f():\n    ('a' 'b')\n";
+    const found = scanIndexed(doc);
+    expect(found).toHaveLength(1);
+    expect(found[0]!.fix).toBe('"""ab"""');
+    expect(found[0]!.spans.map((span) => doc.slice(span.from, span.to))).toEqual(["'", "'"]);
+  });
+
   it("joins an implicit concatenation of matching parts", () => {
     expect(summarize("def f():\n    'a' 'b'\n")).toEqual([{ spans: ["'", "'"], fix: '"""ab"""' }]);
     expect(summarize("def f():\n    '''a''' '''b'''\n")).toEqual([{ spans: ["'''", "'''"], fix: '"""ab"""' }]);
@@ -211,6 +230,41 @@ describe("singleQuotedDocstringFindings", () => {
     expect(summarize("def f():\n    '''line one\n    line two'''\n")).toEqual([
       { spans: ["'''", "'''"], fix: '"""line one\n    line two"""' },
     ]);
+  });
+
+  it("skips documents longer than 200 000 characters while scanning at the limit", () => {
+    const doc = "def f():\n    'doc'\n";
+    const atLimit = doc + " ".repeat(200_000 - doc.length);
+    expect(atLimit).toHaveLength(200_000);
+    expect(scan(atLimit)).toHaveLength(1);
+    expect(scan(`${atLimit} `)).toEqual([]);
+    expect(pythonSingleQuotedDocstringInspection.maxLength).toBe(200_000);
+  });
+
+  it("reuses the shared node index without walking the tree again", () => {
+    const state = completedSyntaxState(EditorState.create({ doc: "def f():\n    'x'\n", extensions: [python] }));
+    const tree = syntaxTree(state)!;
+    const spy = vi.spyOn(tree, "iterate");
+    nodesNamed(tree, "IfStatement");
+    expect(singleQuotedDocstringFindings(state, tree)).toHaveLength(1);
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+  });
+
+  it("does not build the shared node index when called on its own", () => {
+    const state = completedSyntaxState(EditorState.create({ doc: "def f():\n    'x'\n", extensions: [python] }));
+    const tree = syntaxTree(state)!;
+    const spy = vi.spyOn(tree, "iterate");
+    expect(singleQuotedDocstringFindings(state, tree)).toHaveLength(1);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(indexedNodes(tree, "String")).toBeUndefined();
+    spy.mockRestore();
+  });
+
+  it("reports a continued docstring once through the shared node index", () => {
+    const found = scanIndexed("def f():\n    'a' 'b'\n");
+    expect(found).toHaveLength(1);
+    expect(found[0]!.fix).toBe('"""ab"""');
   });
 });
 
@@ -366,6 +420,13 @@ def f():
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(ipc.docPythonFacts).not.toHaveBeenCalled();
     expect(diagnosticsFor(PATH)).toEqual([]);
+  });
+
+  it("clears published diagnostics when the document grows past the size limit", async () => {
+    const view = mount("def f():\n    'doc'\n");
+    await reported(2);
+    view.dispatch({ changes: { from: view.state.doc.length, insert: " ".repeat(200_000) } });
+    await vi.waitFor(() => expect(diagnosticsFor(PATH)).toEqual([]), { timeout: 3000 });
   });
 
   it("applies only to writable Python documents", () => {

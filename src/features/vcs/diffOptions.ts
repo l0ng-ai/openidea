@@ -316,6 +316,24 @@ export function transferChunk(
   return { from, to, insert: linesContent(src, srcFrom, srcTo) };
 }
 
+/** Whether both sides of the change have lines: one can then be added below the other. */
+export const isAppendable = (chunk: Chunk) => chunk.fromA < chunk.toA && chunk.fromB < chunk.toB;
+
+/**
+ * The change that puts a chunk's lines from `source` after the other side's (IDEA's Append),
+ * in the destination's coordinates; null unless `isAppendable`.
+ */
+export function appendedChunk(chunk: Chunk, source: "a" | "b", src: Text, dst: Text) {
+  if (!isAppendable(chunk)) return null;
+  const [from, to, end] = source === "a" ? [chunk.fromA, chunk.toA, chunk.toB] : [chunk.fromB, chunk.toB, chunk.toA];
+  // A side ends one past its last line, even at the end of the document.
+  const text = src.sliceString(from, to - 1);
+  const last = dst.lineAt(end - 1);
+  // The empty line after a final line break stays the last one.
+  if (last.number === dst.lines && last.length === 0) return { from: last.from, insert: text + "\n" };
+  return { from: end - 1, insert: "\n" + text };
+}
+
 /** `transferChunk` for chunks not built from line fragments. */
 function transferByOffsets(chunk: Chunk, source: "a" | "b", src: Text, dst: Text) {
   const [srcFrom, srcTo, dstFrom, dstTo] =

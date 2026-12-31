@@ -38,6 +38,8 @@ export interface TableEditorHandle {
   dirty: boolean;
   submit(): void;
   revert(): void;
+  /** Shows the statements Submit would run. */
+  preview(): void;
   showColumns(): void;
   /** Focuses the WHERE or ORDER BY field with its text selected; absent on editors without them. */
   editFilter?(kind: "where" | "order"): void;

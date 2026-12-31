@@ -13,6 +13,7 @@ import {
   countMatches,
   findResultLines,
   excludeCurrent,
+  findChangedRanges,
   findExcluded,
   isExcluded,
   toggleFindExcluded,
@@ -120,6 +121,83 @@ describe("find backgrounds", () => {
   });
 });
 
+describe("find highlights on selection moves", () => {
+  const matchEls = (v: EditorView) => [...v.contentDOM.querySelectorAll(".cm-openidea-findMatch")];
+  const currentEls = (v: EditorView) => [...v.contentDOM.querySelectorAll(".cm-openidea-findMatch-current")];
+
+  it("marks the selected match current, moves it, and clears it off a match without rescanning", () => {
+    const v = make("foo foo foo", { search: "foo" });
+    v.dispatch({ effects: setFindOpen.of(true) });
+    expect(matchEls(v)).toHaveLength(3);
+    expect(currentEls(v)).toHaveLength(0);
+
+    const query = getSearchQuery(v.state);
+    const cursor = vi.spyOn(query, "getCursor");
+    v.dispatch({ selection: EditorSelection.single(0, 3) });
+    expect(currentEls(v).map((el) => el.textContent)).toEqual(["foo"]);
+    expect(matchEls(v)).toHaveLength(3);
+    v.dispatch({ selection: EditorSelection.single(4, 7) });
+    expect(matchEls(v).map((el) => el.classList.contains("cm-openidea-findMatch-current"))).toEqual([
+      false,
+      true,
+      false,
+    ]);
+    v.dispatch({ selection: EditorSelection.single(1, 2) });
+    expect(currentEls(v)).toHaveLength(0);
+    expect(matchEls(v)).toHaveLength(3);
+    expect(cursor).not.toHaveBeenCalled();
+  });
+
+  it("rescans whole-word highlights when the selection moves into other word characters", () => {
+    const wordChars = EditorState.languageData.of((_state, pos) => [{ wordChars: pos < 3 ? "$" : "" }]);
+    const v = new EditorView({
+      parent: document.body,
+      state: EditorState.create({ doc: "a$b", extensions: [wordChars, findExtension()] }),
+    });
+    views.push(v);
+    v.dispatch({
+      effects: [
+        setSearchQuery.of(
+          makeQuery({ search: "$", caseSensitive: false, wholeWord: true, regexp: false, replace: "" }),
+        ),
+        setFindOpen.of(true),
+      ],
+    });
+    expect(v.contentDOM.querySelector(".cm-openidea-findMatch")).toBeNull();
+    const query = getSearchQuery(v.state);
+    const cursor = vi.spyOn(query, "getCursor");
+    v.dispatch({ selection: EditorSelection.cursor(3) });
+    expect(cursor).toHaveBeenCalled();
+    expect(v.contentDOM.querySelector(".cm-openidea-findMatch")?.textContent).toBe("$");
+  });
+
+  it("rescans on document, scope, exclusion, query and find-open changes", () => {
+    const v = make("foo foo foo", { search: "foo" });
+    v.dispatch({ effects: setFindOpen.of(true) });
+    const query = getSearchQuery(v.state);
+    const cursor = vi.spyOn(query, "getCursor");
+    v.dispatch({ changes: { from: 0, insert: "x" } });
+    expect(cursor).toHaveBeenCalled();
+    cursor.mockClear();
+    v.dispatch({ effects: setFindScope.of({ from: 0, to: 4 }) });
+    expect(cursor).toHaveBeenCalled();
+    cursor.mockClear();
+    v.dispatch({ effects: toggleFindExcluded.of({ from: 0, to: 3 }) });
+    expect(cursor).toHaveBeenCalled();
+    cursor.mockClear();
+    const next = makeQuery({ search: "foo", caseSensitive: false, wholeWord: false, regexp: false, replace: "" });
+    const nextCursor = vi.spyOn(next, "getCursor");
+    v.dispatch({ effects: setSearchQuery.of(next) });
+    expect(nextCursor).toHaveBeenCalled();
+    nextCursor.mockClear();
+    v.dispatch({ effects: setFindOpen.of(false) });
+    expect(v.contentDOM.querySelector(".cm-openidea-findMatch")).toBeNull();
+    expect(nextCursor).not.toHaveBeenCalled();
+    v.dispatch({ effects: setFindOpen.of(true) });
+    expect(nextCursor).toHaveBeenCalled();
+  });
+});
+
 describe("without a usable query", () => {
   it("next, previous and replace do nothing instead of opening CodeMirror's search panel", () => {
     for (const o of [{ search: "" }, { search: "(", regexp: true }]) {
@@ -194,6 +272,123 @@ describe("whole-file regex navigation", () => {
     v.dispatch({ selection: EditorSelection.range(3, 6) });
     expect(findPrevious(v)).toBe(true);
     expect(sel(v)).toEqual([7, 10]);
+  });
+});
+
+describe("match counting cache", () => {
+  it("reuses starts across selection moves and recomputes the current match", () => {
+    const v = make("foo foo foo", { search: "foo" });
+    const first = countMatches(v.state);
+    expect(first).toEqual({ total: 3, current: 0, capped: false, starts: [0, 4, 8] });
+    v.dispatch({ selection: EditorSelection.single(0, 3) });
+    const second = countMatches(v.state);
+    expect(second.starts).toBe(first.starts);
+    expect(second.current).toBe(1);
+    v.dispatch({ selection: EditorSelection.single(4, 7) });
+    const third = countMatches(v.state);
+    expect(third.starts).toBe(first.starts);
+    expect(third.current).toBe(2);
+    v.dispatch({ selection: EditorSelection.single(1, 2) });
+    const fourth = countMatches(v.state);
+    expect(fourth.starts).toBe(first.starts);
+    expect(fourth.current).toBe(0);
+    expect(first.current).toBe(0);
+  });
+
+  it("verifies the match end for zero-width matches", () => {
+    const v = make("a\nb\nc", { search: "^", regexp: true });
+    const first = countMatches(v.state);
+    expect(first.starts).toEqual([0, 2, 4]);
+    expect(first.current).toBe(1);
+    v.dispatch({ selection: EditorSelection.cursor(2) });
+    const at = countMatches(v.state);
+    expect(at.starts).toBe(first.starts);
+    expect(at.current).toBe(2);
+    v.dispatch({ selection: EditorSelection.single(2, 3) });
+    const range = countMatches(v.state);
+    expect(range.starts).toBe(first.starts);
+    expect(range.current).toBe(0);
+    v.dispatch({ selection: EditorSelection.cursor(1) });
+    const off = countMatches(v.state);
+    expect(off.starts).toBe(first.starts);
+    expect(off.current).toBe(0);
+  });
+
+  it("invalidates on document edits, exclusions, scope, query and budget changes", () => {
+    const base = { search: "foo", caseSensitive: false, wholeWord: false, regexp: false, replace: "" };
+    const v = make("foo foo foo", base);
+    const first = countMatches(v.state);
+    v.dispatch({ changes: { from: 0, insert: "x" } });
+    const edited = countMatches(v.state);
+    expect(edited.starts).not.toBe(first.starts);
+    expect(edited.starts).toEqual([1, 5, 9]);
+    v.dispatch({ effects: toggleFindExcluded.of({ from: 1, to: 4 }) });
+    const excluded = countMatches(v.state);
+    expect(excluded.starts).not.toBe(edited.starts);
+    expect(excluded.starts).toEqual([5, 9]);
+    v.dispatch({ effects: setFindScope.of({ from: 5, to: 12 }) });
+    const scoped = countMatches(v.state);
+    expect(scoped.starts).not.toBe(excluded.starts);
+    expect(scoped.starts).toEqual([5, 9]);
+    v.dispatch({ effects: setSearchQuery.of(makeQuery({ ...base, search: "o" })) });
+    const requery = countMatches(v.state);
+    expect(requery.starts).not.toBe(scoped.starts);
+    expect(requery.starts).toEqual([6, 7, 10, 11]);
+    const budget = countMatches(v.state, 1000);
+    expect(budget.starts).not.toBe(requery.starts);
+    expect(budget.starts).toEqual(requery.starts);
+    expect(countMatches(v.state).starts).toBe(requery.starts);
+  });
+
+  it("invalidates when the selection moves into other word characters", () => {
+    const wordChars = EditorState.languageData.of((_state, pos) => [{ wordChars: pos < 3 ? "$" : "" }]);
+    const v = new EditorView({
+      parent: document.body,
+      state: EditorState.create({ doc: "a$b", extensions: [wordChars, findExtension()] }),
+    });
+    views.push(v);
+    v.dispatch({
+      effects: setSearchQuery.of(
+        makeQuery({ search: "$", caseSensitive: false, wholeWord: true, regexp: false, replace: "" }),
+      ),
+    });
+    const first = countMatches(v.state);
+    expect(first.total).toBe(0);
+    v.dispatch({ selection: EditorSelection.cursor(3) });
+    const second = countMatches(v.state);
+    expect(second.starts).not.toBe(first.starts);
+    expect(second.total).toBe(1);
+    expect(second.starts).toEqual([1]);
+  });
+
+  it("does not cache Search In Changes counts and sees changed ranges", () => {
+    let ranges: { from: number; to: number }[] = [{ from: 0, to: 3 }];
+    const v = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc: "foo foo",
+        extensions: [findChangedRanges.of(() => ranges), findExtension()],
+      }),
+    });
+    views.push(v);
+    v.dispatch({
+      effects: setSearchQuery.of(
+        makeQuery({
+          search: "foo",
+          caseSensitive: false,
+          wholeWord: false,
+          regexp: false,
+          replace: "",
+          inChanges: true,
+        }),
+      ),
+    });
+    const first = countMatches(v.state);
+    expect(first.starts).toEqual([0]);
+    ranges = [{ from: 4, to: 7 }];
+    const second = countMatches(v.state);
+    expect(second.starts).toEqual([4]);
+    expect(second.starts).not.toBe(first.starts);
   });
 });
 
@@ -413,6 +608,8 @@ describe("find in selection", () => {
 });
 
 describe("replacement preview", () => {
+  const previewOf = (v: EditorView) => v.dom.querySelector('[aria-label="Replacement preview"]')?.textContent;
+
   it("uses the scoped match, hides excluded matches, and respects the editor becoming read-only", () => {
     const line = "unposted:\n";
     const v = make(
@@ -433,6 +630,124 @@ describe("replacement preview", () => {
 
     v.dispatch({ effects: StateEffect.appendConfig.of(EditorState.readOnly.of(true)) });
     expect(preview()).toBeUndefined();
+  });
+
+  it("keeps grouped preserve-case previews across selection moves", () => {
+    const v = make("Foo Bar\nbaz qux", { search: "(\\w+) (\\w+)", regexp: true, replace: "copy:$2" });
+    v.dispatch({ effects: setReplacePreview.of(true) });
+    v.dispatch({ selection: EditorSelection.single(0, 7) });
+    expect(previewOf(v)).toBe("Copy:Bar");
+    const query = getSearchQuery(v.state);
+    const cursor = vi.spyOn(query, "getCursor");
+    v.dispatch({ selection: EditorSelection.single(8, 15) });
+    expect(previewOf(v)).toBe("copy:qux");
+    expect(cursor).not.toHaveBeenCalled();
+  });
+
+  it("keeps origin-sensitive regex previews when Preserve Case is off", () => {
+    const v = make("aaaa", { search: "(aa)", regexp: true, replace: "X$0" });
+    v.dispatch({ effects: setReplacePreview.of(false) });
+    v.dispatch({ selection: EditorSelection.single(0, 2) });
+    expect(previewOf(v)).toBe("Xaa");
+    v.dispatch({ selection: EditorSelection.single(1, 3) });
+    expect(previewOf(v)).toBe("Xaa");
+  });
+
+  it("keeps zero-width matches in the preview checkpoint", () => {
+    const v = make("a\nb\nc", { search: "b|^", regexp: true, replace: "X$0" });
+    v.dispatch({ effects: setReplacePreview.of(true) });
+    v.dispatch({ selection: EditorSelection.single(2, 3) });
+    expect(previewOf(v)).toBe("xb");
+    v.dispatch({ selection: EditorSelection.single(0, 1) });
+    expect(previewOf(v)).toBeUndefined();
+    v.dispatch({ selection: EditorSelection.single(2, 3) });
+    expect(previewOf(v)).toBe("xb");
+  });
+
+  it("invalidates the preview checkpoint on exclusions, scope changes and edits", () => {
+    const options = { search: "(foo)", regexp: true, replace: "bar$1" };
+    const excluded = make("Foo foo Foo", options);
+    excluded.dispatch({ effects: setReplacePreview.of(true) });
+    excluded.dispatch({ selection: EditorSelection.single(0, 3) });
+    expect(previewOf(excluded)).toBe("BarFoo");
+    excluded.dispatch({ effects: toggleFindExcluded.of({ from: 0, to: 3 }) });
+    expect(previewOf(excluded)).toBeUndefined();
+    excluded.dispatch({ effects: toggleFindExcluded.of({ from: 0, to: 3 }) });
+    expect(previewOf(excluded)).toBe("BarFoo");
+
+    const scoped = make("Foo foo Foo", options, { from: 4, to: 7 });
+    scoped.dispatch({ effects: setReplacePreview.of(true) });
+    scoped.dispatch({ selection: EditorSelection.single(4, 7) });
+    expect(previewOf(scoped)).toBe("barfoo");
+    const scopedQuery = getSearchQuery(scoped.state);
+    const scopedCursor = vi.spyOn(scopedQuery, "getCursor");
+    scoped.dispatch({ effects: setFindScope.of({ from: 0, to: 7 }) });
+    expect(scopedCursor).toHaveBeenCalledTimes(1);
+    expect(previewOf(scoped)).toBe("barfoo");
+
+    const edited = make("Foo foo Foo", options);
+    edited.dispatch({ effects: setReplacePreview.of(true) });
+    edited.dispatch({ selection: EditorSelection.single(0, 3) });
+    expect(previewOf(edited)).toBe("BarFoo");
+    const editedQuery = getSearchQuery(edited.state);
+    const editedCursor = vi.spyOn(editedQuery, "getCursor");
+    edited.dispatch({ changes: { from: 11, insert: "!" } });
+    expect(editedCursor).toHaveBeenCalledTimes(1);
+    expect(previewOf(edited)).toBe("BarFoo");
+  });
+
+  it("re-checks whole-word previews when the selection moves into other word characters", () => {
+    const wordChars = EditorState.languageData.of((_state, pos) => [{ wordChars: pos < 2 ? "$" : "" }]);
+    const v = new EditorView({
+      parent: document.body,
+      state: EditorState.create({ doc: "a$b", extensions: [wordChars, findExtension()] }),
+    });
+    views.push(v);
+    v.dispatch({
+      effects: [
+        setSearchQuery.of(
+          makeQuery({ search: "\\$", caseSensitive: false, wholeWord: true, regexp: true, replace: "<$0>" }),
+        ),
+        setReplacePreview.of(true),
+      ],
+    });
+    // The "$" match is selected backwards so the main head (where wordChars is read) is still before 2.
+    v.dispatch({ selection: EditorSelection.single(2, 1) });
+    expect(previewOf(v)).toBeUndefined();
+    v.dispatch({ selection: EditorSelection.single(1, 2) });
+    expect(previewOf(v)).toBe("<$>");
+  });
+
+  it("does not checkpoint preview scans for Search In Changes", () => {
+    let ranges: { from: number; to: number }[] = [{ from: 0, to: 3 }];
+    const v = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc: "foo foo",
+        extensions: [findChangedRanges.of(() => ranges), findExtension()],
+      }),
+    });
+    views.push(v);
+    v.dispatch({
+      effects: [
+        setSearchQuery.of(
+          makeQuery({
+            search: "(foo)",
+            caseSensitive: false,
+            wholeWord: false,
+            regexp: true,
+            replace: "$1",
+            inChanges: true,
+          }),
+        ),
+        setReplacePreview.of(true),
+      ],
+      selection: EditorSelection.single(0, 3),
+    });
+    expect(previewOf(v)).toBe("foo");
+    ranges = [{ from: 4, to: 7 }];
+    v.dispatch({ effects: setReplacePreview.of(true) });
+    expect(previewOf(v)).toBeUndefined();
   });
 });
 
@@ -658,6 +973,36 @@ describe("search context, exclude and preserve case", () => {
     replaceNext(w, true);
     expect(w.state.doc.toString()).toBe("Bar foo");
     expect(sel(w)).toEqual([4, 7]);
+  });
+
+  it("does not cache context-filtered counts or previews", () => {
+    const counts = makeCode({ context: "inComments" });
+    const a = countMatches(counts.state);
+    const b = countMatches(counts.state);
+    expect(a.starts).toEqual([14]);
+    expect(b.starts).toEqual([14]);
+    expect(b.starts).not.toBe(a.starts);
+
+    const v = makeCode({ regexp: true, search: "(foo)", context: "inComments", replace: "$1" });
+    const preview = () => v.dom.querySelector('[aria-label="Replacement preview"]')?.textContent;
+    v.dispatch({ effects: setReplacePreview.of(true) });
+    const query = getSearchQuery(v.state);
+    const cursor = vi.spyOn(query, "getCursor");
+    v.dispatch({ selection: EditorSelection.single(14, 17) });
+    expect(preview()).toBe("foo");
+    expect(cursor).toHaveBeenCalledTimes(1);
+    v.dispatch({ selection: EditorSelection.single(18, 21) });
+    expect(preview()).toBeUndefined();
+    expect(cursor).toHaveBeenCalledTimes(2);
+  });
+
+  it("rescans context-filtered highlights on selection moves", () => {
+    const v = makeCode({ context: "inComments" });
+    v.dispatch({ effects: setFindOpen.of(true) });
+    const query = getSearchQuery(v.state);
+    const cursor = vi.spyOn(query, "getCursor");
+    v.dispatch({ selection: EditorSelection.single(14, 17) });
+    expect(cursor).toHaveBeenCalled();
   });
 });
 

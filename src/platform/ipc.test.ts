@@ -2,7 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { IdeEvent } from "@/bindings";
 import { emitLocalIdeEvent, ideEventsReady, IpcError, isErrorKind, onIdeEvent, type IdeError } from "./ipc";
 
-type Listener = (e: { payload: IdeEvent }) => void;
+type Listener = (e: { payload: IdeEvent | IdeEvent[] }) => void;
 const backend = vi.hoisted(() => ({ listener: null as Listener | null }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({
@@ -26,7 +26,7 @@ describe("IDE event dispatch", () => {
     vi.restoreAllMocks();
   });
 
-  const fromBackend = (e: IdeEvent) => backend.listener!({ payload: e });
+  const fromBackend = (e: IdeEvent | IdeEvent[]) => backend.listener!({ payload: e });
 
   it.each([
     ["from the backend", fromBackend],
@@ -58,6 +58,17 @@ describe("IDE event dispatch", () => {
     off();
     emitLocalIdeEvent(event);
     expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it("dispatches each event of a batched array payload in arrival order", () => {
+    const calls: string[] = [];
+    const pathOf = (e: IdeEvent) => (e as { paths: string[] }).paths[0]!;
+    offs.push(
+      onIdeEvent("fsChanged", (e) => calls.push(pathOf(e))),
+      onIdeEvent("*", () => calls.push("any")),
+    );
+    fromBackend([event, { ...event, paths: ["/p/b.ts"] } as unknown as IdeEvent]);
+    expect(calls).toEqual(["/p/a.ts", "any", "/p/b.ts", "any"]);
   });
 });
 

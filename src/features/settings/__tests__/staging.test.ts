@@ -463,3 +463,111 @@ describe("reopening Settings", () => {
     expect(useSettingsDialog.getState().pageId).toBe(DEFAULT_PAGE);
   });
 });
+
+describe("deployment scope changes", () => {
+  const a = { id: "a", name: "Global" };
+  const b = { id: "b", name: "Project" };
+
+  beforeEach(() => {
+    useProject.setState({
+      settings: { deployment: { servers: [b, a], project: { serverCount: 1, groups: [] } } } as Settings,
+    });
+    openSettings("build.deployment", { globalBase: validateSettings({ deployment: { servers: [a] } }) });
+  });
+
+  it("keeps inherited servers out of project edits and writes the destination before removing the source", async () => {
+    const { base } = useSettingsDialog.getState();
+    expect(base.deployment.servers.map((s) => s.id)).toEqual(["b"]);
+    stage("build.deployment", "global", "deployment.servers", []);
+    stage("build.deployment", "project", "deployment.servers", [b, a]);
+    const { deps, set } = fakeBackend("deployment.servers");
+    expect(await applySettings(deps)).toBe(false);
+    expect(set.mock.calls).toEqual([["project", "deployment.servers", JSON.stringify([b, a])]]);
+  });
+
+  it.each([0, 1])("does not overwrite a server added to list %i while Settings was open", async (changed) => {
+    stage("build.deployment", "global", "deployment.servers", []);
+    stage("build.deployment", "project", "deployment.servers", [b, a]);
+    const { deps, set } = fakeBackend();
+    const { base, globalBase } = useSettingsDialog.getState();
+    const fresh = structuredClone([globalBase.deployment, base.deployment]);
+    fresh[changed]!.servers.push(...fresh[changed]!.servers);
+    expect(await applySettings({ ...deps, deploymentLayers: async () => fresh })).toBe(false);
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it.each(["servers", "groups"])("refuses to add %s after the inherited default changed", async (key) => {
+    const deployment = { servers: [a], defaultServer: "a" };
+    useProject.setState({
+      settings: { deployment: { ...deployment, project: { serverCount: 0, groups: [] } } } as Settings,
+    });
+    openSettings("build.deployment", { globalBase: validateSettings({ deployment }) });
+    stage("build.deployment", "project", `deployment.${key}`, [b]);
+    stage("build.deployment", "project", "deployment.defaultScope", "global");
+    const { deps, set } = fakeBackend();
+    const { base, globalBase } = useSettingsDialog.getState();
+    const disk = {
+      deploymentLayers: async () => [globalBase, base].map((s) => ({ ...s.deployment, defaultServer: "" })),
+    };
+    expect(await applySettings({ ...deps, ...disk })).toBe(false);
+    expect(set).not.toHaveBeenCalled();
+    expect(useSettingsDialog.getState().error).toContain("Reopen Settings");
+  });
+
+  it("ignores an automatic upload mode changed elsewhere, and re-reads the files when a target changed", async () => {
+    stage("build.deployment", "project", "deployment.servers", [{ ...b, name: "Renamed" }]);
+    const { base, globalBase } = useSettingsDialog.getState();
+    const { deps, set } = fakeBackend();
+    stage("editor.general", "project", "editor.tabSize", 6);
+    const reload = vi.fn(async () => useProject.setState({ settings: { deployment: { servers: [] } } as Settings }));
+    const disk = (patch: object) => async () => [globalBase.deployment, { ...base.deployment, ...patch }];
+    expect(await applySettings({ ...deps, reload, deploymentLayers: disk({ defaultServer: "a" }) })).toBe(false);
+    expect(set).not.toHaveBeenCalled();
+    expect(reload).toHaveBeenCalledOnce();
+    const dialog = useSettingsDialog.getState();
+    expect(dialog.error).toContain("Reopen Settings");
+    expect(stagedValue(dialog, "project", "editor.tabSize")).toBe(6);
+    expect(await applySettings({ ...deps, deploymentLayers: disk({ autoUpload: "always" }) })).toBe(true);
+  });
+
+  it("keeps uploads off when a rename reveals a hidden global default", async () => {
+    const global = { servers: [a], defaultServer: "a" };
+    const deployment = {
+      servers: [{ ...b, name: a.name }],
+      defaultServer: "",
+      defaultScope: "global",
+      project: { serverCount: 1, groups: [], defaultServer: "a" },
+    };
+    useProject.setState({ settings: { deployment } as Settings });
+    openSettings("build.deployment", { globalBase: validateSettings({ deployment: global }) });
+    stage("build.deployment", "project", "deployment.servers", [b]);
+    const { deps, set } = fakeBackend();
+    expect(await applySettings(deps)).toBe(true);
+    expect(set.mock.calls[0]).toEqual(["project", "deployment.defaultServer", '""']);
+  });
+
+  it("removes the last project list and pins the inherited target before the old default can return", async () => {
+    stage("build.deployment", "global", "deployment.servers", [a, b]);
+    stage("build.deployment", "project", "deployment.servers", []);
+    const { deps, set } = fakeBackend();
+    expect(await applySettings(deps)).toBe(true);
+    expect(set).toHaveBeenCalledWith("project", "deployment.servers", "null");
+    expect(set).toHaveBeenCalledWith("project", "deployment.defaultServer", '""');
+  });
+
+  it("keeps both servers on disk if the middle write of a swap fails", async () => {
+    stage("build.deployment", "global", "deployment.servers", [b]);
+    stage("build.deployment", "project", "deployment.servers", [a]);
+    const { deps } = fakeBackend();
+    const disk = { global: [a], project: [b] };
+    deps.set = vi.fn(async (scope: string, _key: string, json: string) => {
+      if (scope === "global") throw new Error("read-only");
+      disk.project = JSON.parse(json);
+      return useProject.getState().settings as Settings;
+    });
+    expect(await applySettings(deps)).toBe(false);
+    expect(disk.project.map((s) => s.id)).toEqual(["a", "b"]);
+    expect(disk.global).toEqual([a]);
+    closeSettings();
+  });
+});

@@ -7,7 +7,6 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
-import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
 import { call, commands, isTauri, type OutlineItem } from "@/platform/ipc";
 import { isMacHost } from "@/platform/keymap";
@@ -38,22 +37,11 @@ import {
   type NavChildMatch,
   type NavSegment,
 } from "./navBar";
+import { revealNavFolder, useNavBarPopup } from "./navBarState";
 import styles from "./NavBarPopup.module.css";
 import { tx } from "@/platform/i18n";
 
-export const useNavBarPopup = create<{ open: boolean; seq: number }>(() => ({ open: false, seq: 0 }));
-
-export function openNavBarPopup() {
-  useNavBarPopup.setState((s) => ({ open: true, seq: s.seq + 1 }));
-}
-
 const close = () => useNavBarPopup.setState({ open: false });
-
-export function revealNavFolder(path: string, closePopup: () => void) {
-  closePopup();
-  // Let the popup restore focus before the Project view takes it.
-  setTimeout(() => void executeAction("navigate.selectInProjectView", path), 0);
-}
 
 export function NavBarPopup() {
   const open = useNavBarPopup((s) => s.open);

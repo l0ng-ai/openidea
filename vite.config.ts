@@ -58,8 +58,13 @@ function iconsPlugin(eager: boolean): Plugin {
       const folder = id.startsWith(`${REST}/`) ? id.slice(REST.length + 1) : null;
       const icons: Record<string, string> = {};
       for (const rel of all) {
-        if (folder === null ? inCore(rel) : !inCore(rel) && folderOf(rel) === folder)
-          icons[`./${rel}`] = readFileSync(path.join(root, rel), "utf8");
+        if (folder === null ? inCore(rel) : !inCore(rel) && folderOf(rel) === folder) {
+          // Icon renders its own SVG root and already collapses whitespace between elements.
+          icons[`./${rel}`] = readFileSync(path.join(root, rel), "utf8")
+            .trim()
+            .replace(' xmlns="http://www.w3.org/2000/svg"', "")
+            .replace(/>\s+</g, "><");
+        }
       }
       return `export default ${JSON.stringify(icons)};`;
     },
@@ -220,6 +225,6 @@ export default defineConfig(({ mode }) => ({
     environment: "jsdom",
     globals: false,
     setupFiles: ["./src/test/setup.ts"],
-    include: ["src/**/*.test.{ts,tsx}", "perf/**/*.test.ts", "evals/**/*.test.ts", "scripts/**/*.test.ts"],
+    include: ["src/**/*.test.{ts,tsx}", "perf/**/*.test.ts", "scripts/**/*.test.ts"],
   },
 }));

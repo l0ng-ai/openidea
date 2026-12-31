@@ -488,7 +488,7 @@ export async function fetchUsages(
   const overridden = overriddenMethods(c.path, c.doc, { line: c.line, col: c.col });
   try {
     const refs = await lspRequest(() =>
-      commands.lspReferences(request, c.doc, { line: c.line, col: c.col }, false, true, libraries, channel),
+      commands.lspReferences(request, c.doc, { line: c.line, col: c.col }, false, true, libraries, false, channel),
     ).finally(() => {
       settled = true;
       // Partial results that come later are dropped; an older remote server's channel may keep this callback (and the cache).
@@ -500,7 +500,7 @@ export async function fetchUsages(
     librariesSearched = refs.librariesSearched;
     if (refs.incomplete) note = incompleteNote(refs.incomplete, c.word);
     const inherited = await overriddenReferences(await overridden, (doc, at) =>
-      lspRequest(() => commands.lspReferences(request, doc, at, false, true, libraries, new Channel())),
+      lspRequest(() => commands.lspReferences(request, doc, at, false, true, libraries, false, new Channel())),
     );
     for (const r of inherited) {
       locs = locs.concat(r.locations);

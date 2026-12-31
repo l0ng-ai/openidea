@@ -111,6 +111,21 @@ for (const fragment of [false, true]) {
     const title = `Clipboard ↔ estimate.ts${fragment ? " (selection)" : ""}`;
     await expect(tabs.getByRole("tab", { name: title, exact: true })).toBeVisible();
 
+    // With ⌘ held the arrow appends the lines to the other side, and shows it.
+    const appendIcon = applyLeft.locator("[data-icon='diff-arrow-left-down']");
+    await applyLeft.hover();
+    await expect(appendIcon).toHaveCount(0);
+    await page.keyboard.down("Meta");
+    await expect(appendIcon).toBeVisible();
+    await applyLeft.dblclick();
+    await page.keyboard.up("Meta");
+    const lines = sides.first().locator(".cm-line");
+    await expect(lines.nth(0)).toHaveText("const estimate = 3;");
+    await expect(lines.nth(1)).toHaveText("const estimate = 4;");
+    await expect(sides.last()).not.toContainText("const estimate = 3;");
+    await sides.first().press("Meta+z");
+    await expect(sides.first()).not.toContainText("const estimate = 4;");
+
     if (fragment) {
       await applyLeft.click();
       await expect(sides.first()).toContainText("const estimate = 4;");

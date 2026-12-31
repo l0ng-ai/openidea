@@ -1427,7 +1427,7 @@ describe("project producers", () => {
 
   it("django: tests.py, TestCase classes and test packages run through manage.py test", () => {
     const django = [
-      cfg({ id: "django:runserver", kind: "python", command: ".venv/bin/python", args: ["manage.py", "runserver"] }),
+      cfg({ id: "django:runserver", kind: "django", command: ".venv/bin/python", args: ["manage.py", "runserver"] }),
       cfg({
         id: "django:test",
         kind: "django-test",
@@ -1721,6 +1721,10 @@ describe("project producers", () => {
       produceDirectory({ path: `${ROOT}/services/api/src/test/java/com/acme`, root: ROOT, configs: gradle })!.config!
         .args,
     ).toEqual([":services:api:test", "--tests", "com.acme.*"]);
+    const maven = [cfg({ id: "maven:test", kind: "maven", command: "mvn", args: ["test"], isTest: true })];
+    expect(
+      produceDirectory({ path: `${ROOT}/src/test/java/com/acme`, root: ROOT, configs: maven })!.config,
+    ).toMatchObject({ name: "Tests in 'com.acme'", args: expect.arrayContaining(["-Dtest=com/acme/**/*"]) });
     expect(produceDirectory({ path: `${ROOT}/src/main`, root: ROOT, configs })).toBeNull();
     expect(produceDirectory({ path: ROOT, root: ROOT, configs })).toBeNull();
   });

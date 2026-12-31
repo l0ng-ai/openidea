@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use ide_jvm_attach::{
     AttachError, HeapDumpReply, LISTENER_START_TIMEOUT, THREAD_DUMP_TIMEOUT, agent_properties, ensure_listener,
     find_jvm_by_jdwp_port, has_listener, heap_dump, heap_dump_command, histogram_safe_while_suspended, is_hotspot,
-    java_version_of, jcmd, jdwp_port, parse_class_histogram, parse_heap_dump_reply, parse_release, process_table,
-    select_run_jvm, temp_dir, thread_dump_json, thread_print, vm_flags,
+    java_version_of, jcmd, jdwp_port, parse_class_histogram, parse_heap_dump_reply, parse_release, process_start,
+    process_table, select_run_jvm, temp_dir, thread_dump_json, thread_print, vm_flags,
 };
 
 /// Two threads that each hold one monitor and wait for the other's after 200 ms.
@@ -403,7 +403,7 @@ fn thread_print_reports_a_deadlock() {
     // The run's JVM is found through the real process table, as the dump action does.
     let table = process_table();
     assert!(table.iter().any(|entry| entry.pid == pid && entry.command.contains("Deadlock")));
-    assert_eq!(select_run_jvm(&table, pid, None, is_hotspot), Some(pid));
+    assert_eq!(select_run_jvm(&table, pid, None, is_hotspot, process_start), Some(pid));
 }
 
 #[test]

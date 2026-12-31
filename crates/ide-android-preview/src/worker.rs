@@ -1060,6 +1060,12 @@ impl PreviewWorker {
                     }
                     if !resp.ok {
                         let msg = resp.error.unwrap_or_else(|| "unknown Android preview render error".into());
+                        // Its heap stays full, so every later render would fail as well.
+                        if msg.starts_with("java.lang.OutOfMemoryError") {
+                            return Err(IdeError::internal(format!(
+                                "The Android preview ran out of memory; the preview worker was restarted. {msg}"
+                            )));
+                        }
                         return Ok(RoundTrip::WorkerError(msg));
                     }
                     return Ok(RoundTrip::Ok(Box::new(resp)));
@@ -1501,6 +1507,29 @@ mod tests {
         assert!(!worker.is_running());
         assert!(!ide_core::process::process_alive(pid));
         assert_eq!(worker.state.lock().restarts.recent_failures(Instant::now()), 1);
+    }
+
+    #[test]
+    fn a_worker_out_of_memory_is_replaced() {
+        let worker = PreviewWorker::with_timeout(Duration::from_secs(15));
+        let mut child = spawn_hanging_child();
+        let pid = child.pid;
+        worker.active_pid.store(pid, Ordering::Release);
+        let (tx, rx) = mpsc::channel();
+        child.stdout_rx = rx;
+        tx.send(Ok(r#"{"id":1,"ok":false,"error":"java.lang.OutOfMemoryError: Java heap space"}"#.to_owned())).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let req = serde_json::json!({ "id": 1, "op": "render_xml" });
+        let png = |name| dir.path().join(name);
+        let cancel = CancellationToken::new();
+        let err = worker
+            .finish_render(child, 1, &req, &png("tmp.png"), &png("out.png"), Duration::from_secs(15), &cancel)
+            .unwrap_err();
+        assert!(err.message.contains("ran out of memory"), "{}", err.message);
+        assert!(!worker.is_running());
+        assert!(!ide_core::process::process_alive(pid));
+        assert!(worker.state.lock().running.is_none());
     }
 
     #[test]

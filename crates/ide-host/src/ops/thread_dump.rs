@@ -2,7 +2,7 @@ use crate::Host;
 use ide_command::command;
 use ide_core::{IdeResult, RunId};
 use ide_dap::{JvmMemoryUnavailable, JvmThreadsResult, JvmThreadsUnavailable};
-use ide_jvm_attach::{ProcEntry, is_hotspot, process_table, select_run_jvm};
+use ide_jvm_attach::{ProcEntry, is_hotspot, process_start, process_table, select_run_jvm};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -86,7 +86,8 @@ fn run_jvm(
     if !cfg!(unix) {
         return Err(jvm(JvmMemoryUnavailable::UnsupportedPlatform));
     }
-    select_run_jvm(&table(), root, token, is_hotspot).ok_or_else(|| jvm(JvmMemoryUnavailable::NoJvmProcess))
+    select_run_jvm(&table(), root, token, is_hotspot, process_start)
+        .ok_or_else(|| jvm(JvmMemoryUnavailable::NoJvmProcess))
 }
 
 ide_command::domain!(thread_dump: run_jvm_thread_dump);

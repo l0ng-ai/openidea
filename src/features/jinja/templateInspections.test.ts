@@ -13,6 +13,9 @@ import {
   missingJinjaTemplates,
 } from "./templateInspections";
 
+const search = vi.hoisted(() => vi.fn());
+vi.mock("@/platform/textSearch", () => ({ streamSearch: search }));
+
 const PATH = "/p/app/templates/shop/list.html";
 const BASE = "/p/app/templates/shop/base.html";
 const ITEM = "/p/templates/shop/item.html";
@@ -20,6 +23,7 @@ const ITEM = "/p/templates/shop/item.html";
 const findFiles = vi.spyOn(commands, "findFiles");
 const findFilesNamed = vi.spyOn(commands, "findFilesNamed");
 const findLibraryFiles = vi.spyOn(commands, "findLibraryFiles");
+const fsReadTexts = vi.spyOn(commands, "fsReadTexts");
 const fsCreateDir = vi.spyOn(commands, "fsCreateDir");
 const fsCreateFile = vi.spyOn(commands, "fsCreateFile");
 const openFile = vi.fn(async (_path: string, _options?: unknown) => undefined);
@@ -38,11 +42,13 @@ beforeEach(() => {
   findFiles.mockReset().mockResolvedValue({ status: "ok", data: [] });
   findFilesNamed.mockReset().mockResolvedValue({ status: "ok", data: [] });
   findLibraryFiles.mockReset().mockResolvedValue({ status: "ok", data: [] });
+  fsReadTexts.mockReset().mockResolvedValue({ status: "ok", data: [] });
   forgetPackages = setLibraryRoots("test", [PACKAGES]);
   fsCreateDir.mockReset().mockResolvedValue({ status: "ok", data: null });
   fsCreateFile.mockReset().mockResolvedValue({ status: "ok", data: null });
   openFile.mockReset().mockResolvedValue(undefined);
   notify.mockReset();
+  search.mockReset().mockResolvedValue(null);
   provideEditorService({ openFile } as unknown as EditorService);
   provideNotificationService({ notify } as never);
   useProject.setState({ project: { root: "/p" } as never, settings: null });
@@ -142,6 +148,14 @@ describe("missing Jinja templates", () => {
     expect(missingJinjaTemplates("/p/app/views.html", '{% include "base.html" %}', ["/p/templates/base.html"])).toEqual(
       [],
     );
+    expect(
+      missingJinjaTemplates(
+        "/p/web/pages/child.html",
+        '{% extends "page.html" %}',
+        ["/p/web/pages/page.html"],
+        ["/p/web/pages"],
+      ),
+    ).toEqual([]);
     expect(missingJinjaTemplates(PATH, text, [])).toEqual([]);
   });
 
@@ -260,6 +274,26 @@ describe("the inspection in the editor", () => {
     );
     findFilesNamed.mockImplementation((name) => ok(name === "page.html" ? ["/p/frontend/html/site/page.html"] : []));
     mount(`{% extends "admin/master.html" %}\n{% include "site/page.html" %}\n{% include "shop/item.html" %}`);
+    await vi.waitFor(() =>
+      expect(diagnosticsFor(PATH)).toMatchObject([{ message: "Template 'shop/item.html' not found" }]),
+    );
+  });
+
+  it("reports nothing for a template in a Flask template_folder", async () => {
+    const app = "/p/app.py";
+    const page = "/p/web/pages/page.html";
+    templates([page]);
+    search.mockImplementation(
+      async (_request: number, query: { pattern: string }, onFile: (file: { path: string }) => void) => {
+        if (query.pattern === "template_folder") onFile({ path: app });
+        return null;
+      },
+    );
+    fsReadTexts.mockResolvedValue({
+      status: "ok",
+      data: ['from flask import Flask\napp = Flask(__name__, template_folder="web/pages")\n'],
+    });
+    mount(`{% include "page.html" %}\n{% include "shop/item.html" %}`);
     await vi.waitFor(() =>
       expect(diagnosticsFor(PATH)).toMatchObject([{ message: "Template 'shop/item.html' not found" }]),
     );

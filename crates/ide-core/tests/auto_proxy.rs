@@ -4,8 +4,8 @@
 #![cfg(unix)]
 
 use ide_core::process::{
-    auto_proxy_vars_in, host_env_with, host_var_os, host_var_os_in, host_vars_in, launch_vars_in, prepare,
-    prepare_with, set_auto_proxy, set_env_overlay, set_shell_env,
+    NO_AUTO_PROXY, auto_proxy_vars_in, host_env_with, host_var_os, host_var_os_in, host_vars_in, launch_vars_in,
+    manual_proxy_twins, prepare, prepare_with, set_auto_proxy, set_env_overlay, set_shell_env,
 };
 use ide_core::proxy_settings::{PROXY_ENV, ProxyMode, ProxySettings, proxy, set_proxy};
 use std::collections::BTreeMap;
@@ -165,16 +165,18 @@ fn children_get_the_forwarder_only_when_nothing_names_a_proxy() {
 
     // Only a child started here gets it: not one that hands its environment to a container, nor
     // what the IDE reads, which may be saved.
-    let bin = root.join("docker");
-    std::os::unix::fs::symlink("/usr/bin/env", &bin).unwrap();
-    assert_eq!(child(prepare(&mut Command::new(&bin))), vars(&[]));
+    for name in ["docker", "podman", "podman.exe"] {
+        let bin = root.join(name);
+        std::os::unix::fs::symlink("/usr/bin/env", &bin).unwrap();
+        assert_eq!(child(prepare(&mut Command::new(&bin))), vars(&[]));
+    }
     set_var("OPENIDEA_DOCKER", Some("/usr/bin/env"));
     assert_eq!(env_of(root, &[]), vars(&[]));
     set_var("OPENIDEA_DOCKER", None);
     assert_eq!(host_var_os("HTTPS_PROXY"), None);
     assert_eq!(host_var_os_in(root, "NO_PROXY"), None);
     assert!(!host_vars_in(root).any(|(k, _)| is_proxy_var(&k.to_string_lossy())));
-    assert_eq!(child(host_env_with(&mut Command::new("/usr/bin/env"), PROXY_ENV)), vars(&[]));
+    assert_eq!(child(host_env_with(&mut Command::new("/usr/bin/env"), [NO_AUTO_PROXY])), vars(&[]));
 
     // None and Manual, spelled out as they were before there was a forwarder.
     set_proxy(ProxySettings { mode: ProxyMode::None, ..Default::default() });
@@ -197,10 +199,44 @@ fn children_get_the_forwarder_only_when_nothing_names_a_proxy() {
         manual.extend(vars(&[("NO_PROXY", no_proxy), ("no_proxy", no_proxy)]));
         assert_eq!(env_of(root, &[]), manual);
         assert_eq!(launch_vars_of(root, &[]), manual);
-        assert_eq!(child(host_env_with(&mut Command::new("/usr/bin/env"), PROXY_ENV)), manual);
+        assert_eq!(child(host_env_with(&mut Command::new("/usr/bin/env"), [NO_AUTO_PROXY])), manual);
         assert_eq!(auto_proxy_vars_in(root, [""; 0]), []);
-        // Per name, as before.
-        manual.insert("HTTPS_PROXY".into(), "http://mine:8080".into());
-        assert_eq!(env_of(root, &[("HTTPS_PROXY", "http://mine:8080")]), manual);
+        // A variable set for the child replaces ours in both cases, whichever case it has: tools
+        // read either, so ours would win over it. The others stay.
+        let without = |name: &str| {
+            let mut rest = manual.clone();
+            rest.retain(|k, _| !k.eq_ignore_ascii_case(name));
+            rest
+        };
+        for name in PROXY_ENV.into_iter().chain(["NO_PROXY", "no_proxy"]) {
+            let mut mine = without(name);
+            assert_eq!(launch_vars_of(root, &[name]), mine, "set later");
+            assert_eq!(child(prepare_with(Command::new("/usr/bin/env").current_dir(root), [name])), mine);
+            mine.insert(name.into(), "mine".into());
+            assert_eq!(env_of(root, &[(name, "mine")]), mine, "on the command");
+            // Nor does the proxy that the manual one hid come back.
+            let other = if name.starts_with(char::is_lowercase) { name.to_uppercase() } else { name.to_lowercase() };
+            set_var(&other, Some("hidden"));
+            assert_eq!(env_of(root, &[(name, "mine")]), mine, "inherited in the other case");
+            set_var(&other, None);
+            ide_core::project_env::set(root, changes(&[(name, "mine")]));
+            assert_eq!(env_of(root, &[]), mine, "project");
+            assert_eq!(launch_vars_of(root, &[]), mine, "project");
+            ide_core::project_env::set(root, vec![(name.into(), None)]);
+            assert_eq!(env_of(root, &[]), without(name), "unset by the project");
+            ide_core::project_env::remove(root);
+        }
+        assert_eq!(
+            manual_proxy_twins([("PORT", "1"), ("HTTPS_PROXY", "mine")]),
+            [("https_proxy".into(), "mine".into())]
+        );
+        // What the login shell exports is no choice made for this child: per name, as before.
+        let rc = [("HTTPS_PROXY", "http://from-rc:1")];
+        set_shell_env(os(&rc));
+        let mut mixed = manual.clone();
+        mixed.extend(vars(&rc));
+        assert_eq!(env_of(root, &[]), mixed);
+        assert_eq!(env_of(root, &rc), mixed, "added by the caller");
+        set_shell_env(Vec::new());
     }
 }

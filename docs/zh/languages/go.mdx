@@ -11,6 +11,12 @@ gopls 负责 `.go`、`go.mod` 和 `go.work` 文件。工作区从最近的 `go.w
 
 缺少 gopls 时，OpenIDEA 会弹出 **gopls 未安装** 通知，点 **安装** 即可。也可以在 **设置 › 语言和框架 › 语言服务器** 中安装，或在那里指定你自己的 `gopls`。IDE 通过 `go install golang.org/x/tools/gopls@latest` 把它装进自己的工具文件夹，因此 `PATH` 上需要有 Go。`PATH` 上已有的 `gopls` 会直接使用。
 
+### 字符串中的 SQL
+
+包含 SQL 语句（`SELECT … FROM`、`INSERT INTO`、`UPDATE … SET` 等）的字符串会按 SQL 高亮，原始字符串、解释型字符串以及用 `+` 连接的字符串都支持。配置[数据源](/zh/guide/database)后，会补全其中的表和列，数据源中不存在的名称会显示警告。
+
+要高亮 `WHERE` 子句这样的片段，请在字符串前加上 `// language=SQL` 注释。如果注释写的是其他语言，例如 `// language=JSON`，该字符串就不会按 SQL 处理。参见[嵌入语言](/zh/guide/code-intelligence#嵌入语言)。
+
 ### HTML 模板
 
 `.gohtml` 和 `.html.gotmpl` 文件以 Go HTML 模板打开。模板动作在 HTML 之上高亮，块（`{{ if }}`、`{{ range }}`、`{{ with }}`、`{{ define }}`、`{{ block }}`）可以折叠、缩进其内容，并与对应的 `{{ end }}` 匹配。标记部分与 HTML 文件一样有补全、Emmet 和成对标签编辑。模板动作由 gopls 提供服务，标记由 HTML 语言服务器提供服务。**使用行注释** 会用 `{{/* */}}`。

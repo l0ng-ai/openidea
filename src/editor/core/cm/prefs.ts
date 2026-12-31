@@ -13,6 +13,7 @@ import {
   type Extension,
   type Line,
   type SelectionRange,
+  type Text,
   type Transaction,
   type TransactionSpec,
 } from "@codemirror/state";
@@ -53,6 +54,7 @@ import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
 import { editorPrefs, gutterIconGroupOn, wordMoveMode, type EditorExtras } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
+import { linesInRawStrings } from "./goIndent";
 import { reformatOnBrace } from "./reformatOnBrace";
 import { openideaHighlightStyle } from "./highlight";
 import { syntaxHighlightField } from "./syntaxHighlight";
@@ -79,6 +81,7 @@ import {
   smartBackspace,
   smartBackspaceApplies,
   tabOut,
+  placeholderBrace,
   templateBrace,
 } from "./smartKeys";
 import { enterAfterJsonProperty, JSON_LANGUAGES, jsonNameQuotes } from "./jsonTyping";
@@ -100,6 +103,7 @@ import { textDrag } from "./textDrag";
 import { indentedPaste, stringClipboard } from "./stringClipboard";
 import { yamlKeySequencePaste, yamlListPaste } from "./yamlPaste";
 import { filterCopiedText } from "./clipboard";
+import { closeTagTyping } from "./closeTagTyping";
 import { clipboardHistoryExtension } from "../clipboardHistory";
 import { hangingIndentStyle, hangsWrappedLines, LINE_INSET } from "./lineInset";
 import { codeLensPositions } from "./codeLens";
@@ -157,6 +161,45 @@ function wrapIndentDeco(style: string) {
   return d;
 }
 
+/**
+ * CodeMirror draws a wrapped line whole, however long it is. WebKit needs half a second for this
+ * many characters, ten for a million, and its process dies at several million. A line that isn't
+ * wrapped is drawn only where it is visible.
+ */
+const MAX_WRAPPED_LINE = 200_000;
+
+function hasOverlongLine(doc: Text): boolean {
+  if (doc.length <= MAX_WRAPPED_LINE) return false;
+  const lines = doc.iterLines();
+  while (!lines.next().done) if (lines.value.length > MAX_WRAPPED_LINE) return true;
+  return false;
+}
+
+/** Whether a line is too long to wrap: then the document isn't wrapped. */
+const overlong = StateField.define<boolean>({
+  create: (state) => hasOverlongLine(state.doc),
+  update(was, tr) {
+    if (!tr.docChanged) return was;
+    if (was) return hasOverlongLine(tr.newDoc);
+    let found = false;
+    tr.changes.iterChangedRanges((_fromA, _toA, from, to) => {
+      for (let pos = from; !found && pos <= to;) {
+        const line = tr.newDoc.lineAt(pos);
+        found = line.length > MAX_WRAPPED_LINE;
+        pos = line.to + 1;
+      }
+    });
+    return found;
+  },
+});
+
+const lineWraps: Extension = [
+  overlong,
+  EditorView.contentAttributes.compute([overlong], (state): Record<string, string> =>
+    state.field(overlong) ? {} : { class: "cm-lineWrapping" },
+  ),
+];
+
 /** "Use original line's indent for wrapped parts": a hanging indent per visible line. */
 const wrapIndent = ViewPlugin.fromClass(
   class {
@@ -168,6 +211,7 @@ const wrapIndent = ViewPlugin.fromClass(
       if (u.docChanged || u.viewportChanged) this.decorations = this.build(u.view);
     }
     build(view: EditorView): DecorationSet {
+      if (view.state.field(overlong)) return Decoration.none;
       const b = new RangeSetBuilder<Decoration>();
       const tab = view.state.tabSize;
       for (const { from, to } of view.visibleRanges) {
@@ -186,7 +230,8 @@ const wrapIndent = ViewPlugin.fromClass(
 
 /**
  * Soft wraps of a code view (the editor, diff panes, notebook cells): the one place wrapping is
- * built, so every code view gets "Use original line's indent for wrapped parts" (`indent`).
+ * built, so every code view gets "Use original line's indent for wrapped parts" (`indent`) and
+ * no wraps in a document with an overlong line.
  * Plain-text views (logs, prompts, fields) use `EditorView.lineWrapping`; `softWrapGuard.test.ts`
  * keeps it out of code views.
  */
@@ -194,9 +239,9 @@ export function codeSoftWraps(on: boolean, indent: boolean): Extension {
   return on ? (indent ? WRAPS_INDENTED : WRAPS) : [];
 }
 // One value per state, so reconfiguring to the same wraps is a no-op.
-const WRAPS: Extension = [EditorView.lineWrapping];
+const WRAPS: Extension = [lineWraps];
 const WRAPS_INDENTED: Extension = [
-  EditorView.lineWrapping,
+  lineWraps,
   wrapIndent,
   hangsWrappedLines.of(true),
   // An inline-block inherits the line's negative `text-indent` and would draw its text left of
@@ -475,6 +520,9 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine", lang
       let { from } = changes[0]!;
       const { to, text } = changes[0]!;
       if (!text.trim()) return tr;
+      // The indentation inside a Go raw string is part of its value.
+      const strings = languageId === "go" ? linesInRawStrings(start.sliceDoc(0, from), text) : [];
+      if (strings[0]) return tr;
       const line = start.doc.lineAt(from);
       const before = start.doc.sliceString(line.from, from);
       const atIndent = /^\s*$/.test(before);
@@ -517,7 +565,14 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine", lang
           from = line.from;
         }
       }
-      const block = indentPastedText(text, targetCol, useTabs ? "\t" : " ", tabSize, unitCols, yaml);
+      const indented = indentPastedText(text, targetCol, useTabs ? "\t" : " ", tabSize, unitCols, yaml);
+      const copied = strings.includes(true) ? text.split("\n") : null;
+      const block = copied
+        ? indented
+            .split("\n")
+            .map((l, i) => (strings[i] ? copied[i] : l))
+            .join("\n")
+        : indented;
       const out = prefix + (prefix ? block.trimStart() : block);
       const formatted = start.changes({ from, to, insert: out });
       const first: TransactionSpec = {
@@ -1227,6 +1282,7 @@ export function pairingExtension(o: {
   if (k.templateStringOnBrace && !o.readOnly)
     out.push(Prec.highest(templateStringOnBrace(o.language ?? "", k.pairBrackets)));
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
+  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(placeholderBrace(o.language ?? "")));
   if (k.rubyInterpolationOnHash && !o.readOnly && o.language === "ruby") out.push(Prec.highest(rubyInterpolation));
   // Ahead of the handlers that wrap or replace the selection.
   if (!o.readOnly && (k.pairQuotes || k.surroundSelection))
@@ -1252,6 +1308,7 @@ export function prefsExtension(o: PrefsOptions): Extension[] {
   const out: Extension[] = [
     codeLensPositions.of({
       usages: prefs.inlay.codeVisionUsagesPosition,
+      inheritors: prefs.inlay.codeVisionInheritorsPosition,
       author: prefs.inlay.codeVisionAuthorPosition,
     }),
   ];
@@ -1308,7 +1365,8 @@ export function prefsExtension(o: PrefsOptions): Extension[] {
   // Thymeleaf, JSP, GSP, Django, Jinja, Twig, FreeMarker, PHP, Razor, Astro), and JSX / TSX.
   // Token-based modes (ERB, Blade) have no syntax tree, so they stay out.
   if (!o.readOnly && k.simultaneousTagEditing && MARKUP_LANGUAGES.has(o.language ?? "")) out.push(linkedTags);
-  if (!o.readOnly && o.language && MARKUP_LANGUAGES.has(o.language)) out.push(tagAttributes, emptyTag(o.language));
+  if (!o.readOnly && o.language && MARKUP_LANGUAGES.has(o.language))
+    out.push(tagAttributes, emptyTag(o.language), closeTagTyping);
   if (!o.readOnly && o.language) out.push(splitTag(o.language));
   if (!o.readOnly && XML_LANGUAGES.has(o.language ?? "")) out.push(cdata);
   if (!o.readOnly) out.push(injectLanguage);
@@ -1365,7 +1423,13 @@ export function prefsExtension(o: PrefsOptions): Extension[] {
   if (!o.readOnly && k.insertDocStub) keys.push({ key: "Enter", run: enterInDocComment(o.language) });
   if (!o.readOnly && k.insertDocStub && o.language === "php") keys.push({ key: "Space", run: spaceInPhpDocComment });
   if (!o.readOnly && k.insertDocStub && o.language === "python")
-    keys.push({ key: "Enter", run: enterInDocstring(() => editorPrefs().docstringFormat) });
+    keys.push({
+      key: "Enter",
+      run: enterInDocstring(
+        () => editorPrefs().docstringFormat,
+        () => editorPrefs().docstringTypePlaceholders,
+      ),
+    });
   if (!o.readOnly)
     keys.push(
       { key: "Enter", run: enterInBlockComment },

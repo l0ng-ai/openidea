@@ -187,6 +187,7 @@ html[data-os="windows"] {
   /* syntax (Islands Dark scheme) */
   --syn-keyword: #cf8e6d;
   --syn-string: #6aab73;
+  --syn-yaml-value: var(--fg-editor);
   --syn-type: #bcbec4;
   --syn-function: #56a8f5;
   --syn-function-call: #bcbec4;
@@ -772,6 +773,7 @@ html[data-os="windows"] {
   /* syntax (Light scheme + Default / Python defaults) */
   --syn-keyword: #0033b3;
   --syn-string: #067d17;
+  --syn-yaml-value: var(--fg-editor);
   --syn-type: #000000;
   --syn-function: #00627a;
   --syn-function-call: #080808;
@@ -1129,6 +1131,7 @@ html[data-os="windows"] {
 
   --syn-keyword: #e8a885;
   --syn-string: #8ccc94;
+  --syn-yaml-value: var(--fg-editor);
   --syn-type: #e3e4e8;
   --syn-function: #7cc0ff;
   --syn-function-call: #e3e4e8;
@@ -1562,6 +1565,7 @@ html[data-os="windows"] {
   --traffic-glyph: #4d0000;
   --syn-keyword: var(--palette-keyword);
   --syn-string: var(--palette-green);
+  --syn-yaml-value: var(--fg-editor);
   --syn-type: var(--palette-type);
   --syn-function: var(--palette-blue);
   --syn-function-call: var(--palette-blue);

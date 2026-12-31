@@ -123,6 +123,7 @@ describe("Tomcat application updates", () => {
       built: true,
       classFiles: outputs.classFiles,
       outputDirs: outputs.outputDirs,
+      updated: "notify",
       onStructuralChange: expect.any(Function),
     });
     expect(mocks.notify).not.toHaveBeenCalled();
@@ -166,6 +167,7 @@ describe("Tomcat application updates", () => {
       built: true,
       classFiles: outputs.classFiles,
       outputDirs: outputs.outputDirs,
+      updated: "silent",
     });
     expect(mocks.update).not.toHaveBeenCalled();
     expect(mocks.build).not.toHaveBeenCalled();
@@ -187,10 +189,33 @@ describe("Tomcat application updates", () => {
       built: true,
       classFiles: outputs.classFiles,
       outputDirs: outputs.outputDirs,
+      updated: "silent",
     });
     expect(mocks.update).not.toHaveBeenCalled();
   });
-  it("reloads the webapp when a resource inside a dependency module's archive changed", async () => {
+  it("does not ask HotSwap to reload when the sync wrote no classes", async () => {
+    mocks.sync.mockResolvedValue({ classFiles: [], outputDirs: ["/out"], reload: false });
+    await updateTomcat(session, "classes");
+    expect(mocks.build).not.toHaveBeenCalled();
+    expect(mocks.action).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Application updated" }));
+  });
+  it("stays quiet for a frame deactivation when the sync wrote no classes", async () => {
+    mocks.sync.mockResolvedValue({ classFiles: [], outputDirs: ["/out"], reload: false });
+    await updateTomcat(session, "classes", { automatic: true });
+    expect(mocks.action).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.notify).not.toHaveBeenCalled();
+  });
+  it("does not ask HotSwap to reload a removed class during a frame deactivation", async () => {
+    mocks.sync.mockResolvedValue({ classFiles: [], outputDirs: ["/out"], reload: true });
+    await updateTomcat(session, "classes", { automatic: true });
+    expect(mocks.action).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.notify).not.toHaveBeenCalled();
+  });
+  it("reloads the webapp when a dependency module's archive changed", async () => {
     mocks.sync.mockResolvedValue({ classFiles: [], outputDirs: [], reload: true });
     await updateTomcat(session, "resources");
     expect(mocks.sync).toHaveBeenCalledWith(session.config, true);
@@ -199,11 +224,27 @@ describe("Tomcat application updates", () => {
     expect(mocks.update).toHaveBeenCalledTimes(1);
     expect(mocks.update).toHaveBeenCalledWith(session.config, "reloadSynced");
   });
-  it("never reloads the webapp from a frame deactivation for a changed archive resource", async () => {
+  it("never reloads the webapp from a frame deactivation for a changed archive", async () => {
     mocks.sync.mockResolvedValue({ classFiles: [], outputDirs: [], reload: true });
     await updateTomcat(session, "resources", { automatic: true });
     expect(mocks.build).not.toHaveBeenCalled();
     expect(mocks.action).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+  it("reloads the webapp for synced changes when the configuration is not debugged", async () => {
+    mocks.debug = false;
+    mocks.sync.mockResolvedValue({ classFiles: [], outputDirs: [], reload: true });
+    await updateTomcat(session, "classes");
+    expect(mocks.build).not.toHaveBeenCalled();
+    expect(mocks.action).not.toHaveBeenCalled();
+    expect(mocks.update).toHaveBeenCalledTimes(1);
+    expect(mocks.update).toHaveBeenCalledWith(session.config, "reloadSynced");
+  });
+  it("never reloads the webapp from a frame deactivation when the configuration is not debugged", async () => {
+    mocks.debug = false;
+    mocks.sync.mockResolvedValue({ classFiles: [], outputDirs: [], reload: true });
+    await updateTomcat(session, "resources", { automatic: true });
+    expect(mocks.build).not.toHaveBeenCalled();
     expect(mocks.update).not.toHaveBeenCalled();
   });
   it("updates the deployment for the debugger's reload without redeploying a refused change", async () => {
@@ -218,6 +259,7 @@ describe("Tomcat application updates", () => {
       built: true,
       classFiles: outputs.classFiles,
       outputDirs: outputs.outputDirs,
+      updated: "silent",
     });
   });
   it("requests a reload without overwriting synced classes with an older WAR", async () => {
@@ -257,6 +299,7 @@ describe("Spring Boot application updates", () => {
       built: true,
       classFiles: [],
       outputDirs: ["/p/app/bin/main"],
+      updated: "notify",
     });
   });
   it("explains compiled classes require restart without a debugger", async () => {

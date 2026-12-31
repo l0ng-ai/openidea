@@ -5,7 +5,10 @@
 
 mod android;
 pub(crate) mod fingerprint;
+pub use fingerprint::invalidate_linked_inputs;
 mod launch_resources;
+mod linked;
+mod linked_launch;
 mod modules;
 mod parse;
 mod single;
@@ -16,7 +19,9 @@ mod up_to_date;
 pub use android::AndroidSources;
 pub use fingerprint::{LaunchFingerprint, builds_outside, launch_fingerprint, menu_fingerprint};
 pub use launch_resources::process_launch_resources;
-pub use modules::record_module_build;
+pub use linked::{prepare_linked_launch, uses_linked_artifacts};
+pub(crate) use modules::{forget_maven_build, forget_maven_modules, forget_reactor};
+pub use modules::{record_left_builds, record_module_build};
 pub use single::{
     SingleFileTarget, compile_file_plan, compile_file_plan_cancellable, find_javac, gradle_compile_file_plan,
     gradle_source_set, has_gradle_file_target, javac_step, maven_system_classpath, module_classpath,
@@ -104,6 +109,10 @@ pub struct BuildStep {
     action: Option<(structure::Action, String)>,
     /// The linked Gradle build ([`crate::GradleModel::dir`]) a Gradle command runs.
     gradle_build: Option<String>,
+    /// See [`BuildStep::java_build`].
+    java_build: Option<(BuildSystem, String)>,
+    /// The arguments that leave out the modules that didn't change.
+    narrowed: Vec<String>,
     /// The Android modules it builds.
     android: Option<AndroidSources>,
 }
@@ -121,8 +130,20 @@ impl BuildStep {
             mkdirs: Vec::new(),
             action: None,
             gradle_build: None,
+            java_build: None,
+            narrowed: Vec::new(),
             android: None,
         }
+    }
+
+    /// It for every module, also those that didn't change.
+    pub fn whole(mut self) -> Self {
+        // The last ones: the user's own options come before.
+        let narrowed = self.args.windows(self.narrowed.len().max(1)).rposition(|args| args == self.narrowed);
+        if let Some(at) = narrowed {
+            self.args.drain(at..at + self.narrowed.len());
+        }
+        self
     }
 
     fn action(action: structure::Action, root: &Path) -> Self {
@@ -133,6 +154,12 @@ impl BuildStep {
     /// A CMake configure/build invocation, parsed as compiler output in the Build view.
     pub fn cmake(program: &str, args: Vec<String>, cwd: PathBuf, env: BTreeMap<String, String>) -> Self {
         Self { args, env, ..Self::new(program, &[], &cwd, Format::Gcc) }
+    }
+
+    /// The linked Maven reactor or Gradle build a step of Build Project builds, by the key the IDE's
+    /// Java build has for it.
+    pub fn java_build(&self) -> Option<(BuildSystem, &str)> {
+        self.java_build.as_ref().map(|(system, key)| (*system, key.as_str()))
     }
 
     /// What the status bar shows while the step runs.
@@ -295,6 +322,9 @@ pub struct PlanSettings {
 pub struct Narrowing<'a> {
     /// Holds the records of the last build.
     pub cache: &'a Path,
+    /// The IDE's Java build takes the Maven projects: only a build it left to Maven speaks for the
+    /// outputs of one.
+    pub left_only: bool,
     /// Set by [`plan`] when it narrows: the inputs of the modules left out. What earlier builds reported in
     /// these files still holds, and this build won't report it again.
     pub unchanged: HashSet<PathBuf>,
@@ -447,7 +477,9 @@ pub(super) fn maven_steps(
         s.args.extend(extra.iter().cloned());
         s.args.extend(goals.iter().map(|g| (*g).to_owned()));
         s.env = p.env.clone();
+        s.java_build = Some((BuildSystem::Maven, p.reactor_cache_key()));
         offer_local_parents(m, p, &mut s)?;
+        linked::enable_if_linked(&mut s)?;
         if kind != BuildKind::Artifacts && has_shaded_module(root, m, p) {
             add_shaded_jars(&mut s)?;
         }
@@ -511,6 +543,7 @@ fn gradle_step(root: &Path, g: &crate::GradleModel, kind: BuildKind, module: Opt
     s.args.extend(tasks);
     s.env = g.env.clone();
     s.gradle_build = Some(g.dir.clone());
+    s.java_build = Some((BuildSystem::Gradle, crate::jbuild::gradle_key(g)));
     vec![s]
 }
 
@@ -1164,7 +1197,8 @@ pub fn run(
 ) -> IdeResult<BuildResult> {
     let outputs = maven_outputs(root);
     // Taken before the build slot, as the IDE's Java build does.
-    let _outputs = (plan.system == BuildSystem::Maven)
+    let runs_maven = |s: &BuildStep| s.format == Format::Maven;
+    let _outputs = (plan.system == BuildSystem::Maven || plan.steps.iter().any(runs_maven))
         .then(|| {
             acquire_turn(
                 || outputs.try_write(),
@@ -1881,7 +1915,7 @@ fn launch_plan(
     let mut plan = plan(root, model, kind, Some(module), Some(settings), None, cancel)?;
     // Up to the phase after compiling: goals bound to `process-classes` (bytecode enhancers) are
     // why a module is left to Maven at all.
-    if plan.system == BuildSystem::Maven {
+    if plan.system == BuildSystem::Maven && kind != BuildKind::Artifacts {
         for step in &mut plan.steps {
             if let Some(goal) = step.args.last_mut() {
                 *goal = if test { "process-test-classes" } else { "process-classes" }.into();
@@ -2590,7 +2624,7 @@ mod tests {
             ..Default::default()
         };
         let cache = root.join("cache");
-        let mut narrowing = Narrowing { cache: &cache, unchanged: HashSet::new() };
+        let mut narrowing = Narrowing { cache: &cache, unchanged: HashSet::new(), left_only: false };
         let cancel = CancellationToken::new();
         let steps = plan(root, &model, BuildKind::Build, None, None, Some(&mut narrowing), &cancel).unwrap().steps;
         assert_eq!(steps.len(), 2);

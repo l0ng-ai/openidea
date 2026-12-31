@@ -4,7 +4,7 @@
 use crate::askpass::AuthPrompt;
 use crate::proxy::Proxy;
 use crate::secrets::{LegacyPasswordAction, SecretFile};
-use crate::session::{ConnectError, KeyPassphrases, PromptAnswer, Session, UnknownHostKey};
+use crate::session::{ConnectError, DestinationReview, KeyPassphrases, PromptAnswer, Session, UnknownHostKey};
 use crate::target::{SshFiles, SshTarget, known_address, split_address};
 use ide_core::remote_settings::{SshAuth, SshConfiguration};
 use ide_core::{IdeError, IdeResult};
@@ -282,7 +282,7 @@ impl SshManager {
             let epoch = self.epoch(id);
             let config = self.config(id)?;
             let secret = self.secret_async(&config).await;
-            let session = match self.connect_config(&config, secret.as_deref(), None).await {
+            let session = match self.connect_config(&config, secret.as_deref(), None, None).await {
                 Ok(session) => Arc::new(session),
                 Err(_) if self.epoch(id) != epoch => continue,
                 Err(e) => return Err(e),
@@ -327,12 +327,28 @@ impl SshManager {
         }
     }
 
+    /// Resolve a host for display without executing Match commands.
+    pub fn review_host(&self, target: &SshTarget) -> String {
+        known_address(target, self.files.config.as_deref()).host_name
+    }
+
+    /// Use the reviewed snapshot, never a shared session opened to a previous host.
+    pub async fn connect_reviewed_config(
+        &self,
+        config: &SshConfiguration,
+        review: &dyn DestinationReview,
+    ) -> IdeResult<Session> {
+        let secret = self.secret_async(config).await;
+        self.connect_config(config, secret.as_deref(), None, Some(review)).await
+    }
+
     /// Connects with `config`, looking up its proxy's password (else asking for it).
     async fn connect_config(
         &self,
         config: &SshConfiguration,
         secret: Option<&str>,
         proxy_password: Option<String>,
+        review: Option<&dyn DestinationReview>,
     ) -> IdeResult<Session> {
         let mut target = SshTarget::from(config);
         let password_id = proxy_password_id(&config.id);
@@ -345,7 +361,7 @@ impl SshManager {
                 },
             };
         }
-        let session = self.connect(&config.id, &target, secret).await;
+        let session = self.connect_to(&config.id, &target, secret, review).await;
         if session.as_ref().is_err_and(|e| target.proxy.as_ref().is_some_and(|p| p.is_login_refused(e))) {
             // Asked for again on the next connection.
             self.entered.lock().remove(&password_id);
@@ -382,7 +398,18 @@ impl SshManager {
     /// A private session to `target`; an unknown host key is kept under `key`
     /// for [`SshManager::trust_host`].
     pub async fn connect(&self, key: &str, target: &SshTarget, secret: Option<&str>) -> IdeResult<Session> {
-        match Session::connect_with(target, secret, &self.files, Some(self)).await {
+        self.connect_to(key, target, secret, None).await
+    }
+
+    /// Require a specific final host after resolving OpenSSH aliases, before opening any socket.
+    pub async fn connect_to(
+        &self,
+        key: &str,
+        target: &SshTarget,
+        secret: Option<&str>,
+        review: Option<&dyn DestinationReview>,
+    ) -> IdeResult<Session> {
+        match Session::connect_reviewed(target, secret, &self.files, Some(self), review).await {
             Ok(s) => Ok(s),
             Err(ConnectError::Other(e)) => Err(e),
             Err(ConnectError::UnknownHostKey(k)) => {
@@ -404,7 +431,7 @@ impl SshManager {
             Some(s) => Some(s),
             None => self.secret_async(config).await,
         };
-        let session = self.connect_config(config, secret.as_deref(), proxy_password).await?;
+        let session = self.connect_config(config, secret.as_deref(), proxy_password, None).await?;
         let out = session.exec("uname -srm 2>/dev/null || ver", None).await?;
         let os = out.stdout_str().trim().to_owned();
         Ok(if os.is_empty() {

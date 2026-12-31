@@ -24,6 +24,7 @@ struct MockState {
     caps: Mutex<Value>,
     missing: std::sync::atomic::AtomicBool,
     omit_server_info: std::sync::atomic::AtomicBool,
+    version: Mutex<Option<&'static str>>,
     binary: Mutex<Option<PathBuf>>,
     launches: AtomicUsize,
     notifications: Mutex<Vec<(String, Value)>>,
@@ -163,7 +164,7 @@ impl Handler for MockHandler {
                 }
                 let mut result = json!({ "capabilities": s.caps.lock().clone() });
                 if !s.omit_server_info.load(Ordering::SeqCst) {
-                    result["serverInfo"] = json!({ "name": "mock" });
+                    result["serverInfo"] = json!({ "name": "mock", "version": *s.version.lock() });
                 }
                 Ok(result)
             }
@@ -3569,6 +3570,38 @@ async fn semantic_tokens_without_range_support_report_the_failure() {
     assert!(h.mgr.semantic_tokens_range(doc, lines, CancellationToken::new()).await.unwrap().is_none());
 }
 
+/// A `null` answer for semantic tokens means the server has none, not an error.
+#[tokio::test(flavor = "multi_thread")]
+async fn semantic_tokens_null_answers_mean_none() {
+    let mut caps = incremental_caps();
+    caps["semanticTokensProvider"]["full"] = json!({ "delta": true });
+    caps["semanticTokensProvider"]["range"] = json!(true);
+    let h = harness(&[("mock", caps)]);
+    let (doc, _) = h.open("a.mk", "let x = 1");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    const FULL: &str = "textDocument/semanticTokens/full";
+    const DELTA: &str = "textDocument/semanticTokens/full/delta";
+    const RANGE: &str = "textDocument/semanticTokens/range";
+
+    s.respond(FULL, Value::Null);
+    assert!(h.mgr.semantic_tokens(doc).await.unwrap().is_none());
+
+    // A cached resultId makes the next call ask for a delta; a `null` delta falls back to a
+    // full request, whose `null` answer again means none.
+    s.respond(FULL, json!({ "resultId": "1", "data": [0, 4, 1, 1, 1] }));
+    assert_eq!(h.mgr.semantic_tokens(doc).await.unwrap().unwrap().data, [0, 4, 1, 1, 1]);
+    s.respond(DELTA, Value::Null);
+    s.respond(FULL, Value::Null);
+    assert!(h.mgr.semantic_tokens(doc).await.unwrap().is_none());
+    assert_eq!(s.requested(DELTA).len(), 1);
+    assert_eq!(s.requested(FULL).len(), 3);
+
+    s.respond(RANGE, Value::Null);
+    let lines = Range::new(Pos::new(0, 0), Pos::new(0, 9));
+    assert!(h.mgr.semantic_tokens_range(doc, lines, CancellationToken::new()).await.unwrap().is_none());
+}
+
 /// A server disabled in settings while its crash backoff is still sleeping stays gone: the
 /// pending restart must not bring it back as a process nothing lists or stops.
 #[tokio::test(flavor = "multi_thread")]
@@ -6012,6 +6045,24 @@ async fn a_snapshot_equal_to_the_closed_file_is_checked_as_that_file_without_pub
     assert_eq!(shown(&h, &path, "mock"), None);
 }
 
+/// Its configuration can name files by path, which a copy under another name would not match.
+#[tokio::test(flavor = "multi_thread")]
+async fn eslint_checks_a_snapshot_under_the_files_own_path_beside_the_open_document() {
+    let h = harness(&[("eslint", pull_caps())]);
+    let s = h.launcher.state("eslint");
+    *s.responder.lock() = Some(pull_responder());
+    let (_, path) = h.open("a.mk", "newer\n");
+    h.wait_status("eslint", ServerStatus::Ready).await;
+
+    let items = h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\n", false, &Default::default()).await.unwrap();
+    assert_eq!(items.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["bad"]);
+    let opened = uris(&s.notified("textDocument/didOpen"));
+    assert_eq!(opened.len(), 2);
+    assert_eq!(opened[1].split_once('?').map(|(file, _)| file), Some(uri_of(&path).as_str()));
+    eventually(|| uris(&s.notified("textDocument/didClose")) == opened[1..]).await;
+    assert!(s.notified("textDocument/didChange").is_empty());
+}
+
 /// What a server published is not known to be about the text it has now.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_publishes_checks_a_copy_of_a_snapshot_equal_to_the_document() {
@@ -6694,6 +6745,266 @@ async fn angular_references_leave_out_the_declaration_unless_asked() {
     assert_eq!(found(false).await, [(html.clone(), rng(0, 3, 0, 8))]);
     assert_eq!(found(true).await, [(html, rng(0, 3, 0, 8)), (path, rng(0, 10, 0, 15))]);
     assert_eq!(vtsls.requested("textDocument/definition").len(), 1);
+}
+
+const COMPONENT: &str = "@Component({ templateUrl: './a.html' })\nclass A { title = 1; }\n";
+/// `title` in [`COMPONENT`]'s class.
+const TITLE: Pos = Pos { line: 1, col: 11 };
+
+/// A component with `template` open in vtsls, which renames `title` in the class to `heading`,
+/// and in an Angular server that can't rename: the harness, the document, its path and the template's.
+async fn angular_component(template: &str) -> (Harness, DocId, PathBuf, PathBuf) {
+    let servers = [("vtsls", incremental_caps()), ("angular-language-server", incremental_caps())];
+    let h = harness_for("typescript", "ts", &servers, &[]);
+    let html = h.root.join("a.html");
+    std::fs::write(&html, template).unwrap();
+    let (doc, path) = h.open("a.ts", COMPONENT);
+    h.wait_status("vtsls", ServerStatus::Ready).await;
+    h.wait_status("angular-language-server", ServerStatus::Ready).await;
+    let title = lsp_rng(1, 10, 15);
+    let vtsls = h.launcher.state("vtsls");
+    vtsls.respond("textDocument/prepareRename", json!({ "range": title, "placeholder": "title" }));
+    vtsls.respond(
+        "textDocument/rename",
+        json!({ "changes": { uri_of(&path): [{ "range": title, "newText": "heading" }] } }),
+    );
+    (h, doc, path, html)
+}
+
+fn lsp_rng(line: u32, from: u32, to: u32) -> Value {
+    json!({ "start": { "line": line, "character": from }, "end": { "line": line, "character": to } })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_the_angular_server_refuses_changes_the_template_usages_it_finds() {
+    let (h, doc, path, html) =
+        angular_component("<p title=\"title\">{{ title }}</p><app-b [label]=\"title\" />\n").await;
+    let spec = h.root.join("a.spec.ts");
+    std::fs::write(&spec, "new A().title;\n").unwrap();
+    let at = |path: &Path, from: u32, to: u32| json!({ "uri": uri_of(path), "range": lsp_rng(0, from, to) });
+    h.launcher.state("angular-language-server").respond(
+        "textDocument/references",
+        // The last two are not the name in a template: an aliased binding and TypeScript, which is vtsls's.
+        json!([at(&html, 20, 25), at(&html, 48, 53), at(&html, 40, 45), at(&spec, 8, 13)]),
+    );
+    // It refuses in `prepareRename`, or only in `rename`.
+    for prepared in [Value::Null, json!({ "range": lsp_rng(1, 10, 15), "placeholder": "title" })] {
+        h.launcher.state("angular-language-server").respond("textDocument/prepareRename", prepared);
+        let renamed = h.mgr.rename(doc, TITLE, "heading".into(), Default::default()).await.unwrap();
+        assert_eq!(edits_in(&renamed.edit, &path), [(rng(1, 10, 1, 15), "heading".into())]);
+        assert_eq!(
+            edits_in(&renamed.edit, &html),
+            [(rng(0, 20, 0, 25), "heading".into()), (rng(0, 48, 0, 53), "heading".into())]
+        );
+        assert_eq!(edits_in(&renamed.edit, &spec), []);
+        assert_eq!(renamed.incomplete, None);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_is_incomplete_while_the_components_template_still_names_the_symbol() {
+    // Without `strictTemplates` the server doesn't look inside blocks.
+    let (h, doc, _, html) = angular_component("{{ title }}\n@if (ok) { {{ title }} }\n").await;
+    let usage = json!({ "uri": uri_of(&html), "range": lsp_rng(0, 3, 8) });
+    h.launcher.state("angular-language-server").respond("textDocument/references", json!([usage]));
+    let renamed = h.mgr.rename(doc, TITLE, "heading".into(), Default::default()).await.unwrap();
+    assert_eq!(edits_in(&renamed.edit, &html), [(rng(0, 3, 0, 8), "heading".into())]);
+    assert_eq!(renamed.incomplete, Some(ReferencesIncomplete::ServerFailed));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn template_edits_are_for_the_text_the_editor_has_open() {
+    let (h, doc, _, html) = angular_component("on disk\n").await;
+    let (template, _) = h.open("a.html", "{{ title }}\n");
+    h.mgr.did_change(template, 4, &[change(rng(0, 0, 0, 0), " ")], &|| " {{ title }}\n".to_owned());
+    let usage = json!({ "uri": uri_of(&html), "range": lsp_rng(0, 4, 9) });
+    h.launcher.state("angular-language-server").respond("textDocument/references", json!([usage]));
+    let renamed = h.mgr.rename(doc, TITLE, "heading".into(), Default::default()).await.unwrap();
+    let version = renamed.edit.files.iter().find_map(|f| match f {
+        FileEdit::Edit { path, version, .. } if **path == *html => Some(*version),
+        _ => None,
+    });
+    assert_eq!(version, Some(Some(4)));
+    assert_eq!(renamed.incomplete, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_changes_during_a_rename_beside_angular_voids_it() {
+    // While the references are looked for, while the Angular server renames, and in a template
+    // that is only checked for what is left.
+    for (held, found, undone) in [
+        ("textDocument/references", true, false),
+        ("textDocument/rename", true, false),
+        ("textDocument/rename", true, true),
+        ("textDocument/references", false, false),
+    ] {
+        let (h, doc, _, html) = angular_component("on disk\n").await;
+        let (template, _) = h.open("a.html", "{{ a.title }}\n");
+        let gate = Arc::new(Gate::default());
+        let (hold, uri) = (gate.clone(), uri_of(&html));
+        *h.launcher.state("angular-language-server").responder.lock() = Some(Arc::new(move |_, method, _| {
+            if method == held {
+                hold.hold();
+            }
+            match method {
+                "textDocument/prepareRename" if held == "textDocument/rename" => Some(lsp_rng(1, 10, 15)),
+                "textDocument/rename" => {
+                    let edit = json!([{ "range": lsp_rng(0, 5, 10), "newText": "heading" }]);
+                    Some(json!({ "changes": { uri.clone(): edit } }))
+                }
+                "textDocument/references" if found => Some(json!([{ "uri": uri, "range": lsp_rng(0, 5, 10) }])),
+                _ => None,
+            }
+        }));
+        let edited = async {
+            eventually(|| gate.entered()).await;
+            h.mgr.did_change(template, 2, &[change(rng(0, 3, 0, 4), "b")], &|| unreachable!());
+            if undone {
+                h.mgr.did_change(template, 3, &[change(rng(0, 3, 0, 4), "a")], &|| unreachable!());
+            }
+            gate.open();
+        };
+        let rename = h.mgr.rename(doc, TITLE, "heading".into(), Default::default());
+        let (renamed, ()) = tokio::join!(rename, edited);
+        assert_eq!(renamed.unwrap_err().kind, ide_core::error::ErrorKind::OutOfSync, "{held} {found} {undone}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_vtsls_fails_leaves_the_templates_alone_too() {
+    let (h, doc, _, html) = angular_component("{{ title }}\n").await;
+    h.launcher.state("vtsls").errors.lock().insert("textDocument/rename".into(), (-32603, "failed".into()));
+    let ng = h.launcher.state("angular-language-server");
+    ng.respond("textDocument/prepareRename", lsp_rng(1, 10, 15));
+    let edit = json!([{ "range": lsp_rng(0, 3, 8), "newText": "heading" }]);
+    ng.respond("textDocument/rename", json!({ "changes": { uri_of(&html): edit } }));
+    assert!(h.mgr.rename(doc, TITLE, "heading".into(), Default::default()).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_angular_a_server_that_cannot_prepare_a_rename_is_not_asked_for_it() {
+    let h = harness_for("typescript", "ts", &[("vtsls", incremental_caps()), ("other", incremental_caps())], &[]);
+    let (doc, path) = h.open("a.ts", COMPONENT);
+    h.wait_status("vtsls", ServerStatus::Ready).await;
+    h.wait_status("other", ServerStatus::Ready).await;
+    let (vtsls, other) = (h.launcher.state("vtsls"), h.launcher.state("other"));
+    vtsls.errors.lock().insert("textDocument/prepareRename".into(), (-32603, "failed".into()));
+    other.respond("textDocument/prepareRename", lsp_rng(1, 10, 15));
+    let edit = json!([{ "range": lsp_rng(1, 10, 15), "newText": "heading" }]);
+    other.respond("textDocument/rename", json!({ "changes": { uri_of(&path): edit } }));
+    let renamed = h.mgr.rename(doc, TITLE, "heading".into(), Default::default()).await.unwrap();
+    assert_eq!(edits_in(&renamed.edit, &path).len(), 1);
+    assert!(vtsls.requested("textDocument/rename").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parameter_property_is_renamed_in_templates() {
+    let (h, _, _, html) = angular_component("{{ api }}\n").await;
+    let source = "@Component({ templateUrl: './a.html' })\nclass B { constructor(public api: Api) { api.go(); } }\n";
+    let (doc, path) = h.open("b.mts", source);
+    let vtsls = h.launcher.state("vtsls");
+    vtsls.respond("textDocument/hover", json!({ "contents": "(parameter) api: Api" }));
+    let edits = [lsp_rng(1, 29, 32), lsp_rng(1, 41, 44)].map(|range| json!({ "range": range, "newText": "http" }));
+    vtsls.respond("textDocument/rename", json!({ "changes": { uri_of(&path): edits } }));
+    let usage = json!({ "uri": uri_of(&html), "range": lsp_rng(0, 3, 6) });
+    h.launcher.state("angular-language-server").respond("textDocument/references", json!([usage]));
+    let renamed = h.mgr.rename(doc, Pos::new(1, 42), "http".into(), Default::default()).await.unwrap();
+    assert_eq!(edits_in(&renamed.edit, &html), [(rng(0, 3, 0, 6), "http".into())]);
+    // The template is found from a `.mts` component too.
+    h.launcher.state("angular-language-server").respond("textDocument/references", json!([]));
+    let renamed = h.mgr.rename(doc, Pos::new(1, 42), "http".into(), Default::default()).await.unwrap();
+    assert_eq!(renamed.incomplete, Some(ReferencesIncomplete::ServerFailed));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_rename_says_nothing_of_the_templates() {
+    let (h, doc, path, _) = angular_component("{{ title }}\n").await;
+    h.launcher.state("vtsls").respond("textDocument/hover", json!({ "contents": "(parameter) title: number" }));
+    let ng = h.launcher.state("angular-language-server");
+    for failed in [false, true] {
+        if failed {
+            ng.errors.lock().insert("textDocument/prepareRename".into(), (-32603, "failed".into()));
+        }
+        let renamed = h.mgr.rename(doc, TITLE, "heading".into(), Default::default()).await.unwrap();
+        assert_eq!(edits_in(&renamed.edit, &path).len(), 1);
+        assert_eq!(renamed.incomplete, None);
+        assert!(ng.requested("textDocument/references").is_empty());
+    }
+}
+
+/// The Angular server renames the template: what is applied when the TypeScript server doesn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_angular_servers_edit_beside_a_typescript_server_without_one() {
+    for (case, applied) in [("empty", true), ("typescript-language-server", true), ("exits", false)] {
+        let name = if case == "typescript-language-server" { case } else { "vtsls" };
+        let servers = [(name, incremental_caps()), ("angular-language-server", incremental_caps())];
+        let h = harness_for("typescript", "ts", &servers, &[]);
+        let html = h.root.join("a.html");
+        std::fs::write(&html, "{{ title }}\n").unwrap();
+        let (doc, _) = h.open("a.ts", COMPONENT);
+        h.wait_status(name, ServerStatus::Ready).await;
+        h.wait_status("angular-language-server", ServerStatus::Ready).await;
+        let (ts, ng) = (h.launcher.state(name), h.launcher.state("angular-language-server"));
+        ng.respond("textDocument/prepareRename", lsp_rng(1, 10, 15));
+        let edit = json!([{ "range": lsp_rng(0, 3, 8), "newText": "heading" }]);
+        ng.respond("textDocument/rename", json!({ "changes": { uri_of(&html): edit } }));
+        ts.respond("textDocument/prepareRename", lsp_rng(1, 10, 15));
+        match case {
+            "exits" => {
+                *ts.responder.lock() = Some(Arc::new(|s, method, _| {
+                    if method == "textDocument/rename" {
+                        s.peer().kill();
+                    }
+                    None
+                }));
+            }
+            "typescript-language-server" => {
+                ts.errors.lock().insert("textDocument/prepareRename".into(), (-32603, "failed".into()));
+            }
+            _ => {}
+        }
+        let renamed = h.mgr.rename(doc, TITLE, "heading".into(), Default::default()).await;
+        let edits = renamed.map(|r| edits_in(&r.edit, &html).len()).unwrap_or_default();
+        assert_eq!(edits, usize::from(applied), "{case}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tag_rename_is_the_html_servers_whatever_the_angular_server_does() {
+    let servers =
+        [("vscode-html-language-server", incremental_caps()), ("angular-language-server", incremental_caps())];
+    for failed in [false, true] {
+        let h = harness_for("html", "html", &servers, &[]);
+        let (doc, path) = h.open("a.html", "<p>{{ p }}</p>\n");
+        h.wait_status("vscode-html-language-server", ServerStatus::Ready).await;
+        h.wait_status("angular-language-server", ServerStatus::Ready).await;
+        let (html, ng) = (h.launcher.state("vscode-html-language-server"), h.launcher.state("angular-language-server"));
+        html.respond("textDocument/prepareRename", lsp_rng(0, 1, 2));
+        ng.respond("textDocument/prepareRename", lsp_rng(0, 1, 2));
+        let edits = [lsp_rng(0, 1, 2), lsp_rng(0, 12, 13)].map(|range| json!({ "range": range, "newText": "b" }));
+        html.respond("textDocument/rename", json!({ "changes": { uri_of(&path): edits } }));
+        if failed {
+            ng.errors.lock().insert("textDocument/rename".into(), (-32603, "failed".into()));
+        }
+        let renamed = h.mgr.rename(doc, Pos::new(0, 1), "b".into(), Default::default()).await.unwrap();
+        assert_eq!(edits_in(&renamed.edit, &path).len(), 2);
+        assert_eq!(renamed.incomplete, None);
+        assert!(ng.requested("textDocument/references").is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_the_angular_server_fails_is_incomplete() {
+    let (h, doc, path, _) = angular_component("{{ title }}\n").await;
+    let ng = h.launcher.state("angular-language-server");
+    for method in ["textDocument/prepareRename", "textDocument/rename"] {
+        ng.respond("textDocument/prepareRename", json!({ "range": lsp_rng(1, 10, 15), "placeholder": "title" }));
+        ng.errors.lock().clear();
+        ng.errors.lock().insert(method.into(), (-32603, "failed".into()));
+        let renamed = h.mgr.rename(doc, TITLE, "heading".into(), Default::default()).await.unwrap();
+        assert_eq!(edits_in(&renamed.edit, &path).len(), 1, "{method}");
+        assert_eq!(renamed.incomplete, Some(ReferencesIncomplete::ServerFailed), "{method}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -9525,6 +9836,70 @@ async fn java_library_scope_requires_server_support_and_an_explicit_request() {
     }
 }
 
+/// Only a number that is shown may leave usages out. A java-analyzer that can't leave them out gets
+/// the standard request, which waits behind what the user asks for.
+#[tokio::test(flavor = "multi_thread")]
+async fn java_usage_counts_skip_unrelated_modules_only_when_asked_and_supported() {
+    const METHOD: &str = "java-analyzer/findUsages";
+    for (version, announced, skips) in [
+        (Some("0.3.40"), true, true),
+        (Some("0.3.40+local.1"), true, true),
+        (Some("0.10.0"), true, true),
+        (Some("0.3.40-rc.1"), true, false),
+        (Some("1"), true, false),
+        (Some("0.3.40"), false, false),
+        (Some("0.3.39"), true, false),
+        (Some("unknown"), true, false),
+        (None, true, false),
+    ] {
+        let mut caps = incremental_caps();
+        caps["experimental"] = json!({ METHOD: announced });
+        let h = harness_for("java", "java", &[("java-analyzer", caps)], &[]);
+        let s = h.launcher.state("java-analyzer");
+        *s.version.lock() = version;
+        let (doc, path) = h.open("App.java", "target();");
+        h.wait_status("java-analyzer", ServerStatus::Ready).await;
+        let at = |line: u32| json!({"uri": uri_of(&path), "range": {"start": {"line": line, "character": 0}, "end": {"line": line, "character": 6}}});
+        s.respond("textDocument/references", json!([at(0), at(1)]));
+        s.respond(METHOD, json!({"usages": [{"location": at(0)}], "complete": true}));
+        let search = |count_only| {
+            h.mgr.references_or_count(doc, Pos::new(0, 1), false, false, false, count_only, Default::default(), None)
+        };
+
+        assert_eq!(search(false).await.unwrap().locations.len(), 2);
+        assert!(s.requested(METHOD).is_empty(), "{version:?}");
+        let counted = search(true).await.unwrap();
+        assert_eq!(counted.incomplete, None);
+        let standard = s.requested("textDocument/references");
+        if skips {
+            assert_eq!(counted.locations.len(), 1, "{version:?}");
+            assert_eq!(standard.len(), 1);
+            let mut params = standard[0].clone();
+            params.as_object_mut().unwrap().remove("context");
+            params["scope"] = "sources".into();
+            params["includeDeclaration"] = false.into();
+            params["skipUnrelatedModules"] = true.into();
+            assert_eq!(s.requested(METHOD), [params]);
+            // What the server registers later doesn't change its version.
+            s.peer()
+                .request::<_, Value>(
+                    "client/registerCapability",
+                    json!({ "registrations": [{ "id": "t", "method": "textDocument/semanticTokens", "registerOptions": { "full": true } }] }),
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(search(true).await.unwrap().locations.len(), 1);
+            assert_eq!(s.requested(METHOD).len(), 2);
+        } else {
+            assert_eq!(counted.locations.len(), 2, "{version:?}");
+            assert!(s.requested(METHOD).is_empty(), "{version:?}");
+            assert_eq!(standard.len(), 2);
+            assert_eq!(standard[0], standard[1]);
+        }
+    }
+}
+
 /// jdtls has a URI per project of the workspace for a library class: an open one keeps its own in
 /// the answers, so its declaration is not a jump to the same source in another tab.
 #[tokio::test(flavor = "multi_thread")]
@@ -11312,6 +11687,164 @@ async fn spring_configuration_yaml_is_completed_by_java_analyzer() {
     }
     assert_eq!(notified_for(&java, &other_path, "textDocument/didOpen"), 0);
     assert!(launcher.state("jdtls").requested("initialize").is_empty());
+    mgr.shutdown_all().await;
+}
+
+/// A Spring Boot YAML an editor shows is open on java-analyzer with the shipped definitions. A key
+/// that only code reads by name goes to that code there too, and the document stays open.
+/// A `.properties` file is not open there, and is opened for the request.
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_configuration_key_of_an_open_yaml_goes_to_the_code_that_reads_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+    let registry = Arc::new(LanguageRegistry::load(None).unwrap());
+    let launcher = Arc::new(MockLauncher::default());
+    let (java, yaml) = (launcher.state("java-analyzer"), launcher.state("yaml-language-server"));
+    for server in [&java, &yaml] {
+        *server.caps.lock() = incremental_caps();
+    }
+    let range = json!({"start": {"line": 3, "character": 4}, "end": {"line": 3, "character": 8}});
+    let elsewhere = json!({"uri": uri_of(&root.join("application-prod.yml")), "range": range});
+    let read = json!({"uri": uri_of(&root.join("Uses.java")), "range": range});
+    java.respond("textDocument/definition", Value::Null);
+    java.respond("textDocument/references", json!([elsewhere, read]));
+    let mgr = LspManager::with_launcher(root.clone(), registry, Arc::new(|_| {}), launcher.clone());
+    let open = |name: &str, language: &str, text: &str| {
+        let (doc, path) = (DocId::next(), root.join(name));
+        std::fs::write(&path, text).unwrap();
+        mgr.did_open(doc, &path, &LanguageId::new(language), 1, text);
+        (doc, path)
+    };
+    let paths = |found: Vec<ide_core::Location>| found.iter().map(|l| l.path.to_path_buf()).collect::<Vec<_>>();
+
+    let (doc, path) = open("application.yml", "yaml", SPRING_YAML);
+    eventually(|| notified_for(&java, &path, "textDocument/didOpen") == 1).await;
+    let found = mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap();
+    assert_eq!(paths(found), [root.join("Uses.java")]);
+    // Only a key has readers, not its value.
+    assert!(mgr.goto(doc, Pos::new(1, 11), GotoKind::Definition).await.unwrap().is_empty());
+    assert_eq!(java.requested("textDocument/references").len(), 1);
+
+    // An edit reaches the server first, and the key is looked up where it is now.
+    let text = format!("a: 1\n{SPRING_YAML}");
+    mgr.did_change(doc, 2, &[change(rng(0, 0, 0, 0), "a: 1\n")], &|| text.clone());
+    let found = mgr.goto(doc, Pos::new(2, 4), GotoKind::Definition).await.unwrap();
+    assert_eq!(paths(found), [root.join("Uses.java")]);
+    for method in ["textDocument/definition", "textDocument/references"] {
+        assert_eq!(java.requested(method).last().unwrap()["position"], json!({"line": 2, "character": 4}), "{method}");
+    }
+    assert_eq!(
+        java.requested("textDocument/references").last().unwrap()["context"],
+        json!({ "includeDeclaration": false })
+    );
+    assert_eq!(notified_for(&java, &path, "textDocument/didOpen"), 1);
+    assert_eq!(notified_for(&java, &path, "textDocument/didClose"), 0);
+
+    // An edit while either request is answered: the old position finds nothing.
+    for (held, version, line) in [("textDocument/definition", 3, 2), ("textDocument/references", 4, 3)] {
+        let gate = Arc::new(Gate::default());
+        let hold = gate.clone();
+        *java.responder.lock() = Some(Arc::new(move |_, method, _| {
+            if method == held {
+                hold.hold();
+            }
+            None
+        }));
+        let asked = java.requested("textDocument/references").len();
+        let text = format!("{}a: 1\n{SPRING_YAML}", "b: 1\n".repeat(line as usize - 1));
+        let edited = async {
+            eventually(|| gate.entered()).await;
+            mgr.did_change(doc, version, &[change(rng(0, 0, 0, 0), "b: 1\n")], &|| text.clone());
+            gate.open();
+        };
+        let (found, ()) = tokio::join!(mgr.goto(doc, Pos::new(line, 4), GotoKind::Definition), edited);
+        assert!(found.unwrap().is_empty(), "{held}");
+        assert_eq!(java.requested("textDocument/references").len() - asked, usize::from(version == 4));
+    }
+    *java.responder.lock() = None;
+
+    // Only java-analyzer finding nothing itself leads to the readers, not another server doing so.
+    yaml.respond("textDocument/definition", Value::Null);
+    let asked = java.requested("textDocument/references").len();
+    java.errors.lock().insert("textDocument/definition".into(), (-32603, "internal error".into()));
+    assert!(mgr.goto(doc, Pos::new(4, 4), GotoKind::Definition).await.unwrap().is_empty());
+    assert_eq!(java.requested("textDocument/references").len(), asked);
+    java.errors.lock().clear();
+    assert_eq!(paths(mgr.goto(doc, Pos::new(4, 4), GotoKind::Definition).await.unwrap()), [root.join("Uses.java")]);
+
+    let (doc, path) = open("application.properties", "properties", "app.timeout=5\n");
+    assert_eq!(notified_for(&java, &path, "textDocument/didOpen"), 0);
+    let found = mgr.goto(doc, Pos::new(0, 6), GotoKind::Definition).await.unwrap();
+    assert_eq!(paths(found), [root.join("Uses.java")]);
+    eventually(|| notified_for(&java, &path, "textDocument/didClose") == 1).await;
+    assert_eq!(notified_for(&java, &path, "textDocument/didOpen"), 1);
+    mgr.shutdown_all().await;
+}
+
+/// The position belongs to the version it was asked at: any change since, also one that leaves the
+/// same text, finds no readers.
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_configuration_key_position_is_not_used_after_an_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    let registry = Arc::new(LanguageRegistry::load(None).unwrap());
+    let launcher = Arc::new(MockLauncher::default());
+    let java = launcher.state("java-analyzer");
+    *java.caps.lock() = incremental_caps();
+    java.respond("textDocument/definition", Value::Null);
+    let range = json!({"start": {"line": 3, "character": 4}, "end": {"line": 3, "character": 8}});
+    java.respond("textDocument/references", json!([{"uri": uri_of(&root.join("Uses.java")), "range": range}]));
+    let (path, yaml) = (root.join("application.yml"), LanguageId::new("yaml"));
+    std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+    std::fs::write(&path, SPRING_YAML).unwrap();
+    let mgr = LspManager::with_launcher(root, registry, Arc::new(|_| {}), launcher.clone());
+    let mut doc = DocId::next();
+    mgr.did_open(doc, &path, &yaml, 1, SPRING_YAML);
+    eventually(|| notified_for(&java, &path, "textDocument/didOpen") == 1).await;
+    assert_eq!(mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap().len(), 1);
+    let asked = java.requested("textDocument/references").len();
+    let edit = |doc, version, old: u32, new: &str| {
+        let text = SPRING_YAML.replace("timeout", new);
+        mgr.did_change(doc, version, &[change(rng(1, 2, 1, 2 + old), new)], &|| text.clone());
+    };
+
+    // The key is renamed before any server is asked.
+    let mut found = Box::pin(mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition));
+    assert!(futures::poll!(&mut found).is_pending());
+    edit(doc, 2, 7, "port");
+    assert!(found.await.unwrap().is_empty());
+    edit(doc, 3, 4, "timeout");
+
+    // The same text again while the definition is looked up: edited and undone, then reopened.
+    for reopen in [false, true] {
+        let gate = Arc::new(Gate::default());
+        let hold = gate.clone();
+        *java.responder.lock() = Some(Arc::new(move |_, method, _| {
+            if method == "textDocument/definition" {
+                hold.hold();
+            }
+            None
+        }));
+        let old = doc;
+        let changed = async {
+            eventually(|| gate.entered()).await;
+            if reopen {
+                mgr.did_close(old);
+                doc = DocId::next();
+                mgr.did_open(doc, &path, &yaml, 5, SPRING_YAML);
+            } else {
+                edit(old, 4, 7, "port");
+                edit(old, 5, 4, "timeout");
+            }
+            gate.open();
+        };
+        let (found, ()) = tokio::join!(mgr.goto(old, Pos::new(1, 4), GotoKind::Definition), changed);
+        assert!(found.unwrap_or_default().is_empty(), "reopen: {reopen}");
+    }
+    assert_eq!(java.requested("textDocument/references").len(), asked);
+    *java.responder.lock() = None;
+    assert_eq!(mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap().len(), 1);
     mgr.shutdown_all().await;
 }
 

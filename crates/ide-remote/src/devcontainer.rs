@@ -170,7 +170,7 @@ impl Drop for Busy {
 /// CLI exits, `timeout` passes or `cancel` fires (the CLI and what it started are then
 /// stopped); its log lines go to `on_line`.
 pub fn up(
-    cli: &Path,
+    mut cmd: Command,
     docker: &Path,
     target: &Target,
     extra_args: &[&str],
@@ -183,7 +183,6 @@ pub fn up(
     if timeout.is_zero() {
         return Err(timed_out());
     }
-    let mut cmd = Command::new(cli);
     cmd.arg("up").args(target.args()).arg("--docker-path").arg(docker).args(extra_args);
     // Cancelled by `cancel` and, at the deadline, by the watch below: also while the CLI has
     // closed its pipes and runs on.
@@ -331,7 +330,9 @@ mod tests {
         let cancel = CancellationToken::new();
         let slow = {
             let (cancel, target) = (cancel.clone(), target.clone());
-            std::thread::spawn(move || up(&cli, Path::new("docker"), &target, &[], UP_TIMEOUT, &mut |_| {}, &cancel))
+            std::thread::spawn(move || {
+                up(Command::new(&cli), Path::new("docker"), &target, &[], UP_TIMEOUT, &mut |_| {}, &cancel)
+            })
         };
         while !started.exists() {
             std::thread::sleep(Duration::from_millis(10));
@@ -348,7 +349,7 @@ mod tests {
         let target = Target::new(dir.path().join("app"), None);
         let began = Instant::now();
         let err = up(
-            &cli,
+            Command::new(&cli),
             Path::new("docker"),
             &target,
             &[],
@@ -369,7 +370,7 @@ mod tests {
         let target = Target::new(dir.path().join("app"), None);
         let began = Instant::now();
         let err = up(
-            &cli,
+            Command::new(&cli),
             Path::new("docker"),
             &target,
             &[],

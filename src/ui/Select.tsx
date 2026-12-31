@@ -54,6 +54,8 @@ export interface SelectProps<V extends string = string> {
   /** `ghost` renders as plain text + chevron (title bar widgets); `chip` as a chip that opens. */
   variant?: "framed" | "ghost" | "chip";
   className?: string;
+  /** Override the popup height for this select while respecting the viewport limit. */
+  listClassName?: string;
   title?: string;
   "aria-label"?: string;
   "aria-description"?: string;
@@ -473,6 +475,7 @@ export function Select<V extends string = string>({
   autoFocus,
   variant = "framed",
   className,
+  listClassName,
   title,
   renderValue,
   searchable = false,
@@ -557,6 +560,7 @@ export function Select<V extends string = string>({
         className={styles.popup}
       >
         <SelectListbox
+          listClassName={listClassName}
           value={value}
           options={options}
           searchable={searchable}

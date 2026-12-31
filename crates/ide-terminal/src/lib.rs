@@ -622,11 +622,16 @@ impl TerminalManager {
     /// Whether the shell is running a command, so closing its tab should ask first
     /// (as IDEA does). On Unix: the PTY's foreground process
     /// group isn't the shell's, i.e. a job is in the foreground (background helpers
-    /// such as prompt daemons don't count). On Windows: the shell has child processes.
+    /// such as prompt daemons don't count). On Windows: child processes or a Git Bash
+    /// command reported by shell integration.
     pub fn is_busy(&self, id: TerminalId) -> IdeResult<bool> {
         let session = self.session(id)?;
         if session.exited.load(Ordering::Acquire) {
             return Ok(false);
+        }
+        // Git Bash can emit OSC 133;C before the MSYS process appears in the Windows snapshot.
+        if session.launcher && session.output.lock().scrollback.command_running {
+            return Ok(true);
         }
         Ok(busy_sessions(std::slice::from_ref(&session))[0])
     }
@@ -1782,22 +1787,34 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_profiles_proxy_replaces_the_forwarder() {
+    fn a_profiles_proxy_replaces_the_ides() {
         thread_local! {
             static FORWARDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         }
-        if ide_core::proxy_settings::PROXY_ENV.iter().any(|name| std::env::var_os(name).is_some()) {
-            return; // The forwarder is never used here.
-        }
+        // The forwarder is never used where the environment names a proxy.
+        let inherited = ide_core::proxy_settings::PROXY_ENV.iter().any(|name| std::env::var_os(name).is_some());
         ide_core::process::set_auto_proxy(|| FORWARDER.get().then(|| "http://127.0.0.1:1".to_owned()));
         FORWARDER.set(true);
-        for (own, expected) in [("OPENIDEA_X", "<http://127.0.0.1:1|http://127.0.0.1:1>"), ("HTTPS_PROXY", "<mine|>")] {
+        use ide_core::proxy_settings::{ProxyMode, ProxySettings, set_proxy};
+        let manual = ProxySettings { mode: ProxyMode::Manual, host: "ours".into(), port: 1, ..Default::default() };
+        for (proxy, own, expected) in [
+            (ProxySettings::default(), "OPENIDEA_X", "<http://127.0.0.1:1|http://127.0.0.1:1>"),
+            (ProxySettings::default(), "HTTPS_PROXY", "<mine|>"),
+            (manual.clone(), "OPENIDEA_X", "<http://ours:1|http://ours:1>"),
+            (manual.clone(), "HTTPS_PROXY", "<mine|>"),
+            (manual, "https_proxy", "<|mine>"),
+        ] {
+            if inherited && !proxy.manual() {
+                continue;
+            }
+            set_proxy(proxy);
             let h = harness();
             let mut opts = sh("printf '<%s|%s>' \"$HTTPS_PROXY\" \"$https_proxy\"");
             opts.env.insert(own.into(), "mine".into());
             let (info, rx) = spawn_collect(&h, opts);
             assert_eq!(wait_exit(&h, info.id), Some(0));
             let out: String = rx.try_iter().collect();
+            set_proxy(ProxySettings::default());
             assert!(out.contains(expected), "{out:?}");
         }
     }
@@ -2750,6 +2767,45 @@ mod windows_busy {
         out
     }
 
+    /// cmd marks its prompt and folder, and follows `cd`.
+    #[test]
+    fn cmd_integration_marks_the_prompt_and_folder() {
+        let manager = TerminalManager::new();
+        let (info, rx) = spawn(&manager, "cmd.exe", true);
+        let end = "\x1b]133;B\x1b\\";
+        let out = pump(&manager, info.id, &rx, end, Duration::from_secs(20));
+        assert!(out.contains("\x1b]133;OpenIDEA;History;cmd;\x1b\\") && out.contains(end), "{out:?}");
+        manager.write(info.id, "cd /d C:\\Windows\r").unwrap();
+        let folder = "\x1b]133;OpenIDEA;Cwd;C:\\Windows\x1b\\";
+        let out = pump(&manager, info.id, &rx, folder, Duration::from_secs(20));
+        assert!(out.contains(folder), "{out:?}");
+        let _ = manager.kill(info.id);
+    }
+
+    /// PowerShell's integration marks the prompt and completes the typed line on a key. No command runs:
+    /// it would stay in the user's own history.
+    #[test]
+    fn powershell_integration_marks_the_prompt_and_completes() {
+        for shell in ["powershell.exe", "pwsh.exe"] {
+            if find_in_path(shell).is_none() {
+                eprintln!("{shell} is not installed: skipped");
+                continue;
+            }
+            let manager = TerminalManager::new();
+            let (info, rx) = spawn(&manager, shell, true);
+            let ready = "\x1b]133;OpenIDEA;History;powershell;";
+            let out = pump(&manager, info.id, &rx, ready, Duration::from_secs(30));
+            assert!(out.contains("\x1b]133;B\x07") && out.contains(ready), "{shell}: {out:?}");
+
+            manager.write(info.id, "Get-ChildItem -Rec\x1b[21;8~").unwrap();
+            // The typed line, the word's place and the match: "Get-ChildItem -Rec\n14\n4\nParameterName\t-Recurs…".
+            let reply = "Completion;R2V0LUNoaWxkSXRlbSAtUmVjCjE0CjQKUGFyYW1ldGVyTmFtZQktUmVjdXJz";
+            let out = pump(&manager, info.id, &rx, reply, Duration::from_secs(20));
+            assert!(out.contains(reply), "{shell}: {out:?}");
+            let _ = manager.kill(info.id);
+        }
+    }
+
     /// Git for Windows' `bin\bash.exe` runs the real bash as its child: an idle Git Bash
     /// must not count as running a command (closing its tab asked every time).
     #[test]
@@ -2792,8 +2848,11 @@ mod windows_busy {
         pump(&manager, info.id, &rx, "", Duration::from_millis(500));
         assert!(!manager.is_busy(info.id).unwrap());
         manager.write(info.id, "ping -n 20 127.0.0.1\r").unwrap();
-        pump(&manager, info.id, &rx, "", Duration::from_millis(500));
-        assert!(manager.is_busy(info.id).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !manager.is_busy(info.id).unwrap() {
+            assert!(Instant::now() < deadline, "cmd never reported the running ping");
+            pump(&manager, info.id, &rx, "", Duration::from_millis(50));
+        }
         let _ = manager.kill(info.id);
     }
 }
