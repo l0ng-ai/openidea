@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { history, undo } from "@codemirror/commands";
+import { parse } from "yaml";
 import { validateEditorExtras } from "@/platform/editorSettings";
 import { dispatchPaste } from "./clipboard";
 import { findLanguageDescription, loadSupport } from "./languages";
@@ -271,6 +272,21 @@ describe("pasting lines into a YAML list", () => {
 
   it("does not repeat the marker of a script", async () => {
     expect(await pasted("- ~", "- run: |\n    a\n    b\n- c")).toBe("- run: |\n    a\n    b\n- c~");
+    expect(await pasted("- ~", "- run: |+\n    a\n- c\n")).toBe("- run: |+\n    a\n- c~");
+  });
+
+  it.each([
+    "- |+\n  text  \n\n",
+    "- |+\n\n",
+    "- run: |-\n    command  ",
+    "- >+\n  folded\n  line\n\n",
+    "  - |+\n    indented\n\n",
+  ])("preserves the final block scalar when pasting %j", async (text) => {
+    const steps = parse(text);
+    const atEnd = await pasted("steps:\n  - ~", text);
+    const beforeKey = await pasted("steps:\n  - ~\nnext: true", text);
+    expect(parse(atEnd.replace("~", ""))).toEqual({ steps });
+    expect(parse(beforeKey.replace("~", ""))).toEqual({ steps, next: true });
   });
 
   it.each([

@@ -191,18 +191,15 @@ function pastedValues(state: EditorState, text: string): string[] | null {
   const list = values.filter((_, i) => isItem(lines[i]!));
   // A value left with only a comment is an empty item.
   if (list.some((value) => value.startsWith("#") || DOCUMENT_MARKER.test(value))) return null;
-  const seen = countNodes(state, list.map((value) => `- ${value}`).join("\n"));
+  const seen = countNodes(state.facet(language)?.parser.parse(list.map((value) => `- ${value}`).join("\n")));
   const nested = seen.BlockSequence !== 1 || seen.BlockMapping || seen.BlockLiteral;
   return nested || seen["⚠"] || seen["-"] !== list.length ? null : values;
 }
 
 /** How many nodes of each name YAML has; `⚠` are its errors. */
-function countNodes(state: EditorState, yaml: string): Record<string, number | undefined> {
+function countNodes(tree: Tree | undefined): Record<string, number | undefined> {
   const seen: Record<string, number | undefined> = {};
-  state
-    .facet(language)
-    ?.parser.parse(yaml)
-    .iterate({ enter: ({ name }) => void (seen[name] = (seen[name] ?? 0) + 1) });
+  tree?.iterate({ enter: ({ name }) => void (seen[name] = (seen[name] ?? 0) + 1) });
   return seen;
 }
 
@@ -265,10 +262,17 @@ function pasteBlocks(
 ): TransactionSpec | null {
   const dash = MARKER.test(text.trimStart()) ? emptyItem(state, caret) : null;
   if (!dash) return null;
-  const block = text.replace(BLANK_LINES_ABOVE, "").trimEnd();
+  const source = text.replace(BLANK_LINES_ABOVE, "");
+  let block = source.trimEnd();
+  const tree = state.facet(language)?.parser.parse(block);
+  // Trailing spaces and line breaks can be data in a block scalar. A newline
+  // already at the caret supplies the last line break of a whole-line paste.
+  if (tree?.resolveInner(block.length, -1).parent?.name === "BlockLiteral") {
+    block = source.endsWith("\n") && state.sliceDoc(caret, caret + 1) === "\n" ? source.slice(0, -1) : source;
+  }
   const col = column(state, dash.from);
   // Lines that are YAML as they stand keep their layout; else the first one was copied without its indentation.
-  const whole = !/^\s/.test(block) && !countNodes(state, block)["⚠"];
+  const whole = !/^\s/.test(block) && !countNodes(tree)["⚠"];
   const insert = whole
     ? block.replace(/\n(?=.*\S)/g, `\n${" ".repeat(col)}`)
     : indentBlock(block, col, " ", state.tabSize, getIndentUnit(state), true).trimStart();
