@@ -2475,6 +2475,33 @@ fn javac_options_join_annotation_processor_arguments() {
 }
 
 #[test]
+fn javac_options_isolate_only_implicit_processor_discovery() {
+    let tmp = tempfile::tempdir().unwrap();
+    let output = tmp.path().join("classes");
+    let options = |extra: &[&str]| {
+        let compiler =
+            CompilerConfig { compiler_args: extra.iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        let set = SourceSet { output: output.clone(), compiler: Some(compiler), ..Default::default() };
+        javac_options(&set, &[output.clone(), "dep.jar".into()], tmp.path(), Some(25), None)
+    };
+    assert!(!options(&[]).iter().any(|arg| arg == "-processorpath"));
+    write(&output, "META-INF/services/javax.annotation.processing.Processor", "proc.P\n");
+    let args = options(&[]);
+    let cp = args.windows(2).find(|pair| pair[0] == "-classpath").unwrap();
+    assert_eq!(std::env::split_paths(&cp[1]).next(), Some(output.clone()));
+    assert!(args.windows(2).any(|pair| pair == ["-processorpath", "dep.jar"]));
+    for extra in [
+        &["-proc:none"][..],
+        &["-processor", "p.P"],
+        &["--processor-path=other.jar"],
+        &["--processor-module-path", "mods"],
+    ] {
+        assert!(!options(extra).iter().any(|arg| arg == "-processorpath"));
+    }
+    assert_eq!(options(&["-processorpath", "other.jar"]).iter().filter(|arg| *arg == "-processorpath").count(), 1);
+}
+
+#[test]
 fn javac_options_keep_class_path_processors_running_on_jdk_23() {
     let set = |release: Option<&str>, proc: Option<&str>, processor_path: Option<Vec<PathBuf>>| SourceSet {
         output: PathBuf::from("/o"),
@@ -4009,6 +4036,14 @@ fn launch_output(f: &Fixture) -> String {
     let built = f.launch(false);
     assert_eq!(built.failure, None, "{:?}", built.messages);
     run_app(&built.class_paths)
+}
+
+#[test]
+fn a_processor_can_compile_before_its_own_service_provider_exists() {
+    let Some(f) = processor_workspace(false, &generating_processor("\"first\"")) else { return };
+    // Let javac discover processors even while compiling the module that registers proc.P.
+    f.write("proc/pom.xml", &standalone_pom("proc", "1", &[]));
+    assert_eq!(launch_output(&f), "first");
 }
 
 #[test]
