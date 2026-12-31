@@ -179,6 +179,11 @@ function blobPath(
   return `${d} Z`;
 }
 
+/** Where the banners put their title and version: a dot there reads as punctuation. */
+function behindText(s: ReleaseArtSparkle): boolean {
+  return s.x + s.size > 70 && s.x - s.size < 260 && s.y + s.size > 45 && s.y - s.size < 115;
+}
+
 export function generateReleaseArt(seed: string): ReleaseArtData {
   const rng = mulberry32(hashSeed(seed));
   const range = (min: number, max: number) => min + rng() * (max - min);
@@ -395,7 +400,7 @@ export function generateReleaseArt(seed: string): ReleaseArtData {
     ribbons,
     rings,
     shards,
-    sparkles,
+    sparkles: sparkles.filter((s) => !behindText(s)),
     grain,
   };
 }
