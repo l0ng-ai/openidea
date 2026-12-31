@@ -6040,6 +6040,7 @@
   "Response Overrides": "Response Overrides",
   "Response body is no longer available": "Response body is no longer available",
   "Response handler error": "Response handler error",
+  "Response handler log": "Response handler log",
   "Response preview": "Response preview",
   "Responses are not replaced in this page: {why}": "Responses are not replaced in this page: {why}",
   "Restart All": "Restart All",
