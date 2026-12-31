@@ -71,6 +71,53 @@ function writeBrandAssets() {
   }
 }
 
+/**
+ * The numbers on the Windows taskbar button: 1 to 9 and 9+, left to right in a grid of 4 columns
+ * (`src-tauri/src/app_badge.rs`). Strokes instead of text, so no font is needed.
+ */
+function writeBadges() {
+  const digits = [
+    "M1.6 2.4L4.6 0V12",
+    "M.6 3.2A3.5 3.2 0 0 1 7.5 3.3C7.5 6.2.5 8.6.5 12H7.6",
+    "M.9 0H7.2L3.9 4.8A3.6 3.6 0 1 1 .5 10.1",
+    "M5.8 12V0L.2 8.7H8",
+    "M7 0H1.7L1.1 5.6A3.7 3.7 0 1 1 .6 10.1",
+    "M6.6.2C2.9 1.2.4 4.5.4 8.3M.4 8.3a3.6 3.6 0 1 0 7.2 0a3.6 3.6 0 1 0-7.2 0",
+    "M.5 0H7.5L3.1 12",
+    "M1 3a3 3 0 1 0 6 0a3 3 0 1 0-6 0M.6 9a3.4 3 0 1 0 6.8 0a3.4 3 0 1 0-6.8 0",
+    "M1.4 11.8C5.1 10.8 7.6 7.5 7.6 3.7M.4 3.7a3.6 3.6 0 1 0 7.2 0a3.6 3.6 0 1 0-7.2 0",
+  ];
+  const digit = (d: string, x: number, y: number, scale: number, width: number) =>
+    `<path transform="translate(${x} ${y}) scale(${scale})" d="${d}" stroke-width="${width}"/>`;
+  const marks = [
+    ...digits.map((d) => digit(d, 11.2, 8.8, 1.2, 2.3)),
+    `${digit(digits[8]!, 5.8, 9.6, 1.07, 2.4)}<path d="M18 16h9M22.5 11.5v9" stroke-width="2.6"/>`,
+  ];
+  const cells = marks.map(
+    (mark, i) =>
+      `<g transform="translate(${(i % 4) * 32} ${Math.floor(i / 4) * 32})"><circle cx="16" cy="16" r="15.5" fill="#fff"/><circle cx="16" cy="16" r="14.5" fill="#3871e1"/><g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">${mark}</g></g>`,
+  );
+  const input = join(source, "taskbar-badges.svg");
+  writeFileSync(
+    input,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">\n${cells.join("\n")}\n</svg>\n`,
+  );
+  // The size of the small icon at 100, 125, 150 and 200 %.
+  const sizes = [16, 20, 24, 32];
+  const output = mkdtempSync(join(tmpdir(), "openidea-badges-"));
+  try {
+    const png = sizes.flatMap((size) => ["--png", String(size * 4)]);
+    execFileSync(process.execPath, [cli, "icon", input, "--output", output, ...png], { stdio: "inherit" });
+    for (const size of sizes) {
+      copyFileSync(join(output, `${size * 4}x${size * 4}.png`), join(icons, `taskbar-badges-${size}.png`));
+    }
+  } finally {
+    rmSync(output, { recursive: true, force: true });
+  }
+}
+
+writeBadges();
+if (process.argv.includes("--badges")) process.exit();
 if (!process.argv.includes("--windows")) {
   writeBrandAssets();
   exportIcons("openidea-linux.svg", ["icon.png", "32x32.png", "128x128.png", "128x128@2x.png"]);

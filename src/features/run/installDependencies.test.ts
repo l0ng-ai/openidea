@@ -1,7 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as contributions from "@/workbench/contributions";
+import { executeAction, registerAction } from "@/platform/actions";
+import { setContext } from "@/platform/context";
 import { commands } from "@/platform/ipc";
-import { installAction, installDependenciesMenu, pythonInstallConfig, pythonManifest } from "./installDependencies";
+import { useProject } from "@/platform/project";
+import * as contributions from "@/workbench/contributions";
+import {
+  installAction,
+  installDependenciesMenu,
+  pythonInstallConfig,
+  pythonManifest,
+  registerInstallDependencies,
+} from "./installDependencies";
+
+const run = vi.hoisted(() => ({ startRun: vi.fn() }));
+vi.mock("./store", () => run);
 
 const venv = { python: "/p/.venv/bin/python", pip: true };
 
@@ -120,5 +132,53 @@ describe("Install dependencies", () => {
       kind: "shell",
       command: "pipenv",
     });
+  });
+
+  it("reloads libraries and restarts Python checkers only after a successful install", async () => {
+    useProject.setState({ project: { root: "/p", trusted: true } as never });
+    setContext("projectOpen", true);
+    const reloadLibraries = vi.fn();
+    const unregisterLibraries = registerAction({
+      id: "libraries.reload",
+      title: "Reload External Libraries",
+      run: reloadLibraries,
+    });
+    const disposeActions = registerInstallDependencies();
+    vi.spyOn(commands, "fsReadDir").mockResolvedValue({ status: "ok", data: [] });
+    vi.spyOn(commands, "fsReadText").mockResolvedValue({ status: "ok", data: "" });
+    vi.spyOn(commands, "sdkPythonEffective").mockResolvedValue({ status: "ok", data: "/p/.venv/bin/python" });
+    vi.spyOn(commands, "fsEntryKind").mockResolvedValue({ status: "ok", data: "file" });
+    vi.spyOn(commands, "runApplySettings").mockResolvedValue({ status: "ok", data: [] });
+    const restart = vi.spyOn(commands, "lspRestartNamed").mockResolvedValue({ status: "ok", data: null });
+    run.startRun.mockReset().mockResolvedValue(null);
+    try {
+      await executeAction("python.installDependencies", "/p/requirements.txt");
+      expect(run.startRun).toHaveBeenCalledTimes(1);
+      const [config, , , options] = run.startRun.mock.calls[0]!;
+      expect(config).toMatchObject({
+        name: "pip install -r requirements.txt",
+        kind: "python",
+        command: "/p/.venv/bin/python",
+        args: ["-m", "pip", "install", "-r", "requirements.txt"],
+        cwd: "/p",
+      });
+      const onExit = options.onExit as (code: number | null, stopped: boolean) => void;
+      onExit(0, false);
+      await vi.waitFor(() => expect(reloadLibraries).toHaveBeenCalledTimes(1));
+      expect(restart.mock.calls.map(([name]) => name).sort()).toEqual(["basedpyright", "pyrefly", "pyright", "ty"]);
+
+      reloadLibraries.mockClear();
+      restart.mockClear();
+      onExit(1, false);
+      onExit(null, true);
+      await Promise.resolve();
+      expect(reloadLibraries).not.toHaveBeenCalled();
+      expect(restart).not.toHaveBeenCalled();
+    } finally {
+      disposeActions();
+      unregisterLibraries();
+      setContext("projectOpen", false);
+      useProject.setState({ project: null, settings: null });
+    }
   });
 });

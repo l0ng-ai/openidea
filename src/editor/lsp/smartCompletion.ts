@@ -184,8 +184,8 @@ export interface SmartOptions {
   typed: string;
   /** Completing after `x.`: attributes are resolved whether or not the file mentions them. */
   member: boolean;
-  /** Names the document mentions (`mentionedNames`). */
-  mentioned: ReadonlySet<string>;
+  /** Names the document mentions (`mentionedNames`), or a thunk that computes them on demand. */
+  mentioned: ReadonlySet<string> | (() => ReadonlySet<string>);
   /** Base class names of a class name, from the project's classes. */
   bases?: (name: string) => readonly string[];
   /** True once the lookup was cancelled: no further resolves are sent. */
@@ -242,6 +242,7 @@ export async function smartItems(
   const want = typeParts(expected);
   if (want.includes("Any") || want.includes("object")) return { items: [...items], lower: new Set() };
   const bases = opts.bases ?? (() => []);
+  const mentioned = opts.member ? null : typeof opts.mentioned === "function" ? opts.mentioned() : opts.mentioned;
   const literal = (item: CompletionItem) =>
     ((item.label === "True" || item.label === "False") &&
       ["bool", "int", "float", "complex"].some((t) => want.includes(t))) ||
@@ -253,7 +254,7 @@ export async function smartItems(
         i.kind !== null &&
         TYPED_KINDS.has(i.kind) &&
         matches(i.label, opts.typed) &&
-        (opts.member || opts.mentioned.has(i.label)),
+        (opts.member || mentioned!.has(i.label)),
     )
     .slice(0, MAX_RESOLVED);
   const resolved = await resolveFew(candidates, resolve, opts.aborted ?? (() => false));

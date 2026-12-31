@@ -1,8 +1,11 @@
 //! Preflight, rollback and grouped undo for edits spanning documents and files.
 
 use super::{DocState, Documents, RegEntry, keys_for};
+use crate::file_moves::reversed;
 use ide_core::error::ErrorKind;
-use ide_core::{DocId, FileEdit, IdeError, IdeEvent, IdeResult, NullSink, WorkspaceEdit, WorkspaceEditPrecondition};
+use ide_core::{
+    DocId, FileEdit, FileMove, IdeError, IdeEvent, IdeResult, NullSink, WorkspaceEdit, WorkspaceEditPrecondition,
+};
 use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -99,6 +102,8 @@ struct Record {
     created: SystemTime,
     bytes: u64,
     undone: bool,
+    /// What the edit renamed, in order and as it named them.
+    moves: Vec<FileMove>,
     paths: Vec<SavedPath>,
     /// Each document's state, and the file its path named then when that could be resolved.
     documents: Vec<(DocId, DocState, Option<PathBuf>)>,
@@ -433,7 +438,12 @@ impl Documents {
 
     /// Preflight every operation on a private copy, then apply with rollback and grouped undo.
     pub fn apply_workspace_edit(&self, edit: &WorkspaceEdit) -> IdeResult<()> {
-        self.apply_workspace_edit_inner(edit, true, &mut |_| Ok(()))
+        self.apply_workspace_edit_inner(edit, true, &mut |_| Ok(())).map(drop)
+    }
+
+    /// [`Self::apply_workspace_edit`], returning the history id that undoes it.
+    pub fn apply_workspace_edit_recorded(&self, edit: &WorkspaceEdit) -> IdeResult<Option<u32>> {
+        self.apply_workspace_edit_as(edit, true, false, false, &mut |_| Ok(()))
     }
 
     /// [`Self::apply_workspace_edit`] for an agent's edit (the MCP server's tools): undoable the
@@ -533,6 +543,7 @@ impl Documents {
         if let Err(error) = self.apply_sequence(&edit, before_operation, &mut record.written, by_agent) {
             return Err(self.recover(record, error, Vec::new()));
         }
+        self.invalidate_closed_file_text(&roots);
         record.after = match self.fingerprints(&roots) {
             Ok(after) => after,
             Err(error) => return Err(self.recover(record, error, Vec::new())),
@@ -553,6 +564,7 @@ impl Documents {
             affected.extend(record.documents.iter().map(|(_, state, _)| state.path.clone().into()));
             affected.sort();
             affected.dedup();
+            record.moves.clone_from(&moves);
             history.records.push_back((id, record));
             if !history.reaper {
                 history.reaper = true;
@@ -571,11 +583,7 @@ impl Documents {
                 });
             }
             history.prune(SystemTime::now(), MAX_HISTORY_BYTES, MAX_HISTORY_AGE);
-            for movement in &moves {
-                for observer in self.observers() {
-                    observer.moved(&movement.from, &movement.to);
-                }
-            }
+            self.notify_moved(&moves);
             remembered = Some(id);
             let by_agent = by_agent || quiet;
             self.sink.emit(IdeEvent::WorkspaceEditApplied { id, paths: affected, moves, by_agent });
@@ -655,6 +663,7 @@ impl Documents {
             created: SystemTime::now(),
             bytes,
             undone: false,
+            moves: Vec::new(),
             paths,
             documents,
             written: Written::new(),
@@ -862,6 +871,10 @@ impl Documents {
         last: bool,
         written: &mut Written,
     ) -> IdeResult<()> {
+        let roots: Vec<_> = record.paths.iter().map(|saved| saved.path.clone()).collect();
+        for observer in self.observers() {
+            observer.restoring(&roots);
+        }
         let mut errors = Vec::new();
         let mut out_of_sync = false;
         let mut failed_paths = Vec::new();
@@ -1032,6 +1045,9 @@ impl Documents {
     fn recover(&self, mut record: Record, error: IdeError, mut left: Vec<Left>) -> IdeError {
         let mut written = std::mem::take(&mut record.written);
         let rollback = self.restore(&record, record.directory.path(), &mut left, true, &mut written);
+        // Of a rollback that failed it is not known which files it put back.
+        let left_alone = |path: &PathBuf| rollback.is_err() || left.iter().any(|left| left.path == *path);
+        self.notify_restored(&record, |path| !left_alone(path));
         if rollback.is_ok() && !left.iter().any(|left| left.damaged) {
             return error;
         }
@@ -1095,6 +1111,7 @@ impl Documents {
         if let Err(error) = restored {
             return Err(self.recover(current, error, left));
         }
+        self.invalidate_closed_file_text(&roots);
         current.after = match self.fingerprints(&roots) {
             Ok(after) => after,
             Err(error) => return Err(self.recover(current, error, Vec::new())),
@@ -1105,12 +1122,49 @@ impl Documents {
         };
         current.undone = !redo;
         current.created = record.created;
+        current.moves.clone_from(&record.moves);
+        let moves = if redo { record.moves.clone() } else { reversed(&record.moves) };
         if let Err(error) = fs::remove_file(current.directory.path().join("recovery")) {
             return Err(self.recover(current, error.into(), Vec::new()));
         }
+        self.notify_moved(&moves);
+        // Before the copies go with the record.
+        self.notify_restored(record, |_| true);
         history.records[index].1 = current;
         history.prune(SystemTime::now(), MAX_HISTORY_BYTES, MAX_HISTORY_AGE);
         Ok(())
+    }
+
+    /// Whether a workspace edit or a file move is under way: until its observers have heard, a
+    /// file that is gone may only have moved.
+    pub fn moving_files(&self) -> bool {
+        self.workspace_edit_active.load(Ordering::Relaxed) || self.file_move_active.load(Ordering::Relaxed)
+    }
+
+    /// Runs a file move with [`Self::moving_files`] set. `run` tells the observers itself.
+    pub fn while_moving<T>(&self, run: impl FnOnce() -> T) -> T {
+        let _active = ActiveEdit::new(&self.file_move_active);
+        run()
+    }
+
+    fn notify_restored(&self, record: &Record, put_back: impl Fn(&PathBuf) -> bool) {
+        let files: Vec<_> = record
+            .paths
+            .iter()
+            .filter(|saved| put_back(&saved.path))
+            .filter_map(|saved| Some((saved.path.clone(), saved.backup.clone()?)))
+            .collect();
+        for observer in self.observers() {
+            observer.restored(&files);
+        }
+    }
+
+    pub(crate) fn notify_moved(&self, moves: &[FileMove]) {
+        for observer in self.observers() {
+            for movement in moves {
+                observer.moved(&movement.from, &movement.to);
+            }
+        }
     }
 }
 
@@ -2005,6 +2059,57 @@ mod tests {
             assert!(error.message.contains("injected failure"));
             changes.expect(&path, &[(EditOrigin::Ide, "old\n", "new\n"), (EditOrigin::Ide, "new\n", "old\n")]);
         }
+    }
+
+    /// An observer hears before undo, redo or a rollback writes, and which text each file got after.
+    #[test]
+    fn observers_hear_before_and_after_files_are_put_back() {
+        type Texts = Vec<(PathBuf, String)>;
+        #[derive(Default)]
+        struct Heard(Mutex<Vec<(bool, Texts)>>);
+        let text = |path: &Path| fs::read_to_string(path).unwrap();
+        impl crate::documents::DocumentObserver for Heard {
+            fn restoring(&self, roots: &[PathBuf]) {
+                let now = roots.iter().map(|p| (p.clone(), fs::read_to_string(p).unwrap())).collect();
+                self.0.lock().push((false, now));
+            }
+
+            fn restored(&self, files: &[(PathBuf, PathBuf)]) {
+                let copies = files.iter().map(|(p, copy)| (p.clone(), fs::read_to_string(copy).unwrap())).collect();
+                self.0.lock().push((true, copies));
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        // The spelling the edit records (`normalize_edit` canonicalizes through `ide_core`), which on
+        // Windows has no `\\?\` prefix.
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        let (a, b) = (root.join("a.txt"), root.join("b.txt"));
+        for path in [&a, &b] {
+            fs::write(path, "old\n").unwrap();
+        }
+        let docs = Documents::new(Arc::new(NullSink), Box::new(|_, _| ide_core::LanguageId::plain_text()));
+        let heard = Arc::new(Heard::default());
+        docs.add_observer(heard.clone());
+        let expect = |before: [&str; 2], after: [&str; 2]| {
+            let files = |texts: [&str; 2]| vec![(a.clone(), texts[0].to_owned()), (b.clone(), texts[1].to_owned())];
+            assert_eq!(std::mem::take(&mut *heard.0.lock()), [(false, files(before)), (true, files(after))]);
+            assert_eq!([text(&a), text(&b)], after);
+        };
+        let edit = replace_old(&[&a, &b]);
+        docs.apply_workspace_edit(&edit).unwrap();
+        assert!(heard.0.lock().is_empty());
+        let id = docs.workspace_edits.lock().next;
+        docs.undo_workspace_edit(id).unwrap();
+        expect(["new\n"; 2], ["old\n"; 2]);
+        docs.redo_workspace_edit(id).unwrap();
+        expect(["old\n"; 2], ["new\n"; 2]);
+        docs.undo_workspace_edit(id).unwrap();
+        heard.0.lock().clear();
+        docs.apply_workspace_edit_inner(&edit, true, &mut |index| {
+            if index == 1 { Err(IdeError::new(ErrorKind::Io, "injected failure")) } else { Ok(()) }
+        })
+        .unwrap_err();
+        expect(["new\n", "old\n"], ["old\n"; 2]);
     }
 
     /// Another program writing the file through another link after undo checked it, before or

@@ -195,6 +195,7 @@ export function activateSettingsWindow(parent: string): () => void {
       rebaseSettings(globalBase);
       if (init.remote) {
         waitForRemote = true;
+        useSettingsDialog.setState({ globalLoad: "pending" });
         // Reconcile remote-host settings asynchronously without blocking first paint on SSH.
         // `rebaseSettings` updates only `base` / `globalBase` and leaves any staged edits intact.
         const remoteGlobalPromise = init.remote.commands.includes("settings_get_global")
@@ -210,8 +211,9 @@ export function activateSettingsWindow(parent: string): () => void {
             if (fresh || remoteGlobal) {
               rebaseSettings(nextGlobal);
             }
+            useSettingsDialog.setState({ globalLoad: fresh && remoteGlobal ? undefined : "failed" });
           })
-          .catch(() => {})
+          .catch(() => useSettingsDialog.setState({ globalLoad: "failed" }))
           .finally(flushPendingVenvs);
       } else {
         flushPendingVenvs();

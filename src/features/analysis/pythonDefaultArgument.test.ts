@@ -227,6 +227,61 @@ describe("default argument", () => {
     expect(changesOf("def f(x=[]):\nreturn x\n")).toBeNull();
   });
 
+  it("inserts the guard before an init call that reads the parameter", () => {
+    const init = (params: string, ...body: string[]) =>
+      ["class C(Base):", `    def __init__(${params}):`, ...body.map((line) => `        ${line}`), ""].join("\n");
+    const guard = ["if x is None:", "    x = []"];
+    expect(fixed(init("self, x=[]", '"""Doc."""', "super().__init__(x)"))).toBe(
+      init("self, x=None", '"""Doc."""', ...guard, "super().__init__(x)"),
+    );
+    expect(fixed(init("self, x=[]", "A.__init__(self)", "B.__init__(self, items=x)"))).toBe(
+      init("self, x=None", "A.__init__(self)", ...guard, "B.__init__(self, items=x)"),
+    );
+    // The name of an argument reads nothing, but the guard is as good before the call.
+    expect(fixed(init("self, x=[]", "super().__init__(x=1)"))).toBe(
+      init("self, x=None", ...guard, "super().__init__(x=1)"),
+    );
+  });
+
+  it.each([
+    ["a loop variable", "for i in y:\n    def f(x=[i]):\n        return x\n"],
+    ["a name set in the same loop", "while y:\n    n = y.pop()\n    def f(x=[n]):\n        return x\n"],
+    ["a class attribute", "class C:\n    n = 1\n    def f(self, x=[n]):\n        return x\n"],
+    ["another parameter", "def f(n, x=[n]):\n    return x\n"],
+    ["a name the body sets", "def f(x=[n]):\n    n = 1\n    return x\n"],
+    ["a name set again later", "n = 1\ndef f(x=[n]):\n    return x\nn = 2\n"],
+    ["a name changed later", "n = 1\ndef f(x=[n]):\n    return x\nn += 1\n"],
+    ["a global another function sets", "n = 1\ndef f(x=[n]):\n    return x\ndef g():\n    global n\n    n = 2\n"],
+    [
+      "a name an enclosing function sets later",
+      "def g(n):\n    def f(x=[n]):\n        return x\n    n = 2\n    return f\n",
+    ],
+    ["a comprehension over a loop variable", "for i in y:\n    def f(x=[j for j in i]):\n        return x\n"],
+    ["an assignment expression", "def f(x=[n := 1]):\n    return x\n"],
+    ["a name `:=` sets in the body", "def f(x=[n]):\n    return any((n := v) for v in x)\n"],
+    ["a name `:=` sets later", "n = 1\ndef f(x=[n]):\n    return x\nany((n := v) for v in y)\n"],
+    ["a name `:=` sets in a list later", "n = 1\ndef f(x=[n]):\n    return x\n[(n := v) for v in y]\n"],
+    ["await", "async def g():\n    def f(x=[await y]):\n        return x\n"],
+    ["yield", "def g():\n    def f(x=[(yield 1)]):\n        return x\n"],
+    ["an asynchronous comprehension", "async def g():\n    def f(x=[i async for i in y]):\n        return x\n"],
+  ])("reports a default with %s without a fix", (_name, source) => {
+    expect(check(source)).toHaveLength(1);
+    expect(changesOf(source)).toBeNull();
+  });
+
+  it.each([
+    ["a constant", "N = 1\ndef f(x=[N]):\n    return x\n"],
+    ["a constant after a loop", "for n in y:\n    pass\ndef f(x=[n]):\n    return x\n"],
+    ["an imported name", "from a import N\ndef f(x=[N]):\n    return x\n"],
+    ["a name the file doesn't set", "def f(x=[print]):\n    return x\n"],
+    ["a parameter of the enclosing function", "def g(n):\n    def f(x=[n]):\n        return x\n    return f\n"],
+    ["its own comprehension variable", "for i in y:\n    def f(i, x=[i for i in range(3)]):\n        return x\n"],
+    ["a name another function uses", "N = 1\ndef f(x=[N]):\n    return x\ndef g(N):\n    return N\n"],
+    ["an attribute of another class", "N = 1\ndef f(x=[N]):\n    return x\nclass C:\n    N = 2\n"],
+  ])("offers the fix for a default with %s", (_name, source) => {
+    expect(changesOf(source)).not.toBeNull();
+  });
+
   it("offers a separate fix for each mutable parameter", () => {
     const source = "def f(a={}, b=[]):\n    return a, b\n";
     const findings = defaultArgumentFindings(stateOf(source));

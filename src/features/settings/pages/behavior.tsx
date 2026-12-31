@@ -1839,6 +1839,22 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
               },
             ],
           },
+          {
+            kind: "toggle",
+            key: "general.stopIdleLanguageServers",
+            label: "Stop unused web language servers",
+            hint: "Stops the TypeScript, Angular, Vue, ESLint, HTML, CSS and similar servers of a project after its last file they serve is closed. Opening a file starts them again, which can take a moment.",
+            children: [
+              {
+                kind: "number",
+                key: "general.stopIdleLanguageServersMinutes",
+                label: "After no file was open for",
+                ...HIBERNATE_TAB_MINUTES_LIMITS,
+                integer: true,
+                unit: "minutes",
+              },
+            ],
+          },
         ],
       },
     ],

@@ -2,6 +2,7 @@ import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentConfigOption, AgentEntry, AgentProvider, AgentTask, Settings } from "@/bindings";
 import { useProject } from "@/platform/project";
+import { useTasks } from "@/workbench/tasks";
 import {
   askingChoices,
   commitMessageOf,
@@ -387,6 +388,7 @@ describe("generateCommitMessage", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    useTasks.setState({ tasks: [] });
     backend.changes.mockResolvedValue(changes);
     backend.setMessage.mockReturnValue(true);
     backend.revision.mockReturnValue(changes.revision);
@@ -400,6 +402,19 @@ describe("generateCommitMessage", () => {
       unread: new Set(),
       draft: draft("claude"),
     });
+  });
+
+  it("shows one background task from reading the diff until the message is written", async () => {
+    createdTask("ready");
+    const pending = generateCommitMessage();
+    await generateCommitMessage();
+    const tasks = useTasks.getState().tasks;
+    await pending;
+    expect(tasks).toMatchObject([
+      { title: "Generating commit message", message: "Reading included changes", fraction: null, done: false },
+    ]);
+    expect(backend.setMessage).toHaveBeenCalledOnce();
+    expect(useTasks.getState().tasks).toEqual([]);
   });
 
   it("asks the agent of the latest task, fills the commit field and removes the task", async () => {
@@ -438,7 +453,10 @@ describe("generateCommitMessage", () => {
     it("asks its model once, without an agent or a task", async () => {
       choose("service:s1", "chatCompletions:qwen3:8b");
       useAgents.setState({ providers: [], tasks: new Map() });
-      backend.complete.mockImplementation(() => ok("```\nFix the thing\n```"));
+      backend.complete.mockImplementation(() => {
+        expect(useTasks.getState().tasks).toMatchObject([{ message: "Waiting for a reply" }]);
+        return ok("```\nFix the thing\n```");
+      });
       await generateCommitMessage();
       expect(backend.complete).toHaveBeenCalledExactlyOnceWith(
         "s1",
@@ -460,6 +478,7 @@ describe("generateCommitMessage", () => {
         }),
       );
       await generateCommitMessage();
+      expect(useTasks.getState().tasks).toEqual([]);
       expect(backend.create).not.toHaveBeenCalled();
       expect(backend.setMessage).not.toHaveBeenCalled();
       expect(notified()).toEqual([
@@ -471,6 +490,7 @@ describe("generateCommitMessage", () => {
   it("does not bother the agent when nothing is included", async () => {
     backend.changes.mockResolvedValue({ ...changes, patch: " \n" });
     await generateCommitMessage();
+    expect(useTasks.getState().tasks).toEqual([]);
     expect(backend.create).not.toHaveBeenCalled();
     expect(notified()).toEqual([expect.objectContaining({ level: "info", title: "No changes to describe" })]);
   });
@@ -490,6 +510,7 @@ describe("generateCommitMessage", () => {
       await vi.advanceTimersByTimeAsync(0);
       await vi.advanceTimersByTimeAsync(180_000);
       await pending;
+      expect(useTasks.getState().tasks).toEqual([]);
       expect(backend.setMessage).not.toHaveBeenCalled();
       expect(backend.cancel).toHaveBeenCalledWith("new", null);
       expect(backend.remove).toHaveBeenCalledWith("new", false, false);

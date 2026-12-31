@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
+  _emitEditorEvent,
   CONTRIBUTED_DEFINITION,
   CONTRIBUTED_HOVER,
   type ContributedDefinition,
@@ -25,7 +26,8 @@ vi.mock("@/platform/ipc", async (orig) => {
 const { gotoTargets, navigationExtension } = await import("./navigation");
 const { lspDoc } = await import("./lsp");
 const { quickDefinition, requestHover } = await import("./hover");
-const { invalidateConfigurationNavigation } = await import("./configurationNavigation");
+const { invalidateConfigurationNavigation, installConfigurationNavigationEvents } =
+  await import("./configurationNavigation");
 const { closePopup } = await import("./popupStore");
 const { provideEditorService } = await import("@/workbench/contributions");
 const openFile = vi.fn(async (_path: string, _opts: unknown) => {});
@@ -60,7 +62,7 @@ const cases = [
 ];
 
 let view: EditorView;
-function editor(c: (typeof cases)[number]) {
+function editor(c: Pick<(typeof cases)[number], "language" | "path" | "text">) {
   view = new EditorView({
     state: EditorState.create({
       doc: c.text,
@@ -144,6 +146,62 @@ it("tries a later contributed hover when an earlier provider declines", async ()
   expect((await requestHover(view, 1))?.contents.value).toBe("handled");
   expect(declined).toHaveBeenCalledOnce();
   expect(handled).toHaveBeenCalledOnce();
+});
+
+describe("Go method navigation around a Git diff", () => {
+  const working = { language: "go", path: "/p/bill.go", text: "c.buildMeasures()" };
+  const revision = "git-revision:abcd/bill.go";
+  const method = loc("/p/measures.go");
+
+  it.each([
+    { path: revision, result: ok([]) },
+    { path: working.path, result: { status: "error", error: { kind: "unavailable", message: "starting" } } as const },
+  ])("asks exactly when a click overlaps an unsuccessful hover on $path", async ({ path, result }) => {
+    vi.useFakeTimers();
+    editor({ ...working, path });
+    const finish = deferred();
+    lspGoto.mockResolvedValue(ok([method]));
+    hover(2);
+    await vi.advanceTimersByTimeAsync(0);
+    const pending = gotoTargets(view, "definition", 5);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 2 }, "definition", false);
+    finish(result);
+    await pending;
+    expect(lspGoto).toHaveBeenLastCalledWith(1, { line: 0, col: 5 }, "definition", true);
+    expect(openFile).toHaveBeenCalledWith(method.path, { selection: method.range.start, focus: true });
+  });
+
+  it("does not retry a hover miss for a superseded click", async () => {
+    vi.useFakeTimers();
+    editor(working);
+    const finish = deferred();
+    hover(2);
+    await vi.advanceTimersByTimeAsync(0);
+    const pending = gotoTargets(view, "definition", 5);
+    await vi.advanceTimersByTimeAsync(0);
+    await gotoTargets(view, "definition", 0);
+    finish(ok([]));
+    await pending;
+    expect(lspGoto).toHaveBeenCalledTimes(2);
+    expect(openFile).toHaveBeenCalledOnce();
+  });
+
+  it("finishes a working-copy jump while the diff releases its revision", async () => {
+    const off = installConfigurationNavigationEvents();
+    try {
+      editor(working);
+      const finish = deferred();
+      const pending = gotoTargets(view, "definition", 5);
+      await vi.waitFor(() => expect(lspGoto).toHaveBeenCalledOnce());
+      _emitEditorEvent({ type: "docClosed", doc: 2, path: revision });
+      finish(ok([method]));
+      await pending;
+      expect(openFile).toHaveBeenCalledWith(method.path, { selection: method.range.start, focus: true });
+    } finally {
+      off();
+    }
+  });
 });
 
 describe.each(cases)("shared definition requests in $language", (c) => {

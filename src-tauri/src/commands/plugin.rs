@@ -3,15 +3,16 @@
 //! [`PluginEvent`]s addressed to it (notifications, consent requests, tasks)
 //! plus broadcasts (list/theme/status item changes).
 
+use crate::commands::window::{ProgressThrottle, UpdateProgress};
 use crate::state::AppState;
 use ide_command::desktop_command;
-use ide_core::{IdeError, IdeResult};
+use ide_core::{IdeError, IdeResult, RequestId};
 use ide_extension::ActivationEvent;
 use ide_extension::install_set::InstallSet;
 use ide_host::plugins::intellij::{self, InstalledIntellijTheme, IntellijThemeSource};
 use ide_host::plugins::{
-    ActiveTheme, CatalogPlugin, Consent, ConsentedPackage, EventKind, HostWorkspace, InstallPreview, PackageFile,
-    PluginEvent, PluginHost, PluginInfo, PluginScreenshot, PluginsSnapshot,
+    ActiveTheme, CatalogPlugin, Consent, ConsentedPackage, DownloadWatch, EventKind, HostWorkspace, InstallPreview,
+    PackageFile, PluginEvent, PluginHost, PluginInfo, PluginScreenshot, PluginsSnapshot,
 };
 use ide_plugin::Limits;
 use parking_lot::Mutex;
@@ -561,11 +562,31 @@ pub(crate) async fn plugin_event_kinds(window: tauri::Window) -> Vec<EventKind> 
 #[tauri::command]
 #[specta::specta]
 pub fn plugin_web_page(
+    window: tauri::Window,
     state: State<'_, AppState>,
     plugin_id: String,
     view: String,
+    detached_frame: Option<String>,
 ) -> IdeResult<ide_host::plugins::web::WebPage> {
-    state.plugins.web_page(&plugin_id, &view)
+    let page = state.plugins.web_page(&plugin_id, &view)?;
+    // WebView2 does not route the subresources of a cross-origin iframe in a window.open()
+    // popup to the custom protocol (see `crate::plugin_web`).
+    if cfg!(windows)
+        && let Some(frame) = detached_frame
+        && let Some(path) =
+            crate::plugin_web::loopback_url(&state.plugins, window.label(), &frame, &plugin_id, &view, &page.path)
+    {
+        return Ok(ide_host::plugins::web::WebPage { path });
+    }
+    Ok(page)
+}
+
+/// Gives up the loopback URL [`plugin_web_page`] made for `detached_frame`.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn plugin_web_page_release(window: tauri::Window, detached_frame: String) {
+    crate::plugin_web::release_frame(window.label(), &detached_frame);
 }
 
 #[desktop_command(trust = trusted)]
@@ -697,6 +718,15 @@ pub fn plugin_market_url(state: State<'_, AppState>) -> Option<String> {
     state.plugins.market_url()
 }
 
+/// When the marketplace's plugins were last read (Unix ms).
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn plugin_market_read_at(state: State<'_, AppState>) -> Option<f64> {
+    let read = state.plugins.market_read_at()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(read.as_millis() as f64)
+}
+
 /// Sets the marketplace index URL (an `https://…/index.json` or a local path; `None` for the default).
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -719,6 +749,7 @@ pub async fn plugin_market_install_set(
 }
 
 /// Downloads and checks a marketplace plugin (`version`, or the one offered); returns the folder for the install page.
+/// Streams the bytes read to `on_progress`; cancellable through `request`.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
@@ -726,9 +757,24 @@ pub async fn plugin_market_download(
     state: State<'_, AppState>,
     id: String,
     version: Option<String>,
+    request: RequestId,
+    on_progress: Channel<UpdateProgress>,
 ) -> IdeResult<PathBuf> {
     let host = state.plugins.clone();
-    blocking(move || host.download_market_version(&id, version.as_deref())).await
+    let cancel = state.begin_request(request);
+    let result = blocking(move || {
+        let throttle = Mutex::new(ProgressThrottle::default());
+        let progress = |read, total| {
+            if let Some(progress) = throttle.lock().report(read, total) {
+                let _ = on_progress.send(progress);
+            }
+        };
+        let watch = DownloadWatch { progress: &progress, cancel: &cancel };
+        host.download_market_version_watched(&id, version.as_deref(), Some(watch))
+    })
+    .await;
+    state.end_request(request);
+    result
 }
 
 /// Downloads the marketplace's newer version of the installed plugin `id` without installing it:
@@ -1000,6 +1046,7 @@ ide_command::desktop_domain!(
     plugin_market,
     plugin_market_download,
     plugin_market_install_set,
+    plugin_market_read_at,
     plugin_market_screenshots,
     plugin_market_url,
     plugin_net_setting_host,
@@ -1024,6 +1071,7 @@ ide_command::desktop_domain!(
     plugin_uninstall,
     plugin_unpack_package,
     plugin_web_page,
+    plugin_web_page_release,
     plugin_web_pty_spawn,
     plugin_web_read_file,
     plugin_web_save_file,
@@ -1044,7 +1092,7 @@ mod tests {
     }
 
     fn reveal_dialog() -> PluginEvent {
-        PluginEvent::RevealView { plugin_id: "test.backup".to_owned(), view: "backup-results".to_owned() }
+        PluginEvent::RevealView { plugin_id: "test.backup".to_owned(), view: "backup-results".to_owned(), anchor: None }
     }
 
     #[test]

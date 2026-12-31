@@ -245,6 +245,8 @@ describe("Remove braces", () => {
     expect(remove("¦if (a) { for (;;) if (b) f(); } else g();")).toBeNull();
     expect(remove("¦if (a) { label: if (b) f(); } else g();")).toBeNull();
     expect(remove("¦if (a) { if (b) f(); else if (c) g(); } else h();")).toBeNull();
+    expect(remove("¦if (a) { if (b) f(); else while (c) if (d) g(); } else h();")).toBeNull();
+    expect(remove("¦if (a) { if (b) f(); else label: if (c) g(); } else h();")).toBeNull();
   });
 
   it("still removes braces when no else can bind differently", () => {

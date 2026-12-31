@@ -59,37 +59,180 @@ interface FileDecorationsState {
   folders: Map<string, Map<string, FileDecoration>>;
   /** `subtree` decorations per provider: folder → decoration for everything below it. */
   subtrees: Map<string, Map<string, FileDecoration>>;
+  /** provider id → (path → label) for providers that currently publish labels. */
+  labels: Map<string, Map<string, string>>;
+  /** Bumped only when a provider's label decorations are added, changed or removed. */
+  labelRevision: number;
 }
 
 export const useFileDecorations = create<FileDecorationsState>(() => ({
   providers: new Map(),
   folders: new Map(),
   subtrees: new Map(),
+  labels: new Map(),
+  labelRevision: 0,
 }));
 
 const providerOrder = ["vcs", "problems"];
 
-/** Replaces all decorations of one provider. */
-export function setFileDecorations(provider: string, decorations: Map<string, FileDecoration>) {
-  const folders = new Map<string, FileDecoration>();
-  const subtrees = new Map<string, FileDecoration>();
-  for (const [path, d] of decorations) {
-    if (d.subtree) subtrees.set(path, { color: d.color, tooltip: d.tooltip, faded: d.faded, error: d.error });
-    if (!d.propagate) continue;
+function sameSegment(a: DecorationSegment, b: DecorationSegment) {
+  return (
+    a.text === b.text &&
+    a.icon === b.icon &&
+    a.strike === b.strike &&
+    a.label === b.label &&
+    a.color === b.color &&
+    a.fontWeight === b.fontWeight &&
+    a.fontStyle === b.fontStyle &&
+    a.textDecoration === b.textDecoration &&
+    a.textDecorationThickness === b.textDecorationThickness
+  );
+}
+
+function sameSuffix(a: readonly DecorationSegment[] | undefined, b: readonly DecorationSegment[] | undefined) {
+  if (a === b) return true;
+  if (!a || !b) return !a?.length && !b?.length;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (!x || !y || !sameSegment(x, y)) return false;
+  }
+  return true;
+}
+
+/** Field-wise equality of two decorations; `suffix` is compared segment by segment. */
+function sameDecoration(a: FileDecoration, b: FileDecoration) {
+  return (
+    a.color === b.color &&
+    sameSuffix(a.suffix, b.suffix) &&
+    a.suffixColor === b.suffixColor &&
+    a.tint === b.tint &&
+    a.tabTitle === b.tabTitle &&
+    a.pluginTabTitle === b.pluginTabTitle &&
+    a.pluginTabTooltip === b.pluginTabTooltip &&
+    a.tabIcon === b.tabIcon &&
+    a.label === b.label &&
+    a.icon === b.icon &&
+    a.badge === b.badge &&
+    a.tooltip === b.tooltip &&
+    a.error === b.error &&
+    a.faded === b.faded &&
+    a.propagate === b.propagate &&
+    a.subtree === b.subtree
+  );
+}
+
+function sameDecorationMap(a: Map<string, FileDecoration>, b: Map<string, FileDecoration>) {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const [path, d] of b) {
+    const old = a.get(path);
+    if (!old || !sameDecoration(old, d)) return false;
+  }
+  return true;
+}
+
+/** Content equality of two label maps; an absent map equals an empty one. */
+function sameLabelMap(a: Map<string, string> | undefined, b: Map<string, string> | undefined) {
+  if (a === b) return true;
+  if (!a?.size || !b?.size) return !a?.size && !b?.size;
+  if (a.size !== b.size) return false;
+  for (const [path, label] of b) if (a.get(path) !== label) return false;
+  return true;
+}
+
+/** Every entry is the colourless error-only shape the problems provider publishes. */
+function isPlainErrorMap(decorations: Map<string, FileDecoration>) {
+  for (const d of decorations.values()) {
+    if (d.error !== true || d.propagate !== true || d.color !== undefined || d.subtree) return false;
+  }
+  return true;
+}
+
+/**
+ * Incremental ancestor folders for a provider that only publishes colourless error-only
+ * decorations (the problems provider) and only gained files. Every folder entry is `{ error: true }`,
+ * so the previous map stays valid and only added files' ancestors are walked; the map is copied
+ * once on the first new folder and never mutated. Returns undefined when a full rebuild is needed.
+ */
+function extendErrorFolders(
+  prev: Map<string, FileDecoration> | undefined,
+  prevFolders: Map<string, FileDecoration> | undefined,
+  prevSubtrees: Map<string, FileDecoration> | undefined,
+  decorations: Map<string, FileDecoration>,
+) {
+  if (!prev || !prevFolders || !prevSubtrees || prevSubtrees.size > 0) return undefined;
+  if (!isPlainErrorMap(prev) || !isPlainErrorMap(decorations)) return undefined;
+  for (const path of prev.keys()) if (!decorations.has(path)) return undefined;
+  let folders = prevFolders;
+  for (const path of decorations.keys()) {
+    if (prev.has(path)) continue;
     for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) {
       const dir = path.slice(0, i);
-      // An absent field must not overwrite another provider's decoration when merged.
-      const folder = folders.get(dir) ?? {};
-      if (d.color !== undefined) folder.color ??= d.color;
-      if (d.error) folder.error = true;
-      folders.set(dir, folder);
+      if (folders.has(dir)) continue;
+      if (folders === prevFolders) folders = new Map(prevFolders);
+      folders.set(dir, { error: true });
     }
   }
-  useFileDecorations.setState((s) => ({
-    providers: new Map(s.providers).set(provider, decorations),
-    folders: new Map(s.folders).set(provider, folders),
-    subtrees: new Map(s.subtrees).set(provider, subtrees),
-  }));
+  return { folders, subtrees: prevSubtrees };
+}
+
+/** Replaces all decorations of one provider. */
+export function setFileDecorations(provider: string, decorations: Map<string, FileDecoration>) {
+  const state = useFileDecorations.getState();
+  const prev = state.providers.get(provider);
+  if (prev && sameDecorationMap(prev, decorations)) return;
+
+  // Labels are recorded for every decorated path, including those without `propagate`.
+  let labels: Map<string, string> | undefined;
+  for (const [path, d] of decorations) {
+    if (d.label !== undefined) (labels ??= new Map()).set(path, d.label);
+  }
+
+  const prevFolders = state.folders.get(provider);
+  const prevSubtrees = state.subtrees.get(provider);
+  const extended = extendErrorFolders(prev, prevFolders, prevSubtrees, decorations);
+  let folders: Map<string, FileDecoration>;
+  let subtrees: Map<string, FileDecoration>;
+  if (extended) {
+    folders = extended.folders;
+    subtrees = extended.subtrees;
+  } else {
+    folders = new Map();
+    subtrees = new Map();
+    for (const [path, d] of decorations) {
+      if (d.subtree) subtrees.set(path, { color: d.color, tooltip: d.tooltip, faded: d.faded, error: d.error });
+      if (!d.propagate) continue;
+      for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) {
+        const dir = path.slice(0, i);
+        // An absent field must not overwrite another provider's decoration when merged.
+        const folder = folders.get(dir) ?? {};
+        if (d.color !== undefined) folder.color ??= d.color;
+        if (d.error) folder.error = true;
+        folders.set(dir, folder);
+      }
+    }
+  }
+  if (prevFolders && sameDecorationMap(prevFolders, folders)) folders = prevFolders;
+  if (prevSubtrees && sameDecorationMap(prevSubtrees, subtrees)) subtrees = prevSubtrees;
+
+  useFileDecorations.setState((s) => {
+    const sameLabels = sameLabelMap(s.labels.get(provider), labels);
+    let nextLabels = s.labels;
+    if (!sameLabels) {
+      nextLabels = new Map(s.labels);
+      if (labels?.size) nextLabels.set(provider, labels);
+      else nextLabels.delete(provider);
+    }
+    return {
+      providers: new Map(s.providers).set(provider, decorations),
+      folders: new Map(s.folders).set(provider, folders),
+      subtrees: new Map(s.subtrees).set(provider, subtrees),
+      labels: nextLabels,
+      labelRevision: sameLabels ? s.labelRevision : s.labelRevision + 1,
+    };
+  });
 }
 
 /** Nearest `subtree` decoration of an ancestor folder of `path`. */
@@ -126,6 +269,19 @@ function joinSuffix(head: readonly DecorationSegment[], tail: readonly Decoratio
   return joined;
 }
 
+// setFileDecorations replaces `providers` on every real update and never mutates it, so the
+// sorted provider ids stay valid for the lifetime of one providers Map.
+const orderedIds = new WeakMap<FileDecorationsState["providers"], string[]>();
+
+function providerIds(s: FileDecorationsState) {
+  let ids = orderedIds.get(s.providers);
+  if (!ids) {
+    ids = [...s.providers.keys()].sort((a, b) => providerOrder.indexOf(a) - providerOrder.indexOf(b));
+    orderedIds.set(s.providers, ids);
+  }
+  return ids;
+}
+
 function merged(path: string, s: FileDecorationsState): FileDecoration | undefined {
   let out: FileDecoration | undefined;
   // A row has one suffix slot and two owners want it: the IDE puts a repository
@@ -134,8 +290,7 @@ function merged(path: string, s: FileDecorationsState): FileDecoration | undefin
   // note adds to the branch name instead of being hidden by it.
   let ideSuffix: readonly DecorationSegment[] | undefined;
   let pluginSuffix: readonly DecorationSegment[] | undefined;
-  const ids = [...s.providers.keys()].sort((a, b) => providerOrder.indexOf(a) - providerOrder.indexOf(b));
-  for (const id of ids) {
+  for (const id of providerIds(s)) {
     const d = s.providers.get(id)?.get(path) ?? s.folders.get(id)?.get(path) ?? inherited(path, s.subtrees.get(id));
     if (!d) continue;
     const { suffix, ...rest } = d;

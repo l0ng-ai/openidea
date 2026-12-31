@@ -7,6 +7,7 @@ import { EditorSelection, EditorState, type Extension } from "@codemirror/state"
 import { EditorView } from "@codemirror/view";
 import { contributedIntentions } from "@/editor/api";
 import { validateEditorExtras } from "@/platform/editorSettings";
+import { parsedState } from "@/test/parsedState";
 import { angular } from "./angular";
 import { astro } from "./astro";
 import { prefsExtension } from "./prefs";
@@ -38,7 +39,7 @@ function editor(
   }: { readOnly?: boolean; extra?: Extension; grammar?: Extension } = {},
 ): EditorView {
   const view = new EditorView({
-    state: EditorState.create({
+    state: parsedState({
       doc: text.replace("|", ""),
       selection: { anchor: text.indexOf("|") },
       extensions: [

@@ -383,6 +383,9 @@ export function mergeSymbols(
     scored.push({ item: symbolItem(m), score: (isExact(m.name, query) ? 4000 : 3000) - i });
   });
   const qualified = splitSymbolQuery(query);
+  const nameMatch = createTextMatcher(qualified.name);
+  const queryMatch = qualified.name === query ? nameMatch : createTextMatcher(query);
+  const containerMatch = qualified.container ? createTextMatcher(qualified.container) : null;
   for (const s of lsp) {
     if (!keep(s.kind)) continue;
     const path = s.location.path;
@@ -391,10 +394,9 @@ export function mergeSymbols(
     const line = s.location.range.start.line;
     const k = dedupeKey(path, line, s.name);
     if (seen.has(k)) continue;
-    const inContainer =
-      !qualified.container || !!(s.container && matchText(containerTail(s.container), qualified.container));
+    const inContainer = !qualified.container || !!(s.container && containerMatch!(containerTail(s.container)));
     // A name may hold a separator itself, such as the make target `build/app`.
-    const hit = inContainer ? matchText(s.name, qualified.name) : matchText(s.name, query);
+    const hit = (inContainer ? nameMatch : queryMatch)(s.name);
     if (!hit) continue;
     seen.add(k);
     const rel = opts.root && inProject ? path.slice(opts.root.length + 1) : libraryLocation(path);

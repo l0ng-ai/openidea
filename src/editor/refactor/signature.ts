@@ -215,6 +215,8 @@ export interface SignatureRequest {
   info: MethodSignature;
   /** The declaration's modifier keywords; the language server reports only its visibility. */
   modifiers: readonly string[];
+  /** Go: the parameter list has comments, which gopls may drop. */
+  hasComments?: boolean;
 }
 
 let seq = 0;
@@ -369,6 +371,7 @@ async function startGoChangeSignature(view: EditorView, run: AbortController): P
           delegateSupported: false,
         },
         modifiers: [],
+        hasComments: target.header.hasComments,
       },
     });
   } catch (e) {
@@ -504,6 +507,10 @@ async function changeGoSignature(
   const edit = renamed.edit;
   const summary = summarizeWorkspaceEdit(edit);
   if (!summary.files) return { status: "stay", error: "Nothing to change" };
+  if (request.hasComments) {
+    const goOn = await confirmProblems([tx("Comments in the parameter list may be removed")]);
+    if (!goOn || signal?.aborted) return { status: "stay" };
+  }
   if (preview) {
     openPopup({
       kind: "preview",

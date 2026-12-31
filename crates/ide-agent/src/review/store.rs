@@ -413,7 +413,9 @@ mod tests {
     impl Project {
         /// Records the repository as a turn on review does.
         fn see(&self, state: &mut State) {
-            state.head(&ide_vcs::Repo::discover(&self.root).unwrap().unwrap());
+            let repo = ide_vcs::Repo::discover(&self.root).unwrap().unwrap();
+            let step = state.head(&repo).unwrap();
+            state.apply_head(step);
         }
 
         /// The folder goes and another repository takes its path, its file holding other text.
@@ -516,6 +518,30 @@ mod tests {
         assert!(p.reopen().files[&path].confirmed);
         p.write("made", "someone else's\n");
         assert!(!p.reopen().files[&path].confirmed);
+    }
+
+    #[test]
+    fn a_queue_saved_before_there_was_a_limit_comes_back_whole() {
+        let p = project();
+        let text = "n".repeat(super::super::files::MAX_BYTES / 9);
+        let mut saved = Saved::default();
+        for i in 0..10 {
+            let path = p.write(&i.to_string(), &format!("{i}{text}"));
+            let file = SavedFile { base: None, text: format!("{i}{text}"), confirmed: true, format: None };
+            saved.files.insert(path, file);
+        }
+        Store::new(p.dir.clone(), p.root.clone()).write(&saved).unwrap();
+        let mut back = p.reopen();
+        assert_eq!(back.files.len(), 10);
+        back.change(
+            p.root.join("late"),
+            None,
+            "agent
+"
+            .into(),
+            Author::Agent,
+        );
+        assert_eq!(back.files.len(), 10);
     }
 
     #[test]

@@ -22,6 +22,8 @@ export type IncomingCheck = "auto" | "always" | "check" | "never";
 export type BuildToolWindowWhen = "always" | "onError" | "never";
 export type VcsConfirm = "ask" | "silently" | "never";
 export type PatchCreated = "ask" | "no" | "reveal";
+/** When the terminal's completion popup opens by itself. */
+export type CompletionPopupMode = "parameters" | "always" | "never";
 export type CursorShape = "block" | "underline" | "bar";
 
 export interface IssueLinkValid {
@@ -38,6 +40,8 @@ export interface GitSettingsValid {
   showBranchInProjectView: boolean;
   /** Also show incoming/outgoing commit counts and the working-tree marker beside the branch. */
   showSyncDetailsInProjectView: boolean;
+  /** Count untracked files in the Project view's working-tree marker. */
+  includeUntrackedInProjectView: boolean;
   syncBranchOperations: boolean;
   executable: string;
   cloneSubmodules: boolean;
@@ -179,11 +183,13 @@ export interface DebuggerSettingsValid {
   showOnBreakpoint: boolean;
   focusAppOnBreakpoint: boolean;
   hideOnTermination: boolean;
+  unmuteOnFinish: boolean;
   variablesOnBreakpoint: boolean;
   breakpointsAnyFile: boolean;
   runToCursorInlay: boolean;
   inlineValues: boolean;
   sortValues: boolean;
+  hideNullElements: boolean;
   liveWatches: boolean;
   valueTooltip: boolean;
   valueTooltipOnSelection: boolean;
@@ -193,12 +199,14 @@ export interface DebuggerSettingsValid {
   flutterHotReloadOnSave: boolean;
   hotSwapAfterCompile: HotSwapPolicy;
   builtInServerPort: number;
-  python: { attachSubprocess: boolean; gevent: boolean };
+  python: { attachSubprocess: boolean; gevent: boolean; showReturnValues: boolean };
   cpp: { gdbExecutable: string; lldbDapExecutable: string };
 }
 
 export interface RunSettingsValid {
   defaultTarget: string;
+  autoDetectConfigurations: boolean;
+  excludedConfigurationTypes: string[];
   confirmRerun: boolean;
   confirmTerminate: boolean;
   showOnStart: boolean;
@@ -237,6 +245,7 @@ export interface TerminalSettingsValid {
   appTitleAsTabName: TerminalAppTitle;
   keepSshTabName: boolean;
   audibleBell: boolean;
+  bellVolume: number;
   closeOnExit: boolean;
   mouseReporting: boolean;
   copyOnSelection: boolean;
@@ -250,6 +259,7 @@ export interface TerminalSettingsValid {
   useProjectSdks: boolean;
   highlightHyperlinks: boolean;
   runCommandsUsingIde: boolean;
+  completionPopup: CompletionPopupMode;
   optionAsMeta: boolean;
   escapeToEditor: boolean;
   cursorShape: CursorShape;
@@ -285,6 +295,8 @@ export interface ExternalToolValid {
   workingDirectory: string;
   synchronizeAfter: boolean;
   openConsole: boolean;
+  /** Regular expressions with `$FILE_PATH$`, `$LINE$` and `$COLUMN$` (`outputFilters.ts`). */
+  outputFilters: string[];
 }
 
 export interface AgentSecurityValid {
@@ -323,6 +335,7 @@ export const WORKFLOW_LIMITS = {
   terminationTimeoutMs: { min: 0, max: 600_000 },
   agentTabLimit: { min: 0, max: 1000 },
   agentArchiveLimit: { min: 0, max: 100_000 },
+  terminalBellVolume: { min: 0, max: 100 },
   terminalFontSize: { min: 6, max: 72 },
   terminalLineHeight: { min: 0.5, max: 3 },
   terminalColumnWidth: { min: 0.5, max: 2 },
@@ -341,6 +354,7 @@ export const DEFAULT_EXTERNAL_TOOL: ExternalToolValid = {
   workingDirectory: "$ProjectFileDir$",
   synchronizeAfter: true,
   openConsole: true,
+  outputFilters: [],
 };
 
 export const DEFAULT_WORKFLOW: WorkflowSettings = {
@@ -359,6 +373,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
       inlineBlameClickable: true,
       showBranchInProjectView: true,
       showSyncDetailsInProjectView: false,
+      includeUntrackedInProjectView: true,
       syncBranchOperations: true,
       executable: "",
       cloneSubmodules: true,
@@ -457,11 +472,13 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     showOnBreakpoint: true,
     focusAppOnBreakpoint: false,
     hideOnTermination: false,
+    unmuteOnFinish: false,
     variablesOnBreakpoint: true,
     breakpointsAnyFile: false,
     runToCursorInlay: true,
     inlineValues: true,
     sortValues: false,
+    hideNullElements: false,
     liveWatches: false,
     valueTooltip: true,
     valueTooltipOnSelection: true,
@@ -472,10 +489,12 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     hotSwapAfterCompile: "ask",
     builtInServerPort: 63342,
     cpp: { gdbExecutable: "", lldbDapExecutable: "" },
-    python: { attachSubprocess: true, gevent: false },
+    python: { attachSubprocess: true, gevent: false, showReturnValues: false },
   },
   run: {
     defaultTarget: "",
+    autoDetectConfigurations: true,
+    excludedConfigurationTypes: [],
     confirmRerun: true,
     confirmTerminate: true,
     showOnStart: true,
@@ -490,6 +509,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     appTitleAsTabName: "running",
     keepSshTabName: false,
     audibleBell: true,
+    bellVolume: 50,
     closeOnExit: true,
     mouseReporting: true,
     copyOnSelection: false,
@@ -501,6 +521,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     useProjectSdks: false,
     highlightHyperlinks: true,
     runCommandsUsingIde: true,
+    completionPopup: "parameters",
     optionAsMeta: false,
     escapeToEditor: false,
     cursorShape: "block",
@@ -566,6 +587,7 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
       inlineBlameClickable: bool(g.inlineBlameClickable, d.git.inlineBlameClickable),
       showBranchInProjectView: bool(g.showBranchInProjectView, d.git.showBranchInProjectView),
       showSyncDetailsInProjectView: bool(g.showSyncDetailsInProjectView, d.git.showSyncDetailsInProjectView),
+      includeUntrackedInProjectView: bool(g.includeUntrackedInProjectView, d.git.includeUntrackedInProjectView),
       syncBranchOperations: bool(g.syncBranchOperations, d.git.syncBranchOperations),
       executable: text(g.executable, d.git.executable).trim(),
       cloneSubmodules: bool(g.cloneSubmodules, d.git.cloneSubmodules),
@@ -712,11 +734,13 @@ export function validateDebugger(raw: unknown): DebuggerSettingsValid {
     showOnBreakpoint: bool(v.showOnBreakpoint, d.showOnBreakpoint),
     focusAppOnBreakpoint: bool(v.focusAppOnBreakpoint, d.focusAppOnBreakpoint),
     hideOnTermination: bool(v.hideOnTermination, d.hideOnTermination),
+    unmuteOnFinish: bool(v.unmuteOnFinish, d.unmuteOnFinish),
     variablesOnBreakpoint: bool(v.variablesOnBreakpoint, d.variablesOnBreakpoint),
     breakpointsAnyFile: bool(v.breakpointsAnyFile, d.breakpointsAnyFile),
     runToCursorInlay: bool(v.runToCursorInlay, d.runToCursorInlay),
     inlineValues: bool(v.inlineValues, d.inlineValues),
     sortValues: bool(v.sortValues, d.sortValues),
+    hideNullElements: bool(v.hideNullElements, d.hideNullElements),
     liveWatches: bool(v.liveWatches, d.liveWatches),
     valueTooltip: bool(v.valueTooltip, d.valueTooltip),
     valueTooltipOnSelection: bool(v.valueTooltipOnSelection, d.valueTooltipOnSelection),
@@ -729,6 +753,7 @@ export function validateDebugger(raw: unknown): DebuggerSettingsValid {
     python: {
       attachSubprocess: bool(py.attachSubprocess, d.python.attachSubprocess),
       gevent: bool(py.gevent, d.python.gevent),
+      showReturnValues: bool(py.showReturnValues, d.python.showReturnValues),
     },
     cpp: {
       gdbExecutable: text(cpp.gdbExecutable, d.cpp.gdbExecutable),
@@ -742,6 +767,8 @@ export function validateRun(raw: unknown): RunSettingsValid {
   const v = obj(raw);
   return {
     defaultTarget: text(v.defaultTarget, ""),
+    autoDetectConfigurations: bool(v.autoDetectConfigurations, d.autoDetectConfigurations),
+    excludedConfigurationTypes: strings(v.excludedConfigurationTypes, d.excludedConfigurationTypes),
     confirmRerun: bool(v.confirmRerun, d.confirmRerun),
     confirmTerminate: bool(v.confirmTerminate, d.confirmTerminate),
     showOnStart: bool(v.showOnStart, d.showOnStart),
@@ -778,6 +805,7 @@ export function validateTerminal(raw: unknown): TerminalSettingsValid {
     appTitleAsTabName: oneOf(v.appTitleAsTabName, ["running", "always", "off"] as const, d.appTitleAsTabName),
     keepSshTabName: bool(v.keepSshTabName, d.keepSshTabName),
     audibleBell: bool(v.audibleBell, d.audibleBell),
+    bellVolume: num(v.bellVolume, d.bellVolume, WORKFLOW_LIMITS.terminalBellVolume, true),
     closeOnExit: bool(v.closeOnExit, d.closeOnExit),
     mouseReporting: bool(v.mouseReporting, d.mouseReporting),
     copyOnSelection: bool(v.copyOnSelection, d.copyOnSelection),
@@ -789,6 +817,7 @@ export function validateTerminal(raw: unknown): TerminalSettingsValid {
     useProjectSdks: bool(v.useProjectSdks, d.useProjectSdks),
     highlightHyperlinks: bool(v.highlightHyperlinks, d.highlightHyperlinks),
     runCommandsUsingIde: bool(v.runCommandsUsingIde, d.runCommandsUsingIde),
+    completionPopup: oneOf(v.completionPopup, ["parameters", "always", "never"] as const, d.completionPopup),
     optionAsMeta: bool(v.optionAsMeta, d.optionAsMeta),
     escapeToEditor: bool(v.escapeToEditor, d.escapeToEditor),
     cursorShape: oneOf(v.cursorShape, ["block", "underline", "bar"] as const, d.cursorShape),
@@ -836,6 +865,7 @@ export function validateExternalTools(raw: unknown): ExternalToolValid[] {
       workingDirectory: text(t.workingDirectory, d.workingDirectory),
       synchronizeAfter: bool(t.synchronizeAfter, d.synchronizeAfter),
       openConsole: bool(t.openConsole, d.openConsole),
+      outputFilters: strings(t.outputFilters, d.outputFilters),
     });
   });
   return out;
@@ -903,16 +933,28 @@ export async function setConsoleSoftWrap(softWrap: boolean): Promise<void> {
 }
 
 /**
- * Settings › Version Control › Confirmation › Open diff as editor tab, written by the diff
- * viewer's settings menu. Writes the global client layer and updates a conflicting project override
- * so the choice takes effect at once across the main and diff windows.
+ * Writes the global client layer and updates a conflicting project override so the choice takes
+ * effect at once.
  */
-export async function setDiffAsEditorTab(asEditorTab: boolean): Promise<void> {
-  let settings = await call(commands.settingsSet("global", "vcs.diffAsEditorTab", JSON.stringify(asEditorTab)));
-  if (validateWorkflow(settings).vcs.diffAsEditorTab !== asEditorTab) {
-    settings = await call(commands.settingsSet("project", "vcs.diffAsEditorTab", JSON.stringify(asEditorTab)));
+async function writeToggle(key: string, value: boolean, read: (s: WorkflowSettings) => boolean): Promise<void> {
+  let settings = await call(commands.settingsSet("global", key, JSON.stringify(value)));
+  if (read(validateWorkflow(settings)) !== value) {
+    settings = await call(commands.settingsSet("project", key, JSON.stringify(value)));
   }
   useProject.setState({ settings });
+}
+
+/**
+ * Settings › Version Control › Confirmation › Open diff as editor tab, written by the diff
+ * viewer's settings menu for the main and diff windows.
+ */
+export function setDiffAsEditorTab(asEditorTab: boolean): Promise<void> {
+  return writeToggle("vcs.diffAsEditorTab", asEditorTab, (s) => s.vcs.diffAsEditorTab);
+}
+
+/** Settings › Debugger › Unmute breakpoints on session finish, written by the debugger's More menu. */
+export function setUnmuteOnFinish(unmute: boolean): Promise<void> {
+  return writeToggle("debugger.unmuteOnFinish", unmute, (s) => s.debugger.unmuteOnFinish);
 }
 
 /** React hook over one section, e.g. `useWorkflowSettings((s) => s.terminal)`. */

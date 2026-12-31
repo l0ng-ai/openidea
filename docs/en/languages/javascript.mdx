@@ -41,7 +41,7 @@ The language server checks open files only. To keep the type errors of the whole
 - The project's `node_modules/typescript`, when it is installed.
 - Any TypeScript `lib` directory, chosen with the folder button.
 
-The Vue, Astro and Angular servers use the selected version too. TypeScript 7 (the native port) has no language-service API, so the IDE installs `typescript-language-server`, Vue, Svelte and Astro servers together with `typescript@6`.
+The Vue, Astro and Angular servers use the selected version too. In Vue projects, **Auto** skips a TypeScript that is too old for Vue's tools (below 5.0 for `vtsls`, below 5.3 for `vue-language-server`). To use it anyway, pick the project's `node_modules/typescript`. TypeScript 7 (the native port) has no language-service API, so the IDE installs `typescript-language-server`, Vue, Svelte and Astro servers together with `typescript@6`.
 
 The native TypeScript 7 server and the tsserver-based servers use the same **JavaScript and TypeScript** colour-scheme entries. Module-level functions use **Global function**; local calls use **Function call**. **Predefined function** applies when the server marks a symbol as a standard-library member. TypeScript 7.0.2 can omit that marker on case-insensitive filesystems ([TypeScript fix](https://github.com/microsoft/typescript-go/pull/4654)).
 
@@ -49,7 +49,7 @@ The native TypeScript 7 server and the tsserver-based servers use the same **Jav
 
 ### Installing the servers
 
-When you open a file whose server is missing, a notification names it (for example "vtsls (TypeScript) is not installed") with **Install** and **Language Servers…** buttons. **Install** runs npm (or pnpm) and puts the package in the IDE's own tools folder, so nothing is installed globally and no `sudo` is needed. This needs `npm` or `pnpm` on `PATH`.
+When you open a file whose server is missing, a notification names it (for example "vtsls (TypeScript) is not installed") with **Install** and **Language Servers…** buttons. **Install** runs npm (or pnpm) and puts the package in the IDE's own tools folder, so nothing is installed globally and no `sudo` is needed. If needed, the IDE offers to download Node.js with npm for its own tools.
 
 All servers, debuggers and formatters are listed in **Settings › Languages & Frameworks › Language Servers**, where you can install, reinstall, point a server at your own executable, or change its arguments, environment and initialization options. A server already on your `PATH` is used as well.
 
@@ -69,7 +69,7 @@ The Astro and Angular servers also run from the project's own `node_modules/.bin
 **Settings › Languages & Frameworks › JavaScript Runtime** has:
 
 - **Preferred runtime**: what runs JavaScript and TypeScript files from the gutter and the editor's **Run** action: Node.js, Bun or Deno. **Auto** looks for the nearest `deno.json` / `deno.jsonc` (Deno) or `bun.lock` / `bun.lockb` (Bun) up to the project root, and otherwise uses Node.js.
-- **Node interpreter**: the `node` that runs npm scripts, Node files and the Node-based language servers. **Default** uses `node` on `PATH`. The list shows every Node.js found on `PATH` and those installed by nvm, Volta, fnm, mise and asdf.
+- **Node interpreter**: the `node` that runs npm scripts and Node files. IDE-installed language servers can also use the [IDE’s copy of Node.js](/en/languages/index). **Default** uses `node` on `PATH`. The list shows every Node.js found on `PATH` and those installed by nvm, Volta, fnm, mise and asdf.
 - **Run in target**: run Node and package-manager commands locally or in one of the run targets from **Settings › Build, Execution, Deployment › Run Targets**.
 - **Package manager**: `npm`, `pnpm`, `yarn` or `bun` for the detected script configurations. **Auto** reads `packageManager` in `package.json`, then the lock file (`pnpm-lock.yaml`, `yarn.lock`, `bun.lock` / `bun.lockb`, `package-lock.json`), and otherwise uses npm.
 
@@ -94,11 +94,56 @@ The **Imports** tab sets how the TypeScript server writes the imports it adds (a
 
 ### Rearrange Code
 
-**Rearrange Code** (Find Action, or the Code menu) orders the methods of every class in a JavaScript, TypeScript, JSX or TSX file: the constructor, static methods, then instance methods, each public, protected, then private (`private` or a `#name`), each group in its original order. Fields and static blocks before the first method stay put, since their initializers run in order. A method moves with its decorators and the comments directly above it, and overload signatures and a getter/setter pair move together. A class is left as it is when moving could change it: a field, static block or index signature among its methods, a computed method name, a decorator that names another of its methods, or a `// #region` marker. Files with syntax errors are not rearranged. Running it again changes nothing, and **Undo** reverts it in one step.
+**Rearrange Code** (Find Action, or the Code menu) orders the methods of every class in a JavaScript, TypeScript, JSX or TSX file: the constructor, static methods, then instance methods, each public, protected, then private (`private` or a `#name`), each group in its original order. Fields and static blocks before the first method stay put, since their initializers run in order. A method moves with its decorators and the comments directly above it, and overload signatures and a getter/setter pair move together. A class is left as it is when moving could change it: a field, static block or index signature among its methods, a computed method name, a decorator that names another of its methods, or a `// #region` or `/* eslint-disable */` marker. Files with syntax errors are not rearranged. Running it again changes nothing, and **Undo** reverts it in one step.
 
 ### Check RegExp
 
 `⌥⏎` / `Alt+Enter` on a regular expression literal in a JavaScript, TypeScript, JSX or TSX file offers **Check RegExp**. It shows the expression and a sample text, and says as you type whether the sample matches, with the literal's flags. An expression edited there is written back to the file when the popup closes, as one undo step, unless it's incomplete (an open `[` or a trailing `\`). The check runs in the IDE's web view (WebKit on macOS and Linux, Chromium on Windows), so for syntax that is newer than the web view it says that it can't check it. A match that takes longer than 2 seconds is stopped.
+
+### Duplicate branch in alternation
+
+A branch that repeats an earlier one in a regular expression literal, such as the second `alpha` in `/alpha|bravo|alpha/`, is reported by the **RegExp › Duplicate branch in alternation** inspection, and `⌥⏎` / `Alt+Enter` offers **Remove duplicate branch**. Alternations inside groups are checked too. Branches are compared as text, so `[ab]` and `[ba]` count as different. A repeated branch with a capturing group is left alone, because removing it would renumber the groups after it, and so are empty branches and patterns passed to `new RegExp(…)` as strings.
+
+### Empty branch in alternation
+
+An empty branch in an alternation in a regular expression literal, such as the one in `/(alpha||bravo)/`, is reported by the **RegExp › Empty branch in alternation** inspection, because it matches the empty string, which is usually not what is meant. `⌥⏎` / `Alt+Enter` on the `|` in front of it offers **Remove empty branch**, which gives `/(alpha|bravo)/`. The group then no longer matches the empty string; if it should, move the empty branch to the end. A single empty branch at the start or the end, as in `/(|k|M)B/`, is not reported, and neither are patterns passed to `new RegExp(…)` as strings.
+
+### Consecutive spaces
+
+Two or more spaces in a row in a regular expression literal are reported by the **RegExp › Consecutive spaces** inspection, because it is hard to see how many there are. `⌥⏎` / `Alt+Enter` offers **Replace with ' \{3\}'** with their number, so three spaces become one space with the quantifier `{3}`. A last space that has a quantifier of its own, such as `+`, stays as it is. Spaces in a character class, and patterns passed to `new RegExp(…)` as strings, are not reported.
+
+### Duplicate character in character class
+
+A character that repeats an earlier one in a character class, such as the second `a` in `/[aabc]/` or the second `-` in `/[-\w.-]/`, is reported by the **RegExp › Duplicate character in character class** inspection, and `⌥⏎` / `Alt+Enter` offers **Remove duplicate 'a' from character class**. A repeated `\d`, `\w` or other predefined class is reported too, and so is a character written another way, such as `\x61` after `a`. Ranges, and characters that a range or a predefined class already covers (`[a-zb]`, `[\w_]`), are not reported. Classes with nested sets, `&&` or `--` (the `v` flag) or with surrogate halves such as `\ud83d`, and patterns passed to `new RegExp(…)` as strings, are not checked.
+
+### Suspicious back reference
+
+A back reference to a group that can't have matched when it is reached is reported by the **RegExp › Suspicious back reference** inspection in regular expression literals. In JavaScript such a reference matches the empty string, so `/(xy)|\1z/` finds any `z`. It is reported when the group:
+
+- is defined later, as in `/\1(abc)/`, or earlier inside the same lookbehind, which matches from right to left;
+- is in another branch, as in `/a(b)c|(xy)\1z/`;
+- contains the reference, as in `/(a\1)/`;
+- is in a negative lookaround that the reference is outside of, as in `/(?!(a))\1/`.
+
+There is no quick fix, because the IDE can't tell which group you meant. Patterns passed to `new RegExp(…)` as strings are not checked.
+
+### Single character alternation
+
+An alternation of single characters in a regular expression literal, such as `/(?:a|b|c)+/`, is reported by the **RegExp › Single character alternation** inspection, and `⌥⏎` / `Alt+Enter` offers **Replace with '[abc]'**, which gives `/[abc]+/`. A `(?:…)` that only held the alternation together goes away; capturing groups and lookarounds stay (`(a|b)` becomes `([ab])`). Escapes and `\d`, `\s` and `\w` count as single characters. Alternations with `.`, `\p{…}`, `\0`, a character class or an empty branch, and patterns passed to `new RegExp(…)` as strings, are not reported.
+
+### Unnecessary non-capturing group
+
+A non-capturing group that changes nothing in a regular expression literal, such as the one in `/abc (?:def) ghi/` or `/(?:b)+/`, is reported by the **RegExp › Unnecessary non-capturing group** inspection. `⌥⏎` / `Alt+Enter` on its `(?:` offers **Unwrap unnecessary non-capturing group**, which gives `/abc def ghi/` and `/b+/`. A group around an alternation is reported only when it is all there is in the expression or in the group around it, as in `/(?:a|b)/`. Groups that keep their neighbors apart, such as `/(a)\1(?:2)/`, empty groups, and patterns passed to `new RegExp(…)` as strings are not reported.
+
+### Redundant character escape
+
+A backslash that changes nothing in a regular expression literal, such as the ones in `/\-\;[\.]/`, is reported by the **RegExp › Redundant character escape** inspection. `⌥⏎` / `Alt+Enter` on it offers **Remove redundant escape**; without all three the expression is `/-;[.]/`. Some escapes are not reported although they could go, such as braces and square brackets, `\/`, `\^` and `\-` in a character class, and letters, where the backslash is more likely a typo. Neither are patterns passed to `new RegExp(…)` as strings.
+
+### Begin or end anchor in unexpected position
+
+A `^` or `$` that can never match where it is, such as the `^` in `/a^b/` or the `$` in `/(a$|b)c/`, is reported by the **RegExp › Begin or end anchor in unexpected position** inspection in regular expression literals. The IDE looks at everything that can come before a `^` or after a `$`, so `/(,|^)a/` and `/a?^b/` are not reported. With the `m` flag, anchors also match at line terminators: `/a\n^b/m` and `/\s^b/m` are fine, `/a^b/m` is not.
+
+There is no quick fix. If you meant the character, add a backslash: `\^` or `\$`. A lookaround next to an anchor, as in `/a$(?=b)/`, is not taken into account, and patterns passed to `new RegExp(…)` as strings are not checked.
 
 ### Flip 'if-else'
 
@@ -230,7 +275,7 @@ With **Do not step into library scripts** (**Settings › Build, Execution, Depl
 ## Framework support
 
 - **React**: JSX and TSX get their own highlighting modes and full TypeScript server support. Typing `>` closes the tag, renaming an opening or closing tag renames its partner, and completing a prop name or typing `=` after one inserts `""` for string props or `{}` for others (from the prop's type). `⇥` / `Tab` expands Emmet abbreviations among an element's children or after `return` / `=>`: `.card` becomes `<div className="card"></div>`.
-- **Vue**: `.vue` files are highlighted per block and served by Vue Language Server in hybrid mode. In a Vue CLI project without `tsconfig.json`, webpack's `resolve.alias` entries (such as `@/`) are read so imports resolve. Prettier formats `.vue` files. Emmet works in templates.
+- **Vue**: `.vue` files are highlighted per block and served by Vue Language Server in hybrid mode. When `jsconfig.json` sets neither `target` nor `lib` and TypeScript defaults to the ES5 library, OpenIDEA uses the ESNext library for code insight so template handlers can keep their types. The project's build is unchanged. In a Vue CLI project without `tsconfig.json`, webpack's `resolve.alias` entries (such as `@/`) are read so imports resolve. Prettier formats `.vue` files. Emmet works in templates.
 - **Svelte**: Svelte Language Server; components have their own highlighting mode: blocks (`{#if}`, `{#each}`) and expressions in markup are coloured as TypeScript, and styles as CSS, SCSS or Less; blocks also fold and indent their content. Typing the closing `}` of a block tag such as `{#if a}` adds its `{/if}` after the caret, unless the block has one, and Enter between the two opens an indented line. Typing `{/` completes the closing tag of the innermost open block. Emmet works in markup.
 - **Astro**: Astro Language Server with its own highlighting mode. It needs Node.js; if it can't find one, select it in **Settings › Languages & Frameworks › JavaScript Runtime**.
 - **Angular**: in projects with `angular.json` or `@angular/core` installed, templates in HTML files and inline `template:` strings get Angular highlighting, and the Angular Language Server adds template completion, navigation and rename. The server is configured for the project's Angular version.

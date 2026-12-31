@@ -1,6 +1,6 @@
-//! Import updates for moved Python modules and packages, which basedpyright leaves to the
-//! client (no `workspace/willRenameFiles`). Works on dotted module names; the caller maps
-//! files to them from the project's roots.
+//! Import updates (and module paths in import/patch call strings) for moved Python modules
+//! and packages, which basedpyright leaves to the client (no `workspace/willRenameFiles`).
+//! Works on dotted module names; the caller maps files to them from the project's roots.
 
 use super::lines::LineIndex;
 use crate::{LanguageId, Syntax};
@@ -24,6 +24,28 @@ impl Syntax {
         })
         .unwrap_or_default()
     }
+
+    /// Edits for module paths in string arguments of recognized import and patch calls after
+    /// `moves` (old → new dotted names): `importlib.import_module`, `__import__`,
+    /// `importlib.util.find_spec`, `unittest.mock.patch` (and `patch.object`) and
+    /// `pytest.importorskip`.
+    pub fn python_module_string_edits(&self, text: &str, moves: &[(String, String)]) -> Vec<TextEdit> {
+        self.analyze(&LanguageId::new("python"), text, |_, tree, text| {
+            let mut rw =
+                Rewrite { text, idx: LineIndex::new(text), package: "", new_package: "", moves, edits: Vec::new() };
+            let mut calls = Vec::new();
+            collect(tree.root_node(), &mut |n| {
+                if n.kind() == "call" {
+                    calls.push(n);
+                }
+            });
+            for call in calls {
+                rw.call_string(call);
+            }
+            Some(rw.finish())
+        })
+        .unwrap_or_default()
+    }
 }
 
 struct Rewrite<'a> {
@@ -39,11 +61,16 @@ impl Rewrite<'_> {
     fn run(mut self, tree: &Tree) -> Vec<TextEdit> {
         let mut imports = Vec::new();
         let mut idents = Vec::new();
+        let mut calls = Vec::new();
         collect(tree.root_node(), &mut |n| match n.kind() {
             "import_statement" | "import_from_statement" => imports.push(n),
             "identifier" if !inside_import(n) => idents.push(n),
+            "call" => calls.push(n),
             _ => {}
         });
+        for call in calls {
+            self.call_string(call);
+        }
         // Unaliased `import a.b` that change: (name node, old, new). They bind `a`, used as `a.b.x`.
         let mut dotted: Vec<(Node, String, String)> = Vec::new();
         let mut kept: Vec<String> = Vec::new();
@@ -127,6 +154,63 @@ impl Rewrite<'_> {
 
     fn edit(&mut self, n: Node, new_text: String) {
         self.edits.push(TextEdit { range: self.idx.range(n.start_byte(), n.end_byte()), new_text });
+    }
+
+    /// Rewrites the module path in a string argument of a recognized import or patch call.
+    fn call_string(&mut self, call: Node) {
+        let Some(function) = call.child_by_field_name("function") else { return };
+        let Some(callee) = dotted_name(function, self.text) else { return };
+        let keywords = accepted_keywords(&callee);
+        if keywords.is_empty() {
+            return;
+        }
+        for arg in string_arguments(call, keywords, self.text) {
+            self.rewrite_string_arg(arg);
+        }
+    }
+
+    fn rewrite_string_arg(&mut self, node: Node) {
+        let mut cursor = node.walk();
+        let parts: Vec<Node> = node.children(&mut cursor).collect();
+        if parts.iter().any(|p| p.kind() == "interpolation") {
+            return;
+        }
+        let Some(start) = parts.iter().find(|p| p.kind() == "string_start").copied() else { return };
+        let Some(end) = parts.iter().find(|p| p.kind() == "string_end").copied() else { return };
+        let header = self.src(start);
+        let quote_at = header.find(['\'', '"']).unwrap_or(header.len());
+        let prefix = &header[..quote_at];
+        if !prefix.chars().all(|c| matches!(c, 'r' | 'R' | 'u' | 'U')) {
+            return;
+        }
+        let raw_mode = prefix.chars().any(|c| matches!(c, 'r' | 'R'));
+        let (from, to) = (start.end_byte(), end.start_byte());
+        let Some(content) = self.text.get(from..to) else { return };
+        let Some(units) = decode_string_content(content, raw_mode) else { return };
+        let value: String = units.iter().map(|(c, _, _)| *c).collect();
+        if !valid_dotted_name(&value) {
+            return;
+        }
+        let Some((old_len, new)) = map_module_prefix(&value, self.moves) else { return };
+        let mut covered = 0usize;
+        let mut end_offset = None;
+        for (c, _, raw_end) in &units {
+            covered += c.len_utf8();
+            if covered == old_len {
+                end_offset = Some(*raw_end);
+                break;
+            }
+            if covered > old_len {
+                return;
+            }
+        }
+        let Some(end_offset) = end_offset else { return };
+        let start_offset = units.first().map_or(0, |(_, raw_start, _)| *raw_start);
+        if start_offset >= end_offset {
+            return;
+        }
+        let range = self.idx.range(from + start_offset, from + end_offset);
+        self.edits.push(TextEdit { range, new_text: new });
     }
 
     /// `import a.b`, `import a.b as c`.
@@ -323,6 +407,166 @@ fn is_attribute_field(n: Node) -> bool {
     n.parent().is_some_and(|p| p.kind() == "attribute" && p.child_by_field_name("attribute") == Some(n))
 }
 
+/// The dotted name of an identifier or attribute chain (`unittest.mock.patch`).
+fn dotted_name(node: Node, text: &str) -> Option<String> {
+    match node.kind() {
+        "identifier" => text.get(node.byte_range()).map(str::to_owned),
+        "attribute" => {
+            let object = node.child_by_field_name("object")?;
+            let attribute = node.child_by_field_name("attribute")?;
+            Some(format!("{}.{}", dotted_name(object, text)?, text.get(attribute.byte_range())?))
+        }
+        _ => None,
+    }
+}
+
+/// The keyword argument names that carry a module path for a recognized call, empty otherwise.
+fn accepted_keywords(callee: &str) -> &'static [&'static str] {
+    match callee {
+        "importlib.import_module" | "importlib.util.find_spec" => &["name", "package"],
+        "__import__" => &["name"],
+        "pytest.importorskip" => &["modname"],
+        "unittest.mock.patch"
+        | "mock.patch"
+        | "patch"
+        | "unittest.mock.patch.object"
+        | "mock.patch.object"
+        | "patch.object" => &["target"],
+        _ => &[],
+    }
+}
+
+/// The string arguments of a recognized call: its first positional argument and any keyword
+/// argument that names a module path.
+fn string_arguments<'t>(call: Node<'t>, keywords: &[&str], text: &str) -> Vec<Node<'t>> {
+    let mut found = Vec::new();
+    let Some(args) = call.child_by_field_name("arguments") else { return found };
+    let mut cursor = args.walk();
+    let mut positional_seen = false;
+    for arg in args.named_children(&mut cursor) {
+        match arg.kind() {
+            "comment" => {}
+            "keyword_argument" => {
+                let name = arg.child_by_field_name("name").and_then(|n| text.get(n.byte_range()));
+                if let Some(name) = name
+                    && keywords.contains(&name)
+                    && let Some(value) = arg.child_by_field_name("value")
+                    && value.kind() == "string"
+                {
+                    found.push(value);
+                }
+            }
+            _ if !positional_seen => {
+                positional_seen = true;
+                if arg.kind() == "string" {
+                    found.push(arg);
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Each decoded character of a Python string literal's content with its byte range in `raw`.
+/// `None` for escapes it doesn't decode (the literal is left alone).
+fn decode_string_content(raw: &str, raw_mode: bool) -> Option<Vec<(char, usize, usize)>> {
+    if raw_mode {
+        return Some(raw.char_indices().map(|(i, c)| (c, i, i + c.len_utf8())).collect());
+    }
+    let mut out = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < raw.len() {
+        let ch = raw[i..].chars().next()?;
+        if ch != '\\' {
+            out.push((ch, i, i + ch.len_utf8()));
+            i += ch.len_utf8();
+            continue;
+        }
+        let start = i;
+        i += 1;
+        let escape = raw[i..].chars().next()?;
+        match escape {
+            '\n' => i += 1,
+            '\r' => {
+                i += 1;
+                if i < raw.len() && bytes[i] == b'\n' {
+                    i += 1;
+                }
+            }
+            '\\' | '\'' | '"' => {
+                out.push((escape, start, i + 1));
+                i += 1;
+            }
+            'a' => {
+                out.push(('\u{7}', start, i + 1));
+                i += 1;
+            }
+            'b' => {
+                out.push(('\u{8}', start, i + 1));
+                i += 1;
+            }
+            'f' => {
+                out.push(('\u{c}', start, i + 1));
+                i += 1;
+            }
+            'n' => {
+                out.push(('\n', start, i + 1));
+                i += 1;
+            }
+            'r' => {
+                out.push(('\r', start, i + 1));
+                i += 1;
+            }
+            't' => {
+                out.push(('\t', start, i + 1));
+                i += 1;
+            }
+            'v' => {
+                out.push(('\u{b}', start, i + 1));
+                i += 1;
+            }
+            'x' => {
+                let value = u32::from_str_radix(raw.get(i + 1..i + 3)?, 16).ok()?;
+                out.push((char::from_u32(value)?, start, i + 3));
+                i += 3;
+            }
+            'u' => {
+                let value = u32::from_str_radix(raw.get(i + 1..i + 5)?, 16).ok()?;
+                out.push((char::from_u32(value)?, start, i + 5));
+                i += 5;
+            }
+            'U' => {
+                let value = u32::from_str_radix(raw.get(i + 1..i + 9)?, 16).ok()?;
+                out.push((char::from_u32(value)?, start, i + 9));
+                i += 9;
+            }
+            '0'..='7' => {
+                let mut end = i;
+                let mut value = 0u32;
+                while end < raw.len() && end < i + 3 && matches!(bytes[end], b'0'..=b'7') {
+                    value = value * 8 + u32::from(bytes[end] - b'0');
+                    end += 1;
+                }
+                out.push((char::from_u32(value)?, start, end));
+                i = end;
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn valid_dotted_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.split('.').all(|segment| {
+            let mut chars = segment.chars();
+            chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
+                && chars.all(|c| c == '_' || c.is_alphanumeric())
+        })
+}
+
 fn join(a: &str, b: &str) -> String {
     match (a.is_empty(), b.is_empty()) {
         (true, _) => b.to_owned(),
@@ -333,12 +577,18 @@ fn join(a: &str, b: &str) -> String {
 
 /// `name` after `moves` (the longest moved prefix wins), if it changed.
 fn map_module(name: &str, moves: &[(String, String)]) -> Option<String> {
+    map_module_prefix(name, moves).map(|(old_len, new)| format!("{new}{}", &name[old_len..]))
+}
+
+/// The byte length of the moved prefix of `name` and its replacement (the longest moved prefix
+/// wins), if it changed.
+fn map_module_prefix(name: &str, moves: &[(String, String)]) -> Option<(usize, String)> {
     moves
         .iter()
         .filter(|(from, _)| name == from || name.strip_prefix(from.as_str()).is_some_and(|r| r.starts_with('.')))
         .max_by_key(|(from, _)| from.len())
-        .map(|(from, to)| format!("{to}{}", &name[from.len()..]))
-        .filter(|new| new != name)
+        .filter(|(from, to)| to != from)
+        .map(|(from, to)| (from.len(), to.clone()))
 }
 
 /// The absolute module `from <dots><rest> import` names inside `package`.
@@ -509,6 +759,143 @@ mod tests {
         assert_eq!(
             apply(src, "", "", &[("pkg", "lib.pkg")]),
             "import lib.pkg.models\ndef f(pkg):\n    return lib.pkg.models.x\n"
+        );
+    }
+
+    #[test]
+    fn strings_in_recognized_calls_follow_a_module_move() {
+        let src = r#"import importlib
+import importlib.util
+import pytest
+import unittest.mock
+from unittest import mock
+
+importlib.import_module("pkg.models")
+importlib.import_module(name='pkg.models.sub')
+importlib.import_module(".sub", package="pkg.models")
+__import__("pkg.models")
+importlib.util.find_spec('pkg.models')
+pytest.importorskip("pkg.models")
+unittest.mock.patch("pkg.models.Task")
+mock.patch('pkg.models.Task')
+patch("pkg.models.Task")
+mock.patch.object("pkg.models.Task", "run")
+patch.object("pkg.models", "run")
+"#;
+        assert_eq!(
+            apply(src, "app", "app", RENAME),
+            r#"import importlib
+import importlib.util
+import pytest
+import unittest.mock
+from unittest import mock
+
+importlib.import_module("pkg.domain")
+importlib.import_module(name='pkg.domain.sub')
+importlib.import_module(".sub", package="pkg.domain")
+__import__("pkg.domain")
+importlib.util.find_spec('pkg.domain')
+pytest.importorskip("pkg.domain")
+unittest.mock.patch("pkg.domain.Task")
+mock.patch('pkg.domain.Task')
+patch("pkg.domain.Task")
+mock.patch.object("pkg.domain.Task", "run")
+patch.object("pkg.domain", "run")
+"#
+        );
+    }
+
+    #[test]
+    fn strings_that_do_not_name_the_moved_module_are_untouched() {
+        let src = r#"import importlib
+import importlib.util
+from unittest import mock
+
+NAME = "pkg.models.Task"
+LOG = "importing pkg.models"
+mock.patch("pkg.domain.Task")
+mock.patch("pkg.modelsx.Task")
+mock.patch("pkg.models_extra")
+mock.patch("pkg.models.Task()")
+mock.patch(f"pkg.models.{NAME}")
+mock.patch(b"pkg.models.Task")
+other("pkg.models.Task")
+obj.patch("pkg.models.Task")
+importlib.import_module(".models")
+importlib.import_module(".sub", package="pkg.modelsx")
+"#;
+        assert_eq!(apply(src, "app", "app", RENAME), src);
+    }
+
+    #[test]
+    fn symbol_moves_update_paths_in_recognized_strings() {
+        let moves = &[("pkg.models.Task", "pkg.tasks.Task")];
+        let src = r#"from pkg.models import Task
+import importlib
+from unittest import mock
+
+@mock.patch("pkg.models.Task")
+def test_task(task):
+    mod = importlib.import_module("pkg.models")
+    return mock.patch.object('pkg.models.Task', 'run'), mock.patch("pkg.models.Task.method")
+"#;
+        assert_eq!(
+            apply(src, "app", "app", moves),
+            r#"from pkg.tasks import Task
+import importlib
+from unittest import mock
+
+@mock.patch("pkg.tasks.Task")
+def test_task(task):
+    mod = importlib.import_module("pkg.models")
+    return mock.patch.object('pkg.tasks.Task', 'run'), mock.patch("pkg.tasks.Task.method")
+"#
+        );
+    }
+
+    #[test]
+    fn string_quotes_prefixes_and_escapes_are_preserved() {
+        let src = r#"from unittest import mock
+
+mock.patch('pkg.models.Task')
+mock.patch(u"pkg.models.Task")
+mock.patch(r'pkg.models.Task')
+mock.patch("""pkg.models.Task""")
+mock.patch('pkg.models.Task\x2epatch')
+mock.patch("pkg\x2emodels.Task")
+mock.patch("pkg.models\u002eTask")
+"#;
+        assert_eq!(
+            apply(src, "app", "app", RENAME),
+            r#"from unittest import mock
+
+mock.patch('pkg.domain.Task')
+mock.patch(u"pkg.domain.Task")
+mock.patch(r'pkg.domain.Task')
+mock.patch("""pkg.domain.Task""")
+mock.patch('pkg.domain.Task\x2epatch')
+mock.patch("pkg.domain.Task")
+mock.patch("pkg.domain\u002eTask")
+"#
+        );
+    }
+
+    #[test]
+    fn package_moves_update_nested_string_paths() {
+        let src = r#"import importlib
+from unittest import mock
+
+mod = importlib.import_module("pkg.models.sub")
+mock.patch("pkg.models.Task")
+"#;
+        assert_eq!(
+            apply(src, "", "", &[("pkg", "lib.pkg")]),
+            r#"import importlib
+from unittest import mock
+
+mod = importlib.import_module("lib.pkg.models.sub")
+mock.patch("lib.pkg.models.Task")
+"#
         );
     }
 

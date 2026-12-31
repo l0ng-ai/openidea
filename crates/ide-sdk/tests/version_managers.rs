@@ -171,6 +171,32 @@ fn mise_and_asdf_installs_are_detected_and_pinned_versions_used() {
     // ...but not over the daemon.
     assert_eq!(ide_sdk::apply::maven_command(&project, &daemon), Some(mvnd.join("bin/mvnd")));
 
+    // vtsls needs the plugin from the Vue server beside the pinned Node, even
+    // when a different install is already on PATH.
+    let install_vue = |prefix: &Path| {
+        script(&prefix.join("bin/vue-language-server"), "");
+        let package = prefix.join("lib").join("node_modules").join("@vue/language-server");
+        write(&package.join("package.json"), "{}");
+        package
+    };
+    let pinned = install_vue(&installs.join("node/20.11.1"));
+    let other = install_vue(&tmp.join("other"));
+    write(&project.join("Panel.vue"), "<template/>");
+    let plugin = |settings: &Settings, trust| {
+        let mut cfg = toml::from_str("name = 'vtsls'\ncommand = 'vtsls'").unwrap();
+        ide_sdk::apply::configure_server_with_trust(&mut cfg, &project, &project, settings, trust);
+        let options = serde_json::to_value(cfg.initialization_options).unwrap();
+        options["vtsls"]["tsserver"]["globalPlugins"][0]["location"].clone()
+    };
+    use ide_sdk::apply::WorkspaceTrust;
+    ide_core::process::set_env_overlay(vec![("PATH".into(), Some(tmp.join("other/bin").into()))]);
+    assert_eq!(plugin(&s, WorkspaceTrust::Trusted), pinned.to_string_lossy().as_ref());
+    assert_eq!(plugin(&s, WorkspaceTrust::Untrusted), other.to_string_lossy().as_ref());
+    let mut disabled = s.clone();
+    disabled.language_servers.entry("vue-language-server".into()).or_default().enabled = false;
+    assert_eq!(plugin(&disabled, WorkspaceTrust::Trusted), other.to_string_lossy().as_ref());
+    ide_core::process::set_env_overlay(Vec::new());
+
     // A version the project pins but that isn't installed: nothing is made up.
     write(&project.join("mise.toml"), "[tools]\njava = '25'\n");
     assert_eq!(ide_sdk::apply::project_jdk(&project, &s), None);

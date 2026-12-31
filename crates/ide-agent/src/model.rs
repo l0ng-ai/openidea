@@ -241,6 +241,11 @@ pub struct AgentTask {
     // Boxed so that `AgentEvent::Task` stays within clippy's `large_enum_variant` bound on Windows.
     #[serde(default)]
     pub background: Box<Vec<AgentBackgroundTask>>,
+    /// The subagents it started, oldest first: a projection of its conversation's subagent cards,
+    /// so lists show them without loading the conversation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub subagents: Box<Vec<AgentSubagentSummary>>,
     /// Per-session MCP server enable/disable overrides (`server_name` -> `enabled`), including `"openidea"`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mcp_overrides: BTreeMap<String, bool>,
@@ -990,6 +995,31 @@ pub struct AgentSubagentContext {
     pub size: Option<u32>,
 }
 
+/// A subagent a task started, for lists that must not load its conversation (the task tree).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSubagentSummary {
+    /// The subagent's session id.
+    pub id: String,
+    /// The session it belongs to: another subagent's id, or `None` for the task's own session.
+    pub parent: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub status: AgentSubagentStatus,
+    pub error: Option<String>,
+    /// Title of its latest tool call.
+    pub activity: Option<String>,
+    /// The model it runs on, as its agent reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub model: Option<String>,
+    pub started_ms: f64,
+    /// When it last stopped working; `None` while it works.
+    pub ended_ms: Option<f64>,
+    /// Its turn has not ended: it can still be stopped.
+    pub cancellable: bool,
+}
+
 /// One item of a task's conversation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -1246,6 +1276,10 @@ pub struct AgentExecutables {
     pub installs: Vec<AgentExecutable>,
     /// The executable used for sign-in. Environment values stay with the backend launch.
     pub login_program: Option<String>,
+    /// Qoder's own sign-in state. Omitted when unavailable or the CLI cannot report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub signed_in: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1560,6 +1594,11 @@ pub struct AgentTaskGroup {
 pub enum AgentEvent {
     Review {
         files: Vec<crate::review::AgentReviewFile>,
+        /// The queue is full: from here on files the agent changes are left out of it. Said once
+        /// until the turns under way end.
+        #[serde(default, skip_serializing_if = "is_false")]
+        #[specta(optional)]
+        left_out: bool,
     },
     TaskOrganization {
         revision: u32,

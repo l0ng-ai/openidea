@@ -245,8 +245,9 @@ export function remoteWebUrl(url: string): string | null {
   let host: string;
   let port = "";
   let path: string;
-  const scp = /^(?:[^@/]+@)?([^:/]+):(?!\/\/)(.+)$/.exec(u);
-  const full = /^(ssh|git|https?):\/\/(?:[^@/]+@)?([^/:]+)(:\d+)?\/(.+)$/.exec(u);
+  // Colons inside a bracketed IPv6 host belong to the host, before the port or scp path.
+  const scp = /^(?:[^@/]+@)?(\[[\da-fA-F:.]+\]|[^:/[\]]+):(?!\/\/)(.+)$/.exec(u);
+  const full = /^(ssh|git|https?):\/\/(?:[^@/]+@)?(\[[\da-fA-F:.]+\]|[^:/[\]]+)(:\d+)?\/(.+)$/.exec(u);
   if (full) {
     [, , host, , path] = full as unknown as [string, string, string, string, string];
     if (full[1]!.startsWith("http")) [scheme, port] = [full[1]!, full[3] ?? ""];

@@ -208,10 +208,15 @@ mod native {
 }
 
 #[cfg(windows)]
+pub use native::create_icon;
+
+#[cfg(windows)]
 mod native {
     use super::{Icon, SIZES};
     use windows_sys::Win32::UI::Shell::ExtractIconExW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIcon, ICON_BIG, ICON_SMALL, SendMessageW, WM_SETICON};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateIcon, HICON, ICON_BIG, ICON_SMALL, SendMessageW, WM_SETICON,
+    };
 
     pub fn show_in_app(_icon: Option<&Icon>) {}
 
@@ -237,19 +242,21 @@ mod native {
             return *handle;
         }
         let Some(image) = icon.image(size) else { return 0 };
-        let mut pixels = image.rgba().to_vec();
+        let handle = create_icon(image.rgba().to_vec(), size as i32) as isize;
+        if handle != 0 {
+            handles.insert(size, handle);
+        }
+        handle
+    }
+
+    /// An icon from RGBA pixels, `edge` wide and high. Null when Windows can't make it.
+    pub fn create_icon(mut pixels: Vec<u8>, edge: i32) -> HICON {
         for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
         // Unused with an alpha channel, but required.
         let mask = vec![0u8; pixels.len()];
-        let edge = size as i32;
-        let handle =
-            unsafe { CreateIcon(std::ptr::null_mut(), edge, edge, 1, 32, mask.as_ptr(), pixels.as_ptr()) } as isize;
-        if handle != 0 {
-            handles.insert(size, handle);
-        }
-        handle
+        unsafe { CreateIcon(std::ptr::null_mut(), edge, edge, 1, 32, mask.as_ptr(), pixels.as_ptr()) }
     }
 
     fn installed(big: bool) -> isize {

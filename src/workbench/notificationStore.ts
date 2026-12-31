@@ -28,6 +28,8 @@ export interface IdeNotification {
   balloon: boolean;
   sticky: boolean;
   suppressGroupAction?: boolean;
+  /** The answer to a command the user ran. */
+  userInitiated?: boolean;
   group: string;
   /** Listed in the Notifications tool window (the group's "Show in tool window"). */
   logged: boolean;
@@ -127,13 +129,17 @@ export function isMuted(n: Parameters<typeof notificationSuppressionId>[0]): boo
   return [...mutedNotifications(), ...projectMutedNotifications(root)].some((m) => m.id === id);
 }
 
-/** Errors always show; other notifications offer Don't Show Again, which mutes this notification only (Settings › Notifications lists muted ones). */
+/**
+ * Errors and results of the user's own commands always show; other notifications offer Don't Show Again, which
+ * mutes this notification only (Settings › Notifications lists muted ones).
+ */
 export function canSuppress(
   n: Pick<IdeNotification, "level" | "group" | "muteId" | "key" | "suppressGroupAction"> &
-    Partial<Pick<IdeNotification, "title">>,
+    Partial<Pick<IdeNotification, "title" | "userInitiated">>,
 ): boolean {
   return (
     n.suppressGroupAction !== false &&
+    !n.userInitiated &&
     n.level !== "error" &&
     notificationPrefs(n.group).display !== "none" &&
     !isMuted(n)
@@ -225,7 +231,57 @@ export function balloonTimeout(n: Pick<IdeNotification, "level" | "sticky" | "lo
   return BALLOON_TIMEOUT[n.level] ?? BALLOON_TIMEOUT.info;
 }
 const MAX_HISTORY = 200;
+/** Balloons on screen at once; extras are dropped from the queue. */
+const MAX_BALLOONS = 3;
 let seq = 0;
+/** Logged balloons defer to the Notifications tool window while it is open. */
+let balloonListOpen = false;
+
+/** Errors and sticky balloons with an action yield only to another sticky balloon. */
+function holdsBalloonSlot(n: Pick<IdeNotification, "level" | "sticky" | "actions">): boolean {
+  return n.level === "error" || (n.sticky && (n.actions?.length ?? 0) > 0);
+}
+
+function balloonCandidates(items: IdeNotification[], listOpen: boolean): IdeNotification[] {
+  return items.filter((n) => n.balloon && (!listOpen || !n.logged));
+}
+
+/** Newest balloons that fit on screen; a later info never pushes out a held slot. */
+export function visibleBalloons(items: IdeNotification[], listOpen: boolean): IdeNotification[] {
+  const candidates = balloonCandidates(items, listOpen);
+  if (candidates.length <= MAX_BALLOONS) return candidates;
+  const visible = candidates.slice(0, MAX_BALLOONS);
+  const visibleIds = new Set(visible.map((n) => n.id));
+  for (const n of candidates) {
+    if (visibleIds.has(n.id) || !holdsBalloonSlot(n)) continue;
+    const victim = [...visible].reverse().find((v) => !v.sticky && v.level !== "error");
+    if (!victim) break;
+    visibleIds.delete(victim.id);
+    visibleIds.add(n.id);
+    visible[visible.findIndex((v) => v.id === victim.id)] = n;
+  }
+  return candidates.filter((n) => visibleIds.has(n.id));
+}
+
+function dropBalloon(items: IdeNotification[], id: number): IdeNotification[] {
+  return items.flatMap((x) => (x.id !== id ? [x] : x.logged ? [{ ...x, balloon: false }] : []));
+}
+
+/** Drops balloons that do not fit among the visible three, as `dismissBalloon` does. */
+function dropOverflowBalloons() {
+  const { items } = useNotifications.getState();
+  const keep = new Set(visibleBalloons(items, balloonListOpen).map((n) => n.id));
+  const drop = balloonCandidates(items, balloonListOpen).filter((n) => !keep.has(n.id));
+  if (!drop.length) return;
+  useNotifications.setState((s) => ({
+    items: drop.reduce((next, n) => dropBalloon(next, n.id), s.items),
+  }));
+}
+
+export function setBalloonListOpen(open: boolean) {
+  balloonListOpen = open;
+  dropOverflowBalloons();
+}
 
 /**
  * OS toasts for a burst of balloons (an external agent editing files while OpenIDEA
@@ -303,6 +359,7 @@ export function notify(n: Parameters<NotificationService["notify"]>[0]): number 
     balloon,
     sticky,
     suppressGroupAction: n.suppressGroupAction,
+    userInitiated: n.userInitiated,
     group,
     logged: prefs.log,
   };
@@ -310,6 +367,7 @@ export function notify(n: Parameters<NotificationService["notify"]>[0]): number 
     const rest = n.key ? s.items.filter((x) => x.key !== n.key) : s.items;
     return { items: [item, ...rest].slice(0, MAX_HISTORY) };
   });
+  if (balloon) dropOverflowBalloons();
   // OS toast owns the chime when system notifications are on and the app is backgrounded.
   const systemOn = useProject.getState().settings?.notifications?.systemNotifications !== false;
   const backgrounded = typeof document !== "undefined" && !document.hasFocus();
@@ -372,7 +430,7 @@ export function recordNotification(n: {
 export function dismissBalloon(id: number) {
   useNotifications.setState((s) => ({
     // Unlogged notifications only existed for their balloon.
-    items: s.items.flatMap((x) => (x.id !== id ? [x] : x.logged ? [{ ...x, balloon: false }] : [])),
+    items: dropBalloon(s.items, id),
   }));
 }
 

@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Profiler } from "react";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { emitLocalIdeEvent } from "@/platform/ipc";
@@ -123,6 +124,11 @@ function dispatchViaKeymap() {
   setContext("projectOpen", true);
   uninstallDispatcher = installKeyboardDispatcher(window);
 }
+
+// Delete loads it on first use; under load that import can outlast a waitFor.
+beforeAll(async () => {
+  await import("@/editor/refactor");
+});
 
 beforeEach(() => {
   localStorage.clear();
@@ -2034,6 +2040,113 @@ describe("ProjectView", () => {
       expect(await screen.findByRole("textbox", { name: "New name" })).toHaveFocus();
     });
   });
+
+  describe("Always Select Opened File reveals", () => {
+    // jsdom has no layout: keep the scroll offset the virtualizer writes and report it back.
+    function scrollable(tree: HTMLElement) {
+      let top = 0;
+      Object.defineProperty(tree, "scrollTop", {
+        configurable: true,
+        get: () => top,
+        set: (v: number) => void (top = v),
+      });
+      Object.defineProperty(tree, "scrollHeight", { configurable: true, value: 100_000 });
+      tree.scrollTo = ((opts: ScrollToOptions) => {
+        top = opts.top ?? top;
+        tree.dispatchEvent(new Event("scroll"));
+      }) as Element["scrollTo"];
+      return (to: number) => act(() => tree.scrollTo({ top: to }));
+    }
+
+    async function scrolledBigFolder() {
+      for (let i = 0; i < 300; i++)
+        fs.nodes.set(`/w/acme/big/f${String(i).padStart(3, "0")}.txt`, { kind: "file", size: 1 });
+      fs.nodes.set("/w/acme/big", { kind: "dir" });
+      const view = setup();
+      const scroll = scrollable(view.tree);
+      act(() => useProjectTree.setState({ expanded: new Set([ROOT, "/w/acme/big"]) }));
+      await waitFor(() => expect(view.rows()).toContain("f000.txt"));
+      scroll(250 * 22);
+      await waitFor(() => expect(view.rows()).not.toContain("f000.txt"));
+      return { ...view, scroll };
+    }
+
+    const focusEditor = (path: string) => act(() => useEditorRegistry.setState({ active: { ctx: { path } } } as never));
+
+    it("centers an off-screen file opened in the editor", async () => {
+      const { tree, rows, row } = await scrolledBigFolder();
+      const target = "/w/acme/big/f280.txt";
+      try {
+        act(() => setViewOption("autoscrollFromSource", true));
+        focusEditor(target);
+        await waitFor(() => expect(useProjectTree.getState().lead).toBe(target));
+        await waitFor(() => expect(rows()).toContain("f280.txt"));
+        const middle = parseFloat(row("f280.txt").style.top) + 12 - tree.scrollTop;
+        expect(Math.abs(middle - tree.clientHeight / 2)).toBeLessThanOrEqual(1);
+        expect(tree).not.toHaveFocus();
+      } finally {
+        act(() => {
+          setViewOption("autoscrollFromSource", false);
+          useEditorRegistry.setState({ active: null });
+        });
+      }
+    });
+
+    it("does not scroll when the opened file is already visible", async () => {
+      const { tree, rows } = await scrolledBigFolder();
+      const target = "/w/acme/big/f249.txt";
+      try {
+        expect(rows()).toContain("f249.txt");
+        act(() => setViewOption("autoscrollFromSource", true));
+        const top = tree.scrollTop;
+        focusEditor(target);
+        await waitFor(() => expect(useProjectTree.getState().lead).toBe(target));
+        expect(tree.scrollTop).toBe(top);
+      } finally {
+        act(() => {
+          setViewOption("autoscrollFromSource", false);
+          useEditorRegistry.setState({ active: null });
+        });
+      }
+    });
+
+    it("leaves the selection and viewport alone when the option is off", async () => {
+      const { tree } = await scrolledBigFolder();
+      const target = "/w/acme/big/f280.txt";
+      try {
+        const lead = useProjectTree.getState().lead;
+        const top = tree.scrollTop;
+        focusEditor(target);
+        expect(useProjectTree.getState().lead).toBe(lead);
+        expect(tree.scrollTop).toBe(top);
+      } finally {
+        act(() => useEditorRegistry.setState({ active: null }));
+      }
+    });
+
+    it("expands hidden ancestors of the opened file", async () => {
+      fs.nodes.set("/w/acme/deep", { kind: "dir" });
+      fs.nodes.set("/w/acme/deep/nested", { kind: "dir" });
+      fs.nodes.set("/w/acme/deep/nested/Target.kt", { kind: "file", size: 1 });
+      const target = "/w/acme/deep/nested/Target.kt";
+      const { rows, row } = setup();
+      try {
+        await waitFor(() => expect(rows()).toContain("README.md"));
+        expect(rows()).not.toContain("Target.kt");
+        act(() => setViewOption("autoscrollFromSource", true));
+        focusEditor(target);
+        await waitFor(() => expect(useProjectTree.getState().lead).toBe(target));
+        expect(useProjectTree.getState().expanded.has("/w/acme/deep")).toBe(true);
+        expect(useProjectTree.getState().expanded.has("/w/acme/deep/nested")).toBe(true);
+        expect(row("Target.kt")).toHaveAttribute("aria-selected", "true");
+      } finally {
+        act(() => {
+          setViewOption("autoscrollFromSource", false);
+          useEditorRegistry.setState({ active: null });
+        });
+      }
+    });
+  });
 });
 
 describe("edgeScrollDelta", () => {
@@ -2875,6 +2988,90 @@ it("shows a decoration's display label and icon in place of the physical name", 
   expect(screen.queryByText("src")).not.toBeInTheDocument();
   act(() => setFileDecorations("test-label", new Map()));
   await waitFor(() => expect(row("src")).toBeTruthy());
+});
+
+it("re-sorts siblings when a label decoration is added, changed or removed", async () => {
+  fs = new MemoryFs(
+    {
+      "/w/acme/b.txt": "x",
+      "/w/acme/c.txt": "x",
+      "/w/acme/d.txt": "x",
+    },
+    ROOT,
+  );
+  setProjectFsForTests(fs, ROOT);
+  initProjectTree(ROOT, "acme");
+  const { rows } = setup();
+  await waitFor(() => expect(rows()).toEqual(["acme/w/acme", "b.txt", "c.txt", "d.txt"]));
+
+  // A label without `propagate` (like a database console) replaces the name and decides the order.
+  act(() => setFileDecorations("test-label", new Map([[`${ROOT}/d.txt`, { label: "Alpha" }]])));
+  await waitFor(() => expect(rows()).toEqual(["acme/w/acme", "Alpha", "b.txt", "c.txt"]));
+
+  // Changing the label re-sorts again.
+  act(() => setFileDecorations("test-label", new Map([[`${ROOT}/d.txt`, { label: "Zulu" }]])));
+  await waitFor(() => expect(rows()).toEqual(["acme/w/acme", "b.txt", "c.txt", "Zulu"]));
+
+  // Removing the label restores the physical order.
+  act(() => setFileDecorations("test-label", new Map()));
+  await waitFor(() => expect(rows()).toEqual(["acme/w/acme", "b.txt", "c.txt", "d.txt"]));
+
+  // A suffix/error update that carries no label keeps the order.
+  act(() =>
+    setFileDecorations(
+      "test-suffix",
+      new Map([[`${ROOT}/b.txt`, { suffix: [{ text: "main" }], error: true, propagate: true }]]),
+    ),
+  );
+  await waitFor(() => expect(rows()).toEqual(["acme/w/acme", "b.txtmain", "c.txt", "d.txt"]));
+  act(() => setFileDecorations("test-suffix", new Map()));
+});
+
+it("renders for label decorations but not for problems-only updates", async () => {
+  let commits = 0;
+  render(
+    <>
+      <Profiler id="project" onRender={() => commits++}>
+        <ProjectView />
+      </Profiler>
+      <MessagesHost />
+      <FileRefactorDialogHost />
+      <LspPopups />
+    </>,
+  );
+  const tree = screen.getByRole("tree", { name: "Project" });
+  const rows = () =>
+    within(tree)
+      .queryAllByRole("treeitem")
+      .map((r) => r.textContent);
+  await waitFor(() => expect(rows()).toContain("README.md"));
+  await act(async () => {});
+  commits = 0;
+
+  // The path is outside the tree so no row subscribes to it: only the view itself could render.
+  act(() =>
+    setFileDecorations(
+      "problems",
+      new Map([["/elsewhere/Other.kt", { error: true, propagate: true, tooltip: "1 error" }]]),
+    ),
+  );
+  expect(commits).toBe(0);
+
+  act(() => setFileDecorations("test-label", new Map([[`${ROOT}/src`, { label: "Orders" }]])));
+  expect(commits).toBeGreaterThan(0);
+  await waitFor(() => expect(rows()).toContain("Orders"));
+
+  commits = 0;
+  act(() => setFileDecorations("test-label", new Map([[`${ROOT}/src`, { label: "Customers" }]])));
+  expect(commits).toBeGreaterThan(0);
+  await waitFor(() => expect(rows()).toContain("Customers"));
+
+  commits = 0;
+  act(() => setFileDecorations("test-label", new Map()));
+  expect(commits).toBeGreaterThan(0);
+  await waitFor(() => expect(rows()).toContain("src"));
+
+  act(() => setFileDecorations("problems", new Map()));
 });
 
 it("marks file and folder symlinks with the link arrow, leaving real folders and files alone", async () => {

@@ -50,8 +50,11 @@ export function toJsonValue(value: unknown): JsonValue {
   }
 }
 
-/** Parses JSON text into a `JsonValue`, keeping numeric literals exact; null when the text is not valid JSON. */
-export function parseJsonText(text: string): JsonValue | null {
+/**
+ * Parses JSON text into a `JsonValue`, keeping numeric literals exact; null when the text is not valid JSON.
+ * A repeated key keeps its first position and the last value, like `JSON.parse`, unless `keepRepeatedKeys`.
+ */
+export function parseJsonText(text: string, keepRepeatedKeys = false): JsonValue | null {
   const parse = (i: number): [JsonValue | null, number] => {
     i = skipSpaces(text, i);
     const c = text[i];
@@ -68,8 +71,7 @@ export function parseJsonText(text: string): JsonValue | null {
         if (text[i] !== ":") return [null, i];
         const [value, next] = parse(i + 1);
         if (value === null) return [null, next];
-        // A repeated key keeps its first position and the last value, like `JSON.parse`.
-        const seen = at.get(key[0]);
+        const seen = keepRepeatedKeys ? undefined : at.get(key[0]);
         if (seen === undefined) {
           at.set(key[0], entries.length);
           entries.push([key[0], value]);
@@ -208,7 +210,7 @@ export function stringifyJson(value: JsonValue, indent?: number): string {
 }
 
 /** Pretty-prints JSON text keeping numeric literals exact; null when the text is not valid JSON. */
-export function formatJsonText(text: string, indent = 2): string | null {
-  const value = parseJsonText(text);
+export function formatJsonText(text: string, indent = 2, keepRepeatedKeys = false): string | null {
+  const value = parseJsonText(text, keepRepeatedKeys);
   return value === null ? null : stringifyJson(value, indent);
 }

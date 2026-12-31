@@ -23,6 +23,18 @@ describe("installPointerFocus", () => {
     expect([marked("tab"), marked("row")]).toEqual([true, false]);
   });
 
+  it("leaves a link in editable text alone, which its editor would redraw", () => {
+    const link = Object.assign(document.createElement("a"), { id: "link", href: "https://example.org/" });
+    document.body.append(link);
+    Object.defineProperty(link, "isContentEditable", { value: true, configurable: true });
+    press("link");
+    expect(marked("link")).toBe(false);
+    Object.defineProperty(link, "isContentEditable", { value: false });
+    press("link");
+    expect(marked("link")).toBe(true);
+    link.remove();
+  });
+
   it("keeps the mark when focus comes back without keyboard navigation (a popup closed with Esc)", () => {
     press("tab");
     el("tab").focus();

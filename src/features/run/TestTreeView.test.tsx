@@ -92,6 +92,37 @@ describe("TestTreeView", () => {
     );
   });
 
+  it("double-click jumps to a passed JVM test by its class when no stack frame located it", () => {
+    const r = new TestResults();
+    r.apply([{ type: "result", path: ["com.acme.MathTest", "adds"], status: "passed" }]);
+    r.finish(1);
+    render(<TestTreeView results={r} version={1} cwd="/p" selected={null} onSelect={() => {}} running={false} />);
+    fireEvent.click(screen.getByRole("button", { name: "Show Passed" }));
+    fireEvent.doubleClick(screen.getByText("adds"));
+    expect(nav.openTarget).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: "com/acme/MathTest.java",
+        resolve: "name",
+        className: "com.acme.MathTest",
+        test: ["com.acme.MathTest", "adds"],
+      }),
+      "/p",
+      true,
+      undefined,
+      undefined,
+    );
+  });
+
+  it("a passed test without a location that is not a JVM test does not jump", () => {
+    const r = new TestResults();
+    r.apply([{ type: "result", path: ["MathTest", "adds()"], status: "passed" }]);
+    r.finish(1);
+    render(<TestTreeView results={r} version={1} cwd="/p" selected={null} onSelect={() => {}} running={false} />);
+    fireEvent.click(screen.getByRole("button", { name: "Show Passed" }));
+    fireEvent.doubleClick(screen.getByText("adds()"));
+    expect(nav.openTarget).not.toHaveBeenCalled();
+  });
+
   it("context menu: Run / Debug the test and Show Diff of an assertion failure", () => {
     const onRunTests = vi.fn();
     render(<Host onRunTests={onRunTests} />);
@@ -400,6 +431,24 @@ describe("Previous / Next Failed Test", () => {
     expect(next()).toHaveAttribute("aria-disabled", "true");
     expect(go(1)).toBeNull();
     expect(go(-1)).toBeNull();
+  });
+
+  it("computes the items when the menu opens and follows results while it stays open", () => {
+    const r = new TestResults();
+    r.apply([{ type: "result", path: ["MathTest", "adds()"], status: "passed" }]);
+    r.finish(0);
+    const view = (results: TestResults, version: number) => (
+      <TestTreeView results={results} version={version} cwd="/p" selected={null} onSelect={() => {}} running={false} />
+    );
+    const { rerender } = render(view(r, 1));
+    // While the menu is closed, renders with new results leave the failed-test flags uncomputed.
+    rerender(view(r, 2));
+    expect(prev()).toHaveAttribute("aria-disabled", "true");
+    expect(next()).toHaveAttribute("aria-disabled", "true");
+    // While it stays open, a version bump with failures updates the items.
+    rerender(view(nested(), 3));
+    expect(prev()).not.toHaveAttribute("aria-disabled", "true");
+    expect(next()).not.toHaveAttribute("aria-disabled", "true");
   });
 
   it("runs Previous / Next Occurrence, so ⌘⌥↑ / ⌘⌥↓ do the same", () => {

@@ -101,8 +101,11 @@ pub enum ProxyRoute {
     Via(String),
 }
 
+/// The variables that name a proxy to `curl`, Node, Go, Python and the HTTP library.
+pub const PROXY_ENV: [&str; 6] = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"];
+
 /// Loopback hosts never go through the manual proxy.
-const LOOPBACK: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
+pub(crate) const LOOPBACK: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
 
 impl ProxySettings {
     /// A manual proxy with a host: what [`Self::route`] sends connections through.

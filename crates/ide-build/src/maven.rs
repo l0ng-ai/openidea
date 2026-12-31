@@ -15,12 +15,16 @@ use specta::Type;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 mod activation;
 pub mod completion;
+/// Policy for IDE-owned public metadata requests, independent of Maven execution.
+pub mod metadata_policy;
 mod schema;
 pub mod sources;
+pub mod wrapper;
 
 pub use activation::ProfileActivation;
 use activation::{Activation, Env, MavenConfig};
@@ -60,6 +64,11 @@ pub struct MavenModel {
     /// Build files changed since that sync.
     pub stale: bool,
     pub sync_error: Option<String>,
+    /// Dependencies whose POM the last sync didn't find. The sync worked: only their own
+    /// dependencies are unknown.
+    #[serde(default)]
+    #[specta(optional)]
+    pub missing_poms: Vec<crate::sync::MissingPom>,
     /// By project POM, the parent POMs Maven reads through `relativePath` above it, each with
     /// the project POM it is, if it is one.
     #[serde(skip)]
@@ -80,6 +89,50 @@ pub struct MavenModel {
     #[serde(skip)]
     #[specta(skip)]
     pub(crate) jdk_activations: std::collections::BTreeSet<String>,
+}
+
+/// Non-Java JVM compiler configuration statically inferred from a Maven POM and its parent chain.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NonJavaCompilers {
+    pub kotlin: bool,
+    pub groovy: bool,
+    pub scala: bool,
+    /// Parent POMs were unreadable, build/core extensions are present, `maven-compiler-plugin`
+    /// uses a non-`javac` `<compilerId>`, or packaging is non-standard: treat any non-Java
+    /// source extension conservatively as compiled.
+    pub unknown: bool,
+}
+
+impl NonJavaCompilers {
+    pub(crate) const fn all() -> Self {
+        Self { kotlin: true, groovy: true, scala: true, unknown: true }
+    }
+
+    pub(crate) const fn any(self) -> bool {
+        self.kotlin || self.groovy || self.scala || self.unknown
+    }
+
+    pub(crate) fn matches_ext(self, ext: &str) -> bool {
+        if self.unknown {
+            matches!(ext, "kt" | "groovy" | "scala")
+        } else {
+            (self.kotlin && ext == "kt") || (self.groovy && ext == "groovy") || (self.scala && ext == "scala")
+        }
+    }
+
+    pub(crate) fn record_plugin(&mut self, group_id: &str, artifact_id: &str) {
+        let g = group_id.to_ascii_lowercase();
+        let a = artifact_id.to_ascii_lowercase();
+        if g.contains("kotlin") || a.contains("kotlin") {
+            self.kotlin = true;
+        }
+        if g.contains("groovy") || a.contains("groovy") || g.contains("gmaven") || a.contains("gmaven") {
+            self.groovy = true;
+        }
+        if g.contains("scala") || a.contains("scala") || a.contains("scalor") || a.contains("sbt-compiler") {
+            self.scala = true;
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -109,6 +162,11 @@ pub struct MavenProject {
     pub aggregated: bool,
     pub plugins: Vec<MavenPlugin>,
     pub dependencies: Vec<MavenDependency>,
+    /// Exclusions by dependency management key. A sync replaces the dependency tree
+    /// but its output does not include the exclusions declared on each edge.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub dependency_exclusions: HashMap<String, Vec<(String, String)>>,
     /// Local classpath entries from the POM. The synced dependency tree has coordinates only.
     #[serde(skip)]
     pub system_paths: Vec<PathBuf>,
@@ -121,6 +179,11 @@ pub struct MavenProject {
     /// `groupId:artifactId:version` and the POM.
     #[serde(skip)]
     pub local_parents: Vec<(String, PathBuf)>,
+    /// Non-Java compiler configuration inferred from this POM and its parent chain.
+    /// `None` on manually constructed `MavenProject::default()` values (treated as unknown).
+    #[serde(skip)]
+    #[specta(skip)]
+    pub non_java_compilers: Option<NonJavaCompilers>,
     /// Profile ids declared in this POM.
     pub profiles: Vec<String>,
     /// Java feature version the project compiles for (`maven.compiler.release`, `java.version`…).
@@ -138,6 +201,15 @@ pub struct MavenProject {
 }
 
 impl MavenProject {
+    pub(crate) fn exclusions_for(&self, dep: &MavenDependency) -> &[(String, String)] {
+        if self.dependency_exclusions.is_empty() {
+            return &[];
+        }
+        let key =
+            format!("{}:{}:{}:{}", dep.group_id, dep.artifact_id, dep.kind, dep.classifier.as_deref().unwrap_or(""));
+        self.dependency_exclusions.get(&key).map_or(&[], Vec::as_slice)
+    }
+
     pub fn key(&self) -> String {
         format!("{}:{}", self.group_id, self.artifact_id)
     }
@@ -147,7 +219,8 @@ impl MavenProject {
         (!file.is_empty() && !file.eq_ignore_ascii_case("pom.xml")).then_some(["-f", file])
     }
 
-    pub(crate) fn reactor_cache_key(&self) -> String {
+    /// What names the reactor of this top project in the IDE's build state.
+    pub fn reactor_cache_key(&self) -> String {
         match self.pom_args() {
             Some(_) => format!("_alternate-pom-{}", blake3::hash(self.pom.as_bytes())),
             None => self.dir.clone(),
@@ -359,6 +432,9 @@ pub fn artifact_file(
     let (ext, effective_classifier) = match kind {
         "" | "jar" | "bundle" | "maven-plugin" | "ejb" | "eclipse-plugin" => ("jar", classifier),
         "test-jar" => ("jar", classifier.or(Some("tests"))),
+        "java-source" => ("jar", classifier.or(Some("sources"))),
+        "javadoc" => ("jar", classifier.or(Some("javadoc"))),
+        "ejb-client" => ("jar", classifier.or(Some("client"))),
         other => (other, classifier),
     };
     let mut path = repo.to_path_buf();
@@ -432,9 +508,14 @@ struct RawDep {
     scope: Option<String>,
     system_path: Option<String>,
     optional: Option<String>,
+    exclusions: Vec<(String, String)>,
 }
 
 impl RawDep {
+    fn resolved_exclusions(&self, props: &HashMap<String, String>) -> Vec<(String, String)> {
+        self.exclusions.iter().map(|(g, a)| (interpolate(g, props), interpolate(a, props))).collect()
+    }
+
     /// Inheritance uses raw keys. Dependency management matches after property expansion.
     fn resolved_key(&self, props: &HashMap<String, String>) -> String {
         let key = self.key();
@@ -479,6 +560,7 @@ struct RawProfile {
     managed_plugins: Vec<RawPlugin>,
     compiler: CompilerLevel,
     managed_compiler: CompilerLevel,
+    has_extensions: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -500,6 +582,7 @@ struct RawPom {
     compiler: CompilerLevel,
     /// Of `<pluginManagement>`.
     managed_compiler: CompilerLevel,
+    has_extensions: bool,
 }
 
 impl RawPom {
@@ -527,31 +610,43 @@ impl RawPom {
     }
 }
 
-/// The Java level of a `maven-compiler-plugin` `<configuration>`.
+/// The Java level and `<compilerId>` of a `maven-compiler-plugin` `<configuration>`.
 #[derive(Clone, Debug, Default)]
 struct CompilerLevel {
     release: Option<String>,
     source: Option<String>,
     target: Option<String>,
+    compiler_id: Option<String>,
 }
 
 impl CompilerLevel {
     /// The configuration of the compiler plugin among the plugins at `path` of `e`.
     fn read(e: &Element, path: &str) -> Self {
-        let config = e
+        let plugin = e
             .list(path, "plugin")
             .into_iter()
-            .find(|p| p.text_of("artifactId").as_deref() == Some("maven-compiler-plugin"))
-            .and_then(|p| p.child("configuration"));
+            .find(|p| p.text_of("artifactId").as_deref() == Some("maven-compiler-plugin"));
+        let config = plugin.and_then(|p| p.child("configuration"));
         let value = |name: &str| config.and_then(|c| c.text_of(name));
-        Self { release: value("release"), source: value("source"), target: value("target") }
+        // An execution may override `<compilerId>` (e.g. `groovy-eclipse-compiler`) even when
+        // plugin-level `<configuration>` leaves it at default `javac`.
+        let exec_compiler_id = plugin.into_iter().flat_map(|p| p.list("executions", "execution")).find_map(|exec| {
+            exec.child("configuration")
+                .and_then(|c| c.text_of("compilerId"))
+                .filter(|id| !id.trim().eq_ignore_ascii_case("javac"))
+        });
+        let compiler_id = exec_compiler_id.or_else(|| value("compilerId"));
+        Self { release: value("release"), source: value("source"), target: value("target"), compiler_id }
     }
 
     /// Maven merges a plugin's configuration element by element: what `own` sets wins.
     fn merge(&mut self, own: &Self) {
-        for (value, own) in
-            [(&mut self.release, &own.release), (&mut self.source, &own.source), (&mut self.target, &own.target)]
-        {
+        for (value, own) in [
+            (&mut self.release, &own.release),
+            (&mut self.source, &own.source),
+            (&mut self.target, &own.target),
+            (&mut self.compiler_id, &own.compiler_id),
+        ] {
             if own.is_some() {
                 value.clone_from(own);
             }
@@ -576,6 +671,11 @@ fn read_dep(e: &Element) -> Option<RawDep> {
         scope: e.text_of("scope"),
         system_path: e.text_of("systemPath"),
         optional: e.text_of("optional"),
+        exclusions: e
+            .list("exclusions", "exclusion")
+            .into_iter()
+            .filter_map(|x| Some((x.text_of("groupId")?, x.text_of("artifactId")?)))
+            .collect(),
     })
 }
 
@@ -611,6 +711,13 @@ fn module_names(e: &Element) -> Vec<String> {
     let mut names = texts(e, "modules", "module");
     names.extend(texts(e, "subprojects", "subproject"));
     names
+}
+
+fn build_has_extensions(e: &Element) -> bool {
+    e.child("build").and_then(|b| b.child("extensions")).is_some()
+        || e.list("build/plugins", "plugin")
+            .into_iter()
+            .any(|p| p.text_of("extensions").is_some_and(|v| v.trim().eq_ignore_ascii_case("true")))
 }
 
 fn read_build(e: &Element, plugins: &mut Vec<RawPlugin>, managed: &mut Vec<RawPlugin>) {
@@ -688,6 +795,7 @@ fn read_raw(project: &Element) -> RawPom {
     read_build(project, &mut pom.plugins, &mut pom.managed_plugins);
     pom.compiler = CompilerLevel::read(project, "build/plugins");
     pom.managed_compiler = CompilerLevel::read(project, "build/pluginManagement/plugins");
+    pom.has_extensions = build_has_extensions(project);
     for p in project.list("profiles", "profile") {
         let mut profile = RawProfile {
             id: p.text_of("id").unwrap_or_else(|| "default".into()),
@@ -702,6 +810,7 @@ fn read_raw(project: &Element) -> RawPom {
                 .collect(),
             compiler: CompilerLevel::read(p, "build/plugins"),
             managed_compiler: CompilerLevel::read(p, "build/pluginManagement/plugins"),
+            has_extensions: build_has_extensions(p),
             ..RawProfile::default()
         };
         read_build(p, &mut profile.plugins, &mut profile.managed_plugins);
@@ -725,7 +834,8 @@ struct Inherited {
     version: Option<String>,
     properties: HashMap<String, String>,
     deps: Vec<RawDep>,
-    managed: Vec<RawDep>,
+    /// Copy-on-write so modules that add no `<dependencyManagement>` share their parent's table.
+    managed: std::rc::Rc<Vec<RawDep>>,
     plugins: Vec<RawPlugin>,
     managed_plugins: Vec<RawPlugin>,
     /// A module usually inherits its compiler level from the parent's (managed) plugin
@@ -741,11 +851,16 @@ struct Inherited {
     /// The POM or an ancestor names a parent that is neither in the project nor in the local
     /// repository, so what it sets is unknown.
     parent_missing: bool,
+    /// The POM or an ancestor declares `<build><extensions>` or `<plugin><extensions>true</extensions>`.
+    has_extensions: bool,
     /// A profile that is off declares a system-scope dependency.
     inactive_system_deps: bool,
 }
 
 fn merge_by<T: Clone>(base: &mut Vec<T>, own: &[T], key: impl Fn(&T) -> String) {
+    if own.is_empty() {
+        return;
+    }
     let mut index: HashMap<String, usize> = base.iter().enumerate().map(|(i, b)| (key(b), i)).collect();
     for item in own {
         match index.get(&key(item)) {
@@ -778,6 +893,17 @@ fn merge_plugins(base: &mut Vec<RawPlugin>, own: &[RawPlugin]) {
 
 const MAX_PARENT_DEPTH: usize = 10;
 
+/// What scopes a cached [`Inherited`] context beyond its POM path and module packaging.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ContextScope {
+    /// No `-P`/`-D` options from `.mvn/maven.config` and no file-activated profiles.
+    Default,
+    /// Shared across every module reading this `.mvn/maven.config`.
+    Config(PathBuf),
+    /// Depends on a specific project folder ([`Inherited::per_project`]).
+    Project(PathBuf),
+}
+
 struct Resolver {
     local_repo: Option<PathBuf>,
     activation: ProfileActivation,
@@ -786,7 +912,9 @@ struct Resolver {
     poms: HashMap<PathBuf, Option<RawPom>>,
     /// A parent's active profiles can differ by module packaging even with the same
     /// `maven.config` (or project folder when [`Inherited::per_project`]).
-    contexts: HashMap<(PathBuf, PathBuf, String), Inherited>,
+    contexts: HashMap<(PathBuf, ContextScope, String), Inherited>,
+    /// Managed dependencies of an imported BOM, already interpolated with the BOM's own properties.
+    resolved_boms: HashMap<PathBuf, std::rc::Rc<Vec<RawDep>>>,
     /// By POM, the parent Maven reads through `relativePath` ([`Resolver::maven_parent`]).
     maven_parents: HashMap<PathBuf, Option<PathBuf>>,
     /// Maven may import a BOM the resolver couldn't read or identify.
@@ -798,7 +926,7 @@ struct Resolver {
     /// The projects of the reactor, by coordinates: Maven imports a BOM from them before it looks
     /// in the repositories. Empty until they are known ([`read_reactor`]).
     own: HashMap<(String, String, String), PathBuf>,
-    /// The BOMs of `own` being read.
+    /// The BOMs being read, to break workspace and repository import cycles.
     importing: Vec<PathBuf>,
     /// The open POMs that stand in for a parent Maven looks for in the repositories only, by
     /// coordinates; none for those of several POMs.
@@ -888,7 +1016,7 @@ pub(crate) fn local_repository_text(settings: &Path) -> Option<String> {
 /// The local repository a Maven run with these options resolves into: `-Dmaven.repo.local=`
 /// first, then `<localRepository>` of the `-s` settings, then the user's default.
 pub fn local_repository_for(options: &[String]) -> Option<PathBuf> {
-    if let Some(repo) = options.iter().find_map(|a| a.strip_prefix("-Dmaven.repo.local=")) {
+    if let Some(repo) = ide_core::maven_config::local_repository_option(options) {
         return Some(PathBuf::from(repo));
     }
     let mut args = options.iter();
@@ -915,6 +1043,7 @@ pub fn plugin_goal(goal: &str, repo: Option<&Path>, maven: Option<MavenVersion>)
     let artifact = match prefix {
         "help" => "maven-help-plugin",
         "dependency" => "maven-dependency-plugin",
+        "wrapper" => "maven-wrapper-plugin",
         _ => unreachable!("not a goal of the IDE's own: {prefix}"),
     };
     let version = repo
@@ -934,6 +1063,9 @@ pub(crate) fn pinned_plugin(artifact: &str, maven: Option<MavenVersion>) -> &'st
         "maven-dependency-plugin" if at_least((3, 6, 3)) => "3.8.1",
         "maven-dependency-plugin" if at_least((3, 2, 5)) => "3.6.1",
         "maven-dependency-plugin" => "3.1.2",
+        "maven-wrapper-plugin" if at_least((3, 6, 3)) => "3.3.4",
+        "maven-wrapper-plugin" if at_least((3, 2, 5)) => "3.2.0",
+        "maven-wrapper-plugin" => "3.1.1",
         _ => unreachable!("not a plugin of the IDE's own: {artifact}"),
     }
 }
@@ -972,7 +1104,8 @@ pub fn maven_version(command: &str) -> Option<MavenVersion> {
         let props = path.parent()?.join(".mvn").join("wrapper").join("maven-wrapper.properties");
         let text = std::fs::read_to_string(props).ok()?;
         let url = text.lines().find_map(|l| l.trim().strip_prefix("distributionUrl"))?;
-        let version = url.split("apache-maven-").nth(1)?.split("-bin").next()?;
+        let archive = url.split(['?', '#']).next()?.rsplit('/').next()?;
+        let (_, version) = archive.split_once("apache-maven-")?;
         return parse_maven_version(version);
     }
     let launcher = if path.components().count() > 1 {
@@ -1049,6 +1182,7 @@ impl Resolver {
             configs: HashMap::new(),
             poms: HashMap::new(),
             contexts: HashMap::new(),
+            resolved_boms: HashMap::new(),
             maven_parents: HashMap::new(),
             untracked_import: false,
             imported: HashSet::new(),
@@ -1130,7 +1264,7 @@ impl Resolver {
         if let Some(path) = self.local_parent(dir, parent) {
             return Some(path);
         }
-        let mut other = dir.join(parent.relative_path.as_deref().unwrap_or("../pom.xml"));
+        let mut other = pom_path(dir, parent.relative_path.as_deref().unwrap_or("../pom.xml"));
         if other.is_dir() {
             other.push("pom.xml");
         }
@@ -1247,8 +1381,7 @@ impl Resolver {
         if rel.is_empty() {
             return None;
         }
-        // Maven also takes `\` as a separator, as POMs written on Windows use.
-        let mut raw = dir.join(rel.replace('\\', "/"));
+        let mut raw = pom_path(dir, &rel);
         // A POM the model already read at this path is a file there.
         if !matches!(self.poms.get(&raw), Some(Some(_))) {
             let meta = std::fs::metadata(&raw).ok()?;
@@ -1303,8 +1436,16 @@ impl Resolver {
     /// project in `project_dir` is built.
     fn context(&mut self, path: &Path, project_dir: &Path, packaging: &str, depth: usize) -> Inherited {
         let (config, options) = self.config(project_dir);
-        for scope in [config.as_path(), project_dir] {
-            if let Some(c) = self.contexts.get(&(path.to_path_buf(), scope.to_path_buf(), packaging.to_owned())) {
+        // Modules with no `-P`/`-D` options in `.mvn/maven.config` (including reactors without a
+        // `.mvn` directory) share one scope instead of keying on each module's own nonexistent path.
+        let shared = if options.profiles.is_empty() && options.properties.is_empty() {
+            ContextScope::Default
+        } else {
+            ContextScope::Config(config)
+        };
+        let per_project = ContextScope::Project(project_dir.to_path_buf());
+        for scope in [&shared, &per_project] {
+            if let Some(c) = self.contexts.get(&(path.to_path_buf(), scope.clone(), packaging.to_owned())) {
                 return c.clone();
             }
         }
@@ -1316,8 +1457,9 @@ impl Resolver {
                 None => Inherited { parent_missing: true, ..Inherited::default() },
             },
             _ => {
-                self.incomplete |= pom.parent.is_some();
-                Inherited::default()
+                let parent_missing = pom.parent.is_some();
+                self.incomplete |= parent_missing;
+                Inherited { parent_missing, ..Inherited::default() }
             }
         };
         let parent_ref = pom.parent.clone().unwrap_or_default();
@@ -1329,6 +1471,7 @@ impl Resolver {
         merge_plugins(&mut ctx.managed_plugins, &pom.managed_plugins);
         ctx.compiler.merge(&pom.compiler);
         ctx.managed_compiler.merge(&pom.managed_compiler);
+        ctx.has_extensions |= pom.has_extensions;
         let (on, implicit) = self.selection(&pom, project_dir, packaging);
         let active: Vec<&RawProfile> = pom.profiles.iter().zip(on).filter_map(|(p, on)| on.then_some(p)).collect();
         for p in &active {
@@ -1338,6 +1481,7 @@ impl Resolver {
             merge_plugins(&mut ctx.managed_plugins, &p.managed_plugins);
             ctx.compiler.merge(&p.compiler);
             ctx.managed_compiler.merge(&p.managed_compiler);
+            ctx.has_extensions |= p.has_extensions;
         }
         // User properties take precedence over the POM and its active profiles during interpolation.
         options.apply_properties(&mut ctx.properties);
@@ -1366,17 +1510,15 @@ impl Resolver {
                 let (g, a) = (interpolate(&m.group_id, &props), interpolate(&m.artifact_id, &props));
                 let v = interpolate(m.version.as_deref().unwrap_or_default(), &props);
                 let id = (g, a, v);
-                if let Some(bom) = self.own.get(&id).cloned() {
+                if let Some(bom) = self.own.get(&id).cloned().or_else(|| self.repo_pom(&id.0, &id.1, &id.2)) {
                     if self.importing.contains(&bom) {
                         // Maven rejects a BOM that imports itself.
                         self.incomplete = true;
                     } else {
                         self.importing.push(bom.clone());
-                        imported.extend(self.resolved_managed(&bom, depth + 1));
+                        imported.extend(self.resolved_managed(&bom, depth + 1).iter().cloned());
                         self.importing.pop();
                     }
-                } else if let Some(bom) = self.repo_pom(&id.0, &id.1, &id.2) {
-                    imported.extend(self.resolved_managed(&bom, depth + 1));
                 } else {
                     self.untracked_import = true;
                 }
@@ -1389,25 +1531,41 @@ impl Resolver {
             }
         }
         let own: Vec<RawDep> = local_managed.iter().filter(|m| m.scope.as_deref() != Some("import")).cloned().collect();
-        merge_by(&mut ctx.managed, &own, RawDep::key);
-        let mut known: HashSet<String> = ctx.managed.iter().map(|d| d.resolved_key(&props)).collect();
-        for d in imported {
-            if known.insert(d.key()) {
-                ctx.managed.push(d);
+        if !own.is_empty() {
+            merge_by(std::rc::Rc::make_mut(&mut ctx.managed), &own, RawDep::key);
+        }
+        if !imported.is_empty() {
+            let managed = std::rc::Rc::make_mut(&mut ctx.managed);
+            let mut known: HashSet<String> = managed.iter().map(|d| d.resolved_key(&props)).collect();
+            for d in imported {
+                if known.insert(d.key()) {
+                    managed.push(d);
+                }
             }
         }
-        let scope = if ctx.per_project { project_dir.to_path_buf() } else { config };
-        self.contexts.insert((path.to_path_buf(), scope, packaging.to_owned()), ctx.clone());
+        // Only parent or `pom`-packaging contexts can be inherited; skip caching leaf modules so
+        // large reactors do not retain a full managed-dependency table per module.
+        if depth > 0 || pom.packaging() == "pom" {
+            let scope = if ctx.per_project { per_project } else { shared };
+            self.contexts.insert((path.to_path_buf(), scope, packaging.to_owned()), ctx.clone());
+        }
         ctx
     }
 
     /// Managed dependencies of a BOM, interpolated with the BOM's own properties.
-    fn resolved_managed(&mut self, bom: &Path, depth: usize) -> Vec<RawDep> {
+    fn resolved_managed(&mut self, bom: &Path, depth: usize) -> std::rc::Rc<Vec<RawDep>> {
+        if let Some(cached) = self.resolved_boms.get(bom) {
+            return cached.clone();
+        }
         let dir = bom.parent().unwrap_or(Path::new("")).to_path_buf();
-        let Some(pom) = self.pom(bom) else { return Vec::new() };
+        let Some(pom) = self.pom(bom) else { return std::rc::Rc::new(Vec::new()) };
+        let prev_incomplete = std::mem::replace(&mut self.incomplete, false);
         let ctx = self.context(bom, &dir, pom.packaging(), depth);
+        let bom_incomplete = self.incomplete;
+        self.incomplete |= prev_incomplete;
         let props = self.properties_for(&pom, &ctx, &dir);
-        ctx.managed
+        let managed: Vec<RawDep> = ctx
+            .managed
             .iter()
             .map(|d| RawDep {
                 group_id: interpolate(&d.group_id, &props),
@@ -1416,9 +1574,15 @@ impl Resolver {
                 classifier: d.classifier.as_deref().map(|v| interpolate(v, &props)),
                 version: d.version.as_deref().map(|v| interpolate(v, &props)),
                 scope: d.scope.as_deref().map(|v| interpolate(v, &props)),
+                exclusions: d.resolved_exclusions(&props),
                 ..d.clone()
             })
-            .collect()
+            .collect();
+        let managed = std::rc::Rc::new(managed);
+        if !bom_incomplete {
+            self.resolved_boms.insert(bom.to_path_buf(), managed.clone());
+        }
+        managed
     }
 
     /// Inherited groupId, version and `<properties>` (including active profiles and
@@ -1479,7 +1643,10 @@ impl Resolver {
             set("project.parent.groupId", &p.group_id);
             set("project.parent.artifactId", &p.artifact_id);
             set("project.parent.version", &p.version);
-            set("parent.version", &p.version);
+            // Maven falls back to the legacy parent.* aliases after explicit properties.
+            props.entry("parent.groupId".into()).or_insert_with(|| p.group_id.clone());
+            props.entry("parent.artifactId".into()).or_insert_with(|| p.artifact_id.clone());
+            props.entry("parent.version".into()).or_insert_with(|| p.version.clone());
         }
         props
     }
@@ -1601,13 +1768,17 @@ pub fn goal_prefix(artifact_id: &str) -> String {
     artifact_id.strip_suffix("-plugin").unwrap_or(artifact_id).to_owned()
 }
 
-/// Goals of every plugin jar read so far, by the path of that jar.
-static DESCRIPTOR: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+#[derive(Clone)]
+struct PluginDescriptor {
+    prefix: Option<String>,
+    goals: Vec<String>,
+}
 
-/// `<goal>` names of the plugin descriptor inside its jar (`META-INF/maven/plugin.xml`),
-/// which is where Maven itself takes the list `plugin:help` prints. Empty when the jar
-/// is not in the local repository yet.
-fn descriptor_goals(repo: &Path, group_id: &str, artifact_id: &str, version: &str) -> Vec<String> {
+/// Descriptors of plugin jars read so far, by the path of the jar.
+static DESCRIPTOR: OnceLock<Mutex<HashMap<String, PluginDescriptor>>> = OnceLock::new();
+
+/// The prefix and goals Maven reads from `META-INF/maven/plugin.xml` in the plugin jar.
+fn plugin_descriptor(repo: &Path, group_id: &str, artifact_id: &str, version: &str) -> Option<PluginDescriptor> {
     // Keyed by the jar itself, not by its coordinates: a repository can be replaced
     // between runs, and a test's empty repository must not answer for another's.
     // One `push` per group segment: the layout is `<repo>/<group as directories>/…` on
@@ -1616,16 +1787,16 @@ fn descriptor_goals(repo: &Path, group_id: &str, artifact_id: &str, version: &st
     dir.extend(group_id.split('.'));
     dir.push(artifact_id);
     dir.push(version);
-    let Some(jar) = plugin_jar(&dir, artifact_id, version) else { return Vec::new() };
+    let jar = plugin_jar(&dir, artifact_id, version)?;
     let key = jar.to_string_lossy().into_owned();
     let cache = DESCRIPTOR.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(cached) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-        return cached.clone();
+        return Some(cached.clone());
     }
     // A failed read is not remembered: the jar may be half written by Maven right now.
-    let Some(goals) = read_descriptor(&jar) else { return Vec::new() };
-    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, goals.clone());
-    goals
+    let descriptor = read_descriptor(&jar)?;
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, descriptor.clone());
+    Some(descriptor)
 }
 
 /// The plugin's jar in its version directory: `<artifactId>-<version>.jar`, or — for a
@@ -1655,7 +1826,7 @@ fn plugin_jar(dir: &Path, artifact_id: &str, version: &str) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
-fn read_descriptor(jar: &Path) -> Option<Vec<String>> {
+fn read_descriptor(jar: &Path) -> Option<PluginDescriptor> {
     let file = std::fs::File::open(jar).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
     let mut entry = archive.by_name("META-INF/maven/plugin.xml").ok()?;
@@ -1667,7 +1838,7 @@ fn read_descriptor(jar: &Path) -> Option<Vec<String>> {
     goals.retain(|g| !g.is_empty());
     goals.sort();
     goals.dedup();
-    Some(goals)
+    Some(PluginDescriptor { prefix: root.text_of("goalPrefix"), goals })
 }
 
 /// Goals of well-known plugins, for a jar that is not in the local repository yet.
@@ -1834,10 +2005,14 @@ pub(crate) fn plugin(
     local_repo: Option<&Path>,
 ) -> MavenPlugin {
     let mut all: Vec<String> = known_goals(artifact_id).iter().map(|g| (*g).to_owned()).collect();
+    let mut prefix = None;
     let repo = local_repo.map(Path::to_path_buf).or_else(default_local_repo);
     // An unresolved `${…}` version names no jar: the table and the bound goals stand in.
-    if let (Some(repo), Some(version)) = (repo.as_deref(), version.as_deref().filter(|v| !v.contains("${"))) {
-        for g in descriptor_goals(repo, group_id, artifact_id, version) {
+    if let (Some(repo), Some(version)) = (repo.as_deref(), version.as_deref().filter(|v| !v.contains("${")))
+        && let Some(descriptor) = plugin_descriptor(repo, group_id, artifact_id, version)
+    {
+        prefix = descriptor.prefix;
+        for g in descriptor.goals {
             if !all.contains(&g) {
                 all.push(g);
             }
@@ -1853,7 +2028,7 @@ pub(crate) fn plugin(
         group_id: group_id.to_owned(),
         artifact_id: artifact_id.to_owned(),
         version,
-        prefix: goal_prefix(artifact_id),
+        prefix: prefix.unwrap_or_else(|| goal_prefix(artifact_id)),
         goals: all,
     }
 }
@@ -2117,6 +2292,38 @@ pub fn internal_build_dirs(
     out
 }
 
+/// Whether a project of one of the independent builds inside `root` ([`internal_build_dirs`])
+/// depends on a project of another one, in the version it has there.
+pub fn builds_use_each_other(
+    root: &Path,
+    settings: &ide_core::settings::MavenSettings,
+    skip_dir: impl Fn(&Path) -> bool,
+) -> bool {
+    // The usual project is one build, and needs no model.
+    if internal_build_dirs(root, settings, &skip_dir).len() < 2 {
+        return false;
+    }
+    let model = load_linked_skipping(root, settings, skip_dir);
+    let inside = |p: &&MavenProject| !p.aggregated && !p.dir.starts_with("..") && !Path::new(&p.dir).is_absolute();
+    // By POM, the builds listing it: a module of two builds is no link between them.
+    let mut builds: HashMap<&str, HashSet<&str>> = HashMap::new();
+    let mut artifacts: HashMap<(&str, &str, &str), &str> = HashMap::new();
+    for top in model.projects.iter().filter(inside) {
+        for p in reactor_projects(&model, top) {
+            builds.entry(&p.pom).or_default().insert(&top.pom);
+            artifacts.insert((&p.group_id, &p.artifact_id, &p.version), &p.pom);
+        }
+    }
+    model.projects.iter().filter_map(|p| Some((p, builds.get(p.pom.as_str())?))).any(|(p, own)| {
+        p.dependencies.iter().any(|d| {
+            let Some(version) = d.version.as_deref() else { return false };
+            artifacts
+                .get(&(d.group_id.as_str(), d.artifact_id.as_str(), version))
+                .is_some_and(|pom| builds[pom].is_disjoint(own))
+        })
+    })
+}
+
 /// Directories of linked `pom.xml` files that sit outside `root` (the opened project
 /// stays the root). Callers keep the outermost directory only. Modules a POM declares
 /// outside its own directory are not included: a linked file cannot widen the indexed
@@ -2357,31 +2564,50 @@ pub fn parent_candidates(
 /// A project open in the window and its [`parent_candidates`].
 pub type OpenProject = (PathBuf, Vec<(String, PathBuf)>);
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum OpenParentsKey {
+    Empty,
+    Scope { root: PathBuf, cache: PathBuf },
+    Unique(u64),
+}
+
+static NEXT_OPEN_PARENTS_ID: AtomicU64 = AtomicU64::new(1);
+
 /// The projects open in a window, read once a project looks for a parent that neither it nor the
 /// local repository has. The loads of one operation share it.
 #[derive(Debug)]
-pub struct OpenParents(std::sync::LazyLock<Vec<OpenProject>, Box<dyn FnOnce() -> Vec<OpenProject> + Send>>);
+pub struct OpenParents {
+    key: OpenParentsKey,
+    projects: std::sync::LazyLock<Vec<OpenProject>, Box<dyn FnOnce() -> Vec<OpenProject> + Send>>,
+}
 
 impl Default for OpenParents {
     fn default() -> Self {
-        Self::new(Vec::new)
+        Self { key: OpenParentsKey::Empty, projects: std::sync::LazyLock::new(Box::new(Vec::new)) }
     }
 }
 
 impl OpenParents {
     pub fn new(read: impl FnOnce() -> Vec<OpenProject> + Send + 'static) -> Self {
-        Self(std::sync::LazyLock::new(Box::new(read)))
+        let id = NEXT_OPEN_PARENTS_ID.fetch_add(1, Ordering::Relaxed);
+        Self { key: OpenParentsKey::Unique(id), projects: std::sync::LazyLock::new(Box::new(read)) }
+    }
+
+    /// [`Self::new`] tagged with the window scope (`root`, `cache`) so concurrent loads in the
+    /// same window can coalesce without forcing the lazy lookup.
+    pub fn for_scope(root: PathBuf, cache: PathBuf, read: impl FnOnce() -> Vec<OpenProject> + Send + 'static) -> Self {
+        Self { key: OpenParentsKey::Scope { root, cache }, projects: std::sync::LazyLock::new(Box::new(read)) }
     }
 
     /// The innermost open project `pom` is in.
     fn owner(&self, pom: &Path) -> Option<&OpenProject> {
-        self.0.iter().filter(|(dir, _)| pom.starts_with(dir)).max_by_key(|(dir, _)| dir.components().count())
+        self.projects.iter().filter(|(dir, _)| pom.starts_with(dir)).max_by_key(|(dir, _)| dir.components().count())
     }
 
     /// The only POM with these coordinates in the projects other than `root`.
     fn find(&self, root: &Path, coordinates: &str) -> Option<PathBuf> {
         let mut found = BTreeSet::new();
-        for (dir, parents) in self.0.iter().filter(|(dir, _)| dir != root) {
+        for (dir, parents) in self.projects.iter().filter(|(dir, _)| dir != root) {
             let same = parents.iter().filter(|(c, _)| c == coordinates).map(|(_, pom)| pom);
             found.extend(same.filter(|pom| self.owner(pom).is_none_or(|(owner, _)| owner == dir)));
         }
@@ -2398,7 +2624,192 @@ impl OpenParents {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct LoadKey {
+    root: PathBuf,
+    local_repo: Option<PathBuf>,
+    activation: ProfileActivation,
+    linked_projects: Vec<String>,
+    unlinked_projects: Vec<String>,
+    tops: Vec<PathBuf>,
+    others: OpenParentsKey,
+}
+
+impl LoadKey {
+    fn matches_root(&self, path: &Path) -> bool {
+        paths_overlap(&self.root, path)
+            || matches!(&self.others, OpenParentsKey::Scope { root, .. } if paths_overlap(root, path))
+    }
+}
+
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+struct LoadFlight {
+    invalidated: AtomicBool,
+    state: Mutex<FlightState>,
+    done: Condvar,
+}
+
+enum FlightOutcome {
+    Running,
+    Done(Box<MavenModel>),
+    Aborted,
+}
+
+struct FlightState {
+    outcome: FlightOutcome,
+    #[cfg(test)]
+    waiters: usize,
+}
+
+static LOAD_FLIGHTS: OnceLock<Mutex<HashMap<LoadKey, Arc<LoadFlight>>>> = OnceLock::new();
+
+fn load_flights() -> &'static Mutex<HashMap<LoadKey, Arc<LoadFlight>>> {
+    LOAD_FLIGHTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn remove_flight(key: &LoadKey, flight: &Arc<LoadFlight>) {
+    let mut flights = load_flights().lock().unwrap_or_else(|e| e.into_inner());
+    if flights.get(key).is_some_and(|current| Arc::ptr_eq(current, flight)) {
+        flights.remove(key);
+    }
+}
+
+struct LoadLeaderGuard {
+    key: LoadKey,
+    flight: Arc<LoadFlight>,
+    finished: bool,
+}
+
+impl LoadLeaderGuard {
+    fn finish(mut self, model: MavenModel) -> MavenModel {
+        self.finished = true;
+        remove_flight(&self.key, &self.flight);
+        if Arc::strong_count(&self.flight) > 1 {
+            {
+                let mut state = self.flight.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.outcome = FlightOutcome::Done(Box::new(model.clone()));
+            }
+            self.flight.done.notify_all();
+        }
+        model
+    }
+}
+
+impl Drop for LoadLeaderGuard {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        remove_flight(&self.key, &self.flight);
+        {
+            let mut state = self.flight.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.outcome = FlightOutcome::Aborted;
+        }
+        self.flight.done.notify_all();
+    }
+}
+
+/// Marks active [`load_from_poms`] flights covering `root` so callers arriving after this point
+/// will not join an in-flight read started before a file, settings, or workspace change.
+pub fn invalidate_loads(root: &Path) {
+    let flights = load_flights().lock().unwrap_or_else(|e| e.into_inner());
+    for (key, flight) in flights.iter() {
+        if key.matches_root(root) {
+            flight.invalidated.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// Whether modifying `path` can affect a Maven model loaded by [`load_from_poms`].
+pub fn is_load_input_path(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    name.eq_ignore_ascii_case("pom.xml")
+        || name.eq_ignore_ascii_case("maven.config")
+        || name.eq_ignore_ascii_case("settings.xml")
+        || name.eq_ignore_ascii_case(".mvn")
+        || ext.eq_ignore_ascii_case("pom")
+        || ext.eq_ignore_ascii_case("xml")
+}
+
+fn coalesce_load(key: LoadKey, run: impl FnOnce() -> MavenModel) -> MavenModel {
+    enum Action {
+        Join { flight: Arc<LoadFlight>, joinable: bool },
+        Lead(Arc<LoadFlight>),
+    }
+
+    let mut run = Some(run);
+    loop {
+        let action = {
+            let mut flights = load_flights().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(flight) = flights.get(&key) {
+                let joinable = !flight.invalidated.load(Ordering::Acquire);
+                Action::Join { flight: flight.clone(), joinable }
+            } else {
+                let flight = Arc::new(LoadFlight {
+                    invalidated: AtomicBool::new(false),
+                    state: Mutex::new(FlightState {
+                        outcome: FlightOutcome::Running,
+                        #[cfg(test)]
+                        waiters: 0,
+                    }),
+                    done: Condvar::new(),
+                });
+                flights.insert(key.clone(), flight.clone());
+                Action::Lead(flight)
+            }
+        };
+        match action {
+            Action::Lead(flight) => {
+                let guard = LoadLeaderGuard { key, flight, finished: false };
+                let model = run.take().expect("leader runs at most once")();
+                return guard.finish(model);
+            }
+            Action::Join { flight, joinable } => {
+                let mut state = flight.state.lock().unwrap_or_else(|e| e.into_inner());
+                #[cfg(test)]
+                {
+                    state.waiters += 1;
+                }
+                while matches!(state.outcome, FlightOutcome::Running) {
+                    state = flight.done.wait(state).unwrap_or_else(|e| e.into_inner());
+                }
+                #[cfg(test)]
+                {
+                    state.waiters -= 1;
+                }
+                if joinable && let FlightOutcome::Done(model) = &state.outcome {
+                    return model.as_ref().clone();
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn load_from_poms(
+    root: &Path,
+    local_repo: Option<PathBuf>,
+    activation: &ProfileActivation,
+    settings: &ide_core::settings::MavenSettings,
+    tops: Vec<PathBuf>,
+    others: &OpenParents,
+) -> MavenModel {
+    let key = LoadKey {
+        root: root.to_path_buf(),
+        local_repo: local_repo.clone(),
+        activation: activation.clone(),
+        linked_projects: settings.linked_projects.clone(),
+        unlinked_projects: settings.unlinked_projects.clone(),
+        tops: tops.clone(),
+        others: others.key.clone(),
+    };
+    coalesce_load(key, || load_from_poms_uncached(root, local_repo, activation, settings, tops, others))
+}
+
+fn load_from_poms_uncached(
     root: &Path,
     local_repo: Option<PathBuf>,
     activation: &ProfileActivation,
@@ -2429,7 +2840,6 @@ pub(crate) fn load_from_poms(
 }
 
 fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops: Vec<PathBuf>) -> MavenModel {
-    let jdk_version = resolver.activation.jdk;
     let mut model = MavenModel::default();
     // Canonical POM → its project, for a module listed again by a later aggregator.
     let mut seen: HashMap<PathBuf, Option<usize>> = HashMap::new();
@@ -2472,8 +2882,9 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
         for p in resolver.active(&pom, &dir, pom.packaging()) {
             module_names.extend(p.modules.iter().cloned());
         }
-        let jdks = pom.profiles.iter().filter_map(|p| p.activation.jdk.as_ref());
-        model.jdk_activations.extend(jdks.filter(|spec| jdk_matches(spec, jdk_version)).cloned());
+        let (_, config) = resolver.config(&dir);
+        let env = Env { activation: &resolver.activation, config: &config, basedir: &dir, packaging: pom.packaging() };
+        model.jdk_activations.extend(env.matching_jdks(&pom));
         let mut modules: Vec<PathBuf> = Vec::new();
         for m in module_names {
             let mp = module_pom(&dir, &i(&m));
@@ -2483,7 +2894,11 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
         }
 
         let packaging = i(pom.packaging());
-        let managed: HashMap<String, &RawDep> = ctx.managed.iter().map(|m| (m.resolved_key(&props), m)).collect();
+        let managed: HashMap<String, &RawDep> = if ctx.deps.is_empty() {
+            HashMap::new()
+        } else {
+            ctx.managed.iter().map(|m| (m.resolved_key(&props), m)).collect()
+        };
         let management = |d: &RawDep| managed.get(&d.resolved_key(&props));
         let scope = |d: &RawDep| {
             d.scope
@@ -2504,6 +2919,14 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
                 scope: scope(d),
                 optional: d.optional.as_deref().is_some_and(|v| i(v).eq_ignore_ascii_case("true")),
                 ..MavenDependency::default()
+            })
+            .collect();
+        let dependency_exclusions = ctx
+            .deps
+            .iter()
+            .filter_map(|dep| {
+                let source = if dep.exclusions.is_empty() { management(dep)? } else { dep };
+                (!source.exclusions.is_empty()).then(|| (dep.resolved_key(&props), source.resolved_exclusions(&props)))
             })
             .collect();
         let system_paths: Vec<PathBuf> = ctx
@@ -2531,7 +2954,7 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
                 });
             }
         }
-        let plugins = plugins
+        let plugins: Vec<MavenPlugin> = plugins
             .iter()
             .map(|p| {
                 let version = p
@@ -2547,6 +2970,19 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
         // As maven-compiler-plugin hands it to javac: `release` wins over `source` and `target`, and
         // the plugin's configuration over the `maven.compiler.*` property it defaults to.
         let compiler = ctx.compiler.with_managed(&ctx.managed_compiler);
+        let compiler_id = compiler.compiler_id.as_deref().map(|v| i(v).trim().to_owned()).filter(|v| !v.is_empty());
+        let non_standard_packaging =
+            !matches!(packaging.as_str(), "jar" | "war" | "ear" | "ejb" | "pom" | "maven-plugin" | "bundle");
+        let mut non_java_compilers = NonJavaCompilers {
+            unknown: ctx.parent_missing
+                || ctx.has_extensions
+                || non_standard_packaging
+                || compiler_id.as_deref().is_some_and(|id| !id.eq_ignore_ascii_case("javac")),
+            ..NonJavaCompilers::default()
+        };
+        for p in &plugins {
+            non_java_compilers.record_plugin(&p.group_id, &p.artifact_id);
+        }
         let mut levels = vec![
             compiler.release,
             props.get("maven.compiler.release").cloned(),
@@ -2607,9 +3043,11 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
             aggregated,
             plugins,
             dependencies,
+            dependency_exclusions,
             system_paths,
             maven_system_paths,
             local_parents: Vec::new(),
+            non_java_compilers: Some(non_java_compilers),
             profiles: ctx.profiles.iter().map(|(id, ..)| id.clone()).collect(),
             java_version: jv,
             source_encoding,
@@ -2979,6 +3417,30 @@ pub fn parse_effective_pom_in(
     local_repo: Option<&Path>,
 ) -> Vec<(String, Vec<MavenPlugin>, Vec<MavenDependency>)> {
     read_effective_pom(text, local_repo).0
+}
+
+/// Extracts the `<project>` XML of one module (`key` = `groupId:artifactId`) from the effective POM
+/// output cached by `help:effective-pom` (a `<projects>` wrapper or a single `<project>` root).
+/// Keeps the original XML declaration when present so the result opens as a standalone XML file.
+pub fn effective_pom_project(text: &str, key: &str) -> Option<String> {
+    let root = xml::parse(text)?;
+    let projects: Vec<&Element> =
+        if root.name == "projects" { root.children_named("project").collect() } else { vec![&root] };
+    for p in projects {
+        let raw = read_raw(p);
+        let group =
+            raw.group_id.clone().or(raw.parent.as_ref().map(|parent| parent.group_id.clone())).unwrap_or_default();
+        if format!("{group}:{}", raw.artifact_id) == key {
+            let xml = text.get(p.start..p.end)?;
+            let declaration = text.get(..root.start).unwrap_or("").trim();
+            return Some(if declaration.starts_with("<?xml") {
+                format!("{declaration}\n{xml}\n")
+            } else {
+                format!("{xml}\n")
+            });
+        }
+    }
+    None
 }
 
 type EffectiveProjects = Vec<(String, Vec<MavenPlugin>, Vec<MavenDependency>)>;
@@ -3404,8 +3866,7 @@ pub fn goto_declaration_with(
     if e.text_of("version").is_some() {
         return None;
     }
-    let kind = if e.name == "dependency" { PomGotoKind::ManagedDependency } else { PomGotoKind::ManagedPlugin };
-    managed_target(text, path, e, kind, &options, &mut module_poms).map(|m| m.target)
+    managed_target(text, path, e, &options, &mut module_poms).map(|m| m.target)
 }
 
 /// Where every unversioned direct dependency / plugin gets its version. These are
@@ -3437,39 +3898,26 @@ pub fn managed_declarations_with(
     let mut load_modules = Some(modules);
     let mut module_poms =
         || module_cache.get_or_init(|| load_modules.take().expect("the module loader runs at most once")()).clone();
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let profiles = root.list("profiles", "profile");
     let pom = read_raw(&root);
     let active_profiles = active_profile_ids(&pom, path, pom.packaging(), &options);
 
-    let mut add = |e: &Element, kind: PomGotoKind| {
-        if e.text_of("version").is_some() {
-            return;
+    let mut elements = root.list("dependencies", "dependency");
+    elements.extend(root.list("build/plugins", "plugin"));
+    for profile in root.list("profiles", "profile") {
+        if profile.text_of("id").is_some_and(|id| active_profiles.contains(&id)) {
+            elements.extend(profile.list("dependencies", "dependency"));
+            elements.extend(profile.list("build/plugins", "plugin"));
         }
-        let Some(managed) = managed_target(text, path, e, kind, &options, &mut module_poms) else {
-            return;
-        };
+    }
+    elements.retain(|e| e.text_of("version").is_none());
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for (e, managed) in elements.iter().zip(managed_targets(text, path, &elements, &options, &mut module_poms)) {
+        let Some(managed) = managed else { continue };
         let line = pos_at(text, e.start).line;
         if seen.insert(line) {
             out.push(PomManagedDeclaration { line, version: managed.version, target: managed.target });
-        }
-    };
-
-    for dependency in root.list("dependencies", "dependency") {
-        add(dependency, PomGotoKind::ManagedDependency);
-    }
-    for plugin in root.list("build/plugins", "plugin") {
-        add(plugin, PomGotoKind::ManagedPlugin);
-    }
-    for profile in
-        profiles.into_iter().filter(|profile| profile.text_of("id").is_some_and(|id| active_profiles.contains(&id)))
-    {
-        for dependency in profile.list("dependencies", "dependency") {
-            add(dependency, PomGotoKind::ManagedDependency);
-        }
-        for plugin in profile.list("build/plugins", "plugin") {
-            add(plugin, PomGotoKind::ManagedPlugin);
         }
     }
     out.sort_by_key(|d| d.line);
@@ -3578,13 +4026,7 @@ impl Resolver {
         };
         let (group_id, version, props) = self.inherited_properties(path, project_dir, packaging, 0);
         let dir = path.parent().unwrap_or(Path::new(""));
-        let mut map =
-            self.properties_for(&pom, &Inherited { group_id, version, properties: props, ..Inherited::default() }, dir);
-        if let Some(p) = &pom.parent {
-            map.entry("parent.groupId".into()).or_insert_with(|| p.group_id.clone());
-            map.entry("parent.artifactId".into()).or_insert_with(|| p.artifact_id.clone());
-        }
-        map
+        self.properties_for(&pom, &Inherited { group_id, version, properties: props, ..Inherited::default() }, dir)
     }
 
     /// Collects managed dependencies in Maven precedence order (child own > child active profiles >
@@ -3785,7 +4227,7 @@ pub fn duplicate_dependencies_with(
     let ctx =
         Inherited { group_id: group_id.clone(), version: version.clone(), properties: props, ..Inherited::default() };
     let build_props = |resolver: &Resolver, props: HashMap<String, String>| {
-        let mut map = resolver.properties_for(
+        resolver.properties_for(
             &pom,
             &Inherited {
                 group_id: group_id.clone(),
@@ -3794,12 +4236,7 @@ pub fn duplicate_dependencies_with(
                 ..Inherited::default()
             },
             dir,
-        );
-        if let Some(p) = &pom.parent {
-            map.entry("parent.groupId".into()).or_insert_with(|| p.group_id.clone());
-            map.entry("parent.artifactId".into()).or_insert_with(|| p.artifact_id.clone());
-        }
-        map
+        )
     };
     let base_props = build_props(&resolver, ctx.properties.clone());
     let (active_profiles, _) = resolver.selection(&pom, dir, pom.packaging());
@@ -4859,10 +5296,17 @@ fn module_entry<'a>(elements: &[&'a Element]) -> Option<&'a Element> {
     matches!((list, entry.name.as_str()), ("modules", "module") | ("subprojects", "subproject")).then_some(*entry)
 }
 
+/// The path `written` in the POM in `dir`, as Maven reads it: below `dir` even when it starts
+/// with a separator (`/core` is `core`), which `Path::join` would take from the root instead.
+/// `\` is a separator too, as POMs written on Windows use.
+fn pom_path(dir: &Path, written: &str) -> PathBuf {
+    dir.join(written.replace('\\', "/").trim_start_matches('/'))
+}
+
 /// The POM file of the module `name` (already interpolated) of the POM in `dir`: the
 /// folder's `pom.xml`, or the file itself when the name is a path to an `.xml` file.
 fn module_pom(dir: &Path, name: &str) -> PathBuf {
-    let mut pom = crate::gradle::normalize(&dir.join(name));
+    let mut pom = crate::gradle::normalize(&pom_path(dir, name));
     if pom.is_dir() || pom.extension().is_none_or(|e| e != "xml") {
         pom.push("pom.xml");
     }
@@ -4903,12 +5347,8 @@ fn artifact_target(
     let (group, artifact) = coordinates(e, &props)?;
     let label = format!("{group}:{artifact}");
     let explicit = e.text_of("version").map(|v| interpolate(&v, &props));
-    let managed = if explicit.is_none() && use_managed_version {
-        let kind = if e.name == "plugin" { PomGotoKind::ManagedPlugin } else { PomGotoKind::ManagedDependency };
-        managed_target(text, path, e, kind, options, modules)
-    } else {
-        None
-    };
+    let managed =
+        if explicit.is_none() && use_managed_version { managed_target(text, path, e, options, modules) } else { None };
     let version = explicit.clone().or_else(|| managed.as_ref().and_then(|m| m.version.clone()));
     if let Some(module) = modules().into_iter().find(|m| module_matches(m, &group, &artifact, version.as_deref()))
         && let Some(module_text) = xml::read_text(&module.pom)
@@ -4983,28 +5423,19 @@ fn property_target(text: &str, path: &Path, name: &str, options: &PomNavigationO
     let name = name.strip_prefix("pom.").map(|n| format!("project.{n}")).unwrap_or_else(|| name.to_owned());
     let mut resolver = options.resolver();
     let chain = parent_chain(path, text, options.local_repo.clone());
-    // `project.parent.*` (and the legacy `parent.*` spellings) are declared by the
-    // clicked POM's own `<parent>` section.
-    let parent_key = match name.as_str() {
-        "project.parent.groupId"
-        | "project.parent.artifactId"
-        | "project.parent.version"
-        | "parent.groupId"
-        | "parent.version" => {
-            let key = name.rsplit('.').next().unwrap();
-            Some(&name[name.len() - key.len()..])
-        }
-        _ => None,
-    };
-    if let Some(key) = parent_key {
-        if !matches!(key, "groupId" | "artifactId" | "version") {
-            return None; // No other `project.parent.*` property has a declaration.
+    // As in properties_for, an explicit parent.* property takes precedence over the legacy alias.
+    let parent_key = name.strip_prefix("project.parent.").or_else(|| name.strip_prefix("parent."));
+    if let Some(key @ ("groupId" | "artifactId" | "version")) = parent_key {
+        if name.starts_with("parent.")
+            && let Some(found) = properties_target(&chain, &name, &mut resolver)
+        {
+            return Some(found);
         }
         let root = xml::parse(&chain[0].1).filter(|e| e.name == "project")?;
         let e = root.child("parent")?.child(key)?;
         return Some(PomGoto {
             path: chain[0].0.clone(),
-            range: range_of(&chain[0].1, e),
+            range: value_range_of(&chain[0].1, e),
             kind: PomGotoKind::Property,
             label: name.clone(),
         });
@@ -5033,7 +5464,7 @@ fn property_target(text: &str, path: &Path, name: &str, options: &PomNavigationO
             let Some(e) = root.child(key).filter(|e| !e.text.trim().is_empty()) else { continue };
             return Some(PomGoto {
                 path: p.clone(),
-                range: range_of(text, e),
+                range: value_range_of(text, e),
                 kind: PomGotoKind::Property,
                 label: name.clone(),
             });
@@ -5069,7 +5500,7 @@ fn properties_target(chain: &[(PathBuf, String)], name: &str, resolver: &mut Res
         if let Some(e) = e {
             return Some(PomGoto {
                 path: p.clone(),
-                range: range_of(text, e),
+                range: value_range_of(text, e),
                 kind: PomGotoKind::Property,
                 label: name.to_owned(),
             });
@@ -5086,15 +5517,31 @@ fn managed_target(
     text: &str,
     path: &Path,
     e: &Element,
-    kind: PomGotoKind,
     options: &PomNavigationOptions,
     modules: &mut dyn FnMut() -> Vec<ModulePom>,
 ) -> Option<ManagedDeclaration> {
-    let mut resolver = options.resolver();
-    let chain = parent_chain(path, text, options.local_repo.clone());
-    let props = properties_at(&mut resolver, &chain, 0, None);
-    let mut search = ManagedSearch { options, key: dependency_key(e, &props)?, kind, modules, visited: HashSet::new() };
-    search.in_pom(path, text, 0)
+    managed_targets(text, path, &[e], options, modules).pop()?
+}
+
+/// [`managed_target`] of each of `elements`, in one walk over the parents and BOMs.
+fn managed_targets(
+    text: &str,
+    path: &Path,
+    elements: &[&Element],
+    options: &PomNavigationOptions,
+    modules: &mut dyn FnMut() -> Vec<ModulePom>,
+) -> Vec<Option<ManagedDeclaration>> {
+    let found = elements.iter().map(|_| None).collect();
+    let mut search = ManagedSearch { options, elements, wanted: Vec::new(), found, modules, visited: HashSet::new() };
+    if !elements.is_empty() {
+        search.in_pom(path, text, 0);
+    }
+    search.found
+}
+
+/// Which section manages the version of the dependency or plugin element `e`.
+fn managed_kind(e: &Element) -> PomGotoKind {
+    if e.name == "plugin" { PomGotoKind::ManagedPlugin } else { PomGotoKind::ManagedDependency }
 }
 
 /// Profiles of `pom` that are on when building `project_pom`.
@@ -5112,72 +5559,81 @@ fn active_profile_ids(
 /// cycles, and the module loader stays lazy until a project BOM is encountered.
 struct ManagedSearch<'a> {
     options: &'a PomNavigationOptions,
-    key: DependencyKey,
-    kind: PomGotoKind,
+    elements: &'a [&'a Element],
+    /// The elements not found yet, by index: the walk goes on only for these.
+    wanted: Vec<(usize, PomGotoKind, DependencyKey)>,
+    /// For each of `elements`, the first declaration in Maven's order.
+    found: Vec<Option<ManagedDeclaration>>,
     modules: &'a mut dyn FnMut() -> Vec<ModulePom>,
     visited: HashSet<PathBuf>,
 }
 
 impl ManagedSearch<'_> {
-    fn in_pom(&mut self, path: &Path, text: &str, depth: usize) -> Option<ManagedDeclaration> {
+    fn wants(&self, kind: PomGotoKind) -> bool {
+        self.wanted.iter().any(|(_, wanted, _)| *wanted == kind)
+    }
+
+    fn in_pom(&mut self, path: &Path, text: &str, depth: usize) {
         if depth >= MAX_PARENT_DEPTH {
-            return None;
+            return;
         }
         let canonical = ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         if !self.visited.insert(canonical) {
-            return None;
+            return;
         }
         let chain = parent_chain(path, text, self.options.local_repo.clone());
         let mut resolver = self.options.resolver();
-        let project = parse_pom(text)?;
+        let Some(project) = parse_pom(text) else { return };
         for (i, (p, t)) in chain.iter().enumerate() {
             let Some(root) = xml::parse(t).filter(|e| e.name == "project") else { continue };
             let pom = read_raw(&root);
             let props = properties_at(&mut resolver, &chain, i, Some(project.packaging()));
-            let (section, item) = match self.kind {
-                PomGotoKind::ManagedDependency => ("dependencyManagement/dependencies", "dependency"),
-                PomGotoKind::ManagedPlugin => ("build/pluginManagement/plugins", "plugin"),
-                _ => return None,
-            };
-            let imported = |entry: &&Element| entry.text_of("scope").as_deref() == Some("import");
-            let base = root.list(section, item);
-            let active = active_profile_ids(&pom, path, project.packaging(), self.options);
-            let profiles = root
-                .list("profiles", "profile")
-                .into_iter()
-                .filter(|profile| profile.text_of("id").is_some_and(|id| active.contains(&id)))
-                .flat_map(|profile| profile.list(section, item))
-                .collect::<Vec<_>>();
-            // Profile entries overlay the POM's base model; later active profiles win.
-            let mut direct = profiles.iter().rev().copied().filter(|entry| !imported(entry)).collect::<Vec<_>>();
-            direct.extend(base.iter().copied().filter(|entry| !imported(entry)));
-            if let Some(hit) =
-                direct.into_iter().find(|entry| dependency_key(entry, &props).as_ref() == Some(&self.key))
-            {
-                let version = hit.text_of("version").map(|v| interpolate(&v, &props));
-                let target = hit.child("artifactId").unwrap_or(hit);
-                return Some(ManagedDeclaration {
-                    target: PomGoto {
-                        path: p.clone(),
-                        range: range_of(t, target),
-                        kind: self.kind,
-                        label: self.key.label(),
-                    },
-                    version,
-                });
+            if depth == 0 && i == 0 {
+                let keys = self.elements.iter().enumerate();
+                self.wanted =
+                    keys.filter_map(|(n, e)| Some((n, managed_kind(e), dependency_key(e, &props)?))).collect();
             }
-            if self.kind != PomGotoKind::ManagedDependency {
-                continue;
+            let active = active_profile_ids(&pom, path, project.packaging(), self.options);
+            let mut profiles = root.list("profiles", "profile");
+            profiles.retain(|profile| profile.text_of("id").is_some_and(|id| active.contains(&id)));
+            // Profile entries overlay the POM's base model; later active profiles win.
+            let managed = |section: &str, item| {
+                let mut entries = profiles.iter().flat_map(|profile| profile.list(section, item)).collect::<Vec<_>>();
+                entries.reverse();
+                entries.extend(root.list(section, item));
+                entries
+            };
+            let imported = |entry: &Element| entry.text_of("scope").as_deref() == Some("import");
+            let (imports, mut direct): (Vec<&Element>, Vec<&Element>) =
+                managed("dependencyManagement/dependencies", "dependency").into_iter().partition(|e| imported(e));
+            // An imported BOM manages dependencies only.
+            if depth == 0 {
+                direct.extend(managed("build/pluginManagement/plugins", "plugin").into_iter().filter(|e| !imported(e)));
+            }
+            for entry in direct {
+                let kind = managed_kind(entry);
+                if !self.wants(kind) {
+                    continue;
+                }
+                let Some(key) = dependency_key(entry, &props) else { continue };
+                for (n, ..) in self.wanted.extract_if(.., |(_, k, wanted)| *k == kind && *wanted == key) {
+                    self.found[n] = Some(ManagedDeclaration {
+                        target: PomGoto {
+                            path: p.clone(),
+                            range: range_of(t, entry.child("artifactId").unwrap_or(entry)),
+                            kind,
+                            label: key.label(),
+                        },
+                        version: entry.text_of("version").map(|v| interpolate(&v, &props)),
+                    });
+                }
             }
             // An imported BOM contributes management entries at the importing POM's
             // position, so direct entries above win; profile imports overlay the base.
-            let imports = profiles
-                .iter()
-                .rev()
-                .copied()
-                .filter(|entry| imported(entry))
-                .chain(base.iter().copied().filter(|entry| imported(entry)));
             for import in imports {
+                if !self.wants(PomGotoKind::ManagedDependency) {
+                    break;
+                }
                 let Some((group, artifact)) = coordinates(import, &props) else { continue };
                 // An import without a version can't be resolved; the remaining imports and parents still can.
                 let Some(version) = import.text_of("version").map(|v| interpolate(&v, &props)) else { continue };
@@ -5190,12 +5646,12 @@ impl ManagedSearch<'_> {
                     .or_else(|| resolver.repo_pom(&group, &artifact, &version));
                 let Some(bom) = bom else { continue };
                 let Some(bom_text) = xml::read_text(&bom) else { continue };
-                if let Some(found) = self.in_pom(&bom, &bom_text, depth + 1) {
-                    return Some(found);
-                }
+                self.in_pom(&bom, &bom_text, depth + 1);
+            }
+            if self.wanted.is_empty() || (depth > 0 && !self.wants(PomGotoKind::ManagedDependency)) {
+                return;
             }
         }
-        None
     }
 }
 
@@ -5219,9 +5675,212 @@ fn range_of(text: &str, e: &Element) -> Range {
     Range::new(pos_at(text, e.start), pos_at(text, e.end))
 }
 
+/// The trimmed text value of `e`, for property navigation: the caret lands right before the
+/// first character of the value (`3` in `<commons-lang3.version>3.22.0</commons-lang3.version>`),
+/// with the value selected rather than the whole element.
+fn value_range_of(text: &str, e: &Element) -> Range {
+    let open_end =
+        text.get(e.start..e.inner_end).and_then(|open| open.find('>').map(|i| e.start + i + 1)).unwrap_or(e.start);
+    let raw = text.get(open_end..e.inner_end.min(text.len())).unwrap_or("");
+    let from = open_end + (raw.len() - raw.trim_start().len());
+    let to = from + raw.trim().len();
+    Range::new(pos_at(text, from), pos_at(text, to))
+}
+
+/// The POM files in the parent chain of `path` (including `path` itself), following `relativePath`
+/// and the local repository.
+pub fn parent_pom_files(path: &Path, text: &str, local_repo: Option<PathBuf>) -> Vec<PathBuf> {
+    parent_chain(path, text, local_repo).into_iter().map(|(path, _)| path).collect()
+}
+
+/// The property name behind a caret in a POM: either a `${...}` reference or a `<properties>` child.
+pub fn property_name_at(text: &str, pos: Pos) -> Option<String> {
+    let at = offset_at(text, pos);
+    if let Some((name, _, _)) = property_ref_at(text, at)
+        && !name.is_empty()
+        && valid_property_name(name)
+    {
+        return Some(name.to_owned());
+    }
+    let doc = roxmltree::Document::parse(text).ok()?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "project" {
+        return None;
+    }
+    let ns = root.tag_name().namespace();
+    for props in descendants_named(root, "properties", ns) {
+        for prop in props.children().filter(|n| n.is_element() && n.tag_name().namespace() == ns) {
+            let span = prop.range();
+            if span.start <= at && at <= span.end {
+                return Some(prop.tag_name().name().to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// All `${name}` references and `<properties><name>…</name></properties>` declarations in one POM.
+/// `${pom.name}` is treated as an alias of `${project.name}`.
+pub fn property_usages_in(text: &str, name: &str) -> Vec<Range> {
+    let Ok(doc) = roxmltree::Document::parse(text) else {
+        return Vec::new();
+    };
+    let lines = LineIndex::new(text);
+    let alias = name.strip_prefix("pom.").map(|key| format!("project.{key}"));
+    let reverse_alias = name.strip_prefix("project.").map(|key| format!("pom.{key}"));
+    let mut out = Vec::new();
+    for node in doc.descendants().filter(|n| n.is_text()) {
+        let span = node.range();
+        let Some(value) = text.get(span.start..span.end) else { continue };
+        let mut rest = value;
+        let mut offset = span.start;
+        while let Some(i) = rest.find("${") {
+            let tail = &rest[i + 2..];
+            let Some(end) = tail.find('}') else { break };
+            let key = tail[..end].trim();
+            let from = offset + i;
+            let to = from + 2 + end + 1;
+            if key == name || alias.as_deref() == Some(key) || reverse_alias.as_deref() == Some(key) {
+                out.push(Range::new(lines.pos(text, from), lines.pos(text, to)));
+            }
+            rest = &tail[end + 1..];
+            offset = to;
+        }
+    }
+    let root = doc.root_element();
+    if root.tag_name().name() == "project" {
+        for props in descendants_named(root, "properties", root.tag_name().namespace()) {
+            for prop in props.children().filter(|n| n.is_element() && n.tag_name().name() == name) {
+                let start = prop.range().start;
+                let from = start + 1;
+                let to = (from + name.len()).min(prop.range().end);
+                out.push(Range::new(lines.pos(text, from), lines.pos(text, to)));
+            }
+        }
+    }
+    out.sort_by_key(|r| (r.start.line, r.start.col));
+    out.dedup();
+    out
+}
+
+/// A `<dependency>` version literal in a POM, with UTF-16 offsets of the `<version>` text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PomDependencyVersion {
+    pub group_id: String,
+    pub artifact_id: String,
+    pub version: String,
+    /// UTF-16 offset of the first character of the version text.
+    pub from: u32,
+    /// UTF-16 offset past the last character of the version text.
+    pub to: u32,
+}
+
+/// Literal version declarations of `<dependency>` elements in a POM, for Maven Central version
+/// inspection and completion. References (`${...}`), ranges and special versions are skipped.
+pub fn pom_dependency_versions(text: &str) -> Vec<PomDependencyVersion> {
+    let Ok(doc) = roxmltree::Document::parse(text) else {
+        return Vec::new();
+    };
+    let root = doc.root_element();
+    if root.tag_name().name() != "project" {
+        return Vec::new();
+    }
+    let ns = root.tag_name().namespace();
+    let mut out = Vec::new();
+    collect_dependency_versions(root, ns, text, &mut out);
+    out
+}
+
+fn collect_dependency_versions(
+    node: roxmltree::Node<'_, '_>,
+    ns: Option<&str>,
+    text: &str,
+    out: &mut Vec<PomDependencyVersion>,
+) {
+    if node.is_element() && node.tag_name().name() == "dependency" && node.tag_name().namespace() == ns {
+        let (Some(group), Some(artifact), Some(version)) =
+            (direct_text(node, "groupId", ns), direct_text(node, "artifactId", ns), direct_text(node, "version", ns))
+        else {
+            return;
+        };
+        if group.contains("${")
+            || artifact.contains("${")
+            || version.contains("${")
+            || version.starts_with('[')
+            || version.starts_with('(')
+            || matches!(version.as_str(), "LATEST" | "RELEASE")
+            || version.ends_with("-SNAPSHOT")
+        {
+            return;
+        }
+        if let Some(vnode) = child_elements(node, "version", ns).next() {
+            let span = vnode.range();
+            if let Some(open_end) = text.get(span.start..span.end).and_then(|s| s.find('>').map(|i| span.start + i + 1))
+            {
+                let raw = text.get(open_end..span.end.min(text.len())).unwrap_or("").split("</").next().unwrap_or("");
+                let from_byte = open_end + (raw.len() - raw.trim_start().len());
+                let to_byte = from_byte + raw.trim().len();
+                if to_byte > from_byte {
+                    out.push(PomDependencyVersion {
+                        group_id: group,
+                        artifact_id: artifact,
+                        version,
+                        from: text[..from_byte].encode_utf16().count() as u32,
+                        to: text[..to_byte].encode_utf16().count() as u32,
+                    });
+                }
+            }
+        }
+    }
+    for child in node.children() {
+        collect_dependency_versions(child, ns, text, out);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builds_use_each_other_only_through_a_dependency_on_the_version_that_is_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        let pom = |dir: &str, artifact: &str, packaging: &str, body: &str| {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            let text = format!(
+                "<project><modelVersion>4.0.0</modelVersion><groupId>com.demo</groupId>\
+                 <artifactId>{artifact}</artifactId><version>1.0</version><packaging>{packaging}</packaging>{body}</project>"
+            );
+            std::fs::write(root.join(dir).join("pom.xml"), text).unwrap();
+        };
+        let depends = |version: &str| {
+            format!(
+                "<dependencies><dependency><groupId>com.demo</groupId><artifactId>module-biz</artifactId>\
+                 <version>{version}</version></dependency></dependencies>"
+            )
+        };
+        let settings = ide_core::settings::MavenSettings::default();
+        let linked = || builds_use_each_other(&root, &settings, |_| false);
+
+        pom("biz", "biz-project", "pom", "<modules><module>module-biz</module></modules>");
+        pom("biz/module-biz", "module-biz", "jar", "");
+        pom("biz/module-web", "module-web", "jar", "");
+        assert!(!linked(), "one build");
+        pom("app", "app-group", "pom", "<modules><module>app-server</module></modules>");
+        pom("app/app-server", "app-server", "jar", "");
+        assert!(!linked(), "independent builds");
+        pom("app/app-server", "app-server", "jar", &depends("2.0"));
+        assert!(!linked(), "a released version from the repository");
+        pom("app/app-server", "app-server", "jar", &depends("1.0"));
+        assert!(linked());
+        assert!(!builds_use_each_other(&root, &settings, |dir| dir.ends_with("biz")), "excluded folder");
+
+        // Inside one build modules may use each other.
+        pom("app/app-server", "app-server", "jar", "");
+        pom("biz", "biz-project", "pom", "<modules><module>module-biz</module><module>module-web</module></modules>");
+        pom("biz/module-web", "module-web", "jar", &depends("1.0"));
+        assert!(!linked());
+    }
 
     #[test]
     fn mvnd_is_told_by_its_launcher_name() {
@@ -5242,11 +5901,11 @@ mod tests {
     }
 
     /// A plugin jar in `repo` whose descriptor declares `goals`.
-    fn write_plugin_jar(repo: &Path, group: &str, artifact: &str, version: &str, goals: &[&str]) {
+    fn write_plugin_jar(repo: &Path, group: &str, artifact: &str, version: &str, prefix: &str, goals: &[&str]) {
         let dir = repo.join(group.replace('.', "/")).join(artifact).join(version);
         std::fs::create_dir_all(&dir).unwrap();
         let mojos: String = goals.iter().map(|g| format!("<mojo><goal>{g}</goal></mojo>")).collect();
-        let descriptor = format!("<plugin><mojos>{mojos}</mojos></plugin>");
+        let descriptor = format!("<plugin><goalPrefix>{prefix}</goalPrefix><mojos>{mojos}</mojos></plugin>");
         let file = std::fs::File::create(dir.join(format!("{artifact}-{version}.jar"))).unwrap();
         let mut zip = zip::ZipWriter::new(file);
         zip.start_file("META-INF/maven/plugin.xml", zip::write::SimpleFileOptions::default()).unwrap();
@@ -5301,6 +5960,19 @@ mod tests {
         );
     }
 
+    /// Generate Maven Wrapper pins `wrapper:wrapper` like the other goals of the IDE's own:
+    /// 3.3.x needs Maven 3.6.3, 3.2.0 needs 3.2.5, else the last 3.1.x.
+    #[test]
+    fn wrapper_plugin_goal_pins_a_version_the_maven_can_load() {
+        assert_eq!(
+            plugin_goal("wrapper:wrapper", None, Some((3, 9, 6))),
+            "org.apache.maven.plugins:maven-wrapper-plugin:3.3.4:wrapper"
+        );
+        assert_eq!(pinned_plugin("maven-wrapper-plugin", Some((3, 3, 9))), "3.2.0");
+        assert_eq!(pinned_plugin("maven-wrapper-plugin", Some((3, 0, 5))), "3.1.1");
+        assert_eq!(pinned_plugin("maven-wrapper-plugin", None), "3.3.4");
+    }
+
     #[test]
     fn cached_help_plugin_respects_its_pom_prerequisite() {
         let tmp = tempfile::tempdir().unwrap();
@@ -5324,6 +5996,31 @@ mod tests {
                 format!("org.apache.maven.plugins:maven-help-plugin:{version}:effective-pom")
             );
         }
+    }
+
+    #[test]
+    fn wrapper_version_comes_from_the_archive_name_on_a_mirror() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wrapper = tmp.path().join(".mvn/wrapper");
+        std::fs::create_dir_all(&wrapper).unwrap();
+        let command = tmp.path().join("mvnw");
+        let command = command.to_string_lossy();
+        for mirror in ["apache-maven-releases", "apache-maven-3.9.9"] {
+            std::fs::write(
+                wrapper.join("maven-wrapper.properties"),
+                format!(
+                    "distributionUrl=https://mirror.example/{mirror}/apache-maven-3.9.9-bin.zip?cache=apache-maven-1.0\n"
+                ),
+            )
+            .unwrap();
+            assert_eq!(maven_version(&command), Some((3, 9, 9)));
+        }
+        std::fs::write(
+            wrapper.join("maven-wrapper.properties"),
+            "distributionUrl=https://mirror.example/apache-maven-3.9.9/custom.zip\n",
+        )
+        .unwrap();
+        assert_eq!(maven_version(&command), None);
     }
 
     #[test]
@@ -5358,6 +6055,19 @@ mod tests {
     }
 
     #[test]
+    fn plugin_uses_the_goal_prefix_from_its_descriptor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let load = || plugin("org.example", "widget-maven-plugin", Some("1.0".into()), &[], Some(repo));
+        assert_eq!(load().prefix, "widget", "use the artifact name until the jar arrives");
+        write_plugin_jar(repo, "org.example", "widget-maven-plugin", "1.0", "tools", &["ping"]);
+        let p = load();
+        assert_eq!(p.prefix, "tools");
+        assert_eq!(p.goals, ["ping"]);
+        assert_eq!(load().prefix, "tools", "the cached descriptor keeps the prefix");
+    }
+
+    #[test]
     fn a_plugin_lists_the_goals_its_jar_declares() {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path();
@@ -5366,6 +6076,7 @@ mod tests {
             "org.apache.maven.plugins",
             "maven-checkstyle-plugin",
             "3.3.1",
+            "",
             &["checkstyle", "checkstyle-aggregate", "help", "check"],
         );
         let p = plugin(
@@ -5485,6 +6196,19 @@ mod tests {
     }
 
     #[test]
+    fn last_local_repository_definition_wins_across_maven_option_forms() {
+        for options in [
+            vec!["-Dmaven.repo.local=first", "-Dmaven.repo.local=last"],
+            vec!["-D", "maven.repo.local=last"],
+            vec!["--define", "maven.repo.local=last", "-Dmaven.repo.local.tail=other"],
+            vec!["-Dmaven.repo.local=first", "--define=maven.repo.local=last"],
+        ] {
+            let args = options.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            assert_eq!(local_repository_for(&args), Some(PathBuf::from("last")), "{options:?}");
+        }
+    }
+
+    #[test]
     fn ide_goals_resolve_from_the_repository_the_run_uses() {
         let tmp = tempfile::tempdir().unwrap();
         let settings = tmp.path().join("settings.xml");
@@ -5535,7 +6259,7 @@ mod tests {
     #[test]
     fn effective_pom_goals_come_from_the_local_repository_it_is_given() {
         let tmp = tempfile::tempdir().unwrap();
-        write_plugin_jar(tmp.path(), "org.apache.maven.plugins", "maven-demo-plugin", "1.0", &["run", "help"]);
+        write_plugin_jar(tmp.path(), "org.apache.maven.plugins", "maven-demo-plugin", "1.0", "", &["run", "help"]);
         let text = "<project><groupId>g</groupId><artifactId>a</artifactId><build><plugins>\
             <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-demo-plugin</artifactId>\
             <version>1.0</version><executions><execution><goals><goal>run</goal></goals></execution></executions>\
@@ -5687,6 +6411,41 @@ mod tests {
         assert!(model.projects.iter().any(|p| p.pom == "core/pom.xml" && p.aggregated));
     }
 
+    /// Maven reads `/core` below the folder of the POM, not from the root of the file system.
+    #[test]
+    fn pom_paths_with_a_leading_separator_are_relative_to_the_pom() {
+        let tmp = tempfile::tempdir().unwrap();
+        let above = ide_core::canonicalize(tmp.path()).unwrap();
+        let root = above.join("project");
+        write(
+            &above,
+            "parent/pom.xml",
+            "<project><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging>\
+             <properties><maven.compiler.release>17</maven.compiler.release></properties></project>",
+        );
+        write(
+            &root,
+            "pom.xml",
+            r"<project><groupId>demo</groupId><artifactId>root</artifactId><version>1</version><packaging>pom</packaging>
+              <modules><module>/core</module><module>//nested/web</module><module>\tools\cli</module></modules></project>",
+        );
+        write(
+            &root,
+            "core/pom.xml",
+            "<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version>\
+             <relativePath>/../../parent/pom.xml</relativePath></parent><artifactId>core</artifactId></project>",
+        );
+        write(&root, "nested/web/pom.xml", "<project><artifactId>web</artifactId></project>");
+        write(&root, "tools/cli/pom.xml", "<project><artifactId>cli</artifactId></project>");
+
+        let model = load_with_repo(&root, None);
+        assert_eq!(model.projects[0].modules, ["core/pom.xml", "nested/web/pom.xml", "tools/cli/pom.xml"]);
+        let core = model.projects.iter().find(|p| p.artifact_id == "core").unwrap();
+        assert_eq!(core.java_version, Some(17), "the parent at `relativePath`");
+        let members = reactor_member_dirs(&root, &ProfileActivation::default());
+        assert!(["core", "nested/web", "tools/cli"].iter().all(|dir| members.contains(&root.join(dir))), "{members:?}");
+    }
+
     #[test]
     fn modules_inherit_the_compiler_level_of_the_parent_plugin_configuration() {
         let tmp = tempfile::tempdir().unwrap();
@@ -5775,6 +6534,30 @@ mod tests {
         let model = load_with_repo(root, None);
         assert_eq!(model.projects[0].modules, ["child/pom.xml"]);
         assert_eq!(model.projects[1].version, "2.0");
+    }
+
+    #[test]
+    fn profile_files_use_the_multi_module_directory_above_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let app = root.join("app");
+        write(root, ".mvn/maven.config", "");
+        write(
+            &app,
+            "pom.xml",
+            r#"<project><artifactId>app</artifactId><packaging>pom</packaging><profiles>
+              <profile><id>extra</id><activation><file>
+                <exists>${maven.multiModuleProjectDirectory}/enable-extra</exists>
+              </file></activation><modules><module>extra</module></modules></profile>
+            </profiles></project>"#,
+        );
+        write(&app, "extra/pom.xml", "<project><artifactId>extra</artifactId></project>");
+        let extra = ide_core::canonicalize(app.join("extra")).unwrap();
+        let members = || reactor_member_dirs(&app, &ProfileActivation::default());
+        assert!(!members().contains(&extra));
+        write(root, "enable-extra", "");
+        assert!(members().contains(&extra));
+        assert_eq!(load_with_repo(&app, None).projects[0].modules, ["extra/pom.xml"]);
     }
 
     #[test]
@@ -6343,6 +7126,28 @@ mod tests {
     }
 
     #[test]
+    fn parent_coordinate_aliases_resolve_in_imported_dependencies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = "<groupId>org.sample</groupId><artifactId>family</artifactId><version>1.0</version>";
+        let props = "<properties><parent.groupId>org.alt</parent.groupId><parent.artifactId>suite</parent.artifactId>\
+            <parent.version>2.0</parent.version></properties>";
+        for (properties, expected) in
+            [("", ("org.sample", "family-core", "1.0")), (props, ("org.alt", "suite-core", "2.0"))]
+        {
+            let child = format!(
+                "<project><parent>{parent}</parent><artifactId>app</artifactId>{properties}\
+                 <dependencies><dependency><groupId>${{parent.groupId}}</groupId>\
+                 <artifactId>${{parent.artifactId}}-core</artifactId><version>${{parent.version}}</version>\
+                 </dependency></dependencies></project>"
+            );
+            write_parent_child(tmp.path(), &format!("<project>{parent}<packaging>pom</packaging></project>"), &child);
+            let model = load_with_repo(&tmp.path().join("app"), None);
+            let dep = &model.projects[0].dependencies[0];
+            assert_eq!((dep.group_id.as_str(), dep.artifact_id.as_str(), dep.version.as_deref().unwrap()), expected);
+        }
+    }
+
+    #[test]
     fn interpolates_optional_before_reading_the_dependency_flag() {
         let tmp = tempfile::tempdir().unwrap();
         let pom = r#"<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>app</artifactId><version>1</version>
@@ -6457,6 +7262,189 @@ mod tests {
         let deps = &model.projects[0].dependencies;
         assert_eq!(deps[0].scope, "runtime");
         assert_eq!(deps[1].scope, "provided");
+    }
+
+    #[test]
+    fn multi_module_reactor_without_dot_mvn_shares_parent_and_bom_contexts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("reactor");
+        let repo = tmp.path().join("repo");
+        write(
+            &repo,
+            "g/bom/1/bom-1.pom",
+            r#"<project><groupId>g</groupId><artifactId>bom</artifactId><version>1</version><packaging>pom</packaging>
+              <properties><lib.ver>2.5</lib.ver></properties>
+              <dependencyManagement><dependencies>
+                <dependency><groupId>g</groupId><artifactId>lib</artifactId><version>${lib.ver}</version></dependency>
+              </dependencies></dependencyManagement>
+            </project>"#,
+        );
+        let module_count = 20usize;
+        let modules: String = (0..module_count).map(|i| format!("<module>mod-{i}</module>")).collect();
+        write(
+            &root,
+            "pom.xml",
+            &format!(
+                r#"<project><groupId>g</groupId><artifactId>root</artifactId><version>1</version><packaging>pom</packaging>
+                  <dependencyManagement><dependencies>
+                    <dependency><groupId>g</groupId><artifactId>bom</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+                  </dependencies></dependencyManagement>
+                  <modules>{modules}</modules>
+                </project>"#
+            ),
+        );
+        for i in 0..module_count {
+            write(
+                &root,
+                &format!("mod-{i}/pom.xml"),
+                &format!(
+                    r#"<project>
+                      <parent><groupId>g</groupId><artifactId>root</artifactId><version>1</version></parent>
+                      <artifactId>mod-{i}</artifactId>
+                      <dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId></dependency></dependencies>
+                    </project>"#
+                ),
+            );
+        }
+        let mut resolver = Resolver::new(Some(repo), ProfileActivation::default());
+        let model = load_resolving(&mut resolver, &root, &[], vec![root.join("pom.xml")]);
+        assert_eq!(model.projects.len(), module_count + 1);
+        for project in &model.projects[1..] {
+            assert_eq!(project.dependencies[0].version.as_deref(), Some("2.5"));
+        }
+        // Only root (for `pom` and `jar`) and the imported BOM (`pom`) are cached; leaf `jar`
+        // modules are skipped, and every cached entry shares `ContextScope::Default`.
+        assert_eq!(resolver.contexts.len(), 3);
+        assert!(resolver.contexts.keys().all(|(_, scope, _)| *scope == ContextScope::Default));
+        assert_eq!(resolver.resolved_boms.len(), 1);
+    }
+
+    #[test]
+    fn module_maven_config_and_per_project_profiles_stay_isolated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("reactor");
+        write(
+            &root,
+            "pom.xml",
+            r#"<project><groupId>g</groupId><artifactId>root</artifactId><version>1</version><packaging>pom</packaging>
+              <properties><from.config>base</from.config></properties>
+              <dependencyManagement><dependencies>
+                <dependency><groupId>g</groupId><artifactId>cfg</artifactId><version>${from.config}</version></dependency>
+              </dependencies></dependencyManagement>
+              <modules><module>a</module><module>b</module><module>c</module></modules>
+            </project>"#,
+        );
+        for name in ["a", "b", "c"] {
+            write(
+                &root,
+                &format!("{name}/pom.xml"),
+                &format!(
+                    r#"<project>
+                      <parent><groupId>g</groupId><artifactId>root</artifactId><version>1</version></parent>
+                      <artifactId>{name}</artifactId>
+                      <dependencies><dependency><groupId>g</groupId><artifactId>cfg</artifactId></dependency></dependencies>
+                    </project>"#
+                ),
+            );
+        }
+        write(&root, "a/.mvn/maven.config", "-Dfrom.config=custom\n");
+
+        let mut resolver = Resolver::new(None, ProfileActivation::default());
+        let model = load_resolving(&mut resolver, &root, &[], vec![root.join("pom.xml")]);
+        let version = |name: &str| {
+            model.projects.iter().find(|p| p.artifact_id == name).unwrap().dependencies[0].version.as_deref()
+        };
+        assert_eq!(version("a"), Some("custom"));
+        assert_eq!(version("b"), Some("base"));
+        assert_eq!(version("c"), Some("base"));
+        // `root` is cached once for `pom` (Default), once for `jar` (Default, shared by `b` and `c`),
+        // and once for `jar` (`Config(a/.mvn/maven.config)`).
+        assert_eq!(resolver.contexts.len(), 3);
+
+        // Now add a file-activated profile on the root parent: each module gets its own `Project` scope.
+        write(
+            &root,
+            "pom.xml",
+            r#"<project><groupId>g</groupId><artifactId>root</artifactId><version>1</version><packaging>pom</packaging>
+              <properties><from.config>base</from.config><from.file>off</from.file></properties>
+              <profiles>
+                <profile>
+                  <id>flag</id>
+                  <activation><file><exists>flag.txt</exists></file></activation>
+                  <properties><from.file>on</from.file></properties>
+                </profile>
+              </profiles>
+              <dependencyManagement><dependencies>
+                <dependency><groupId>g</groupId><artifactId>cfg</artifactId><version>${from.config}</version></dependency>
+                <dependency><groupId>g</groupId><artifactId>file</artifactId><version>${from.file}</version></dependency>
+              </dependencies></dependencyManagement>
+              <modules><module>a</module><module>b</module><module>c</module></modules>
+            </project>"#,
+        );
+        for name in ["a", "b", "c"] {
+            write(
+                &root,
+                &format!("{name}/pom.xml"),
+                &format!(
+                    r#"<project>
+                      <parent><groupId>g</groupId><artifactId>root</artifactId><version>1</version></parent>
+                      <artifactId>{name}</artifactId>
+                      <dependencies>
+                        <dependency><groupId>g</groupId><artifactId>cfg</artifactId></dependency>
+                        <dependency><groupId>g</groupId><artifactId>file</artifactId></dependency>
+                      </dependencies>
+                    </project>"#
+                ),
+            );
+        }
+        write(&root, "b/flag.txt", "");
+
+        let model = load_with_repo(&root, None);
+        let versions = |name: &str| {
+            let project = model.projects.iter().find(|p| p.artifact_id == name).unwrap();
+            (project.dependencies[0].version.as_deref(), project.dependencies[1].version.as_deref())
+        };
+        assert_eq!(versions("a"), (Some("custom"), Some("off")));
+        assert_eq!(versions("b"), (Some("base"), Some("on")));
+        assert_eq!(versions("c"), (Some("base"), Some("off")));
+    }
+
+    #[test]
+    fn cyclic_repository_bom_import_marks_resolver_incomplete() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        let repo = tmp.path().join("repo");
+        write(
+            &repo,
+            "g/bom-a/1/bom-a-1.pom",
+            r#"<project><groupId>g</groupId><artifactId>bom-a</artifactId><version>1</version><packaging>pom</packaging>
+              <dependencyManagement><dependencies>
+                <dependency><groupId>g</groupId><artifactId>bom-b</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+              </dependencies></dependencyManagement>
+            </project>"#,
+        );
+        write(
+            &repo,
+            "g/bom-b/1/bom-b-1.pom",
+            r#"<project><groupId>g</groupId><artifactId>bom-b</artifactId><version>1</version><packaging>pom</packaging>
+              <dependencyManagement><dependencies>
+                <dependency><groupId>g</groupId><artifactId>bom-a</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+              </dependencies></dependencyManagement>
+            </project>"#,
+        );
+        write(
+            &root,
+            "pom.xml",
+            r#"<project><groupId>g</groupId><artifactId>app</artifactId><version>1</version>
+              <dependencyManagement><dependencies>
+                <dependency><groupId>g</groupId><artifactId>bom-a</artifactId><version>1</version><type>pom</type><scope>import</scope></dependency>
+              </dependencies></dependencyManagement>
+            </project>"#,
+        );
+        let mut resolver = Resolver::new(Some(repo), ProfileActivation::default());
+        load_resolving(&mut resolver, &root, &[], vec![root.join("pom.xml")]);
+        assert!(resolver.incomplete);
+        assert!(resolver.resolved_boms.is_empty());
     }
 
     #[test]
@@ -7082,6 +8070,19 @@ mod tests {
     }
 
     #[test]
+    fn classified_artifact_files_use_the_maven_handler_defaults() {
+        let repo = Path::new("repo");
+        let dir = repo.join("org/example/lib/1");
+        for (kind, default) in
+            [("java-source", "sources"), ("javadoc", "javadoc"), ("ejb-client", "client"), ("test-jar", "tests")]
+        {
+            let file = |classifier| artifact_file(repo, "org.example", "lib", "1", kind, classifier).unwrap();
+            assert_eq!(file(None), dir.join(format!("lib-1-{default}.jar")), "{kind}");
+            assert_eq!(file(Some("custom")), dir.join("lib-1-custom.jar"), "{kind}");
+        }
+    }
+
+    #[test]
     fn dependency_tree_output() {
         let out = "\
 [INFO] --- dependency:3.7.0:tree (default-cli) @ multi-parent ---
@@ -7227,6 +8228,21 @@ mod tests {
 "#;
 
     #[test]
+    fn parent_coordinate_aliases_navigate_to_the_effective_value() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pom.xml");
+        let text = "<project><parent><groupId>org.sample</groupId><artifactId>family</artifactId><version>1.0</version>\
+            <relativePath/></parent><artifactId>app</artifactId><properties><parent.version>2.0</parent.version>\
+            </properties></project>";
+        for (name, value) in
+            [("parent.artifactId", "family"), ("parent.version", "2.0"), ("project.parent.version", "1.0")]
+        {
+            let target = property_target(text, &path, name, &PomNavigationOptions::default()).unwrap();
+            assert_eq!(target.range.start, at(text, value));
+        }
+    }
+
+    #[test]
     fn a_property_reference_finds_its_definition_in_the_same_pom() {
         let text = format!(
             r#"{CHILD_HEADER}<properties>
@@ -7246,8 +8262,8 @@ mod tests {
         assert_eq!(goto.kind, PomGotoKind::Property);
         assert_eq!(goto.label, "example.version");
         assert_eq!(goto.path, path);
-        let from = text.find("<example.version>").unwrap();
-        let to = text.find("</example.version>").unwrap() + "</example.version>".len();
+        let from = text.find("<example.version>").unwrap() + "<example.version>".len();
+        let to = text.find("</example.version>").unwrap();
         assert_eq!(goto.range, Range::new(pos_at(&text, from), pos_at(&text, to)));
     }
 
@@ -7271,8 +8287,8 @@ mod tests {
         assert_eq!(goto.kind, PomGotoKind::Property);
         assert_eq!(goto.label, "project.port");
         assert_eq!(goto.path, path);
-        let from = text.find("<project.port>").unwrap();
-        let to = text.find("</project.port>").unwrap() + "</project.port>".len();
+        let from = text.find("<project.port>").unwrap() + "<project.port>".len();
+        let to = text.find("</project.port>").unwrap();
         assert_eq!(goto.range, Range::new(pos_at(&text, from), pos_at(&text, to)));
         // `${project.basedir}` has no element and no custom property: still nothing.
         let basedir = text.replace("${project.port}", "${project.basedir}");
@@ -7299,14 +8315,14 @@ mod tests {
         // `@artifactId@` in a filtered resource resolves to the own coordinate.
         let goto = goto_declaration(&text, path, at(&text, "${artifactId}"), None).unwrap();
         assert_eq!(goto.label, "artifactId");
-        let from = text.find("<artifactId>app").unwrap();
+        let from = text.find("<artifactId>app").unwrap() + "<artifactId>".len();
         assert_eq!(goto.range.start, pos_at(&text, from));
         // A custom property of the bare name wins over the shorthand. The click
         // sits inside the reference: the second one's `$` is behind the first's
         // closing `}`, which `property_ref_at` does not take for the `$` itself.
         let goto = goto_declaration(&text, path, at(&text, "groupId} docs"), None).unwrap();
         assert_eq!(goto.label, "groupId");
-        let from = text.find("<groupId>custom").unwrap();
+        let from = text.find("<groupId>custom").unwrap() + "<groupId>".len();
         assert_eq!(goto.range.start, pos_at(&text, from));
     }
 
@@ -7335,7 +8351,7 @@ mod tests {
         let goto = goto_declaration(&text, &path, at(&text, "${example.version}"), None).unwrap();
         assert_eq!(goto.kind, PomGotoKind::Property);
         assert_eq!(goto.path, canon(&tmp.path().join("pom.xml")));
-        let from = parent.find("<example.version>").unwrap();
+        let from = parent.find("<example.version>").unwrap() + "<example.version>".len();
         assert_eq!(goto.range.start, pos_at(&parent, from));
     }
 
@@ -7366,10 +8382,10 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let goto = goto_declaration(&text, &path, at(&text, "${example.version}"), None).unwrap();
         assert_eq!(goto.path, canon(&path), "the child's own definition");
-        let from = text.find("<example.version>").unwrap();
-        let to = text.find("</example.version>").unwrap() + "</example.version>".len();
+        let from = text.find("<example.version>").unwrap() + "<example.version>".len();
+        let to = text.find("</example.version>").unwrap();
         assert_eq!(goto.range, Range::new(pos_at(&text, from), pos_at(&text, to)));
-        assert!(text[from..to].contains("2.0.0"));
+        assert_eq!(&text[from..to], "2.0.0");
     }
 
     #[test]
@@ -7477,7 +8493,10 @@ mod tests {
         let goto = goto_declaration(&text, &path, at(&text, "${example.version}"), Some(repo)).unwrap();
         assert_eq!(goto.kind, PomGotoKind::Property);
         assert_eq!(goto.path, canon(&parent_dir.join("parent-1.0.pom")));
-        assert_eq!(goto.range.start, pos_at(&parent, parent.find("<example.version>").unwrap()));
+        assert_eq!(
+            goto.range.start,
+            pos_at(&parent, parent.find("<example.version>").unwrap() + "<example.version>".len())
+        );
     }
 
     #[test]
@@ -7499,7 +8518,30 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let goto = goto_declaration(&text, &path, at(&text, "${project.version}"), None).unwrap();
         assert_eq!(goto.path, canon(&tmp.path().join("pom.xml")), "the child has no own <version>");
-        assert_eq!(goto.range.start, pos_at(&parent, parent.find("<version>").unwrap()));
+        assert_eq!(goto.range.start, pos_at(&parent, parent.find("<version>").unwrap() + "<version>".len()));
+    }
+
+    #[test]
+    fn property_navigation_lands_before_the_value_not_before_the_tag() {
+        let text = format!(
+            r#"{CHILD_HEADER}<properties>
+    <commons-lang3.version>  3.22.0  </commons-lang3.version>
+  </properties>
+  <dependencies>
+    <dependency>
+      <groupId>org.apache.commons</groupId>
+      <artifactId>commons-lang3</artifactId>
+      <version>${{commons-lang3.version}}</version>
+    </dependency>
+  </dependencies>
+</project>"#
+        );
+        let goto =
+            goto_declaration(&text, Path::new("/tmp/pom.xml"), at(&text, "${commons-lang3.version}"), None).unwrap();
+        assert_eq!(goto.kind, PomGotoKind::Property);
+        let value_start = text.find("3.22.0").unwrap();
+        let value_end = value_start + "3.22.0".len();
+        assert_eq!(goto.range, Range::new(pos_at(&text, value_start), pos_at(&text, value_end)));
     }
 
     #[test]
@@ -7686,6 +8728,57 @@ mod tests {
         assert!(on.projects.iter().any(|project| project.artifact_id == "jdk21"));
     }
 
+    #[test]
+    fn jdk_profile_properties_select_modules_and_record_the_resolved_range() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "pom.xml",
+            r#"<project><artifactId>root</artifactId><packaging>pom</packaging>
+              <properties><min.jdk>21</min.jdk></properties>
+              <profiles><profile><id>modern</id>
+                <activation><jdk>[${min.jdk},)</jdk></activation>
+                <modules><module>modern</module></modules>
+              </profile></profiles>
+            </project>"#,
+        );
+        write(root, "modern/pom.xml", "<project><artifactId>modern</artifactId></project>");
+        let load = |jdk| load_with_linked_jdk(root, None, &[], Some(jdk), &[]);
+        let off = load(17);
+        assert!(off.projects[0].modules.is_empty());
+        assert!(off.jdk_activations.is_empty());
+        let on = load(21);
+        assert_eq!(on.projects[0].modules, ["modern/pom.xml"]);
+        assert!(on.jdk_activations.contains("[21,)"));
+    }
+
+    #[test]
+    fn java_specification_version_activates_the_matching_maven_module() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "pom.xml",
+            r#"<project><groupId>demo</groupId><artifactId>root</artifactId><version>1</version><packaging>pom</packaging>
+              <profiles>
+                <profile><id>legacy</id><activation><property><name>java.specification.version</name><value>1.8</value></property></activation>
+                  <modules><module>legacy</module></modules></profile>
+                <profile><id>modern</id><activation><property><name>java.specification.version</name><value>25</value></property></activation>
+                  <modules><module>modern</module></modules></profile>
+              </profiles>
+            </project>"#,
+        );
+        write(root, "legacy/pom.xml", "<project><artifactId>legacy</artifactId></project>");
+        write(root, "modern/pom.xml", "<project><artifactId>modern</artifactId></project>");
+        let modules = |jdk| load_with_linked_jdk(root, None, &[], jdk, &[]).projects[0].modules.clone();
+        assert_eq!(modules(Some(8)), ["legacy/pom.xml"]);
+        assert_eq!(modules(Some(25)), ["modern/pom.xml"]);
+        assert!(modules(None).is_empty());
+        write(root, ".mvn/maven.config", "-Djava.specification.version=1.8\n");
+        assert_eq!(modules(Some(25)), ["legacy/pom.xml"]);
+    }
+
     /// The `<os><family>` of the machine running the tests.
     fn os_family() -> &'static str {
         if cfg!(windows) {
@@ -7799,6 +8892,32 @@ mod tests {
         write(root, "child/pom.xml", "<project><artifactId>child</artifactId></project>");
         assert!(reactor_member_dirs(root, &ProfileActivation::default()).contains(&canon(&root.join("child"))));
         assert_eq!(load_with_repo(root, None).projects[0].modules, ["child/pom.xml"]);
+    }
+
+    #[test]
+    fn profile_files_interpolate_packaging_and_its_user_override() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "pom.xml",
+            r#"<project><artifactId>root</artifactId><packaging>pom</packaging><profiles>
+              <profile><id>match</id><activation><file><exists>flags/${packaging}.enabled</exists></file></activation>
+                <modules><module>match</module></modules></profile>
+              <profile><id>fallback</id><activation><file><missing>flags/${packaging}.enabled</missing></file></activation>
+                <modules><module>fallback</module></modules></profile>
+            </profiles></project>"#,
+        );
+        for id in ["match", "fallback"] {
+            write(root, &format!("{id}/pom.xml"), &format!("<project><artifactId>{id}</artifactId></project>"));
+        }
+        let modules = || load_with_repo(root, None).projects[0].modules.clone();
+        assert_eq!(modules(), ["fallback/pom.xml"]);
+        write(root, "flags/pom.enabled", "");
+        assert_eq!(modules(), ["match/pom.xml"]);
+        assert!(reactor_member_dirs(root, &ProfileActivation::default()).contains(&canon(&root.join("match"))));
+        write(root, ".mvn/maven.config", "-Dpackaging=war\n");
+        assert_eq!(modules(), ["fallback/pom.xml"]);
     }
 
     #[test]
@@ -8216,6 +9335,197 @@ mod tests {
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].version.as_deref(), Some("2.0"));
         assert_eq!(links[0].target.path, canon(&workspace));
+    }
+
+    /// Writes the BOM `com.example:{artifact}:1.0` with `body` to the local repository `repo`.
+    fn write_bom(repo: &Path, artifact: &str, body: &str) -> PathBuf {
+        let path = repo.join(format!("com/example/{artifact}/1.0/{artifact}-1.0.pom"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text = format!(
+            "<project><groupId>com.example</groupId><artifactId>{artifact}</artifactId><version>1.0</version>{body}</project>"
+        );
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn management(entries: &str) -> String {
+        format!("<dependencyManagement><dependencies>{entries}</dependencies></dependencyManagement>")
+    }
+
+    fn managed_lib(artifact: &str, version: &str) -> String {
+        format!(
+            "<dependency><groupId>demo</groupId><artifactId>{artifact}</artifactId><version>{version}</version></dependency>"
+        )
+    }
+
+    fn bom_import(artifact: &str) -> String {
+        format!(
+            "<dependency><groupId>com.example</groupId><artifactId>{artifact}</artifactId><version>1.0</version><type>pom</type><scope>import</scope></dependency>"
+        )
+    }
+
+    /// Unversioned dependencies on `demo:{artifact}`, one a line.
+    fn unversioned<S: AsRef<str>>(artifacts: impl IntoIterator<Item = S>) -> String {
+        let entries = artifacts.into_iter().map(|a| {
+            format!("<dependency><groupId>demo</groupId><artifactId>{}</artifactId></dependency>\n", a.as_ref())
+        });
+        format!("<dependencies>\n{}</dependencies>", entries.collect::<String>())
+    }
+
+    /// The version and POM of each gutter link, in document order.
+    fn link_sources(links: &[PomManagedDeclaration]) -> Vec<(Option<&str>, &Path)> {
+        links.iter().map(|l| (l.version.as_deref(), l.target.path.as_path())).collect()
+    }
+
+    #[test]
+    fn gutter_links_parse_no_more_poms_for_more_dependencies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let names: Vec<String> = (0..12).map(|i| format!("lib{i}")).collect();
+        write_bom(&repo, "bom", &management(&names.iter().map(|n| managed_lib(n, "1.0")).collect::<String>()));
+        let parent = format!("{PARENT_HEADER}{}</project>", management(&bom_import("bom")));
+        let parsed = |count: usize| {
+            let child = format!("{CHILD_HEADER}{}</project>", unversioned(&names[..count]));
+            write_parent_child(tmp.path(), &parent, &child);
+            let before = xml::PARSED.get();
+            let links = managed_declarations(&child, &tmp.path().join("app/pom.xml"), Some(repo.clone()), Vec::new);
+            assert_eq!(links.len(), count);
+            xml::PARSED.get() - before
+        };
+        assert_eq!(parsed(1), parsed(12));
+    }
+
+    #[test]
+    fn gutter_links_keep_each_poms_own_properties_and_the_first_bom() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let first = write_bom(
+            &repo,
+            "first",
+            &format!(
+                "<properties><shared>bom</shared><only.bom>9</only.bom></properties>{}",
+                management(&(managed_lib("both", "1") + &managed_lib("in-bom", "${shared}")))
+            ),
+        );
+        let second = write_bom(&repo, "second", &management(&(managed_lib("both", "2") + &managed_lib("late", "2"))));
+        let parent = format!(
+            "{PARENT_HEADER}<properties><own.version>4</own.version></properties>{}</project>",
+            management(
+                &[
+                    bom_import("first"),
+                    bom_import("second"),
+                    managed_lib("own", "${own.version}"),
+                    managed_lib("leak", "${only.bom}"),
+                ]
+                .concat()
+            )
+        );
+        let child = format!(
+            "{CHILD_HEADER}<properties><shared>child</shared></properties>{}</project>",
+            unversioned(["both", "in-bom", "late", "own", "leak", "both", "unknown"])
+        );
+        write_parent_child(tmp.path(), &parent, &child);
+        let links = managed_declarations(&child, &tmp.path().join("app/pom.xml"), Some(repo), Vec::new);
+        let parent = canon(&tmp.path().join("pom.xml"));
+        let (first, second) = (canon(&first), canon(&second));
+        assert_eq!(
+            link_sources(&links),
+            [
+                (Some("1"), first.as_path()),
+                (Some("bom"), first.as_path()),
+                (Some("2"), second.as_path()),
+                (Some("4"), parent.as_path()),
+                (Some("${only.bom}"), parent.as_path()),
+                (Some("1"), first.as_path()),
+            ]
+        );
+    }
+
+    #[test]
+    fn gutter_links_read_unsaved_text_only_for_the_pom_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        // A BOM module whose parent is the POM being edited: it is read from disk, as saved.
+        let root = |own: &str, inherited: &str| {
+            format!(
+                "{PARENT_HEADER}<properties><v>{inherited}</v></properties>{}{}</project>",
+                management(&(bom_import("bom") + &managed_lib("own", own))),
+                unversioned(["own", "in-bom", "own"])
+            )
+        };
+        let bom = CHILD_HEADER.replace("app", "bom") + &management(&managed_lib("in-bom", "${v}")) + "</project>";
+        write_parent_child(tmp.path(), &root("saved", "saved"), &bom);
+        let module = tmp.path().join("app/pom.xml");
+        let modules = || {
+            vec![ModulePom {
+                group_id: "com.example".into(),
+                artifact_id: "bom".into(),
+                version: "1.0".into(),
+                pom: module.clone(),
+            }]
+        };
+        let links = managed_declarations(&root("typed", "typed"), &tmp.path().join("pom.xml"), None, modules);
+        let versions: Vec<_> = links.iter().map(|l| l.version.as_deref()).collect();
+        assert_eq!(versions, [Some("typed"), Some("saved"), Some("typed")]);
+    }
+
+    #[test]
+    fn gutter_links_follow_a_repository_parent_and_stop_at_a_parent_cycle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let child = format!(
+            "{}{}</project>",
+            CHILD_HEADER.replace("</parent>", "<relativePath>../missing/pom.xml</relativePath></parent>"),
+            unversioned(["lib", "lib"])
+        );
+        let installed = write_bom(&repo, "parent", &management(&managed_lib("lib", "3")));
+        let path = tmp.path().join("app/pom.xml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &child).unwrap();
+        let links = managed_declarations(&child, &path, Some(repo), Vec::new);
+        let installed = canon(&installed);
+        assert_eq!(link_sources(&links), [(Some("3"), installed.as_path()); 2]);
+        assert_eq!(managed_declarations(&child, &path, None, Vec::new).len(), 0);
+
+        // The parent names the child as its own parent.
+        let parent = format!(
+            "{PARENT_HEADER}<parent><groupId>com.example</groupId><artifactId>app</artifactId><version>1.0</version><relativePath>app/pom.xml</relativePath></parent>{}</project>",
+            management(&managed_lib("lib", "4"))
+        );
+        let child = format!("{CHILD_HEADER}{}</project>", unversioned(["lib", "missing", "lib"]));
+        write_parent_child(tmp.path(), &parent, &child);
+        let links = managed_declarations(&child, &path, None, Vec::new);
+        let parent = canon(&tmp.path().join("pom.xml"));
+        assert_eq!(link_sources(&links), [(Some("4"), parent.as_path()); 2]);
+    }
+
+    #[test]
+    fn gutter_links_take_plugins_from_the_parents_not_from_boms() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let plugins =
+            |entries: &str| format!("<build><pluginManagement><plugins>{entries}</plugins></pluginManagement></build>");
+        let plugin = |artifact: &str, version: &str| managed_lib(artifact, version).replace("dependency>", "plugin>");
+        // The BOM manages a plugin too, and a dependency whose type makes its key look like the plugin's.
+        let typed = managed_lib("tool", "9").replace("</dependency>", "<type>plugin</type></dependency>");
+        let body =
+            management(&(managed_lib("lib", "1") + &typed)) + &plugins(&(plugin("tool", "8") + &plugin("other", "8")));
+        let bom = write_bom(&repo, "bom", &body);
+        write_bom(&repo, "grand", &plugins(&plugin("tool", "2")));
+        let parent = format!(
+            "{}{}</project>",
+            CHILD_HEADER.replace("parent</artifactId>", "grand</artifactId>").replace("app", "parent"),
+            management(&bom_import("bom"))
+        );
+        let child = format!(
+            "{CHILD_HEADER}{}<build><plugins>\n{}\n{}</plugins></build></project>",
+            unversioned(["lib"]),
+            "<plugin><groupId>demo</groupId><artifactId>tool</artifactId></plugin>",
+            "<plugin><groupId>demo</groupId><artifactId>other</artifactId></plugin>",
+        );
+        write_parent_child(tmp.path(), &parent, &child);
+        let links = managed_declarations(&child, &tmp.path().join("app/pom.xml"), Some(repo.clone()), Vec::new);
+        let grand = canon(&repo.join("com/example/grand/1.0/grand-1.0.pom"));
+        assert_eq!(link_sources(&links), [(Some("1"), canon(&bom).as_path()), (Some("2"), grand.as_path())]);
     }
 
     #[test]
@@ -9289,6 +10599,59 @@ mod duplicate_dependency_tests {
     }
 
     #[test]
+    fn pom_dependency_versions_reads_literal_versions_with_utf16_offsets() {
+        let pom = "<project>\n  <dependencies>\n    <dependency>\n      <groupId>org.apache.commons</groupId>\n      <artifactId>commons-lang3</artifactId>\n      <version>3.14.0</version>\n    </dependency>\n    <dependency>\n      <groupId>g</groupId>\n      <artifactId>prop</artifactId>\n      <version>${ver}</version>\n    </dependency>\n    <dependency>\n      <groupId>g</groupId>\n      <artifactId>snap</artifactId>\n      <version>1.0-SNAPSHOT</version>\n    </dependency>\n    <dependency>\n      <groupId>g</groupId>\n      <artifactId>range</artifactId>\n      <version>[1.0,2.0)</version>\n    </dependency>\n  </dependencies>\n</project>";
+        let found = pom_dependency_versions(pom);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].group_id, "org.apache.commons");
+        assert_eq!(found[0].artifact_id, "commons-lang3");
+        assert_eq!(found[0].version, "3.14.0");
+        let start = pom.find("3.14.0").unwrap();
+        let end = start + "3.14.0".len();
+        assert_eq!(found[0].from, pom[..start].encode_utf16().count() as u32);
+        assert_eq!(found[0].to, pom[..end].encode_utf16().count() as u32);
+
+        assert!(pom_dependency_versions("<project><a>${x}</a>").is_empty());
+    }
+
+    #[test]
+    fn effective_pom_project_extracts_the_requested_module_with_declaration() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<projects>
+  <project>
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>com.acme</groupId>
+    <artifactId>parent</artifactId>
+    <version>1.0</version>
+  </project>
+  <project>
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+      <groupId>com.acme</groupId>
+      <artifactId>parent</artifactId>
+      <version>1.0</version>
+    </parent>
+    <artifactId>app</artifactId>
+    <dependencies>
+      <dependency><groupId>g</groupId><artifactId>a</artifactId><version>1.2</version></dependency>
+    </dependencies>
+  </project>
+</projects>"#;
+        let app = effective_pom_project(xml, "com.acme:app").unwrap();
+        assert!(app.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project>"));
+        assert!(app.contains("<artifactId>app</artifactId>"));
+        assert!(app.contains("<version>1.2</version>"));
+        assert_eq!(app.matches("<project>").count(), 1);
+        assert!(!app.contains("<packaging>pom</packaging>"));
+        let parent = effective_pom_project(xml, "com.acme:parent").unwrap();
+        assert!(parent.contains("<artifactId>parent</artifactId>"));
+        assert!(!parent.contains("<artifactId>app</artifactId>"));
+        assert!(effective_pom_project(xml, "com.acme:missing").is_none());
+        let single = r#"<project><groupId>g</groupId><artifactId>a</artifactId></project>"#;
+        assert_eq!(effective_pom_project(single, "g:a").unwrap(), format!("{single}\n"));
+    }
+
+    #[test]
     fn undefined_properties_ignores_java_system_properties_and_plugin_generated_values() {
         let pom = r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
   <properties>
@@ -9478,5 +10841,296 @@ mod duplicate_dependency_tests {
         let found = pom_model_problems(pom, Path::new("pom.xml"), None);
         assert_eq!(found.len(), 2);
         assert!(found.iter().all(|p| p.insert_at.is_none()));
+    }
+}
+
+#[cfg(test)]
+mod load_coalescing_tests {
+    use super::*;
+
+    fn test_load_key(root: &Path, others: OpenParentsKey) -> LoadKey {
+        LoadKey {
+            root: root.to_path_buf(),
+            local_repo: None,
+            activation: ProfileActivation::default(),
+            linked_projects: Vec::new(),
+            unlinked_projects: Vec::new(),
+            tops: vec![root.join("pom.xml")],
+            others,
+        }
+    }
+
+    fn test_model_version(version: &str) -> MavenModel {
+        MavenModel {
+            projects: vec![MavenProject { version: version.to_owned(), ..Default::default() }],
+            ..Default::default()
+        }
+    }
+
+    fn wait_for_flight_waiters(key: &LoadKey, expected: usize) {
+        loop {
+            let flight = load_flights().lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned();
+            let waiters = flight.map_or(0, |f| f.state.lock().unwrap_or_else(|e| e.into_inner()).waiters);
+            if waiters >= expected {
+                return;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn concurrent_load_from_poms_with_same_key_runs_once_and_shares_result() {
+        use std::sync::Barrier;
+        use std::sync::atomic::AtomicUsize;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let key = test_load_key(tmp.path(), OpenParentsKey::Empty);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+
+        let leader = {
+            let (key, runs, entered, release) = (key.clone(), runs.clone(), entered.clone(), release.clone());
+            std::thread::spawn(move || {
+                coalesce_load(key, || {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    entered.wait();
+                    release.wait();
+                    test_model_version("1.0")
+                })
+            })
+        };
+
+        entered.wait();
+        let followers: Vec<_> = (0..3)
+            .map(|_| {
+                let (key, runs) = (key.clone(), runs.clone());
+                std::thread::spawn(move || {
+                    coalesce_load(key, || {
+                        runs.fetch_add(1, Ordering::SeqCst);
+                        test_model_version("unexpected")
+                    })
+                })
+            })
+            .collect();
+
+        wait_for_flight_waiters(&key, 3);
+        release.wait();
+
+        let expected = test_model_version("1.0");
+        assert_eq!(leader.join().unwrap(), expected);
+        for follower in followers {
+            assert_eq!(follower.join().unwrap(), expected);
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn concurrent_load_from_poms_with_different_keys_run_in_parallel() {
+        use std::sync::Barrier;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let key_a = test_load_key(&tmp.path().join("a"), OpenParentsKey::Empty);
+        let key_b = test_load_key(&tmp.path().join("b"), OpenParentsKey::Empty);
+        let both_inside = Arc::new(Barrier::new(2));
+
+        let ta = {
+            let b = both_inside.clone();
+            std::thread::spawn(move || {
+                coalesce_load(key_a, || {
+                    b.wait();
+                    test_model_version("a")
+                })
+            })
+        };
+        let tb = std::thread::spawn(move || {
+            coalesce_load(key_b, || {
+                both_inside.wait();
+                test_model_version("b")
+            })
+        });
+
+        assert_eq!(ta.join().unwrap(), test_model_version("a"));
+        assert_eq!(tb.join().unwrap(), test_model_version("b"));
+
+        // Distinct `OpenParents::new` closures on the same root never coalesce with each other.
+        let p1 = OpenParents::new(Vec::new);
+        let p2 = OpenParents::new(Vec::new);
+        let key_1 = test_load_key(tmp.path(), p1.key.clone());
+        let key_2 = test_load_key(tmp.path(), p2.key.clone());
+        let both_custom = Arc::new(Barrier::new(2));
+        let t1 = {
+            let b = both_custom.clone();
+            std::thread::spawn(move || {
+                coalesce_load(key_1, || {
+                    b.wait();
+                    test_model_version("p1")
+                })
+            })
+        };
+        let t2 = std::thread::spawn(move || {
+            coalesce_load(key_2, || {
+                both_custom.wait();
+                test_model_version("p2")
+            })
+        });
+        assert_eq!(t1.join().unwrap(), test_model_version("p1"));
+        assert_eq!(t2.join().unwrap(), test_model_version("p2"));
+    }
+
+    #[test]
+    fn invalidated_load_does_not_share_stale_result_with_new_callers() {
+        use std::sync::Barrier;
+        use std::sync::atomic::AtomicUsize;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let scope = OpenParentsKey::Scope { root: root.clone(), cache: root.join("cache") };
+        let key = test_load_key(&root, scope);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+
+        let leader = {
+            let (key, runs, entered, release) = (key.clone(), runs.clone(), entered.clone(), release.clone());
+            std::thread::spawn(move || {
+                coalesce_load(key, || {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    entered.wait();
+                    release.wait();
+                    test_model_version("v1")
+                })
+            })
+        };
+
+        entered.wait();
+        let before = {
+            let (key, runs) = (key.clone(), runs.clone());
+            std::thread::spawn(move || {
+                coalesce_load(key, || {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    test_model_version("unexpected")
+                })
+            })
+        };
+        wait_for_flight_waiters(&key, 1);
+
+        invalidate_loads(&root);
+
+        let after = {
+            let (key, runs) = (key.clone(), runs.clone());
+            std::thread::spawn(move || {
+                coalesce_load(key, || {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    test_model_version("v2")
+                })
+            })
+        };
+        wait_for_flight_waiters(&key, 2);
+        release.wait();
+
+        assert_eq!(leader.join().unwrap(), test_model_version("v1"));
+        assert_eq!(before.join().unwrap(), test_model_version("v1"));
+        assert_eq!(after.join().unwrap(), test_model_version("v2"));
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn panicking_load_leader_wakes_waiters_and_recovers() {
+        use std::sync::Barrier;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let key = test_load_key(tmp.path(), OpenParentsKey::Empty);
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+
+        let leader = {
+            let (key, entered, release) = (key.clone(), entered.clone(), release.clone());
+            std::thread::spawn(move || {
+                coalesce_load(key, || {
+                    entered.wait();
+                    release.wait();
+                    panic!("simulated leader panic");
+                })
+            })
+        };
+
+        entered.wait();
+        let waiter = {
+            let key = key.clone();
+            std::thread::spawn(move || coalesce_load(key, || test_model_version("recovered")))
+        };
+        wait_for_flight_waiters(&key, 1);
+        release.wait();
+
+        assert!(leader.join().is_err());
+        assert_eq!(waiter.join().unwrap(), test_model_version("recovered"));
+    }
+
+    #[test]
+    fn load_from_poms_for_scope_key_and_sequential_reloads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let cache = root.join("cache");
+        let a = OpenParents::for_scope(root.to_path_buf(), cache.clone(), Vec::new);
+        let b = OpenParents::for_scope(root.to_path_buf(), cache.clone(), Vec::new);
+        let other = OpenParents::for_scope(root.join("other"), cache, Vec::new);
+        assert_eq!(a.key, b.key);
+        assert_ne!(a.key, other.key);
+        assert_ne!(a.key, OpenParents::default().key);
+        assert_ne!(a.key, OpenParents::new(Vec::new).key);
+
+        assert!(is_load_input_path(Path::new("pom.xml")));
+        assert!(is_load_input_path(Path::new(".mvn/maven.config")));
+        assert!(is_load_input_path(Path::new("settings.xml")));
+        assert!(is_load_input_path(Path::new("custom.pom")));
+        assert!(!is_load_input_path(Path::new("src/Main.java")));
+        assert!(!is_load_input_path(Path::new("app.log")));
+
+        let pom = |v: &str| {
+            format!("<project><groupId>g</groupId><artifactId>a</artifactId><version>{v}</version></project>")
+        };
+        std::fs::write(root.join("pom.xml"), pom("1.0.0")).unwrap();
+        let tops = vec![root.join("pom.xml")];
+        let m1 = load_from_poms(root, None, &ProfileActivation::default(), &Default::default(), tops.clone(), &a);
+        assert_eq!(m1.projects[0].version, "1.0.0");
+
+        std::fs::write(root.join("pom.xml"), pom("2.0.0")).unwrap();
+        let m2 = load_from_poms(root, None, &ProfileActivation::default(), &Default::default(), tops, &b);
+        assert_eq!(m2.projects[0].version, "2.0.0");
+    }
+
+    #[test]
+    fn property_usages_finds_definitions_and_references() {
+        let pom = "<project>\n  <properties>\n    <commons.version>3.14.0</commons.version>\n  </properties>\n  <dependencies>\n    <dependency>\n      <version>${commons.version}</version>\n    </dependency>\n    <plugin>\n      <version>${commons.version}</version>\n    </plugin>\n  </dependencies>\n</project>";
+        let at = pom.find("${commons.version}").unwrap();
+        let line = pom[..at].matches('\n').count() as u32;
+        let col = pom[..at].rsplit('\n').next().unwrap().encode_utf16().count() as u32;
+        let pos = Pos::new(line, col + 3);
+        assert_eq!(property_name_at(pom, pos).as_deref(), Some("commons.version"));
+        let decl_line = pom.find("<commons.version>").unwrap();
+        let decl_pos = Pos::new(
+            pom[..decl_line].matches('\n').count() as u32,
+            pom[..decl_line + 4].rsplit('\n').next().unwrap().encode_utf16().count() as u32,
+        );
+        assert_eq!(property_name_at(pom, decl_pos).as_deref(), Some("commons.version"));
+        assert_eq!(property_name_at(pom, Pos::new(0, 0)), None);
+
+        let usages = property_usages_in(pom, "commons.version");
+        assert_eq!(usages.len(), 3);
+        assert_eq!(usages[0].start.line, 2);
+        assert_eq!(usages[0].start.col, 5);
+        assert_eq!(usages[0].end.col, 5 + "commons.version".len() as u32);
+        assert_eq!(usages[1].start.line, 6);
+        assert_eq!(usages[2].start.line, 9);
+        assert!(property_usages_in(pom, "other.version").is_empty());
+    }
+
+    #[test]
+    fn property_usages_treat_pom_and_project_prefixes_as_aliases_both_ways() {
+        let pom = "<project>\n  <name>App</name>\n  <properties>\n    <version>${pom.version}</version>\n  </properties>\n</project>";
+        assert_eq!(property_usages_in(pom, "pom.version").len(), 1);
+        assert_eq!(property_usages_in(pom, "project.version").len(), 1);
+        assert!(property_usages_in(pom, "project.other").is_empty());
     }
 }

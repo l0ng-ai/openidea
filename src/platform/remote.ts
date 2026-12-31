@@ -114,15 +114,15 @@ const NEW_PROJECT_COMMANDS = new Set([
 ]);
 
 /**
- * Runs the New Project window's commands in WSL distribution `distro`, or on this machine again
+ * Runs the New Project window's commands on its SSH or WSL host, or on this machine again
  * (`null`). Only for that window: it has no remote session whose route this would replace.
  */
-export function routeNewProject(distro: string | null) {
+export function routeNewProject(target: RemoteTarget | null) {
   setInvokeRoute(
-    distro === null
+    target === null
       ? null
       : (cmd, args, options) =>
-          NEW_PROJECT_COMMANDS.has(cmd) ? invokeVia("remote_new_project_invoke", { distro }, cmd, args, options) : null,
+          NEW_PROJECT_COMMANDS.has(cmd) ? invokeVia("remote_new_project_invoke", { target }, cmd, args, options) : null,
   );
 }
 
@@ -149,6 +149,12 @@ function isMcpServerSetting(key: string): boolean {
 export function remoteRouting(cmd: string, args: InvokeArgs | undefined, served: ReadonlySet<string>) {
   const key = (args as { key?: string } | undefined)?.key ?? "";
   if (cmd === "settings_set" && (key === "remoteDevelopment" || key.startsWith("remoteDevelopment."))) return "remote";
+  // Deployment servers refer to the host's paths and saved credentials. Its list cannot replace the client's.
+  if (
+    cmd === "settings_set" &&
+    ["deployment.servers", "deployment.groups", "deployment.defaultServer", "deployment.defaultScope"].includes(key)
+  )
+    return "remote";
   if (cmd === "system_font_families") return "local";
   if (cmd === "settings_set" && isClientSetting(key)) return "local";
   if (!served.has(cmd) || cmd === "open_project" || cmd === "close_project") return "local";

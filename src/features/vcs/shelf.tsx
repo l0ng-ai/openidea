@@ -179,10 +179,10 @@ function filesBelow<F>(node: FileTreeNode<F>, out: F[] = []): F[] {
  * A checkable tree of changed files under the repository's node, grouped by directory (Shelve,
  * Unshelve, Create Patch), as IDEA's changes tree: a directory's box checks or clears every file
  * below it and shows a dash when only some are included. With `diffOf`, double-click, Enter and
- * Show Diff open a file's diff (the tree's files as the chain) and Space toggles the selected rows,
+ * Show Diff open a file's diff (the tree's files as the chain). Space toggles the selected rows,
  * as in IDEA's changes browsers.
  */
-function ChangeChecklist<F>({
+export function ChangeChecklist<F>({
   files,
   keyOf,
   relPath,
@@ -267,7 +267,7 @@ function ChangeChecklist<F>({
       ref={content}
       className={clsx(styles.fileTree, className)}
       onKeyDownCapture={(e) => {
-        if (!showDiff || e.key !== " " || e.metaKey || e.ctrlKey || e.altKey) return;
+        if (e.key !== " " || e.metaKey || e.ctrlKey || e.altKey) return;
         const nodes = selectedNodes();
         if (!nodes.length) return;
         e.preventDefault();

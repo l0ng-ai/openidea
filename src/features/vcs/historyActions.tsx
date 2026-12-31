@@ -31,8 +31,7 @@ import {
   toggleCommitBookmark,
   useGitLog,
 } from "./logStore";
-import { openCommitMessages } from "./log/CommitMessage";
-import { chooseRevision } from "./RevisionChooser";
+import { chooseRepositoryRevision } from "./RevisionChooser";
 import {
   cherryPick,
   controlOperation,
@@ -53,6 +52,7 @@ import type { PatchDiffRequest } from "./patchDiff";
 import { loadShelves } from "./shelfLoading";
 import { lazyFunction } from "@/platform/lazyFunction";
 
+const openCommitMessages = lazyFunction(() => import("./log/CommitMessage"), "openCommitMessages");
 const changelistsUiModule = () => import("./changelistsUi");
 const commitChangelist = lazyFunction(changelistsUiModule, "commitChangelist");
 const deleteChangelist = lazyFunction(changelistsUiModule, "deleteChangelist");
@@ -398,13 +398,20 @@ export function registerHistoryActions(): () => void {
         const log = useGitLog.getState();
         const tab = log.logTabs.find((t) => t.id === log.shownLog);
         if (tab?.location !== "editor") toolWindowService().show("git", true);
-        const rev = await chooseRevision("Go to Hash/Branch/Tag", {
+        const choice = await chooseRepositoryRevision("Go to Hash/Branch/Tag", {
           tags: true,
           placeholder: "Enter hash or branch/tag name",
           repositories: goToRefRepositories(log),
         });
-        if (rev && !(await goToRef(rev)))
-          notifications().notify({ group: "vcs", level: "warning", title: `'${rev}' was not found in the log` });
+        if (choice) {
+          const repository = choice.repositories?.length === 1 ? choice.repositories[0] : undefined;
+          if (!(await goToRef(choice.rev, repository)))
+            notifications().notify({
+              group: "vcs",
+              level: "warning",
+              title: `'${choice.rev}' was not found in the log`,
+            });
+        }
       },
     },
 

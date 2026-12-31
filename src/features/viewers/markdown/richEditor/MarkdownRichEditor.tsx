@@ -41,9 +41,12 @@ import {
   usePreviewHighlights,
 } from "../highlight";
 import { forwardDraftFocus, publishPreviewTop, type LiveMarkdown, useLiveMarkdown } from "../live";
+import { trackMarkdownCopy } from "../markdownCopy";
 import { MarkdownFontZoomIndicator, useMarkdownFontZoomIndicator } from "../MarkdownFontZoomIndicator";
+import { PreviewFind } from "../PreviewFind";
 import { headingLine, resolveLink } from "../render";
 import { syncBalancedTableColumns } from "../tableAutoBalance";
+import { useTableColumnResize } from "../tableColumnWidths";
 import {
   matchSourceBlocks,
   minimalTextDiff,
@@ -128,22 +131,31 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
   const shown = usePaneShown();
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
   const setPreviewHighlight = usePreviewHighlights();
+  const editorPaneRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const proseHostRef = useRef<HTMLDivElement>(null);
   const liveText = useLiveMarkdown((s) => s[path]?.text);
   const fontZoom = useLiveMarkdown((s) => s[path]?.fontZoom ?? 0);
   const fontSize = useMarkdownPreviewFontSize();
   const zoomScale = Number((Math.max(4, fontSize + fontZoom) / fontSize).toFixed(4));
+  const focusEditorSurface = useCallback(() => {
+    const editable = proseHostRef.current?.querySelector<HTMLElement>("[contenteditable='true'], .ProseMirror");
+    (editable ?? scrollRef.current)?.focus({ preventScroll: true });
+  }, []);
   const { stepZoom, indicator: zoomIndicator } = useMarkdownFontZoomIndicator(
     path,
     scrollRef,
     fontSize,
     fontZoom,
-    () => {
-      const editable = proseHostRef.current?.querySelector<HTMLElement>("[contenteditable='true']");
-      (editable ?? scrollRef.current)?.focus();
-    },
+    focusEditorSurface,
   );
+  const shortcutFocus = useRef(false);
+  const setShortcutFocus = useCallback((focused: boolean) => {
+    if (shortcutFocus.current === focused) return;
+    shortcutFocus.current = focused;
+    setContext("markdownPreviewShortcutFocus", focused);
+  }, []);
+  useLayoutEffect(() => () => setShortcutFocus(false), [shown, setShortcutFocus]);
 
   const findBackingEditor = useCallback(() => {
     if (draftView) return { view: draftView, readOnly: false };
@@ -237,6 +249,17 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
           // cursor beats the class rules, while links and controls keep their own cursors.
           ...(usePlatform.getState().os === "windows" ? { style: `cursor: ${WINDOWS_TEXT_CURSOR}` } : {}),
         },
+        handleDOMEvents: {
+          // Mod+Click opens the link and leaves the caret alone. ProseMirror would select the whole block, and
+          // a caret entering a table shows its toolbar, which moves the link away before the click.
+          mousedown(pmView, event) {
+            if (event.button !== 0 || !(event.metaKey || event.ctrlKey)) return false;
+            if (!(event.target as HTMLElement | null)?.closest("a[href]")) return false;
+            event.preventDefault();
+            pmView.focus();
+            return true;
+          },
+        },
         handlePaste(pmView, event) {
           if (readOnlyRef.current || draftView) return false;
           const items = event.clipboardData?.items;
@@ -271,11 +294,22 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
         blockLinesRef.current = nextBlockLines;
         dirtyAnchorRef.current = true;
         syncToBackingEditorRef.current(nextMd);
+        syncTableColsRef.current();
         if (scrollRef.current) syncBalancedTableColumns(scrollRef.current);
       },
     },
     [extensions],
   );
+
+  const {
+    handleRef: tableColHandleRef,
+    handleProps: tableColHandleProps,
+    sync: syncTableCols,
+  } = useTableColumnResize(editorPaneRef, scrollRef, filePath, editor);
+  const syncTableColsRef = useRef(syncTableCols);
+  useLayoutEffect(() => {
+    syncTableColsRef.current = syncTableCols;
+  }, [syncTableCols]);
 
   useLayoutEffect(() => {
     const root = scrollRef.current;
@@ -324,11 +358,21 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
     try {
       editor.commands.setContent(next.doc, { emitUpdate: false });
       loadedRef.current = loadedSource(editor, next.layout);
+      syncTableCols();
       if (scrollRef.current) syncBalancedTableColumns(scrollRef.current);
     } finally {
       suppressEmitRef.current = false;
     }
-  }, [editor, liveText, findBackingEditor]);
+  }, [editor, liveText, findBackingEditor, syncTableCols]);
+
+  useEffect(() => {
+    if (!editor || draftView) return;
+    const current = () => {
+      const doc = findBackingEditor()?.view.state.doc;
+      return doc?.toString() === lastSyncedRef.current ? doc : undefined;
+    };
+    return trackMarkdownCopy(editor.view.dom, path, current, { editor, lines: blockLinesRef });
+  }, [editor, draftView, path, findBackingEditor]);
 
   const publishCurrentScroll = useCallback(() => {
     const root = scrollRef.current;
@@ -427,13 +471,13 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
 
   const handleLinkClick = useCallback(
     (e: MouseEvent<HTMLDivElement>) => {
-      const anchor = (e.target as HTMLElement | null)?.closest("a");
+      const anchor = (e.target as HTMLElement | null)?.closest("a[href]");
       if (!anchor) return;
+      e.preventDefault();
       if (!(e.metaKey || e.ctrlKey) && !readOnly) return;
       const rawHref = anchor.getAttribute("href") ?? "";
       const target = resolveLink(filePath, rawHref);
       if (!target) return;
-      e.preventDefault();
       e.stopPropagation();
 
       if (target.kind === "external") {
@@ -538,12 +582,22 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
 
   return (
     <RichEditorHostContext.Provider value={hostContext}>
-      <div className={styles.root} style={surfaceStyle} data-markdown-rich-editor="">
+      <div
+        className={styles.root}
+        style={surfaceStyle}
+        data-markdown-rich-editor=""
+        onFocus={() => setShortcutFocus(true)}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setShortcutFocus(false);
+        }}
+      >
         {editor && <RichToolbar editor={editor} readOnly={readOnly} />}
-        <div className={styles.editorPane}>
+        <PreviewFind root={scrollRef} shown={shown} previewOnly onCloseFocus={focusEditorSurface} />
+        <div ref={editorPaneRef} className={styles.editorPane}>
           <div
             ref={scrollRef}
             className={clsx(styles.scroll, hideNativeScrollbar)}
+            tabIndex={-1}
             onClick={handleLinkClick}
             onFocus={() => setContext("markdownPreviewFocus", true)}
             onBlur={(e) => {
@@ -554,6 +608,7 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
               <EditorContent editor={editor} />
             </div>
           </div>
+          <div ref={tableColHandleRef} {...tableColHandleProps} />
           <Scrollbar target={scrollRef} />
           <MarkdownFontZoomIndicator indicator={zoomIndicator} />
         </div>

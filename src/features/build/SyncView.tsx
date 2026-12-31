@@ -3,7 +3,7 @@
  * with their steps, and each failure under the build it belongs to; the output of the selected
  * node, or the full text of the selected failure, on the right.
  */
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import {
   Button,
@@ -15,12 +15,13 @@ import {
   Spinner,
   T,
   Tree,
+  type TreeHandle,
   type TreeRowState,
 } from "@/ui";
 import { OutputConsole } from "@/ui/OutputConsole";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import { useBuildSync, type SyncBuild, type SyncRun, type SyncRunStatus } from "@/platform/buildSync";
-import { chooseGradleJvmAction, gradleJvmTooOld } from "@/platform/buildToolRecovery";
+import { chooseGradleJvmAction, gradleJvmUnsuitable, translateGradleJvmHint } from "@/platform/buildToolRecovery";
 import { downloadJdkActions } from "@/platform/jdk";
 import { useConsoleFont } from "@/platform/consoleFont";
 import { tx } from "@/platform/i18n";
@@ -36,7 +37,8 @@ export type SyncNode =
 
 const ROOT = "sync";
 const buildKey = (dir: string) => `build\u0000${dir}`;
-const failureKey = (dir: string | null, index: number) => `failure\u0000${dir ?? ""}\u0000${index}`;
+const failureKey = (dir: string, index: number) => `failure\u0000${dir}\u0000${index}`;
+const RUN_FAILURE = "runFailure";
 
 /** The sync's own error, when it stopped before reaching a build, as a failure of the sync. */
 function runFailure(run: SyncRun): BuildSyncFailure | null {
@@ -49,7 +51,7 @@ export function syncChildren(run: SyncRun, node: SyncNode): SyncNode[] | undefin
     const failure = runFailure(run);
     return [
       ...run.builds.map((build): SyncNode => ({ kind: "build", key: buildKey(build.dir), build })),
-      ...(failure ? [{ kind: "failure", key: failureKey(null, 0), failure } as const] : []),
+      ...(failure ? [{ kind: "failure", key: RUN_FAILURE, failure } as const] : []),
     ];
   }
   if (node.kind !== "build") return undefined;
@@ -83,9 +85,10 @@ function ownerBuild(run: SyncRun, key: string | null): SyncBuild | undefined {
   return key === ROOT || dir === undefined ? undefined : run.builds.find((b) => b.dir === dir);
 }
 
-/** The first failure of a failed sync, selected when it ends (IDEA shows the error at once). */
-function firstFailureKey(run: SyncRun): string | null {
-  if (run.error) return failureKey(null, 0);
+function initialSelection(run: SyncRun): string | null {
+  const target = run.builds.find((b) => b.dir === run.reveal?.dir);
+  if (target) return target.failures.length ? failureKey(target.dir, 0) : buildKey(target.dir);
+  if (run.error) return RUN_FAILURE;
   const build = run.builds.find((b) => b.failures.length);
   return build ? failureKey(build.dir, 0) : null;
 }
@@ -113,6 +116,17 @@ function SyncTree({
   onSelect: (key: string | null) => void;
 }) {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const tree = useRef<TreeHandle>(null);
+  const [shown, setShown] = useState(run.reveal);
+  if (shown !== run.reveal) {
+    setShown(run.reveal);
+    if (run.reveal) {
+      const next = new Set(collapsed);
+      next.delete(ROOT);
+      if (run.reveal.dir !== undefined) next.delete(buildKey(run.reveal.dir));
+      setCollapsed(next);
+    }
+  }
   const roots = useMemo((): SyncNode[] => [{ kind: "root", key: ROOT }], []);
   // A build that succeeded starts collapsed; a running or failed one shows its steps and failures.
   const expanded = useMemo(() => {
@@ -123,6 +137,14 @@ function SyncTree({
   }, [run.builds, collapsed]);
   const selection = useMemo(() => new Set(selected ? [selected] : []), [selected]);
   const getChildren = useCallback((n: SyncNode) => syncChildren(run, n), [run]);
+
+  const revealSelection = useEffectEvent(() => {
+    const key = initialSelection(run);
+    if (key) tree.current?.reveal(key);
+  });
+  useEffect(() => {
+    if (run.reveal) revealSelection();
+  }, [run.reveal]);
 
   const renderNode = (n: SyncNode, _state: TreeRowState) => {
     if (n.kind === "root") {
@@ -175,6 +197,7 @@ function SyncTree({
   return (
     <div className={styles.treeHost}>
       <Tree<SyncNode>
+        handleRef={tree}
         aria-label={tx("Sync")}
         roots={roots}
         getKey={(n) => n.key}
@@ -212,7 +235,7 @@ function SyncTree({
 function FailureDetail({ failure }: { failure: BuildSyncFailure }) {
   const text = [failure.hint, failure.detail].filter(Boolean).join("\n");
   const fixes = [
-    ...(failure.hint && gradleJvmTooOld(failure.hint) ? [chooseGradleJvmAction()] : []),
+    ...(failure.hint && gradleJvmUnsuitable(failure.hint) ? [chooseGradleJvmAction()] : []),
     ...downloadJdkActions(text),
   ];
   return (
@@ -223,7 +246,7 @@ function FailureDetail({ failure }: { failure: BuildSyncFailure }) {
       role="document"
       aria-label={tx("Sync failure")}
     >
-      {failure.hint && <div className={styles.detailHint}>{failure.hint}</div>}
+      {failure.hint && <div className={styles.detailHint}>{translateGradleJvmHint(failure.hint)}</div>}
       <div className={clsx(styles.detailText, styles.err)}>{failure.detail}</div>
       {fixes.length > 0 && (
         <div className={styles.detailActions}>
@@ -246,16 +269,9 @@ function SyncOutput({ lines }: { lines: string[] }) {
 export function SyncView() {
   const run = useBuildSync((s) => s.run);
   const font = useConsoleFont();
-  const [selected, setSelected] = useState<string | null>(null);
-  // A new sync starts with nothing selected; a failed one selects its first failure.
-  const [shown, setShown] = useState<{ id: number; status: SyncRunStatus } | null>(null);
-  if (run && (shown?.id !== run.id || shown.status !== run.status)) {
-    setShown({ id: run.id, status: run.status });
-    if (shown?.id !== run.id) setSelected(null);
-    if (run.status === "failed") setSelected(firstFailureKey(run));
-  }
-  // A selection that the run no longer has shows the whole sync.
+  const [selected, setSelected] = useState(() => (run?.status === "failed" ? initialSelection(run) : null));
   const node = run ? findSyncNode(run, selected) : undefined;
+  if (selected && !node) setSelected(null);
   if (!run) {
     return (
       <div className={styles.view}>

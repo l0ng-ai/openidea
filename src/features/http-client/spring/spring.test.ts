@@ -134,6 +134,21 @@ class DocsController {
     expect(byMethod(eps, "rename").paths).toEqual(["/api/users/{id}/name"]);
   });
 
+  it("resolves repeated constants in a mapping without following cycles", () => {
+    const [controller] = springControllers(`
+@RestController
+class Users {
+    static final String SEP = "/";
+    static final String ROOT = SEP + "users";
+    static final String CYCLE = Users.CYCLE;
+
+    @GetMapping(ROOT + SEP + "me") String profile() { return ""; }
+    @GetMapping(CYCLE) String cyclic() { return ""; }
+}`);
+    expect(byMethod(controller!.endpoints, "profile").paths).toEqual(["/users/me"]);
+    expect(byMethod(controller!.endpoints, "cyclic").paths).toEqual(["/"]);
+  });
+
   it("reads HTTP methods from shortcuts and RequestMapping#method", () => {
     expect(eps.map((e) => e.httpMethod)).toEqual(["GET", "GET", "POST", "PUT", "DELETE", "PATCH"]);
   });
@@ -154,6 +169,20 @@ class DocsController {
       query: [{ name: "force", value: "true" }],
       headers: [{ name: "X-Api", value: "1" }],
     });
+  });
+
+  it("renders named Map request parameters but skips maps that collect all values", () => {
+    const [controller] = springControllers(`@RestController
+class SearchController {
+    @GetMapping("/search")
+    String search(@RequestParam("filter") Map<String, String> filters,
+                  @RequestParam(name = "sort", defaultValue = "id:asc") java.util.Map<String, String> order,
+                  @RequestParam Map<String, String> all,
+                  @RequestHeader Map<String, String> headers) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost:8080" })).toBe(
+      "### SearchController.search\nGET http://localhost:8080/search?filter={{filter}}&sort=id%3Aasc\n",
+    );
   });
 
   it("encodes literal query parameters without escaping request variables", () => {
@@ -247,6 +276,34 @@ class ItemController {
 }`);
     expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
       "### ItemController.list\nGET http://localhost/items?page=1\nX-Mode: brief\n",
+    );
+  });
+
+  it("omits defaults excluded by a mapping before Spring binds the arguments", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(params = "mode!=test")
+class ItemController {
+    @GetMapping(path = "/items", headers = "X-Mode!=test")
+    String list(@RequestParam(name = "mode", defaultValue = "test") String mode,
+                @RequestHeader(name = "x-mode", defaultValue = "test") String header) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ItemController.list\nGET http://localhost/items\n",
+    );
+  });
+
+  it("still supplies required names when their defaults are excluded", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(params = "mode", headers = "X-Token!=a=b")
+class ItemController {
+    @GetMapping(params = "mode!=test", headers = "X-Token")
+    String list(@RequestParam(defaultValue = "test") String mode,
+                @RequestHeader(name = "X-Token", defaultValue = "a=b") String token) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ItemController.list\nGET http://localhost/?mode={{mode}}\nX-Token: {{X-Token}}\n",
     );
   });
 
@@ -404,6 +461,49 @@ describe("server address", () => {
     expect(hostFromConfig([props])).toBe("http://localhost:9090/shop");
   });
 
+  it("decodes escaped server properties as written by Properties.store", () => {
+    const props = parseProperties(String.raw`server.port=9191
+server.servlet.context-path=/api\:v2/\u5546\u5E97`);
+    expect(hostFromConfig([props])).toBe("http://localhost:9191/api:v2/商店");
+  });
+
+  it("compares decoded keys and decodes each properties value only once", () => {
+    const props = parseProperties(String.raw`server.port=8081
+server.\u0070ort=\u0039\u0030\u0030\u0031
+server.servlet.context-path=/v1\\u0032`);
+    expect(hostFromConfig([props])).toBe("http://localhost:9001/v1\\u0032");
+  });
+
+  it("keeps malformed escapes and decoded line breaks out of request URLs", () => {
+    for (const path of ["/bad\\u00", "/one\\ntwo", "/one\\u000dtwo"]) {
+      expect(hostFromConfig([parseProperties("server.servlet.context-path=" + path)])).toBe("http://localhost:8080");
+    }
+  });
+
+  it("uses the last value of a repeated property within its document", () => {
+    const file =
+      "server.port=8000\n# changed\nserver.port: 9090\nserver.servlet.context-path=/old\nserver.servlet.context-path=";
+    expect(hostFromConfig([parseProperties(file)])).toBe("http://localhost:9090");
+    for (const marker of ["#---", "!---"]) {
+      const config = parseProperties(file + `\n${marker}\nspring.config.activate.on-profile=dev\nserver.port=7000`);
+      expect(hostFromConfig([config])).toBe("http://localhost:9090");
+    }
+    expect(parseProperties("server.port=8000\n# note\n#---\nserver.port=9000").get("server.port")).toBe("9000");
+    expect(parseProperties("server.port=8000\n#---\n\n! note\nserver.port=9000").get("server.port")).toBe("9000");
+  });
+
+  it("only continues a properties line after an unescaped trailing backslash", () => {
+    const host = (suffix: string) => {
+      const text = [`workspace=cache${suffix}`, "server.port=9191", "server.servlet.context-path=/sto\\", "  re"].join(
+        "\r\n",
+      );
+      return hostFromConfig([parseProperties(text)]);
+    };
+    for (const n of [2, 4]) expect(host("\\".repeat(n))).toBe("http://localhost:9191/store");
+    for (const n of [1, 3]) expect(host("\\".repeat(n))).toBe("http://localhost:8080/store");
+    expect(host("\\ ")).toBe("http://localhost:9191/store");
+  });
+
   it("reads nested and flattened keys from YAML's first document", () => {
     const yml = parseYaml(
       'spring:\n  application:\n    name: demo # x\nserver:\n  port: ${PORT:8181}\n  servlet:\n    context-path: "/api"\n---\nserver:\n  port: 1\n',
@@ -432,6 +532,54 @@ describe("server address", () => {
     expect(host("8181", "${BASE:/{id:[0-9]{3}}}")).toBe("http://localhost:8181/{id:[0-9]{3}}");
     // The innermost placeholder has no default.
     expect(host("${PORT:${SERVER_PORT}}", "${BASE:/${NAME}}")).toBe("http://localhost:8080");
+  });
+
+  it("lets a profile clear the base context path without losing the inherited port", () => {
+    const base = parseProperties("server.port=9090\nserver.servlet.context-path=/api");
+    for (const profile of [
+      parseProperties("server.servlet.context-path="),
+      parseProperties("server.servlet.context-path=${CONTEXT_PATH:}"),
+      parseYaml('server:\n  servlet:\n    contextPath: ""'),
+    ]) {
+      expect(hostFromConfig([profile, base])).toBe("http://localhost:9090");
+    }
+    expect(hostFromConfig([parseProperties("server.port=9191"), base])).toBe("http://localhost:9191/api");
+  });
+
+  it("reads relaxed Spring Boot names before falling back to a lower-priority file", () => {
+    const base = parseProperties("server.port=8443\nserver.servlet.context-path=/base\n");
+    const profile = parseYaml(
+      "server:\n  servlet:\n    contextPath: /shop\n  ssl:\n    key_store: classpath:shop.p12\n",
+    );
+    expect(hostFromConfig([profile, base])).toBe("https://localhost:8443/shop");
+    expect(hostFromConfig([parseProperties("server.servlet.context_path=/api")])).toBe("http://localhost:8080/api");
+    expect(hostFromConfig([parseProperties("spring.webflux.basepath=/rx")])).toBe("http://localhost:8080/rx");
+    expect(hostFromConfig([parseProperties("server.servlet.context.path=/extra")])).toBe("http://localhost:8080");
+  });
+
+  it("binds Spring boolean values for server.ssl.enabled before inferring TLS from a key store", () => {
+    const keyStore = parseProperties("server.port=8443\nserver.ssl.key-store=classpath:server.p12");
+    for (const value of ["off", "No", "0"]) {
+      const profile = parseProperties(`server.ssl.enabled=${value}`);
+      expect(hostFromConfig([profile, keyStore])).toBe("http://localhost:8443");
+    }
+    for (const value of ["ON", "yes", "1"]) {
+      const config = parseYaml(`server:\n  ssl:\n    enabled: "${value}"`);
+      expect(hostFromConfig([config])).toBe("https://localhost:8080");
+    }
+  });
+
+  it("uses HTTPS for a server SSL bundle or PEM certificate unless explicitly disabled", () => {
+    const bundle = parseProperties("server.port=8443\nserver.ssl.bundle=web");
+    const pem = parseYaml(
+      "server:\n  port: 8443\n  ssl:\n    certificate: classpath:server.crt\n    certificate-private-key: classpath:server.key",
+    );
+    for (const config of [bundle, pem]) {
+      expect(hostFromConfig([config])).toBe("https://localhost:8443");
+      expect(hostFromConfig([parseProperties("server.ssl.enabled=off"), config])).toBe("http://localhost:8443");
+    }
+    const unused = parseProperties("spring.ssl.bundle.pem.web.keystore.certificate=classpath:server.crt");
+    expect(hostFromConfig([unused])).toBe("http://localhost:8080");
   });
 
   it("uses https for a key store unless server.ssl.enabled is false", () => {
@@ -468,6 +616,48 @@ describe("server address", () => {
     expect(await findHost("/ws/api/src/main/java/a/A.java", "/ws", fs)).toBe("http://localhost:9100/api");
     delete files["/ws/api/src/main/resources/application-dev.yml"];
     expect(await findHost("/ws/api/src/main/java/a/A.java", "/ws", fs)).toBe("http://localhost:7000/api");
+  });
+
+  it.each(["dev+blue", "eu@west", "测试2"])(
+    "reads the Spring Boot profile %s for generated requests",
+    async (profile) => {
+      const base = "/ws/src/main/resources/application";
+      const files: Record<string, string> = {
+        [`${base}.properties`]: `server.port=7000\nspring.profiles.active=${profile}\n`,
+        [`${base}-${profile}.properties`]: "server.port=9333\nserver.servlet.context-path=/team",
+      };
+      const fs: SourceReader = { read: async (p) => files[p] ?? null };
+      expect(await findHost("/ws/src/main/java/a/A.java", "/ws", fs)).toBe("http://localhost:9333/team");
+    },
+  );
+
+  it("does not treat a Spring profile as a path", async () => {
+    const fs: SourceReader = {
+      read: async (p) => {
+        if (p.endsWith("/application.properties")) return "server.port=7000\nspring.profiles.active=dev/team";
+        return p.includes("dev/team") ? "server.port=9333" : null;
+      },
+    };
+    expect(await findHost("/ws/src/main/java/a/A.java", "/ws", fs)).toBe("http://localhost:7000");
+  });
+
+  it("uses configured default profiles only when no profile is active", async () => {
+    const base = "/ws/src/main/resources/application";
+    const files: Record<string, string> = {
+      [`${base}.properties`]:
+        "server.port=7000\nserver.servlet.context-path=/api\nspring.profiles.default=local,team\n",
+      [`${base}-local.properties`]: "server.port=9000",
+      [`${base}-team.properties`]: "server.port=9100",
+      [`${base}-default.properties`]: "server.port=8000",
+      [`${base}-prod.properties`]: "server.port=9200",
+    };
+    const fs: SourceReader = { read: async (p) => files[p] ?? null };
+    const host = () => findHost("/ws/src/main/java/a/A.java", "/ws", fs);
+    expect(await host()).toBe("http://localhost:9100/api");
+    files[`${base}.properties`] += "spring.profiles.active=prod\n";
+    expect(await host()).toBe("http://localhost:9200/api");
+    delete files[`${base}-prod.properties`];
+    expect(await host()).toBe("http://localhost:7000/api");
   });
 });
 
@@ -620,6 +810,66 @@ public class OwnerRestController implements OwnersApi, java.io.Serializable {
   it("finds nothing extra without the interface", () => {
     const [ctrl] = controllersOf(controller('@RequestMapping("/api")'));
     expect(ctrl!.endpoints.map((e) => e.methodName)).toEqual(["count"]);
+  });
+});
+
+describe("custom route annotations composed from @RequestMapping", () => {
+  const OPEN_API = `
+@RequestMapping
+@Target(ElementType.METHOD)
+@Retention(RetentionPolicy.RUNTIME)
+public @interface OpenApi {
+    @AliasFor(annotation = RequestMapping.class)
+    String name() default "";
+
+    String desc() default "";
+
+    @AliasFor(annotation = RequestMapping.class, attribute = "value")
+    String[] value() default {};
+
+    @AliasFor(annotation = RequestMapping.class, attribute = "path")
+    String[] path() default {};
+
+    @AliasFor(annotation = RequestMapping.class)
+    RequestMethod[] method() default RequestMethod.POST;
+}`;
+  const CONTROLLER = `
+@RestController
+@RequestMapping({"/api/open/v2"})
+class ExampleController {
+    @OpenApi("/seal/fetchSignResult")
+    public void fetchSignResult() {}
+}`;
+
+  it("uses the annotation declaration's @AliasFor path and default POST method", () => {
+    const [controller] = springControllers(CONTROLLER + OPEN_API);
+    expect(controller!.endpoints.map((e) => `${e.httpMethod} ${e.paths.join(",")} ${e.methodName}`)).toEqual([
+      "POST /api/open/v2/seal/fetchSignResult fetchSignResult",
+    ]);
+  });
+
+  it("honours explicit path and method arguments over the defaults", () => {
+    const controller = `
+@RestController
+@RequestMapping("/api")
+class Items {
+    @OpenApi(path = "/items/{id}", method = RequestMethod.GET)
+    public void item() {}
+}`;
+    const [ctrl] = springControllers(controller + OPEN_API);
+    expect(ctrl!.endpoints.map((e) => `${e.httpMethod} ${e.paths[0]}`)).toEqual(["GET /api/items/{id}"]);
+  });
+
+  it("ignores annotations that are not composed from @RequestMapping", () => {
+    const [ctrl] = springControllers(`
+public @interface Marker {}
+@RestController
+@RequestMapping("/api")
+class MarkerController {
+    @Marker
+    public void notRouted() {}
+}`);
+    expect(ctrl!.endpoints).toEqual([]);
   });
 });
 

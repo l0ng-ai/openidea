@@ -288,10 +288,17 @@ describe("Python f-string and t-string conversion", () => {
     [`x = (\n    t"a"¦\n    t"b"\n)\n`],
     [`x = (\n    f"a"  # one\n    f"b"¦\n)\n`],
     [`x = (\n    t"a"  # one\n    t"b"¦\n)\n`],
+    [`x = (\n    f"a"  # )\n    f"b"¦\n)\n`],
+    [`x = (\n    ")"\n    f"a"¦\n)\n`],
     [`x = f"a" \\\n    f"b"¦\n`],
     [`x = t"a" \\\n    t"b"¦\n`],
   ])("refuses implicit concatenation %j", async (marked) => {
     expect(await converted(marked)).toBeNull();
+  });
+
+  it("ignores brackets inside strings and comments in the lookback window", async () => {
+    expect(await converted(`x = (\n    "("\n    f"a"\n)\nf"b"¦\n`)).toBe(`x = (\n    "("\n    f"a"\n)\nt"b"\n`);
+    expect(await converted(`x = (\n    f"a"  # (\n)\nf"b"¦\n`)).toBe(`x = (\n    f"a"  # (\n)\nt"b"\n`);
   });
 
   it.each([
@@ -412,6 +419,56 @@ describe("Python f-string and t-string conversion", () => {
     expect(await converted(`x = f"b"¦\n`)).toBe(`x = t"b"\n`);
     expect(ipc.sdkPythonInterpreter).toHaveBeenCalledTimes(1);
     expect(ipc.sdkPythonInterpreter).toHaveBeenCalledWith("/opt/python3.14");
+  });
+
+  it("caches the effective interpreter lookup and forgets it on clear or project change", async () => {
+    noPyproject();
+    useInterpreter("3.14", "/opt/python3.14");
+    expect(await converted(`x = f"a"¦\n`)).toBe(`x = t"a"\n`);
+    expect(await converted(`x = f"b"¦\n`)).toBe(`x = t"b"\n`);
+    expect(ipc.sdkPythonEffective).toHaveBeenCalledTimes(1);
+    expect(ipc.sdkPythonEffective).toHaveBeenCalledWith("/p/m.py");
+
+    clearTemplateStringCache();
+    expect(await converted(`x = f"a"¦\n`)).toBe(`x = t"a"\n`);
+    expect(ipc.sdkPythonEffective).toHaveBeenCalledTimes(2);
+
+    useProject.setState({ project: { root: "/q" } } as never);
+    expect(await converted(`x = t"a"¦\n`)).toBe(`x = f"a"\n`);
+    expect(ipc.sdkPythonEffective).toHaveBeenCalledTimes(3);
+  });
+
+  it("remembers a failed effective interpreter lookup for the file", async () => {
+    noPyproject();
+    ipc.sdkPythonEffective.mockRejectedValue(new Error("no interpreter"));
+    expect(await converted(`x = t"a"¦\n`)).toBeNull();
+    expect(await converted(`x = f"a"¦\n`)).toBeNull();
+    expect(ipc.sdkPythonEffective).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads requires-python from the file's workspace member and caches it per member", async () => {
+    useProject.setState({
+      project: {
+        root: "/ws",
+        workspace: { version: 1, name: "ws", projects: ["/ws", "/ws/py314", "/ws/py312"] },
+      },
+    } as never);
+    files.readFileLines.mockImplementation(async (path: string) => {
+      if (path === "/ws/pyproject.toml") return ['requires-python = ">=3.12"'];
+      if (path === "/ws/py314/pyproject.toml") return ['requires-python = ">=3.14"'];
+      if (path === "/ws/py312/pyproject.toml") return ['requires-python = ">=3.12"'];
+      return null;
+    });
+    // The workspace root allows only 3.12; the member allows 3.14, so t-strings are offered.
+    expect(await converted(`x = f"a"¦\n`, { path: "/ws/py314/a.py" })).toBe(`x = t"a"\n`);
+    expect(await converted(`x = f"b"¦\n`, { path: "/ws/py314/b.py" })).toBe(`x = t"b"\n`);
+    expect(files.readFileLines.mock.calls.filter(([p]) => p === "/ws/py314/pyproject.toml")).toHaveLength(1);
+    expect(files.readFileLines).not.toHaveBeenCalledWith("/ws/pyproject.toml");
+    // A member that allows only 3.12 refuses the conversion without asking the interpreter.
+    expect(await converted(`x = f"a"¦\n`, { path: "/ws/py312/a.py" })).toBeNull();
+    expect(await converted(`x = t"a"¦\n`, { path: "/ws/py312/b.py" })).toBeNull();
+    expect(files.readFileLines.mock.calls.filter(([p]) => p === "/ws/py312/pyproject.toml")).toHaveLength(1);
+    expect(ipc.sdkPythonEffective).not.toHaveBeenCalled();
   });
 
   it("returns nothing once the request is aborted", async () => {

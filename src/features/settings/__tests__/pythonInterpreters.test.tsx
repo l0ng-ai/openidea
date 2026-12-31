@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   createVenv: vi.fn(),
   effective: vi.fn(),
   packages: vi.fn(),
+  pip: vi.fn(),
   confirm: vi.fn(),
   globalSettings: vi.fn(),
   settingsSet: vi.fn(),
@@ -32,6 +33,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       sdkPythonCreateVenv: mocks.createVenv,
       sdkPythonEffective: mocks.effective,
       sdkPythonPackages: mocks.packages,
+      sdkPythonPip: mocks.pip,
       sdkPythonHatchEnvs: vi.fn(async () => ({ status: "ok", data: [] })),
       sdkPythonSysPath: mocks.sysPath,
       sdkPythonUserPathProblems: mocks.pathProblems,
@@ -123,6 +125,32 @@ afterEach(() => {
 });
 
 describe("Python dependencies page", () => {
+  it("searches visible packages from the table without filtering or uninstalling them", async () => {
+    const base = settings();
+    useProject.setState({ settings: base, project: { root: "/project", name: "backend" } as ProjectInfo });
+    useSettingsDialog.setState({ base, globalBase: base, staged: {}, query: "" });
+    mocks.packages.mockResolvedValue(ok(["attrs", "pytest", "pytest-cov"].map((name) => ({ name, version: "1" }))));
+    render(
+      <PageContext.Provider value={PYTHON_DEPENDENCIES_CONTEXT}>
+        <PythonInterpreterPage />
+      </PageContext.Provider>,
+    );
+    const first = (await screen.findByText("attrs")).closest("tr")!;
+    const rows = within(screen.getByRole("table", { name: "Installed packages" })).getAllByRole("row");
+    first.focus();
+    for (const key of "py") fireEvent.keyDown(document.activeElement!, { key });
+    expect(document.activeElement).toBe(rows[2]);
+    fireEvent.keyDown(rows[2]!, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(rows[3]);
+    fireEvent.keyDown(rows[3]!, { key: "Backspace" });
+    expect(screen.getByRole("status").textContent).toBe("p");
+    fireEvent.keyDown(rows[3]!, { key: "Escape" });
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(rows[3]?.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("textbox", { name: "Search packages" })).toHaveProperty("value", "");
+    expect(mocks.pip).not.toHaveBeenCalled();
+  });
+
   it("opens the add dialog when the page is opened to add an interpreter", async () => {
     const base = settings();
     useProject.setState({ settings: base, project: { root: "/project", name: "backend" } as ProjectInfo });

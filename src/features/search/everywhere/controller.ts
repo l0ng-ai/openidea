@@ -22,6 +22,7 @@ import type {
   EndpointEntry,
   SettingsSearchEntry,
 } from "@/workbench/contributions";
+import { isAbsolutePath } from "@/platform/paths";
 import { isClassFile } from "@/platform/classFiles";
 import { layoutAlternative } from "@/platform/keyboardLayout";
 import { archiveDiskPath } from "@/platform/fileManager";
@@ -60,6 +61,8 @@ export interface SeDeps {
   findFiles(query: string, limit: number): Promise<FileMatch[]>;
   /** Directories by name or path (`relPath` ending in `/`), listed with the files. */
   findDirs?(query: string, limit: number): Promise<FileMatch[]>;
+  /** The file an absolute or `~/` path names, in the project or not. */
+  fileAt?(path: string): Promise<string | null>;
   /** Files of the External Libraries, archives and folders, for "Include non-project items". */
   findLibraryFiles?(query: string, limit: number): Promise<FileMatch[]>;
   /** Files outside the project index listed with its matches (Scratches). */
@@ -440,6 +443,11 @@ export class SeController {
           }
           const bare = matches.length ? null : withoutWildcards(text, this.deps.root());
           if (bare !== null && this.isLive(id, gen)) matches = await withLibraries(bare, await search(bare));
+          if (this.deps.fileAt && (isAbsolutePath(text) || text.startsWith("~/")) && this.isLive(id, gen)) {
+            const path = await this.deps.fileAt(text).catch(() => null);
+            if (path && (!keep || keep(path)) && !matches.some((e) => e.m.path === path))
+              matches = [{ m: { path, relPath: path, score: 0, indices: [] }, folder: false }, ...matches];
+          }
           show(matches, false);
           break;
         }

@@ -11,6 +11,16 @@ use specta::Type;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// Identifies the exact version the user can choose to overwrite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentConflict {
+    pub server: String,
+    pub path: crate::IpcPath,
+    pub remote_path: String,
+    pub version: String,
+}
+
 /// The file-parsing pass that the user can pause or resume.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Type)]
 pub struct IndexScan {
@@ -100,6 +110,9 @@ pub enum McpUiRequest {
     /// Removes breakpoints from the window's own list. With no path, removes every line
     /// breakpoint; with a path but no line, removes all of that file's breakpoints.
     RemoveBreakpoints { path: Option<String>, line: Option<u32> },
+    /// Shows an edit an agent wants to make in the diff viewer, with Accept and Reject. The agent
+    /// writes the file itself. `old_text` is `None` for a new file.
+    ReviewEdit { path: crate::IpcPath, old_text: Option<String>, new_text: String },
     /// Flushes the editor's pending breakpoint syncs before an agent reads the backend list.
     FlushBreakpoints,
 }
@@ -409,6 +422,9 @@ pub enum IdeEvent {
     Debug {
         session: DebugSessionId,
         event: DebugEvent,
+    },
+    DeploymentConflicts {
+        conflicts: Vec<DeploymentConflict>,
     },
     Notify {
         level: NotifyLevel,

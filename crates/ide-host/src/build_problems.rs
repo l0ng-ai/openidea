@@ -108,6 +108,29 @@ impl ReportedFiles {
         self.0.lock().keys().cloned().collect()
     }
 
+    /// Clears the problems of the files under `roots`.
+    pub(crate) fn clear_under(&self, roots: &[PathBuf], source: &str, sink: &SharedSink) {
+        self.clear_where(|path| roots.iter().any(|root| path.starts_with(root)), source, sink);
+    }
+
+    /// Clears the problems of the files `stale` picks.
+    pub(crate) fn clear_where(&self, stale: impl Fn(&Path) -> bool, source: &str, sink: &SharedSink) {
+        self.clear_matching(|path, _| stale(path), source, sink);
+    }
+
+    /// Clears the problems of the files `stale` picks, given each file's path and whether its
+    /// problems hold when the file is not compiled again (warnings from a clean build do; errors
+    /// do not).
+    pub(crate) fn clear_matching(&self, stale: impl Fn(&Path, bool) -> bool, source: &str, sink: &SharedSink) {
+        self.0.lock().retain(|path, holds| {
+            let clears = stale(path, *holds);
+            if clears {
+                emit(sink, source, path, Vec::new());
+            }
+            !clears
+        });
+    }
+
     /// Clears the problems of every file except those in `unchanged` that still hold, and returns
     /// these.
     pub(crate) fn clear_except(&self, unchanged: &HashSet<PathBuf>, source: &str, sink: &SharedSink) -> Vec<PathBuf> {
@@ -150,8 +173,21 @@ mod tests {
         };
         assert_eq!(cleared(&[&a, &b, &c]), [b, c]);
         assert_eq!(cleared(&[&a]), Vec::<PathBuf>::new());
-        assert_eq!(cleared(&[]), [a]);
+        assert_eq!(cleared(&[]), std::slice::from_ref(&a));
         assert_eq!(cleared(&[]), Vec::<PathBuf>::new());
+
+        files.insert(a.clone(), true);
+        files.insert("/q/D.java".into(), true);
+        files.clear_under(&["/p".into()], "build", &sink);
+        assert_eq!(*events.lock(), [a]);
+        assert_eq!(files.paths(), [PathBuf::from("/q/D.java")]);
+
+        events.lock().clear();
+        let err = PathBuf::from("/q/E.java");
+        files.insert(err.clone(), false);
+        files.clear_matching(|path, holds| !holds && path.starts_with("/q"), "build", &sink);
+        assert_eq!(*events.lock(), [err]);
+        assert_eq!(files.paths(), [PathBuf::from("/q/D.java")]);
     }
 
     #[test]

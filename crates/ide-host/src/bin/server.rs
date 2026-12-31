@@ -212,6 +212,8 @@ fn main() {
     let args: Vec<String> = raw_args.into_iter().skip(1).collect();
     if args.iter().any(|a| a == "--version") {
         println!("openidea-server {} (protocol {})", env!("CARGO_PKG_VERSION"), rpc::PROTOCOL_VERSION);
+        // The build id line `openidea --cli --version` prints, so both report the same build.
+        println!("Build #{}", option_env!("OPENIDEA_BUILD").unwrap_or("dev"));
         return;
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -1011,6 +1013,7 @@ async fn run_devices_cli(base: &std::path::Path, args: &[String]) -> i32 {
 fn start_mcp(host: &Arc<Host>, base: &std::path::Path) {
     host.mcp.set_stdio_link(base.join("bin").join("openidea-server"));
     host.mcp_background.serve_none();
+    host.claude_ide.enable(host);
     host.mcp.apply(host);
 }
 

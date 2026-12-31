@@ -33,7 +33,7 @@ import {
   type SelectOption,
 } from "@/ui";
 import { parseSourceUrl, sourceLabel, splitTarget } from "./model";
-import { nodeTarget, schemaObjectOf, tableOf, type DbNode } from "./nodes";
+import { columnIcon, nodeTarget, schemaObjectOf, tableOf, type DbNode } from "./nodes";
 import {
   alterTableSql,
   canAlterColumn,
@@ -87,6 +87,7 @@ import {
   dropDatabases,
   dropObjects,
   renameDatabase,
+  forgetTableElements,
   loadDetails,
   loadGrants,
   loadSchemas,
@@ -133,6 +134,7 @@ const driverOf = (id: string): DbDriver => sourceById(id)?.driver ?? "sqlite";
 
 const KIND_LABEL: Record<DbObjectRef["kind"], string> = {
   table: "table",
+  foreignTable: "foreign table",
   view: "view",
   materializedView: "materialized view",
   column: "column",
@@ -254,6 +256,8 @@ function batchDropLead(objects: readonly DbObjectRef[]): string {
   const kind = objects[0]!.kind;
   if (objects.some((object) => object.kind !== kind)) return tx`Drop ${count} objects:`;
   switch (kind) {
+    case "foreignTable":
+      return tx`Drop ${count} foreign tables:`;
     case "view":
       return tx`Drop ${count} views:`;
     case "materializedView":
@@ -921,7 +925,7 @@ function ModifyTableForm({
   const { busy, runAndClose, failureOf } = useRunner();
   const comments = commentsSupported(driver);
   const [comment, setComment] = useState(details?.comment ?? "");
-  const support = keySupport(driver);
+  const support = keySupport(driver, details?.foreignTable);
   const pkIndex = details?.indexes.find((i) => i.key === "primary")?.name;
   const [properties, setProperties] = useState<TableProperties>(() => tablePropertiesOf(details));
 
@@ -940,7 +944,7 @@ function ModifyTableForm({
       table,
       name,
       columns,
-      { original: details?.comment ?? "", value: comment },
+      { original: details?.comment ?? "", value: comment, foreignTable: details?.foreignTable },
       { primaryKeyName: pkIndex, indexes, foreignKeys, checks },
       { original: tablePropertiesOf(details), value: properties },
     );
@@ -1133,6 +1137,8 @@ function ModifyTableForm({
               // The tree and the next Modify Table show the table as it now is.
               const final = name.trim();
               void loadDetails(id, schema, final);
+              // The tree is not read again after SQL Server's `sp_rename`, as it is after other statements.
+              forgetTableElements(id, schema);
               if (final !== table) void loadTables(id, schema);
             }),
         },
@@ -1252,7 +1258,14 @@ function ModifyTableForm({
                         data-dropped={c.dropped || undefined}
                         onMouseDown={() => setSelected({ group: "column", key: c.key })}
                       >
-                        <Icon name={c.primaryKey ? "db-column-key" : "db-column"} size={16} />
+                        <Icon
+                          name={columnIcon({
+                            primaryKey: c.primaryKey,
+                            // ClickHouse has it in the type, and no Not null check box here.
+                            nullable: driver === "clickhouse" || !c.notNull,
+                          })}
+                          size={16}
+                        />
                         <span className={styles.nodeLabel}>{c.name || "<unnamed>"}</span>
                         <span className={styles.treeType}>{c.dataType}</span>
                       </div>

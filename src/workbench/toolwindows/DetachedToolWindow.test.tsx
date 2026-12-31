@@ -1,4 +1,7 @@
 import { act, render, waitFor } from "@testing-library/react";
+import { useLayoutEffect, useRef } from "react";
+import { EditorView } from "@codemirror/view";
+import { SplitGroup, SplitHandle, SplitPanel } from "@/ui/Splitter";
 import { afterEach, expect, it, vi } from "vitest";
 import { Window as NativeWindow } from "@tauri-apps/api/window";
 import { Webview } from "@tauri-apps/api/webview";
@@ -6,6 +9,12 @@ import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { ToolWindowSurface } from "./DetachedToolWindow";
 import { useToolWindowLayout } from "./store";
+
+// Tested on its own; it listens to the same native window.
+vi.mock("./detachedBounds", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./detachedBounds")>()),
+  trackDetachedBounds: () => () => {},
+}));
 
 vi.mock("@/platform/auxWindow", () => ({ windowLabel: () => "main" }));
 
@@ -195,4 +204,54 @@ it("docks back when the opened window shows an unreadable page", async () => {
   await waitFor(() => expect(useToolWindowLayout.getState().viewModes.project).toBeUndefined());
   expect(child.close).toHaveBeenCalled();
   view.unmount();
+});
+
+it("moves the panel's editors and splits to the window's document, and back when docked (#15278)", async () => {
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  const child = frame.contentWindow! as Window & typeof globalThis;
+  child.ResizeObserver = window.ResizeObserver;
+  child.document.body.innerHTML = '<main id="tool-window"></main>';
+  vi.spyOn(window, "open").mockReturnValue(child);
+  vi.spyOn(child, "close").mockImplementation(() => {});
+  vi.spyOn(NativeWindow, "getByLabel").mockResolvedValue(null);
+  vi.spyOn(Webview, "getByLabel").mockResolvedValue(null);
+  const listen = vi.spyOn(child.document, "addEventListener");
+  const unlisten = vi.spyOn(child.document, "removeEventListener");
+  const moves = (calls: unknown[][]) => calls.filter(([type]) => type === "pointermove").length;
+  const dragListeners = () => moves(listen.mock.calls) - moves(unlisten.mock.calls);
+
+  let editor!: EditorView;
+  function Editor() {
+    const host = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+      editor = new EditorView({ doc: "message", parent: host.current! });
+      return () => editor.destroy();
+    }, []);
+    return <div ref={host} />;
+  }
+  const panel = (mode?: "window") => (
+    <ToolWindowSurface id="commit" title="Commit" mode={mode}>
+      <SplitGroup id="commit-split">
+        <SplitPanel id="changes">
+          <Editor />
+        </SplitPanel>
+        <SplitHandle />
+        <SplitPanel id="diff" />
+      </SplitGroup>
+    </ToolWindowSurface>
+  );
+  const view = render(panel());
+  const first = editor;
+  expect(editor.root).toBe(document);
+
+  view.rerender(panel("window"));
+  await waitFor(() => expect(editor.root).toBe(child.document));
+  expect(dragListeners()).toBe(1);
+
+  view.rerender(panel());
+  await waitFor(() => expect(editor.root).toBe(document));
+  expect(dragListeners()).toBe(0);
+  expect(editor).toBe(first);
+  view.unmount();
+  frame.remove();
 });

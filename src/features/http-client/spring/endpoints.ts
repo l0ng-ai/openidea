@@ -22,6 +22,7 @@ export interface QueryParam {
 }
 
 export interface Endpoint {
+  framework: "Spring" | "JAX-RS" | "Micronaut";
   className: string;
   methodName: string;
   /** Offset of the method name (gutter line). */
@@ -97,6 +98,143 @@ const MEDIA_TYPES: Record<string, string> = {
 /** The value of constant `name` of another class (`qualifier`, or an inherited / statically imported one when absent). */
 export type ExternalConstant = (qualifier: string | undefined, name: string) => string | null;
 
+/** RequestMapping attributes a composed route annotation may forward. */
+const REQUEST_MAPPING_ATTRIBUTES = new Set([
+  "name",
+  "value",
+  "path",
+  "method",
+  "params",
+  "headers",
+  "consumes",
+  "produces",
+]);
+
+/** What a custom annotation composed from `@RequestMapping` / `@GetMapping` says. */
+export interface ComposedMapping {
+  /** The meta annotation's simple name (`RequestMapping`, `GetMapping`, …). */
+  name: string;
+  /** HTTP method fixed by a shortcut meta annotation, else null. */
+  method: string | null;
+  /** Custom annotation attribute name → RequestMapping attribute name. */
+  attributes: ReadonlyMap<string, string>;
+  /** Defaults of mapped attributes, evaluated from the annotation declaration. */
+  defaults: ReadonlyMap<string, readonly string[]>;
+}
+
+/** Resolves a custom annotation's composition from its declaration, whether in source or a jar. */
+export type MetaResolver = (file: SourceFile, annotation: Annotation) => ComposedMapping | null;
+
+/** Simple class name of a class literal (`RequestMapping.class` → `RequestMapping`). */
+function classLiteralSimple(expr: Expr | undefined): string | null {
+  if (!expr?.length) return null;
+  const ids = expr.filter((t) => t.kind === "id" && t.text !== "class").map((t) => t.text);
+  const simple = ids[ids.length - 1];
+  if (!simple) return null;
+  if (expr.some((t) => t.kind !== "id" && !(t.kind === "p" && t.text === "."))) return null;
+  return simple;
+}
+
+/** `@AliasFor` arguments: target annotation simple name and aliased attribute. */
+function aliasFor(annotation: Annotation, c: Constants): { target: string | null; attribute: string | null } {
+  const target = classLiteralSimple(annotation.args.get("annotation"));
+  const attribute = c.string(annotation.args.get("attribute")) ?? c.string(annotation.args.get("value"));
+  return { target, attribute };
+}
+
+/**
+ * Reads an annotation declaration's `@RequestMapping` meta-annotation and its `@AliasFor`
+ * attribute mappings, including defaults (`method() default RequestMethod.POST`).
+ */
+export function composedMapping(cls: ClassDecl, c: Constants): ComposedMapping | null {
+  const meta = cls.annotations.find((a) => a.name === "RequestMapping" || a.name in SHORTCUTS);
+  if (!meta) return null;
+  const name = meta.name;
+  const direct = new Map<string, string>();
+  const intra = new Map<string, string>();
+  const canonical = new Map<string, string>();
+  for (const member of cls.methods) {
+    const alias = member.annotations.find((a) => a.name === "AliasFor");
+    if (!alias) {
+      if (REQUEST_MAPPING_ATTRIBUTES.has(member.name)) canonical.set(member.name, member.name);
+      continue;
+    }
+    const info = aliasFor(alias, c);
+    const attribute = info.attribute || member.name;
+    if (info.target && (info.target === name || info.target === "RequestMapping")) {
+      direct.set(member.name, attribute);
+    } else if (!info.target || info.target === "AliasFor" || info.target === "Annotation") {
+      intra.set(member.name, attribute);
+    } else {
+      continue;
+    }
+  }
+  for (const member of cls.methods) {
+    let attr = direct.get(member.name);
+    if (!attr && intra.has(member.name)) {
+      const seen = new Set([member.name]);
+      let next: string | undefined = intra.get(member.name);
+      while (next && !seen.has(next)) {
+        seen.add(next);
+        attr = direct.get(next);
+        if (attr) break;
+        next = intra.get(next);
+      }
+    }
+    if (!attr && REQUEST_MAPPING_ATTRIBUTES.has(member.name)) attr = member.name;
+    if (attr && REQUEST_MAPPING_ATTRIBUTES.has(attr)) canonical.set(member.name, attr);
+  }
+  const attributes = new Map<string, string>();
+  for (const [source, target] of canonical) attributes.set(source, target);
+  const defaults = new Map<string, readonly string[]>();
+  const metaMethod = meta.args.get("method");
+  if (metaMethod) {
+    const values = c.strings(metaMethod, true);
+    if (values.length) defaults.set("method", values);
+  }
+  for (const member of cls.methods) {
+    const target = canonical.get(member.name);
+    const expr = member.defaultValue;
+    if (!target || !expr || defaults.has(target)) continue;
+    const values = target === "method" ? c.strings(expr, true) : c.strings(expr);
+    if (values.length) defaults.set(target, values);
+    else if (expr[0]?.kind === "p" && (expr[0].text === "{" || expr[0].text === "[")) defaults.set(target, []);
+  }
+  return { name, method: SHORTCUTS[name] ?? null, attributes, defaults };
+}
+
+function valuesExpr(values: readonly string[]): Expr | null {
+  if (!values.length) return null;
+  if (values.length === 1) return [literal(values[0]!)];
+  return [punct("{"), ...values.flatMap((v, i) => (i ? [punct(","), literal(v)] : [literal(v)])), punct("}")];
+}
+
+function composedUsage(ann: Annotation, meta: ComposedMapping): Annotation {
+  const args = new Map<string, Expr>();
+  for (const [key, expr] of ann.args) {
+    const target = meta.attributes.get(key);
+    if (target && REQUEST_MAPPING_ATTRIBUTES.has(target) && !args.has(target)) args.set(target, expr);
+  }
+  for (const [target, values] of meta.defaults) {
+    if (args.has(target)) continue;
+    const expr = valuesExpr(values);
+    if (expr) args.set(target, expr);
+  }
+  return { name: meta.name, args };
+}
+
+function ownMetaResolver(file: SourceFile, c: Constants): MetaResolver {
+  const declarations = new Map(
+    allClasses(file)
+      .filter((cls) => cls.isAnnotation)
+      .map((cls) => [cls.name, cls]),
+  );
+  return (_file, ann) => {
+    const cls = declarations.get(ann.name);
+    return cls ? composedMapping(cls, c) : null;
+  };
+}
+
 /** Evaluates string-valued annotation arguments within one file. */
 export class Constants {
   private readonly fields = new Map<string, Expr>();
@@ -166,10 +304,7 @@ export class Constants {
       if (v != null) return v;
     }
     const init = this.fields.get(last);
-    if (init && !seen.has(last)) {
-      seen.add(last);
-      return this.value(init, enums, seen);
-    }
+    if (init && !seen.has(last)) return this.value(init, enums, new Set([...seen, last]));
     if (!qualifier && !enums) {
       const v = this.external?.(undefined, last);
       if (v != null) return v;
@@ -219,10 +354,16 @@ function splitPlus(expr: Expr): Expr[] {
   return parts;
 }
 
-function mapping(annotations: Annotation[]): { ann: Annotation; method: string | null } | null {
+function mapping(
+  annotations: Annotation[],
+  file: SourceFile,
+  meta?: MetaResolver,
+): { ann: Annotation; method: string | null } | null {
   for (const ann of annotations) {
     if (SHORTCUTS[ann.name]) return { ann, method: SHORTCUTS[ann.name]! };
     if (ann.name === "RequestMapping") return { ann, method: null };
+    const composed = meta?.(file, ann);
+    if (composed) return { ann: composedUsage(ann, composed), method: composed.method };
   }
   return null;
 }
@@ -255,23 +396,30 @@ function annotation(p: Param, name: string): Annotation | undefined {
   return p.annotations.find((a) => a.name === name);
 }
 
-/** Map-typed `@RequestParam` / `@RequestHeader` collect all of them: nothing to generate. */
+/** Unnamed `@RequestParam` maps and `@RequestHeader` maps collect all values. */
 const isMap = (type: string) =>
   /^(java\.util\.)?(Map|MultiValueMap|HttpHeaders|LinkedMultiValueMap|HashMap)\b/.test(type);
 
 /** Only `!name` requires absence. Any "!" or "=" after the first "=" belongs to the value. */
-function condition(cond: string): { name?: string; value?: string; absent?: boolean } {
+function condition(cond: string): { name: string; value?: string; negated?: boolean } {
   const at = cond.indexOf("=");
   if (at < 0) {
     const name = cond.trim();
-    return name.startsWith("!") ? { name: name.slice(1), absent: true } : { name };
+    return name.startsWith("!") ? { name: name.slice(1), negated: true } : { name };
   }
   const name = cond.slice(0, at).trim();
-  return name.endsWith("!") ? {} : { name, value: cond.slice(at + 1).trim() };
+  const value = cond.slice(at + 1).trim();
+  return name.endsWith("!") ? { name: name.slice(0, -1).trimEnd(), value, negated: true } : { name, value };
 }
 
-function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Constants): Endpoint | null {
-  const m = mapping(method.annotations);
+function endpoint(
+  cls: ClassDecl,
+  method: ClassDecl["methods"][number],
+  c: Constants,
+  file: SourceFile,
+  meta: MetaResolver,
+): Endpoint | null {
+  const m = mapping(method.annotations, file, meta);
   if (!m) return null;
   const classMapping = cls.annotations.find((a) => a.name === "RequestMapping");
   const httpMethod =
@@ -290,34 +438,38 @@ function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Const
   for (const p of method.params) {
     const rp = annotation(p, "RequestParam");
     const rh = annotation(p, "RequestHeader");
-    if (rp && !isMap(p.type)) {
-      const name = c.string(rp.args.get("value")) || c.string(rp.args.get("name")) || p.name;
-      query.push({ name, value: c.string(rp.args.get("defaultValue")) });
+    if (rp) {
+      const name = c.string(rp.args.get("value")) || c.string(rp.args.get("name"));
+      if (isMap(p.type) && !name?.trim()) continue;
+      query.push({ name: name || p.name, value: c.string(rp.args.get("defaultValue")) });
     } else if (rh && !isMap(p.type)) {
       const name = c.string(rh.args.get("value")) || c.string(rh.args.get("name")) || p.name;
       headers.push({ name, value: c.string(rh.args.get("defaultValue")) ?? `{{${name}}}` });
     } else if (annotation(p, "RequestBody")) bodyType = p.type || "Object";
   }
-  // Spring checks mapping conditions before it binds arguments or applies their defaults.
-  for (const cond of [...c.strings(classMapping?.args.get("params")), ...c.strings(m.ann.args.get("params"))]) {
-    const { name, value, absent } = condition(cond);
+  // Spring matches the incoming request before applying defaults. Drop forbidden defaults
+  // first so a separate presence condition can still supply a placeholder.
+  const conditions = (key: string) => {
+    const all = [...c.strings(classMapping?.args.get(key)), ...c.strings(m.ann.args.get(key))].map(condition);
+    return [...all.filter((item) => item.negated), ...all.filter((item) => !item.negated)];
+  };
+  for (const { name, value, negated } of conditions("params")) {
     if (!name) continue;
-    if (absent) {
-      query = query.filter((q) => q.name !== name);
+    if (negated) {
+      query = query.filter((q) => q.name !== name || (value !== undefined && q.value !== value));
       continue;
     }
     const param = query.find((q) => q.name === name);
     if (!param) query.push({ name, value: value ?? null });
     else if (value !== undefined) param.value = value;
   }
-  for (const cond of [...c.strings(classMapping?.args.get("headers")), ...c.strings(m.ann.args.get("headers"))]) {
-    const { name, value, absent } = condition(cond);
+  for (const { name, value, negated } of conditions("headers")) {
     if (!name) continue;
     const key = name.toLowerCase();
     // Spring handles media types separately and ignores their name-only conditions.
     if (value === undefined && (key === "accept" || key === "content-type")) continue;
-    if (absent) {
-      headers = headers.filter((h) => h.name.toLowerCase() !== key);
+    if (negated) {
+      headers = headers.filter((h) => h.name.toLowerCase() !== key || (value !== undefined && h.value !== value));
       continue;
     }
     const header = headers.find((h) => h.name.toLowerCase() === key);
@@ -327,6 +479,7 @@ function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Const
   const first = (key: string) =>
     c.string(m.ann.args.get(key)) ?? (classMapping && c.string(classMapping.args.get(key))) ?? null;
   return {
+    framework: "Spring",
     className: cls.name,
     methodName: method.name,
     offset: method.nameStart,
@@ -350,13 +503,17 @@ export type MappedInterfaces = ReadonlyMap<string, { cls: ClassDecl; constants: 
 export function mappedInterfaces(
   files: readonly SourceFile[],
   external?: (file: SourceFile) => ExternalConstant,
+  metaResolver?: MetaResolver,
 ): Map<string, { cls: ClassDecl; constants: Constants }> {
   const out = new Map<string, { cls: ClassDecl; constants: Constants }>();
   for (const file of files) {
     let constants: Constants | undefined;
-    for (const cls of allClasses(file))
-      if (cls.kind === "interface" && cls.methods.some((m) => mapping(m.annotations)))
-        out.set(cls.name, { cls, constants: (constants ??= new Constants(file, external?.(file))) });
+    for (const cls of allClasses(file)) {
+      if (cls.kind !== "interface" || cls.isAnnotation) continue;
+      const own = (constants ??= new Constants(file, external?.(file)));
+      const meta = metaResolver ?? ownMetaResolver(file, own);
+      if (cls.methods.some((m) => mapping(m.annotations, file, meta))) out.set(cls.name, { cls, constants: own });
+    }
   }
   return out;
 }
@@ -399,13 +556,15 @@ function inherited(
   cls: ClassDecl,
   method: ClassDecl["methods"][number],
   interfaces: MappedInterfaces,
+  file: SourceFile,
+  meta: MetaResolver,
 ): { cls: ClassDecl; method: ClassDecl["methods"][number] } | null {
-  if (mapping(method.annotations)) return null;
+  if (mapping(method.annotations, file, meta)) return null;
   for (const type of cls.supertypes ?? []) {
     const entry = interfaces.get(simpleName(type));
     const iface = entry?.cls;
     const declared = iface?.methods.find(
-      (m) => m.name === method.name && m.params.length === method.params.length && mapping(m.annotations),
+      (m) => m.name === method.name && m.params.length === method.params.length && mapping(m.annotations, file, meta),
     );
     if (!entry || !iface || !declared) continue;
     const own = cls.annotations.some((a) => a.name === "RequestMapping");
@@ -425,15 +584,17 @@ export function controllersOf(
   file: SourceFile,
   external?: ExternalConstant,
   interfaces: MappedInterfaces = new Map(),
+  metaResolver?: MetaResolver,
 ): Controller[] {
   const constants = new Constants(file, external);
+  const meta = metaResolver ?? ownMetaResolver(file, constants);
   const out: Controller[] = [];
   for (const cls of allClasses(file)) {
     if (!cls.annotations.some((a) => CONTROLLER.has(a.name))) continue;
     const endpoints = cls.methods
       .map((m) => {
-        const from = interfaces.size ? inherited(cls, m, interfaces) : null;
-        return from ? endpoint(from.cls, from.method, constants) : endpoint(cls, m, constants);
+        const from = interfaces.size ? inherited(cls, m, interfaces, file, meta) : null;
+        return from ? endpoint(from.cls, from.method, constants, file, meta) : endpoint(cls, m, constants, file, meta);
       })
       .filter((e): e is Endpoint => !!e);
     const classMapping = cls.annotations.find((a) => a.name === "RequestMapping");

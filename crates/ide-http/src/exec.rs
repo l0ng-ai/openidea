@@ -18,12 +18,14 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncWriteExt, BufWriter};
 
-/// Bodies above this are cut (the full size is still reported).
+/// Bodies above this are cut in the viewer. The rest is still read so history can keep it and
+/// `>>` / `>>!` can write it, until [`MAX_RAW_HISTORY_BODY`] when there is no redirect.
 pub const MAX_BODY: usize = 16 * 1024 * 1024;
 
 /// Maximum size of an ad-hoc raw response body kept alongside history (`<id>.bin`) when no
 /// explicit `>>` / `>>!` redirect was written. Explicit redirects write straight to disk without
-/// this cap.
+/// this cap. Without a redirect, reading stops once the body passes this size: nothing further
+/// is kept.
 pub const MAX_RAW_HISTORY_BODY: usize = 256 * 1024 * 1024;
 /// Coalescing window for rapid body chunks so fast streams do not flood IPC while sparse SSE
 /// chunks still flush immediately.
@@ -56,6 +58,12 @@ pub struct PreparedRequest {
     pub body: Option<RequestBody>,
 }
 
+/// Without `# @timeout`, wait this long for the next bytes from the server.
+const DEFAULT_READ_IDLE: Duration = Duration::from_secs(60);
+
+#[cfg(test)]
+static READ_IDLE_OVERRIDE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// What the `# @…` tags above a request change in how it is sent.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RequestTags {
@@ -65,6 +73,68 @@ pub struct RequestTags {
     pub timeout: Option<Duration>,
     /// `# @connection-timeout`, instead of the client's 30 seconds.
     pub connection_timeout: Option<Duration>,
+}
+
+fn default_read_idle() -> Duration {
+    #[cfg(test)]
+    {
+        let ms = READ_IDLE_OVERRIDE_MS.load(std::sync::atomic::Ordering::SeqCst);
+        if ms > 0 {
+            return Duration::from_millis(ms);
+        }
+    }
+    DEFAULT_READ_IDLE
+}
+
+/// The slowest upload (bytes per second) the default wait for response headers leaves time for.
+const SLOWEST_UPLOAD: u64 = 16 * 1024;
+
+/// Wait until response headers arrive. It also covers sending the `uploaded` bytes of the body,
+/// which without `# @timeout` add the time they take over a slow connection.
+fn header_read_idle(tags: &RequestTags, uploaded: usize) -> Duration {
+    tags.timeout.unwrap_or_else(|| default_read_idle() + Duration::from_secs(uploaded as u64 / SLOWEST_UPLOAD))
+}
+
+fn no_data_message(timeout: Duration, tags: &RequestTags) -> String {
+    if tags.timeout.is_some() {
+        format!("no data from the server for {timeout:?} (@timeout)")
+    } else {
+        format!("no data from the server for {timeout:?}")
+    }
+}
+
+fn content_media_type(content_type: &str) -> &str {
+    content_type.split(';').next().unwrap_or(content_type).trim()
+}
+
+/// Event streams, WebSocket upgrades and gRPC can stay quiet; the default idle
+/// timeout does not apply to their bodies. `# @timeout` still does.
+fn quiet_stream(status: reqwest::StatusCode, headers: &reqwest::header::HeaderMap, content_type: Option<&str>) -> bool {
+    if status.as_u16() == 101 {
+        return true;
+    }
+    if headers.get_all(reqwest::header::UPGRADE).iter().any(|value| {
+        value.to_str().ok().is_some_and(|v| v.split(',').any(|part| part.trim().eq_ignore_ascii_case("websocket")))
+    }) {
+        return true;
+    }
+    let Some(content_type) = content_type else { return false };
+    let media = content_media_type(content_type);
+    media.eq_ignore_ascii_case("text/event-stream") || media.to_ascii_lowercase().starts_with("application/grpc")
+}
+
+/// Idle wait between body chunks. `None` when a quiet stream has no `# @timeout`.
+fn body_read_idle(
+    tags: &RequestTags,
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    content_type: Option<&str>,
+) -> Option<Duration> {
+    if tags.timeout.is_none() && quiet_stream(status, headers, content_type) {
+        None
+    } else {
+        Some(tags.timeout.unwrap_or_else(default_read_idle))
+    }
 }
 
 impl RequestTags {
@@ -136,8 +206,13 @@ pub struct HttpResponse {
     /// Body as text, in the encoding the response declares (UTF-8 when it declares none); `None`
     /// for binary bodies.
     pub body: Option<String>,
-    /// Size in bytes as received (after decompression).
+    /// Size in bytes as received (after decompression). When [`Self::size_at_least`] is set, this
+    /// is only how many bytes were read before stopping at [`MAX_RAW_HISTORY_BODY`].
     pub size: f64,
+    /// True when reading stopped at the history size cap and the response had no usable
+    /// `Content-Length`, so the full size is unknown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub size_at_least: bool,
     pub truncated: bool,
     /// File written by a `>>` / `>>!` response redirect directive, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -146,8 +221,8 @@ pub struct HttpResponse {
     /// the viewer can save binary or truncated responses without re-sending the request.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub raw_body_saved: bool,
-    /// True when the user stopped a streaming response after headers arrived; `body` holds what
-    /// had been received before stopping.
+    /// True when the user stopped the request after headers arrived; `body` holds what had been
+    /// received before stopping.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
     /// Request start → response headers.
@@ -810,15 +885,23 @@ pub(crate) fn check_sendable(req: &PreparedRequest) -> IdeResult<()> {
 /// `cancel` fires.
 async fn receive<T>(
     step: impl Future<Output = reqwest::Result<T>>,
-    timeout: Option<Duration>,
+    timeout: Duration,
+    tags: &RequestTags,
     cancel: &CancellationToken,
 ) -> IdeResult<T> {
     let failed = |message| IdeError::new(ide_core::error::ErrorKind::Io, message);
-    let timeout = timeout.unwrap_or(Duration::MAX);
     tokio::select! {
         r = step => r.map_err(|e| failed(describe(&e))),
-        () = tokio::time::sleep(timeout) => Err(failed(format!("no data from the server for {timeout:?} (@timeout)"))),
+        () = sleep_timeout(timeout) => Err(failed(no_data_message(timeout, tags))),
         () = cancel.cancelled() => Err(IdeError::cancelled()),
+    }
+}
+
+async fn sleep_timeout(timeout: Duration) {
+    if timeout == Duration::MAX {
+        std::future::pending::<()>().await;
+    } else {
+        tokio::time::sleep(timeout).await;
     }
 }
 
@@ -864,7 +947,8 @@ pub async fn execute(
 /// Like [`execute`], also writing the body where `sink` says. With `stream` (the request as sent
 /// and the receiver) it emits [`HttpStreamEvent::Head`] once response headers arrive and
 /// [`HttpStreamEvent::Chunk`] as body bytes arrive, and cancelling or a mid-body error after the
-/// headers preserves the partial response received so far instead of discarding it.
+/// headers preserves the partial response received so far instead of discarding it. Without a
+/// `>>` / `>>!` redirect, the body is not read past [`MAX_RAW_HISTORY_BODY`].
 pub(crate) async fn execute_with_sink(
     req: &PreparedRequest,
     cookies: &mut RequestCookies,
@@ -893,7 +977,8 @@ pub(crate) async fn execute_with_sink(
     let mut response;
     loop {
         let request = request_to(&client, &method, req, body, cookies, &original, &url)?;
-        response = receive(client.execute(request), tags.timeout, cancel).await?;
+        let uploaded = request.body().and_then(|body| body.as_bytes()).map_or(0, <[u8]>::len);
+        response = receive(client.execute(request), header_read_idle(tags, uploaded), tags, cancel).await?;
         cookies.receive(&url, response.headers());
         let status = response.status();
         if tags.no_redirect || redirects.len() >= MAX_REDIRECTS || !REDIRECT_STATUSES.contains(&status.as_u16()) {
@@ -932,6 +1017,9 @@ pub(crate) async fn execute_with_sink(
         .collect();
     let content_type =
         response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    // `None` when the length is unknown or the body is decoded (gzip and the like), so the
+    // header's compressed length is not used as the decompressed size.
+    let declared_size = response.content_length();
     let ct_class = classify_content_type(content_type.as_deref());
     let known_binary = ct_class == Some(false);
     let attachment = has_attachment_disposition(&headers);
@@ -982,8 +1070,10 @@ pub(crate) async fn execute_with_sink(
     let mut pending_dirty = false;
     let mut last_emit: Option<Instant> = None;
     let mut stopped = false;
+    let mut capped = false;
     let mut stream_error: Option<String> = None;
-    let mut chunk_deadline = next_deadline(tags.timeout);
+    let body_idle = body_read_idle(tags, status, response.headers(), content_type.as_deref());
+    let mut chunk_deadline = next_deadline(body_idle);
 
     // Known binary bodies are never kept for the viewer, so nothing of them is cut.
     let kept = |size: usize, len: usize| if known_binary { size } else { len };
@@ -1014,9 +1104,7 @@ pub(crate) async fn execute_with_sink(
         let chunk_res = tokio::select! {
             biased;
             () = cancel.cancelled() => {
-                if !streaming {
-                    return Err(IdeError::cancelled());
-                }
+                // Headers have arrived: keep what was received, streaming or not.
                 stopped = true;
                 break;
             }
@@ -1028,7 +1116,7 @@ pub(crate) async fn execute_with_sink(
                 continue;
             }
             () = sleep_until_opt(chunk_deadline), if chunk_deadline.is_some() => {
-                let message = format!("no data from the server for {:?} (@timeout)", tags.timeout.unwrap());
+                let message = no_data_message(body_idle.unwrap(), tags);
                 if !streaming {
                     return Err(IdeError::new(ide_core::error::ErrorKind::Io, message));
                 }
@@ -1048,7 +1136,7 @@ pub(crate) async fn execute_with_sink(
             Ok(None) => break,
             Ok(Some(chunk)) => chunk,
         };
-        chunk_deadline = next_deadline(tags.timeout);
+        chunk_deadline = next_deadline(body_idle);
         if chunk.is_empty() {
             continue;
         }
@@ -1132,6 +1220,11 @@ pub(crate) async fn execute_with_sink(
                 emit_chunk(emit, &mut pending_text, &mut pending_dirty, &mut last_emit, size, kept(size, bytes.len()));
             }
         }
+        // Past the history cap nothing is kept unless `>>` / `>>!` is writing the file.
+        if redirect_writer.is_none() && size > MAX_RAW_HISTORY_BODY {
+            capped = true;
+            break;
+        }
     }
 
     if let Some(emit) = on_event {
@@ -1189,6 +1282,14 @@ pub(crate) async fn execute_with_sink(
 
     let total = started.elapsed();
     let body = is_textual.then(|| charset::decode(content_type.as_deref(), &bytes));
+    let (reported_size, size_at_least) = if capped {
+        match declared_size {
+            Some(len) => (len as f64, false),
+            None => (size as f64, true),
+        }
+    } else {
+        (size as f64, false)
+    };
     Ok(StreamedResponse {
         response: HttpResponse {
             status: status.as_u16(),
@@ -1198,7 +1299,8 @@ pub(crate) async fn execute_with_sink(
             content_type,
             redirects,
             body,
-            size: size as f64,
+            size: reported_size,
+            size_at_least,
             truncated: is_textual && size > bytes.len(),
             saved_to,
             raw_body_saved,
@@ -1721,5 +1823,249 @@ mod tests {
         );
         assert!(head.to_ascii_lowercase().contains("\r\naccept: */*"), "{head}");
         assert_eq!(exchange.response.unwrap().status, 200);
+    }
+
+    struct IdleOverride {
+        _lock: parking_lot::MutexGuard<'static, ()>,
+    }
+
+    impl IdleOverride {
+        fn hold() -> Self {
+            static LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+            Self { _lock: LOCK.lock() }
+        }
+
+        fn millis(ms: u64) -> Self {
+            let held = Self::hold();
+            READ_IDLE_OVERRIDE_MS.store(ms, std::sync::atomic::Ordering::SeqCst);
+            held
+        }
+    }
+
+    impl Drop for IdleOverride {
+        fn drop(&mut self) {
+            READ_IDLE_OVERRIDE_MS.store(0, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    fn headers_of(pairs: &[(&str, &str)]) -> reqwest::header::HeaderMap {
+        let mut headers = reqwest::header::HeaderMap::new();
+        for (name, value) in pairs {
+            headers.append(
+                reqwest::header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                reqwest::header::HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn default_idle_is_sixty_seconds_and_quiet_streams_are_recognised() {
+        let _idle = IdleOverride::hold();
+        assert_eq!(DEFAULT_READ_IDLE, Duration::from_secs(60));
+        assert_eq!(header_read_idle(&RequestTags::default(), 1000), Duration::from_secs(60));
+        assert_eq!(header_read_idle(&RequestTags::default(), 16 * 1024 * 1024), Duration::from_secs(60 + 1024));
+        let limited = RequestTags { timeout: Some(Duration::from_secs(5)), ..RequestTags::default() };
+        assert_eq!(header_read_idle(&limited, 16 * 1024 * 1024), Duration::from_secs(5));
+        let sse = headers_of(&[("content-type", "text/event-stream; charset=utf-8")]);
+        assert!(quiet_stream(reqwest::StatusCode::OK, &sse, Some("text/event-stream; charset=utf-8")));
+        assert_eq!(
+            body_read_idle(
+                &RequestTags::default(),
+                reqwest::StatusCode::OK,
+                &sse,
+                Some("text/event-stream; charset=utf-8")
+            ),
+            None
+        );
+        let tagged = RequestTags { timeout: Some(Duration::from_millis(200)), ..RequestTags::default() };
+        assert_eq!(
+            body_read_idle(&tagged, reqwest::StatusCode::OK, &sse, Some("text/event-stream")),
+            Some(Duration::from_millis(200))
+        );
+        let grpc = headers_of(&[("content-type", "application/grpc")]);
+        assert!(quiet_stream(reqwest::StatusCode::OK, &grpc, Some("application/grpc+proto")));
+        let ws = headers_of(&[("upgrade", "websocket")]);
+        assert!(quiet_stream(reqwest::StatusCode::SWITCHING_PROTOCOLS, &ws, None));
+        let json = headers_of(&[("content-type", "application/json")]);
+        assert!(!quiet_stream(reqwest::StatusCode::OK, &json, Some("application/json")));
+        assert_eq!(
+            body_read_idle(&RequestTags::default(), reqwest::StatusCode::OK, &json, Some("application/json")),
+            Some(Duration::from_secs(60))
+        );
+    }
+
+    /// Serves `head` (and optional first body bytes), then stays silent.
+    async fn serve_then_stall(head: &'static str, first: &'static [u8]) -> std::net::SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket.write_all(head.as_bytes()).await;
+                if !first.is_empty() {
+                    let _ = socket.write_all(first).await;
+                }
+                std::future::pending::<()>().await;
+            }
+        });
+        addr
+    }
+
+    async fn serve_parts(parts: Vec<(Duration, Vec<u8>)>) -> std::net::SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                for (delay, part) in &parts {
+                    tokio::time::sleep(*delay).await;
+                    if socket.write_all(part).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        addr
+    }
+
+    fn get(addr: std::net::SocketAddr) -> PreparedRequest {
+        PreparedRequest {
+            name: None,
+            method: "GET".into(),
+            url: format!("http://{addr}/"),
+            headers: vec![],
+            body: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn default_idle_timeout_fails_a_silent_response() {
+        let _idle = IdleOverride::millis(200);
+        let addr = serve_then_stall("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n", b"ab").await;
+        let started = Instant::now();
+        let err = execute(
+            &get(addr),
+            &mut RequestCookies::default(),
+            true,
+            &RequestTags::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert_eq!(err.message, "no data from the server for 200ms");
+    }
+
+    #[tokio::test]
+    async fn default_idle_timeout_fails_when_headers_never_arrive() {
+        let _idle = IdleOverride::millis(200);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _conn = listener.accept().await;
+            std::future::pending::<()>().await;
+        });
+        let err = execute(
+            &get(addr),
+            &mut RequestCookies::default(),
+            true,
+            &RequestTags::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.message, "no data from the server for 200ms");
+    }
+
+    #[tokio::test]
+    async fn default_idle_timeout_resets_when_data_keeps_arriving() {
+        let _idle = IdleOverride::millis(250);
+        let pause = Duration::from_millis(80);
+        let addr = serve_parts(vec![
+            (pause, b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n".to_vec()),
+            (pause, b"ab".to_vec()),
+            (pause, b"cd".to_vec()),
+            (pause, b"ef".to_vec()),
+        ])
+        .await;
+        let response = execute(
+            &get(addr),
+            &mut RequestCookies::default(),
+            true,
+            &RequestTags::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.body.as_deref(), Some("abcdef"));
+    }
+
+    #[tokio::test]
+    async fn event_stream_ignores_the_default_idle_timeout() {
+        let _idle = IdleOverride::millis(150);
+        let addr = serve_parts(vec![
+            (
+                Duration::ZERO,
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec(),
+            ),
+            (Duration::from_millis(400), b"d\r\ndata: later\n\n\r\n0\r\n\r\n".to_vec()),
+        ])
+        .await;
+        let response = execute(
+            &get(addr),
+            &mut RequestCookies::default(),
+            true,
+            &RequestTags::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.body.as_deref(), Some("data: later\n\n"));
+    }
+
+    #[tokio::test]
+    async fn timeout_tag_still_limits_an_event_stream() {
+        let addr = serve_then_stall(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+            b"",
+        )
+        .await;
+        let tags = RequestTags { timeout: Some(Duration::from_millis(200)), ..RequestTags::default() };
+        let err = execute(&get(addr), &mut RequestCookies::default(), true, &tags, &CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert_eq!(err.message, "no data from the server for 200ms (@timeout)");
+    }
+
+    #[tokio::test]
+    async fn websocket_upgrade_ignores_the_default_idle_timeout() {
+        let _idle = IdleOverride::millis(150);
+        let addr = serve_parts(vec![
+            (
+                Duration::ZERO,
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n".to_vec(),
+            ),
+            (Duration::from_millis(400), b"later".to_vec()),
+        ])
+        .await;
+        let result = execute(
+            &get(addr),
+            &mut RequestCookies::default(),
+            true,
+            &RequestTags::default(),
+            &CancellationToken::new(),
+        )
+        .await;
+        // reqwest may refuse a 101; the idle wait must still not be what ends it.
+        if let Err(err) = result {
+            assert!(!err.message.contains("no data from the server"), "{}", err.message);
+        }
     }
 }

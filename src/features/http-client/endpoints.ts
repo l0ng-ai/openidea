@@ -14,8 +14,7 @@ import { applyHostVariable } from "./hostVariable";
 import { aspnetRoutes, goRoutes, nodeRoutes, phpRoutes, pythonRoutes } from "./routeProviders";
 import { sourceReader } from "./spring/sourceReader";
 import { findHost } from "./spring/request";
-import { METHODS } from "./language";
-import { INLINE_SCRIPT, scriptEnd } from "./scriptScan";
+import { INLINE_SCRIPT, METHODS, scriptEnd } from "./scriptScan";
 import styles from "./HttpClient.module.css";
 
 /** Language-data key read by the live templates (see features/templates/editor.ts). */
@@ -51,11 +50,12 @@ const DEFAULT_HOSTS: Record<string, string> = {
 export async function endpointRequest(endpoint: EndpointEntry): Promise<string> {
   const root = useProject.getState().project?.root ?? null;
   // The server address of the endpoint's module (`server.port`, context path), as for Spring mappings.
+  const spring = !endpoint.pluginId && (endpoint.framework ?? "Spring") === "Spring";
   const host =
     (!endpoint.pluginId && DEFAULT_HOSTS[endpoint.framework ?? ""]) ||
     (!endpoint.pluginId && endpoint.framework === "ASP.NET Core"
       ? await (await aspnetRoutes.load()).aspnetHost(endpoint.path, root)
-      : await findHost(endpoint.path, root, sourceReader));
+      : await findHost(endpoint.path, root, sourceReader, spring));
   const [block] = await applyHostVariable([renderEndpoint(endpoint, host)], host);
   return block!;
 }

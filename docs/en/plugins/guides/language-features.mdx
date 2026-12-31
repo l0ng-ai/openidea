@@ -428,7 +428,8 @@ path = "snippets/sql.json"
 
 `prefix` and `body` take a string or an array of strings (body lines join with newlines).
 `$1`, `${1:default}` and a final `$0` become linked live-template fields; `\$` is a literal
-dollar. Snippets show in completion, expand with Tab, and are listed read-only under
+dollar. A placeholder inside another one's default (`${1:range(${2:n})}`) is inserted as its
+text, `${1|a,b|}` starts with its first choice, and `${0:text}` is the last field. Snippets show in completion, expand with Tab, and are listed read-only under
 **Settings › Editor › Live Templates**, grouped by plugin. No code or capability is needed.
 Limits: 1 MiB per file, 1,000 entries, 32 prefixes per entry, 64 KiB per body.
 

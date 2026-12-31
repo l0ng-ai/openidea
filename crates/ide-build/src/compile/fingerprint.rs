@@ -1,4 +1,11 @@
 //! Metadata fingerprints for successful Maven launch builds.
+mod linked;
+mod linked_cache;
+pub(super) use linked::{linked_hash, linked_inputs};
+#[cfg(test)]
+pub(super) use linked_cache::REHASHES;
+pub use linked_cache::invalidate_linked_inputs;
+
 use super::*;
 use ide_core::maven_config::MavenConfig;
 use std::ffi::OsString;
@@ -26,11 +33,15 @@ pub struct LaunchFingerprint {
 /// unreadable file records a sentinel so one permission problem does not drop the whole
 /// fingerprint (that would just force a normal rebuild).
 fn content_hash(path: &Path) -> IdeResult<String> {
-    let mut file = match fs::File::open(path) {
+    let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok("missing".into()),
         Err(e) => return Err(e.into()),
     };
+    hash_file(&file)
+}
+
+fn hash_file(mut file: &fs::File) -> IdeResult<String> {
     let mut hasher = blake3::Hasher::new();
     let mut buffer = [0; 64 * 1024];
     loop {
@@ -64,6 +75,7 @@ fn copied_as_is(root: &Path, path: &Path, hash: &str, class_dirs: &[PathBuf]) ->
 
 fn scan(
     root: &Path,
+    cache_sources: bool,
     path: &Path,
     files: &mut BTreeMap<PathBuf, Option<Stamp>>,
     ancestors: &mut HashSet<PathBuf>,
@@ -88,7 +100,19 @@ fn scan(
         // Directory mtimes change on irrelevant JDT writes. File paths detect additions/deletions.
         files.insert(path.to_path_buf(), None);
         for entry in fs::read_dir(path)? {
-            scan(root, &entry?.path(), files, ancestors, cancel)?;
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            let entry = entry?;
+            let path = entry.path();
+            if cache_sources
+                && entry.file_type()?.is_file()
+                && let Some(stamp) = linked_cache::stamp(&path)?
+            {
+                files.insert(path, Some(stamp));
+            } else {
+                scan(root, cache_sources, &path, files, ancestors, cancel)?;
+            }
         }
         ancestors.remove(&canonical);
     } else if meta.is_file() {
@@ -213,9 +237,18 @@ pub(crate) fn scan_all(
     inputs: Vec<PathBuf>,
     cancel: &CancellationToken,
 ) -> IdeResult<BTreeMap<PathBuf, Option<Stamp>>> {
+    scan_with(root, inputs, cancel, |_| false)
+}
+
+fn scan_with(
+    root: &Path,
+    inputs: Vec<PathBuf>,
+    cancel: &CancellationToken,
+    cache_sources: impl Fn(&Path) -> bool,
+) -> IdeResult<BTreeMap<PathBuf, Option<Stamp>>> {
     let mut files = BTreeMap::new();
     for path in inputs {
-        scan(root, &path, &mut files, &mut HashSet::new(), cancel)?;
+        scan(root, cache_sources(&path), &path, &mut files, &mut HashSet::new(), cancel)?;
     }
     // Store project inputs relative to the project, including each file's relative path.
     Ok(files.into_iter().map(|(p, stamp)| (p.strip_prefix(root).unwrap_or(&p).to_path_buf(), stamp)).collect())
@@ -297,6 +330,18 @@ pub fn menu_fingerprint(
     cancel: &CancellationToken,
 ) -> IdeResult<Option<LaunchFingerprint>> {
     let plan = plan(root, model, BuildKind::Build, file, None, None, cancel)?;
+    menu_fingerprint_for_plan(root, model, file, &plan, cancel)
+}
+
+/// [`menu_fingerprint`] for a menu build whose [`BuildPlan`] is already known: `None` when it
+/// is not a Maven build (other build systems use their own up-to-date checks).
+pub(crate) fn menu_fingerprint_for_plan(
+    root: &Path,
+    model: &BuildModel,
+    file: Option<&Path>,
+    plan: &BuildPlan,
+    cancel: &CancellationToken,
+) -> IdeResult<Option<LaunchFingerprint>> {
     if plan.system != BuildSystem::Maven {
         return Ok(None);
     }
@@ -305,7 +350,7 @@ pub fn menu_fingerprint(
     if projects.is_empty() {
         return Ok(None);
     }
-    let Some(collected) = collect(root, &projects, &plan, None)? else { return Ok(None) };
+    let Some(collected) = collect(root, &projects, plan, None)? else { return Ok(None) };
     let Collected { inputs, environment, steps, inherited_hash } = collected;
     let scope = file.map(|f| rel_str(root, f));
     let parameters = serde_json::to_string(&("menu-build", scope, steps, environment, inherited_hash))
@@ -364,6 +409,12 @@ impl LaunchFingerprint {
             matches!(stamp, Some((_, modified, Some(_))) if *modified > since)
                 && !path.components().any(|c| c.as_os_str() == "target")
         })
+    }
+
+    /// Whether any input was written after `since`, wherever it lives: unlike [`Self::edited_since`],
+    /// no folder is assumed to hold only build outputs.
+    pub(crate) fn any_edited_since(&self, since: SystemTime) -> bool {
+        self.files.values().any(|stamp| matches!(stamp, Some((_, modified, _)) if *modified > since))
     }
 
     /// The fingerprint of `parameters` and the files under `inputs` (see [`scan_all`]).

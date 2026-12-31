@@ -273,7 +273,8 @@ pub async fn plugin_picker_action(
 }
 
 /// Reports the user's answer to a plugin's `promptRequested`: the chosen keys
-/// (pick), `[text]` (input), anything (confirm: OK), or `None` when dismissed.
+/// (pick), `[text]` (input), `[key]` (read-key), anything (confirm: OK), or
+/// `None` when dismissed.
 #[command(trust = trusted)]
 pub fn plugin_answer_prompt(plugins: &Arc<PluginHost>, prompt_id: String, answer: Option<Vec<String>>) -> bool {
     plugins.answer_prompt(&prompt_id, answer)

@@ -211,6 +211,8 @@ pub struct GitSettings {
     pub show_branch_in_project_view: bool,
     /// Also show incoming/outgoing commit counts and the working-tree marker beside the branch.
     pub show_sync_details_in_project_view: bool,
+    /// Count untracked files in the Project view's working-tree marker.
+    pub include_untracked_in_project_view: bool,
     /// Branch operations from the branches popup act on every repository of the project.
     pub sync_branch_operations: bool,
     /// Path to the git executable; empty = auto-detect.
@@ -268,6 +270,7 @@ impl Default for GitSettings {
             inline_blame_clickable: true,
             show_branch_in_project_view: true,
             show_sync_details_in_project_view: false,
+            include_untracked_in_project_view: true,
             sync_branch_operations: true,
             executable: String::new(),
             clone_submodules: true,
@@ -672,6 +675,8 @@ pub struct DebuggerSettings {
     pub show_on_breakpoint: bool,
     pub focus_app_on_breakpoint: bool,
     pub hide_on_termination: bool,
+    /// Mute Breakpoints goes off once the last debug session ends.
+    pub unmute_on_finish: bool,
     /// A breakpoint or exception hit brings the Debug tool window's Threads & Variables tab to the front.
     pub variables_on_breakpoint: bool,
     pub breakpoints_any_file: bool,
@@ -680,6 +685,8 @@ pub struct DebuggerSettings {
     pub inline_values: bool,
     /// Data Views: list variables by name instead of the adapter's order.
     pub sort_values: bool,
+    /// Data Views: leave null elements out of arrays and collections.
+    pub hide_null_elements: bool,
     /// Data Views: evaluate watches while the program runs, where the debugger can (JavaScript).
     pub live_watches: bool,
     pub value_tooltip: bool,
@@ -706,11 +713,13 @@ impl Default for DebuggerSettings {
             show_on_breakpoint: true,
             focus_app_on_breakpoint: false,
             hide_on_termination: false,
+            unmute_on_finish: false,
             variables_on_breakpoint: true,
             breakpoints_any_file: false,
             run_to_cursor_inlay: true,
             inline_values: true,
             sort_values: false,
+            hide_null_elements: false,
             live_watches: false,
             value_tooltip: true,
             value_tooltip_on_selection: true,
@@ -732,11 +741,12 @@ impl Default for DebuggerSettings {
 pub struct PythonDebuggerSettings {
     pub attach_subprocess: bool,
     pub gevent: bool,
+    pub show_return_values: bool,
 }
 
 impl Default for PythonDebuggerSettings {
     fn default() -> Self {
-        Self { attach_subprocess: true, gevent: false }
+        Self { attach_subprocess: true, gevent: false, show_return_values: false }
     }
 }
 
@@ -754,6 +764,10 @@ pub struct CppDebuggerSettings {
 pub struct RunSettings {
     /// Target for configurations without an explicit target. Empty = local.
     pub default_target: String,
+    /// Whether to populate the run configuration list from project files.
+    pub auto_detect_configurations: bool,
+    /// Stable configuration kind ids. Saved configurations are never filtered.
+    pub excluded_configuration_types: Vec<String>,
     pub confirm_rerun: bool,
     /// Ask before closing a Run tab whose process is still running.
     pub confirm_terminate: bool,
@@ -764,10 +778,18 @@ pub struct RunSettings {
     pub termination_timeout_ms: u32,
 }
 
+impl RunSettings {
+    pub fn detects(&self, kind: &str) -> bool {
+        self.auto_detect_configurations && !self.excluded_configuration_types.iter().any(|excluded| excluded == kind)
+    }
+}
+
 impl Default for RunSettings {
     fn default() -> Self {
         Self {
             default_target: String::new(),
+            auto_detect_configurations: true,
+            excluded_configuration_types: Vec::new(),
             confirm_rerun: true,
             confirm_terminate: true,
             show_on_start: true,
@@ -793,6 +815,8 @@ pub struct TerminalSettings {
     pub app_title_as_tab_name: String,
     pub keep_ssh_tab_name: bool,
     pub audible_bell: bool,
+    /// Bell volume in percent. 50 preserves the original sound level.
+    pub bell_volume: u8,
     pub close_on_exit: bool,
     pub mouse_reporting: bool,
     pub copy_on_selection: bool,
@@ -807,6 +831,8 @@ pub struct TerminalSettings {
     pub highlight_hyperlinks: bool,
     /// Highlights typed commands the IDE recognises; Run Highlighted Command runs them with it.
     pub run_commands_using_ide: bool,
+    /// When the completion popup opens by itself at a prompt: `parameters` | `always` | `never`.
+    pub completion_popup: String,
     pub option_as_meta: bool,
     /// Escape moves focus to the editor instead of reaching the shell.
     pub escape_to_editor: bool,
@@ -836,6 +862,7 @@ impl Default for TerminalSettings {
             app_title_as_tab_name: "running".into(),
             keep_ssh_tab_name: false,
             audible_bell: true,
+            bell_volume: 50,
             close_on_exit: true,
             mouse_reporting: true,
             copy_on_selection: false,
@@ -847,6 +874,7 @@ impl Default for TerminalSettings {
             use_project_sdks: false,
             highlight_hyperlinks: true,
             run_commands_using_ide: true,
+            completion_popup: "parameters".into(),
             option_as_meta: false,
             escape_to_editor: false,
             cursor_shape: "block".into(),
@@ -888,6 +916,8 @@ pub struct ExternalTool {
     pub working_directory: String,
     pub synchronize_after: bool,
     pub open_console: bool,
+    /// Regular expressions with `$FILE_PATH$`, `$LINE$` and `$COLUMN$`: matching output links to the file.
+    pub output_filters: Vec<String>,
 }
 
 impl Default for ExternalTool {
@@ -903,6 +933,7 @@ impl Default for ExternalTool {
             working_directory: "$ProjectFileDir$".into(),
             synchronize_after: true,
             open_console: true,
+            output_filters: Vec::new(),
         }
     }
 }
@@ -939,6 +970,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn python_show_return_values_defaults_off_and_round_trips() {
+        let old: PythonDebuggerSettings = serde_json::from_str(r#"{"attachSubprocess":false}"#).unwrap();
+        assert!(!old.attach_subprocess);
+        assert!(!old.gevent);
+        assert!(!old.show_return_values);
+        assert_eq!(serde_json::to_value(&old).unwrap()["showReturnValues"], false);
+        let on: PythonDebuggerSettings = serde_json::from_str(r#"{"showReturnValues":true}"#).unwrap();
+        assert!(on.show_return_values);
+        assert!(on.attach_subprocess);
+        assert_eq!(serde_json::to_value(&on).unwrap()["showReturnValues"], true);
+    }
+
+    #[test]
     fn javac_heap_is_opt_in_and_can_be_cleared() {
         let old: BuildSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(old.javac_heap_mb, None);
@@ -968,6 +1012,15 @@ mod tests {
         assert!(!old.use_project_sdks);
         let on: TerminalSettings = serde_json::from_str(r#"{"useProjectSdks":true}"#).unwrap();
         assert_eq!(serde_json::to_value(on).unwrap()["useProjectSdks"], true);
+    }
+
+    #[test]
+    fn terminal_bell_volume_defaults_for_old_settings_and_round_trips() {
+        let old: TerminalSettings = serde_json::from_str(r#"{"audibleBell":false}"#).unwrap();
+        assert!(!old.audible_bell);
+        assert_eq!(old.bell_volume, 50);
+        let muted: TerminalSettings = serde_json::from_str(r#"{"bellVolume":0}"#).unwrap();
+        assert_eq!(serde_json::to_value(muted).unwrap()["bellVolume"], 0);
     }
 
     #[test]
@@ -1026,6 +1079,14 @@ mod tests {
         let on: GitSettings = serde_json::from_str(r#"{"showSyncDetailsInProjectView":true}"#).unwrap();
         assert!(!missing.show_sync_details_in_project_view);
         assert!(on.show_sync_details_in_project_view);
+    }
+
+    #[test]
+    fn project_view_counts_untracked_files_and_can_leave_them_out() {
+        let missing: GitSettings = serde_json::from_str("{}").unwrap();
+        let off: GitSettings = serde_json::from_str(r#"{"includeUntrackedInProjectView":false}"#).unwrap();
+        assert!(missing.include_untracked_in_project_view);
+        assert!(!off.include_untracked_in_project_view);
     }
 
     #[test]

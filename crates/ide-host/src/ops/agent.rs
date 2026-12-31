@@ -1361,6 +1361,13 @@ pub async fn agent_refresh_usage_limits(host: &Host, window: &str, task: String)
     host.project(window)?.agents.refresh_usage_limits(&task).await
 }
 
+/// The account a connected agent is signed in to, when it reports one.
+#[command(trust = trusted)]
+pub async fn agent_account(host: &Host, window: &str, task: String) -> IdeResult<Option<String>> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.account(&task).await
+}
+
 /// Reads the running session's context categories without sending a prompt.
 #[command(trust = trusted)]
 pub async fn agent_context_usage(host: &Host, window: &str, task: String) -> IdeResult<AgentContextUsage> {
@@ -4191,7 +4198,7 @@ async fn build_observability_catalog(host: &Host, window: &str) -> Observability
             let root = project.as_ref().map(|p| p.root.as_path());
             let mut tools_by_plugin: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
             if let Some(root) = root {
-                for (pid, _tool_short, meta) in plugin_host.mcp_tools(root) {
+                for (pid, _tool_short, meta) in plugin_host.mcp_tools_for_window(root, Some(window)) {
                     tools_by_plugin.entry(pid).or_default().push(meta.name);
                 }
             }
@@ -4544,6 +4551,7 @@ ide_command::domain!(
     agent_before_text,
     agent_cancel,
     agent_refresh_usage_limits,
+    agent_account,
     agent_context_usage,
     agent_conversation,
     agent_changes,

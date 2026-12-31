@@ -37,4 +37,30 @@ describe("query console file decorations", () => {
     expect(decorations.get("C:\\Users\\me\\data\\consoles\\db")).toBeUndefined();
     expect(decorations.get("C:\\Users\\me\\data\\consoles\\db\\pg")).toMatchObject({ label: "Orders" });
   });
+
+  it("decorates console folders from consolesDir before opening a console and handles named sql files", () => {
+    const decorations = consoleDecorations(
+      {
+        sources: [
+          { id: "jetbrains-11111111-2222-3333-4444-555555555555", name: "@localhost", driver: "mysql" } as DataSource,
+          source,
+        ],
+        consoles: { "/data/consoles/db/pg/reports.sql": "pg" },
+        databases: { pg: { status: "ok", value: { current: "postgres", names: ["sales"] } } },
+      },
+      "/data/consoles/db",
+    );
+
+    expect(decorations.get("/data/consoles/db/jetbrains-11111111-2222-3333-4444-555555555555")).toMatchObject({
+      label: "@localhost",
+      icon: "db-mysql",
+    });
+    expect(decorations.get("/data/consoles/db/pg.sales")).toMatchObject({
+      label: "Orders: sales",
+      icon: "db-postgres",
+    });
+    expect(decorations.get("/data/consoles/db/pg/reports.sql")).toMatchObject({
+      tabTitle: "reports [Orders]",
+    });
+  });
 });
