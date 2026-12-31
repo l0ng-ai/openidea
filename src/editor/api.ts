@@ -1175,16 +1175,6 @@ export function markLibraryFile(path: string): void {
   navigatedLibraryFiles.add(path);
 }
 
-/** File opened last by code navigation in another file; the project tree consumes it once. */
-let codeNavigationTarget: string | null = null;
-
-/** Whether the latest code navigation jumped to `path`; clears the pending target. */
-export function takeCodeNavigationTarget(path: string): boolean {
-  if (codeNavigationTarget !== path) return false;
-  codeNavigationTarget = null;
-  return true;
-}
-
 /**
  * Opens a code location a language server or the index answered (a declaration, an
  * implementation, a documentation link) and selects `selection`. A file outside the project is a
@@ -1196,9 +1186,6 @@ export async function openCodeLocation(
   selection?: { line: number; col: number; endLine?: number; endCol?: number },
   options: { focus?: boolean; scroll?: "center" | "visible" } = {},
 ): Promise<void> {
-  const service = maybeEditorService();
-  const activePath = service && typeof service.activePath === "function" ? service.activePath() : null;
-  codeNavigationTarget = activePath && activePath !== path ? path : null;
   if (!isVirtualUri(path) && outsideProject(path)) {
     if (originsRoot !== currentRoot()) {
       libraryNavigationOrigins.clear();

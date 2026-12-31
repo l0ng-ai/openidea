@@ -124,7 +124,6 @@ const BEHAVIOR_OPTIONS: Array<[ToggleOption, string]> = [
   ["singleClickOpen", "Open Files with Single Click"],
   ["singleClickExpand", "Open Directories with Single Click"],
   ["autoscrollFromSource", "Always Select Opened File"],
-  ["centerOnGoToDefinition", "Center Current File on Go to Definition"],
 ];
 
 const META_WARNINGS: [ToggleOption, string] = ["showUnityMetaWarnings", "Show Missing Meta Warnings"];
