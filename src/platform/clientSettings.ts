@@ -141,7 +141,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "agents.showUsageLimits",
   "agents.showCost",
   "agents.smoothText",
-  "agents.fitWindowWidth",
+  "agents.conversationWidth",
   "agents.optimizePromptButton",
   "agents.dictationButton",
   "agents.readAloudVoice",
