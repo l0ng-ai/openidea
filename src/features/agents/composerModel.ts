@@ -59,9 +59,23 @@ export const emptyDraft = (): ComposerDraft => ({
 export type MessageToken = { kind: "text" | "file" | "command"; value: string };
 
 /**
+ * How a message names one of Claude Code's subagents, in the two forms it reads: `@agent-` takes
+ * ASCII letters, digits, `_`, `:`, `.`, `@` and `-`, any other name goes in quotes. `null` for a
+ * name that holds a `"`, which neither form can.
+ */
+export function subagentMention(name: string): string | null {
+  if (/^[\w:.@-]*\w$/.test(name)) return `@agent-${name}`;
+  return name.includes('"') ? null : `@"${name} (agent)"`;
+}
+
+/** Whether a reference {@link messageTokens} found is the quoted form of {@link subagentMention}. */
+const isQuotedSubagent = (token: string) => token.endsWith(' (agent)"');
+
+/**
  * A message's text split into plain runs, `@file` references and `/command` skills. A
  * command is a `/word` at the start or after whitespace; a reference likewise after `@`.
- * Punctuation that ends either belongs to the text.
+ * Punctuation that ends either belongs to the text. A {@link subagentMention} is one reference
+ * too, the only kind that can hold a space or a second `@`.
  */
 export function messageTokens(text: string): MessageToken[] {
   const out: MessageToken[] = [];
@@ -69,14 +83,16 @@ export function messageTokens(text: string): MessageToken[] {
   // Full-width punctuation ends one too, as Chinese text runs on without a space after it.
   // （） stay inside: file names carry them ("报告（终稿）.md"); a trailing `（…）` note
   // after an extension still ends it ("@a.md（见附件）" → "@a.md").
-  for (const match of text.matchAll(/(^|\s)([@/][^\s@，。；：！？、【】《》「」『』]+)/g)) {
+  for (const match of text.matchAll(
+    /(^|\s)(@"[^"\n]+ \(agent\)"|(?:@agent-[\w:.@-]*|[@/])[^\s@，。；：！？、【】《》「」『』]+)/g,
+  )) {
     let token = match[2]!;
     // An unmatched `（` opens a note, not a path: cut there ("@a.md（见附件" → "@a.md").
-    const open = token.lastIndexOf("（");
+    const open = isQuotedSubagent(token) ? -1 : token.lastIndexOf("（");
     if (open >= 0 && !token.slice(open + 1).includes("）")) token = token.slice(0, open);
     // Punctuation after it ends the sentence, not the path: "see @a.ts, then /review."
     // A `）` that closes a `（` in the path stays: "@报告（终稿）" keeps its name.
-    while (/[,.;:!?)\]}>'"，。；：！？、）】》」』]$/.test(token)) {
+    while (!isQuotedSubagent(token) && /[,.;:!?)\]}>'"，。；：！？、）】》」』]$/.test(token)) {
       if (token.endsWith("）") && token.slice(0, -1).includes("（")) break;
       token = token.slice(0, -1);
     }
@@ -176,6 +192,17 @@ export function shellHistoryMatches(history: readonly string[], query: string, m
     if (out.length >= max) break;
   }
   return out;
+}
+
+/** At most `max` subagents whose name holds `query`: those that start with it first, then by name. */
+export function matchSubagents<T extends { name: string }>(subagents: readonly T[], query: string, max: number): T[] {
+  const q = query.toLowerCase();
+  if (!q) return [];
+  const rank = (s: T) => (s.name.toLowerCase().startsWith(q) ? 0 : 1);
+  return subagents
+    .filter((s) => s.name.toLowerCase().includes(q))
+    .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
+    .slice(0, max);
 }
 
 /** Replaces the completion with `insert` plus a space; returns the text and the caret after it. */
@@ -413,8 +440,9 @@ export interface Mention {
   lines?: { from: number; to: number };
 }
 
-/** `@src/a.rs:10-20` → its path and lines; `null` for an empty `@`. */
+/** `@src/a.rs:10-20` → its path and lines; `null` for an empty `@` and for a quoted subagent. */
 export function parseMention(token: string): Mention | null {
+  if (isQuotedSubagent(token)) return null;
   const m = /^@(.+?)(?::(\d+)(?:-(\d+))?)?$/.exec(token);
   if (!m) return null;
   const rel = m[1]!;

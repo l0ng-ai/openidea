@@ -276,6 +276,8 @@ pub(crate) const CHILD_SESSION: &str = "childSession";
 pub(crate) const OUTPUT_PATH: &str = "outputPath";
 /// A native agent's own update: the `tokens` (see [`AgentTokens`]) used since its last one.
 pub(crate) const TOKENS_UPDATE: &str = "openidea_tokens";
+/// A native agent's own update: the `subagentTypes` its session can start (see [`AgentSubagentType`]).
+pub(crate) const SUBAGENT_TYPES_UPDATE: &str = "openidea_subagent_types";
 /// A turn the agent started on its own (for example, on a background wake) began or ended.
 pub(crate) const SESSION_STATE_UPDATE: &str = "openidea_session_state";
 /// A native agent's diagnostic, including warnings emitted before a session exists.
@@ -706,9 +708,24 @@ struct Known {
     /// By project root: skills and custom commands differ per project.
     #[serde(default, rename = "projectCommands")]
     commands: HashMap<String, Vec<AgentCommand>>,
+    /// By project root too: `.claude/agents` differs per project.
+    #[serde(default, rename = "projectSubagentTypes", skip_serializing_if = "HashMap::is_empty")]
+    subagent_types: HashMap<String, Vec<AgentSubagentType>>,
     /// Model catalogs by project root, valid for the launch context they were read with.
     #[serde(default, rename = "projectCatalogs")]
     catalogs: HashMap<String, catalogs::SavedCatalog>,
+}
+
+impl Known {
+    /// Keeps the subagents the agent reported for the project at `root`; whether they changed.
+    /// An empty report keeps the last ones, as it does for the commands.
+    fn keep_subagent_types(&mut self, root: String, types: Vec<AgentSubagentType>) -> bool {
+        if types.is_empty() || self.subagent_types.get(&root) == Some(&types) {
+            return false;
+        }
+        self.subagent_types.insert(root, types);
+        true
+    }
 }
 
 impl Shared {
@@ -1158,6 +1175,23 @@ impl Shared {
         if changed {
             self.emit(AgentEvent::Providers);
         }
+    }
+
+    /// Keeps the subagents a session reported, for the next task's composer.
+    fn remember_subagent_types(&self, provider: &str, types: &[AgentSubagentType]) {
+        let mut cache = self.known.lock();
+        if !cache.entry(provider.to_owned()).or_default().keep_subagent_types(self.root_key(), types.to_vec()) {
+            return;
+        }
+        self.persist_known(&cache);
+        drop(cache);
+        self.emit(AgentEvent::Providers);
+    }
+
+    /// The subagents the agent reported last time in this project.
+    fn known_subagent_types(&self, provider: &str) -> Vec<AgentSubagentType> {
+        let cache = self.known.lock();
+        cache.get(provider).and_then(|k| k.subagent_types.get(&self.root_key())).cloned().unwrap_or_default()
     }
 
     fn persist_known(&self, cache: &HashMap<String, Known>) {
@@ -2650,6 +2684,7 @@ impl AgentManager {
                 info.config = self.shared.config_for_new_task(catalog.config, &p.id);
                 info.thought_levels = self.shared.thought_levels_for_new_task(catalog.thought_levels, &p.id);
                 info.commands = self.shared.known_commands(&p.id);
+                info.subagent_types = self.shared.known_subagent_types(&p.id);
                 info
             })
             .collect()
@@ -3233,6 +3268,7 @@ impl AgentManager {
             updated_ms: now,
             config,
             commands: self.shared.known_commands(&spec.id),
+            subagent_types: Vec::new(),
             usage: None,
             queue: Vec::new(),
             steering: Vec::new(),
@@ -3346,6 +3382,7 @@ impl AgentManager {
             updated_ms: now,
             config,
             commands: self.shared.known_commands(&spec.id),
+            subagent_types: Vec::new(),
             usage: None,
             queue: Vec::new(),
             steering: Vec::new(),
@@ -3654,6 +3691,7 @@ impl AgentManager {
             updated_ms: now,
             config,
             commands: self.shared.known_commands(&spec.id),
+            subagent_types: Vec::new(),
             usage: None,
             queue: Vec::new(),
             steering: Vec::new(),
@@ -3972,6 +4010,7 @@ impl AgentManager {
                 updated_ms: now,
                 config: item.config,
                 commands: self.shared.known_commands(&item.spec.id),
+                subagent_types: Vec::new(),
                 usage: None,
                 queue: Vec::new(),
                 steering: Vec::new(),
@@ -5591,6 +5630,7 @@ impl AgentManager {
         {
             let mut s = task.state.lock();
             s.task.commands = Vec::new();
+            s.task.subagent_types = Vec::new();
             if s.autonomous == AutonomousTurn::Running {
                 s.autonomous = AutonomousTurn::Idle;
                 s.busy = false;
@@ -7809,9 +7849,10 @@ impl AgentTask {
                 }
             }
         }
-        // Archived tasks' next sessions report their own commands.
+        // Archived tasks' next sessions report their own commands and subagents.
         if self.status == AgentStatus::Archived {
             self.commands = Vec::new();
+            self.subagent_types = Vec::new();
         }
     }
 
@@ -12859,6 +12900,16 @@ impl Task {
             }
             return;
         }
+        if kind == SUBAGENT_TYPES_UPDATE {
+            let types = Vec::<AgentSubagentType>::deserialize(&update["subagentTypes"]).unwrap_or_default();
+            self.shared.remember_subagent_types(&provider, &types);
+            let previous = std::mem::replace(&mut self.state.lock().task.subagent_types, types.clone());
+            if previous != types {
+                self.persist_soon_for_epoch(epoch);
+                self.emit_task();
+            }
+            return;
+        }
         if kind == SESSION_STATE_UPDATE {
             if !self.replaying.load(Ordering::Acquire) && self.state.lock().session_id.as_deref() == session {
                 match update.get("state").and_then(Value::as_str) {
@@ -15739,6 +15790,7 @@ async fn start_judge_task(
         updated_ms: now,
         config,
         commands: shared.known_commands(&spec.id),
+        subagent_types: Vec::new(),
         usage: None,
         queue: Vec::new(),
         steering: Vec::new(),

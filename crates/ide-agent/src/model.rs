@@ -220,6 +220,11 @@ pub struct AgentTask {
     pub config: Vec<AgentConfigOption>,
     /// Slash commands the agent offers.
     pub commands: Vec<AgentCommand>,
+    /// The subagents its session reported it can start. Until one did, the agent's last ones
+    /// ([`AgentProvider::subagent_types`]) apply.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub subagent_types: Vec<AgentSubagentType>,
     /// Context window use, when the agent reports it.
     pub usage: Option<AgentUsage>,
     /// Messages waiting for the current turn to end, oldest first.
@@ -551,6 +556,16 @@ pub struct AgentCommand {
     /// Fixed subcommand/argument choices advertised by the agent (e.g. `list`, `info` for `/skills`).
     #[serde(default)]
     pub choices: Vec<AgentCommandChoice>,
+}
+
+/// A subagent the agent can start, which a message can name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSubagentType {
+    /// A plugin's is scoped ("my-plugin:code-reviewer"); it can hold spaces.
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1250,6 +1265,10 @@ pub struct AgentProvider {
     pub thought_levels: BTreeMap<String, Vec<AgentConfigOption>>,
     /// Slash commands it offered last time.
     pub commands: Vec<AgentCommand>,
+    /// The subagents it could start last time, when the agent reports them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub subagent_types: Vec<AgentSubagentType>,
     pub source: AgentSource,
 }
 

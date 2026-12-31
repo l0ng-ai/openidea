@@ -86,6 +86,7 @@ const USER_ONLY: &[&[&str]] = &[
     &["editor", "customSchemes"],
     // A project must not let the IDE connect again.
     &["debugger", "allowExternalLinks"],
+    &["debugger", "builtInServerEnabled"],
     &["general", "blockBackgroundRequests"],
     &["agentSecurity", "allowedCommands"],
     &["agents", "defaults"],
