@@ -186,6 +186,21 @@ describe("core service-aware Feign navigation", () => {
     expect(commands.springRouteSources).toHaveBeenCalledTimes(2);
   });
 
+  it("matches only the Kotlin controller method whose arrayOf includes the requested verb", async () => {
+    files.delete(users);
+    files.set(
+      "/p/users/src/main/kotlin/Users.kt",
+      `import org.springframework.web.bind.annotation.*
+@RestController class Users {
+  @RequestMapping("/users/{id}", method = arrayOf(RequestMethod.GET, RequestMethod.HEAD))
+  fun find(): String = ""
+  @RequestMapping("/users/{id}", method = arrayOf(RequestMethod.POST))
+  fun create(): String = ""
+}`,
+    );
+    expect((await resolve()).map((t) => t.name)).toEqual(["Users.find"]);
+  });
+
   it("does not inherit parent module identities or leave the open project", async () => {
     files.set("/p/src/main/resources/application.properties", "spring.application.name=admin\n");
     files.set("/p/users/child/src/main/java/Child.java", server);
