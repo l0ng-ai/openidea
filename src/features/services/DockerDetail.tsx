@@ -31,7 +31,10 @@ import {
   connectionState,
   endpointOf,
   errorMessage,
+  machineOff,
+  podmanOf,
   refresh,
+  startMachine,
   useServices,
   type DetailTab,
 } from "./store";
@@ -57,6 +60,23 @@ function endpointText(ep: DockerEndpoint): string {
 /** Status instead of the tree when docker cannot be used. */
 function Unavailable({ availability, conn }: { availability: DockerAvailability; conn: string }) {
   const txTemplate = useTxTemplate();
+  const machine = availability.kind === "unusable" ? machineOff(availability.message) : undefined;
+  if (machine) {
+    const podman = podmanOf(conn);
+    return (
+      <EmptyState
+        title={machine.text}
+        actions={
+          !machine.starting &&
+          podman && (
+            <Button onClick={() => startMachine(podman, machine.name)}>
+              <T>Start</T>
+            </Button>
+          )
+        }
+      />
+    );
+  }
   if (availability.kind === "notInstalled")
     return (
       <EmptyState title="Docker or Podman not found">
