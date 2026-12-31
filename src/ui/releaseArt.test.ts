@@ -73,6 +73,14 @@ describe("release art", () => {
     expect(JSON.stringify(art)).not.toMatch(/NaN|undefined/);
   });
 
+  it("keeps the sparkles off the title and the version", () => {
+    for (let i = 0; i < 40; i++) {
+      const { sparkles } = generateReleaseArt(`text-${i}:0.1.64`);
+      expect(sparkles.length).toBeGreaterThan(20);
+      expect(sparkles.filter((s) => s.x > 70 && s.x < 260 && s.y > 45 && s.y < 115)).toEqual([]);
+    }
+  });
+
   it("varies sparkle shapes and shard styles across builds", () => {
     const starPoints = new Set<number>();
     const curvedStars = new Set<boolean>();
