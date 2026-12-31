@@ -15,6 +15,7 @@ import {
   isReserved,
   joinKeywords,
   nameMatcher,
+  PLPGSQL_KEYWORDS,
   predicateKeywords,
   statementStarters,
   type SqlDriver,
@@ -309,8 +310,24 @@ export function sqlCandidates({
     return t ? t.columns.map((c) => columnCandidate(c, t.name, t, 50)) : [];
   }
 
+  const closer = a.routine?.closer;
+  if (closer && ctx.kind !== "statement") keywords([closer], 12);
+
   switch (ctx.kind) {
     case "statement":
+      if (a.routine?.place) {
+        const { place } = a.routine;
+        keywords(PLPGSQL_KEYWORDS[place], place === "type" ? 10 : -10);
+        if (place === "type") {
+          keywords(
+            DATA_TYPES[driver].map((t) => t.toUpperCase()),
+            20,
+          );
+          // `orders.total%TYPE`, `orders%ROWTYPE`
+          out.push(...tables.map((t) => tableCandidate(t, 0)));
+        }
+        return out;
+      }
       // Below the live templates (`sel`, `ins`…), as in IDEA.
       keywords(statementStarters(driver), -10);
       return out;

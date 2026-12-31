@@ -1,5 +1,6 @@
 /** Per-dialect SQL vocabulary: reserved words, statement starters and built-in functions. */
 import type { DataSource, DbDriver } from "@/platform/ipc";
+import type { RoutinePlace } from "./plpgsql";
 
 /** DuckDB speaks its own SQL over the generic JDBC transport. */
 export type SqlDriver = DbDriver | "duckdb";
@@ -269,6 +270,25 @@ export function statementStarters(driver: SqlDriver): string[] {
     "VACUUM",
   ];
 }
+
+/** What may stand at a place of a PL/pgSQL body where a statement could. */
+export const PLPGSQL_KEYWORDS: Record<RoutinePlace, string[]> = {
+  body: ["DECLARE", "BEGIN"],
+  statement: (
+    "SELECT|INSERT INTO|UPDATE|DELETE FROM|MERGE INTO|WITH|IF|ELSIF|ELSE|END IF|CASE|WHEN|END CASE|FOR|FOREACH|WHILE|" +
+    "LOOP|END LOOP|EXIT|EXIT WHEN|CONTINUE|CONTINUE WHEN|RETURN|RETURN NEXT|RETURN QUERY|RETURN QUERY EXECUTE|PERFORM|" +
+    "EXECUTE|CALL|RAISE NOTICE|RAISE WARNING|RAISE EXCEPTION|GET DIAGNOSTICS|ASSERT|OPEN|FETCH|CLOSE|DECLARE|BEGIN|" +
+    "EXCEPTION|END|NULL|COMMIT|ROLLBACK|TRUNCATE|CREATE TABLE|CREATE TEMP TABLE|CREATE INDEX|ALTER TABLE|DROP TABLE"
+  ).split("|"),
+  query: ["SELECT", "WITH", "VALUES", "EXECUTE"],
+  declare: ["BEGIN"],
+  type: ["CONSTANT", "RECORD", "CURSOR FOR", "REFCURSOR"],
+  exception: (
+    "OTHERS NO_DATA_FOUND TOO_MANY_ROWS UNIQUE_VIOLATION FOREIGN_KEY_VIOLATION NOT_NULL_VIOLATION CHECK_VIOLATION " +
+    "DIVISION_BY_ZERO RAISE_EXCEPTION"
+  ).split(" "),
+  end: ["IF", "LOOP", "CASE"],
+};
 
 export function joinKeywords(driver: SqlDriver): string[] {
   const j = ["JOIN", "LEFT JOIN", "INNER JOIN", "CROSS JOIN", "RIGHT JOIN"];
