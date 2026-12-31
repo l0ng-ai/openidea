@@ -1697,7 +1697,12 @@ mod tests {
         let pid = child.id();
         child.wait().unwrap();
         drop(child);
-        let counters = process_counters(pid, Some(&ProcessTable::snapshot()));
+        let table = ProcessTable::snapshot();
+        if table.get(pid).is_some() {
+            // The OS may already have reused the child's PID.
+            return;
+        }
+        let counters = process_counters(pid, Some(&table));
         assert_eq!(counters.resident_bytes, None);
         assert_eq!(counters.threads, None);
         assert_eq!(exe_path(pid), None);
