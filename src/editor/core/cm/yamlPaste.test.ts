@@ -132,6 +132,21 @@ describe("pasting a key sequence into YAML", () => {
     expect(await pasted(doc + "|", "server.port")).toBe(doc.replace("':", "':|"));
   });
 
+  it("reuses an escaped mapping key without changing its spelling", async () => {
+    const doc = '"s\\u0065rver":\n  port: 8080\n';
+    expect(await pasted(doc + "|", "server.ssl.enabled")).toBe(doc + "  ssl:\n    enabled:|\n");
+  });
+
+  it("matches an escaped dot in the longest key before adding nested keys", async () => {
+    const doc = 'server:\n  host: local\n!!str "server\\x2essl":\n  enabled: true\n';
+    expect(await pasted(doc + "|", "server.ssl.enabled")).toBe(doc.replace("enabled:", "enabled:|"));
+  });
+
+  it("keeps literal backslashes distinct from YAML escapes", async () => {
+    const doc = "'s\\u0065rver': 1\n" + '"s\\\\u0065rver": 2\n';
+    expect(await pasted(doc + "|", "server.port")).toBe(doc + "server:\n  port:|");
+  });
+
   it("distinguishes a string key from a boolean key with the same spelling", async () => {
     const doc = "!!bool true:\n  port: 80\n!!str true:\n  port: 81\n";
     expect(await pasted(doc + "|", "true.port")).toBe(doc.replace("port: 81", "port:| 81"));
