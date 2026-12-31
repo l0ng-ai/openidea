@@ -185,6 +185,20 @@ class SearchController {
     );
   });
 
+  it("skips fully qualified Spring map collectors but keeps named parameters", () => {
+    const [controller] = springControllers(`@RestController
+class SearchController {
+    @GetMapping("/search")
+    String search(@RequestParam org.springframework.util.MultiValueMap<String, String> params,
+                  @RequestHeader org.springframework.http.HttpHeaders headers,
+                  @RequestHeader org.springframework.util.LinkedMultiValueMap<String, String> values,
+                  @RequestParam("filter") org.springframework.util.MultiValueMap<String, String> filter) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost:8080" })).toBe(
+      "### SearchController.search\nGET http://localhost:8080/search?filter={{filter}}\n",
+    );
+  });
+
   it("encodes literal query parameters without escaping request variables", () => {
     const [controller] = springControllers(`@RestController
 class SearchController {
@@ -593,6 +607,20 @@ server.servlet.context-path=/v1\\u0032`);
     expect(hostFromConfig([parseProperties("server.ssl.enabled=false\n"), parseProperties(keyStore)])).toBe(
       "http://localhost:8443",
     );
+  });
+
+  it("reads Spring Boot's classpath config directory before the resource root for base and profile files", async () => {
+    const dir = "/ws/api/src/main/resources";
+    const files: Record<string, string> = {
+      [`${dir}/application.properties`]: "server.port=7000\nserver.servlet.context-path=/root\n",
+      [`${dir}/config/application.properties`]: "spring.profiles.active=dev\nserver.servlet.context-path=/api\n",
+      [`${dir}/application-dev.properties`]: "server.port=8000\n",
+      [`${dir}/config/application-dev.yml`]: "server:\n  port: 9100\n",
+    };
+    const fs: SourceReader = { read: async (p) => files[p] ?? null };
+    const source = "/ws/api/src/main/java/a/A.java";
+    expect(await findHost(source, "/ws", fs)).toBe("http://localhost:9100/api");
+    expect(await findHost(source, "/ws", fs, false)).toBe("http://localhost:7000/root");
   });
 
   it("looks in the module's src/main/resources", async () => {

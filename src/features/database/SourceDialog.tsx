@@ -47,6 +47,7 @@ import {
   sshLabel,
   sshTunnelReady,
 } from "./model";
+import { DatabaseField, useDatabaseNames, type AcceptedLogin } from "./DatabaseField";
 import { closeDialog, loadDatabases, loadSchemas, saveSource, useDatabase } from "./store";
 import { DUCKDB_JDBC_PREFIX, VENDORS, blankSnowflake, sourceUrl, vendorById, vendorOf, vendorPreset } from "./vendors";
 import { JdbcDriverProfiles, jdbcProfileOption, useJdbcDrivers } from "./JdbcDriverProfiles";
@@ -664,6 +665,7 @@ export function SourceDialog({
   const [sshSecret, setSshSecret] = useState<string | undefined>(undefined);
   const [tab, setTab] = useState<Tab>("general");
   const [test, setTest] = useState<{ ok: boolean; text: string; trust?: boolean; tunnel?: boolean } | null>(null);
+  const [accepted, setAccepted] = useState<AcceptedLogin | null>(null);
   const [busyKind, setBusy] = useState<"connecting" | "external" | "creatingLake" | null>(null);
   const busy = busyKind !== null;
   const [reviewRequest, setReviewRequest] = useState(0);
@@ -950,6 +952,17 @@ export function SourceDialog({
         (!duckdb || jdbcUrl.startsWith(DUCKDB_JDBC_PREFIX));
   const lakeDriver = jdbcProfile?.className === "org.duckdb.DuckDBDriver";
   const pgpassAvailable = externalAvailable && hostOs() !== "windows" && !externalTunnel && !urlOnly;
+  const listsDatabases =
+    !urlOnly &&
+    !externalTunnel &&
+    !pgpass &&
+    (s.driver === "mysql" || postgres || s.driver === "sqlServer") &&
+    hostSupports("db_database_names");
+  // Editing anything that isn't about the login or the route keeps the names.
+  const unrelated = { name: "", color: null, comment: "", database: "", global: false, savePassword: false };
+  const loginKey = JSON.stringify([{ ...s, ...unrelated }, password, sshUsed, sshSecret]);
+  if (accepted && accepted.key !== loginKey) setAccepted(null);
+  const databaseNames = useDatabaseNames(accepted);
   const agentQueries = useAgentQueries(s);
   const review = usePgpassReview(
     pgpass &&
@@ -1179,6 +1192,7 @@ export function SourceDialog({
     const stillTesting = () => request === null || externalRequest.current === request;
     setBusy(request === null ? "connecting" : "external");
     setTest(null);
+    setAccepted(null);
     try {
       if (pgpass && review.changed) await call(commands.dbApprovePgpass(source, review.host));
       const secret = sshOn ? (sshSecret ?? null) : null;
@@ -1192,6 +1206,8 @@ export function SourceDialog({
             : commands.dbTestExternalTunnel(request, source, windowsAuth ? null : (password ?? null)),
         );
         if (stillTesting()) setTest({ ok: true, text: tx`Succeeded: ${v}` });
+        if (listsDatabases)
+          setAccepted({ key: loginKey, source, password: windowsAuth ? null : (password ?? null), sshSecret: secret });
       }
     } catch (e) {
       if (stillTesting()) {
@@ -1772,18 +1788,29 @@ export function SourceDialog({
               <label className={styles.formLabel} htmlFor="db-database">
                 <T>Database:</T>
               </label>
-              <Input
-                id="db-database"
-                value={s.database ?? ""}
-                placeholder={
-                  oracle
-                    ? "Service name, e.g. ORCLPDB1"
-                    : mongodb
-                      ? "Signs in here unless authSource is set; admin when empty"
-                      : undefined
-                }
-                onChange={(e) => set({ database: e.target.value })}
-              />
+              {listsDatabases ? (
+                <DatabaseField
+                  value={s.database ?? ""}
+                  onChange={(database) => set({ database })}
+                  read={databaseNames}
+                  reading={!!accepted && !databaseNames}
+                  testing={busy}
+                  onRefresh={valid ? () => void runTest() : undefined}
+                />
+              ) : (
+                <Input
+                  id="db-database"
+                  value={s.database ?? ""}
+                  placeholder={
+                    oracle
+                      ? "Service name, e.g. ORCLPDB1"
+                      : mongodb
+                        ? "Signs in here unless authSource is set; admin when empty"
+                        : undefined
+                  }
+                  onChange={(e) => set({ database: e.target.value })}
+                />
+              )}
               {snowflake && (
                 <>
                   <label className={styles.formLabel} htmlFor="db-snowflake-schema">

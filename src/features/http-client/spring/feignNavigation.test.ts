@@ -99,6 +99,14 @@ describe("core service-aware Feign navigation", () => {
     });
   });
 
+  it("resolves a service when its YAML mapping keys have trailing comments", async () => {
+    files.set(
+      "/p/admin/src/main/resources/application.yaml",
+      "spring: # Boot\n  application: # identity\n    name: admin # local\n",
+    );
+    expect((await resolve()).map((t) => t.path)).toEqual([users]);
+  });
+
   it("returns every candidate for unknown identities and explicit URLs", async () => {
     expect((await resolve(client.replace('name="users"', 'name="${service}"'))).map((t) => t.path)).toEqual([
       admin,

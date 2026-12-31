@@ -605,6 +605,7 @@ async fn retrying_second_factor_keeps_the_key_passphrase() {
     manager.set_auth_prompt(server.prompter());
     let mut previous_prompt = None;
     for password in ["wrong", "secret"] {
+        assert!(manager.live("retry").is_none(), "never connects");
         let connecting = {
             let manager = manager.clone();
             tokio::spawn(async move { manager.session("retry").await })
@@ -621,6 +622,7 @@ async fn retrying_second_factor_keeps_the_key_passphrase() {
             assert_eq!(error.kind, ErrorKind::PermissionDenied);
             assert!(error.message.starts_with("SSH server password rejected"));
         } else {
+            assert!(Arc::ptr_eq(&manager.live("retry").unwrap(), result.as_ref().unwrap()));
             let tunnel = Tunnel::open(result.unwrap(), "127.0.0.1", env.echo_port).await.unwrap();
             round_trip(&tunnel).await;
         }

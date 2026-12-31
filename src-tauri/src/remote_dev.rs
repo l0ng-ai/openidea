@@ -10,6 +10,7 @@ use ide_core::{EventSink, IdeError, IdeResult};
 use ide_host::catalogue::TrustClass;
 use ide_host::rpc::{ChannelMessage, EventMessage, Invoke, RemoteIdlePolicy, ServerInfo};
 use ide_jsonrpc::{Handler, Peer};
+use ide_ssh::folders::Folders;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -31,6 +32,84 @@ pub async fn remote_bootstrap_list(
     path: String,
 ) -> IdeResult<Vec<ide_ssh::RemoteEntry>> {
     state.remote.list(&ide_ssh::FsConnection::Sftp { ssh }, &path).await
+}
+
+/// The folders in `path`, to complete the project directory while it is typed. `None` without an
+/// open connection to `target`: typing never connects, dials or asks for a password.
+/// A dev container's project folder is on this machine. Cancel with `cancel_request(request)`.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_bootstrap_folders(
+    state: State<'_, AppState>,
+    target: RemoteTarget,
+    path: String,
+    request: ide_core::RequestId,
+) -> IdeResult<Option<Folders>> {
+    let cancel = state.begin_request(request);
+    let typed = &state.typed_folders;
+    let listed = match target {
+        RemoteTarget::Ssh { config } => typed.list(state.ssh.clone(), &config, &path, &cancel).await,
+        RemoteTarget::Iroh { host } => {
+            let (iroh, stop, id) = (state.iroh.clone(), cancel.clone(), host.clone());
+            let work = async move {
+                tokio::select! {
+                    () = stop.cancelled() => Err(IdeError::cancelled()),
+                    listed = iroh.list_open(&id, &path) => Ok(listed?.map(|entries| {
+                        Folders::new(entries.into_iter().filter(|e| e.is_dir).map(|e| e.name), true)
+                    })),
+                }
+            };
+            typed
+                .in_turn(&host, &cancel, |_turn| async move {
+                    let _turn = _turn;
+                    work.await
+                })
+                .await
+        }
+        // `wsl.exe` would start a distribution that isn't running.
+        RemoteTarget::Wsl { .. } => Ok(None),
+        RemoteTarget::DevContainer { .. } => {
+            let stop = cancel.clone();
+            let work = |turn| async move {
+                let listed = tokio::task::spawn_blocking(move || {
+                    let _turn = turn;
+                    local_folders(&path, &stop)
+                });
+                // A dead network folder may never answer: its thread keeps the turn until it does.
+                let listed = tokio::time::timeout(Duration::from_secs(30), listed).await;
+                let listed = listed.map_err(|_| {
+                    IdeError::new(ide_core::error::ErrorKind::TimedOut, "The folder did not answer in time")
+                })?;
+                listed.map_err(|e| IdeError::internal(e.to_string()))?.map(Some)
+            };
+            typed.in_turn("", &cancel, work).await
+        }
+    };
+    state.end_request(request);
+    listed
+}
+
+/// The folders in `path` on this machine. A file that goes away meanwhile is no failure.
+fn local_folders(path: &str, cancel: &ide_core::CancellationToken) -> IdeResult<Folders> {
+    let (mut names, mut complete) = (Vec::new(), true);
+    for entry in std::fs::read_dir(path)? {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let Ok(entry) = entry else {
+            complete = false;
+            continue;
+        };
+        let is_dir = match entry.file_type() {
+            Ok(kind) if kind.is_symlink() => std::fs::metadata(entry.path()).is_ok_and(|target| target.is_dir()),
+            kind => kind.is_ok_and(|kind| kind.is_dir()),
+        };
+        if is_dir && let Ok(name) = entry.file_name().into_string() {
+            names.push(name);
+        }
+    }
+    Ok(Folders::new(names, complete))
 }
 
 /// Where a remote project lives and how the server there is reached.
@@ -3662,6 +3741,7 @@ mod tests {
 }
 
 ide_command::desktop_domain!(
+    remote_bootstrap_folders,
     remote_bootstrap_list,
     remote_cancel_connect,
     remote_connect,

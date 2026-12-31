@@ -1232,6 +1232,33 @@ describe("boolean cells (issue #2331, phase 1)", () => {
     expect(onEdit.mock.calls).toEqual([[0, 0, "t"]]);
   });
 
+  it("edits a PostgreSQL timestamp as shown and writes it as the server spells it", () => {
+    const onEdit = vi.fn();
+    render(
+      <Grid
+        columns={[{ name: "created_at", type: "timestamp with time zone" }]}
+        rowCount={2}
+        // The second one is how older CockroachDB servers send it.
+        value={(r) => ["2026-12-30 16:16:42.05828+00", "2026-12-30 16:16:42+00:00"][r]!}
+        editable
+        onEdit={onEdit}
+        driver="postgres"
+      />,
+    );
+    const edit = (row: number, text?: string) => {
+      fireEvent.doubleClick(screen.getAllByRole("gridcell")[row]!);
+      const editor = screen.getByRole("textbox") as HTMLInputElement;
+      const opened = editor.value;
+      if (text !== undefined) fireEvent.change(editor, { target: { value: text } });
+      fireEvent.keyDown(editor, { key: "Enter" });
+      return opened;
+    };
+    expect([edit(0), edit(1)]).toEqual(["2026-12-30 16:16:42.058280 +00:00", "2026-12-30 16:16:42.000000 +00:00"]);
+    expect(onEdit.mock.calls).toEqual([]); // closed as they were: no edit
+    edit(0, "2026-12-30 17:00:00.500000 +00:00");
+    expect(onEdit.mock.calls).toEqual([[0, 0, "2026-12-30 17:00:00.5+00"]]);
+  });
+
   it("finds, lists and edits a PostgreSQL boolean by the text its cell shows", () => {
     const onEdit = vi.fn();
     render(

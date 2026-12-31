@@ -137,6 +137,10 @@ const USAGES_TIMEOUT: Duration = Duration::from_secs(300);
 const ACCESS_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_ACCESS_FILES: usize = 200;
 
+/// Above this many changes in one edit, sync the full document text instead of replaying every
+/// change through `DocText::apply` and forwarding thousands of incremental LSP events.
+const MAX_INCREMENTAL_CHANGES: usize = 256;
+
 fn did_change_content(
     sync: SyncKind,
     in_sync: bool,
@@ -2575,10 +2579,10 @@ impl LspManager {
         let mut events: HashMap<u8, Vec<Value>> = HashMap::new();
         let text = Arc::make_mut(&mut d.text);
         let mut in_sync = true;
-        if had_swap {
-            // Both the local copy and the servers hold the revision's text.
-            // The workspace has already applied the edit: take its full text
-            // instead of replaying changes against the wrong content.
+        if had_swap || changes.len() > MAX_INCREMENTAL_CHANGES {
+            // Both the local copy and the servers hold the revision's text when `had_swap` is
+            // set; for a huge edit batch, replaying every change into `DocText` and sending
+            // thousands of incremental LSP events is O(E * N) here and in the server.
             text.set(&full_text());
             in_sync = false;
         } else {
