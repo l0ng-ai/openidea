@@ -2884,6 +2884,32 @@ fn patch_diff_reads_the_local_and_patched_versions_without_writing_the_repositor
 }
 
 #[test]
+fn no_prefix_patch_keeps_real_directories_in_preview_and_selected_apply() {
+    let fx = Fixture::new();
+    let paths = ["a/note.txt", "b/café.txt", "b/note.txt"];
+    fx.write("note.txt", "old\n");
+    for path in paths {
+        fx.write(path, "old\n");
+    }
+    fx.commit_all("base");
+    for path in paths {
+        fx.write(path, "new\n");
+    }
+    let patch = fx.git(&["-c", "core.quotePath=true", "diff", "--no-prefix"]);
+    fx.git(&["restore", "."]);
+
+    let repo = fx.repo();
+    let files = repo.patch_preview(&patch).unwrap();
+    assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), paths);
+    assert!(files.iter().all(|f| f.applies && f.old_path.is_none()));
+    let outcome = repo.apply_selected_patch(&patch, &["b/note.txt".into()]).unwrap();
+    assert_eq!(outcome.applied, ["b/note.txt"]);
+    assert_eq!(fx.read("b/note.txt"), "new\n");
+    assert_eq!(fx.read("a/note.txt"), "old\n");
+    assert_eq!(fx.read("note.txt"), "old\n");
+}
+
+#[test]
 fn selected_patch_stops_at_the_next_file_after_an_empty_context_line() {
     let fx = Fixture::new();
     fx.write("one.txt", "head\n\nold\n");

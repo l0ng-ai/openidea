@@ -235,6 +235,7 @@ export function DatabaseView() {
       loaded: s.loaded,
       foldersLoaded: s.foldersLoaded,
       connected: s.connected,
+      unencrypted: s.unencrypted,
       databases: s.databases,
       schemas: s.schemas,
       tables: s.tables,
@@ -1233,7 +1234,10 @@ export function DatabaseView() {
             const d = detail(n);
             // Under `account_`, `account_users` shows as `users`; search still finds the full name.
             const hidden = n.kind !== "prefixGroup" && "prefix" in n ? (n.prefix?.length ?? 0) : 0;
-            const live = n.kind === "source" && [...st.connected].some((t) => splitTarget(t).id === n.source.id);
+            const targets =
+              n.kind === "source" ? [...st.connected].filter((t) => splitTarget(t).id === n.source.id) : [];
+            const live = targets.length > 0;
+            const unencrypted = targets.some((t) => st.unencrypted.has(t));
             return (
               <span className={styles.nodeRow} title={tooltip(n)}>
                 {n.kind === "message" && n.loading && <Spinner size={12} />}
@@ -1249,6 +1253,16 @@ export function DatabaseView() {
                   text={label(n).slice(hidden)}
                   indices={hidden ? state.matches?.flatMap((i) => (i < hidden ? [] : [i - hidden])) : state.matches}
                 />
+                {unencrypted && (
+                  <span
+                    className={styles.treeWarning}
+                    role="img"
+                    aria-label={tx("Not encrypted")}
+                    title={tx("The TLS handshake failed, so this connection is not encrypted.")}
+                  >
+                    <Icon name="warning" size={16} />
+                  </span>
+                )}
                 {n.kind === "source" && n.source.global && (
                   <span className={styles.treeDetail} title={tx("Available in all projects")}>
                     {tx("global")}

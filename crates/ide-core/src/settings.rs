@@ -809,6 +809,9 @@ pub enum McpBackgroundProjects {
 pub struct McpServerSettings {
     /// Serve the tools on [`Self::address`] while the IDE runs.
     pub enabled: bool,
+    /// Let `claude` in a terminal connect to the project's window: its edits open in the diff viewer
+    /// and it sees the selection. Independent of [`Self::enabled`].
+    pub claude_code_ide: bool,
     /// Run the tools that change the project or start processes without asking first
     /// (IDEA's brave mode). Read from the IDE's own settings only, never a project's.
     pub run_without_confirmation: bool,
@@ -867,6 +870,7 @@ impl Default for McpServerSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            claude_code_ide: true,
             run_without_confirmation: false,
             agent_tab_limit: 1,
             agent_archive_limit: 999,
@@ -1462,6 +1466,9 @@ pub struct GeneralSettings {
     /// Hibernate background project tabs that have not been focused for `hibernate_inactive_tabs_minutes`.
     pub hibernate_inactive_tabs: bool,
     pub hibernate_inactive_tabs_minutes: u32,
+    /// Stop the language servers of web projects that had no open file for `stop_idle_language_servers_minutes`.
+    pub stop_idle_language_servers: bool,
+    pub stop_idle_language_servers_minutes: u32,
     pub date_format: DateFormatSettings,
     /// File › Power Save Mode: no automatic popups (completion, parameter info,
     /// quick documentation) or background highlighting (usages, code vision).
@@ -1504,6 +1511,8 @@ impl Default for GeneralSettings {
             idle_seconds: 15,
             hibernate_inactive_tabs: false,
             hibernate_inactive_tabs_minutes: 30,
+            stop_idle_language_servers: true,
+            stop_idle_language_servers_minutes: 30,
             date_format: DateFormatSettings::default(),
             power_save_mode: false,
             project_name: String::new(),
@@ -2729,6 +2738,7 @@ pub struct JavaSettings {
     /// (VS Code's `java.jdt.ls.vmargs`).
     pub jdtls_vm_args: String,
     /// Share one JDT LS across builds in an ordinary project window; other windows remain separate.
+    /// Maven builds that depend on each other share one either way.
     pub jdtls_shared: bool,
     /// JDK homes added by hand (Platform Settings › SDKs › Add JDK from Disk…), listed with the
     /// detected ones.

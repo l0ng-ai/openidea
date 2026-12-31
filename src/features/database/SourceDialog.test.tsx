@@ -19,6 +19,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       dbJdbcDrivers: request("dbJdbcDrivers"),
       dbTest: request("dbTest"),
       dbPgpassReview: request("dbPgpassReview"),
+      dbAgentQueries: request("dbAgentQueries"),
+      dbSetAgentQueries: request("dbSetAgentQueries"),
       dbApprovePgpass: request("dbApprovePgpass"),
       dbTestTunnel: request("dbTestTunnel"),
       dbTestExternalTunnel: request("dbTestExternalTunnel"),
@@ -48,6 +50,52 @@ beforeEach(() => {
   );
   ipc.saveSource.mockResolvedValue(undefined);
   useRemote.setState({ session: null });
+});
+
+describe("queries of agents without a verified read-only session", () => {
+  const label = "Let agents run queries without a verified read-only session";
+  const open = (source: object) => {
+    const view = render(
+      <SourceDialog initial={{ id: "ms", name: "Orders", host: "db.invalid", user: "reader", ...source }} />,
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "Options" }));
+    return view;
+  };
+
+  it("is off until the user turns it on, and is saved apart from the data source", async () => {
+    open({ driver: "sqlServer" });
+    const box = await screen.findByRole("checkbox", { name: label });
+    expect(box).not.toBeChecked();
+    fireEvent.click(box);
+    fireEvent.click(button("OK"));
+    await waitFor(() => expect(ipc.saveSource).toHaveBeenCalled());
+    const source = expect.objectContaining({ id: "ms", host: "db.invalid" });
+    expect(ipc.call).toHaveBeenCalledWith(["dbSetAgentQueries", source, true]);
+    expect(JSON.stringify(ipc.saveSource.mock.lastCall)).not.toMatch(/agent/i);
+  });
+
+  it("turns off again", async () => {
+    ipc.call.mockImplementation(async ([command]) => (command === "dbAgentQueries" ? true : []));
+    open({ driver: "mysql" });
+    const box = await screen.findByRole("checkbox", { name: label });
+    expect(box).toBeChecked();
+    fireEvent.click(box);
+    fireEvent.click(button("OK"));
+    await waitFor(() => expect(ipc.call).toHaveBeenCalledWith(["dbSetAgentQueries", expect.anything(), false]));
+  });
+
+  it("isn't offered for a database with a verified session, or by an older server", async () => {
+    const postgres = open({ driver: "postgres" });
+    expect(screen.queryByRole("checkbox", { name: label })).toBeNull();
+    postgres.unmount();
+    ipc.call.mockImplementation(async ([command]) => {
+      if (command === "dbAgentQueries") throw new Error("not available remotely");
+      return [];
+    });
+    open({ driver: "sqlServer" });
+    await act(async () => {});
+    expect(screen.queryByRole("checkbox", { name: label })).toBeNull();
+  });
 });
 
 describe("new data source", () => {

@@ -75,7 +75,7 @@ pub enum RebaseTodoRow {
 const EDITOR_MARKER: &str = "rebase-merge/openidea-editor";
 const EDITOR_COMMENT: &str = "\u{1}";
 const EDITOR_COMMENT_CONFIG: &str = "core.commentChar=\u{1}";
-const SCISSORS: &str = "------------------------ >8 ------------------------";
+pub(super) const SCISSORS: &str = "------------------------ >8 ------------------------";
 
 #[derive(Deserialize, Serialize)]
 struct SavedEditor {

@@ -70,6 +70,7 @@ describe("Git Log commit actions", () => {
       "vcs.log.maximizeCommitMessage",
       "vcs.log.copyCommitMessage",
       "vcs.log.createPatch",
+      "deployment.deployCommit",
       "vcs.log.cherryPick",
       "-",
       "vcs.log.checkoutRevision",
@@ -96,13 +97,16 @@ describe("Git Log commit actions", () => {
       "-",
       "vcs.log.openInBrowser",
     ]);
-    expect(items.every((i) => !("arg" in i) || i.arg === c)).toBe(true);
+    const deploy = items.find((i) => "action" in i && i.action === "deployment.deployCommit");
+    expect(deploy).toMatchObject({ arg: { id: c.id } });
+    expect(items.every((i) => !("arg" in i) || i === deploy || i.arg === c)).toBe(true);
     // Only these rows carry an icon; the others are explicitly drawn without one.
     const icons = Object.fromEntries(
       items.flatMap((i) => (i.kind === "action" && i.icon !== undefined ? [[i.action, i.icon]] : [])),
     );
     expect(icons).toMatchObject({
       "vcs.log.createPatch": "patch",
+      "deployment.deployCommit": "export",
       "vcs.log.cherryPick": "cherry-pick",
       "vcs.log.resetToHere": "revert",
       "vcs.log.revert": null,
@@ -126,6 +130,20 @@ describe("Git Log commit actions", () => {
       "vcs.log.goToChild",
       "vcs.log.goToParent",
     ]);
+  });
+
+  it("offers Deploy Commit to only for a single Git commit", () => {
+    const c = commit("Fix it");
+    expect(menuOrder(commitMenu(c))).toContain("deployment.deployCommit");
+    expect(menuOrder(commitMenu(c, [c, commit("Other", "f".repeat(40))]))).not.toContain("deployment.deployCommit");
+    const { kinds } = useVcs.getState();
+    const svn = { ...c, repo: "/svn" };
+    useVcs.setState({ kinds: { ...kinds, "/svn": "subversion" } });
+    try {
+      expect(menuOrder(commitMenu(svn))).not.toContain("deployment.deployCommit");
+    } finally {
+      useVcs.setState({ kinds });
+    }
   });
 
   it("adds file-scoped revision actions only to a File History commit menu", () => {

@@ -35,6 +35,16 @@ describe("Copy string concatenation text to the clipboard", () => {
     expect(at(`class X { boolean b = "a" /* + */ == s|; }`)).toBeNull();
   });
 
+  it("recognizes a concatenation when only parenthesized operands are strings", () => {
+    expect(at('class X { String s = (("i|d=")) + 42; }')).toEqual({ concatenation: true, text: "id=42" });
+    expect(at('class X { int id; String s = id| + (/* unit */ " ms"); }')).toEqual({
+      concatenation: true,
+      text: "? ms",
+    });
+    expect(at("class X { int n = (1) +| (2); }")).toBeNull();
+    expect(at('class X { String s = ("ab|c"); }')).toEqual({ concatenation: false, text: "abc" });
+  });
+
   it("keeps the lines of a concatenation split over lines", () => {
     const code = [
       "class X {",

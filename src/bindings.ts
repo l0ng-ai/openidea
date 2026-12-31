@@ -652,8 +652,11 @@ export const commands = {
 	appUpdateAnnouncement: (version: string, automatic: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("app_update_announcement", { version, automatic })),
 	appUpdateStatus: () => typedError<UpdateStatus, IdeError>(__TAURI_INVOKE("app_update_status")),
 	appUpdateWindowReady: (ready: boolean, systemLocale: string) => typedError<null, IdeError>(__TAURI_INVOKE("app_update_window_ready", { ready, systemLocale })),
-	/**  Applies a (previewed) workspace edit, e.g. after rename confirmation. */
-	applyWorkspaceEdit: (edit: WorkspaceEdit) => typedError<null, IdeError>(__TAURI_INVOKE("apply_workspace_edit", { edit })),
+	/**
+	 *  Applies a (previewed) workspace edit, e.g. after rename confirmation.
+	 *  Returns the history id that undoes it.
+	 */
+	applyWorkspaceEdit: (edit: WorkspaceEdit) => typedError<number | null, IdeError>(__TAURI_INVOKE("apply_workspace_edit", { edit })),
 	/**  Every ASP.NET Core route source of the project, for the request-path index. */
 	aspnetRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("aspnet_route_sources")),
 	/**  `type_name` (at `member`, when given) decompiled to a read-only C# file, or IL with `il`. */
@@ -834,6 +837,8 @@ export const commands = {
 	cucumberSources: () => typedError<StepSource[], IdeError>(__TAURI_INVOKE("cucumber_sources")),
 	/**  The Cucumber sources among `paths`, without walking the project. */
 	cucumberSourcesFor: (paths: string[]) => typedError<StepSource[], IdeError>(__TAURI_INVOKE("cucumber_sources_for", { paths })),
+	/**  Whether agents may query `source` though the IDE can't verify that its session is read-only. */
+	dbAgentQueries: (source: DataSource_Deserialize) => typedError<boolean, IdeError>(__TAURI_INVOKE("db_agent_queries", { source })),
 	dbApplyEdits: (id: string, schema: string, table: string, edits: DbRowEdit[]) => typedError<number | null, IdeError>(__TAURI_INVOKE("db_apply_edits", { id, schema, table, edits })),
 	dbApproveDucklakeSource: (source: DataSource_Deserialize) => typedError<null, IdeError>(__TAURI_INVOKE("db_approve_ducklake_source", { source })),
 	/**  Records the exact helper and destination reviewed in the local data-source dialog. */
@@ -913,6 +918,8 @@ export const commands = {
 	/**  `server_version_num` of the PostgreSQL server of target `id` (connects first). */
 	dbServerVersion: (id: string) => typedError<number, IdeError>(__TAURI_INVOKE("db_server_version", { id })),
 	dbSessionContext: (id: string) => typedError<DbSessionContext, IdeError>(__TAURI_INVOKE("db_session_context", { id })),
+	/**  The user's choice in the data source dialog; kept on this machine, not in the data source. */
+	dbSetAgentQueries: (source: DataSource_Deserialize, allow: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_agent_queries", { source, allow })),
 	dbSetConsoleManualCommit: (id: string, console: string, manual: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("db_set_console_manual_commit", { id, console, manual })),
 	dbSetManualCommit: (id: string, manual: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_manual_commit", { id, manual })),
 	dbSetPassword: (id: string, password: string | null, save: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_password", { id, password, save })),
@@ -941,6 +948,7 @@ export const commands = {
 	/**  The version line of the executable at `path`. */
 	dbToolVersion: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("db_tool_version", { path })),
 	dbTrustSshHost: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_trust_ssh_host", { id })),
+	dbUnencrypted: () => typedError<string[], IdeError>(__TAURI_INVOKE("db_unencrypted")),
 	dbWorkspaceJoin: (request: RequestId, driver: string, plan: DbWorkspaceJoinPlan) => typedError<DbQueryResult, IdeError>(__TAURI_INVOKE("db_workspace_join", { request, driver, plan })),
 	/**  Attach to Process: the user's processes a debugger can attach to. */
 	debugAttachableProcesses: () => typedError<AttachableProcess[], IdeError>(__TAURI_INVOKE("debug_attachable_processes")),
@@ -1922,6 +1930,16 @@ export const commands = {
 	/**  Computes the rename edit without applying it, so the UI can preview conflicts. */
 	lspRename: (request: RequestId, doc: DocId, pos: Pos, newName: string) => typedError<Renamed, IdeError>(__TAURI_INVOKE("lsp_rename", { request, doc, pos, newName })),
 	/**
+	 *  Captures a TypeScript rename's original text before the rename is applied,
+	 *  so its new errors can be found afterwards.
+	 */
+	lspRenameBaseline: (doc: DocId, edit: WorkspaceEdit) => typedError<RenameCheckBaseline, IdeError>(__TAURI_INVOKE("lsp_rename_baseline", { doc, edit })),
+	/**
+	 *  Lists the TypeScript errors a just-applied rename added compared with the
+	 *  baseline captured before it. Leaves tsserver holding the current text.
+	 */
+	lspRenameCheck: (doc: DocId, token: number) => typedError<RenameCheck, IdeError>(__TAURI_INVOKE("lsp_rename_check", { doc, token })),
+	/**
 	 *  A plugin can opt into rename policy for the document and anchor, including
 	 *  an indexed symbol whose edits are provided by the host rather than the plugin.
 	 */
@@ -2803,6 +2821,8 @@ export const commands = {
 	/**  Previous and new keys of the drafts carried by this open request. */
 	carriedUntitled?: { [key in string]: string } | null,
 } | null>("project_current"),
+	/**  A local image in the project to use when no custom icon is set, as a data URL. */
+	projectDetectIcon: (root: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("project_detect_icon", { root })),
 	/**
 	 *  File › Rename Project…: the project's display name (title bar, recent
 	 *  projects); an empty `name` restores the folder name. Stored in the project's settings.
@@ -13148,6 +13168,8 @@ export type EditorTabPresentation = {
 export type EditorTabsSettings = {
 	/**  `top` | `bottom` | `none`. */
 	placement?: string,
+	/**  With `placement` left or right: each module's tabs together, under the module's name. */
+	groupByModule?: boolean,
 	multipleRows?: boolean,
 	/**  One row that doesn't fit: `scroll` the tabs panel | `squeeze` the tabs. */
 	oneRowOverflow?: string,
@@ -14116,6 +14138,9 @@ export type GeneralSettings = {
 	/**  Hibernate background project tabs that have not been focused for `hibernate_inactive_tabs_minutes`. */
 	hibernateInactiveTabs?: boolean,
 	hibernateInactiveTabsMinutes?: number,
+	/**  Stop the language servers of web projects that had no open file for `stop_idle_language_servers_minutes`. */
+	stopIdleLanguageServers?: boolean,
+	stopIdleLanguageServersMinutes?: number,
 	dateFormat?: DateFormatSettings,
 	/**
 	 *  File › Power Save Mode: no automatic popups (completion, parameter info,
@@ -18182,6 +18207,11 @@ export type McpServerSettings_Deserialize = {
 	/**  Serve the tools on [`Self::address`] while the IDE runs. */
 	enabled?: boolean,
 	/**
+	 *  Let `claude` in a terminal connect to the project's window: its edits open in the diff viewer
+	 *  and it sees the selection. Independent of [`Self::enabled`].
+	 */
+	claudeCodeIde?: boolean,
+	/**
 	 *  Run the tools that change the project or start processes without asking first
 	 *  (IDEA's brave mode). Read from the IDE's own settings only, never a project's.
 	 */
@@ -18246,6 +18276,11 @@ export type McpServerSettings_Deserialize = {
 export type McpServerSettings_Serialize = {
 	/**  Serve the tools on [`Self::address`] while the IDE runs. */
 	enabled: boolean,
+	/**
+	 *  Let `claude` in a terminal connect to the project's window: its edits open in the diff viewer
+	 *  and it sees the selection. Independent of [`Self::enabled`].
+	 */
+	claudeCodeIde: boolean,
 	/**
 	 *  Run the tools that change the project or start processes without asking first
 	 *  (IDEA's brave mode). Read from the IDE's own settings only, never a project's.
@@ -18492,6 +18527,11 @@ preview?: boolean | null } | { type: "agentRun"; name: string; command: string; 
  *  breakpoint; with a path but no line, removes all of that file's breakpoints.
  */
 { type: "removeBreakpoints"; path: string | null; line: number | null } | 
+/**
+ *  Shows an edit an agent wants to make in the diff viewer, with Accept and Reject. The agent
+ *  writes the file itself. `old_text` is `None` for a new file.
+ */
+{ type: "reviewEdit"; path: IpcPath; oldText: string | null; newText: string } | 
 /**  Flushes the editor's pending breakpoint syncs before an agent reads the backend list. */
 { type: "flushBreakpoints" };
 
@@ -21999,6 +22039,26 @@ export type RemoteUpgradeResult = {
 	version: string,
 	build: string,
 	method: RemoteUpgradeMethod,
+};
+
+/**  TypeScript errors a rename added, checked after the rename was applied. */
+export type RenameCheck = {
+	/**  Errors the project did not have before the rename. */
+	errors: RenameCheckError[],
+};
+
+/**  A TypeScript rename's original text, captured before the rename is applied. */
+export type RenameCheckBaseline = {
+	/**  Passed back to the post-rename check. */
+	token: number,
+};
+
+export type RenameCheckError = {
+	path: IpcPath,
+	/**  0-based line. */
+	line: number,
+	message: string,
+	code: string | null,
 };
 
 /**  Whether an applicable policy permits the rename. A nonempty reason refuses it. */
