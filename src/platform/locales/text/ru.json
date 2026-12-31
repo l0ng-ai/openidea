@@ -12258,7 +12258,6 @@
   "Not Connected to Unity Editor": "Нет подключения к Unity Editor",
   "Not connected": "Не подключено",
   "Not enough columns to paste all values.": "Не хватает столбцов, чтобы вставить все значения.",
-  "Cannot copy UPDATE or DELETE for unsaved new rows.": "Для новых несохранённых строк нельзя скопировать UPDATE или DELETE.",
   "Not encrypted": "Без шифрования",
   "Not listed in Search Everywhere or the Keymap": "Не показывается в окне «Поиск везде» и на странице «Сочетания клавиш»",
   "Not needed when the URL has ?token=": "Не нужен, если в URL есть ?token=",
