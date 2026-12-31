@@ -224,7 +224,7 @@
 /* Null data (Color Scheme › Database). The grid leaves the class off a selected, matched or edited cell, which
    keeps its own colours and the plain NULL text above, as IDEA draws no NULL attributes on a selected cell. */
 .cellNull {
-  --cell-fill: var(--syn-db-null-bg);
+  --cell-fill: var(--syn-db-null-bg, transparent);
 }
 .cellNull .null {
   color: var(--syn-db-null);
