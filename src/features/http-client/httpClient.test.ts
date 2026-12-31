@@ -22,6 +22,12 @@ describe("response bodies", () => {
     expect(prettyBody("json", "{oops")).toBe("{oops");
   });
 
+  it("shows every occurrence of a repeated key in a JSON response", () => {
+    expect(prettyBody("json", '{"id":9007199254740993,"status":"ok","id":2}')).toBe(
+      '{\n  "id": 9007199254740993,\n  "status": "ok",\n  "id": 2\n}',
+    );
+  });
+
   it("keeps numeric values exact while formatting (defaults over raw)", () => {
     expect(prettyBody("json", '{"id":9007199254740993,"amount":1.0000000000000000002}')).toBe(
       '{\n  "id": 9007199254740993,\n  "amount": 1.0000000000000000002\n}',

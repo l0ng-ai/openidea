@@ -26,7 +26,7 @@ export function bodyKind(contentType: string | null | undefined, body: string): 
 /** Pretty-printed JSON with numeric values kept exact (BIGINT ids, high-precision decimals); other bodies as received. */
 export function prettyJson(body: string): string {
   try {
-    return formatJsonText(body) ?? body;
+    return formatJsonText(body, 2, true) ?? body;
   } catch {
     return body;
   }
