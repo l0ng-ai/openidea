@@ -8417,6 +8417,7 @@
   "OS login service idle": "系统登录自启空闲",
   "OS login service registered": "系统登录自启已注册",
   "OTLP Settings…": "OTLP 设置…",
+  "Open the Agent Observability settings for OpenTelemetry export.": "打开智能体可观测性设置，配置 OpenTelemetry 导出。",
   "OTLP push: Manual": "OTLP 推送：手动",
   "OTLP push: Off (opt-in)": "OTLP 推送：关闭（按需启用）",
   "OTLP traces endpoint": "OTLP 链路追踪端点",
