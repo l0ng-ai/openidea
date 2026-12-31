@@ -94,6 +94,30 @@ describe("Python inheritance graph helpers", () => {
       selectionRange: { start: { line: 2, col: 6 }, end: { line: 2, col: 9 } },
     });
   });
+
+  it("follows a patched graph and forgets the replaced classes", () => {
+    const patched = pythonHierarchy(GRAPH, {
+      readFiles: async (paths) => new Map(paths.map((p) => [p, FILES[p] ?? null])),
+    });
+    const moved = cls("/p/dog.py", 5, "Wolf", ["Base"]);
+    patched.index.replaceClasses("/p/dog.py", [moved]);
+    expect(classAt(patched, "/p/dog.py", { line: 2, col: 6 })).toBeNull();
+    expect(classAt(patched, "/p/dog.py", { line: 5, col: 6 })).toBe(moved);
+    const renamed = cls("/p/dog.py", 5, "Hound", ["Base"]);
+    patched.index.replaceClasses("/p/dog.py", [renamed]);
+    expect(classAt(patched, "/p/dog.py", { line: 5, col: 6 })).toBe(renamed);
+    expect(classAt(patched, "/p/dog.py", { line: 5, col: 0 })).toBe(renamed);
+  });
+
+  it("picks the class at the column when two share a line", () => {
+    const first = { ...cls("/p/two.py", 0, "First"), col: 0 };
+    const second = { ...cls("/p/two.py", 0, "Second"), col: 12 };
+    const two = pythonHierarchy([first, second], { readFiles: async () => new Map<string, string[] | null>() });
+    expect(classAt(two, "/p/two.py", { line: 0, col: 0 })).toBe(first);
+    expect(classAt(two, "/p/two.py", { line: 0, col: 12 })).toBe(second);
+    // Two classes on the line and none at that column: no single-class fallback.
+    expect(classAt(two, "/p/two.py", { line: 0, col: 3 })).toBeNull();
+  });
 });
 
 describe("Python Super Method", () => {

@@ -838,7 +838,8 @@ fn exception_arguments(
 }
 
 /// Filter ids to enable: explicit choices win (`adapter:filter`, then the bare filter id,
-/// since adapters reuse ids such as `uncaught`), otherwise the adapter's default.
+/// since adapters reuse ids such as `uncaught`), otherwise the adapter's default. "Any exception" of
+/// the Java Exception Breakpoints, stored as java-debug's filters, turns java-analyzer's on too.
 pub(crate) fn enabled_filters(
     filters: &[ExceptionFilter],
     choices: &BTreeMap<String, bool>,
@@ -847,11 +848,11 @@ pub(crate) fn enabled_filters(
     filters
         .iter()
         .filter(|f| {
-            choices
-                .get(&format!("{adapter}:{}", f.filter))
-                .or_else(|| choices.get(&f.filter))
-                .copied()
-                .unwrap_or(f.default)
+            let choice = |adapter: &str| {
+                choices.get(&format!("{adapter}:{}", f.filter)).or_else(|| choices.get(&f.filter)).copied()
+            };
+            choice(adapter).unwrap_or(f.default)
+                || (adapter == adapter::JAVA_ANALYZER && choice("java-debug") == Some(true))
         })
         .map(|f| f.filter.clone())
         .collect()
@@ -1257,6 +1258,21 @@ impl DebugManager {
         exception_classes: Option<Arc<dyn ide_jvm_inspect::ExceptionClassBreakpoints>>,
         cancel: ide_core::CancellationToken,
     ) -> IdeResult<DebugSessionId> {
+        self.start_with_cancel_and_password(config, owner, custom_command, exception_classes, cancel, None).await
+    }
+
+    /// [`start_with_cancel`](Self::start_with_cancel), passing a one-shot sudo password for
+    /// elevated launches on Remote Dev hosts.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_with_cancel_and_password(
+        &self,
+        config: LaunchConfig,
+        owner: SessionOwner,
+        custom_command: impl FnOnce(&str) -> Option<String>,
+        exception_classes: Option<Arc<dyn ide_jvm_inspect::ExceptionClassBreakpoints>>,
+        cancel: ide_core::CancellationToken,
+        elevation_password: Option<ide_core::elevated::ElevationPassword>,
+    ) -> IdeResult<DebugSessionId> {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
@@ -1356,6 +1372,7 @@ impl DebugManager {
                 ));
             }
             spec.elevated = true;
+            spec.elevation_password = elevation_password;
         }
         if config.adapter == "gdb" && config.request == "launch" && debug_server.is_none() {
             // GDB's DAP env replaces the entire inferior environment. Ordinary run overrides
@@ -1475,6 +1492,7 @@ impl DebugManager {
             install_hint: None,
             cwd: PathBuf::new(),
             env: Vec::new(),
+            launch_env: Vec::new(),
             server_host: None,
             server_preamble: None,
             connect: None,
@@ -1482,6 +1500,7 @@ impl DebugManager {
             resolve_lazy_variables: false,
             shared: false,
             elevated: false,
+            elevation_password: None,
         };
         let cancel = ide_core::CancellationToken::new();
         self.start_session(
@@ -1569,6 +1588,8 @@ impl DebugManager {
             && adapter_name == "lldb-dap"
             && request == "attach"
             && arguments.get(RUN_LINK).is_some();
+        // A child session keeps its parent's: the parent's program started it.
+        spec.launch_env.extend(session::launch_env_names(&arguments));
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
@@ -1787,11 +1808,16 @@ impl DebugManager {
             && JVM_MEMORY_ADAPTERS.contains(&s.adapter.as_str())
             && let Some(port) = jvm_memory::local_jdwp_port(&arguments)
         {
-            if jdwp::is_listen_relay(port) {
-                s.listen_relay.store(true, Ordering::Release);
-            } else {
-                let finder = self.jvm_finder.lock().clone();
-                jvm_memory::find_attached_jvm(s, port, finder).await;
+            match jdwp::relayed_jvm(port) {
+                Some(jdwp::RelayedJvm::Remote) => s.listen_relay.store(true, Ordering::Release),
+                Some(jdwp::RelayedJvm::Local { port, pid }) => {
+                    let _ = s.jdwp_port.set(port);
+                    s.jvm_pid.store(pid.map_or(0, i64::from), Ordering::Release);
+                }
+                None => {
+                    let finder = self.jvm_finder.lock().clone();
+                    jvm_memory::find_attached_jvm(s, port, finder).await;
+                }
             }
         }
         if kotlin::is_kotlin(&s.adapter) {
@@ -1916,6 +1942,7 @@ impl DebugManager {
         let has_filters = s.caps.lock().get("exceptionBreakpointFilters").and_then(Value::as_array).is_some();
         {
             let _turn = s.exception_turn.lock().await;
+            s.exceptions_sent.store(true, Ordering::Release);
             if has_filters {
                 let _ = self.send_exception_breakpoints(s).await;
             }
@@ -2190,7 +2217,9 @@ impl DebugManager {
     async fn send_exception_breakpoints(&self, s: &Arc<Session>) -> IdeResult<()> {
         let filters = exception_filters_from(&s.caps.lock(), &s.adapter);
         let enabled = enabled_filters(&filters, &self.exception_choices.lock(), &s.adapter);
-        let arguments = exception_arguments(&filters, enabled, &self.exception_conditions.lock(), &s.adapter);
+        let mut arguments =
+            exception_arguments(&filters, enabled.clone(), &self.exception_conditions.lock(), &s.adapter);
+        self.add_exception_options(s, &enabled, &mut arguments);
         s.conn.request_timeout("setExceptionBreakpoints", arguments, REQUEST_TIMEOUT).await?;
         Ok(())
     }
@@ -2220,7 +2249,9 @@ impl DebugManager {
         *self.exception_choices.lock() = choices;
         *self.exception_conditions.lock() = conditions;
         for s in self.live_sessions() {
-            if !s.configured.load(Ordering::Acquire) || s.conn.is_closed() {
+            // java-analyzer's go with its class breakpoints, which are resent from then on.
+            let sent = if s.adapter == adapter::JAVA_ANALYZER { &s.exceptions_sent } else { &s.configured };
+            if !sent.load(Ordering::Acquire) || s.conn.is_closed() {
                 continue;
             }
             if exception_filters_from(&s.caps.lock(), &s.adapter).is_empty() {
@@ -3161,6 +3192,12 @@ impl DebugManager {
         }
         let reason = unsupported.then_some(FIELDS_UNSUPPORTED);
         Ok(result.unwrap_or_else(|| unverified(list.iter().map(|b| b.enabled), reason)))
+    }
+
+    /// See [`jdwp::wait_for_jvm`].
+    pub async fn wait_for_jvm(&self, port: u16, cancel: ide_core::CancellationToken) -> IdeResult<Option<u16>> {
+        let finder = self.jvm_finder.lock().clone();
+        jdwp::wait_for_jvm(port, finder, cancel).await
     }
 
     /// Whether (and how) `name` in the variables container `container` can be watched.

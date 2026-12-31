@@ -4,6 +4,7 @@ import { classFileBreakpointReason } from "./classFiles";
 import {
   invalidateLibrarySourceOriginsForJar,
   isDecompiledLibraryStub,
+  isExtractedJdkSource,
   isJavaAnalyzerCachePath,
   isJavaAnalyzerStubCachePath,
   javaAnalyzerCacheFallbackPackage,
@@ -89,6 +90,15 @@ describe("java-analyzer cache paths and stub breakpoint guard", () => {
     expect(javaAnalyzerCacheFallbackPackage(srcPath)).toBe("java.util");
     expect(javaAnalyzerCacheFallbackPackage(stubPath)).toBe("org.demo");
     expect(isJavaAnalyzerCachePath("/workspace/src/Main.java")).toBe(false);
+  });
+
+  it("tells the JDK's extracted java.* sources, which never change, from the rest of the cache", () => {
+    expect(isExtractedJdkSource(srcPath)).toBe(true);
+    expect(isExtractedJdkSource(srcPath.replaceAll("/", "\\"))).toBe(true);
+    expect(isExtractedJdkSource(srcPath.replace("/src/", "/stubs/"))).toBe(false);
+    expect(isExtractedJdkSource(srcPath.replace("/java/util/", "/javax/util/"))).toBe(false);
+    expect(isExtractedJdkSource(srcPath.replace("/java/util/", "/org/java/"))).toBe(false);
+    expect(isExtractedJdkSource("/workspace/src/java/util/ArrayList.java")).toBe(false);
   });
 
   it("guards breakpoints on decompiled stubs and unlocks them once sources replace the stub in place", () => {

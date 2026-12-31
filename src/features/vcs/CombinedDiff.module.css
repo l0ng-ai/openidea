@@ -204,6 +204,22 @@
   flex: 1;
   color: var(--fg-subtle);
 }
+/* A narrow view puts the actions under the file name. */
+.withActions {
+  flex-wrap: wrap;
+}
+.withActions .file {
+  flex-basis: 8em;
+}
+.fileActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  min-width: 0;
+  gap: var(--space-1);
+  margin-inline-start: auto;
+}
 .body {
   display: flex;
   flex-direction: column;

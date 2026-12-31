@@ -16,7 +16,8 @@ host answer from memory:
   Everywhere and the HTTP client.
 
 For a quick lookup in the host's existing symbol index, `Project::symbols(query, limit)`
-(API 1.3) is enough; see [File actions](/en/plugins/guides/file-actions#project-files).
+(API 1.3) is enough, and `Project::read_files(paths)` (API 1.27) reads several files in one
+call (up to 512 paths, 16 MiB of text); see [File actions](/en/plugins/guides/file-actions#project-files).
 
 ## Declare a document indexer
 

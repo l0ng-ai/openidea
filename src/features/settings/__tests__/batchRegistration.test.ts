@@ -40,12 +40,19 @@ import {
   notifications,
   provideEditorService,
   provideNotificationService,
+  registerRunConfigType,
   registerSettingsPage,
   registerSettingsPages,
   useSettingsPages,
   type EditorService,
 } from "@/workbench/contributions";
-import { installActionProxies, installEditorProxy, installSettingsHost, type ActionInfo } from "../window/bridge";
+import {
+  installActionProxies,
+  installEditorProxy,
+  installSettingsHost,
+  listenRunConfigTypes,
+  type ActionInfo,
+} from "../window/bridge";
 
 describe("registerSettingsPages", () => {
   it("registers and disposes a page batch in one store update each while keeping later overrides", () => {
@@ -109,6 +116,33 @@ describe("installActionProxies", () => {
       off();
       dispose();
       disposeLocal();
+    }
+  });
+});
+
+describe("settings window run configuration types", () => {
+  it("sends display metadata, not executable contributions, to the standalone Settings window", async () => {
+    windowControls.label = "main";
+    const dispose = installSettingsHost();
+    const type = { id: "unittest", label: "Python unittest", icon: "file-python" };
+    const unregister = registerRunConfigType({ ...type, fields: [], commandLine: () => null });
+    windowControls.label = "settings-main";
+    const receive = vi.fn();
+    const off = listenRunConfigTypes(receive);
+    try {
+      await vi.waitFor(() =>
+        expect(emitTo).toHaveBeenCalledWith("main", "openidea://settings/request-run-types", null),
+      );
+      listeners.get("openidea://settings/request-run-types")!({ payload: null });
+      expect(emitTo).toHaveBeenCalledWith("settings-main", "openidea://settings/run-types", [type]);
+      listeners.get("openidea://settings/run-types")!({ payload: [type] });
+      expect(receive).toHaveBeenCalledWith([type]);
+      unregister();
+      expect(emitTo).toHaveBeenCalledWith("settings-main", "openidea://settings/run-types", []);
+    } finally {
+      off?.();
+      dispose();
+      unregister();
     }
   });
 });

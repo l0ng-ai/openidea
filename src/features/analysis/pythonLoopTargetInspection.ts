@@ -6,27 +6,22 @@
  */
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension, Text } from "@codemirror/state";
-import { ViewPlugin, type EditorView } from "@codemirror/view";
-import type { SyntaxNode } from "@lezer/common";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import { inspectionControlProviders, offsetsToRange, type EditorDocContext } from "@/editor/api";
-import { holdFileDiagnostics, setFileDiagnostics } from "@/editor/lsp/diagnostics";
 import { tx } from "@/platform/i18n";
 import {
-  applyProfile,
   enabledByDefault,
-  inspectionProfile,
   PYTHON_LOOP_TARGET_INSPECTION,
   PYTHON_LOOP_TARGET_PRODUCER,
-  subscribeInspectionProfile,
   type ProfileOverrides,
 } from "@/platform/inspections";
-import { isCancelled, isTauri, type Diagnostic } from "@/platform/ipc";
-import { pythonFactsOf } from "./pythonFacts";
-import { isSuppressed, suppressControls, type FactsOf } from "./pythonSuppression";
+import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { nodesNamed } from "./pythonNodes";
+import { isSuppressed, suppressControls } from "./pythonSuppression";
+import { latestSyntaxFacts, pythonSyntaxInspection, pythonSyntaxExtensions } from "./pythonSyntaxRunner";
 
 /** Larger documents are not scanned after each edit. */
 const MAX_LENGTH = 200_000;
-const DEBOUNCE_MS = 400;
 const SOURCE = "Python";
 
 export interface LoopTargetFinding {
@@ -117,116 +112,80 @@ function inElseBody(statement: SyntaxNode, from: number, to: number): boolean {
 }
 
 /** Target variables in `state` that repeat a name bound by an enclosing `for` or `with` target. */
-export function loopTargetFindings(state: EditorState): LoopTargetFinding[] {
+export function loopTargetFindings(state: EditorState, tree?: Tree): LoopTargetFinding[] {
   if (state.doc.length > MAX_LENGTH) return [];
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+  tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const doc = state.doc;
   const findings: LoopTargetFinding[] = [];
-  tree.iterate({
-    enter(cursor) {
-      const statement = cursor.node;
-      if (statement.name !== "ForStatement" && statement.name !== "WithStatement") return;
-      if (hasError(statement)) return;
-      for (const target of statementTargets(statement, doc)) {
-        for (let ancestor = statement.parent; ancestor; ancestor = ancestor.parent) {
-          if (SCOPES.has(ancestor.name)) break;
-          if (ancestor.name !== "ForStatement" && ancestor.name !== "WithStatement") continue;
-          const declared = statementTargets(ancestor, doc);
-          if (!declared.some((t) => t.name === target.name)) continue;
-          // PY-12367: the `else` branch of a `for` loop runs after the loop and may reuse its names.
-          if (ancestor.name === "ForStatement" && inElseBody(ancestor, statement.from, statement.to)) break;
-          findings.push({ from: target.from, to: target.to, name: target.name });
-          break;
+  const visit = (statement: SyntaxNode) => {
+    // Climb first: with no enclosing for/with before a scope, no finding is possible.
+    const ancestors: SyntaxNode[] = [];
+    for (let ancestor = statement.parent; ancestor; ancestor = ancestor.parent) {
+      if (SCOPES.has(ancestor.name)) break;
+      if (ancestor.name === "ForStatement" || ancestor.name === "WithStatement") ancestors.push(ancestor);
+    }
+    if (!ancestors.length) return;
+    const targets = statementTargets(statement, doc);
+    if (!targets.length) return;
+    if (hasError(statement)) return;
+    const declared: (Target[] | undefined)[] = new Array(ancestors.length);
+    for (const target of targets) {
+      for (let i = 0; i < ancestors.length; i++) {
+        const ancestor = ancestors[i]!;
+        let ancestorTargets = declared[i];
+        if (!ancestorTargets) {
+          ancestorTargets = statementTargets(ancestor, doc);
+          declared[i] = ancestorTargets;
         }
+        if (!ancestorTargets.some((t) => t.name === target.name)) continue;
+        // PY-12367: the `else` branch of a `for` loop runs after the loop and may reuse its names.
+        if (ancestor.name === "ForStatement" && inElseBody(ancestor, statement.from, statement.to)) break;
+        findings.push({ from: target.from, to: target.to, name: target.name });
+        break;
       }
-    },
-  });
+    }
+  };
+  for (const name of ["ForStatement", "WithStatement"]) {
+    for (const statement of nodesNamed(tree, name)) visit(statement);
+  }
   return findings.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 
-/** What the last run read, for `# noinspection` Suppress rows. */
-const latestFacts = new WeakMap<EditorView, FactsOf>();
+const isOn = (profile: ProfileOverrides) =>
+  profile[PYTHON_LOOP_TARGET_INSPECTION]?.enabled ?? enabledByDefault(PYTHON_LOOP_TARGET_INSPECTION);
 
 /** Runs the inspection on Python documents and publishes its findings as local diagnostics. */
 export function pythonLoopTargetInspectionExtension(ctx: EditorDocContext): Extension {
-  if (ctx.language !== "python" || ctx.virtual || ctx.readOnly || ctx.doc < 0) return [];
-  const isOn = (profile: ProfileOverrides) =>
-    profile[PYTHON_LOOP_TARGET_INSPECTION]?.enabled ?? enabledByDefault(PYTHON_LOOP_TARGET_INSPECTION);
-  const plugin = ViewPlugin.define((view: EditorView) => {
-    if (!isTauri()) return {};
-    const release = holdFileDiagnostics(ctx.path, PYTHON_LOOP_TARGET_PRODUCER);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let generation = 0;
-    let destroyed = false;
-
-    const clear = () => {
-      latestFacts.delete(view);
-      setFileDiagnostics(ctx.path, PYTHON_LOOP_TARGET_PRODUCER, []);
-    };
-
-    const run = async () => {
-      const current = ++generation;
-      const doc = view.state.doc;
-      if (!isOn(inspectionProfile())) {
-        clear();
-        return;
-      }
-      const findings = loopTargetFindings(view.state);
-      if (!findings.length) {
-        clear();
-        return;
-      }
-      try {
-        const facts = await pythonFactsOf(ctx.doc, doc);
-        if (destroyed || current !== generation || view.state.doc !== doc) return;
-        const profile = inspectionProfile();
-        if (!isOn(profile)) {
-          clear();
-          return;
-        }
-        const diagnostics: Diagnostic[] = [];
-        for (const finding of findings) {
-          const diagnostic: Diagnostic = {
-            range: offsetsToRange(doc, finding.from, finding.to),
-            severity: "info",
-            message: tx`Variable \`${finding.name}\` is already declared in \`for\` loop or \`with\` statement above`,
-            source: SOURCE,
-            code: PYTHON_LOOP_TARGET_INSPECTION,
-          };
-          if (isSuppressed(diagnostic, facts.suppressions)) continue;
-          diagnostics.push(diagnostic);
-        }
-        latestFacts.set(view, { facts, doc });
-        setFileDiagnostics(ctx.path, PYTHON_LOOP_TARGET_PRODUCER, [
-          ...applyProfile(profile, PYTHON_LOOP_TARGET_PRODUCER, diagnostics),
-        ]);
-      } catch (e) {
-        if (!destroyed && current === generation && !isCancelled(e)) console.debug("[pythonLoopTargetInspection]", e);
-      }
-    };
-
-    const schedule = (delay: number) => {
-      clearTimeout(timer);
-      generation++;
-      timer = setTimeout(() => void run(), delay);
-    };
-
-    const offProfile = subscribeInspectionProfile(() => schedule(0));
-    schedule(0);
-
-    return {
-      update: (update) => {
-        if (update.docChanged) schedule(DEBOUNCE_MS);
-      },
-      destroy: () => {
-        destroyed = true;
-        generation++;
-        clearTimeout(timer);
-        offProfile();
-        latestFacts.delete(view);
-        release();
-      },
-    };
-  });
-  return [plugin, inspectionControlProviders.of((view, id) => suppressControls(view, id, latestFacts.get(view)))];
+  return pythonSyntaxExtensions(ctx, [pythonLoopTargetInspection]);
 }
+
+export const pythonLoopTargetInspection = pythonSyntaxInspection<LoopTargetFinding>({
+  producer: PYTHON_LOOP_TARGET_PRODUCER,
+  debugName: "pythonLoopTargetInspection",
+  isOn,
+  maxLength: MAX_LENGTH,
+  find: (state, tree) => loopTargetFindings(state, tree),
+  report: (doc: Text, findings: readonly LoopTargetFinding[], facts: PythonFacts) => {
+    const diagnostics: Diagnostic[] = [];
+    const visible: LoopTargetFinding[] = [];
+    for (const finding of findings) {
+      const diagnostic: Diagnostic = {
+        range: offsetsToRange(doc, finding.from, finding.to),
+        severity: "info",
+        message: tx`Variable \`${finding.name}\` is already declared in \`for\` loop or \`with\` statement above`,
+        source: SOURCE,
+        code: PYTHON_LOOP_TARGET_INSPECTION,
+      };
+      if (isSuppressed(diagnostic, facts.suppressions)) continue;
+      diagnostics.push(diagnostic);
+      visible.push(finding);
+    }
+    return { diagnostics, findings: visible };
+  },
+  keepFactsOnSchedule: true,
+  controls: () => [
+    inspectionControlProviders.of((view, id) =>
+      suppressControls(view, id, latestSyntaxFacts(view, PYTHON_LOOP_TARGET_PRODUCER)),
+    ),
+  ],
+});

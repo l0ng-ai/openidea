@@ -2,8 +2,9 @@ import { registerActions, type ActionContext } from "@/platform/actions";
 import { getContext, setContext, type ContextKeys } from "@/platform/context";
 import { writeClipboardText } from "@/platform/clipboard";
 import { aggregateText, defaultAggregate, type Aggregates } from "./resultView";
+import type { CopyFormat } from "./Grid";
 
-export type CellCopy = "tsv" | "csv" | "onerow" | "header" | "rowsTsv" | "rowsCsv";
+export type CellCopy = CopyFormat | "rowsTsv" | "rowsCsv";
 
 /** The Copy Reference surface of a grid, or a context-menu target for one column. */
 export interface CopyReferenceTarget {
@@ -52,8 +53,12 @@ export function activeCellGrid(ctx: ContextKeys = getContext()): CellActions | n
 const COPIES: Array<[CellCopy, string, string]> = [
   ["tsv", "db.copyAsTsv", "Copy as TSV"],
   ["csv", "db.copyAsCsv", "Copy as CSV"],
+  ["csvHeader", "db.copyAsCsvHeader", "Copy as CSV with header"],
+  ["json", "db.copyAsJson", "Copy as JSON"],
+  ["markdown", "db.copyAsMarkdown", "Copy as Markdown"],
+  ["html", "db.copyAsHtml", "Copy as HTML"],
   ["onerow", "db.copyAsOneRow", "Copy as One-Row"],
-  ["header", "db.copyWithHeader", "Copy with Header"],
+  ["tsvHeader", "db.copyWithHeader", "Copy with Header"],
   ["rowsTsv", "db.copyRowsAsTsv", "Copy Rows as TSV"],
   ["rowsCsv", "db.copyRowsAsCsv", "Copy Rows as CSV"],
 ];

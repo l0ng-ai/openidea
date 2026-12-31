@@ -15,7 +15,7 @@ vi.mock("@/platform/remote", async (original) => ({
 }));
 
 import type { RunConfig } from "@/platform/ipc";
-import { dockerComposeType, dockerImageType, dockerfileType, startedContainer } from "./runTypes";
+import { dockerComposeType, dockerImageType, dockerfileType, gutterActions, startedContainer } from "./runTypes";
 
 const imported = async () => (await dockerfileType.prepareImport!(parsed())).config;
 
@@ -257,4 +257,34 @@ it("imports Docker Image and Docker Compose configurations with connection resol
   expect(missingServer.params?.connection).toBe("");
   expect(unmapped).toEqual(["server-name (Remote Docker)"]);
   await expect(dockerComposeType.prepareLaunch!(missingServer)).rejects.toThrow("Select a Docker server");
+});
+
+it("uses the host's Podman for build, replace, run and stop without changing arguments", async () => {
+  const c = await imported();
+  const cli = "C:\\Program Files\\RedHat\\Podman\\podman.exe";
+  host.os.mockReturnValue("windows");
+  backend.dockerRunEnv.mockResolvedValue({ status: "ok", data: { OPENIDEA_DOCKER: cli } });
+  const params = { ...c.params, detach: "false", command: 'echo "docker run"' };
+  const { command, stop } = dockerfileType.commandLine(params);
+  const launch = await dockerfileType.prepareLaunch!({ ...c, params, command, stopCommand: stop ?? undefined });
+  expect(launch.command).toContain(`"${cli}" build`);
+  expect(launch.command).toContain(`"${cli}" rm -f`);
+  expect(launch.command).toContain(`"${cli}" run`);
+  expect(launch.command).toContain('echo "docker run"');
+  expect(launch.stopCommand).toBe(`"${cli}" stop sample-container`);
+  const edited = { ...c, params, command, stopCommand: "make stop" };
+  expect((await dockerfileType.prepareLaunch!(edited)).stopCommand).toBe("make stop");
+});
+
+it("uses Podman for Compose gutter launches and keeps edited commands", async () => {
+  backend.dockerRunEnv.mockResolvedValue({ status: "ok", data: { OPENIDEA_DOCKER: "/usr/bin/podman" } });
+  const { config } = gutterActions({ kind: "composeService", line: 1, service: "web" }, "compose.yaml", null)[0]!;
+  const launch = await dockerComposeType.prepareLaunch!(config);
+  expect(launch.command).toBe("/usr/bin/podman compose -f compose.yaml up web");
+  expect(launch.stopCommand).toBe("/usr/bin/podman compose -f compose.yaml down");
+  const edited = { ...config, command: "make up", stopCommand: "make down" };
+  expect(await dockerComposeType.prepareLaunch!(edited)).toMatchObject({
+    command: "make up",
+    stopCommand: "make down",
+  });
 });

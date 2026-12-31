@@ -5,10 +5,9 @@
  */
 import { useBuildModel } from "@/platform/buildModel";
 import type { RunConfig } from "@/platform/ipc";
-import { validateLanguages, type PythonTestRunner } from "@/platform/languageSettings";
 import { isAbsolutePath } from "@/platform/paths";
-import { useProject } from "@/platform/project";
 import { jvmModuleDir } from "@/platform/javaLaunch";
+import { implicitPythonRunner, pythonTestRunner } from "@/platform/pythonTestRunner";
 import { djangoLabel, djangoTestsOf, hasDjangoTests } from "./djangoTypes";
 import { androidFileTest, androidTestUnavailable, inGradleModule } from "./gradleModuleTests";
 import { pythonTargets } from "./pythonTargets";
@@ -182,9 +181,10 @@ export function projectPython(configs: RunConfig[], relPath?: string): { command
       relPath,
     );
   // A detected configuration says what the project uses; one made by hand only what it runs itself.
+  const pythonKind = (c: RunConfig) => c.kind === "python" || c.kind === "django";
   const py =
-    configs.find((c) => c.kind === "python" && c.detected) ??
-    configs.find((c) => c.kind === "python") ??
+    configs.find((c) => pythonKind(c) && c.detected) ??
+    configs.find(pythonKind) ??
     configs.find((c) => c.kind === "unittest");
   if (py) {
     // The interpreter part ends where the program starts: `-m`, or the script (`manage.py`). What follows
@@ -208,26 +208,18 @@ export function projectPython(configs: RunConfig[], relPath?: string): { command
 }
 
 /** Kinds of a Python project's configurations. */
-export const PYTHON_KINDS = ["python", "pytest", "unittest", "doctest", "django-test", "flask", "fastapi", "celery"];
-
-/** Settings › Python › Testing › Default test runner. */
-export function pythonTestRunner(): PythonTestRunner {
-  return validateLanguages(useProject.getState().settings?.languages).python.testRunner;
-}
-
-/** A module of unittest tests (and not pytest's): Autodetect runs it with unittest. */
-const isUnittestModule = (content: string) =>
-  /^[ \t]*(?:import|from)[ \t]+unittest\b/m.test(content) && !/^[ \t]*(?:import|from)[ \t]+pytest\b/m.test(content);
-
-/**
- * The test runner of a Python file with no test configuration for it, like PyCharm's "Default
- * test runner": the setting, or with Autodetect, unittest for a module of unittest tests, else pytest.
- */
-function implicitPythonRunner(content: string): "pytest" | "unittest" {
-  const runner = pythonTestRunner();
-  if (runner !== "auto") return runner;
-  return isUnittestModule(content) ? "unittest" : "pytest";
-}
+export const PYTHON_KINDS = [
+  "python",
+  "pytest",
+  "unittest",
+  "doctest",
+  "django-test",
+  "django",
+  "flask",
+  "fastapi",
+  "celery",
+  "sphinx",
+];
 
 /**
  * Run a Python test module even when the project declares no test setup: `python -m pytest`

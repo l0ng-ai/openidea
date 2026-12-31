@@ -49,6 +49,7 @@ vi.mock("@/editor/lsp/popupStore", () => ({ openPopup: nav.openPopup }));
 
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { _emitEditorEvent } from "@/editor/api";
 import { iconAreaExtension } from "@/editor/core/cm/iconArea";
 import { localAppearanceField, setLocalAppearance } from "@/editor/core/cm/localAppearance";
 import { forgetTemplates } from "@/editor/templateResolution";
@@ -289,6 +290,39 @@ describe("Django template gutter", () => {
       "Go to base block content",
       target(BASE_PATH, 1, baseContentCol, baseContentCol + "content".length, "content"),
     );
+  });
+
+  it("does not search views again when the template text changes in memory", async () => {
+    state.files = { [PRODUCT_PATH]: PRODUCT_LIST, [BASE_PATH]: BASE, [VIEW_PATH]: VIEWS };
+    open(PRODUCT_PATH, "django-html", PRODUCT_LIST);
+    await waitForButton("view", "Go to View");
+    await waitForButton("template", "Open Template shop/base.html");
+    state.search.mockClear();
+    view!.dispatch({ changes: { from: 0, insert: "x" } });
+    _emitEditorEvent({
+      type: "docChanged",
+      doc: 1,
+      path: PRODUCT_PATH,
+      baseVersion: 1,
+      version: 2,
+      changes: [{ from: 0, to: 0, insert: "x" }],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(state.search).not.toHaveBeenCalled();
+    expect(button("view", "Go to View")).not.toBeNull();
+    expect(button("template", "Open Template shop/base.html")).not.toBeNull();
+    expect(buttons("block")).toHaveLength(2);
+  });
+
+  it("searches views again when a Python file changes", async () => {
+    state.files = { [PRODUCT_PATH]: PRODUCT_LIST, [BASE_PATH]: BASE, [VIEW_PATH]: VIEWS };
+    open(PRODUCT_PATH, "django-html", PRODUCT_LIST);
+    await waitForButton("view", "Go to View");
+    state.search.mockClear();
+    _emitEditorEvent({ type: "docChanged", doc: 2, path: VIEW_PATH, baseVersion: 1, version: 2, changes: [] });
+    await vi.waitFor(() => expect(state.search).toHaveBeenCalled(), { timeout: 3000 });
+    const patterns = state.search.mock.calls.map((call) => (call[1] as { pattern: string }).pattern);
+    expect(patterns).toContain("shop/product_list.html");
   });
 
   it("offers a chooser when several views render the template", async () => {

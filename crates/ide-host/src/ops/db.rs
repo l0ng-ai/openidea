@@ -10,12 +10,15 @@ use ide_db::split::SqlStatement;
 use ide_db::workspace::WorkspaceJoinPlan;
 use ide_db::{
     CompletionModel, ConsoleId, DataSource, Databases, DbObjectKind, DbRowEdit, DbSourceFolder, DbVisibilityChange,
-    HistoryEntry, PlanNode, QueryResult, SchemaObjects, SortKey, TableDetails, TableGrant, TableInfo, TablePage,
-    TableSize,
+    HistoryEntry, PlanNode, QueryResult, SchemaObjects, ServerObjects, SortKey, TableDetails, TableElements,
+    TableGrant, TableInfo, TablePage, TableSize,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::collections::{BTreeSet, HashSet};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 #[command(trust = trusted)]
 pub async fn db_workspace_join(
@@ -110,7 +113,9 @@ pub fn db_remove_jdbc_driver(host: &Host, window: &str, id: String) -> IdeResult
 #[command(trust = trusted)]
 pub fn db_sources(host: &Host, window: &str) -> IdeResult<Vec<DataSource>> {
     // The data sources configured for the project (the tree's roots).
-    host.project(window)?.db.sources()
+    let sources = host.project(window)?.db.sources()?;
+    schedule_jetbrains_console_import(host, &sources);
+    Ok(sources)
 }
 
 #[command(trust = trusted)]
@@ -123,7 +128,14 @@ pub fn db_skipped_sources(host: &Host, window: &str) -> IdeResult<Vec<ide_db::so
 pub async fn db_save_sources(host: &Host, window: &str, sources: Vec<DataSource>) -> IdeResult<()> {
     // Replaces the project's data sources with `sources`.
     let db = host.project(window)?.db.clone();
+    let ids: Vec<String> = sources.iter().map(|s| s.id.clone()).collect();
     db.save_sources(sources).await?;
+    if ids.iter().any(|id| jetbrains_uuid(id).is_some()) {
+        let data_dir = host.data_dir.clone();
+        if let Ok(imported) = host.blocking(move || Ok(import_jetbrains_consoles_best_effort(&data_dir, &ids))).await {
+            emit_imported_consoles(host, imported);
+        }
+    }
     sources_changed(host, window)
 }
 
@@ -135,16 +147,18 @@ pub async fn db_create_ducklake(host: &Host, window: &str, jdbc_driver: String, 
 
 #[command(trust = trusted)]
 pub fn db_source_folders(host: &Host, window: &str) -> IdeResult<Vec<DbSourceFolder>> {
-    // The project's user-created folders and their data source members.
-    ide_db::source::load_folders(&host.project(window)?.root)
+    // The project's folders and the app-wide folders of global data sources.
+    host.project(window)?.db.source_folders()
 }
 
 #[command(trust = trusted)]
 pub fn db_save_source_folders(host: &Host, window: &str, folders: Vec<DbSourceFolder>) -> IdeResult<()> {
-    // Replaces the project's data source folders; only grouping changes, never a source.
-    let root = host.project(window)?.root.clone();
-    ide_db::source::save_folders(&root, &folders)?;
-    sources_changed(host, window)
+    // Replaces the folders; folders grouping global data sources are shared by every project.
+    host.project(window)?.db.save_source_folders(&folders)?;
+    for project in host.projects() {
+        project.sink.emit(ide_core::IdeEvent::DbSourcesChanged);
+    }
+    Ok(())
 }
 
 #[command(trust = trusted)]
@@ -231,10 +245,28 @@ pub async fn db_trust_ssh_host(host: &Host, window: &str, id: String) -> IdeResu
     db.trust_ssh_host(&id).await
 }
 
+/// Whether agents may query `source` though the IDE can't verify that its session is read-only.
+#[command(trust = trusted)]
+pub fn db_agent_queries(host: &Host, window: &str, source: DataSource) -> IdeResult<bool> {
+    Ok(host.project(window)?.db.agent_queries_allowed(&source))
+}
+
+/// The user's choice in the data source dialog; kept on this machine, not in the data source.
+#[command(trust = trusted)]
+pub fn db_set_agent_queries(host: &Host, window: &str, source: DataSource, allow: bool) -> IdeResult<()> {
+    host.project(window)?.db.allow_agent_queries(&source, allow)
+}
+
 #[command(trust = trusted)]
 pub fn db_connected(host: &Host, window: &str) -> IdeResult<Vec<String>> {
     // The data sources with an open connection.
     Ok(host.project(window)?.db.connected())
+}
+
+#[command(trust = trusted)]
+pub fn db_unencrypted(host: &Host, window: &str) -> IdeResult<Vec<String>> {
+    // The connected data sources that SSL mode Prefer left without TLS, because its handshake failed.
+    Ok(host.project(window)?.db.unencrypted())
 }
 
 #[command(trust = trusted)]
@@ -394,6 +426,13 @@ pub async fn db_table_details(
 }
 
 #[command(trust = trusted)]
+pub async fn db_table_elements(host: &Host, window: &str, id: String, schema: String) -> IdeResult<Vec<TableElements>> {
+    // The keys, indexes, checks and triggers of every table of `schema`.
+    let db = host.project(window)?.db.clone();
+    db.table_elements(&id, &schema).await
+}
+
+#[command(trust = trusted)]
 pub async fn db_catalog_table_details(
     host: &Host,
     window: &str,
@@ -432,6 +471,13 @@ pub async fn db_schema_objects(host: &Host, window: &str, id: String, schema: St
     // The routines and sequences of `schema` (the tree's `routines` / `sequences`).
     let db = host.project(window)?.db.clone();
     db.schema_objects(&id, &schema).await
+}
+
+#[command(trust = trusted)]
+pub async fn db_server_objects(host: &Host, window: &str, id: String) -> IdeResult<ServerObjects> {
+    // The roles, extensions and other objects of target `id` that belong to no schema.
+    let db = host.project(window)?.db.clone();
+    db.server_objects(&id).await
 }
 
 #[command(trust = trusted)]
@@ -995,6 +1041,20 @@ pub async fn db_apply_edits(
     Ok(db.apply_edits(&id, &schema, &table, &edits).await? as f64)
 }
 
+#[command(trust = trusted)]
+pub async fn db_edit_statements(
+    host: &Host,
+    window: &str,
+    id: String,
+    schema: String,
+    table: String,
+    edits: Vec<DbRowEdit>,
+) -> IdeResult<Vec<String>> {
+    // The statements `db_apply_edits` runs for `edits`, to show them; runs none.
+    let db = host.project(window)?.db.clone();
+    db.edit_statements(&id, &schema, &table, &edits).await
+}
+
 #[command(trust = always)]
 pub async fn db_console_path(host: &Host, id: String) -> IdeResult<IpcPath> {
     // The query console file of data source `id` (`<dataDir>/consoles/db/<id>/console.sql`),
@@ -1012,20 +1072,34 @@ pub async fn db_console_path(host: &Host, id: String) -> IdeResult<IpcPath> {
 /// The query consoles of data source `id`; `create` adds the next one first.
 #[command(trust = always)]
 pub async fn db_consoles(host: &Host, id: String, create: bool) -> IdeResult<Vec<IpcPath>> {
-    // The default `console.sql`, then `console_1.sql`, `console_2.sql`… in order
+    // The default `console.sql`, then `console_1.sql`, `console_2.sql`… in order, followed by
+    // any custom-named `.sql` files (renamed or imported from JetBrains).
     // (`create`: DataGrip's New › Query Console).
     let data_dir = host.data_dir.clone();
     host.blocking(move || {
         let dir = console_dir(&data_dir, &id)?;
         let default = dir.join("console.sql");
-        let mut numbered: Vec<(u32, PathBuf)> = std::fs::read_dir(&dir)?
-            .filter_map(|e| {
-                let path = e.ok()?.path();
-                let n = path.file_name()?.to_str()?.strip_prefix("console_")?.strip_suffix(".sql")?.parse().ok()?;
-                Some((n, path))
-            })
-            .collect();
+        let mut numbered: Vec<(u32, PathBuf)> = Vec::new();
+        let mut named: Vec<(String, String, PathBuf)> = Vec::new();
+        for entry in std::fs::read_dir(&dir)? {
+            let Ok(entry) = entry else { continue };
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+            if name.eq_ignore_ascii_case("console.sql") {
+                continue;
+            }
+            if let Some(n) =
+                name.strip_prefix("console_").and_then(|rest| rest.strip_suffix(".sql")).and_then(|s| s.parse().ok())
+            {
+                numbered.push((n, path));
+            } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("sql"))
+                && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+            {
+                named.push((name.to_ascii_lowercase(), name.to_owned(), path));
+            }
+        }
         numbered.sort();
+        named.sort();
         // The default console comes first; once it exists, the next number.
         if create && !create_empty(&default)? {
             let mut n = numbered.last().map_or(1, |(n, _)| n + 1);
@@ -1044,9 +1118,199 @@ pub async fn db_consoles(host: &Host, id: String, create: bool) -> IdeResult<Vec
             out.push(default.into());
         }
         out.extend(numbered.into_iter().map(|(_, p)| p.into()));
+        out.extend(named.into_iter().map(|(_, _, p)| p.into()));
         Ok(out)
     })
     .await
+}
+
+const JETBRAINS_IMPORTED_FILE: &str = "jetbrains-imported.json";
+const MAX_IMPORTED_CONSOLE_BYTES: u64 = 16 * 1024 * 1024;
+static JETBRAINS_IMPORT_LOCK: LazyLock<parking_lot::Mutex<()>> = LazyLock::new(|| parking_lot::Mutex::new(()));
+static CHECKED_JETBRAINS_CONSOLES: LazyLock<parking_lot::Mutex<HashSet<(PathBuf, String)>>> =
+    LazyLock::new(|| parking_lot::Mutex::new(HashSet::new()));
+
+/// Files created or populated while importing JetBrains database consoles.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct JetBrainsConsoleImport {
+    pub created: Vec<PathBuf>,
+    pub modified: Vec<PathBuf>,
+}
+
+fn jetbrains_uuid(id: &str) -> Option<String> {
+    let raw = id.strip_prefix("jetbrains-")?;
+    Some(uuid::Uuid::parse_str(raw).ok()?.hyphenated().to_string())
+}
+
+/// Copies existing `.sql` consoles from the user's most recently used JetBrains IDE config folder
+/// for each `jetbrains-<uuid>` data source that has not yet been imported.
+pub fn import_jetbrains_consoles(data_dir: &Path, ids: &[String]) -> IdeResult<JetBrainsConsoleImport> {
+    if !ids.iter().any(|id| jetbrains_uuid(id).is_some()) {
+        return Ok(JetBrainsConsoleImport::default());
+    }
+    let ide_dirs: Vec<PathBuf> =
+        crate::plugins::intellij::installed_ide_settings().into_iter().map(|ide| ide.path.0).collect();
+    import_jetbrains_consoles_from(data_dir, &ide_dirs, ids)
+}
+
+/// Best-effort wrapper around [`import_jetbrains_consoles`] that logs failures instead of blocking
+/// data-source saves or loads.
+pub fn import_jetbrains_consoles_best_effort(data_dir: &Path, ids: &[String]) -> JetBrainsConsoleImport {
+    import_jetbrains_consoles(data_dir, ids).unwrap_or_else(|error| {
+        tracing::warn!("JetBrains database console import failed: {error}");
+        JetBrainsConsoleImport::default()
+    })
+}
+
+/// Imports JetBrains database consoles for `ids` from `ide_dirs` (newest / most recently used first).
+/// Each UUID is recorded in `<data_dir>/consoles/jetbrains-imported.json` once copied so deleted
+/// files are never recreated; existing non-empty files are never overwritten.
+pub fn import_jetbrains_consoles_from(
+    data_dir: &Path,
+    ide_dirs: &[PathBuf],
+    ids: &[String],
+) -> IdeResult<JetBrainsConsoleImport> {
+    let mut uuids = Vec::new();
+    let mut seen = HashSet::new();
+    for id in ids {
+        if let Some(uuid) = jetbrains_uuid(id)
+            && seen.insert(uuid.clone())
+        {
+            uuids.push(uuid);
+        }
+    }
+    if uuids.is_empty() || ide_dirs.is_empty() {
+        return Ok(JetBrainsConsoleImport::default());
+    }
+
+    let _guard = JETBRAINS_IMPORT_LOCK.lock();
+    let consoles_root = data_dir.join("consoles");
+    let marker = consoles_root.join(JETBRAINS_IMPORTED_FILE);
+    let mut imported: BTreeSet<String> =
+        std::fs::read(&marker).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let mut imported_changed = false;
+    let mut result = JetBrainsConsoleImport::default();
+
+    for uuid in uuids {
+        if imported.contains(&uuid) {
+            continue;
+        }
+        for ide_dir in ide_dirs {
+            let src_dir = ide_dir.join("consoles").join("db").join(&uuid);
+            if !std::fs::symlink_metadata(&src_dir).is_ok_and(|m| m.is_dir()) {
+                continue;
+            }
+            let mut files = Vec::new();
+            let Ok(entries) = std::fs::read_dir(&src_dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("sql")) {
+                    continue;
+                }
+                let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+                if !meta.is_file() || meta.len() > MAX_IMPORTED_CONSOLE_BYTES {
+                    continue;
+                }
+                files.push((entry.file_name(), path, meta.len()));
+            }
+            if files.is_empty() {
+                continue;
+            }
+            files.sort_by(|a, b| a.0.cmp(&b.0));
+
+            let dest_dir = consoles_root.join("db").join(format!("jetbrains-{uuid}"));
+            let dir_existed = match std::fs::symlink_metadata(&dest_dir) {
+                Ok(meta) if meta.is_dir() => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Ok(_) | Err(_) => break,
+            };
+            std::fs::create_dir_all(&dest_dir)?;
+
+            let mut any_in_dir = false;
+            for (file_name, src_path, src_len) in files {
+                let dest = dest_dir.join(&file_name);
+                match std::fs::symlink_metadata(&dest) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        if let Ok(bytes) = std::fs::read(&src_path)
+                            && let Ok(mut file) = std::fs::OpenOptions::new().write(true).create_new(true).open(&dest)
+                            && file.write_all(&bytes).is_ok()
+                        {
+                            result.created.push(dest);
+                            any_in_dir = true;
+                        }
+                    }
+                    Ok(meta) if meta.is_file() && meta.len() == 0 && src_len > 0 => {
+                        if let Ok(bytes) = std::fs::read(&src_path)
+                            && std::fs::write(&dest, &bytes).is_ok()
+                        {
+                            result.modified.push(dest);
+                            any_in_dir = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !dir_existed && any_in_dir {
+                result.created.push(dest_dir);
+            }
+            imported.insert(uuid.clone());
+            imported_changed = true;
+            break;
+        }
+    }
+
+    if imported_changed {
+        std::fs::create_dir_all(&consoles_root)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(&consoles_root)?;
+        serde_json::to_writer(&mut tmp, &imported).map_err(|e| IdeError::internal(e.to_string()))?;
+        ide_core::replace::persist(tmp, &marker).map_err(|e| IdeError::internal(e.to_string()))?;
+    }
+    Ok(result)
+}
+
+/// Emits `FsChanged` events to open projects when JetBrains console files were copied.
+pub fn emit_imported_consoles(host: &Host, imported: JetBrainsConsoleImport) {
+    emit_imported_consoles_to(&host.projects().into_iter().map(|p| p.sink.clone()).collect::<Vec<_>>(), imported);
+}
+
+fn emit_imported_consoles_to(sinks: &[ide_core::SharedSink], imported: JetBrainsConsoleImport) {
+    if imported.created.is_empty() && imported.modified.is_empty() {
+        return;
+    }
+    let created: Vec<IpcPath> = imported.created.into_iter().map(Into::into).collect();
+    let modified: Vec<IpcPath> = imported.modified.into_iter().map(Into::into).collect();
+    for sink in sinks {
+        sink.emit(ide_core::IdeEvent::FsChanged {
+            created: created.clone(),
+            modified: modified.clone(),
+            removed: Vec::new(),
+            ignore_rules: Vec::new(),
+        });
+    }
+}
+
+fn schedule_jetbrains_console_import(host: &Host, sources: &[DataSource]) {
+    let mut ids = Vec::new();
+    {
+        let mut checked = CHECKED_JETBRAINS_CONSOLES.lock();
+        for source in sources {
+            if let Some(uuid) = jetbrains_uuid(&source.id)
+                && checked.insert((host.data_dir.clone(), uuid))
+            {
+                ids.push(source.id.clone());
+            }
+        }
+    }
+    if ids.is_empty() {
+        return;
+    }
+    let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+    let data_dir = host.data_dir.clone();
+    let sinks: Vec<ide_core::SharedSink> = host.projects().into_iter().map(|p| p.sink.clone()).collect();
+    handle.spawn_blocking(move || {
+        let imported = import_jetbrains_consoles_best_effort(&data_dir, &ids);
+        emit_imported_consoles_to(&sinks, imported);
+    });
 }
 
 /// The project view root for every data source's query consoles (`<dataDir>/consoles/db`).
@@ -1125,10 +1389,14 @@ pub async fn server_version(host: &Host, window: &str, id: &str) -> IdeResult<u3
 ide_command::domain!(
     db:
     db_apply_edits,
+    db_edit_statements,
     db_workspace_join,
     db_completion,
     db_connect,
+    db_agent_queries,
+    db_set_agent_queries,
     db_connected,
+    db_unencrypted,
     db_console_path,
     db_consoles_dir,
     db_consoles,
@@ -1168,6 +1436,7 @@ ide_command::domain!(
     db_saved_catalog,
     db_schema_objects,
     db_schemas,
+    db_server_objects,
     db_session_context,
     db_set_manual_commit,
     db_set_console_manual_commit,
@@ -1178,6 +1447,7 @@ ide_command::domain!(
     db_sources,
     db_statements,
     db_table_details,
+    db_table_elements,
     db_table_grants,
     db_table_page,
     db_table_sizes,

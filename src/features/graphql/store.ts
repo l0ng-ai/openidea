@@ -423,6 +423,7 @@ export async function runQuery(path: string, query: string): Promise<void> {
   const retry = () => void runQuery(path, query);
   try {
     const ex = await send(endpoint, query, parsed.variables);
+    if (ex.response?.stopped) return;
     if (ex.entry.error) notifyRequestFailed(endpoint, ex.entry.error, retry);
     useGraphQL.setState({
       result: {
@@ -473,6 +474,7 @@ export async function introspectEndpoint(path: string, name?: string, project?: 
   let sdl: string;
   try {
     const ex = await send(endpoint, INTROSPECTION_QUERY, null);
+    if (ex.response?.stopped) return;
     if (ex.entry.error || !ex.response?.body) throw new Error(ex.entry.error ?? `HTTP ${ex.response?.status ?? "?"}`);
     sdl = introspectionToSdl(ex.response.body);
   } catch (e) {

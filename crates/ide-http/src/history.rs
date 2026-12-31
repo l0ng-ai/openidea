@@ -313,6 +313,7 @@ mod tests {
             redirects: vec![],
             body: None,
             size: raw_bytes.len() as f64,
+            size_at_least: false,
             truncated: false,
             saved_to: None,
             raw_body_saved: true,
@@ -337,6 +338,7 @@ mod tests {
             redirects: vec![],
             body: Some("{\"ok\":true}".into()),
             size: 11.0,
+            size_at_least: false,
             truncated: false,
             saved_to: None,
             raw_body_saved: false,
@@ -387,6 +389,7 @@ mod tests {
             redirects: vec![],
             body: Some("start".into()),
             size: 100.0,
+            size_at_least: false,
             truncated: true,
             saved_to: None,
             raw_body_saved: true,
@@ -408,6 +411,7 @@ mod tests {
         let r = ex.response.unwrap();
         assert!(r.saved_to.is_none());
         assert!(!r.raw_body_saved);
+        assert!(!r.size_at_least);
     }
 
     #[test]

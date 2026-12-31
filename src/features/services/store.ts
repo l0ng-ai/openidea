@@ -266,9 +266,13 @@ function saveConnectionDisconnected(id: string, disconnected: boolean): Promise<
 }
 
 /** Test login; resolves to docker's answer, rejects with its error. */
-export function testRegistryLogin(r: DockerRegistry, password: string | null): Promise<string> {
+export function testRegistryLogin(
+  r: DockerRegistry,
+  password: string | null,
+  request: RequestId = nextRequestId(),
+): Promise<string> {
   const endpoint = connections()[0]?.endpoint ?? { kind: "default" };
-  return call(commands.dockerRegistryLogin(endpoint, r, password));
+  return call(commands.dockerRegistryLogin(request, endpoint, r, password));
 }
 
 // ---------------------------------------------------------------------------
@@ -531,6 +535,11 @@ export function removeObjects(connId: string, object: DockerObject, ids: string[
   }[object];
   const run = () => guarded(connId, failure, () => call(commands.dockerRemove(endpointOf(connId), object, ids, force)));
   return object === "container" ? holding(connId, ids, "remove", run) : run();
+}
+
+export function createObject(connId: string, object: "network" | "volume", name: string): Promise<boolean> {
+  const failure = object === "network" ? tx("Could not create network") : tx("Could not create volume");
+  return guarded(connId, failure, () => call(commands.dockerCreate(endpointOf(connId), object, name)));
 }
 
 /** Runs a streaming operation, showing its latest output line in the view's banner. */

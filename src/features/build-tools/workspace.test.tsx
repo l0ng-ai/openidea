@@ -3,8 +3,14 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { BuildModel, ProjectInfo, RunConfig } from "@/platform/ipc";
 import { executeAction, registerAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
+import { emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { registerBuildNodeMenuProvider, registerMenuSlotItem, type BuildNodeContext } from "@/workbench/contributions";
+import {
+  provideNotificationService,
+  registerBuildNodeMenuProvider,
+  registerMenuSlotItem,
+  type BuildNodeContext,
+} from "@/workbench/contributions";
 import { MavenView, GradleView } from "./BuildToolView";
 import { activate } from "./index";
 import {
@@ -460,4 +466,37 @@ it("offers contributed entries in the Maven context menu and toolbar with the se
   } finally {
     act(() => offs.forEach((off) => off()));
   }
+});
+
+it("reads the model again, without Maven, when the Java classpath changes while a POM is missing", async () => {
+  const classpathChanged = () => emitLocalIdeEvent({ type: "lspRefresh", server: 1, kind: "javaClasspath" });
+  const settle = () => act(() => vi.advanceTimersByTimeAsync(1000));
+  const missingPoms = [{ dependency: "x:lib:9", modules: ["first"] }];
+  const expire = vi.fn();
+  provideNotificationService({ notify: vi.fn(), expire });
+  vi.useFakeTimers();
+  await settle();
+  mocks.model.mockClear();
+  mocks.sync.mockClear();
+  classpathChanged();
+  await settle();
+  expect(mocks.model).not.toHaveBeenCalled();
+
+  const missing = { ...model, maven: { ...model.maven!, missingPoms } };
+  act(() => useBuild.setState({ model: missing }));
+  // A wrong version is still missing after the first read; the second finds the artifact.
+  mocks.model.mockResolvedValueOnce(missing).mockResolvedValueOnce(model);
+  for (let i = 0; i < 5; i++) classpathChanged();
+  await settle();
+  expect(mocks.model).toHaveBeenCalledTimes(1);
+  expect(useBuild.getState().model?.maven?.missingPoms).toEqual(missingPoms);
+  expect(expire).not.toHaveBeenCalled();
+  classpathChanged();
+  await settle();
+  expect(useBuild.getState().model?.maven?.missingPoms).toBeUndefined();
+  expect(expire).toHaveBeenCalledExactlyOnceWith("build-missing-poms");
+  classpathChanged();
+  await settle();
+  expect(mocks.model).toHaveBeenCalledTimes(2);
+  expect(mocks.sync).not.toHaveBeenCalled();
 });

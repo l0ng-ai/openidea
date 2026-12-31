@@ -78,6 +78,12 @@ pub enum NotebookEdit {
         after: Option<String>,
         cell_type: String,
     },
+    /// Adds a copy of a cell, of this notebook or another one, with its outputs. It gets an
+    /// identity of its own: `copy.id` is not used.
+    PasteCell {
+        after: Option<String>,
+        copy: NotebookCell,
+    },
     DeleteCell {
         cell: String,
     },
@@ -551,13 +557,14 @@ impl NotebookDocument {
                     value["outputs"] = json!([]);
                     value["execution_count"] = Value::Null;
                 }
-                let node = Node::new(value);
-                let state = CellState { id, display_ids: Vec::new(), pending_clear: false };
-                let before = self.root.get("cells").expect("cells").layout();
-                self.array_mut().insert(index, node.clone());
-                self.cells.insert(index, state.clone());
-                let after = self.root.get("cells").expect("cells").layout();
-                Change::Insert { index, node, state, before, after }
+                self.insert_cell(index, id, value)
+            }
+            NotebookEdit::PasteCell { after, copy } => {
+                validate_cell_type(&copy.cell_type)?;
+                let index = after.map_or(Ok(0), |id| self.index(&id).map(|index| index + 1))?;
+                let id = unique_id(&mut self.cells.iter().map(|state| state.id.clone()).collect());
+                let value = self.copied_cell(&id, copy)?;
+                self.insert_cell(index, id, value)
             }
             NotebookEdit::DeleteCell { cell } => {
                 let index = self.index(&cell)?;
@@ -768,6 +775,46 @@ impl NotebookDocument {
             }
         }
         Ok(())
+    }
+
+    fn insert_cell(&mut self, index: usize, id: String, value: Value) -> Change {
+        let node = Node::new(value);
+        let outputs = node.get("outputs").and_then(Node::array).map_or(0, <[Node]>::len);
+        let state = CellState { id, display_ids: vec![None; outputs], pending_clear: false };
+        let before = self.root.get("cells").expect("cells").layout();
+        self.array_mut().insert(index, node.clone());
+        self.cells.insert(index, state.clone());
+        let after = self.root.get("cells").expect("cells").layout();
+        Change::Insert { index, node, state, before, after }
+    }
+
+    /// The JSON of a new cell `id` with the content of `copy`.
+    fn copied_cell(&self, id: &str, copy: NotebookCell) -> IdeResult<Value> {
+        let NotebookCell { cell_type, source, metadata, outputs, execution_count, attachments, .. } = copy;
+        if !metadata.is_object() {
+            return Err(IdeError::invalid("Cell metadata must be an object"));
+        }
+        let files = attachments.as_object().ok_or_else(|| IdeError::invalid("Cell attachments must be an object"))?;
+        let has_files = !files.is_empty();
+        // One line per element, as Jupyter writes a source.
+        let lines: Vec<&str> = source.split_inclusive('\n').collect();
+        let mut value = json!({ "cell_type": cell_type, "metadata": metadata, "source": lines });
+        if uint_field(&self.root, "nbformat_minor").expect("minor") >= 5 {
+            value["id"] = json!(id);
+        }
+        if has_files {
+            value["attachments"] = attachments;
+        }
+        if cell_type == "code" {
+            let outputs = outputs.into_iter().map(persisted_output).collect::<IdeResult<Vec<_>>>()?;
+            let outputs = Value::Array(outputs);
+            for output in Node::new(outputs.clone()).array().expect("outputs array") {
+                validate_output_node(output)?;
+            }
+            value["outputs"] = outputs;
+            value["execution_count"] = json!(execution_count);
+        }
+        Ok(value)
     }
 
     fn move_cell(&mut self, from: usize, to: usize) {

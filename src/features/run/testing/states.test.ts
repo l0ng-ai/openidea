@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TestResults } from "./results";
-import { clearTestStates, onTestStatesChanged, recordTestStates, testState } from "./states";
+import { clearTestStates, onTestStatesChanged, recordTestStates, testState, testStatesVersion } from "./states";
 
 function run(events: Parameters<TestResults["apply"]>[0]) {
   const r = new TestResults();
@@ -182,5 +182,43 @@ describe("test states for the run gutter", () => {
     run([{ type: "result", path: ["pkg", "TestA"], status: "passed" }]);
     expect(listener).toHaveBeenCalledTimes(2);
     off();
+  });
+
+  it("reuses a query's result until a new run records states", () => {
+    const query = { path: ["tests", "adds"] };
+    expect(testState(query)).toBeNull();
+    run([{ type: "result", path: ["src/lib.rs", "tests", "adds"], status: "passed" }]);
+    expect(testState(query)).toBe("passed");
+    expect(testState(query)).toBe("passed");
+    run([{ type: "result", path: ["src/lib.rs", "tests", "adds"], status: "failed" }]);
+    expect(testState(query)).toBe("failed");
+  });
+
+  it("sees an entry advanced by a run that leaves every state and the version unchanged", () => {
+    run([
+      { type: "result", path: ["SuiteA", "test_0001"], status: "passed" },
+      { type: "result", path: ["SuiteB", "test_0002"], status: "failed" },
+    ]);
+    const query = { path: ["x"], spec: { names: /#test_000[12]/ } };
+    expect(testState(query)).toBe("failed");
+    const version = testStatesVersion();
+    run([{ type: "result", path: ["SuiteA", "test_0001"], status: "passed" }]);
+    expect(testStatesVersion()).toBe(version);
+    expect(testState(query)).toBe("passed");
+  });
+
+  it("forgets cached results when the test states are cleared", () => {
+    run([{ type: "result", path: ["src/lib.rs", "tests", "adds"], status: "passed" }]);
+    const query = { path: ["tests", "adds"] };
+    expect(testState(query)).toBe("passed");
+    clearTestStates();
+    expect(testState(query)).toBeNull();
+  });
+
+  it("does not cache a query whose regex keeps state", () => {
+    run([{ type: "result", path: ["HostTest", "test_0001"], status: "passed" }]);
+    const query = { path: ["x"], spec: { names: /HostTest#test_0001/g } };
+    expect(testState(query)).toBe("passed");
+    expect(testState(query)).toBeNull();
   });
 });

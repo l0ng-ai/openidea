@@ -79,12 +79,12 @@ function stateOf(source: unknown, target: unknown, changes: string[]): DiffState
   return changes.length ? "changed" : "same";
 }
 
-function columnChanges(s: DbColumnInfo, t: DbColumnInfo): string[] {
+function columnChanges(s: DbColumnInfo, t: DbColumnInfo, keys: boolean): string[] {
   const out: string[] = [];
   if (norm(s.dataType) !== norm(t.dataType)) out.push("type");
   if (s.nullable !== t.nullable) out.push("nullable");
   if (normDefault(s.default) !== normDefault(t.default)) out.push("default");
-  if (s.primaryKey !== t.primaryKey) out.push("primary key");
+  if (keys && s.primaryKey !== t.primaryKey) out.push("primary key");
   return out;
 }
 
@@ -98,8 +98,10 @@ export function diffSchemas(source: readonly TableSnapshot[], target: readonly T
   return pair(source, target, (t) => t.name)
     .map(([s, t]): TableDiff => {
       const name = (s ?? t)!.name;
+      // A foreign table has no index or key, so it does not differ from a table in them.
+      const keys = s?.kind !== "foreignTable" && t?.kind !== "foreignTable";
       const columns = pair(s?.columns ?? [], t?.columns ?? [], (c) => c.name).map(([a, b]) => {
-        const changes = a && b ? columnChanges(a, b) : [];
+        const changes = a && b ? columnChanges(a, b, keys) : [];
         return {
           key: `c:${name}.${(a ?? b)!.name}`,
           name: (a ?? b)!.name,
@@ -109,7 +111,7 @@ export function diffSchemas(source: readonly TableSnapshot[], target: readonly T
           changes,
         };
       });
-      const indexes = pair(s?.indexes ?? [], t?.indexes ?? [], (i) => i.name).map(([a, b]) => {
+      const indexes = pair((keys && s?.indexes) || [], (keys && t?.indexes) || [], (i) => i.name).map(([a, b]) => {
         const changes: string[] = [];
         if (a && b) {
           if (a.unique !== b.unique) changes.push("unique");
@@ -125,7 +127,9 @@ export function diffSchemas(source: readonly TableSnapshot[], target: readonly T
         };
       });
       // Foreign keys have no comparable name across databases: they pair by what they link.
-      const foreignKeys = pair(s?.foreignKeys ?? [], t?.foreignKeys ?? [], (k) => norm(fkName(k))).map(([a, b]) => ({
+      const foreignKeys = pair((keys && s?.foreignKeys) || [], (keys && t?.foreignKeys) || [], (k) =>
+        norm(fkName(k)),
+      ).map(([a, b]) => ({
         key: `f:${name}.${fkName((a ?? b)!)}`,
         name: fkName((a ?? b)!),
         state: stateOf(a, b, []),
@@ -161,15 +165,11 @@ export function differenceKeys(diffs: readonly TableDiff[]): Set<string> {
   return keys;
 }
 
-/** An unnamed key without actions: the comparison matches keys by their columns alone. */
-const addKeySql = (driver: DbDriver, schema: string, table: string, k: DbForeignKey) =>
-  addForeignKeySql(driver, schema, table, { ...k, name: null, onDelete: null, onUpdate: null });
-
 /**
  * The statements making the selected differences of the target (`schema` on `driver`)
  * match the source: drops of foreign keys and indexes first, then tables and columns,
- * then new indexes and foreign keys. A dropped foreign key has no portable name: it is
- * left as a comment to write by hand.
+ * then new indexes and foreign keys. A dropped foreign key has no portable name and a new
+ * foreign table no known server: they are left as comments to write by hand.
  */
 export function migrationSql(
   driver: DbDriver,
@@ -180,10 +180,22 @@ export function migrationSql(
   const first: string[] = [];
   const tables: string[] = [];
   const last: string[] = [];
+  const foreign = new Set(diffs.filter((d) => (d.target ?? d.source)?.kind === "foreignTable").map((d) => d.name));
+  // An unnamed key without actions: the comparison matches keys by their columns alone.
+  const addKeySql = (table: string, k: DbForeignKey) =>
+    foreign.has(refName(k))
+      ? `-- no foreign key ${fkName(k)} on ${qualifiedName(driver, schema, table)}: a key cannot reference a foreign table`
+      : addForeignKeySql(driver, schema, table, { ...k, name: null, onDelete: null, onUpdate: null });
   for (const t of diffs) {
     const pick = (d: ItemDiff<unknown>) => selected.has(d.key) && d.state !== "same";
     if (t.state === "added") {
       if (!selected.has(t.key) || !t.source) continue;
+      if (t.source.kind === "foreignTable") {
+        tables.push(
+          `-- create the foreign table ${qualifiedName(driver, schema, t.name)} (its server and options are not compared)`,
+        );
+        continue;
+      }
       tables.push(
         createTableSql(
           driver,
@@ -197,11 +209,12 @@ export function migrationSql(
       const isKey = (i: DbIndexInfo) =>
         i.unique && i.columns.length === key.length && i.columns.every((c) => key.includes(norm(c)));
       for (const i of t.source.indexes) if (!isKey(i)) last.push(createIndexSql(driver, schema, t.name, i));
-      for (const k of t.source.foreignKeys) last.push(addKeySql(driver, schema, t.name, k));
+      for (const k of t.source.foreignKeys) last.push(addKeySql(t.name, k));
       continue;
     }
     if (t.state === "removed") {
-      if (selected.has(t.key)) tables.push(`drop table ${qualifiedName(driver, schema, t.name)};`);
+      const kind = t.target?.kind === "foreignTable" ? "foreign table" : "table";
+      if (selected.has(t.key)) tables.push(`drop ${kind} ${qualifiedName(driver, schema, t.name)};`);
       continue;
     }
     for (const k of t.foreignKeys)
@@ -236,8 +249,7 @@ export function migrationSql(
     for (const i of t.indexes)
       if (pick(i) && (i.state === "added" || i.state === "changed"))
         last.push(createIndexSql(driver, schema, t.name, i.source!));
-    for (const k of t.foreignKeys)
-      if (pick(k) && k.state === "added") last.push(addKeySql(driver, schema, t.name, k.source!));
+    for (const k of t.foreignKeys) if (pick(k) && k.state === "added") last.push(addKeySql(t.name, k.source!));
   }
   const all = [...first, ...tables, ...last];
   return all.length ? `${all.join("\n")}\n` : "";

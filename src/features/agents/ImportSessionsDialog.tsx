@@ -136,7 +136,13 @@ function ImportSessionsDialog() {
   }, []);
   // A new scope lists again: the other project's transcripts were never read before.
   useEffect(() => {
-    void refreshExternalSessions(scope).finally(() => live.current && setScannedScope(scope));
+    let cancelled = false;
+    void refreshExternalSessions(scope).then(() => {
+      if (!cancelled) setScannedScope(scope);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [scope]);
   const [query, setQuery] = useState("");
   // By key, so a filter or rescan never moves the selection onto another session.

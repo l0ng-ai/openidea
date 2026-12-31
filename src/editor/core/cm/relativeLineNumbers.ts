@@ -22,6 +22,11 @@ const relativeMode = Facet.define<"relative" | "hybrid", "relative" | "hybrid" |
   combine: (modes) => modes[0] ?? null,
 });
 
+/** The line-number mode showing distances from the caret, or null for absolute numbers. */
+export function relativeLineNumberMode(state: EditorState): "relative" | "hybrid" | null {
+  return state.facet(relativeMode);
+}
+
 export function editorLineNumber(state: EditorState, line: number): string {
   const mode = state.facet(relativeMode);
   if (!mode) return String(line);

@@ -22,7 +22,7 @@ import type { RunConfig } from "@/platform/ipc";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { useDebugRunSessions } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
-import { commandLine, configIcon, groupConfigs } from "./configs";
+import { commandLine, configIcon, groupConfigs, moduleSuffixes } from "./configs";
 import { configFolder } from "./configRoot";
 import {
   cmakeChooserConfigs,
@@ -175,14 +175,14 @@ function anchorElement(): Element | { x: number; y: number } {
   return document.querySelector("[data-run-chooser]") ?? { x: Math.round(window.innerWidth / 2) - 150, y: 40 };
 }
 
-function chooserWidth(configs: readonly RunConfig[], anchor: ReturnType<typeof anchorElement>): number {
+function chooserWidth(names: readonly string[], anchor: ReturnType<typeof anchorElement>): number {
   const ownerWidth = anchor instanceof Element ? Math.ceil(anchor.getBoundingClientRect().width) : 0;
   const context = document.createElement("canvas").getContext("2d");
   let nameWidth = 0;
   if (context) {
     const { fontSize, fontFamily } = getComputedStyle(document.body);
     context.font = `500 ${fontSize} ${fontFamily}`;
-    nameWidth = configs.reduce((widest, config) => Math.max(widest, context.measureText(config.name).width), 0);
+    nameWidth = names.reduce((widest, name) => Math.max(widest, context.measureText(name).width), 0);
   }
   return Math.min(
     Math.max(MAX_WIDTH, ownerWidth),
@@ -262,7 +262,15 @@ function ConfigChooser() {
   // The configuration whose actions menu (⋮) is open.
   const [menu, setMenu] = useState<{ name: string; anchor: Element; items: MenuItem[] } | null>(null);
   const [anchor] = useState(anchorElement);
-  const width = useMemo(() => chooserWidth(cmakeChooserConfigs(configs), anchor), [configs, anchor]);
+  const suffix = useMemo(() => moduleSuffixes(configs), [configs]);
+  const width = useMemo(
+    () =>
+      chooserWidth(
+        cmakeChooserConfigs(configs).map((c) => c.name + suffix(c)),
+        anchor,
+      ),
+    [configs, suffix, anchor],
+  );
   const close = () => {
     chooserClosed();
     useRun.setState({ chooserOpen: false });
@@ -522,7 +530,7 @@ function ConfigChooser() {
             }
             if (r.type !== "config") return null;
             const c = r.config;
-            const name = cmakeConfigName(c);
+            const name = cmakeConfigName(c) + suffix(c);
             const target = c.target ? targetName(c, runTargets) : null;
             const folder = configFolder(c, project);
             const running = selectedTarget(c.id, sessions, debugSessions);

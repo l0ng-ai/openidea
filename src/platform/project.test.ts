@@ -15,6 +15,8 @@ import {
   useProject,
 } from "./project";
 import { confirmProjectTrust } from "./projectTrust";
+// openProject imports it on demand: loaded here, a slow load does not count against the tests' timeouts.
+import "./keymap";
 
 vi.mock("./projectTrust", () => ({ confirmProjectTrust: vi.fn(async () => {}) }));
 vi.mock("./ipc", async (original) => ({
@@ -246,6 +248,9 @@ describe("relativeDir", () => {
   it("keeps the absolute directory outside the project", () => {
     expect(relativeDir("/p/app", "/other/x.ts")).toBe("/other");
   });
+  it("is empty for files directly in a Windows drive root", () => {
+    expect(relativeDir("C:/", "C:/a.txt")).toBe("");
+  });
 });
 
 describe("basename", () => {
@@ -277,5 +282,17 @@ describe("dirname", () => {
     expect(dirname("C:\\p\\src\\util.ts")).toBe("C:\\p\\src");
     expect(dirname("C:/p/src/util.ts")).toBe("C:/p/src");
     expect(dirname("\\\\server\\share\\util.ts")).toBe("\\\\server\\share");
+  });
+
+  it("keeps the trailing separator on a drive letter parent", () => {
+    expect(dirname("C:/p")).toBe("C:/");
+    expect(dirname("C:\\p")).toBe("C:\\");
+    expect(dirname("C:/")).toBe("C:/");
+    expect(dirname("C:/a.txt")).toBe("C:/");
+  });
+
+  it("stops at a UNC share root", () => {
+    expect(dirname("\\\\server\\share")).toBe("\\\\server\\share");
+    expect(dirname("\\\\server\\share\\file")).toBe("\\\\server\\share");
   });
 });

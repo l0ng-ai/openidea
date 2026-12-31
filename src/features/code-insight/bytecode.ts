@@ -76,7 +76,7 @@ export async function showBytecode() {
     const text = c.view?.state.doc.toString() ?? (await call(commands.fsReadText(c.path)));
     const root = useProject.getState().project?.root;
     const relPath = root ? relativePath(root, c.path) : c.path;
-    const module = jvmModuleDir(relPath, await call(commands.runConfigs()));
+    const module = jvmModuleDir(relPath, await call(commands.runConfigs(null)));
     const test = /(^|\/)src\/test\//.test(relPath);
     const binary = binaryName(text, types);
     const found = await call(commands.javaClassFile(module, test, c.path, binary, nextRequestId()));

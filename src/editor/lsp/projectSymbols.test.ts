@@ -144,4 +144,53 @@ describe("projectSymbolItems", () => {
       },
     ]);
   });
+
+  it("builds a single-statement edit for each of many matches from several modules", () => {
+    const doc = "from shop.models import Order\n\nOrd";
+    const modules = ["shop.models", "shop.services", "shop.types", "billing.invoices", "billing.payments"];
+    const matches = Array.from({ length: 30 }, (_, i) =>
+      symbol({
+        name: `Item${i}`,
+        kind: "class",
+        path: `/p/${modules[i % modules.length]!.split(".").join("/")}.py`,
+      }),
+    );
+    const items = projectSymbolItems(matches, ctx(doc));
+    expect(items.map((i) => i.label)).toEqual(matches.map((m) => m.name));
+    for (const [i, item] of items.entries()) {
+      const module = modules[i % modules.length]!;
+      const name = `Item${i}`;
+      expect(item.additionalEdits).toEqual(
+        module === "shop.models"
+          ? [
+              {
+                range: { start: { line: 0, col: 29 }, end: { line: 0, col: 29 } },
+                new_text: `, ${name}`,
+              },
+            ]
+          : [
+              {
+                range: { start: { line: 1, col: 0 }, end: { line: 1, col: 0 } },
+                new_text: `from ${module} import ${name}\n`,
+              },
+            ],
+      );
+    }
+    const sameModule = items.filter((i) => i.labelDescription === "shop.services");
+    expect(sameModule).toHaveLength(6);
+    expect(sameModule.slice(0, 2).map((i) => i.additionalEdits)).toEqual([
+      [
+        {
+          range: { start: { line: 1, col: 0 }, end: { line: 1, col: 0 } },
+          new_text: "from shop.services import Item1\n",
+        },
+      ],
+      [
+        {
+          range: { start: { line: 1, col: 0 }, end: { line: 1, col: 0 } },
+          new_text: "from shop.services import Item6\n",
+        },
+      ],
+    ]);
+  });
 });

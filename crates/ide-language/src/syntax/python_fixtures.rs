@@ -7,6 +7,8 @@
 use super::lines::LineIndex;
 use crate::{LanguageId, Syntax};
 use ide_core::{Pos, Range};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use tree_sitter::{Node, Tree};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -65,7 +67,7 @@ pub struct PytestFixtureUse {
     pub body: Vec<Range>,
     /// For a parameter: the names its function already uses (its parameters, the names in its
     /// body), which a renamed fixture must not take.
-    pub taken: Vec<String>,
+    pub taken: Arc<[String]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,9 +140,10 @@ fn visible<'a>(layers: &'a [&'a PytestModule], class: Option<&'a str>) -> impl I
         own.into_iter().chain(std::iter::once((l, m, None)))
     });
     scopes.flat_map(|(l, m, scope)| {
+        let mut seen = HashSet::new();
         let mut picked: Vec<(usize, usize)> = Vec::new();
         for (f, fixture) in m.fixtures.iter().enumerate().rev() {
-            if fixture.class.as_deref() == scope && !picked.iter().any(|&(_, p)| m.fixtures[p].name == fixture.name) {
+            if fixture.class.as_deref() == scope && seen.insert(fixture.name.as_str()) {
                 picked.push((l, f));
             }
         }
@@ -158,13 +161,21 @@ fn extract(tree: &Tree, text: &str) -> PytestModule {
         statement(node, None, text, &idx, &mut out);
     }
     // `usefixtures` / `getfixturevalue` calls wherever they are.
-    let mut walker = root.walk();
-    visit(&mut walker, &mut |node| {
-        if node.kind() == "call" {
-            fixture_call(node, text, &idx, &mut out);
-        }
-    });
+    if has_fixture_calls(text) {
+        let mut walker = root.walk();
+        visit(&mut walker, &mut |node| {
+            if node.kind() == "call" {
+                fixture_call(node, text, &idx, &mut out);
+            }
+        });
+    }
     out
+}
+
+/// Whether `text` can hold a call [`fixture_call`] matches: its callee is `usefixtures`,
+/// `….usefixtures` or `….getfixturevalue`. Keep the spellings in sync with `fixture_call`.
+fn has_fixture_calls(text: &str) -> bool {
+    text.contains("usefixtures") || text.contains("getfixturevalue")
 }
 
 /// A top-level statement, or one in a class body (`class` set).
@@ -182,7 +193,7 @@ fn statement(node: Node, class: Option<&str>, text: &str, idx: &LineIndex, out: 
         "function_definition" => function(definition, &decorators, class, &[], text, idx, out),
         "class_definition" if class.is_none() => {
             let Some(name) = definition.child_by_field_name("name") else { return };
-            let name = text_of(name, text);
+            let name = slice(name, text);
             let Some(body) = definition.child_by_field_name("body") else { return };
             // `@pytest.mark.parametrize` on the class names arguments of every test in it.
             let class_args = parametrized(&decorators, text, idx);
@@ -200,7 +211,7 @@ fn statement(node: Node, class: Option<&str>, text: &str, idx: &LineIndex, out: 
                     _ => (child, Vec::new()),
                 };
                 if def.kind() == "function_definition" {
-                    function(def, &decs, Some(&name), &class_args, text, idx, out);
+                    function(def, &decs, Some(name), &class_args, text, idx, out);
                 }
             }
         }
@@ -249,12 +260,21 @@ fn function(
     let mut skip: Vec<String> = parametrized(decorators, text, idx);
     skip.extend_from_slice(class_args);
     let mut c = params.walk();
-    let mut taken: Vec<String> = params.named_children(&mut c).filter_map(|p| parameter_name(p, text)).collect();
-    if let Some(body) = def.child_by_field_name("body") {
-        names_in(body, text, &mut taken);
+    let param_nodes: Vec<Node> = params.named_children(&mut c).collect();
+    let mut taken: Vec<&str> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for p in &param_nodes {
+        if let Some(param_name) = parameter_name(*p, text) {
+            seen.insert(param_name);
+            taken.push(param_name);
+        }
     }
-    let mut c = params.walk();
-    for (i, param) in params.named_children(&mut c).enumerate() {
+    let mut accepted: Vec<(String, Node, usize)> = Vec::new();
+    let mut unique: Vec<String> = Vec::new();
+    let mut by_name: HashMap<String, usize> = HashMap::new();
+    let mut counts: Vec<usize> = Vec::new();
+    for (i, param) in param_nodes.iter().enumerate() {
+        let param = *param;
         let ident = match param.kind() {
             "identifier" => param,
             "typed_parameter" => match param.named_child(0) {
@@ -268,7 +288,39 @@ fn function(
         if (i == 0 && class.is_some() && (param_name == "self" || param_name == "cls")) || skip.contains(&param_name) {
             continue;
         }
-        let body = def.child_by_field_name("body").map(|b| reads_of(b, &param_name, text, idx)).unwrap_or_default();
+        let name_idx = *by_name.entry(param_name.clone()).or_insert_with(|| {
+            let u = unique.len();
+            unique.push(param_name.clone());
+            counts.push(0);
+            u
+        });
+        counts[name_idx] += 1;
+        accepted.push((param_name, ident, name_idx));
+    }
+    if accepted.is_empty() {
+        return;
+    }
+    let (mut reads, taken_names) = {
+        let mut walk = BodyWalk {
+            text,
+            idx,
+            unique: &unique,
+            by_name: &by_name,
+            reads: vec![Vec::new(); unique.len()],
+            taken,
+            seen,
+        };
+        if let Some(body) = def.child_by_field_name("body") {
+            let active: Vec<usize> = (0..unique.len()).collect();
+            walk.walk(body, &active, true);
+        }
+        (walk.reads, walk.taken)
+    };
+    let taken: Arc<[String]> = taken_names.into_iter().map(str::to_owned).collect();
+    for (param_name, ident, name_idx) in accepted {
+        let body = if counts[name_idx] == 1 { std::mem::take(&mut reads[name_idx]) } else { reads[name_idx].clone() };
+        counts[name_idx] -= 1;
+        let taken = Arc::clone(&taken);
         out.uses.push(PytestFixtureUse {
             name: param_name,
             range: idx.range(ident.start_byte(), ident.end_byte()),
@@ -276,13 +328,13 @@ fn function(
             class: class.map(str::to_owned),
             in_fixture: fixture.is_some().then(|| fixture_name.clone()),
             body,
-            taken: taken.clone(),
+            taken,
         });
     }
 }
 
 /// The name a parameter node binds (`x`, `x: int`, `x=1`, `*x`, `**x`).
-fn parameter_name(param: Node, text: &str) -> Option<String> {
+fn parameter_name<'a>(param: Node, text: &'a str) -> Option<&'a str> {
     let ident = match param.kind() {
         "identifier" => param,
         "typed_parameter" | "list_splat_pattern" | "dictionary_splat_pattern" => {
@@ -292,7 +344,7 @@ fn parameter_name(param: Node, text: &str) -> Option<String> {
         "default_parameter" | "typed_default_parameter" => param.child_by_field_name("name")?,
         _ => return None,
     };
-    Some(text_of(ident, text))
+    Some(text.get(ident.byte_range()).unwrap_or_default())
 }
 
 /// Whether `node` (a nested function, lambda or comprehension) binds `name` itself, so its
@@ -301,7 +353,7 @@ fn rebinds(node: Node, name: &str, text: &str) -> bool {
     match node.kind() {
         "function_definition" | "lambda" => node.child_by_field_name("parameters").is_some_and(|params| {
             let mut c = params.walk();
-            params.named_children(&mut c).any(|p| parameter_name(p, text).as_deref() == Some(name))
+            params.named_children(&mut c).any(|p| parameter_name(p, text) == Some(name))
         }),
         "list_comprehension" | "set_comprehension" | "dictionary_comprehension" | "generator_expression" => {
             let mut c = node.walk();
@@ -309,7 +361,7 @@ fn rebinds(node: Node, name: &str, text: &str) -> bool {
                 let mut found = false;
                 if let Some(left) = clause.child_by_field_name("left") {
                     let mut cursor = left.walk();
-                    visit(&mut cursor, &mut |n| found |= n.kind() == "identifier" && text_of(n, text) == name);
+                    visit(&mut cursor, &mut |n| found |= n.kind() == "identifier" && slice(n, text) == name);
                 }
                 found
             })
@@ -318,38 +370,77 @@ fn rebinds(node: Node, name: &str, text: &str) -> bool {
     }
 }
 
-/// The identifiers `name` in `body` that read the parameter: not attribute names (`x.name`),
-/// keyword argument names (`f(name=…)`), nor names inside a nested function, lambda or
-/// comprehension that binds `name` itself.
-fn reads_of(body: Node, name: &str, text: &str, idx: &LineIndex) -> Vec<Range> {
-    fn walk(n: Node, name: &str, text: &str, idx: &LineIndex, out: &mut Vec<Range>) {
-        if rebinds(n, name, text) {
-            // Still the outer name: parameter defaults and annotations, a comprehension's first iterable.
-            for outer in evaluated_outside(n) {
-                walk(outer, name, text, idx, out);
-            }
-            return;
-        }
-        if n.kind() == "identifier" && text.get(n.byte_range()) == Some(name) {
+/// The body walk for one function: records the names the body uses (`taken`) and, per
+/// parameter, the identifiers that read it. Nested scopes that rebind a parameter hide its reads
+/// below them, except for the parts evaluated outside (`evaluated_outside`).
+struct BodyWalk<'a> {
+    text: &'a str,
+    idx: &'a LineIndex<'a>,
+    unique: &'a [String],
+    by_name: &'a HashMap<String, usize>,
+    reads: Vec<Vec<Range>>,
+    taken: Vec<&'a str>,
+    seen: HashSet<&'a str>,
+}
+
+impl BodyWalk<'_> {
+    fn walk(&mut self, n: Node, active: &[usize], collect_taken: bool) {
+        let text = self.text;
+        let idx = self.idx;
+        if n.kind() == "identifier" {
             let field_of =
                 |parent: Node, field: &str| parent.child_by_field_name(field).is_some_and(|c| c.id() == n.id());
             let excluded = n.parent().is_some_and(|parent| {
                 (parent.kind() == "attribute" && field_of(parent, "attribute"))
                     || (parent.kind() == "keyword_argument" && field_of(parent, "name"))
             });
-            if !excluded {
-                out.push(idx.range(n.start_byte(), n.end_byte()));
+            if excluded {
+                return;
             }
+            let name = text.get(n.byte_range()).unwrap_or_default();
+            if collect_taken && self.seen.insert(name) {
+                self.taken.push(name);
+            }
+            if let Some(u) = self.by_name.get(name).copied()
+                && active.contains(&u)
+            {
+                self.reads[u].push(idx.range(n.start_byte(), n.end_byte()));
+            }
+            return;
+        }
+        let mut rebound: Vec<usize> = Vec::new();
+        if matches!(
+            n.kind(),
+            "function_definition"
+                | "lambda"
+                | "list_comprehension"
+                | "set_comprehension"
+                | "dictionary_comprehension"
+                | "generator_expression"
+        ) {
+            for &u in active {
+                if rebinds(n, &self.unique[u], text) {
+                    rebound.push(u);
+                }
+            }
+        }
+        let rest = if rebound.is_empty() {
+            None
+        } else {
+            for outer in evaluated_outside(n) {
+                self.walk(outer, &rebound, false);
+            }
+            Some(active.iter().copied().filter(|u| !rebound.contains(u)).collect::<Vec<usize>>())
+        };
+        let child_active = rest.as_deref().unwrap_or(active);
+        if !collect_taken && child_active.is_empty() {
             return;
         }
         let mut c = n.walk();
         for child in n.children(&mut c) {
-            walk(child, name, text, idx, out);
+            self.walk(child, child_active, collect_taken);
         }
     }
-    let mut out = Vec::new();
-    walk(body, name, text, idx, &mut out);
-    out
 }
 
 /// The parts of a nested function, lambda or comprehension that run in the enclosing scope.
@@ -367,25 +458,6 @@ fn evaluated_outside(n: Node) -> Vec<Node> {
         out.extend(first.and_then(|clause| clause.child_by_field_name("right")));
     }
     out
-}
-
-/// Every name `body` uses (attribute and keyword argument names left out), nested scopes included.
-fn names_in(body: Node, text: &str, out: &mut Vec<String>) {
-    let mut cursor = body.walk();
-    visit(&mut cursor, &mut |n| {
-        if n.kind() != "identifier" {
-            return;
-        }
-        let field_of = |parent: Node, field: &str| parent.child_by_field_name(field).is_some_and(|c| c.id() == n.id());
-        let excluded = n.parent().is_some_and(|parent| {
-            (parent.kind() == "attribute" && field_of(parent, "attribute"))
-                || (parent.kind() == "keyword_argument" && field_of(parent, "name"))
-        });
-        let name = text_of(n, text);
-        if !excluded && !out.contains(&name) {
-            out.push(name);
-        }
-    });
 }
 
 /// `from a.b import x, y as z` / `from . import *`.
@@ -418,14 +490,14 @@ fn fixture_decorator(decorator: Node, text: &str, idx: &LineIndex) -> Option<Opt
         "call" => (expr.child_by_field_name("function")?, expr.child_by_field_name("arguments")),
         _ => (expr, None),
     };
-    let callee = text_of(callee, text);
+    let callee = slice(callee, text);
     if callee != "fixture" && !callee.ends_with(".fixture") {
         return None;
     }
     let named = args.and_then(|args| {
         let mut c = args.walk();
         args.named_children(&mut c).find_map(|a| {
-            if a.kind() != "keyword_argument" || a.child_by_field_name("name").map(|n| text_of(n, text))? != "name" {
+            if a.kind() != "keyword_argument" || a.child_by_field_name("name").map(|n| slice(n, text))? != "name" {
                 return None;
             }
             string_content(a.child_by_field_name("value")?, text, idx)
@@ -441,7 +513,7 @@ fn parametrized(decorators: &[Node], text: &str, idx: &LineIndex) -> Vec<String>
     for d in decorators {
         let Some(call) = d.named_child(0).filter(|n| n.kind() == "call") else { continue };
         let Some(callee) = call.child_by_field_name("function") else { continue };
-        if !text_of(callee, text).ends_with("parametrize") {
+        if !slice(callee, text).ends_with("parametrize") {
             continue;
         }
         let Some(args) = call.child_by_field_name("arguments") else { continue };
@@ -449,8 +521,8 @@ fn parametrized(decorators: &[Node], text: &str, idx: &LineIndex) -> Vec<String>
         let all: Vec<Node> = args.named_children(&mut c).collect();
         let indirect = all.iter().any(|a| {
             a.kind() == "keyword_argument"
-                && a.child_by_field_name("name").is_some_and(|n| text_of(n, text) == "indirect")
-                && a.child_by_field_name("value").is_some_and(|v| text_of(v, text) != "False")
+                && a.child_by_field_name("name").is_some_and(|n| slice(n, text) == "indirect")
+                && a.child_by_field_name("value").is_some_and(|v| slice(v, text) != "False")
         });
         if indirect {
             continue;
@@ -474,11 +546,11 @@ fn parametrized(decorators: &[Node], text: &str, idx: &LineIndex) -> Vec<String>
 /// `usefixtures("a", "b")` and `request.getfixturevalue("a")`.
 fn fixture_call(call: Node, text: &str, idx: &LineIndex, out: &mut PytestModule) {
     let Some(callee) = call.child_by_field_name("function") else { return };
-    let callee_text = text_of(callee, text);
+    let callee_text = slice(callee, text);
     let kind = if callee_text == "usefixtures" || callee_text.ends_with(".usefixtures") {
         PytestFixtureUseKind::UseFixtures
     } else if callee.kind() == "attribute"
-        && callee.child_by_field_name("attribute").is_some_and(|a| text_of(a, text) == "getfixturevalue")
+        && callee.child_by_field_name("attribute").is_some_and(|a| slice(a, text) == "getfixturevalue")
     {
         PytestFixtureUseKind::GetFixtureValue
     } else {
@@ -501,7 +573,7 @@ fn fixture_call(call: Node, text: &str, idx: &LineIndex, out: &mut PytestModule)
                 class: class.clone(),
                 in_fixture: None,
                 body: Vec::new(),
-                taken: Vec::new(),
+                taken: Arc::from(Vec::<String>::new()),
             });
         }
     }
@@ -523,7 +595,7 @@ fn enclosing_class(node: Node, text: &str) -> Option<String> {
 /// `pytest_plugins = "a"`, `= ["a", "b"]` or `= ("a",)`.
 fn plugins(statement: Node, text: &str, idx: &LineIndex, out: &mut Vec<String>) {
     let Some(assign) = statement.named_child(0).filter(|n| n.kind() == "assignment") else { return };
-    if assign.child_by_field_name("left").map(|l| text_of(l, text)).as_deref() != Some("pytest_plugins") {
+    if assign.child_by_field_name("left").map(|l| slice(l, text)) != Some("pytest_plugins") {
         return;
     }
     let Some(right) = assign.child_by_field_name("right") else { return };
@@ -547,7 +619,7 @@ fn string_content(node: Node, text: &str, idx: &LineIndex) -> Option<(String, Ra
     let parts: Vec<Node> = node.children(&mut c).collect();
     let start = parts.iter().find(|p| p.kind() == "string_start")?;
     let end = parts.iter().find(|p| p.kind() == "string_end")?;
-    if text_of(*start, text).chars().any(|ch| matches!(ch, 'f' | 'F' | 'b' | 'B')) {
+    if slice(*start, text).chars().any(|ch| matches!(ch, 'f' | 'F' | 'b' | 'B')) {
         return None;
     }
     if parts.iter().any(|p| p.kind() == "interpolation" || p.kind() == "escape_sequence") {
@@ -557,8 +629,12 @@ fn string_content(node: Node, text: &str, idx: &LineIndex) -> Option<(String, Ra
     Some((text.get(from..to)?.to_owned(), idx.range(from, to)))
 }
 
+fn slice<'a>(node: Node, text: &'a str) -> &'a str {
+    text.get(node.byte_range()).unwrap_or_default()
+}
+
 fn text_of(node: Node, text: &str) -> String {
-    text.get(node.byte_range()).unwrap_or_default().to_owned()
+    slice(node, text).to_owned()
 }
 
 fn visit(cursor: &mut tree_sitter::TreeCursor, f: &mut impl FnMut(Node)) {
@@ -753,5 +829,107 @@ class TestTasks:
         assert_eq!(at.name, "tasks");
         assert!(m.slot_at(Pos::new(18, 13)).is_some());
         assert!(m.use_at(Pos::new(22, 11)).is_none(), "a plain function's parameters are no fixtures");
+    }
+
+    #[test]
+    fn the_call_walk_gate_matches_fixture_call_callees() {
+        assert!(!has_fixture_calls("def test_a(tasks):\n    print(tasks)\n"));
+        assert!(has_fixture_calls("pytest.mark.usefixtures('db')"));
+        assert!(has_fixture_calls("request.getfixturevalue('server')"));
+    }
+
+    #[test]
+    fn a_plain_module_runs_no_fixture_call_walk() {
+        let src = "def test_a(tasks):\n    print(tasks)\n";
+        assert!(!has_fixture_calls(src));
+        let m = module(src);
+        assert_eq!(uses(&m), ["Parameter tasks"]);
+        // Only the parameter list is a slot: no call string was visited.
+        assert_eq!(m.slots.len(), 1);
+    }
+
+    #[test]
+    fn usefixtures_and_getfixturevalue_calls_are_extracted_with_slots() {
+        let src = concat!(
+            "import pytest\n",
+            "@pytest.mark.usefixtures(\"db\")\n",
+            "def test_a(request):\n",
+            "    return request.getfixturevalue(\"server\")\n",
+        );
+        assert!(has_fixture_calls(src));
+        let m = module(src);
+        assert_eq!(uses(&m), ["Parameter request", "UseFixtures db", "GetFixtureValue server"]);
+        assert_eq!(m.slots.len(), 3);
+        assert_eq!((m.slots[1].range.start, m.slots[1].range.end), (Pos::new(1, 26), Pos::new(1, 28)));
+        assert_eq!((m.slots[2].range.start, m.slots[2].range.end), (Pos::new(3, 36), Pos::new(3, 42)));
+    }
+
+    #[test]
+    fn each_parameter_records_its_own_reads_in_one_body_walk() {
+        let m = module(concat!("def test_a(tasks, db):\n", "    db.setup(tasks)\n", "    tasks.use(db)\n",));
+        let reads =
+            |i: usize| -> Vec<(u32, u32)> { m.uses[i].body.iter().map(|r| (r.start.line, r.start.col)).collect() };
+        assert_eq!(reads(0), [(1, 13), (2, 4)]);
+        assert_eq!(reads(1), [(1, 4), (2, 14)]);
+        assert_eq!(m.uses[0].taken.as_ref(), ["tasks", "db"]);
+        assert_eq!(m.uses[1].taken, m.uses[0].taken);
+    }
+
+    #[test]
+    fn a_parameter_read_around_a_rebinding_scope_keeps_its_order() {
+        let m = module(concat!(
+            "def test_a(tasks):\n",
+            "    tasks\n",
+            "    items = [tasks for tasks in tasks]\n",
+            "    tasks\n",
+        ));
+        let reads: Vec<(u32, u32)> = m.uses[0].body.iter().map(|r| (r.start.line, r.start.col)).collect();
+        assert_eq!(reads, [(1, 4), (2, 32), (3, 4)]);
+    }
+
+    #[test]
+    fn a_rebinding_default_reads_its_value_before_its_annotation() {
+        let m =
+            module(
+                concat!("def test_a(tasks):\n", "    def inner(tasks: tasks = tasks):\n", "        return tasks\n",),
+            );
+        let reads: Vec<(u32, u32)> = m.uses[0].body.iter().map(|r| (r.start.line, r.start.col)).collect();
+        assert_eq!(reads, [(1, 29), (1, 21)]);
+    }
+
+    #[test]
+    fn visible_fixtures_keeps_the_last_definition_in_each_scope() {
+        let m = module(concat!(
+            "import pytest\n",
+            "@pytest.fixture\n",
+            "def db():\n",
+            "    pass\n",
+            "@pytest.fixture\n",
+            "def client():\n",
+            "    pass\n",
+            "@pytest.fixture\n",
+            "def db():\n",
+            "    pass\n",
+            "class TestA:\n",
+            "    @pytest.fixture\n",
+            "    def db(self):\n",
+            "        pass\n",
+            "    @pytest.fixture\n",
+            "    def helper(self):\n",
+            "        pass\n",
+            "class TestB:\n",
+            "    @pytest.fixture\n",
+            "    def only_b(self):\n",
+            "        pass\n",
+        ));
+        let names = |class: Option<&str>| -> Vec<String> {
+            visible_fixtures(&[&m], class).iter().map(|&(_, f)| m.fixtures[f].name.clone()).collect()
+        };
+        assert_eq!(names(None), ["client", "db"]);
+        assert_eq!(names(Some("TestA")), ["db", "helper", "client"]);
+        assert_eq!(names(Some("TestB")), ["only_b", "client", "db"]);
+        // The module's later `db` is the next one outward for an overriding class fixture.
+        assert_eq!(resolve_fixture(&[&m], "db", Some("TestA"), true), Some((0, 2)));
+        assert_eq!(resolve_fixture(&[&m], "db", None, false), Some((0, 2)));
     }
 }

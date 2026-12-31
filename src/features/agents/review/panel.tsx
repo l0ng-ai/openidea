@@ -1,8 +1,12 @@
-/** The bar above a file with pending hunks: moving between them and between files, and whole-file answers. */
+/**
+ * The bar above a file with pending hunks: moving between them and between files, and whole-file
+ * answers. While other files wait, a file without any has the way to the next one there.
+ */
 import { EditorView, showPanel, type Panel } from "@codemirror/view";
 import { Prec, type Extension } from "@codemirror/state";
 import { createRoot } from "react-dom/client";
 import { useRef } from "react";
+import clsx from "clsx";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { EditorDocContext } from "@/editor/api";
 import { executeAction } from "@/platform/actions";
@@ -11,8 +15,8 @@ import { isMacHost, shortcutLabel } from "@/platform/keymap";
 import { Button, IconButton, showContextMenu, tooltipAttrs } from "@/ui";
 import { reviewField } from "./hunks";
 import { keepInEditor } from "./keep";
-import { goToChange, goToFile, queueFiles } from "./navigation";
-import { queuePath, useReview } from "./store";
+import { goToChange, goToFile } from "./navigation";
+import { queuedFile, queueFiles, queuePath, useReview } from "./store";
 import { undoInEditor } from "./undo";
 import styles from "./Panel.module.css";
 
@@ -20,30 +24,50 @@ interface State {
   /** 0-based, the hunk under the caret or the nearest one below. */
   current: number;
   hunks: number;
-  working: boolean;
   pending: boolean;
 }
 
 const stateOf = (view: EditorView): State => {
-  const { current, hunks, controls } = view.state.field(reviewField);
-  return { current, hunks: hunks.length, ...controls };
+  const { current, hunks, pending } = view.state.field(reviewField);
+  return { current, hunks: hunks.length, pending };
 };
-
-const BUSY = "An agent is working in this project: stop it to undo its changes";
 
 /** Below this width of the bar Undo File moves to its menu too (as `Panel.module.css` hides it). */
 const MEDIUM = 480;
 
 function Bar({ view, ctx, store }: { view: EditorView; ctx: EditorDocContext; store: StoreApi<State> }) {
   const tx = useTx();
-  const { current, hunks, working, pending } = useStore(store);
+  const { current, hunks, pending } = useStore(store);
   const files = useReview((s) => s.files);
   const paths = queueFiles(files);
   const file = paths.indexOf(queuePath(ctx.path));
   const bar = useRef<HTMLDivElement>(null);
   const editor = { view, ctx };
+  if (!hunks) {
+    // Its own changes are about to be drawn, or the file is too large for them.
+    const late = !!queuedFile(ctx.path, files)?.hunks;
+    return (
+      <div className={styles.bar} role="toolbar" aria-label={tx("Agent changes")} data-agent-review-bar>
+        <div className={clsx(styles.row, late && styles.late)}>
+          {/* At the start, where the full bar that may take its place has only moves: a second
+              click must not land on Undo or Keep. */}
+          <Button
+            size="small"
+            {...tooltipAttrs(tx("Next File with Agent Changes"), shortcutLabel("agents.review.nextFile"))}
+            onClick={() => void goToFile(1, editor)}
+          >
+            Next File
+          </Button>
+          <span className={styles.waiting}>
+            {paths.length === 1
+              ? tx`${paths.length} file with agent changes`
+              : tx`${paths.length} files with agent changes`}
+          </span>
+        </div>
+      </div>
+    );
+  }
   const keepKey = shortcutLabel("agents.review.keepFile");
-  const undoBlocked = working ? tx(BUSY) : undefined;
   const keepFile = () => void (pending || keepInEditor(view, ctx));
   const undoFile = () => void (pending || undoInEditor(view, ctx));
   const undoAll = () => void executeAction("agents.review.undoAll");
@@ -52,8 +76,8 @@ function Bar({ view, ctx, store }: { view: EditorView; ctx: EditorDocContext; st
     const { left, bottom } = button.getBoundingClientRect();
     const narrow = (bar.current?.getBoundingClientRect().width ?? 0) < MEDIUM;
     showContextMenu({ x: left, y: bottom }, [
-      ...(narrow ? [{ label: "Undo File", disabled: working || pending, run: undoFile }] : []),
-      { label: "Undo All", disabled: working, run: undoAll },
+      ...(narrow ? [{ label: "Undo File", disabled: pending, run: undoFile }] : []),
+      { label: "Undo All", run: undoAll },
       { label: "Keep All", run: keepAll },
     ]);
   };
@@ -98,14 +122,7 @@ function Bar({ view, ctx, store }: { view: EditorView; ctx: EditorDocContext; st
         </span>
         {step("chevron-right", "Next File with Agent Changes", () => void goToFile(1, editor), paths.length < 2)}
         <span className={styles.spacer} />
-        <Button
-          variant="ghost"
-          size="small"
-          className={styles.all}
-          aria-disabled={working || undefined}
-          {...tooltipAttrs(undoBlocked)}
-          onClick={undoAll}
-        >
+        <Button variant="ghost" size="small" className={styles.all} onClick={undoAll}>
           Undo All
         </Button>
         <Button variant="ghost" size="small" className={styles.all} onClick={keepAll}>
@@ -115,8 +132,7 @@ function Bar({ view, ctx, store }: { view: EditorView; ctx: EditorDocContext; st
           variant="ghost"
           size="small"
           className={styles.undoFile}
-          aria-disabled={working || pending || undefined}
-          {...tooltipAttrs(undoBlocked)}
+          aria-disabled={pending || undefined}
           onClick={undoFile}
         >
           Undo File
@@ -163,5 +179,5 @@ export function reviewPanel(ctx: EditorDocContext): Extension {
     };
   };
   // First among the top panels.
-  return Prec.highest(showPanel.from(reviewField, (s) => (s.hunks.length ? create : null)));
+  return Prec.highest(showPanel.from(reviewField, (s) => (s.hunks.length || s.elsewhere ? create : null)));
 }

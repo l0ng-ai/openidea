@@ -10,12 +10,12 @@ import {
   type TextEditorHandle,
 } from "@/editor/api";
 import { DEFAULT_DOCUMENTATION_SETTINGS, useDocumentationSettings } from "@/platform/documentationSettings";
-import { IpcError } from "@/platform/ipc";
+import { commands, IpcError, type Hover } from "@/platform/ipc";
 import { provideToolWindowService } from "@/workbench/contributions";
 import * as completion from "./completion";
 import * as docs from "./docs";
 import * as lsp from "./lsp";
-import { installDocumentationAutoUpdate, quickDocumentation } from "./hover";
+import { AUTO_UPDATE_DEBOUNCE_MS, installDocumentationAutoUpdate, quickDocumentation } from "./hover";
 import { closePopup, useLspPopup } from "./popupStore";
 
 const toolWindowShow = vi.fn();
@@ -84,6 +84,7 @@ function installAutoUpdate() {
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+const afterDebounce = () => new Promise((resolve) => setTimeout(resolve, AUTO_UPDATE_DEBOUNCE_MS + 20));
 
 it("opens the answer in the editor it was asked from", async () => {
   const answer = slowHover();
@@ -235,6 +236,7 @@ it("auto-updates the Documentation tool window on caret and active-editor change
 
   const first = slowHover("**first** docs");
   _emitEditorEvent({ type: "caretMoved", doc: 1, path: "/p/A.java", line: 0, col: 24, offset: 24 });
+  await afterDebounce();
   first();
   await vi.waitFor(() => expect(shown).toHaveBeenCalledTimes(1));
   expect(shown.mock.calls[0]?.[0]?.markup).toEqual({ kind: "markdown", value: "**first** docs" });
@@ -256,6 +258,7 @@ it("refreshes a visible Documentation window without showing it again and keeps 
 
   const answer = slowHover("**next** docs");
   _emitEditorEvent({ type: "caretMoved", doc: 1, path: "/p/A.java", line: 0, col: 24, offset: 24 });
+  await afterDebounce();
   answer();
   await vi.waitFor(() => expect(docs.useDocWindow.getState().entries).toHaveLength(2));
 
@@ -300,10 +303,15 @@ it("keeps only the latest auto-update answer when the caret moves again", async 
 
   const old = slowHover("**old** docs");
   _emitEditorEvent({ type: "caretMoved", doc: 1, path: "/p/A.java", line: 0, col: 24, offset: 24 });
-  await settle();
+  await afterDebounce();
+  expect(lsp.lspRequest).toHaveBeenCalledTimes(1);
   const latest = slowHover("**new** docs");
   _emitEditorEvent({ type: "caretMoved", doc: 1, path: "/p/A.java", line: 1, col: 4, offset: 28 });
+  await afterDebounce();
+  expect(lsp.lspRequest).toHaveBeenCalledTimes(2);
   old();
+  await settle();
+  expect(shown).not.toHaveBeenCalled();
   latest();
 
   await vi.waitFor(() => expect(shown).toHaveBeenCalledTimes(1));
@@ -322,6 +330,7 @@ it("drops an auto-update answer after the user navigated the Documentation windo
 
   const late = slowHover("**late** docs");
   _emitEditorEvent({ type: "caretMoved", doc: 1, path: "/p/A.java", line: 0, col: 24, offset: 24 });
+  await afterDebounce();
   docs.docStep("window", -1);
   late();
   await settle();
@@ -341,6 +350,7 @@ it("drops an auto-update answer after explicit documentation replaced the window
 
   const late = slowHover("**late** docs");
   _emitEditorEvent({ type: "caretMoved", doc: 1, path: "/p/A.java", line: 0, col: 24, offset: 24 });
+  await afterDebounce();
   docs.showInDocWindow(second, "");
   late();
   await settle();
@@ -363,6 +373,7 @@ it("keeps auto-update failures silent instead of showing a caret hint", async ()
   register(view);
 
   _emitEditorEvent({ type: "caretMoved", doc: 1, path: "/p/A.java", line: 0, col: 24, offset: 24 });
+  await afterDebounce();
   await vi.waitFor(() => expect(report).toHaveBeenCalled());
 
   expect(report).toHaveBeenCalledWith(view, expect.any(IpcError), false);
@@ -378,6 +389,7 @@ it("drops an auto-update answer after the window was pinned or the editor went a
 
   const pinned = slowHover("**pinned** docs");
   _emitEditorEvent({ type: "caretMoved", doc: 1, path: "/p/A.java", line: 0, col: 24, offset: 24 });
+  await afterDebounce();
   docs.setDocWindowPinned(true);
   pinned();
   await settle();
@@ -386,6 +398,7 @@ it("drops an auto-update answer after the window was pinned or the editor went a
   docs.setDocWindowPinned(false);
   const closed = slowHover("**closed** docs");
   _emitEditorEvent({ type: "caretMoved", doc: 1, path: "/p/A.java", line: 0, col: 24, offset: 24 });
+  await afterDebounce();
   view.dom.remove();
   closed();
   await settle();
@@ -398,15 +411,55 @@ it("stops auto-updating when its subscription is disposed", async () => {
   const dispose = installAutoUpdate();
   const view = editor();
   register(view);
+  const request = vi.spyOn(lsp, "lspRequest");
 
-  const answer = slowHover("**late** docs");
+  // Disposed before the debounce fires: the pending caret move is dropped without a request.
   _emitEditorEvent({ type: "caretMoved", doc: 1, path: "/p/A.java", line: 0, col: 24, offset: 24 });
   dispose();
+  await afterDebounce();
+  _emitEditorEvent({ type: "caretMoved", doc: 1, path: "/p/A.java", line: 1, col: 4, offset: 28 });
+  await afterDebounce();
+  expect(request).toHaveBeenCalledTimes(0);
+  expect(shown).not.toHaveBeenCalled();
+
+  // Disposed while a request is in flight: its late answer is dropped too.
+  const disposeLate = installAutoUpdate();
+  const answer = slowHover("**late** docs");
+  _emitEditorEvent({ type: "caretMoved", doc: 1, path: "/p/A.java", line: 0, col: 24, offset: 24 });
+  await afterDebounce();
+  disposeLate();
   answer();
   await settle();
   _emitEditorEvent({ type: "caretMoved", doc: 1, path: "/p/A.java", line: 1, col: 4, offset: 28 });
-  await settle();
+  await afterDebounce();
 
-  expect(lsp.lspRequest).toHaveBeenCalledTimes(1);
+  expect(request).toHaveBeenCalledTimes(1);
   expect(shown).not.toHaveBeenCalled();
+});
+
+it("debounces a burst of auto-update caret moves into one request for the last position", async () => {
+  const shown = vi.spyOn(docs, "showInDocWindow").mockImplementation(() => {});
+  vi.spyOn(docs, "docWindowVisible").mockReturnValue(true);
+  const hover: Hover = { contents: { kind: "markdown", value: "**last** docs" }, range: null };
+  const hoverRequest = vi.spyOn(commands, "lspHover").mockResolvedValue({ status: "ok", data: hover });
+  const request = vi.spyOn(lsp, "lspRequest").mockImplementation(async (run) => {
+    await run();
+    return hover;
+  });
+  installAutoUpdate();
+  const view = editor();
+  register(view);
+
+  for (const offset of [18, 20, 22, 24]) {
+    _emitEditorEvent({ type: "caretMoved", doc: 1, path: "/p/A.java", line: 0, col: offset, offset });
+  }
+  await settle();
+  expect(request).not.toHaveBeenCalled();
+
+  await afterDebounce();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(hoverRequest).toHaveBeenCalledTimes(1);
+  expect(hoverRequest.mock.calls[0]?.[2]).toEqual({ line: 0, col: 24 });
+  await vi.waitFor(() => expect(shown).toHaveBeenCalledTimes(1));
+  expect(shown.mock.calls[0]?.[0]?.markup).toEqual({ kind: "markdown", value: "**last** docs" });
 });

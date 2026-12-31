@@ -248,13 +248,24 @@ function PageHost({
             {scope === "project" && (
               <div className={styles.scopeNote}>
                 <Icon name="info" size={14} />
-                <T>Saved to .openidea/settings.toml in this project; overrides the global value.</T>
+                {pageId === "build.deployment" ? (
+                  <T>
+                    New servers, groups and the default are saved for this project. Changes to a global server apply to
+                    all projects.
+                  </T>
+                ) : (
+                  <T>Saved to .openidea/settings.toml in this project; overrides the global value.</T>
+                )}
               </div>
             )}
             {globalNote && (
               <div className={styles.scopeNote}>
                 <Icon name="info" size={14} />
-                <T>Saved to the global settings: used by new projects and by projects without their own value.</T>
+                {pageId === "build.deployment" ? (
+                  <T>Global servers are available in every project unless a project server has the same name.</T>
+                ) : (
+                  <T>Saved to the global settings: used by new projects and by projects without their own value.</T>
+                )}
               </div>
             )}
             <div className={clsx(styles.pageViewport, query && styles.searching)}>

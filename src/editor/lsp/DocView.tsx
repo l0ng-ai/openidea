@@ -127,7 +127,8 @@ export function DocView({
 
   const atStart = history.index === 0;
   const atEnd = history.index >= history.entries.length - 1;
-  const externalUrl = externalDocumentationUrl(entry?.externalUrl);
+  // A popup offers the URL only in More Actions, so read the entry's lazy URL when that menu opens.
+  const externalUrl = host !== "popup" || moreOpen ? externalDocumentationUrl(entry?.externalUrl) : null;
   const importStatement = useImportStatement(entry);
   useLayoutEffect(() => {
     if (importStatement) onResize?.();
@@ -333,7 +334,7 @@ export function DocView({
           />
         )}
         {host !== "popup" && externalUrl && (
-          <IconButton icon="external-link" size="small" title="External Documentation" onClick={openExternal} />
+          <IconButton icon="web" size="small" title="External Documentation" onClick={openExternal} />
         )}
         {host === "window" && (
           <>
@@ -384,7 +385,7 @@ export function DocView({
                   shortcut: shortcutLabel("code.quickDocumentation") || undefined,
                   run: () => moveDocPopupToWindow(host),
                 },
-                ...(externalUrl ? [{ label: "External Documentation", icon: "external-link", run: openExternal }] : []),
+                ...(externalUrl ? [{ label: "External Documentation", icon: "web", run: openExternal }] : []),
                 {
                   label: "Open quick documentation in popup",
                   checked: openInPopup,

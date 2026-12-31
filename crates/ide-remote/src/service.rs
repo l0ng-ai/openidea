@@ -8,6 +8,8 @@ use crate::target::{
     DEBUG_PARAM, PROBE_NO_FOLDER, RemoteDebug, RemoteRuns, RemoteStart, SyncFn, debug_interpreter, debugpy_probe,
     remote_command, rewrite_external_classpath, ssh_debug_command, ssh_node_debug_command,
 };
+use crate::versions::Versions;
+use ide_core::event::DeploymentConflict;
 use ide_core::remote_settings::{AutoUpload, DeploymentServer, DeploymentType, RunTarget};
 use ide_core::settings::Settings;
 use ide_core::{CancellationToken, IdeError, IdeResult, SharedSink};
@@ -59,6 +61,7 @@ pub struct RemoteService {
     cache: PathBuf,
     edits: Mutex<HashMap<PathBuf, RemoteEdit>>,
     writes: LocalWrites,
+    version_locks: [tokio::sync::Mutex<()>; 64],
     pub runs: RemoteRuns,
 }
 
@@ -98,6 +101,7 @@ fn merge_reports(reports: Vec<(String, IdeResult<TransferReport>)>) -> IdeResult
             Ok(r) => {
                 out.files += r.files;
                 out.skipped += r.skipped;
+                out.conflicts.extend(r.conflicts);
                 out.errors.extend(
                     r.errors.into_iter().map(|e| TransferError { message: format!("{server}: {}", e.message), ..e }),
                 );
@@ -127,6 +131,7 @@ impl RemoteService {
             cache,
             edits: Mutex::default(),
             writes: LocalWrites::default(),
+            version_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             runs: RemoteRuns::new(),
         }
     }
@@ -202,12 +207,17 @@ impl RemoteService {
             }
         };
         let map = Mappings::new(server, root, &remote_root);
-        let exclude = Excludes::new(&settings.deployment, server, &remote_root);
+        let exclude = Excludes::new(&settings.deployment, server, &remote_root).with_project(root);
         let d = Deployment {
             fs: &fs,
             map: &map,
             exclude: &exclude,
             preserve_time: settings.deployment.preserve_timestamps,
+            versions: settings.deployment.warn_on_overwrite.then(|| Versions {
+                cache: &self.cache,
+                server: &server.id,
+                locks: &self.version_locks,
+            }),
             writes: Some(&self.writes),
             cancel,
         };
@@ -227,6 +237,19 @@ impl RemoteService {
     ) -> IdeResult<TransferReport> {
         let server = server(settings, server_id)?;
         self.with_deployment(settings, root, &server, cancel, async |d| d.upload(paths, progress).await).await
+    }
+
+    /// Retry only the conflicting file, checking that the reviewed version is still current.
+    pub async fn overwrite(
+        &self,
+        settings: &Settings,
+        root: &Path,
+        conflict: &DeploymentConflict,
+        content: &Path,
+        cancel: CancellationToken,
+    ) -> IdeResult<TransferReport> {
+        let server = server(settings, Some(&conflict.server))?;
+        self.with_deployment(settings, root, &server, cancel, async |d| d.overwrite(conflict, content).await).await?
     }
 
     /// [`Self::upload`] of files whose content is read from another place: `(project file, content)`.
@@ -629,13 +652,14 @@ impl RemoteService {
                 Box::pin(async move {
                     let server = DeploymentServer { root_path: remote_root.clone(), ..Default::default() };
                     let map = Mappings::new(&server, &root, &remote_root);
-                    let exclude = Excludes::new(&deployment, &server, &remote_root);
+                    let exclude = Excludes::new(&deployment, &server, &remote_root).with_project(&root);
                     let d = Deployment {
                         fs: &fs,
                         map: &map,
                         exclude: &exclude,
                         preserve_time: true,
                         writes: None,
+                        versions: None,
                         cancel: CancellationToken::new(),
                     };
                     let started = std::time::Instant::now();

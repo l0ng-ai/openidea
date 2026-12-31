@@ -17,7 +17,7 @@ import {
   splitJvmArgs,
   vmOptionsField,
 } from "./jvmTypes";
-import { withMavenTests } from "./mavenTests";
+import { mavenPackagePattern, withMavenTests } from "./mavenTests";
 import { useRun } from "./store";
 
 type TestKind = "all" | "package" | "class" | "method" | "pattern";
@@ -64,7 +64,7 @@ export function junitCommandLine(
     }
     case "package": {
       const pkg = p.packageName?.trim();
-      if (pkg) args = maven ? withMavenTests(args, `${pkg}.**.*`) : [...args, "--tests", `${pkg}.*`];
+      if (pkg) args = maven ? withMavenTests(args, mavenPackagePattern(pkg)) : [...args, "--tests", `${pkg}.*`];
       break;
     }
     case "pattern": {

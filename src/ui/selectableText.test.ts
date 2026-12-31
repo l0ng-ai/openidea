@@ -140,12 +140,30 @@ describe("copyMenuFor", () => {
     expect(writeText).toHaveBeenCalledWith("Hello");
   });
 
-  it("falls back to execCommand when the clipboard API is missing", async () => {
+  it("falls back to execCommand for a live selection when the clipboard API is missing", async () => {
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    mount(`<div class="${selectableText}"><p id="p">hello</p></div>`);
+    select(document.getElementById("p")!);
+    const exec = vi.fn().mockReturnValue(true);
+    document.execCommand = exec;
+    try {
+      await copyText("x");
+      expect(exec).toHaveBeenCalledWith("copy");
+    } finally {
+      Reflect.deleteProperty(document, "execCommand");
+    }
+  });
+
+  it("does not call execCommand without a live selection", async () => {
     Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
     const exec = vi.fn().mockReturnValue(true);
     document.execCommand = exec;
-    await copyText("x");
-    expect(exec).toHaveBeenCalledWith("copy");
+    try {
+      await expect(copyText("x")).rejects.toThrow("Clipboard is unavailable");
+      expect(exec).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(document, "execCommand");
+    }
   });
 });
 

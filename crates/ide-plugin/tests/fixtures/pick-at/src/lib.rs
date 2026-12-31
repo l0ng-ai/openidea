@@ -36,6 +36,7 @@ impl Plugin for Fixture {
                 let picked = host::pick_at("Choose", path, 2, &items)?.unwrap_or_else(|| "none".into());
                 Ok(Some(format!("{}:{}", path, picked)))
             }
+            "read-key" => Ok(Some(host::read_key()?.unwrap_or_else(|| "none".to_owned()))),
             _ => Err(Error::NotFound(id.into())),
         }
     }

@@ -7,6 +7,7 @@
  * dependency project's classes would be invisible anyway. The IDE index knows every
  * `class X(Base)` of every content root, which is the whole answer this needs.
  */
+import type { Text } from "@codemirror/state";
 import { commands, type ClassInheritance, type Location, type OutlineItem } from "@/platform/ipc";
 import { lspRequest } from "@/editor/lsp/lsp";
 import { useProject } from "@/platform/project";
@@ -140,6 +141,41 @@ export function pythonInheritanceGraph(): Promise<ClassInheritance[]> {
   return cache.promise;
 }
 
+/** The paths a loaded inheritance graph depends on: class-bearing files plus files whose imports resolved a base. */
+export interface InheritanceGraphPaths {
+  has(path: string): boolean;
+  [Symbol.iterator](): Iterator<string>;
+}
+
+/**
+ * Paths of the Python files the loaded inheritance graph depends on: those declaring its classes
+ * and those whose imports resolved a base. Null when no graph is loaded (never fetched,
+ * forgotten, or its request failed). A change to one of these files can change another open
+ * document's inheritance checks; callers refresh everything when this is null because they
+ * cannot tell which documents the change affects. With a project index the result is a live
+ * view over its maps, not a snapshot: consume it before the next patch mutates the index.
+ */
+export function inheritanceGraphPaths(): Promise<InheritanceGraphPaths | null> | null {
+  const loaded = cache;
+  if (!loaded) return null;
+  const indexed = indexCache?.source === loaded.promise ? indexCache.pending : null;
+  return Promise.all([loaded.promise, indexed]).then(
+    ([graph, project]): InheritanceGraphPaths | null => {
+      if (cache !== loaded) return null;
+      if (!project) return new Set(graph.map((cls) => cls.path));
+      const { byPath, importSources } = project.index;
+      return {
+        has: (path: string) => byPath.has(path) || importSources.has(path),
+        *[Symbol.iterator]() {
+          yield* byPath.keys();
+          for (const path of importSources) if (!byPath.has(path)) yield path;
+        },
+      };
+    },
+    () => null,
+  );
+}
+
 /** Where a name written in a file comes from: the module of a `from` import and the name it is declared under there. */
 export interface ImportBinding {
   module: string;
@@ -176,6 +212,24 @@ export function importBindings(lines: readonly string[]): Map<string, ImportBind
   return out;
 }
 
+/** By document text: each keystroke compares with the text the one before it left. */
+const textBindings = new WeakMap<Text, Map<string, ImportBinding>>();
+
+function textImportBindings(text: Text): Map<string, ImportBinding> {
+  let bindings = textBindings.get(text);
+  if (!bindings) textBindings.set(text, (bindings = importBindings([...text.iterLines()])));
+  return bindings;
+}
+
+function sameImportBindings(before: Map<string, ImportBinding>, after: Map<string, ImportBinding>): boolean {
+  if (before.size !== after.size) return false;
+  for (const [local, binding] of before) {
+    const next = after.get(local);
+    if (!next || next.module !== binding.module || next.name !== binding.name) return false;
+  }
+  return true;
+}
+
 /** What an index needs from the editor: a file's lines, and a module's file. */
 export interface InheritanceDeps {
   readFiles: (paths: readonly string[]) => Promise<Map<string, string[] | null>>;
@@ -191,6 +245,8 @@ export interface InheritanceIndex {
   byPath: ReadonlyMap<string, ClassInheritance[]>;
   /** Direct subclasses across the project, resolved and cached on first use. */
   subclasses(): Promise<Map<string, ClassInheritance[]>>;
+  /** Files whose imports were read to resolve a base, a package's re-exports among them. */
+  importSources: ReadonlySet<string>;
   /** Gutter lookups only consider bases named by declarations in this file. */
   subclassesIn(path: string): Promise<ReadonlyMap<string, ClassInheritance[]>>;
   /** Drop resolutions based on the previous text of an open file. */
@@ -236,6 +292,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
   let projectSubclasses: Promise<Map<string, ClassInheritance[]>> | undefined;
   const subclasses = new Map<string, Promise<ReadonlyMap<string, ClassInheritance[]>>>();
   const imports = new Map<string, Promise<Map<string, ImportBinding> | null>>();
+  const importSources = new Set<string>();
   const moduleFiles = new Map<string, Promise<string | null>>();
   const answers = new Map<string, Map<string, Promise<ClassInheritance[]>>>();
   const exact = (name: string, from: string): ClassInheritance[] => {
@@ -247,6 +304,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
   const bindingsOf = (from: string): Promise<Map<string, ImportBinding> | null> => {
     let pending = imports.get(from);
     if (!pending) {
+      importSources.add(from);
       pending = deps
         .readFiles([from])
         .then((files) => {
@@ -308,6 +366,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
   const index: InheritanceIndex = {
     byName,
     byPath,
+    importSources,
     subclasses: () => (projectSubclasses ??= subclassMap(index)),
     subclassesIn: (path) => {
       let pending = subclasses.get(path);
@@ -357,6 +416,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
       if (!unread.length) return;
       const files = deps.readFiles(unread).catch(() => new Map<string, string[] | null>());
       for (const p of unread) {
+        importSources.add(p);
         imports.set(
           p,
           files.then((f) => {
@@ -430,8 +490,10 @@ export function projectPythonIndex(): Promise<PythonIndex> {
 }
 
 /** An open buffer's imports can change before the saved declarations refresh the index. */
-export function invalidatePythonImports(path: string) {
+export function invalidatePythonImports(path: string, before?: Text, after?: Text) {
   if (!indexCache) return;
+  // The index keeps nothing else of a file's text, so other edits leave the subclass maps alone.
+  if (before && after && sameImportBindings(textImportBindings(before), textImportBindings(after))) return;
   void indexCache.pending.then(
     ({ index }) => index.invalidateImports(path),
     () => {},

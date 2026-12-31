@@ -1208,7 +1208,8 @@ const LANGUAGE_DEFAULTS: Partial<Record<string, LanguageAttributes>> = {
 
 /**
  * Rider's SQL colours in the built-in schemes. Rider shows them on SQL injected into a C# string, so they
- * apply to that fragment only (see `EMBEDDED_SQL`): SQL files and consoles keep the Language Defaults.
+ * apply to such a fragment only, in C# and Go (see `EMBEDDED_SQL`): SQL files and consoles keep the
+ * Language Defaults.
  */
 const EMBEDDED_SQL_DEFAULTS: Partial<Record<string, LanguageAttributes>> = {
   dark: riderSql({
@@ -1612,7 +1613,7 @@ const SAFE = /^[^;{}<>]*$/;
 /**
  * Stylesheet text for the chosen scheme and its overrides: a `:root` block unless the theme's own colours are
  * used unchanged, then a block per language with anything to set — the built-in scheme's language defaults
- * (Rider's C#, RustRover's Rust, and Rider's SQL on the SQL fragment of a C# string only), the imported
+ * (Rider's C#, RustRover's Rust, and Rider's SQL on the SQL fragment of a C# or Go string only), the imported
  * scheme's own and the user's language overrides. "" only when none of these applies.
  */
 export function schemeCss(

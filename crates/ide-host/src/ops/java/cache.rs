@@ -728,11 +728,17 @@ mod delegation_tests {
     use super::*;
 
     fn fixture(root: &Path, mixed: bool) -> ide_build::BuildModel {
-        fs::write(
-            root.join("pom.xml"),
-            r#"<project><groupId>sample</groupId><artifactId>app</artifactId><version>1</version></project>"#,
-        )
-        .unwrap();
+        let plugins = if mixed {
+            "<build><plugins><plugin>\
+             <groupId>org.jetbrains.kotlin</groupId><artifactId>kotlin-maven-plugin</artifactId>\
+             </plugin></plugins></build>"
+        } else {
+            ""
+        };
+        let pom = format!(
+            "<project><groupId>sample</groupId><artifactId>app</artifactId><version>1</version>{plugins}</project>"
+        );
+        fs::write(root.join("pom.xml"), pom).unwrap();
         fs::create_dir_all(root.join("src/main/java")).unwrap();
         fs::write(root.join("src/main/java/Main.java"), "java-source").unwrap();
         if mixed {
@@ -997,7 +1003,10 @@ mod tests {
     fn fixture(root: &Path) -> ide_build::BuildModel {
         fs::write(
             root.join("pom.xml"),
-            r#"<project><groupId>demo</groupId><artifactId>app</artifactId><version>1</version></project>"#,
+            "<project><groupId>demo</groupId><artifactId>app</artifactId><version>1</version>\
+             <build><plugins><plugin>\
+             <groupId>org.jetbrains.kotlin</groupId><artifactId>kotlin-maven-plugin</artifactId>\
+             </plugin></plugins></build></project>",
         )
         .unwrap();
         let script = root.join("mvnw");
@@ -1186,7 +1195,10 @@ mod tests {
     fn fixture_timestamp_incremental(root: &Path) -> ide_build::BuildModel {
         fs::write(
             root.join("pom.xml"),
-            r#"<project><groupId>demo</groupId><artifactId>app</artifactId><version>1</version></project>"#,
+            "<project><groupId>demo</groupId><artifactId>app</artifactId><version>1</version>\
+             <build><plugins><plugin>\
+             <groupId>org.jetbrains.kotlin</groupId><artifactId>kotlin-maven-plugin</artifactId>\
+             </plugin></plugins></build></project>",
         )
         .unwrap();
         let script = root.join("mvnw");

@@ -335,6 +335,11 @@ API 1.5 新增 `Project::notify(level, title, body, actions)`：只在该项目�
 高风险权限 `ide.commands`。IDE 动作返回 `None`，插件命令返回其结果。最多嵌套 8 层，且只能在窗口的命令或事件中调用；
 经确认的 [MCP 工具](/zh/plugins/guides/mcp#调用如何执行)调用可以执行插件自己的执行器动作。
 
+`find.inPath` 和 `find.replaceInPath` 接受 JSON 对象字符串，可带可选的 `query` 与 `directory` 字段，
+插件因此可以带上自己的搜索文本打开「在文件中查找」：
+`host::execute_command("find.inPath", Some(r#"{"query":"someIdentifier"}"#))`。不传 `query` 时，
+搜索框仍像快捷键那样填入当前编辑器选区。
+
 ## 事件
 
 命令是一种入口，工作台事件是另一种。在 `activate` 中用 `host::subscribe(EventKind::FileSaved)` 订阅，

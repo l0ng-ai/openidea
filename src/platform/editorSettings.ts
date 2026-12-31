@@ -55,6 +55,8 @@ export interface LanguageCodeStyle extends Partial<SqlWrapping> {
   tabSize?: number;
   indent?: number;
   hardWrapAt?: number;
+  /** SQL: optional formatting preset; `intellij` aligns columns and compacts short subqueries. */
+  preset?: "default" | "intellij";
   /** Code Generation › Comment Code (unset: the language's default, see `lineCommentDefaults`). */
   lineCommentAtFirstColumn?: boolean;
   lineCommentAddSpace?: boolean;
@@ -97,7 +99,10 @@ export function sqlStyleOf(own: LanguageCodeStyle | undefined, margin: number) {
   const inRange = (n: number | undefined, max: number): n is number =>
     n !== undefined && Number.isInteger(n) && n >= 1 && n <= max;
   const indent = own?.indent ?? own?.tabSize;
+  const preset: "default" | "intellij" = own?.preset === "intellij" ? "intellij" : "default";
+  const intellij = preset === "intellij";
   return {
+    preset,
     keywords: pick(own?.keywordCase, "upper"),
     identifiers: pick(own?.identifierCase, "keep"),
     hardWrapAt: inRange(own?.hardWrapAt, 999)
@@ -105,18 +110,21 @@ export function sqlStyleOf(own: LanguageCodeStyle | undefined, margin: number) {
       : inRange(margin, 999)
         ? margin
         : EDITOR_EXTRA_DEFAULTS.codeStyle.hardWrapAt,
-    keepExistingLineBreaks: own?.keepExistingLineBreaks === true,
-    wrapColumns: own?.wrapColumns === true,
-    wrapValues: own?.wrapValues === true,
+    keepExistingLineBreaks: typeof own?.keepExistingLineBreaks === "boolean" ? own.keepExistingLineBreaks : intellij,
+    wrapColumns: typeof own?.wrapColumns === "boolean" ? own.wrapColumns : intellij,
+    wrapValues: typeof own?.wrapValues === "boolean" ? own.wrapValues : intellij,
     alignColumns: own?.alignColumns !== false,
     indent: inRange(indent, 16) ? indent : 4,
     subqueryIndentation: own?.subqueryIndentation === "indent" ? "indent" : "align",
     cteIndentation: own?.cteIndentation === "indent" ? "indent" : "align",
     closingParenthesis: own?.closingParenthesis === "parent" ? "parent" : "auto",
     joinIndentation: own?.joinIndentation === "from" ? "from" : "indent",
-    selectColumnsWrapping: own?.selectColumnsWrapping === "ifLong" ? "ifLong" : "always",
+    selectColumnsWrapping:
+      own?.selectColumnsWrapping === "ifLong" || (own?.selectColumnsWrapping === undefined && intellij)
+        ? "ifLong"
+        : "always",
     blankLinesAroundUnion: own?.blankLinesAroundUnion === "preserve" ? "preserve" : "remove",
-  } satisfies SqlCaseStyle & SqlWrapping & { indent: number; hardWrapAt: number };
+  } satisfies SqlCaseStyle & SqlWrapping & { indent: number; hardWrapAt: number; preset: "default" | "intellij" };
 }
 
 /**
@@ -167,6 +175,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
   dimInactiveCode: true,
   /** Docstring markup format the Python editor highlights (`plain` disables tag parsing). */
   docstringFormat: "rest" as DocstringFormat,
+  /** Settings › Python › Docstrings: write the signature's annotations into the stub as type placeholders. */
+  docstringTypePlaceholders: false,
   /** Color Scheme › Language Defaults › Rainbow brackets. */
   rainbowBrackets: false,
   /** The bracket kinds rainbow brackets colour; angle: generics and markup tags. */
@@ -258,6 +268,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     fileHeader: true,
     imports: true,
     docComments: false,
+    methodBodies: false,
     goShortBlocks: true,
   },
   tabs: {
@@ -340,6 +351,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     codeVisionInheritors: true,
     codeVisionNoUsages: true,
     codeVisionUsagesPosition: "top" as "top" | "right",
+    codeVisionInheritorsPosition: "top" as "top" | "right",
     codeVisionAuthorPosition: "top" as "top" | "right",
   },
   inlineCompletion: { enabled: true, onlyOnPause: false, pauseMs: 500, disabledLanguages: [] as string[] },
@@ -487,7 +499,7 @@ export function validateEditorExtras(raw: unknown): EditorExtras {
   if (!["above", "caret", "trim"].includes(out.smartKeys.linePasteMode)) out.smartKeys.linePasteMode = "above";
   if (!["hover", "always"].includes(out.folding.outlineVisibility)) out.folding.outlineVisibility = "hover";
   if (!DOCSTRING_FORMATS.includes(out.docstringFormat)) out.docstringFormat = "rest";
-  for (const k of ["codeVisionUsagesPosition", "codeVisionAuthorPosition"] as const)
+  for (const k of ["codeVisionUsagesPosition", "codeVisionInheritorsPosition", "codeVisionAuthorPosition"] as const)
     if (!["top", "right"].includes(out.inlay[k])) out.inlay[k] = "top";
   out.encodings.mappings = Object.fromEntries(
     Object.entries(out.encodings.mappings).filter(([, label]) => typeof label === "string"),
