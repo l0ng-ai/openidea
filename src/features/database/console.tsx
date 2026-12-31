@@ -854,6 +854,8 @@ const ICONS: Record<CandidateKind, string | null> = {
   alias: null,
   join: "db-column-fk",
   type: null,
+  variable: "symbol-variable",
+  parameter: "symbol-parameter",
 };
 
 function iconOf(c: SqlCandidate): string | null {

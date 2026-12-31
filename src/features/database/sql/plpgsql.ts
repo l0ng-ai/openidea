@@ -4,6 +4,7 @@
  * like the caret analysis that reads the result.
  */
 import { identName, lex, stringAt, type Lexed, type Token } from "./lexer";
+import { declaredVariables, routineParameters, type RoutineVariable } from "./plpgsqlVariables";
 
 /** What a PL/pgSQL statement may start with at the caret, or what stands there instead of one. */
 export type RoutinePlace =
@@ -19,7 +20,9 @@ export type RoutinePlace =
   /** After `EXCEPTION WHEN`. */
   | "exception"
   /** After a bare `END`. */
-  | "end";
+  | "end"
+  /** After `SELECT … INTO`: a variable, not a table. */
+  | "target";
 
 export interface RoutineStatement {
   /** The statement's tokens at their offsets in the whole text, without PL/pgSQL's `INTO` targets. */
@@ -28,8 +31,8 @@ export interface RoutineStatement {
   place: RoutinePlace | null;
   /** The keyword that ends the condition or loop head at the caret. */
   closer: "THEN" | "LOOP" | null;
-  /** The caret is on an `INTO` target: a variable, not a table. */
-  target: boolean;
+  /** Parameters and variables the caret sees, innermost first; one name appears once. */
+  variables: RoutineVariable[];
   /** `false`: a body written in SQL. */
   plpgsql: boolean;
   /** Keyword case the body is written in, or its `CREATE` while the body is empty. */
@@ -73,6 +76,7 @@ function bodyAt(text: string, pos: number, lexed: Lexed) {
   return {
     plpgsql: language === "plpgsql",
     opening: tokens[a]!,
+    parameters: routine ? routineParameters(text, tokens.slice(a, at)) : [],
     lexed: { tokens: inner.tokens.map(shift), comments: inner.comments.map(shift) },
   };
 }
@@ -178,7 +182,8 @@ export function routineStatementAt(text: string, pos: number, caret: number, lex
   const word = body.lexed.tokens.find((t) => t.kind === "word" && t.from !== caret) ?? body.opening;
   const { plpgsql } = body;
   const lowerKeywords = word.text === word.text.toLowerCase();
-  if (!plpgsql) return { lexed: body.lexed, place: null, closer: null, target: false, plpgsql, lowerKeywords };
+  if (!plpgsql)
+    return { lexed: body.lexed, place: null, closer: null, variables: body.parameters, plpgsql, lowerKeywords };
 
   const { start, end, place, closer } = segmentAt(body.lexed.tokens, caret);
   const all = body.lexed.tokens.slice(start, end);
@@ -188,5 +193,10 @@ export function routineStatementAt(text: string, pos: number, caret: number, lex
   if (place === "declare" && before.length && before.slice(1).every((t) => isW(t, "CONSTANT"))) at = "type";
   else if (place === "exception" && before.length === 1) at = place;
   else if (before.length === 1 && isW(before[0], "END")) at = "end";
-  return { lexed: { tokens, comments: body.lexed.comments }, place: at, closer, target, plpgsql, lowerKeywords };
+  else if (target) at = "target";
+
+  const variables: RoutineVariable[] = [];
+  for (const v of [...declaredVariables(text, body.lexed.tokens, caret), ...body.parameters])
+    if (!variables.some((x) => x.name.toLowerCase() === v.name.toLowerCase())) variables.push(v);
+  return { lexed: { tokens, comments: body.lexed.comments }, place: at, closer, variables, plpgsql, lowerKeywords };
 }

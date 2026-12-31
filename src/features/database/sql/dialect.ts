@@ -288,6 +288,7 @@ export const PLPGSQL_KEYWORDS: Record<RoutinePlace, string[]> = {
     "DIVISION_BY_ZERO RAISE_EXCEPTION"
   ).split(" "),
   end: ["IF", "LOOP", "CASE"],
+  target: [],
 };
 
 export function joinKeywords(driver: SqlDriver): string[] {

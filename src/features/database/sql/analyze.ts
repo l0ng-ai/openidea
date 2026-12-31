@@ -84,6 +84,8 @@ export interface Analysis {
   selectColumns?: string[];
   /** PostgreSQL: the caret is in the body of a routine written in PL/pgSQL. */
   routine?: Pick<RoutineStatement, "place" | "closer">;
+  /** PostgreSQL: the parameters and variables a routine's body sees at the caret. */
+  variables?: RoutineStatement["variables"];
 }
 
 /** A word character at `lastIndex` (a whole surrogate pair). */
@@ -243,13 +245,13 @@ export function analyze(
   const inRoutine = driver === "postgres" ? routineStatementAt(text, pos, prefix.from, lexed) : null;
   if (inRoutine) {
     const a = analyze(text, pos, driver, inRoutine.lexed, opts);
-    const { lowerKeywords } = inRoutine;
-    if (!inRoutine.plpgsql) return { ...a, lowerKeywords };
-    const none = inRoutine.target || a.context.kind === "none";
+    const { lowerKeywords, variables } = inRoutine;
+    if (!inRoutine.plpgsql) return { ...a, lowerKeywords, variables };
     return {
       ...a,
       lowerKeywords,
-      context: none ? { kind: "none" } : inRoutine.place ? { kind: "statement" } : a.context,
+      variables,
+      context: a.context.kind === "none" ? { kind: "none" } : inRoutine.place ? { kind: "statement" } : a.context,
       routine: { place: inRoutine.place, closer: inRoutine.closer },
     };
   }
