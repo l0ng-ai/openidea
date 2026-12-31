@@ -13113,6 +13113,8 @@ export type EditorSettings_Deserialize = {
 	fontWeight?: number,
 	/**  Typography Settings › Bold font weight: wherever the editor renders bold. */
 	boldFontWeight?: number,
+	/**  Editor › Font › Round character width to whole pixels (IDEA's integer font metrics). */
+	wholePixelWidth?: boolean,
 	general?: EditorGeneralSettings,
 	appearance?: EditorAppearanceSettings,
 	breadcrumbs?: BreadcrumbsSettings,
@@ -13194,6 +13196,8 @@ export type EditorSettings_Serialize = {
 	fontWeight: number,
 	/**  Typography Settings › Bold font weight: wherever the editor renders bold. */
 	boldFontWeight: number,
+	/**  Editor › Font › Round character width to whole pixels (IDEA's integer font metrics). */
+	wholePixelWidth: boolean,
 	general: EditorGeneralSettings,
 	appearance: EditorAppearanceSettings,
 	breadcrumbs: BreadcrumbsSettings,

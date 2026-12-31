@@ -17112,6 +17112,8 @@
   "App Bundle built": "App Bundle 构建完成",
   "Clean Project": "清理项目",
   "The project has no Android application module with a build variant.": "项目中没有带构建变体的 Android 应用模块。",
+  "Ligatures are not shown, and full-width characters may not line up with two columns.": "不显示连字，全角字符可能无法与两列对齐。",
+  "Round character width to whole pixels": "字符宽度取整像素",
   "Next Agent Change": "代理的下一处更改",
   "Previous Agent Change": "代理的上一处更改",
   "Next File with Agent Changes": "下一个含代理更改的文件",

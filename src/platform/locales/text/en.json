@@ -10389,6 +10389,8 @@
   "App Bundle built": "App Bundle built",
   "Clean Project": "Clean Project",
   "The project has no Android application module with a build variant.": "The project has no Android application module with a build variant.",
+  "Ligatures are not shown, and full-width characters may not line up with two columns.": "Ligatures are not shown, and full-width characters may not line up with two columns.",
+  "Round character width to whole pixels": "Round character width to whole pixels",
   "Next Agent Change": "Next Agent Change",
   "Previous Agent Change": "Previous Agent Change",
   "Next File with Agent Changes": "Next File with Agent Changes",
