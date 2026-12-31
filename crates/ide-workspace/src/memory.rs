@@ -1338,10 +1338,11 @@ mod tests {
             assert!(bytes > 1 << 16 && bytes < 1 << 40, "{bytes}");
             let before = cpu_time(me).expect("own CPU time");
             let spin = Instant::now();
-            while spin.elapsed() < Duration::from_millis(50) {
-                std::hint::black_box(spin.elapsed());
+            let mut used = Duration::ZERO;
+            // Windows counts CPU time in 15.6 ms ticks, and a busy machine gives this thread few of them.
+            while used <= Duration::from_millis(10) && spin.elapsed() < Duration::from_secs(10) {
+                used = cpu_time(me).unwrap() - before;
             }
-            let used = cpu_time(me).unwrap() - before;
             assert!(used > Duration::from_millis(10) && used < Duration::from_secs(5), "{used:?}");
         }
         if cfg!(target_os = "macos") {

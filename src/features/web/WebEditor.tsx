@@ -14,6 +14,7 @@ import {
   browserIcon,
   consumePreviewOnMount,
   isWebResource,
+  loadBrowsers,
   openInBrowser,
   togglePreview,
   useBrowsers,
@@ -33,6 +34,9 @@ export function WebEditor({ path, tabId, children }: { path: string; tabId: stri
   const showBrowserPopup = useWebSettings((s) => s.showBrowserPopup);
   const browsers = useBrowsers((s) => s.list);
   const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    void loadBrowsers();
+  }, []);
   useEffect(() => {
     if (!pendingPreview) return;
     consumePreviewOnMount(path);

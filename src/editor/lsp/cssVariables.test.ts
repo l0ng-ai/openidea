@@ -1,6 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CompletionContext } from "@codemirror/autocomplete";
+import { EditorState } from "@codemirror/state";
+import { vueLanguage } from "@/editor/core/cm/vue";
 import type { CssVariable } from "@/platform/ipc";
-import { cssVariableAt, cssVariablePrefix, swatchColor, variableHoverMarkdown, variableOptions } from "./cssVariables";
+import { setInvokeRoute } from "@/platform/tauriCore";
+import { lspDoc } from "./lsp";
+import {
+  cssVariableAt,
+  cssVariablePrefix,
+  cssVariableSource,
+  swatchColor,
+  variableHoverMarkdown,
+  variableOptions,
+} from "./cssVariables";
 
 const at = (path: string, line: number) => ({
   path,
@@ -29,6 +41,65 @@ describe("var() completion context", () => {
     expect(cssVariableAt(line, line.indexOf("--x") + 3)?.name).toBe("--x");
     expect(cssVariableAt(line, 3)).toBeNull();
     expect(cssVariableAt("  --line: red;", 4)).toBeNull();
+  });
+});
+
+describe("cssVariableSource", () => {
+  const projectVars = [v("--own", "8px", "/p/App.vue"), v("--project", "#2563eb", "/p/theme.scss")];
+  let calls = 0;
+
+  afterEach(() => {
+    setInvokeRoute(null);
+    vi.unstubAllGlobals();
+  });
+
+  function sourceAt(marked: string, language = "vue") {
+    const pos = marked.indexOf("|");
+    const path = `/p/App.${language}`;
+    const state = EditorState.create({
+      doc: marked.replace("|", ""),
+      extensions: [
+        language === "vue" ? vueLanguage() : [],
+        lspDoc.of({ doc: 1, path, language, uiMode: language, readOnly: false }),
+      ],
+    });
+    calls = 0;
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    setInvokeRoute((cmd) => {
+      if (cmd !== "web_css_variables") return Promise.resolve(null);
+      calls++;
+      return Promise.resolve(projectVars);
+    });
+    return cssVariableSource(new CompletionContext(state, pos, true));
+  }
+
+  it.each([
+    ["scoped scss", `<style scoped lang="scss">\n.a { color: var(--|); }\n</style>`],
+    ["less", `<style lang="less">\n.a { color: var(--|); }\n</style>`],
+    ["plain style", `<style>\n.a { color: var(--|); }\n</style>`],
+  ])("offers project vars in a Vue %s block with existing priority", async (_name, style) => {
+    const res = await sourceAt(`<template><div /></template>\n${style}`);
+    expect(res?.options.map(({ label, boost }) => ({ label, boost }))).toEqual([
+      { label: "--own", boost: 10 },
+      { label: "--project", boost: 0 },
+    ]);
+    expect(calls).toBe(1);
+  });
+
+  it.each([
+    ["template attribute", `<template><div style="color: var(--|);" /></template>`],
+    ["script", `<script setup lang="ts">\nconst value = "var(--|)";\n</script>`],
+    ["style tag attribute", `<style data-var="var(--|)">\n.a {}\n</style>`],
+    ["nested template style", `<template><style>.a { color: var(--|); }</style></template>`],
+  ])("does not offer project vars in Vue %s", async (_name, doc) => {
+    expect(await sourceAt(doc)).toBeNull();
+    expect(calls).toBe(0);
+  });
+
+  it.each(["css", "scss", "less"])("keeps standalone %s completion", async (language) => {
+    const res = await sourceAt(".a { color: var(--|); }\n", language);
+    expect(res?.options.map((o) => o.label)).toEqual(["--own", "--project"]);
+    expect(calls).toBe(1);
   });
 });
 

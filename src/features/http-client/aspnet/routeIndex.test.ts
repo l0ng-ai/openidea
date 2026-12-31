@@ -71,6 +71,25 @@ describe("the ASP.NET Core endpoint provider", () => {
     expect(await urls()).toEqual(["GET /v2/Todo", "GET /todos"]);
   });
 
+  it("drops a deleted file without reading the text an editor may still hold", async () => {
+    dispose = registerAspnetEndpointProvider();
+    scanSources.mockResolvedValue({ status: "ok", data: [{ path: ipcPath("/p/Endpoints/T.cs"), text: TODOS }] });
+    expect(await urls()).toEqual(["GET /todos"]);
+    readText.mockResolvedValue(text(TODOS.replace("/todos", "/draft")));
+    emitLocalIdeEvent({
+      type: "fsChanged",
+      created: [],
+      modified: [],
+      removed: ["/p/Endpoints", "/p/Endpoints/T.cs"].map(ipcPath),
+    });
+    expect(await urls()).toEqual([]);
+    expect(readText).not.toHaveBeenCalled();
+
+    // Saving the draft puts the file back.
+    changed("created", "/p/Endpoints/T.cs");
+    expect(await urls()).toEqual(["GET /draft"]);
+  });
+
   it("ignores changes to other files and the build output", async () => {
     dispose = registerAspnetEndpointProvider();
     scanSources.mockResolvedValue({ status: "ok", data: [{ path: ipcPath("/p/Program.cs"), text: PROGRAM }] });
@@ -117,6 +136,22 @@ describe("the request address", () => {
     ["a profile without an address", { b: { commandName: "Project" } }, null],
   ])("%s", (_, profiles, expected) => {
     expect(applicationUrl(JSON.stringify({ profiles }))).toBe(expected);
+  });
+
+  it("reads a settings file with comments and trailing commas", () => {
+    const settings = `// Local profiles
+{
+  "profiles": {
+    // "old": { "commandName": "Project", "applicationUrl": "http://localhost:1" },
+    "http": {
+      "commandName": "Project", /* Kestrel */
+      "applicationUrl": "https://localhost:7180;http://localhost:5180",
+    },
+  },
+}
+`;
+    expect(applicationUrl(settings)).toBe("http://localhost:5180");
+    expect(applicationUrl(settings.replaceAll("\n", "\r\n"))).toBe("http://localhost:5180");
   });
 
   it("is null for a settings file that doesn't parse", () => {

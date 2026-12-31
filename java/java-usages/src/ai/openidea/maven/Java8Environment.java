@@ -16,6 +16,7 @@ public final class Java8Environment extends AbstractProjectConfigurator implemen
     @Override
     public void configureRawClasspath(ProjectConfigurationRequest request, IClasspathDescriptor classpath,
             IProgressMonitor monitor) throws CoreException {
+        redirectOutput(request, classpath, monitor);
         for (var entry : classpath.getEntryDescriptors()) {
             if (entry.getEntryKind() != IClasspathEntry.CPE_CONTAINER || !entry.isPomDerived()
                     || !JavaRuntime.JRE_CONTAINER.equals(entry.getPath().segment(0))
@@ -28,6 +29,19 @@ public final class Java8Environment extends AbstractProjectConfigurator implemen
                 entry.setPath(JavaRuntime.newJREContainerPath(full));
             }
             return;
+        }
+    }
+
+    private static void redirectOutput(ProjectConfigurationRequest request, IClasspathDescriptor classpath,
+            IProgressMonitor monitor) {
+        var facade = request.mavenProjectFacade();
+        var folder = CompilerOutput.folder(facade.getProject(), monitor);
+        if (folder == null) return;
+        for (var entry : classpath.getEntryDescriptors()) {
+            if (entry.getEntryKind() != IClasspathEntry.CPE_SOURCE) continue;
+            // Generated sources name no output of their own: they use the module's default one.
+            var output = entry.getOutputLocation() != null ? entry.getOutputLocation() : facade.getOutputLocation();
+            if (output != null) entry.setOutputLocation(CompilerOutput.redirect(folder, output));
         }
     }
 

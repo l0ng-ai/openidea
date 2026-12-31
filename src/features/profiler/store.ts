@@ -20,6 +20,8 @@ export interface Snapshot {
   spec?: ProfileSpec;
   /** The thread shown: its id in `profile.threads`, else all threads merged. */
   thread?: number | null;
+  /** The snapshot its method list is compared with; that one may have been closed since. */
+  compareWith?: string | null;
 }
 
 export type ProfilerTab = "flame" | "tree" | "methods";
@@ -54,6 +56,7 @@ export function addSnapshot(
     notice,
     ...(path !== undefined && { path }),
     ...(spec !== undefined && { spec }),
+    ...(same?.compareWith && { compareWith: same.compareWith }),
   };
   const rest = prev.filter((x) => x !== same);
   const dropped = rest.slice(MAX_SNAPSHOTS - 1);
@@ -74,6 +77,10 @@ export function addSnapshot(
 /** Shows `profile` (another thread's) in snapshot `id`. */
 export function setSnapshotThread(id: string, profile: Profile, thread: number | null) {
   useProfiler.setState((s) => ({ snapshots: s.snapshots.map((x) => (x.id === id ? { ...x, profile, thread } : x)) }));
+}
+
+export function compareSnapshot(id: string, compareWith: string | null) {
+  useProfiler.setState((s) => ({ snapshots: s.snapshots.map((x) => (x.id === id ? { ...x, compareWith } : x)) }));
 }
 
 export function activeSnapshot(s: ProfilerState = useProfiler.getState()): Snapshot | null {

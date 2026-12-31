@@ -531,7 +531,7 @@ async fn mcp_tool_presentation_allows_non_modal_window_ui_and_blocks_dialogs_pro
     }
     let emitted = f.requests.lock().unwrap().clone();
     assert!(emitted.iter().any(|(w, e)| w == "main"
-        && matches!(e, PluginEvent::RevealView { plugin_id, view } if plugin_id == ID && view == "panel")));
+        && matches!(e, PluginEvent::RevealView { plugin_id, view, anchor: None } if plugin_id == ID && view == "panel")));
     assert!(emitted.iter().any(|(w, e)| w == "main"
         && matches!(e, PluginEvent::ViewMessage { plugin_id, view, message } if plugin_id == ID && view == "panel" && message == "hello")));
     assert!(
@@ -616,7 +616,7 @@ async fn core_plugin_view_mcp_tools_list_and_reveal_tool_windows_only() {
         call(&f.root, "reveal_plugin_view", serde_json::json!({ "pluginId": ID, "viewId": "panel" })).await.unwrap();
     assert!(revealed.contains("\"panel\""), "{revealed}");
     assert!(f.requests.lock().unwrap().iter().any(|(w, e)| w == "main"
-        && matches!(e, PluginEvent::RevealView { plugin_id, view } if plugin_id == ID && view == "panel")));
+        && matches!(e, PluginEvent::RevealView { plugin_id, view, anchor: None } if plugin_id == ID && view == "panel")));
     assert!(
         call(&f.root, "reveal_plugin_view", serde_json::json!({ "pluginId": ID, "viewId": "popup" })).await.is_err()
     );
@@ -638,4 +638,199 @@ async fn core_plugin_view_mcp_tools_list_and_reveal_tool_windows_only() {
         call(&inventory, "reveal_plugin_view", serde_json::json!({ "pluginId": ID, "viewId": "panel" })).await.is_err()
     );
     f.host.close_project(&ide_host::mcp::BackgroundProjects::key(&inventory));
+}
+
+/// Calls `tool` and answers the confirmation (when `confirm` is set) and the first command it runs.
+/// Returns the call's result and the commands the plugin ran, with their window and argument.
+async fn launch(
+    f: &Harness,
+    root: &Path,
+    tool: &str,
+    action: &str,
+    confirm: bool,
+) -> (Result<String, ToolCallError>, Vec<(String, String, Option<String>)>) {
+    f.requests.lock().unwrap().clear();
+    f.events.lock().unwrap().clear();
+    let (registry, root) = (Registry::new(f.host.clone()), root.to_path_buf());
+    let (name, args) = (format!("test_data_tools__{tool}"), serde_json::json!({ "text": action }).to_string());
+    let call = tokio::task::spawn_blocking(move || registry.call(&root, &name, &args, CancellationToken::new()));
+    let commands = || {
+        let requests = f.requests.lock().unwrap();
+        let found = requests.iter().filter_map(|(w, e)| match e {
+            PluginEvent::ExecuteCommand { request_id, id, arg, .. } => {
+                Some((request_id.clone(), (w.clone(), id.clone(), arg.clone())))
+            }
+            _ => None,
+        });
+        found.collect::<Vec<_>>()
+    };
+    let mut confirmed = false;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !call.is_finished() {
+            let asked = f.events.lock().unwrap().iter().find_map(|(_, e)| match e {
+                IdeEvent::McpRequest { id, request: McpUiRequest::Confirm { .. } } => Some(*id),
+                _ => None,
+            });
+            if let Some(id) = asked.filter(|_| confirm && !confirmed) {
+                assert!(commands().is_empty(), "nothing runs before the confirmation");
+                f.host.mcp_requests.answer("main", id, true, None).unwrap();
+                confirmed = true;
+            }
+            if let Some((request, _)) = commands().first() {
+                f.plugins.answer_command("main", request, ide_host::plugins::CommandAnswer::Value(None));
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(confirmed, confirm);
+    (call.await.unwrap(), commands().into_iter().map(|(_, command)| command).collect())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confirmed_destructive_tool_starts_runs_only_through_the_plugins_own_executor() {
+    let f = Harness::with_timeout(Duration::from_secs(10));
+    f.host.set_project_trust(&f.root, true, false).await.unwrap();
+    f.host.mcp_requests.set_ready("main", true);
+    let own = "exec:pluginExecutor.test.data-tools.run";
+    let ran = |id: &str| vec![("main".to_owned(), id.to_owned(), Some("configuration".to_owned()))];
+
+    let (result, commands) = launch(&f, &f.root, "launch", own, true).await;
+    assert_eq!(result.unwrap(), format!("ok:{own}"));
+    assert_eq!(commands, ran("pluginExecutor.test.data-tools.run"));
+
+    f.host
+        .global_settings
+        .set(ide_workspace::SettingsScope::Global, "mcpServer.runWithoutConfirmation", serde_json::json!(true))
+        .unwrap();
+    let (result, commands) = launch(&f, &f.root, "launch", "exec:pluginExecutor.test.data-tools.debug", false).await;
+    result.unwrap();
+    assert_eq!(commands, ran("pluginExecutor.test.data-tools.debug"));
+
+    let refused = |(result, commands): (Result<String, ToolCallError>, Vec<_>), what: &str| {
+        let error = format!("{:?}", result.expect_err(what));
+        assert!(error.contains("can only ask the user from a command or event"), "{what}: {error}");
+        assert!(commands.is_empty(), "{what}: {commands:?}");
+    };
+    // The confirmed call reaches nothing else a command may do.
+    for action in [
+        "exec:pluginExecutor.test.other.run",
+        "exec:pluginExecutor.test.data-tools.run.more",
+        "exec:pluginExecutor.test.data-tools.stop",
+        "exec:pluginExecutor.test.data-tools",
+        "exec:run.withExecutor",
+        "exec:file.save",
+        "exec:plugin.test.data-tools.sources",
+        "confirm",
+    ] {
+        refused(launch(&f, &f.root, "launch", action, false).await, action);
+    }
+    assert!(launch(&f, &f.root, "launch", "reveal-dialog", false).await.0.is_err());
+    // Only a destructive tool that is not read-only gets the exception, brave mode or not.
+    for tool in ["launch_unconfirmed", "launch_read_only", "present"] {
+        refused(launch(&f, &f.root, tool, own, false).await, tool);
+    }
+
+    // A background project has no window to run in.
+    let inventory = f.serve_inventory();
+    f.host.trust.decide(&inventory, true, false).unwrap();
+    let (result, commands) = launch(&f, &inventory, "launch", own, false).await;
+    assert!(format!("{:?}", result.unwrap_err()).contains("requires an invoking window"));
+    assert!(commands.is_empty());
+    f.host.close_project(&ide_host::mcp::BackgroundProjects::key(&inventory));
+
+    // The exception replaces no grant.
+    f.plugins.set_capability(ID, "ide.commands", false).unwrap();
+    let (result, commands) = launch(&f, &f.root, "launch", own, false).await;
+    assert!(format!("{:?}", result.unwrap_err()).contains("ide.commands"));
+    assert!(commands.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_visibility_filters_listing_and_dispatch_per_window_and_refreshes() {
+    const PLUGIN: &str = "test.mcp-visibility";
+    let f = Harness::new();
+    let other = f.root.with_file_name("visible");
+    std::fs::create_dir(&other).unwrap();
+    f.host.open_project("other", &other).unwrap();
+    for root in [&f.root, &other] {
+        f.host.set_project_trust(root, true, false).await.unwrap();
+    }
+    f.plugins.install_from_dir(&fixture().with_file_name("mcp-visibility"), &Consent::default()).unwrap();
+    let registry = Registry::new(f.host.clone());
+    let mut changes = registry.tool_changes().unwrap();
+    let list = |root: &Path| {
+        let tools = registry.tools(root).unwrap();
+        assert!(tools.iter().any(|t| t.name == "test_data_tools__echo"));
+        tools
+            .into_iter()
+            .filter_map(|tool| {
+                tool.name.strip_prefix("test_mcp_visibility__").map(|name| (name.to_owned(), tool.description))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let call =
+        |name: &str| registry.call(&f.root, &format!("test_mcp_visibility__{name}"), "{}", CancellationToken::new());
+    let initial = list(&f.root);
+    assert_eq!(initial.len(), 2, "{initial:?}");
+    assert!(initial["first"].starts_with("Query 1 (plugin: "));
+    assert!(initial["third"].starts_with("third tool"));
+    assert!(matches!(call("second"), Err(ToolCallError::Failed(msg)) if msg.starts_with("tool-not-exposed")));
+    assert!(matches!(call("missing"), Err(ToolCallError::UnknownTool(_))));
+    assert_eq!(call("first").unwrap(), "first");
+    // Two windows on the same root each get one query, including the Settings catalog.
+    let description = |window| {
+        ide_host::mcp::service::mcp_server_tools(&f.host, window)
+            .unwrap()
+            .tools
+            .into_iter()
+            .find(|t| t.name == "test_mcp_visibility__first")
+            .unwrap()
+            .description
+            .unwrap()
+    };
+    let main = description("main");
+    let second = description("second");
+    assert_ne!(main, second);
+    assert_eq!(description("main"), main);
+    assert_eq!(description("second"), second);
+    let other_list = list(&other);
+    assert_eq!(other_list.len(), 3);
+    assert_eq!(list(&f.root), initial);
+
+    for mode in ["none", "error", "normal"] {
+        changes.borrow_and_update();
+        ops::project::settings_set(
+            &f.host,
+            "main",
+            ide_workspace::SettingsScope::Project,
+            "plugins".into(),
+            serde_json::json!({(PLUGIN): {"mode": mode}}).to_string(),
+        )
+        .await
+        .unwrap();
+        assert!(changes.has_changed().unwrap());
+        assert_eq!(list(&other), other_list);
+        let tools = list(&f.root);
+        match mode {
+            "none" => {
+                assert!(tools.is_empty());
+                assert!(
+                    matches!(call("first"), Err(ToolCallError::Failed(msg)) if msg.starts_with("tool-not-exposed"))
+                );
+            }
+            "error" => {
+                assert_eq!(tools.len(), 3);
+                assert!(tools["first"].starts_with("first tool"));
+            }
+            _ => assert_eq!(tools.len(), 2),
+        }
+    }
+    for expected in [0, 2] {
+        changes.borrow_and_update();
+        f.plugins.run_command(PLUGIN, "toggle", None, f.invocation()).unwrap();
+        assert!(changes.has_changed().unwrap());
+        assert_eq!(list(&f.root).len(), expected);
+    }
 }

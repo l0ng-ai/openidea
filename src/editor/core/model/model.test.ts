@@ -10,6 +10,7 @@ import {
   closeUnmodified,
   cycleTab,
   findTab,
+  groupTabs,
   initialTabsState,
   moveTab,
   openTab,
@@ -21,6 +22,7 @@ import {
   tabOptions,
   togglePin,
   unsplitAll,
+  type Tab,
   type TabsState,
 } from "./tabs";
 import { movedPath } from "@/platform/fileOps";
@@ -225,6 +227,16 @@ describe("tab model", () => {
     expect(labels(s)).toEqual(["d^", "a", "B", "c"]);
     expect(sortTabs(s, s.activePane, (t) => t.input.path!)).toBe(s);
   });
+
+  it("groups tabs by module after the pinned ones, the last group at the end", () => {
+    let s = initialTabsState();
+    for (const p of ["app/a", "x", "lib/b", "app/c", "pin", "lib/d"]) s = open(s, p, { index: Infinity });
+    s = togglePin(s, s.activePane, s.panes[s.activePane]!.tabs.find((t) => t.input.path === "pin")!.id);
+    const group = (t: Tab) => (t.input.path!.includes("/") ? t.input.path!.split("/")[0]! : "other");
+    s = groupTabs(s, s.activePane, group, "other");
+    expect(labels(s)).toEqual(["pin^", "app/a", "app/c", "lib/b", "lib/d", "x"]);
+    expect(groupTabs(s, s.activePane, group, "other")).toBe(s);
+  });
 });
 
 describe("navigation history", () => {
@@ -406,6 +418,27 @@ describe("camel humps", () => {
     expect(wordEndRight("foo 𠮷野", 4)).toBe(7);
     expect(wordStartLeft("a.😀", 4)).toBe(1);
     expect(wordStartLeft("foo 吉野", 6)).toBe(4);
+  });
+
+  it("keeps combining marks with the letter before them", () => {
+    // Decomposed é and É, and Hindi vowel signs (हिन्दी).
+    expect(stops("cafe\u0301Name", "right")).toEqual([5, 9]);
+    expect(stops("cafe\u0301Name", "left")).toEqual([5, 0]);
+    expect(stops("myE\u0301cole", "right")).toEqual([2, 8]);
+    expect(stops("myE\u0301cole", "left")).toEqual([2, 0]);
+    expect(stops("HTTPE\u0301cole", "right")).toEqual([4, 10]);
+    expect(stops("HTTE\u0301Page", "right")).toEqual([5, 9]);
+    expect(stops("\u0939\u093f\u0928\u094d\u0926\u0940 a", "right")).toEqual([6, 8]);
+    // A mark outside the BMP (Chakma vowel sign) and a letter of its own plane.
+    expect(stops("\u{11107}\u{11127}\u{11107}", "left")).toEqual([0]);
+    // An emoji's variation selector stays punctuation.
+    expect(stops("a\u2764\ufe0fb", "right")).toEqual([1, 3, 4]);
+    // A mark on a space is a stop of its own.
+    expect(stops("foo \u0301bar", "right")).toEqual([3, 5, 8]);
+    expect(stops("foo \u0301", "left")).toEqual([4, 0]);
+    expect(wordStartLeft("foo \u0301", 5)).toBe(4);
+    expect(wordStartLeft("un cafe\u0301s", 9)).toBe(3);
+    expect(wordEndRight("cafe\u0301s un", 0)).toBe(6);
   });
 });
 

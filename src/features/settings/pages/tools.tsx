@@ -5,19 +5,33 @@
  */
 
 import { FontPicker } from "../components/FontPicker";
+import { useSettingFocus } from "../components/settingFocus";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { quotePath } from "@/platform/commandLine";
+import { compileOutputFilter } from "@/platform/outputFilters";
 import { choosePath } from "@/platform/choosePath";
 import { commands, isTauri } from "@/platform/ipc";
+import { hostOs, useRemote } from "@/platform/remote";
+import { playTerminalBell } from "@/platform/sound";
 import {
   DEFAULT_EXTERNAL_TOOL,
   EXTERNAL_TOOL_MACROS,
   WORKFLOW_LIMITS,
   type ExternalToolValid,
 } from "@/platform/workflowSettings";
-import { Button, Checkbox, IconButton, Input, Menu, type SelectOption, T } from "@/ui";
-import { FormGroup, NumberInput, Row, SearchLabel, Section, Select, SettingSelect, Toggle } from "../components/Form";
+import { Button, Checkbox, IconButton, Input, Menu, type SelectOption, Slider, T } from "@/ui";
+import {
+  FormGroup,
+  GlobListEditor,
+  NumberInput,
+  Row,
+  SearchLabel,
+  Section,
+  Select,
+  SettingSelect,
+  Toggle,
+} from "../components/Form";
 import { useLabelMatch, usePageContext, useSetting, useSettingsFormFor } from "../components/context";
 import { selectPage, setQuery } from "../model/staging";
 import { MirrorPrefixRow } from "./DownloadSources";
@@ -33,6 +47,12 @@ import { DEFAULT_SETTINGS } from "../model/schema";
 import { updateWebSettings, useWebSettings } from "@/features/web/settings";
 
 export const TOOLS_GROUP = "Tools";
+
+const COMPLETION_POPUP_OPTIONS = [
+  { value: "parameters", label: "Only for parameters" },
+  { value: "always", label: "Always" },
+  { value: "never", label: "Never" },
+];
 
 const SEND_KEY_OPTIONS = [
   { value: "enter", label: "Enter" },
@@ -124,6 +144,12 @@ function StartDirectoryRow() {
   );
 }
 
+/** The placeholder is the name an empty field gives new tabs (`defaultTabBase` of the terminal). */
+function TabNameRow() {
+  const host = useRemote((s) => s.session?.host);
+  return <TerminalTextSetting k="terminal.tabName" label="Default Tab name" placeholder={host || "Local"} />;
+}
+
 const ENV_COLUMNS = [
   { key: "name", title: "Name", placeholder: "NAME", mono: true },
   { key: "value", title: "Value", placeholder: "value", mono: true },
@@ -151,6 +177,7 @@ function ShellPathRow() {
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
   const id = useId();
+  const windows = hostOs() === "windows";
   useEffect(() => {
     if (!isTauri()) return;
     void commands.termDefaultShell().then(setDetected, () => undefined);
@@ -158,7 +185,7 @@ function ShellPathRow() {
   }, []);
   const browse = async () => {
     const path = await choosePath({ directory: false, title: "Shell Path" });
-    if (path) set(quotePath(path));
+    if (path) set(quotePath(path, windows));
   };
   return (
     <Row
@@ -204,8 +231,8 @@ function ShellPathRow() {
           id: p,
           verbatim: true,
           label: p,
-          checked: quotePath(p) === value,
-          run: () => set(quotePath(p)),
+          checked: quotePath(p, windows) === value,
+          run: () => set(quotePath(p, windows)),
         }))}
       />
     </Row>
@@ -248,6 +275,37 @@ function TerminalKeybindingsLink() {
   );
 }
 
+function TerminalBell() {
+  const [enabled, setEnabled] = useSetting<boolean>("terminal.audibleBell");
+  const [volume, setVolume] = useSetting<number>("terminal.bellVolume");
+  const bellMatch = useLabelMatch("Audible bell");
+  const volumeMatch = useLabelMatch("Bell volume");
+  const previewMatch = useLabelMatch("Preview bell");
+  const matched = bellMatch || volumeMatch || previewMatch;
+  return (
+    <div className={clsx(styles.inlineRow, matched && styles.matched)} data-search-match={matched || undefined}>
+      <Checkbox checked={enabled} onChange={setEnabled} label={<SearchLabel text="Audible bell" />} />
+      <span className={terminalStyles.bellControls}>
+        <Slider
+          aria-label="Bell volume"
+          min={L.terminalBellVolume.min}
+          max={L.terminalBellVolume.max}
+          value={volume}
+          unit="%"
+          disabled={!enabled}
+          onChange={setVolume}
+        />
+        <IconButton
+          icon="speaker"
+          title="Preview bell"
+          disabled={!enabled || volume === 0}
+          onClick={() => playTerminalBell(volume)}
+        />
+      </span>
+    </div>
+  );
+}
+
 function TerminalOptions() {
   return (
     <>
@@ -256,7 +314,7 @@ function TerminalOptions() {
           left={
             <>
               <BoundToggle k="terminal.keepSshTabName" label="Keep SSH connection name as tab name" />
-              <BoundToggle k="terminal.audibleBell" label="Audible bell" />
+              <TerminalBell />
               <BoundToggle k="terminal.closeOnExit" label="Close session when it ends" />
               <BoundToggle k="terminal.mouseReporting" label="Mouse reporting" />
               <BoundToggle k="terminal.copyOnSelection" label="Copy to clipboard on selection" />
@@ -294,6 +352,12 @@ function TerminalOptions() {
         />
       </div>
       <SettingSelect
+        k="terminal.completionPopup"
+        label="Show completion popup automatically"
+        hint="In bash, zsh and fish with shell integration. The Basic Completion shortcut opens it at any time."
+        options={COMPLETION_POPUP_OPTIONS}
+      />
+      <SettingSelect
         k="terminal.maxFps"
         label="Maximum refresh rate"
         hint="Caps how often fast output is sent and painted in the terminal and the Run and Debug consoles. Hidden windows always paint more slowly."
@@ -304,6 +368,7 @@ function TerminalOptions() {
 }
 
 function TerminalFont() {
+  const sectionRef = useRef<HTMLDivElement>(null);
   const [useEditor, setUseEditor] = useSetting<boolean>("terminal.useEditorFont");
   const [family, setFamily] = useSetting<string>("terminal.fontFamily");
   const [size, setSize] = useSetting<number>("terminal.fontSize");
@@ -319,8 +384,15 @@ function TerminalFont() {
   const monoMatched = useLabelMatch("Show only monospaced fonts");
   const [monoSetting, setMonoOnly] = useSetting<boolean>("editor.onlyMonospacedFonts");
   const monoOnly = monoSetting !== false;
+
+  useSettingFocus("font", sectionRef, (root) =>
+    useEditor
+      ? root.querySelector<HTMLElement>('input[type="checkbox"]:not(:disabled)')
+      : root.querySelector<HTMLElement>("[data-terminal-font-size] input:not(:disabled)"),
+  );
+
   return (
-    <>
+    <div ref={sectionRef}>
       <div className={clsx(styles.inlineRow, matched && styles.matched)}>
         <Checkbox checked={useEditor} onChange={setUseEditor} label={<SearchLabel text="Use editor font" />} />
         <span className={styles.note}>
@@ -362,17 +434,19 @@ function TerminalFont() {
         </Row>
       </div>
       <div className={terminalStyles.metrics}>
-        <Row label="Size" disabled={useEditor}>
-          <NumberInput
-            value={useEditor ? editorSize : size}
-            onChange={setSize}
-            {...L.terminalFontSize}
-            step={1}
-            unit="px"
-            disabled={useEditor}
-            aria-label="Terminal font size"
-          />
-        </Row>
+        <div data-terminal-font-size="">
+          <Row label="Size" disabled={useEditor}>
+            <NumberInput
+              value={useEditor ? editorSize : size}
+              onChange={setSize}
+              {...L.terminalFontSize}
+              step={1}
+              unit="px"
+              disabled={useEditor}
+              aria-label="Terminal font size"
+            />
+          </Row>
+        </div>
         <Row label="Line height">
           <NumberInput
             value={lineHeight}
@@ -392,7 +466,7 @@ function TerminalFont() {
           />
         </Row>
       </div>
-    </>
+    </div>
   );
 }
 
@@ -400,6 +474,7 @@ function TerminalFont() {
 // Agents › Chat
 
 function ChatTextFont() {
+  const rootRef = useRef<HTMLDivElement>(null);
   const [useUi, setUseUi] = useSetting<boolean>("agents.chatUseUiFont");
   const [family, setFamily] = useSetting<string>("agents.chatFontFamily");
   const [fallback, setFallback] = useSetting<string>("agents.chatFontFallback");
@@ -417,8 +492,19 @@ function ChatTextFont() {
         size: DEFAULT_SETTINGS.appearance.uiFontSize,
       };
   const matched = useLabelMatch("Use interface font");
+
+  useSettingFocus(
+    "font",
+    rootRef,
+    (root) =>
+      useUi
+        ? root.querySelector<HTMLElement>('input[type="checkbox"]')
+        : root.querySelector<HTMLElement>('input[aria-label="Chat font size"]'),
+    (root) => root.closest("section") ?? root,
+  );
+
   return (
-    <>
+    <div ref={rootRef}>
       <div className={clsx(styles.inlineRow, matched && styles.matched)}>
         <Checkbox checked={useUi} onChange={setUseUi} label={<SearchLabel text="Use interface font" />} />
         <span className={styles.note}>
@@ -461,7 +547,7 @@ function ChatTextFont() {
           />
         </Row>
       </div>
-    </>
+    </div>
   );
 }
 
@@ -695,6 +781,8 @@ function ExternalToolsEditor() {
   const advancedMatch = useLabelMatch("Advanced options");
   const synchronizeMatch = useLabelMatch("Synchronize files after execution");
   const consoleMatch = useLabelMatch("Open console for tool output");
+  const filtersMatch = useLabelMatch("Output filters");
+  const invalidFilters = current?.outputFilters.filter((f) => !compileOutputFilter(f)) ?? [];
 
   const update = (patch: Partial<ExternalToolValid>) => {
     if (!current) return;
@@ -755,7 +843,11 @@ function ExternalToolsEditor() {
               role="option"
               aria-selected={t.id === selected}
               className={clsx(styles.toolRow, t.id === selected && styles.toolRowSelected)}
-              onMouseDown={() => setSelected(t.id)}
+              onMouseDown={() => {
+                // Save an output filter still being typed: its field goes away with the tool.
+                if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+                setSelected(t.id);
+              }}
             >
               <Checkbox
                 aria-label={tx`Enable ${t.name}`}
@@ -811,7 +903,10 @@ function ExternalToolsEditor() {
               placeholder="$ProjectFileDir$"
             />
           </Section>
-          <details className={styles.toolOptions} open={advancedMatch || synchronizeMatch || consoleMatch || undefined}>
+          <details
+            className={styles.toolOptions}
+            open={advancedMatch || synchronizeMatch || consoleMatch || filtersMatch || undefined}
+          >
             <summary>
               <SearchLabel text="Advanced options" />
             </summary>
@@ -826,6 +921,29 @@ function ExternalToolsEditor() {
                 onChange={(openConsole) => update({ openConsole })}
                 label="Open console for tool output"
               />
+              <Row
+                label="Output filters"
+                stacked
+                hint={
+                  <>
+                    {tx(
+                      "Regular expressions with $FILE_PATH$, $LINE$ and $COLUMN$. Matching output becomes a link to the file.",
+                    )}
+                    {invalidFilters.length > 0 && (
+                      <span className={styles.error}> {tx`Invalid pattern: ${invalidFilters.join(", ")}`}</span>
+                    )}
+                  </>
+                }
+              >
+                <GlobListEditor
+                  key={current.id}
+                  value={current.outputFilters}
+                  onChange={(outputFilters) => update({ outputFilters })}
+                  placeholder="$FILE_PATH$:$LINE$:$COLUMN$.*"
+                  aria-label="Output filters"
+                  fullWidth
+                />
+              </Row>
             </FormGroup>
           </details>
         </>
@@ -932,11 +1050,7 @@ export const TOOLS_PAGES: PageSpec[] = [
         title: "Application Settings",
         options: [
           { kind: "custom", label: "Shell path", component: ShellPathRow },
-          {
-            kind: "custom",
-            label: "Default Tab name",
-            component: () => <TerminalTextSetting k="terminal.tabName" label="Default Tab name" placeholder="Local" />,
-          },
+          { kind: "custom", label: "Default Tab name", component: TabNameRow },
           {
             kind: "select",
             key: "terminal.appTitleAsTabName",
@@ -947,6 +1061,8 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "custom",
             label: "Audible bell",
             keywords: [
+              "Bell volume",
+              "Preview bell",
               "Keep SSH connection name as tab name",
               "Close session when it ends",
               "Mouse reporting",
@@ -1089,6 +1205,17 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "agents.confirmTerminateOnClose",
             label: "Confirm before closing window with running agent tasks",
+          },
+        ],
+      },
+      {
+        title: "Review",
+        options: [
+          {
+            kind: "toggle",
+            key: "agents.reviewEdits",
+            label: "Review edits in the editor",
+            hint: "Highlights the agent's edits so you can keep or undo each one; the agent doesn't wait for you. Works in modes that approve everything, and in Accept edits in Claude Code and Auto Edit in Gemini CLI. Modes that ask before each write are left out: you have already approved the edit.",
           },
         ],
       },
@@ -1243,6 +1370,7 @@ export const TOOLS_PAGES: PageSpec[] = [
               "Advanced options",
               "Synchronize files after execution",
               "Open console for tool output",
+              "Output filters",
             ],
             component: ExternalToolsEditor,
           },

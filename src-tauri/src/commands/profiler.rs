@@ -176,8 +176,8 @@ pub async fn profiler_gc_before_stop(window: Window, state: State<'_, AppState>,
     gc_process_tree(pid).await
 }
 
-/// Asks the JVM of `run` that records into the JFR `spec`'s file to write the recording now.
-/// Stop on Windows ends the process tree at once, before the JVM writes it on exit; elsewhere
+/// Asks the JVMs of `run` that record into the JFR `spec`'s directory to write their recordings
+/// now. Stop on Windows ends the process tree at once, before a JVM writes it on exit; elsewhere
 /// Stop lets the JVM exit and this does nothing. Returns whether the recording was written.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
@@ -189,22 +189,20 @@ pub async fn profiler_jfr_dump_before_stop(
     spec: ProfileSpec,
 ) -> IdeResult<bool> {
     state.project(window.label())?;
-    let ProfileSpec::Jfr { file, .. } = spec else { return Ok(false) };
+    let ProfileSpec::Jfr { dir, .. } = spec else { return Ok(false) };
     let remote = state.host.remote.runs.contains(run);
-    let Some(pid) = local_pid(remote, &state.host.processes.list(), run) else { return Ok(false) };
-    if !cfg!(windows) {
+    if local_pid(remote, &state.host.processes.list(), run).is_none() || !cfg!(windows) {
         return Ok(false);
     }
     blocking(move || {
-        let mut tree = ide_core::process::descendants(pid);
-        tree.push(pid);
+        // Every process, not only the run's tree: a Gradle build's daemon forks its tasks' JVMs.
+        // They are told apart by the profile's directory on their command line.
         let processes: Vec<ide_profiler::RunProcess> = ide_dap::attach::list_processes()?
             .into_iter()
-            .filter(|p| tree.contains(&p.pid))
             .map(|p| ide_profiler::RunProcess { pid: p.pid, exe: p.exe.into(), command_line: p.args })
             .collect();
-        Ok(match ide_profiler::dump_jfr_before_stop(&processes, &file) {
-            Ok(()) => true,
+        Ok(match ide_profiler::dump_jfr_before_stop(&processes, &dir) {
+            Ok(_) => true,
             Err(e) => {
                 tracing::info!("JFR recording of run {} not dumped before Stop: {e}", run.0);
                 false

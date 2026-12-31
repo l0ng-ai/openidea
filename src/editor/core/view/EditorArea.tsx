@@ -39,6 +39,7 @@ import { isLibraryPath } from "@/editor/api";
 import {
   EDITOR_TAB_MIME,
   acceptsEditorDrop,
+  clearProjectViewLead,
   dropOnEditor,
   editorDropAllowsSplit,
   leaveEditorDrop,
@@ -107,6 +108,7 @@ import { FindBar } from "./FindBar";
 import { EditorBanners, VirtualBanner } from "./Banner";
 import { CodeBreadcrumbs } from "./StatusItems";
 import { SideTabsResizer, useSideTabsStyle } from "./SideTabsResizer";
+import { groupsTabs, tabGroupColor, useTabGroups } from "../tabGroups";
 import styles from "./EditorArea.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -208,6 +210,7 @@ export function EditorAreaView() {
           return;
         }
         setContext("editorFocus", true);
+        clearProjectViewLead();
         if (useTabs.getState().activePane !== paneId) ctrl.focusPane(paneId);
         ctrl.publishContext();
       }),
@@ -374,7 +377,14 @@ function useTitleHints(): Map<string, string> {
       return out.sort();
     }),
   );
-  const labels = useFileDecorations(useShallow(() => paths.map((p) => getFileDecoration(p)?.tabTitle ?? basename(p))));
+  const labels = useFileDecorations(
+    useShallow(() =>
+      paths.map((p) => {
+        const decoration = getFileDecoration(p);
+        return decoration?.tabTitle ?? decoration?.pluginTabTitle ?? basename(p);
+      }),
+    ),
+  );
   return useMemo(() => {
     const byPath = new Map(paths.map((p, i) => [p, labels[i]!]));
     return disambiguateTitles(paths, (p) => byPath.get(p) ?? basename(p));
@@ -459,7 +469,17 @@ const PaneView = memo(function PaneView({ paneId }: { paneId: string }) {
   const dirty = tabs.map((tab, i) => inputDirty(tab.input, kinds) ?? textDirty[i] ?? false);
   const colors = useFileDecorations(useShallow(() => paths.map((p) => (p ? (getFileDecoration(p)?.color ?? "") : ""))));
   const tints = useFileDecorations(useShallow(() => paths.map((p) => (p ? (getFileDecoration(p)?.tint ?? "") : ""))));
-  const tabLabels = useFileDecorations(useShallow(() => paths.map((p) => getFileDecoration(p)?.tabTitle)));
+  const tabLabels = useFileDecorations(
+    useShallow(() =>
+      paths.map((p) => {
+        const decoration = getFileDecoration(p);
+        return decoration?.tabTitle ?? decoration?.pluginTabTitle;
+      }),
+    ),
+  );
+  const pluginTabTooltips = useFileDecorations(
+    useShallow(() => paths.map((p) => getFileDecoration(p)?.pluginTabTooltip)),
+  );
   const tabIcons = useFileDecorations(useShallow(() => paths.map((p) => getFileDecoration(p)?.tabIcon)));
   const errors = useFileDecorations(useShallow(() => paths.map((p) => !!p && !!getFileDecoration(p)?.error)));
   const fileColors = useFileColors("editorTabs");
@@ -501,6 +521,7 @@ const PaneView = memo(function PaneView({ paneId }: { paneId: string }) {
     [paneId],
   );
   const tabPrefs = useEditorPrefs().tabs;
+  const groups = useTabGroups(tabs, groupsTabs(tabPrefs));
   const distractionFree = useDistractionFree((s) => s.active);
   const { showExtension, markModified, showCloseButton, showFileIcon, showDirectoryForNonUnique, showFullPathOnHover } =
     tabPrefs;
@@ -536,6 +557,7 @@ const PaneView = memo(function PaneView({ paneId }: { paneId: string }) {
           : names.filter((n) => n === name).length > 1 && t.input.path
             ? (gitRevisionOf(t.input.path)?.revision.slice(0, 8) ?? basename(dirname(t.input.path)))
             : null;
+      const group = groups?.[i];
       const kindMark = tabTrailing(t.input, kinds);
       const libraryReadOnly = readOnlyTabs[i] && isLibrary;
       const file = t.input.kind === "file" && t.input.path ? files.get(t.input.path) : undefined;
@@ -582,7 +604,14 @@ const PaneView = memo(function PaneView({ paneId }: { paneId: string }) {
         // A decoration-tinted tab keeps the full `--tint-strength`; only the softer file
         // colour drops to `--file-tint-strength`, so a table matches its console.
         tintStrength: tints[i] || kindTint ? undefined : "var(--file-tint-strength)",
-        tooltip: originTooltip ?? virtualTooltip(t.input) ?? (showFullPathOnHover ? (t.input.path ?? name) : undefined),
+        // Pinned tabs stay at the top, outside the groups.
+        group: group && !t.pinned ? { key: group.key, label: group.name ?? tx("Other") } : undefined,
+        stripe: group && tabGroupColor(group),
+        tooltip:
+          originTooltip ??
+          virtualTooltip(t.input) ??
+          pluginTabTooltips[i] ??
+          (showFullPathOnHover ? (t.input.path ?? name) : undefined),
         trailing: (
           <>
             {libraryReadOnly && <Icon name="lock" size={10} className={styles.readOnlyLock} label={tx("Read-only")} />}
@@ -611,10 +640,12 @@ const PaneView = memo(function PaneView({ paneId }: { paneId: string }) {
     errors,
     tints,
     tabLabels,
+    pluginTabTooltips,
     tabIcons,
     origins,
     readOnlyTabs,
     fileColors,
+    groups,
     hints,
     showExtension,
     markModified,
@@ -708,6 +739,7 @@ const PaneView = memo(function PaneView({ paneId }: { paneId: string }) {
 
   const onFocus = () => {
     setContext("editorFocus", true);
+    clearProjectViewLead();
     if (!isActivePane) ctrl.focusPane(paneId);
     ctrl.publishContext();
   };
@@ -890,7 +922,7 @@ const PaneContent = memo(function PaneContent({
           (virtual ? (
             <VirtualBanner path={tab.input.path!} decompiled={virtual.decompiled} description={virtual.description} />
           ) : (
-            <EditorBanners path={tab.input.path} />
+            <EditorBanners path={tab.input.path} tabId={tab.id} />
           ))}
         {!wrapper?.findBarInSource && findBar}
         {crumbs && (
@@ -994,6 +1026,7 @@ function EditorSurface({
       data-editor-focus={shown && !isTextInput(tab.input) ? "" : undefined}
       tabIndex={-1}
       aria-hidden={shown ? undefined : true}
+      data-kept-hidden={shown ? undefined : ""}
     >
       <EditorTabIdProvider value={tab.id}>
         <EditorShownProvider value={shown}>{children}</EditorShownProvider>

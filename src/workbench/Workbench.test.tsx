@@ -26,6 +26,7 @@ import {
   loadToolWindowLayout,
   showToolWindow,
   toggleMaximizeToolWindow,
+  useToolWindowLayout,
   type SlotRecord,
 } from "./toolwindows/store";
 
@@ -466,6 +467,123 @@ describe("tool window split areas", () => {
   });
 });
 
+describe("tool window resize drags", () => {
+  const pointer = (el: Element, type: string, init: MouseEventInit) =>
+    fireEvent(
+      el,
+      new MouseEvent(type, {
+        bubbles: true,
+        button: 0,
+        buttons: type === "pointerup" ? 0 : 1,
+        ...init,
+      }),
+    );
+  const pointerCapture = (el: Element) =>
+    Object.defineProperty(el, "setPointerCapture", { configurable: true, value: vi.fn() });
+  const frames: FrameRequestCallback[] = [];
+  const spyFrames = () => {
+    frames.length = 0;
+    vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((cb) => {
+      frames.push(cb);
+      return frames.length;
+    });
+    vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation(() => {});
+  };
+  const runFrame = () => act(() => frames.shift()?.(0));
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("writes a gap drag's track size once per frame and stores it on release", () => {
+    const dispose = registerToolWindow({
+      id: "project",
+      title: "Project",
+      icon: "folder",
+      anchor: "left",
+      requiresProject: false,
+      component: () => <div>tree</div>,
+    });
+    loadToolWindowLayout("/resize-gap");
+    const { container, unmount } = render(<ToolWindowLayout editor={<div>editor</div>} />);
+    const gap = container.querySelector<HTMLElement>('[data-gap="left"]')!;
+    const grid = gap.parentElement!;
+    pointerCapture(gap);
+    spyFrames();
+    const sizeChanges: number[] = [];
+    const unsubscribe = useToolWindowLayout.subscribe((s, prev) => {
+      if (s.sizes !== prev.sizes) sizeChanges.push(s.sizes.left);
+    });
+    try {
+      pointer(gap, "pointerdown", { clientX: 100, clientY: 50 });
+      for (const x of [110, 120, 130]) pointer(gap, "pointermove", { clientX: x, clientY: 50 });
+      // Three pointer moves: one pending frame, no store update yet.
+      expect(frames).toHaveLength(1);
+      expect(sizeChanges).toEqual([]);
+      expect(grid.style.getPropertyValue("--tw-left")).toBe("240px");
+      runFrame();
+      expect(grid.style.getPropertyValue("--tw-left")).toBe("430px");
+      expect(sizeChanges).toEqual([]);
+      pointer(gap, "pointermove", { clientX: 140, clientY: 50 });
+      pointer(gap, "pointerup", { clientX: 140, clientY: 50 });
+      expect(grid.style.getPropertyValue("--tw-left")).toBe("440px");
+      expect(sizeChanges).toEqual([440]);
+      expect(useToolWindowLayout.getState().sizes.left).toBe(440);
+    } finally {
+      unsubscribe();
+      unmount();
+      dispose();
+    }
+  });
+
+  it("writes a split drag once per frame and stores the ratio on release", () => {
+    const disposers = [
+      registerToolWindow({
+        id: "project",
+        title: "Project",
+        icon: "folder",
+        anchor: "left",
+        requiresProject: false,
+        component: () => <div>tree</div>,
+      }),
+      registerToolWindow({
+        id: "structure",
+        title: "Structure",
+        icon: "structure",
+        anchor: "left",
+        secondary: true,
+        requiresProject: false,
+        component: () => <div>members</div>,
+      }),
+    ];
+    loadToolWindowLayout("/resize-split");
+    const { container, unmount } = render(<ToolWindowLayout editor={<div>editor</div>} />);
+    const splitter = container.querySelector<HTMLElement>('[data-split-handle="left"]')!;
+    const grow = (slot: string) => container.querySelector<HTMLElement>(`[data-slot="${slot}"]`)!.style.flexGrow;
+    pointerCapture(splitter);
+    spyFrames();
+    try {
+      act(() => {
+        showToolWindow("project");
+        showToolWindow("structure");
+      });
+      const initial = grow("left");
+      pointer(splitter, "pointerdown", { clientX: 50, clientY: 300 });
+      for (const y of [320, 340, 360]) pointer(splitter, "pointermove", { clientX: 50, clientY: y });
+      expect(frames).toHaveLength(1);
+      expect(grow("left")).toBe(initial);
+      expect(useToolWindowLayout.getState().splits.left).toBe(0.5);
+      runFrame();
+      expect(Number(grow("left"))).toBeCloseTo(0.55);
+      expect(useToolWindowLayout.getState().splits.left).toBe(0.5);
+      pointer(splitter, "pointerup", { clientX: 50, clientY: 360 });
+      expect(useToolWindowLayout.getState().splits.left).toBe(0.55);
+      expect(Number(grow("left"))).toBeCloseTo(0.55);
+    } finally {
+      unmount();
+      disposers.forEach((d) => d());
+    }
+  });
+});
+
 describe("workbench shell", () => {
   it("covers the old project with the opening target and keeps its views mounted and inert", async () => {
     const { useProject } = await import("@/platform/project");
@@ -741,6 +859,57 @@ describe("Don't Show Again", () => {
     try {
       expect(canSuppress({ level: "warning", group: "vcs" })).toBe(false);
       expect(canSuppress({ level: "warning", group: "run" })).toBe(true);
+    } finally {
+      useProject.setState({ settings: null });
+    }
+  });
+
+  it("is followed by its project-only variant while a project is open", async () => {
+    const { useProject } = await import("@/platform/project");
+    const base = { id: 1, time: 0, read: false, balloon: true, sticky: false, logged: true, title: "x" } as const;
+    const own = [{ label: "Open", run: () => {} }];
+    useProject.setState({ project: { root: "/work/a", name: "a" } } as never);
+    try {
+      expect(notificationActions({ ...base, level: "info", group: "vcs", actions: own }).map((a) => a.label)).toEqual([
+        "Open",
+        "Don't Show Again",
+        "Don't Show Again for This Project",
+      ]);
+      expect(notificationActions({ ...base, level: "info", group: "updates" }).map((a) => a.label)).toEqual([
+        "Don't Show Again",
+      ]);
+    } finally {
+      useProject.setState({ project: null });
+    }
+  });
+
+  it("is not offered for a notification muted by Don't Show Again", async () => {
+    const { useProject } = await import("@/platform/project");
+    const base = {
+      id: 1,
+      time: 0,
+      read: false,
+      balloon: true,
+      sticky: false,
+      logged: true,
+      level: "info",
+      group: "distractionFree",
+      key: "distractionFree.hint",
+      title: "Distraction Free Mode",
+    } as const;
+    useProject.setState({
+      settings: { notifications: { muted: [{ id: "distractionFree.hint", title: "Distraction Free Mode" }] } },
+    } as never);
+    try {
+      expect(
+        canSuppress({
+          level: "info",
+          group: "distractionFree",
+          key: "distractionFree.hint",
+          title: "Distraction Free Mode",
+        }),
+      ).toBe(false);
+      expect(notificationActions(base)).toEqual([]);
     } finally {
       useProject.setState({ settings: null });
     }

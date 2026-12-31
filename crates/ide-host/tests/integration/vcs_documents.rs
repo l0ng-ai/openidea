@@ -234,7 +234,7 @@ async fn applying_patch_reloads_clean_open_documents_before_returning() {
     std::fs::write(&f.path, OTHER).unwrap();
     let patch = git(&f.project.root, &["diff"]);
     git(&f.project.root, &["restore", "."]);
-    vcs::vcs_apply_patch(&f.host, "main", None, patch, None).await.unwrap();
+    vcs::vcs_apply_patch(&f.host, "main", None, patch, None, false).await.unwrap();
     f.assert_clean(OTHER);
 }
 
@@ -242,6 +242,22 @@ async fn applying_patch_reloads_clean_open_documents_before_returning() {
 async fn writing_patch_file_reloads_its_clean_open_document() {
     let f = Fixture::new().await;
     vcs::vcs_write_patch(&f.host, "main", f.path.clone(), OTHER.into(), None).await.unwrap();
+    f.assert_clean(OTHER);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacing_a_file_reloads_its_clean_open_document() {
+    let f = Fixture::new().await;
+    let data = OTHER.as_bytes().to_vec().into();
+    ide_host::ops::fs::fs_replace_file_bytes(&f.host, "main", f.path.clone(), data).await.unwrap();
+    f.assert_clean(OTHER);
+
+    // Another encoding is detected, not read with the old one.
+    let utf16 = ide_vfs::encode(ORIGINAL, "utf-16le", true).unwrap();
+    ide_host::ops::fs::fs_replace_file_bytes(&f.host, "main", f.path.clone(), utf16.into()).await.unwrap();
+    assert_eq!(f.project.documents.snapshot(f.doc).unwrap().text, ORIGINAL);
+    let data = OTHER.as_bytes().to_vec().into();
+    ide_host::ops::fs::fs_replace_file_bytes(&f.host, "main", f.path.clone(), data).await.unwrap();
     f.assert_clean(OTHER);
 }
 
@@ -378,6 +394,7 @@ async fn commit_hook_reloads_clean_open_documents() {
         "commit with hook".into(),
         ide_vcs::CommitOptions { run_hooks: true, ..Default::default() },
         ide_core::RequestId::next(),
+        ide_host::ops::Channel::new(|_| {}),
     )
     .await
     .unwrap();

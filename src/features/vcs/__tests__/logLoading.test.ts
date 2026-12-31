@@ -45,6 +45,7 @@ import {
   extendCommitSelection,
   goToChild,
   goToParent,
+  goToLogTop,
   goToRef,
   installGitLog,
   logState,
@@ -372,6 +373,28 @@ describe("commit navigation", () => {
     expect(useGitLog.getState().selected).toBe(commitKey({ ...target, repo: "/repo" }));
     expect(api.log.mock.calls.some((call) => call[1].seek === target.id)).toBe(true);
     expect(api.log.mock.calls.length).toBeLessThan(5);
+  });
+
+  it("goes to the top of the filtered history without loading the commits in between", async () => {
+    const history = Array.from({ length: 6_500 }, (_, i) => ({ ...c(`h${i}`), logPosition: i, logTotal: 6_500 }));
+    const target = history[6_400]!;
+    api.log.mockImplementation(async (_repo: string, q: LogQuery) =>
+      ok(q.seek === target.id ? history.slice(6_300) : history.slice(q.skip, q.skip + q.limit)),
+    );
+    useGitLog.setState((s) => ({ filters: { ...s.filters, authors: ["A"] } }));
+    useGitLog.setState({ seek: { repo: "/repo", id: target.id } });
+    await reloadLog();
+    expect(useGitLog.getState().commits[0]!.id).toBe("h6300");
+    api.log.mockClear();
+
+    await goToLogTop();
+    const { commits, selected, filters } = useGitLog.getState();
+    expect(api.log).toHaveBeenCalledOnce();
+    expect(api.log.mock.calls[0]?.[1]).toMatchObject({ seek: null, skip: 0 });
+    expect(commits[0]!.id).toBe("h0");
+    expect(commits.length).toBeLessThan(6_300);
+    expect(selected).toBe(commitKey(commits[0]!));
+    expect(filters.authors).toEqual(["A"]);
   });
 
   it("navigates the displayed collapsed adjacency in both directions", async () => {

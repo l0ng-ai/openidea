@@ -9,6 +9,7 @@ import type {
   AgentLimit,
   AgentModelCatalog,
   AgentProvider,
+  AgentRecordedChange,
   AgentTask,
   ExternalSession,
 } from "@/bindings";
@@ -21,6 +22,7 @@ import {
   PINNED_MODELS_KEY,
   SESSION_LOCATION_KEY,
   load,
+  loadHiddenProviders,
   loadSavedComposerDrafts,
   loadSavedStashes,
   lastDraft,
@@ -65,6 +67,8 @@ export interface AgentsState {
   pendingPrompts: Map<string, Extract<AgentEntry, { type: "user" }>>;
   entryLoads: Map<string, { error: string | null }>;
   changes: Map<string, AgentChange[]>;
+  /** Files recorded as edited by the task from its own history, independent of Git status. */
+  recordedChanges: Map<string, AgentRecordedChange[]>;
   /** The task's uncommitted changes and commits, when the Changes pane groups by commit. */
   groupedChanges: Map<string, AgentChanges>;
   /** What the task's last turn changed, when the Changes pane shows that. */
@@ -72,6 +76,7 @@ export interface AgentsState {
   /** Scroll position and follow-output preference by conversation, shared by both hosts. */
   scrollPositions: Map<string, { top: number; stick: boolean; from?: number }>;
   providers: AgentProvider[];
+  hiddenProviders: string[];
   modelCatalogs: Map<string, AgentModelCatalog>;
   modelRequests: Set<string>;
   /** Last New Task discovery target, so another model never inherits its error/cooldown. */
@@ -107,6 +112,10 @@ export interface AgentsState {
   focus: { key: string; seq: number } | null;
   /** Task shown inside the Agents tool window instead of an editor tab. */
   docked: string | null;
+  /** Subagent the docked session shows, when the list or a card sent it there. */
+  dockedSubagent: string | null;
+  /** Desktop tab order, by task id or HOME. Only the selected conversation is mounted. */
+  dockedTabs: string[];
   sessionLocation: SessionLocation;
   lastTask: string | null;
   homeOpen: boolean;
@@ -127,9 +136,11 @@ export const useAgents = create<AgentsState>(() => ({
   pendingPrompts: new Map(),
   entryLoads: new Map(),
   changes: new Map(),
+  recordedChanges: new Map(),
   groupedChanges: new Map(),
   turnChanges: new Map(),
   providers: [],
+  hiddenProviders: loadHiddenProviders(),
   limits: new Map(),
   limitInfo: new Map(),
   modelCatalogs: new Map(),
@@ -150,6 +161,8 @@ export const useAgents = create<AgentsState>(() => ({
   importing: new Set(),
   focus: null,
   docked: null,
+  dockedSubagent: null,
+  dockedTabs: [],
   sessionLocation: load<unknown>(SESSION_LOCATION_KEY, null) === "toolWindow" ? "toolWindow" : "editor",
   lastTask: null,
   homeOpen: false,

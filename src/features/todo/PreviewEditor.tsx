@@ -16,9 +16,11 @@ import { Compartment, EditorState } from "@codemirror/state";
 import { history } from "@codemirror/commands";
 import { search, searchKeymap } from "@codemirror/search";
 import { syntaxHighlighting } from "@codemirror/language";
-import { openideaTheme } from "@/editor/core/cm/theme";
+import { openideaTheme, textCursorFor } from "@/editor/core/cm/theme";
+import { usePlatform } from "@/platform/platformInfo";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
-import { findLanguageDescription, loadSupport } from "@/editor/core/cm/languages";
+import { previewColours } from "@/editor/core/cm/backendHighlights";
+import { findLanguageDescription } from "@/editor/core/cm/languages";
 import { editorBaseKeymap, embeddedEditorKeys } from "@/editor/core/cm/baseKeymap";
 import { fileTabSizeExtension, useFileTabSize } from "@/editor/core/fileTabSize";
 import { attachDocument, embeddedEditorExtensions, embeddedEditorFocus, type DocumentAttachment } from "@/editor/api";
@@ -88,6 +90,7 @@ export function PreviewEditor({
           state: EditorState.create({
             doc: att.text(),
             extensions: [
+              textCursorFor(usePlatform.getState().os),
               openideaTheme,
               syntaxHighlighting(openideaHighlightStyle),
               lineNumbers(),
@@ -124,10 +127,9 @@ export function PreviewEditor({
         // findLanguageDescription is disabled once the backend language table
         // has loaded, so passing null would leave the view uncoloured.
         const desc = findLanguageDescription(att.uiMode(), path);
-        if (desc)
-          void loadSupport(desc).then((support) => {
-            if (alive && support && view) view.dispatch({ effects: language.reconfigure(support) });
-          });
+        void previewColours(path, att.context().language, desc).then((colours) => {
+          if (alive && colours && view) view.dispatch({ effects: language.reconfigure(colours) });
+        });
       } catch (e) {
         // Editor core not started (tests) or the document failed to open.
         if (alive) setError(String((e as Error)?.message ?? e));

@@ -13,9 +13,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
-/// Characters of a LOB column shown in the grid; catalog text reads more.
-const MAX_GRID_LOB: u64 = 4096;
-const MAX_TEXT_LOB: u64 = 1 << 16;
+/// Bytes of a BFILE shown in the grid; catalog text reads more.
+const MAX_GRID_BFILE: u64 = 4096;
+const MAX_TEXT_BFILE: u64 = 1 << 16;
 
 /// Everything a new connection needs, built once per pool.
 #[derive(Debug)]
@@ -486,7 +486,8 @@ fn statement(
     auto_commit: bool,
 ) -> IdeResult<Fetched> {
     let started = Instant::now();
-    // LOB columns arrive as locators (the default), so `cell` reads only the shown prefix.
+    // CLOB and BLOB columns arrive as whole LONG and LONG RAW values, without a round trip per cell;
+    // `QueryResult::cap_cells` cuts them.
     let mut stmt = conn
         .statement(sql)
         .map_err(|e| oracle_err(&e))?
@@ -539,14 +540,14 @@ fn is_write(sql: &str) -> bool {
     !matches!(first_word(sql).as_str(), "SELECT" | "WITH" | "SHOW" | "EXPLAIN" | "DESCRIBE" | "DESC" | "SET")
 }
 
-/// The value at column `i` as text; LOB locators read the shown prefix only.
+/// The value at column `i` as text; binary values as `0x…` hex.
 fn cell(row: &mut oracledb::Row, i: usize, ty: &DbType, mode: Cells) -> Option<String> {
-    let cap = if mode == Cells::Text { MAX_TEXT_LOB } else { MAX_GRID_LOB };
-    if ty == oracledb::DB_TYPE_CLOB || ty == oracledb::DB_TYPE_NCLOB {
-        return row.take::<Option<Lob>>(i).ok().flatten().and_then(|mut lob| character_lob(&mut lob, cap));
-    }
-    if ty == oracledb::DB_TYPE_BLOB || ty == oracledb::DB_TYPE_BFILE {
+    if ty == oracledb::DB_TYPE_BFILE {
+        let cap = if mode == Cells::Text { MAX_TEXT_BFILE } else { MAX_GRID_BFILE };
         return row.take::<Option<Lob>>(i).ok().flatten().and_then(|mut lob| byte_lob(&mut lob, cap)).map(|v| hex(&v));
+    }
+    if ty == oracledb::DB_TYPE_RAW || ty == oracledb::DB_TYPE_LONG_RAW {
+        return row.get::<Option<Vec<u8>>>(i).ok()?.map(|v| hex(&v));
     }
     if ty == oracledb::DB_TYPE_DATE
         || ty == oracledb::DB_TYPE_TIMESTAMP
@@ -579,14 +580,6 @@ fn cell(row: &mut oracledb::Row, i: usize, ty: &DbType, mode: Cells) -> Option<S
     // The remaining types (objects, REF cursors…) show as SQL NULL in the grid,
     // exactly as the previous driver rendered them.
     None
-}
-
-/// Reads a character LOB prefix. CLOB offsets are UTF-16 units, so reading
-/// `cap` characters needs a larger byte budget; surplus is trimmed.
-fn character_lob(lob: &mut Lob, cap: u64) -> Option<String> {
-    let mut text = String::new();
-    lob.take(cap * 4).read_to_string(&mut text).ok()?;
-    Some(text.chars().take(cap as usize).collect())
 }
 
 fn byte_lob(lob: &mut Lob, cap: u64) -> Option<Vec<u8>> {
@@ -879,6 +872,15 @@ mod tests {
         assert_eq!(rows.first().and_then(|r| r.first().cloned().flatten()).as_deref(), Some("1"));
         pass("query", "SELECT 1 FROM DUAL returned 1", &secrets);
 
+        // Binary RAW values are hex even when their bytes happen to be valid UTF-8.
+        let raws = pool
+            .rows("SELECT utl_raw.cast_to_raw('hello') AS r, hextoraw('00FF') AS h FROM DUAL", 1)
+            .await
+            .expect("RAW values");
+        assert_eq!(raws[0][0].as_deref(), Some("0x68656C6C6F"));
+        assert_eq!(raws[0][1].as_deref(), Some("0x00FF"));
+        pass("RAW cells", "RAW values shown as 0x… hex in the grid", &secrets);
+
         // The result grid reads later pages by skipping rows client-side.
         let page = pool
             .execute_from("SELECT LEVEL FROM DUAL CONNECT BY LEVEL <= 10", 4, 3, &CancellationToken::new())
@@ -896,14 +898,15 @@ mod tests {
         let mut row = raw.query_row("SELECT :v FROM DUAL", &[&7i32]).expect("positional bind");
         let n: i32 = row.take(0).expect("number");
         assert_eq!(n, 7);
-        let mut cursor = raw.query_named("SELECT :v FROM DUAL", &[("v", &"O'Brien")]).expect("named bind");
+        // Not `:v` again: the driver's cached statement keeps the bind type of its first run.
+        let mut cursor = raw.query_named("SELECT :s FROM DUAL", &[("s", &"O'Brien")]).expect("named bind");
         let mut row = cursor.next().expect("one row").expect("row");
         let s: String = row.take(0).expect("string");
         assert_eq!(s, "O'Brien");
-        pass("bind variables", "positional :v = 7 and named :v = O'Brien round-trip unchanged", &secrets);
+        pass("bind variables", "positional :v = 7 and named :s = O'Brien round-trip unchanged", &secrets);
 
         // 5000-character CLOB (two chunks, the SQL literal limit is 4000) and a
-        // 5000-byte BLOB bound from Rust, above both display caps.
+        // 5000-byte BLOB bound from Rust.
         let (lobs, tx) = ("openidea_live_lobs", "openidea_live_tx");
         for object in [
             format!("table {lobs}"),
@@ -925,24 +928,19 @@ mod tests {
         .expect("insert a bound BLOB");
         raw.commit().expect("commit the LOB row");
 
-        // The grid shows 4096 characters of a CLOB and `0x…` hex of a BLOB.
+        // The grid gets whole values, so `cap_cells` knows the length of what it cuts.
         let grid = pool
             .execute(&format!("select c, b from {lobs} where id = 1"), 1, &CancellationToken::new())
             .await
             .expect("LOBs in the grid");
-        let c = grid.rows[0][0].as_deref().expect("CLOB cell");
-        assert_eq!(c.chars().count(), MAX_GRID_LOB as usize);
-        assert!(c.starts_with('a') && c.ends_with('b'));
-        let b = grid.rows[0][1].as_deref().expect("BLOB cell");
-        assert_eq!(b.len(), 2 + MAX_GRID_LOB as usize * 2);
-        assert!(b.starts_with("0x"));
-        pass(
-            "CLOB/BLOB cells",
-            "a 5000-character CLOB and a 5000-byte BLOB shown as 4096 characters and 0x… hex in the grid",
-            &secrets,
-        );
+        assert_eq!(grid.rows[0][0].as_deref().expect("CLOB cell").chars().count(), 5000);
+        assert_eq!(grid.rows[0][1].as_deref().expect("BLOB cell"), hex(&blob));
+        let mut cut = grid.clone();
+        cut.cap_cells(100);
+        assert_eq!(cut.truncated.iter().map(|t| t.length).collect::<Vec<_>>(), [5000, 10002]);
+        pass("CLOB/BLOB cells", "the grid returned all 5000 characters and the whole BLOB as 0x… hex", &secrets);
 
-        // Catalog reads (Cells::Text) take the whole value instead.
+        // Catalog reads (Cells::Text) take the whole value too.
         let full = pool.rows(&format!("select c, b from {lobs} where id = 1"), 1).await.expect("LOBs as text");
         assert_eq!(full[0][0].as_deref().expect("CLOB text").chars().count(), 5000);
         assert_eq!(full[0][1].as_deref().expect("BLOB text"), hex(&blob));
@@ -1092,8 +1090,17 @@ mod tests {
         pool.rows(&format!("create table {table} (id number)"), 0).await.expect("create table");
         pool.rows(&format!("insert into {table} values (1)"), 0).await.expect("insert a row");
 
-        let selected =
-            pool.execute_read_only(&format!("select count(*) from {table}"), 1, &c).await.expect("a query runs");
+        // Oracle refuses to read a table in a read-only transaction just after its creation (ORA-01466).
+        let count = format!("select count(*) from {table}");
+        let mut selected = pool.execute_read_only(&count, 1, &c).await;
+        for _ in 0..20 {
+            if !selected.as_ref().is_err_and(|e| e.message.contains("ORA-01466")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            selected = pool.execute_read_only(&count, 1, &c).await;
+        }
+        let selected = selected.expect("a query runs");
         assert_eq!(selected.rows.first().and_then(|r| r.first().cloned().flatten()).as_deref(), Some("1"));
 
         let write = pool

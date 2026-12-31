@@ -4,11 +4,12 @@ import { useProject } from "@/platform/project";
 import { endpointsChanged, notifyBuildSynced, registerEndpointProvider } from "@/workbench/contributions";
 import { registerAspnetEndpointProvider } from "../aspnet/routeIndex";
 import { registerJaxrsEndpointProvider } from "../jaxrs/routeIndex";
+import { registerGoEndpointProvider } from "../go/routeIndex";
 import { registerNodeEndpointProvider } from "../node/routeIndex";
 import { registerPhpEndpointProvider } from "../php/routeIndex";
 import { registerPythonEndpointProvider } from "../python/routeIndex";
 import { registerSpringEndpointProvider } from "../spring/routeIndex";
-import { installEndpointsStore, refreshEndpoints, useEndpoints } from "./store";
+import { installEndpointsStore, preloadEndpoints, refreshEndpoints, useEndpoints } from "./store";
 
 const project = (root: string, trusted = true) => ({ root, name: "app", trusted, settings: {}, isGit: false });
 const index = (indexing: boolean, files = 10) => emitLocalIdeEvent({ type: "indexState", indexing, files, symbols: 0 });
@@ -39,7 +40,20 @@ describe("idle endpoint preload", () => {
 
   function install() {
     disposers.push(registerEndpointProvider({ id: "http.test", endpoints: scan }), installEndpointsStore());
+    preloadEndpoints();
   }
+
+  it("reads nothing until the window's button is reached", async () => {
+    disposers.push(registerEndpointProvider({ id: "http.test", endpoints: scan }), installEndpointsStore());
+    index(false);
+    await vi.runAllTimersAsync();
+    expect(idle).not.toHaveBeenCalled();
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    preloadEndpoints();
+    await vi.advanceTimersByTimeAsync(0);
+    idle.mock.lastCall![0]();
+    expect(scan).toHaveBeenCalledExactlyOnceWith("/p");
+  });
 
   it("waits for the index and an idle turn, then warms once without opening or refreshing the panel", async () => {
     install();
@@ -145,6 +159,7 @@ describe("idle endpoint preload", () => {
         data: [{ path: "/p/routes/web.php", text: "<?php\nRoute::get('/blog', [BlogController::class, 'index']);" }],
       });
     disposers.push(registerPhpEndpointProvider(), installEndpointsStore());
+    preloadEndpoints();
     index(false);
     await vi.runAllTimersAsync();
     idle.mock.lastCall![0]();
@@ -173,11 +188,12 @@ describe("idle endpoint preload", () => {
     });
     jar.mockResolvedValue(prefix("/v1"));
     disposers.push(registerSpringEndpointProvider(), installEndpointsStore());
+    preloadEndpoints();
     index(false);
     await vi.runAllTimersAsync();
     idle.mock.lastCall![0]();
     await vi.runAllTimersAsync();
-    expect(jar).toHaveBeenCalledExactlyOnceWith("com.lib.ApiPaths");
+    expect(jar).toHaveBeenCalledExactlyOnceWith("com.lib.ApiPaths", expect.any(Number));
     jar.mockResolvedValue(prefix("/v2"));
     notifyBuildSynced("maven", true);
     await vi.runAllTimersAsync();
@@ -188,16 +204,18 @@ describe("idle endpoint preload", () => {
   });
 
   it("drops warmed files when a project closes, even if the next open is at the same path", async () => {
-    const scans = (["pythonRouteSources", "phpRouteSources", "aspnetRouteSources", "nodeRouteSources"] as const).map(
-      (name) => vi.spyOn(commands, name).mockResolvedValue({ status: "ok", data: [] }),
-    );
+    const scans = (
+      ["pythonRouteSources", "phpRouteSources", "aspnetRouteSources", "nodeRouteSources", "goRouteSources"] as const
+    ).map((name) => vi.spyOn(commands, name).mockResolvedValue({ status: "ok", data: [] }));
     disposers.push(
       registerPythonEndpointProvider(),
       registerPhpEndpointProvider(),
       registerAspnetEndpointProvider(),
       registerNodeEndpointProvider(),
+      registerGoEndpointProvider(),
       installEndpointsStore(),
     );
+    preloadEndpoints();
     index(false);
     await vi.runAllTimersAsync();
     idle.mock.lastCall![0]();
@@ -208,7 +226,7 @@ describe("idle endpoint preload", () => {
     for (const command of scans) expect(command).toHaveBeenCalledTimes(2);
   });
 
-  it("shares the six built-in providers' scans with the first open and leaves plugins on demand", async () => {
+  it("shares the seven built-in providers' scans with the first open and leaves plugins on demand", async () => {
     const java = vi.spyOn(commands, "springRouteSources").mockResolvedValue({
       status: "ok",
       data: [
@@ -249,6 +267,15 @@ describe("idle endpoint preload", () => {
         },
       ],
     });
+    const go = vi.spyOn(commands, "goRouteSources").mockResolvedValue({
+      status: "ok",
+      data: [
+        {
+          path: "/p/main.go",
+          text: 'package main\nimport "net/http"\nfunc main() { http.HandleFunc("GET /go", list) }',
+        },
+      ],
+    });
     const plugin = vi.fn(async () => []);
     disposers.push(
       registerSpringEndpointProvider(),
@@ -257,17 +284,19 @@ describe("idle endpoint preload", () => {
       registerPhpEndpointProvider(),
       registerAspnetEndpointProvider(),
       registerNodeEndpointProvider(),
+      registerGoEndpointProvider(),
       registerEndpointProvider({ id: "plugin:example", endpoints: plugin }),
       installEndpointsStore(),
     );
+    preloadEndpoints();
     index(false);
     await vi.runAllTimersAsync();
     idle.mock.lastCall![0]();
     expect(plugin).not.toHaveBeenCalled();
-    for (const command of [java, python, php, aspnet, node]) expect(command).toHaveBeenCalledTimes(1);
+    for (const command of [java, python, php, aspnet, node, go]) expect(command).toHaveBeenCalledTimes(1);
     await refreshEndpoints();
     expect(plugin).toHaveBeenCalledTimes(1);
-    expect(routes()).toEqual(["/spring", "/orders", "/items", "/blog", "/health", "/node"]);
-    for (const command of [java, python, php, aspnet, node]) expect(command).toHaveBeenCalledTimes(1);
+    expect(routes()).toEqual(["/spring", "/orders", "/items", "/blog", "/health", "/node", "/go"]);
+    for (const command of [java, python, php, aspnet, node, go]) expect(command).toHaveBeenCalledTimes(1);
   });
 });

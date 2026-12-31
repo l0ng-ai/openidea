@@ -43,10 +43,23 @@ const MAX_SIZE = 800;
 export function placeOverlay(current: OverlayPlacement, args: Record<string, unknown>): OverlayPlacement {
   const next = { ...current };
   if (args.anchor !== undefined) {
-    if (!OVERLAY_ANCHORS.includes(args.anchor as (typeof OVERLAY_ANCHORS)[number]))
-      throw new Error(`anchor is one of ${OVERLAY_ANCHORS.join(", ")}`);
+    if (args.anchor !== "custom" && !OVERLAY_ANCHORS.includes(args.anchor as (typeof OVERLAY_ANCHORS)[number]))
+      throw new Error(`anchor is one of custom, ${OVERLAY_ANCHORS.join(", ")}`);
     next.anchor = args.anchor as string;
+    if (next.anchor !== "custom") {
+      delete next.x;
+      delete next.y;
+    }
   }
+  for (const key of ["x", "y"] as const) {
+    const v = args[key];
+    if (v === undefined) continue;
+    if (typeof v !== "number" || !Number.isFinite(v)) throw new Error(`${key} must be a number`);
+    next[key] = Math.max(0, Math.round(v));
+  }
+  if (args.anchor === undefined && (next.x !== undefined || next.y !== undefined)) next.anchor = "custom";
+  if (next.anchor === "custom" && (next.x === undefined || next.y === undefined))
+    throw new Error("custom anchor needs x and y");
   for (const key of ["width", "height"] as const) {
     const v = args[key];
     if (v === undefined) continue;
@@ -77,15 +90,25 @@ function PluginOverlay({ pluginId, decl }: { pluginId: string; decl: OverlayDecl
     }),
     [],
   );
-  const [v, h] = placement.anchor === "center" ? ["middle", "center"] : placement.anchor.split("-");
+  const custom = placement.anchor === "custom";
+  const [v, h] = custom
+    ? [undefined, undefined]
+    : placement.anchor === "center"
+      ? ["middle", "center"]
+      : placement.anchor.split("-");
   return (
     <div
       className={styles.overlay}
       data-plugin-overlay={`${pluginId}/${decl.id}`}
+      data-anchor={placement.anchor}
       data-v={v}
       data-h={h}
       data-interactive={decl.interactive}
-      style={{ width: placement.width, height: placement.height }}
+      style={{
+        width: placement.width,
+        height: placement.height,
+        ...(custom ? { left: placement.x, top: placement.y } : {}),
+      }}
     >
       <WebView pluginId={pluginId} view={decl.id} label={decl.id} overlay={overlay} />
     </div>

@@ -203,6 +203,7 @@ async fn malicious_project_stays_editable_then_starts_in_place_after_trust() {
             None,
             ops::Channel::new(|_| {}),
             false,
+            false,
         )
     };
     assert!(sync().await.is_err(), "restricted build marker: {}", root.join("build.marker").exists());
@@ -398,6 +399,44 @@ fn attached_member_trust_is_required_after_restart_and_revocation() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restricted_project_loads_only_the_folders_the_user_attached() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
+    let [root, listed, picked] = ["primary", "listed", "picked"].map(|name| base.join(name));
+    let nested = root.join("module");
+    for path in [&nested, &listed, &picked] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    // As a cloned repository could bring it.
+    let projects = vec![root.clone(), nested.clone(), listed.clone()];
+    ide_workspace::workspace::Workspace::attach(&root, "Primary", projects).unwrap();
+    let host = host(&base.join("app"), false);
+    let project = host.open_project("main", &root).unwrap();
+    assert!(!project.is_trusted());
+    assert!(project.content_roots().is_empty());
+
+    host.trust.decide(&picked, true, false).unwrap();
+    ide_host::ops::project::attach_workspace(&host, "main", &picked).unwrap();
+    assert_eq!(project.content_roots(), std::slice::from_ref(&picked));
+    assert!(TrustStore::load(&base.join("app/config"), &host.data_dir).loads(&root, &picked), "kept after a restart");
+    // Saving the workspace approves nothing it already listed.
+    let all = vec![root.clone(), nested, listed.clone(), picked.clone()];
+    ide_host::ops::project::save_workspace(&host, "main", "Renamed", all).unwrap();
+    assert_eq!(project.content_roots(), std::slice::from_ref(&picked));
+
+    // The listed project keeps the window restricted, but its folder loads now.
+    host.set_project_trust(&root, true, false).await.unwrap();
+    assert!(!project.is_trusted());
+    assert_eq!(project.content_roots(), [listed, picked.clone()]);
+    host.set_project_trust(&root, false, false).await.unwrap();
+    assert_eq!(project.content_roots(), std::slice::from_ref(&picked));
+
+    ide_host::ops::project::save_workspace(&host, "main", "Primary", vec![root.clone()]).unwrap();
+    assert!(!host.trust.loads(&root, &picked), "detaching forgets it");
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_project_created_with_new_project_is_trusted() {
     let tmp = tempfile::tempdir().unwrap();
     let host = host(&tmp.path().join("app"), false);
@@ -426,7 +465,7 @@ async fn a_project_created_with_new_project_is_trusted() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn attached_container_member_trust_change_emits_event_for_workspace() {
+async fn a_restricted_project_restricts_the_workspace_it_is_in() {
     let tmp = tempfile::tempdir().unwrap();
     let base = ide_core::canonicalize(tmp.path()).unwrap();
     let container = base.join("ws");
@@ -447,15 +486,17 @@ async fn attached_container_member_trust_change_emits_event_for_workspace() {
     });
     let host = Arc::new(Host::new(cfg));
 
+    // Projects without a decision of their own are covered by the workspace's.
     host.trust.decide(&container, true, false).unwrap();
     host.trust.decide(&member_a, true, false).unwrap();
-    host.trust.decide(&member_b, true, false).unwrap();
-    host.open_project("main", &container).unwrap();
+    let window = host.open_project("main", &container).unwrap();
+    assert!(window.is_trusted());
+    host.set_project_trust(&member_b, true, false).await.unwrap();
     events.lock().clear();
 
-    // Revoking trust on an attached-only member keeps the container window trusted, yet still emits
-    // ProjectTrustChanged for that member so open previews recheck its trust immediately.
     host.set_project_trust(&member_b, false, false).await.unwrap();
+    assert!(!window.is_trusted());
+    assert!(!host.trust.window_trusted(&container).unwrap());
     assert!(
         events.lock().iter().any(|ev| matches!(
             ev,
@@ -466,7 +507,10 @@ async fn attached_container_member_trust_change_emits_event_for_workspace() {
     );
 
     events.lock().clear();
+    host.set_project_trust(&container, true, false).await.unwrap();
+    assert!(!window.is_trusted(), "trusting the workspace again does not trust the restricted project");
     host.set_project_trust(&member_b, true, false).await.unwrap();
+    assert!(window.is_trusted());
     assert!(
         events.lock().iter().any(|ev| matches!(
             ev,

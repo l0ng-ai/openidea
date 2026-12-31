@@ -27,6 +27,20 @@ export function RemoteCloseMessage({ session }: { session: RemoteSession }) {
     };
   }, [session, idlePolicy, override, canRead]);
 
+  const [shared, setShared] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void commands.projectShared().then(
+      (value) => {
+        if (active) setShared(value);
+      },
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const seconds = override ?? (typeof minutes === "number" ? minutes * 60 : null);
   const duration = seconds != null && seconds > 0 ? formatIdleDuration(seconds) : null;
   const summary =
@@ -40,6 +54,12 @@ export function RemoteCloseMessage({ session }: { session: RemoteSession }) {
   return (
     <>
       {tr`Keep this project running on ${host} so you can reconnect later, or stop it and end its terminals, runs and agent tasks.`}
+      {shared && (
+        <>
+          {"\n\n"}
+          {tr("This project is also open in another window or on another device. Stopping it ends it there too.")}
+        </>
+      )}
       {idlePolicy && (
         <>
           {"\n\n"}

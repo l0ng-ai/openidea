@@ -59,6 +59,7 @@ async function showResult(page: Page): Promise<Locator> {
       const { showServiceView } = await import(/* @vite-ignore */ contributionsPath);
       window.__ipc.handlers.db_table_details = () => details;
       window.__ipc.handlers.db_apply_edits = () => 1;
+      window.__ipc.handlers.db_edit_statements = () => ["DELETE FROM customer"];
       const text = "SELECT * FROM customer";
       useDatabase.setState({
         loaded: true,
@@ -172,5 +173,27 @@ test("Delete Rows from a shortcut deletes the top row of a result sorted descend
     .getByRole("button", { name: "Submit", exact: true })
     .click();
 
+  await expect.poll(() => ipcCalls(page, "db_apply_edits")).toEqual(DELETE_CY);
+});
+
+test("Find Action runs Reload Page and Delete Rows on the table that had the focus", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  const grid = await openTable(page);
+  const findAction = async (name: string) => {
+    await grid.getByRole("gridcell", { name: "Cy", exact: true }).click();
+    await page.keyboard.press("Meta+Shift+A");
+    const search = page.getByRole("dialog", { name: "Search Everywhere", exact: true });
+    await search.getByRole("combobox").fill(name);
+    await expect(search.getByRole("option", { name }).first()).toHaveAttribute("aria-selected", "true");
+    await search.getByRole("combobox").press("Enter");
+  };
+  const requests = async () => (await ipcCalls(page, "db_table_page")).length;
+  const before = await requests();
+
+  await findAction("Reload Page");
+  await expect.poll(requests).toBe(before + 1);
+
+  await findAction("Delete Rows");
+  await tableButton(page, "Submit").click();
   await expect.poll(() => ipcCalls(page, "db_apply_edits")).toEqual(DELETE_CY);
 });

@@ -1,13 +1,16 @@
+import { lazyFunction } from "@/platform/lazyFunction";
 import type { Commit } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
 import { branchMenu, inRepo } from "../branchMenu";
+import { gitLogContextActions } from "../gitPluginActions";
 import { canApplyCommits, commitKey, commitRepo, type RepoCommit } from "../multiRoot";
 import { undoCommitProblem } from "../rebasePlan";
-import { browseRepositoryAt } from "../RevisionBrowser";
 import { currentRepoRoot, knownGitBranches, useVcs, vcsKindOf } from "../store";
 import type { FileHistoryCommitArg, FileHistoryCommitsArg } from "../historyActions";
+
+const browseRepositoryAt = lazyFunction(() => import("../RevisionBrowser"), "browseRepositoryAt");
 
 /**
  * The commit context menu in Git Log and File History, in the order of the IDE's Git Log menu.
@@ -106,6 +109,16 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
     { kind: "action", action: "vcs.log.maximizeCommitMessage", arg: many ? selection : c },
     { kind: "action", action: "vcs.log.copyCommitMessage", arg: many ? selection : c },
     { kind: "action", action: "vcs.log.createPatch", arg: many ? selection : c, icon: "patch" },
+    ...(vcsKindOf(repo) === "git" && !many
+      ? [
+          {
+            kind: "action" as const,
+            action: "deployment.deployCommit",
+            arg: { id: c.id, repo: checkoutRepo },
+            icon: "export" as const,
+          },
+        ]
+      : []),
     {
       kind: "action",
       action: "vcs.log.cherryPick",
@@ -154,5 +167,6 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
     single("vcs.log.goToParent", { disabled: !c.parents.length }),
     { kind: "separator" },
     { kind: "action", action: "vcs.log.openInBrowser", arg: c, disabled: many },
+    ...gitLogContextActions(commits),
   ];
 }

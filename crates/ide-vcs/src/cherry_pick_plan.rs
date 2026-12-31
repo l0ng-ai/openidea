@@ -151,7 +151,7 @@ fn save(repo: &Repo, pause: Pause, remaining: &[Pick]) -> IdeResult<()> {
     let mut file = tempfile::NamedTempFile::new_in(&repo.git_dir)?;
     serde_json::to_writer(&mut file, &(Pending { pause, remaining: remaining.to_vec() }))
         .map_err(|err| IdeError::internal(err.to_string()))?;
-    file.persist(repo.git_dir.join(PLAN)).map_err(|err| err.error)?;
+    ide_core::replace::persist(file, &repo.git_dir.join(PLAN))?;
     Ok(())
 }
 

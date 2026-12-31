@@ -1,41 +1,47 @@
 /** Imperative prompt dialogs of the Services view, rendered by one overlay. */
-import { Fragment, useState, type ReactNode } from "react";
-import { create } from "zustand";
+import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { SshConfigSelect } from "@/features/settings/components/SshConfigSelect";
 import { executeAction } from "@/platform/actions";
-import type { DockerConnection, DockerEndpoint, DockerRegistry } from "@/platform/ipc";
+import { parseArgs } from "@/platform/commandLine";
+import { useTx, useTxTemplate } from "@/platform/i18n";
+import {
+  commands,
+  nextRequestId,
+  type DockerConnection,
+  type DockerEndpoint,
+  type DockerRegistry,
+  type RequestId,
+} from "@/platform/ipc";
 import type { SshConfigValid } from "@/platform/remoteSettings";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
-import { Button, Dialog, Input, Select, T } from "@/ui";
+import { Button, Dialog, EditableCombo, Input, Select, T } from "@/ui";
+import { execHistory } from "./execHistory";
 import { errorMessage, newId, saveConnection, saveRegistry, testRegistryLogin } from "./store";
 import styles from "./Services.module.css";
+import { openServicesDialog as open, useDialogs } from "./dialogStack";
 
-interface Entry {
-  id: number;
-  node: ReactNode;
-}
-
-const useDialogs = create<{ stack: Entry[] }>(() => ({ stack: [] }));
-let seq = 0;
-
-function open(render: (close: () => void) => ReactNode): void {
-  const id = ++seq;
-  const close = () => useDialogs.setState((s) => ({ stack: s.stack.filter((e) => e.id !== id) }));
-  useDialogs.setState((s) => ({ stack: [...s.stack, { id, node: render(close) }] }));
-}
+const DialogActiveContext = createContext(true);
 
 export function ServicesDialogHost() {
   const stack = useDialogs((s) => s.stack);
   return (
     <>
-      {stack.map((e) => (
-        <Fragment key={e.id}>{e.node}</Fragment>
+      {stack.map((e, index) => (
+        <Fragment key={e.id}>
+          <DialogActiveContext.Provider value={index === stack.length - 1}>{e.node}</DialogActiveContext.Provider>
+        </Fragment>
       ))}
     </>
   );
 }
 
-export function promptText(title: string, label: string, placeholder: string, value = ""): Promise<string | null> {
+export function promptText(
+  title: string,
+  label: string,
+  placeholder: string,
+  value = "",
+  valid?: (value: string) => boolean,
+): Promise<string | null> {
   return new Promise((resolve) =>
     open((close) => (
       <PromptDialog
@@ -43,6 +49,7 @@ export function promptText(title: string, label: string, placeholder: string, va
         label={label}
         placeholder={placeholder}
         value={value}
+        valid={valid}
         onDone={(v) => {
           close();
           resolve(v);
@@ -57,10 +64,11 @@ function PromptDialog(props: {
   label: string;
   placeholder: string;
   value?: string;
+  valid?: (value: string) => boolean;
   onDone: (v: string | null) => void;
 }) {
   const [value, setValue] = useState(props.value ?? "");
-  const ok = value.trim().length > 0;
+  const ok = value.trim().length > 0 && (props.valid?.(value.trim()) ?? true);
   return (
     <Dialog
       open
@@ -91,6 +99,59 @@ function PromptDialog(props: {
           onChange={(e) => setValue(e.target.value)}
         />
       </form>
+    </Dialog>
+  );
+}
+
+/** Exec…: the command to run in `container`, typed or taken from the ones run before. */
+export function promptExec(container: string): Promise<string | null> {
+  return new Promise((resolve) =>
+    open((close) => (
+      <ExecDialog
+        container={container}
+        onDone={(v) => {
+          close();
+          resolve(v);
+        }}
+      />
+    )),
+  );
+}
+
+function ExecDialog({ container, onDone }: { container: string; onDone: (v: string | null) => void }) {
+  const tx = useTx();
+  const [value, setValue] = useState("");
+  const [recent] = useState(() => execHistory().map((c) => ({ value: c, label: c, verbatim: true })));
+  const ok = !!parseArgs(value)[0];
+  const submit = () => {
+    if (ok) onDone(value);
+  };
+  return (
+    <Dialog
+      open
+      title="Run Command in Container"
+      onClose={() => onDone(null)}
+      width={420}
+      buttons={[
+        { label: "Run", role: "default", disabled: !ok, onClick: submit },
+        { label: "Cancel", role: "cancel" },
+      ]}
+    >
+      <div className={styles.form}>
+        <label className={styles.fieldLabel} htmlFor="docker-exec-command">
+          {tx`Command to run in '${container}':`}
+        </label>
+        <EditableCombo
+          id="docker-exec-command"
+          autoFocus
+          liveEdit
+          value={value}
+          options={recent}
+          placeholder="e.g. ls -la /tmp"
+          onChange={setValue}
+          onEnter={submit}
+        />
+      </div>
     </Dialog>
   );
 }
@@ -323,6 +384,40 @@ function RegistryDialog({ existing, onDone }: { existing?: DockerRegistry; onDon
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [testing, setTesting] = useState(false);
   const [id] = useState(() => existing?.id ?? newId("r"));
+  const text = useTxTemplate();
+  const request = useRef<RequestId | null>(null);
+  const active = useContext(DialogActiveContext);
+  const activeRef = useRef(active);
+  const [wasActive, setWasActive] = useState(active);
+  if (wasActive !== active) {
+    setWasActive(active);
+    if (!active) {
+      setTesting(false);
+      setStatus(null);
+    }
+  }
+  const invalidate = () => {
+    const pending = request.current;
+    request.current = null;
+    if (pending !== null) void commands.cancelRequest(pending);
+    setTesting(false);
+    setStatus(null);
+  };
+  useEffect(
+    () => () => {
+      const pending = request.current;
+      request.current = null;
+      if (pending !== null) void commands.cancelRequest(pending);
+    },
+    [],
+  );
+  useLayoutEffect(() => {
+    activeRef.current = active;
+    if (active) return;
+    const pending = request.current;
+    request.current = null;
+    if (pending !== null) void commands.cancelRequest(pending);
+  }, [active]);
   const ok = name.trim().length > 0 && address.trim().length > 0;
   const registry = (): DockerRegistry => ({
     id,
@@ -332,17 +427,28 @@ function RegistryDialog({ existing, onDone }: { existing?: DockerRegistry; onDon
   });
   const submit = async () => {
     if (!ok) return;
-    if (await saveRegistry(registry(), password ? password : existing ? undefined : null)) onDone();
+    const r = registry();
+    const secret = r.username ? (password ? password : existing ? undefined : null) : existing ? undefined : null;
+    if (await saveRegistry(r, secret)) onDone();
   };
   const test = async () => {
+    if (request.current !== null) void commands.cancelRequest(request.current);
+    const pending = nextRequestId();
+    request.current = pending;
     setTesting(true);
     setStatus(null);
     try {
-      setStatus({ ok: true, text: await testRegistryLogin(registry(), password || null) });
+      const r = registry();
+      // A blank username tests anonymously first, then with the Docker CLI's credentials for this registry.
+      const answer = await testRegistryLogin(r, r.username ? password || null : null, pending);
+      if (activeRef.current && request.current === pending) setStatus({ ok: true, text: answer });
     } catch (e) {
-      setStatus({ ok: false, text: errorMessage(e) });
+      if (activeRef.current && request.current === pending) setStatus({ ok: false, text: errorMessage(e) });
     } finally {
-      setTesting(false);
+      if (activeRef.current && request.current === pending) {
+        request.current = null;
+        setTesting(false);
+      }
     }
   };
   return (
@@ -351,12 +457,12 @@ function RegistryDialog({ existing, onDone }: { existing?: DockerRegistry; onDon
       title={existing ? "Edit Docker Registry" : "New Docker Registry"}
       onClose={onDone}
       width={480}
-      footerStart={status && <span className={status.ok ? styles.okText : styles.stderr}>{status.text}</span>}
+      footerStart={status && <span className={status.ok ? styles.okText : styles.stderr}>{text(status.text)}</span>}
       buttons={[
         {
           label: "Test Connection",
           role: "extra",
-          disabled: !ok || !username.trim() || testing,
+          disabled: !ok || testing,
           onClick: () => void test(),
         },
         { label: "OK", role: "default", disabled: !ok, onClick: () => void submit() },
@@ -373,7 +479,15 @@ function RegistryDialog({ existing, onDone }: { existing?: DockerRegistry; onDon
         <label className={styles.fieldLabel} htmlFor="docker-reg-name">
           <T>Name:</T>
         </label>
-        <Input id="docker-reg-name" data-autofocus value={name} onChange={(e) => setName(e.target.value)} />
+        <Input
+          id="docker-reg-name"
+          data-autofocus
+          value={name}
+          onChange={(e) => {
+            invalidate();
+            setName(e.target.value);
+          }}
+        />
         <label className={styles.fieldLabel} htmlFor="docker-reg-address">
           <T>Address:</T>
         </label>
@@ -382,12 +496,22 @@ function RegistryDialog({ existing, onDone }: { existing?: DockerRegistry; onDon
           mono
           value={address}
           placeholder="docker.io, ghcr.io, registry.example.com:5000"
-          onChange={(e) => setAddress(e.target.value)}
+          onChange={(e) => {
+            invalidate();
+            setAddress(e.target.value);
+          }}
         />
         <label className={styles.fieldLabel} htmlFor="docker-reg-user">
           <T>Username:</T>
         </label>
-        <Input id="docker-reg-user" value={username} onChange={(e) => setUsername(e.target.value)} />
+        <Input
+          id="docker-reg-user"
+          value={username}
+          onChange={(e) => {
+            invalidate();
+            setUsername(e.target.value);
+          }}
+        />
         <label className={styles.fieldLabel} htmlFor="docker-reg-password">
           <T>Password:</T>
         </label>
@@ -395,11 +519,24 @@ function RegistryDialog({ existing, onDone }: { existing?: DockerRegistry; onDon
           id="docker-reg-password"
           type="password"
           value={password}
+          disabled={!username.trim()}
           placeholder={existing ? "Unchanged" : "Password or access token"}
-          onChange={(e) => setPassword(e.target.value)}
+          onChange={(e) => {
+            invalidate();
+            setPassword(e.target.value);
+          }}
         />
         <span className={styles.hint}>
-          <T>Images from this registry are pulled with these credentials.</T>
+          <T>
+            Leave username empty to try anonymous access first, then credentials already configured in the Docker CLI
+            for this registry.
+          </T>
+        </span>
+        <span className={styles.hint}>
+          <T>
+            Images from this registry are pulled with these credentials when set; otherwise the Docker CLI configuration
+            is used.
+          </T>
         </span>
       </form>
     </Dialog>

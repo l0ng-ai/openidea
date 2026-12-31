@@ -15,8 +15,11 @@ import { resetLogcat, useLogcat } from "./store";
  */
 export function showAppLog(arg: unknown) {
   const serial = (arg as { serial?: unknown } | null)?.serial;
-  const query = withMine(useLogcat.getState().query);
-  useLogcat.setState(typeof serial === "string" && serial ? { serial, query } : { query });
+  useLogcat.setState((s) => ({
+    ...(typeof serial === "string" && serial ? { serial } : {}),
+    query: withMine(s.query),
+    applied: s.applied + 1,
+  }));
   toolWindowService().show("logcat", true);
 }
 

@@ -31,7 +31,7 @@ mod tests {
 - 维护带版本号的编辑器文档：`type_in_editor` 会让插件的下一次编辑过期，方便测试 `Error::Stale` 的处理；
 - 可以放入项目文件（`set_project_root`、`add_file`、`add_dir`）、设置（`set_setting`）、界面语言（`set_locale`）、VCS 状态、符号等；
 - 记录插件做过的事：`notifications()`、`status_items()`、`storage()`、`subscriptions()`、`tasks()`、`fetches()`、`logs()`、`diagnostics()`、打开的位置、终端、运行目标；
-- 可以预设应答：选择器和输入框用 `answer_next_prompt`，HTTP 响应用 `on_fetch`，程序输出用 `on_process`。
+- 可以预设应答：选择器、输入框和 `read_key` 用 `answer_next_prompt`，HTTP 响应用 `on_fetch`，程序输出用 `on_process`。
 
 完整列表见 SDK 的 `cargo doc`（[`src/mock.rs`](https://github.com/l0ng-ai/openidea/blob/main/sdk/rust/openidea-plugin/src/mock.rs)）。`crates/ide-plugin/tests/fixtures/` 中的一些测试 fixture（`hello`、`checkstyle`、`csv-editor`）带有原生测试，可以参考。
 

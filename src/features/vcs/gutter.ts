@@ -4,13 +4,32 @@
  * computed by the backend against the unsaved buffer. Clicking a marker opens
  * the inline hunk popup (`HunkPopup.tsx`).
  */
-import { RangeSet, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
-import { EditorView, GutterMarker, ViewPlugin, type PluginValue, type ViewUpdate } from "@codemirror/view";
+import {
+  EditorSelection,
+  RangeSet,
+  StateEffect,
+  StateField,
+  type EditorState,
+  type Extension,
+  type Line,
+  type Range,
+  type Text,
+} from "@codemirror/state";
+import {
+  Decoration,
+  EditorView,
+  GutterMarker,
+  ViewPlugin,
+  type DecorationSet,
+  type PluginValue,
+  type ViewUpdate,
+} from "@codemirror/view";
 import { foldState, foldedRanges } from "@codemirror/language";
 import type { HunkKind, LineHunk } from "@/bindings";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { gitEnabled } from "@/platform/gitEnabled";
 import { useProject } from "@/platform/project";
+import { rootOfPath } from "@/platform/projectRoots";
 import { onWorkflowSettingsChange } from "@/platform/workflowSettings";
 import {
   LaneMarker,
@@ -25,7 +44,7 @@ import {
 import { renamedFromPath } from "./changes";
 import { currentHunkText, lineStarts, rollbackEdit } from "./hunks";
 import { hasIndex, onStagingAreaChange, stagingAreaOn } from "./staging";
-import { hasNoCommits, repoOf, statusOf, useVcs } from "./store";
+import { hasNoCommits, linkedFileHasHistory, repoOf, setLinkedFileChanged, statusOf, useVcs } from "./store";
 import { tx } from "@/platform/i18n";
 import { runOp } from "./ops";
 
@@ -333,6 +352,35 @@ function visibleMarkers(state: EditorState): RangeSet<GutterMarker> {
 
 // ---------------------------------------------------------------------------
 
+const setPopupWords = StateEffect.define<DecorationSet>();
+const popupWords = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    if (tr.docChanged) return Decoration.none;
+    for (const effect of tr.effects) if (effect.is(setPopupWords)) return effect.value;
+    return value;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
+export function highlightPopupWords(view: EditorView, marks: readonly Range<Decoration>[], line: Line) {
+  if (!marks.length) return;
+  const words = Decoration.set(marks);
+  const effects: StateEffect<unknown>[] = [setPopupWords.of(words)];
+  if (!view.lineWrapping && view.scrollDOM.scrollWidth > view.scrollDOM.clientWidth) {
+    const word = marks.find(({ from, to }) => from < line.to && to > line.from);
+    if (word) {
+      const range = EditorSelection.range(Math.max(word.from, line.from), Math.min(word.to, line.to));
+      const xMargin = Math.min(view.defaultCharacterWidth * 8, view.scrollDOM.clientWidth / 4);
+      effects.push(EditorView.scrollIntoView(range, { xMargin, yMargin: 0 }));
+    }
+  }
+  view.dispatch({ effects });
+  return () => {
+    if (view.state.field(popupWords, false) === words) view.dispatch({ effects: setPopupWords.of(Decoration.none) });
+  };
+}
+
 /** Popup opener, injected by `HunkPopup.tsx` (avoids a React import here). */
 export interface HunkPopupHooks {
   /** `at` is the offset of the clicked line, when a click on the lane opened the popup. */
@@ -391,6 +439,9 @@ class HunkFetcher implements PluginValue {
     if (u.docChanged) {
       popupHooks?.docChanged(this.view);
       this.schedule(300);
+    } else if (u.focusChanged && u.view.hasFocus && hasLinkedHistory(u.state)) {
+      // The unregistered target's HEAD can change without a workspace VCS event.
+      this.schedule(60);
     }
   }
 
@@ -406,11 +457,15 @@ class HunkFetcher implements PluginValue {
     const inRepository = available && !!repoOf(this.path);
     const canProbe = !!useProject.getState().project && gitEnabled();
     // Both positive and negative probes are reused on edits.
-    const probe = () =>
-      (this.linkedHistoryProbe ??= call(commands.vcsLinkedFileHasHistory(this.path)).catch(() => false));
+    const probe = () => (this.linkedHistoryProbe ??= linkedFileHasHistory(this.path));
     const current = () => !this.destroyed && ticket === this.seq;
     try {
-      const mayBeLinked = !inRepository || hasNoCommits(statusOf(this.path)) || !!this.linkedHistoryProbe;
+      // A containing repository can track the symlink without owning its excluded children.
+      const mayBeLinked =
+        !inRepository ||
+        !!this.linkedHistoryProbe ||
+        hasNoCommits(statusOf(this.path)) ||
+        rootOfPath(this.path)?.kind === "excluded";
       let linked = canProbe && mayBeLinked && (await probe());
       if (!current()) return;
       if (!inRepository && !linked) {
@@ -428,13 +483,18 @@ class HunkFetcher implements PluginValue {
       const hunks = staged ?? (!staging || linked ? await call(commands.vcsLineHunks(this.path)) : []);
       if (!current()) return;
       this.view.dispatch({ effects: [setHunksEffect.of(hunks), setLinkedHistory.of(linked)] });
+      setLinkedFileChanged(this.path, linked ? hunks.length > 0 : null);
       if (staged) popupHooks?.stagingChanged?.(this.view);
     } catch {
-      if (current()) this.clearHunks();
+      if (!current()) return;
+      this.linkedHistoryProbe = undefined;
+      // Do not forget a confirmed link on a failed refresh. Its next focus or close retries.
+      if (editorHunks(this.view.state).length) this.view.dispatch({ effects: setHunksEffect.of([]) });
     }
   }
 
   private clearHunks() {
+    setLinkedFileChanged(this.path, null);
     const { state } = this.view;
     if (editorHunks(state).length || hasLinkedHistory(state))
       this.view.dispatch({ effects: [setHunksEffect.of([]), setLinkedHistory.of(false)] });
@@ -442,6 +502,7 @@ class HunkFetcher implements PluginValue {
 
   destroy() {
     this.destroyed = true;
+    popupHooks?.docChanged(this.view);
     clearTimeout(this.timer);
     this.unsub();
     this.offStaging();
@@ -531,6 +592,7 @@ export function changeMarkers(ctx: EditorDocContext): Extension {
   const path = ctx.path;
   return [
     hunkField,
+    popupWords,
     linkedHistoryField,
     gutterLaneMarkers.compute([hunkField, foldState, changeMarkerDisplay], laneMarkers),
     scrollbarMarks.compute([hunkField, changeMarkerDisplay], scrollMarks),
@@ -566,6 +628,25 @@ export function gotoChange(
   view.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: "center" }) });
   view.focus();
   return target;
+}
+
+/** The change on the caret's line, as a click on its marker finds it. */
+export function hunkAtCaret(view: EditorView): EditorHunk | undefined {
+  return hunkAtPos(view.state, caretLineFrom(view));
+}
+
+/** The start of the caret's line; a fold is one line, also with the caret after it. */
+const caretLineFrom = (view: EditorView) => view.lineBlockAt(view.state.selection.main.head).from;
+
+/** Opens the change popup under the caret's line, scrolled into view first. */
+export function showChangeAtCaret(view: EditorView, path: string) {
+  if (!hunkAtCaret(view)) return;
+  view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head) });
+  // The popup is placed by the line's coordinates, known after the scroll.
+  requestAnimationFrame(() => {
+    const hunk = view.dom.isConnected && hunkAtCaret(view);
+    if (hunk) showHunkPopup(view, hunk, path, caretLineFrom(view));
+  });
 }
 
 /** Hunks touched by the selection (a deletion counts on the line its marker is on). */

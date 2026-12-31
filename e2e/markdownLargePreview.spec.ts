@@ -287,7 +287,8 @@ test("large previews keep all content available for anchors, find, selection and
 test("large previews preserve table navigation and rebuild complete content after mode changes", async ({
   workbench: page,
 }) => {
-  test.setTimeout(90_000);
+  // Four full builds of the preview: 60 to 80 s on a hosted runner, over 90 s on a slow one.
+  test.setTimeout(180_000);
   const preview = await openLargePreview(page);
   for (const [cycle, width] of [1400, 1020, 1180].entries()) {
     const { cell, target } = await navigateToRow(page, preview, 147 + cycle * 47, 4);

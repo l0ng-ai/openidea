@@ -1,6 +1,6 @@
 use crate::{Host, OpenedProject, Project};
 use ide_command::command;
-use ide_core::settings::Settings;
+use ide_core::settings::{InspectionSettings, Settings};
 use ide_core::{IdeEvent, IdeResult, RequestId, TaskId};
 use ide_workspace::settings::{SettingsScope, SettingsWarning};
 use serde::{Deserialize, Serialize};
@@ -53,15 +53,27 @@ pub fn own_name(root: &Path) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+fn primary_name(root: &Path, project_name: &str) -> String {
+    let custom = project_name.trim();
+    if custom.is_empty() {
+        root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    } else {
+        custom.to_owned()
+    }
+}
+
+/// The project title shown in window tabs and OS title bars, without running Unity/Unreal root
+/// directory scans or cloning the full settings tree.
+pub fn display_name(project: &Project) -> String {
+    let primary = project.settings.read_effective(|s| primary_name(&project.root, &s.general.project_name));
+    let workspace = ide_workspace::workspace::Workspace::load(&project.root).ok().flatten();
+    workspace.as_ref().map(|w| w.display_name(&project.root, &primary, own_name)).unwrap_or(primary)
+}
+
 pub fn info(project: &Project) -> ProjectInfo {
     // What plugins contribute stays out of what the window shows and writes back.
     let settings = project.settings.own();
-    let custom = settings.general.project_name.trim();
-    let primary = if custom.is_empty() {
-        project.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-    } else {
-        custom.to_owned()
-    };
+    let primary = primary_name(&project.root, &settings.general.project_name);
     let workspace = ide_workspace::workspace::Workspace::load(&project.root).ok().flatten();
     ProjectInfo {
         trusted: project.is_trusted(),
@@ -107,6 +119,12 @@ pub fn project_current(host: &Host, window: &str) -> Option<ProjectInfo> {
     host.project(window).ok().filter(|p| !p.light).map(|p| info(&p))
 }
 
+/// A local image in the project to use when no custom icon is set, as a data URL.
+#[command(trust = always)]
+pub async fn project_detect_icon(root: PathBuf) -> IdeResult<Option<String>> {
+    super::blocking_value(move || ide_workspace::project_icon::detect(&root)).await
+}
+
 /// Whether another window (a desktop window, a paired phone) shows this window's project too:
 /// leaving it then stops none of its processes or agent tasks.
 #[command(trust = always)]
@@ -146,6 +164,42 @@ pub async fn settings_get_global(host: &Arc<Host>) -> Settings {
         .spawn_blocking(move || h.with_settings_sync_password(h.with_proxy_password(h.global_settings.effective())))
         .await
         .expect("settings_get_global worker")
+}
+
+/// The current global and project deployment settings on disk, for the dialog’s Apply check.
+#[command(trust = always)]
+pub async fn settings_deployment_layers(
+    host: &Arc<Host>,
+    window: &str,
+) -> IdeResult<[ide_core::remote_settings::DeploymentSettings; 2]> {
+    let (h, project) = (host.clone(), host.project(window)?);
+    host.blocking(move || {
+        let (before, after) = project.settings.reload_checked()?;
+        let global = h.global_settings.reload();
+        // Apply can see an external edit before the watcher. Deliver the same changes once.
+        if before != after {
+            apply_file_changes(&h, &project, &before, &after);
+        }
+        Ok([global.deployment, after.deployment])
+    })
+    .await
+}
+
+/// The blocked agent commands the project's own settings file adds, without the user's and the
+/// built-in ones it is merged with. Fails when the file can't be read, so that an unknown list
+/// is never edited as an empty one.
+#[command(trust = always)]
+pub async fn settings_project_blocked_commands(host: &Arc<Host>, window: &str) -> IdeResult<Vec<String>> {
+    let project = host.project(window)?;
+    host.blocking(move || project.settings.project_blocked_commands()).await
+}
+
+/// Whether the project's own settings file sets `key`, also to the value the user's settings
+/// have: the effective settings can't tell that from a project without its own.
+#[command(trust = always)]
+pub async fn settings_project_has(host: &Arc<Host>, window: &str, key: String) -> IdeResult<bool> {
+    let project = host.project(window)?;
+    host.blocking(move || project.settings.project_has(&key)).await
 }
 
 /// Read the same host-wide value for the close dialog and the idle timer: another project's
@@ -196,6 +250,11 @@ pub fn apply_setting(host: &Arc<Host>, window: &str, key: &str) {
     if key == "terminal" || key.starts_with("terminal.") {
         super::term::apply_output_rate(host, window);
     }
+    if "agents.reviewEdits".starts_with(key) {
+        // Before the reply: what an agent writes from here on follows the new choice. Turns
+        // under way compare the disk by the old one first.
+        host.projects().iter().for_each(|p| p.agents.review_setting_changed());
+    }
     if "languages.typescript.watchProblems".starts_with(key)
         && let Some(watch) = host.project(window).ok().and_then(|p| p.tsc_watch.clone())
     {
@@ -238,7 +297,10 @@ pub async fn settings_set(
 /// Off the UI thread: Gradle source roots may walk the project for builds, slow on a share.
 #[command(trust = always, desktop_body = spawn)]
 pub fn project_roots(host: &Host, window: &str) -> IdeResult<ide_workspace::ProjectRoots> {
-    Ok(host.project(window)?.roots())
+    let project = host.project(window)?;
+    let mut roots = project.roots();
+    roots.linked_modules = project.linked_modules().into_iter().map(ide_core::IpcPath::from).collect();
+    Ok(roots)
 }
 
 /// A project attached to the window's project, with its own Project Structure.
@@ -372,7 +434,8 @@ pub fn save_workspace(host: &Host, window: &str, name: &str, paths: Vec<std::pat
     let project = host.project(window)?;
     let previous = ide_workspace::workspace::Workspace::load(&project.root)?
         .ok_or_else(|| ide_core::IdeError::invalid("This folder is not a workspace"))?;
-    for path in paths.iter().filter(|p| !previous.projects.contains(p)) {
+    let added: Vec<PathBuf> = paths.iter().filter(|p| !previous.projects.contains(p)).cloned().collect();
+    for path in &added {
         require_attachment_trust(host, path)?;
     }
     if !previous.is_container(&project.root) && paths.first() != Some(&project.root) {
@@ -380,8 +443,10 @@ pub fn save_workspace(host: &Host, window: &str, name: &str, paths: Vec<std::pat
     }
     if !previous.is_container(&project.root) && paths == [project.root.clone()] {
         std::fs::remove_file(project.root.join(ide_workspace::workspace::FILE))?;
+        host.trust.attach(&project.root, &[], &[])?;
     } else {
         let workspace = ide_workspace::workspace::Workspace::save(&project.root, name, paths, false)?;
+        host.trust.attach(&project.root, &workspace.projects, &canonical(&added))?;
         keep_attachment_private(&project.root, &workspace)?;
     }
     project.invalidate_scans();
@@ -409,11 +474,14 @@ fn create_workspace(
         }
     }
     // Trusting the workspace's folder lets its projects run code, so each one it gains needs trust.
-    for project in projects.iter().filter(|p| !existing.as_ref().is_some_and(|w| w.projects.contains(p))) {
+    let known = |p: &&PathBuf| existing.as_ref().is_some_and(|w| w.projects.contains(p));
+    let added: Vec<PathBuf> = projects.iter().filter(|p| !known(p)).cloned().collect();
+    for project in &added {
         require_attachment_trust(host, project)?;
     }
-    ide_workspace::workspace::Workspace::save(path, name, projects, existing.is_none())?;
+    let workspace = ide_workspace::workspace::Workspace::save(path, name, projects, existing.is_none())?;
     let root = ide_core::canonicalize(path)?;
+    host.trust.attach(&root, &workspace.projects, &canonical(&added))?;
     // An agent or a phone can have it loaded without a window, or an agent's call be loading it.
     host.mcp_background.wait_for_open();
     for project in host.projects().iter().filter(|p| p.root == root) {
@@ -438,6 +506,11 @@ fn existing_workspace(root: &Path) -> IdeResult<Option<ide_workspace::workspace:
         ));
     }
     Ok(workspace)
+}
+
+/// `paths` as the workspace file has them.
+fn canonical(paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths.iter().map(|p| ide_core::canonicalize(p).unwrap_or_else(|_| p.clone())).collect()
 }
 
 fn require_attachment_trust(host: &Host, path: &Path) -> IdeResult<()> {
@@ -511,8 +584,9 @@ pub fn attach_workspace(host: &Host, window: &str, path: &Path) -> IdeResult<ide
         let workspace = ide_workspace::workspace::Workspace::attach(
             &project.root,
             &info(&project).name,
-            vec![project.root.clone(), path],
+            vec![project.root.clone(), path.clone()],
         )?;
+        host.trust.attach(&project.root, &workspace.projects, &[path])?;
         keep_attachment_private(&project.root, &workspace)?;
         refresh_workspace(&project);
     }
@@ -571,6 +645,12 @@ pub fn set_settings(
         } else {
             Vec::new()
         };
+    // The current project's effective inspections before the write: profile names and
+    // descriptions are metadata and do not reach language servers.
+    let inspections_before = current
+        .as_ref()
+        .filter(|_| key == "inspections" || key.starts_with("inspections."))
+        .map(|p| p.settings.read_effective(|s| s.inspections.clone()));
     let settings = match &current {
         Some(p) if project_scope => p.settings.set(scope, key, value)?,
         Some(p) => {
@@ -579,7 +659,7 @@ pub fn set_settings(
         }
         None => host.global_settings.set(SettingsScope::Global, key, value)?,
     };
-    Ok(apply_written(host, current, project_scope, key, settings, variants_before))
+    Ok(apply_written(host, current, project_scope, key, settings, variants_before, inspections_before))
 }
 
 /// Each project's selected Android build variants: what [`apply_written`] compares them with.
@@ -594,8 +674,19 @@ fn apply_written(
     key: &str,
     settings: Settings,
     variants_before: VariantsBefore,
+    inspections_before: Option<InspectionSettings>,
 ) -> SettingsApplied {
     let is_proxy = key == "proxy" || key.starts_with("proxy.");
+    let inspection_key = key == "inspections" || key.starts_with("inspections.");
+    // Projects whose effective inspection overrides changed. Profile names and descriptions are
+    // Settings-only metadata, so a write that only edits them does not reconfigure servers.
+    let mut inspections_changed: Vec<Arc<Project>> = Vec::new();
+    if inspection_key
+        && let (Some(project), Some(before)) = (current.as_ref(), inspections_before.as_ref())
+        && !before.same_server_settings(&settings.inspections)
+    {
+        inspections_changed.push(project.clone());
+    }
     if let Some(p) = &current {
         p.documents.set_settings_defaults(ide_workspace::FileDefaults::from_settings(&settings, Some(&p.root)));
     }
@@ -605,7 +696,13 @@ fn apply_written(
             if current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &project)) {
                 continue;
             }
+            let before = inspection_key.then(|| project.settings.read_effective(|s| s.inspections.clone()));
             let effective = project.settings.reload();
+            if let Some(before) = before
+                && !before.same_server_settings(&effective.inspections)
+            {
+                inspections_changed.push(project.clone());
+            }
             project
                 .documents
                 .set_settings_defaults(ide_workspace::FileDefaults::from_settings(&effective, Some(&project.root)));
@@ -624,7 +721,7 @@ fn apply_written(
         });
     }
     // File type associations re-detect open documents (off the command thread).
-    if key == "files" || key.starts_with("files.fileType") {
+    if key == "files" || key.starts_with("files.fileType") || key.starts_with("files.customFileTypes") {
         let affected = affected();
         host.runtime.spawn_blocking(move || {
             for project in affected {
@@ -718,7 +815,8 @@ fn apply_written(
         }
     }
     // A new interpreter / toolchain / server executable restarts the language servers it affects.
-    // So do inspections that are compiler options (`ide-sdk` `configure_java_compiler`).
+    // Inspections reach servers through their profile overrides (`ide-sdk` `configure_java_compiler`),
+    // so only projects whose effective overrides changed are reconfigured.
     let code_style = key == "editor"
         || key == "editor.codeStyle"
         || key.starts_with("editor.codeStyle.")
@@ -727,8 +825,6 @@ fn apply_written(
         // The project encoding is java-analyzer's `encoding`.
         || key == "editor.encodings"
         || key == "editor.encodings.project"
-        || key == "inspections"
-        || key.starts_with("inspections.")
         || key == "files"
         || key == "files.composeFileOverrides"
         || key.starts_with("files.composeFileOverrides.")
@@ -747,8 +843,12 @@ fn apply_written(
         }
     }
     // Code style only reaches servers as settings (e.g. jdtls' formatter profile); builds don't depend on it.
-    if code_style || toolchain || appearance_locale {
+    let reconfigure_all = code_style || toolchain || appearance_locale;
+    if reconfigure_all || !inspections_changed.is_empty() {
         for project in affected() {
+            if !reconfigure_all && !inspections_changed.iter().any(|changed| Arc::ptr_eq(changed, &project)) {
+                continue;
+            }
             if (toolchain || appearance_locale)
                 && let Some(bridge) = &project.kotlin_bridge
             {
@@ -800,6 +900,11 @@ fn apply_written(
             }
         });
     }
+    if (key == "plugins" || key.starts_with("plugins."))
+        && let Some(plugins) = host.plugin_host()
+    {
+        plugins.mcp_settings_changed(current.as_ref().filter(|_| project_scope).map(|p| p.root.as_path()));
+    }
     let roots_changed = current.as_ref().filter(|_| roots_changed && project_scope).map(|p| p.root.clone().into());
     let settings = current.as_ref().map_or(settings, |p| p.settings.own());
     SettingsApplied {
@@ -833,8 +938,36 @@ fn apply_project_settings_file(host: &Arc<Host>, project: &Arc<Project>) {
             return;
         }
     };
+    apply_file_changes(host, project, &before, &after);
+}
+
+fn apply_file_changes(host: &Arc<Host>, project: &Arc<Project>, before: &Settings, after: &Settings) {
+    let targets = |settings: &Settings| {
+        if settings.deployment.auto_upload == ide_core::remote_settings::AutoUpload::Never {
+            return Vec::new();
+        }
+        ide_remote::default_targets(settings)
+            .iter()
+            .filter_map(|id| ide_remote::service::server(settings, Some(id)).ok())
+            .map(|mut server| {
+                server.name.clear();
+                server.web_url.clear();
+                for mapping in &mut server.mappings {
+                    mapping.web.clear();
+                }
+                server
+            })
+            .collect()
+    };
+    if targets(before) != targets(after) {
+        project.sink.emit(IdeEvent::Notify {
+            level: ide_core::event::NotifyLevel::Warning,
+            title: "Automatic upload targets changed".into(),
+            body: Some("Settings changed on disk. Check the default server and groups in Deployment settings.".into()),
+        });
+    }
     let (Ok(serde_json::Value::Object(old)), Ok(serde_json::Value::Object(new))) =
-        (serde_json::to_value(&before), serde_json::to_value(&after))
+        (serde_json::to_value(before), serde_json::to_value(after))
     else {
         return;
     };
@@ -846,7 +979,10 @@ fn apply_project_settings_file(host: &Arc<Host>, project: &Arc<Project>) {
         } else {
             Vec::new()
         };
-        let applied = apply_written(host, Some(project.clone()), true, key, after.clone(), variants_before);
+        let inspections_before =
+            (key == "inspections" || key.starts_with("inspections.")).then(|| before.inspections.clone());
+        let applied =
+            apply_written(host, Some(project.clone()), true, key, after.clone(), variants_before, inspections_before);
         if let Some(window) = project.views.windows().first() {
             apply_setting(host, window, key);
         }
@@ -995,6 +1131,7 @@ ide_command::domain!(
     gh_set_project_account,
     open_project,
     project_current,
+    project_detect_icon,
     project_roots,
     project_shared,
     project_trust_list,
@@ -1006,6 +1143,9 @@ ide_command::domain!(
     remote_idle_timeout_minutes,
     settings_get,
     settings_get_global,
+    settings_deployment_layers,
+    settings_project_blocked_commands,
+    settings_project_has,
     settings_removed_theme,
     settings_set,
     settings_take_warnings,

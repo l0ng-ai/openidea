@@ -65,6 +65,18 @@ describe("Java semantic tokens", () => {
     expect(classes?.includes("cm-sem-static")).toBe(modifiers.includes("static"));
   });
 
+  it.each([[["static", "readonly"]], [[]]])("colours a %j enum constant as a static final field", (modifiers) => {
+    expect(token("enumMember", modifiers, "java")?.sort()).toEqual([
+      "cm-sem-java-constant",
+      "cm-sem-property",
+      "cm-sem-static",
+    ]);
+  });
+
+  it("keeps enum members constants in other languages", () => {
+    expect(token("enumMember", [], "typescript")).toEqual(["cm-sem-constant"]);
+  });
+
   it("keeps static types italic in other languages", () => {
     expect(token("class", ["static"], "python")).toContain("cm-sem-static");
   });

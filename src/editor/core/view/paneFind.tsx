@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Prec, type Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
-import { setFindOpen } from "@/editor/core/cm/find";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
 import { bindingsFor, normalizeBinding, registerKeyClaim, strokeOf } from "@/platform/keymap";
 
@@ -14,45 +13,62 @@ function isStrokeOf(e: KeyboardEvent, actionId: string): boolean {
   return !!stroke && bindingsFor(actionId).some((b) => normalizeBinding(b) === stroke);
 }
 
+interface PaneBar {
+  replace: boolean;
+  seq: number;
+}
+
 /**
- * The editor's find bar (⌘F / ⌘R / ⌘G) over the focused one of a viewer's panes, for viewers whose
- * editors include `findExtension()` (e.g. `baseExtensions`). Panes are numbered from 0; replace is
- * offered in an editable pane only. Put `keys(pane)` in each pane's extensions, `onKeyDown` on
- * `root`, and render `panel()` where the bar goes.
+ * The editor's find bar (⌘F / ⌘R / ⌘G) over a viewer's panes, for viewers whose editors include
+ * `findExtension()` (e.g. `baseExtensions`). Each pane has its own bar, query and options, as each
+ * editor has in IDEA. Panes are numbered from 0; replace is offered in an editable pane only. Put
+ * `keys(pane)` in each pane's extensions, `onKeyDown` on `root`, and render `panel(pane)` where the
+ * pane's bar goes. The keys open `initial`'s bar until a pane had focus.
  */
 export function usePaneFind(
   id: string,
   root: RefObject<HTMLElement | null>,
   view: (pane: number) => EditorView | null,
+  initial = 0,
 ) {
-  const [find, setFind] = useState<{ pane: number; replace: boolean; seq: number } | null>(null);
+  const [bars, setBars] = useState<Readonly<Record<number, PaneBar>>>({});
   const viewOf = useRef(view);
   useLayoutEffect(() => {
     viewOf.current = view;
   });
   const watchers = useRef(new Map<number, Set<Watcher>>());
-  const focused = useRef(0);
-  /** The pane the bar searches (the last one, once closed: closing clears its highlights). */
-  const findPane = useRef(0);
-  const findOpen = useRef(false);
-  const close = useCallback(() => {
-    findOpen.current = false;
-    setFind(null);
-    viewOf.current(findPane.current)?.focus();
+  const focused = useRef(initial);
+  const openPanes = useRef(new Set<number>());
+  // They read only refs, so the first render's ones stay valid.
+  const [targets] = useState(() => new Map<number, FindTarget>());
+  const targetOf = (pane: number): FindTarget => {
+    let target = targets.get(pane);
+    if (!target) {
+      target = {
+        id: `${id}:${pane}`,
+        view: () => viewOf.current(pane),
+        watch(fn) {
+          const set = watchers.current.get(pane) ?? new Set();
+          watchers.current.set(pane, set);
+          set.add(fn);
+          return () => void set.delete(fn);
+        },
+        isOpen: () => openPanes.current.has(pane),
+      };
+      targets.set(pane, target);
+    }
+    return target;
+  };
+  const close = useCallback((pane: number) => {
+    openPanes.current.delete(pane);
+    setBars(({ [pane]: _, ...rest }) => rest);
+    viewOf.current(pane)?.focus();
   }, []);
-  // Reads only refs, so the first render's one stays valid.
-  const [target] = useState<FindTarget>(() => ({
-    id,
-    view: () => viewOf.current(findPane.current),
-    watch(fn) {
-      const pane = findPane.current;
-      const set = watchers.current.get(pane) ?? new Set();
-      watchers.current.set(pane, set);
-      set.add(fn);
-      return () => void set.delete(fn);
-    },
-    isOpen: () => findOpen.current,
-  }));
+  /** Closes every bar, for a viewer that rebuilds its panes. */
+  const reset = useCallback(() => {
+    openPanes.current.clear();
+    setBars({});
+  }, []);
   const keys = useCallback(
     (pane: number): Extension => [
       EditorView.updateListener.of((u) => watchers.current.get(pane)?.forEach((fn) => fn(u))),
@@ -61,14 +77,14 @@ export function usePaneFind(
           focused.current = pane;
         },
       }),
-      // Esc closes the bar before it collapses the selection (a found match).
+      // Esc closes the pane's bar before it collapses the selection (a found match).
       Prec.high(
         keymap.of([
           {
             key: "Escape",
             run: () => {
-              if (!findOpen.current) return false;
-              close();
+              if (!openPanes.current.has(pane)) return false;
+              close(pane);
               return true;
             },
           },
@@ -81,22 +97,19 @@ export function usePaneFind(
   const open = (replace: boolean) => {
     const pane = focused.current;
     if (!viewOf.current(pane)) return;
-    if (findOpen.current && findPane.current !== pane)
-      viewOf.current(findPane.current)?.dispatch({ effects: setFindOpen.of(false) });
-    findPane.current = pane;
-    findOpen.current = true;
+    openPanes.current.add(pane);
     const withReplace = replace && editable(pane);
-    seedFind(target, withReplace);
-    setFind((f) => ({ pane, replace: withReplace, seq: (f?.seq ?? 0) + 1 }));
+    seedFind(targetOf(pane), withReplace);
+    setBars((all) => ({ ...all, [pane]: { replace: withReplace, seq: (all[pane]?.seq ?? 0) + 1 } }));
   };
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (e.defaultPrevented) return;
     if (isStrokeOf(e, "find.inFile")) open(false);
     else if (isStrokeOf(e, "find.replaceInFile")) open(true);
     else if (isStrokeOf(e, "find.next") || isStrokeOf(e, "find.previous")) {
-      if (!findOpen.current) findPane.current = focused.current;
-      if (!searchAgain(target, isStrokeOf(e, "find.next"))) open(false);
-    } else if (e.key === "Escape" && findOpen.current) close();
+      if (!searchAgain(targetOf(focused.current), isStrokeOf(e, "find.next"))) open(false);
+    } else if (e.key === "Escape" && openPanes.current.size)
+      close(openPanes.current.has(focused.current) ? focused.current : [...openPanes.current].at(-1)!);
     else return;
     e.preventDefault();
     e.stopPropagation();
@@ -110,18 +123,38 @@ export function usePaneFind(
       }),
     [root],
   );
-  const panel = () =>
-    find && (
-      <FindPanel
-        target={target}
-        version={String(find.pane)}
-        replace={find.replace}
-        seq={find.seq}
-        onReplaceShown={editable(find.pane) ? (replace) => setFind((f) => f && { ...f, replace }) : undefined}
-        onClose={close}
-      />
+  const panel = (pane = 0) => {
+    const bar = bars[pane];
+    return (
+      bar && (
+        <FindPanel
+          target={targetOf(pane)}
+          version={pane}
+          replace={bar.replace}
+          seq={bar.seq}
+          // The keys act on the pane whose bar is typed in.
+          onFocus={() => {
+            focused.current = pane;
+          }}
+          onReplaceShown={
+            editable(pane)
+              ? (replace) => setBars((all) => (all[pane] ? { ...all, [pane]: { ...all[pane], replace } } : all))
+              : undefined
+          }
+          onClose={() => close(pane)}
+        />
+      )
     );
-  return { pane: find?.pane ?? null, keys, onKeyDown, panel, open };
+  };
+  return {
+    isOpen: (pane = 0) => !!bars[pane],
+    anyOpen: Object.keys(bars).length > 0,
+    keys,
+    onKeyDown,
+    panel,
+    open,
+    reset,
+  };
 }
 
 /** The editor mounted in `host`, for a single-pane viewer. */

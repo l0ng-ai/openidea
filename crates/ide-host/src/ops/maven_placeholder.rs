@@ -5,9 +5,14 @@
 //! that walk that no pom declares is not.
 
 use super::blocking;
+use super::build::{
+    pom_navigation_options,
+    workspace::{maven_dir, pom_scope},
+};
 use crate::Host;
 use ide_build::maven;
 use ide_core::{DocId, Location, Pos};
+use std::collections::HashMap;
 use std::path::Path;
 
 /// The definition location of the placeholder under `pos` in `doc`, when `doc` is a
@@ -21,7 +26,14 @@ pub(crate) async fn definition(host: &Host, window: &str, doc: DocId, pos: Pos) 
         }
         let path = project.documents.identity(doc)?.0;
         let Some((name, _token_at)) = placeholder_at(&snap.text, pos) else { return Ok(None) };
-        Ok(pom_defining(&project.root, &path, &name))
+        let scope = pom_scope(&project, &path);
+        // The POMs above the file can be of several Maven projects.
+        let mut by_dir = HashMap::new();
+        let options = |pom: &Path| {
+            let dir = maven_dir(&project, &scope, pom);
+            by_dir.entry(dir).or_insert_with_key(|dir| pom_navigation_options(&scope, dir)).clone()
+        };
+        Ok(pom_defining(&project.root_of(&path), &path, &name, options))
     })
     .await
     .ok()
@@ -33,35 +45,27 @@ fn placeholder_at(text: &str, pos: Pos) -> Option<(String, ide_core::Range)> {
     let line = text.split_inclusive('\n').nth(pos.line as usize)?;
     let line = line.trim_end_matches(['\n', '\r']);
     let cursor = utf16_to_byte(line, pos.col)?;
-    let mut opener: Option<usize> = None;
-    for (i, b) in line.as_bytes().iter().enumerate() {
-        if *b != b'@' {
-            continue;
-        }
-        if let Some(start) = opener.replace(i) {
-            let token = &line[start + 1..i];
-            let valid =
-                !token.is_empty() && token.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
-            if valid && start <= cursor && cursor <= i {
-                let col = |byte: usize| line[..byte].encode_utf16().count() as u32;
-                return Some((
-                    token.to_owned(),
-                    ide_core::Range::new(Pos::new(pos.line, col(start)), Pos::new(pos.line, col(i + 1))),
-                ));
-            }
-            opener = None;
-        }
-    }
-    None
+    let found = ide_language::maven_placeholders(line).find(|p| p.contains(&cursor))?;
+    let col = |byte: usize| line[..byte].encode_utf16().count() as u32;
+    Some((
+        line[found.start + 1..found.end - 1].to_owned(),
+        ide_core::Range::new(Pos::new(pos.line, col(found.start)), Pos::new(pos.line, col(found.end))),
+    ))
 }
 
-/// The nearest `pom.xml` above `from` (up to and including `root`) defining `name`.
-fn pom_defining(root: &Path, from: &Path, name: &str) -> Option<Location> {
+/// The nearest `pom.xml` above `from` (up to and including `root`) defining `name`, each one read
+/// with its `options`.
+fn pom_defining(
+    root: &Path,
+    from: &Path,
+    name: &str,
+    mut options: impl FnMut(&Path) -> maven::PomNavigationOptions,
+) -> Option<Location> {
     let mut dir = from.parent()?.to_path_buf();
     loop {
         let pom = dir.join("pom.xml");
         if pom.is_file()
-            && let Some(found) = maven::property_declaration(&pom, name, maven::default_local_repo())
+            && let Some(found) = maven::property_declaration(&pom, name, &options(&pom))
         {
             return Some(Location::file(found.path, found.range));
         }
@@ -116,6 +120,8 @@ mod tests {
         assert!(placeholder_at(multi, at(0, 9)).is_some(), "the opening @ of the next pair");
         assert!(placeholder_at(multi, at(0, 14)).is_none(), "just past the last pair");
         assert!(placeholder_at("value: plain\n", at(0, 7)).is_none());
+        // An `@` of something else on the line takes no part.
+        assert_eq!(placeholder_at("to: [ops@example.org, @team@]\n", at(0, 24)).unwrap().0, "team");
     }
 
     #[test]
@@ -137,18 +143,19 @@ mod tests {
         )
         .unwrap();
         let from = deep.join("application.yml");
+        let options = |_: &Path| maven::PomNavigationOptions::default();
         // The module pom defines `name` first: its file wins, pointing at its `<name>` entry.
-        let found = pom_defining(&root, &from, "name").unwrap();
+        let found = pom_defining(&root, &from, "name", options).unwrap();
         assert_eq!(found.path, root.join("core/pom.xml"));
         assert_eq!(found.range.start.line, 2);
         // A property only the parent defines resolves there; unknown ones resolve nowhere.
-        let parent = pom_defining(&root, &from, "parentName").unwrap();
+        let parent = pom_defining(&root, &from, "parentName", options).unwrap();
         assert_eq!(parent.path, root.join("pom.xml"));
         assert_eq!(parent.range.start.line, 2);
-        assert!(pom_defining(&root, &from, "missing").is_none());
+        assert!(pom_defining(&root, &from, "missing", options).is_none());
         // A file outside the project root has no pom walk.
         let outside = tmp.path().join("elsewhere/application.yml");
         std::fs::create_dir_all(tmp.path().join("elsewhere")).unwrap();
-        assert!(pom_defining(&root, &outside, "name").is_none());
+        assert!(pom_defining(&root, &outside, "name", options).is_none());
     }
 }

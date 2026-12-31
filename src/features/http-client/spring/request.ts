@@ -3,19 +3,39 @@
  * `application.properties` / `application.yml`, `{var}` → `{{var}}`, query
  * parameters, headers and a JSON skeleton of the `@RequestBody` type.
  */
+import { propertiesEntry } from "@/editor/core/copyReference";
 import type { Endpoint } from "./endpoints";
 import { allClasses, parseSource, type ClassDecl, type SourceFile } from "./source";
+
+/** Only an odd number of backslashes immediately before the line break continues a property. */
+function continues(line: string): boolean {
+  let n = 0;
+  while (n < line.length && line[line.length - 1 - n] === "\\") n++;
+  return n % 2 === 1;
+}
 
 /** Flat `key → value` of a `.properties` file (`=`, `:` or space separated; `#` / `!` comments). */
 export function parseProperties(text: string): Map<string, string> {
   const out = new Map<string, string>();
+  let earlier: Set<string> | undefined;
   const lines = text.split(/\r?\n/);
+  const comment = (i: number) => /^[#!]/.test(lines[i]?.trimStart() ?? "");
   for (let i = 0; i < lines.length; i++) {
-    let line = lines[i]!.trim();
-    if (!line || line.startsWith("#") || line.startsWith("!")) continue;
-    while (line.endsWith("\\") && i + 1 < lines.length) line = line.slice(0, -1) + lines[++i]!.trim();
-    const m = /^((?:\\.|[^=:\s])+)\s*[=:\s]\s*(.*)$/.exec(line);
-    if (m && !out.has(m[1]!)) out.set(m[1]!.replace(/\\(.)/g, "$1"), m[2]!.trim());
+    let line = lines[i]!.trimStart();
+    if (!line) continue;
+    if (comment(i)) {
+      // Keep the first document defining a key, but let later entries in that document win.
+      if (/^[#!]---\s*$/.test(lines[i]!) && !comment(i - 1)) {
+        while (lines[i + 1]?.trim() === "") i++;
+        if (!comment(i + 1)) earlier = new Set(out.keys());
+      }
+      continue;
+    }
+    while (continues(line) && i + 1 < lines.length) line = line.slice(0, -1) + lines[++i]!.trimStart();
+    const entry = propertiesEntry(line);
+    // The generated request URL must stay on a single line after decoding escapes.
+    if (entry?.value == null || /[\r\n]/.test(entry.value) || earlier?.has(entry.key)) continue;
+    out.set(entry.key, entry.value.trim());
   }
   return out;
 }
@@ -47,37 +67,70 @@ export function parseYaml(text: string): Map<string, string> {
   return out;
 }
 
-/** `${PORT:8081}` → `8081`; a placeholder without a default is unknown. */
+/** An innermost placeholder; its default may hold plain braces, two deep (`${BASE:/{id:[0-9]{3}}}`). */
+const INNERMOST_PLACEHOLDER = /\$\{([^{}:]*)(?::((?:[^${}]|\$(?!\{)|\{(?:[^{}]|\{[^{}]*\})*\})*))?\}/;
+
+/** `${PORT:8081}` and `${PORT:${SERVER_PORT:8081}}` → `8081`; a placeholder without a default is unknown. */
 export function resolveConfigValue(value: string | undefined): string | null {
   if (value === undefined) return null;
-  let unknown = false;
-  const out = value.replace(/\$\{[^}:]*(?::([^}]*))?\}/g, (_m, def: string | undefined) => {
-    if (def === undefined) unknown = true;
-    return def ?? "";
-  });
-  return unknown ? null : out;
+  let out = value;
+  for (let m; (m = INNERMOST_PLACEHOLDER.exec(out));) {
+    if (m[2] === undefined) return null;
+    out = out.slice(0, m.index) + m[2] + out.slice(m.index + m[0].length);
+  }
+  return out;
 }
 
-/** `http://localhost:<server.port><context path>` from Spring Boot / Quarkus configuration (first file with a value wins). */
+/** Spring Boot binds these spellings within each file before consulting lower-priority sources. */
+function springPropertyNames(key: string): string[] {
+  return [
+    key,
+    key.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase()),
+    key.replaceAll("-", "_"),
+    key.replaceAll("-", ""),
+  ];
+}
+
+/** `http://localhost:<server.port><context path>` from Spring Boot / Quarkus / Micronaut configuration (first file with a value wins). */
 export function hostFromConfig(configs: Map<string, string>[]): string {
   const get = (...keys: string[]) => {
     for (const c of configs)
       for (const k of keys) {
         const v = resolveConfigValue(c.get(k));
-        if (v) return v;
+        // A profile can explicitly clear a value such as the base context path.
+        if (v !== null) return v;
       }
     return null;
   };
   const quarkusHttps = /^disabled$/i.test(get("quarkus.http.insecure-requests") ?? "");
-  // `server.ssl.enabled` defaults to true, so a key store alone turns TLS on; an explicit false turns it off.
-  const enabled = get("server.ssl.enabled") ?? "";
-  const ssl = quarkusHttps || /^true$/i.test(enabled) || (!/^false$/i.test(enabled) && !!get("server.ssl.key-store"));
-  const port = quarkusHttps ? (get("quarkus.http.ssl-port") ?? "8443") : get("server.port", "quarkus.http.port");
+  // Spring Boot enables TLS by default when the server has a key store, SSL bundle or PEM certificate.
+  const enabled = get("server.ssl.enabled")?.trim() ?? "";
+  const micronautHttps = /^true$/i.test(get("micronaut.server.ssl.enabled", "micronaut.ssl.enabled") ?? "");
+  const ssl =
+    quarkusHttps ||
+    micronautHttps ||
+    /^(?:true|on|yes|1)$/i.test(enabled) ||
+    (!/^(?:false|off|no|0)$/i.test(enabled) &&
+      !!(
+        get(...springPropertyNames("server.ssl.key-store")) ||
+        get("server.ssl.bundle") ||
+        get("server.ssl.certificate")
+      ));
+  const port = quarkusHttps
+    ? (get("quarkus.http.ssl-port") ?? "8443")
+    : micronautHttps
+      ? (get("micronaut.server.ssl.port", "micronaut.ssl.port") ?? "8443")
+      : get("server.port", "quarkus.http.port", "micronaut.server.port");
   const scheme = ssl ? "https" : "http";
   const portNum = port && /^\d+$/.test(port) && port !== "0" ? Number(port) : 8080;
   const context = [
-    get("server.servlet.context-path", "server.context-path", "spring.webflux.base-path", "quarkus.http.root-path") ??
-      "",
+    get(
+      ...springPropertyNames("server.servlet.context-path"),
+      ...springPropertyNames("server.context-path"),
+      ...springPropertyNames("spring.webflux.base-path"),
+      "quarkus.http.root-path",
+      "micronaut.server.context-path",
+    ) ?? "",
     get("spring.mvc.servlet.path") ?? "",
   ]
     .join("/")
@@ -171,8 +224,9 @@ export function renderRequest(e: Endpoint, opts: RenderOptions): string {
   if (e.bodyType) {
     lines.push("");
     const body = opts.body ?? {};
+    const media = contentType?.split(";")[0]!.trim().toLowerCase();
     const form =
-      contentType === "application/x-www-form-urlencoded" && body && typeof body === "object" && !Array.isArray(body);
+      media === "application/x-www-form-urlencoded" && body && typeof body === "object" && !Array.isArray(body);
     lines.push(
       form
         ? Object.keys(body)
@@ -220,7 +274,12 @@ export function configCandidates(sourcePath: string, projectRoot: string | null,
   );
 }
 
-export async function findHost(sourcePath: string, projectRoot: string | null, fs: SourceReader): Promise<string> {
+export async function findHost(
+  sourcePath: string,
+  projectRoot: string | null,
+  fs: SourceReader,
+  spring = true,
+): Promise<string> {
   const read = async (paths: string[]) => {
     // Independent reads: collect them together, then parse in candidate order so the first file with a value still wins.
     const texts = await Promise.all(paths.map((path) => fs.read(path).catch(() => null)));
@@ -233,12 +292,13 @@ export async function findHost(sourcePath: string, projectRoot: string | null, f
     return configs;
   };
   const base = await read(configCandidates(sourcePath, projectRoot));
-  // `spring.profiles.active=dev`: `application-dev.*` overrides the base files (the last profile wins).
-  const active = base.map((c) => resolveConfigValue(c.get("spring.profiles.active"))).find(Boolean);
-  const profiles = (active ?? "")
+  // Active profiles replace the configured defaults, even when their files are missing. The last profile wins.
+  const setting = (key: string) => base.map((c) => resolveConfigValue(c.get(key))).find(Boolean);
+  const active = setting("spring.profiles.active");
+  const profiles = (active ?? (spring ? (setting("spring.profiles.default") ?? "default") : ""))
     .split(",")
     .map((p) => p.trim())
-    .filter((p) => /^[\w.-]+$/.test(p))
+    .filter((p) => /^[\p{L}\p{Nd}_.+@-]+$/u.test(p))
     .reverse();
   const profiled = await read(profiles.flatMap((p) => configCandidates(sourcePath, projectRoot, p)));
   return hostFromConfig([...profiled, ...base]);

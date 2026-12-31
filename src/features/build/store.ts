@@ -12,11 +12,13 @@
 import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
 import { executeAction } from "@/platform/actions";
+import { goSdkRecovery } from "@/platform/buildToolRecovery";
 import { getContext, setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import {
   call,
   commands,
+  IpcError,
   isCancelled,
   nextRequestId,
   type BuildEvent,
@@ -29,7 +31,14 @@ import {
 } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { workflowSettings, type BuildToolWindowWhen } from "@/platform/workflowSettings";
-import { maybeEditorService, notifications, notifyBuildCompleted, toolWindowService } from "@/workbench/contributions";
+import {
+  maybeEditorService,
+  notifications,
+  notifyBuildCompleted,
+  runBuildStep,
+  toolWindowService,
+  type BuildStep,
+} from "@/workbench/contributions";
 import { cancelTask, removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import {
   appendConsoleLines,
@@ -316,7 +325,11 @@ export async function startBuild(
   const request = nextRequestId();
   const taskTitle = initialTitle?.trim() || TITLES[kind];
   const preparing = tx("Preparing build…");
-  const cancel = () => backend.cancel(request);
+  const steps = new AbortController();
+  const cancel = () => {
+    steps.abort();
+    backend.cancel(request);
+  };
   const previous = useBuildRun.getState().files;
   useBuildRun.setState({
     ...INITIAL,
@@ -339,6 +352,10 @@ export async function startBuild(
     { kind, file, userInitiated: activate },
     (files, onEvent) => backend.run(kind, file, request, files, onEvent, cmake),
     cancel,
+    // A CMake target is not a build of the project.
+    cmake === null
+      ? (when, onProgress) => runBuildStep({ when, kind, file, signal: steps.signal, onProgress })
+      : undefined,
   );
 }
 
@@ -468,6 +485,7 @@ async function executeBuild(
   meta: { kind: "compileFile" | DotnetTask | BuildKind; file: string | null; userInitiated: boolean },
   invoke: (previous: string[], onEvent: (e: BuildEvent) => void) => Promise<BuildResult>,
   cancel: () => void,
+  runStep?: (when: BuildStep["when"], onProgress: BuildStep["onProgress"]) => Promise<boolean> | undefined,
 ): Promise<BuildResult | null> {
   const ownsBuild = () => useBuildRun.getState().request === request;
   currentBuild = request;
@@ -505,10 +523,30 @@ async function executeBuild(
     timer ??= setTimeout(flush, 16);
   };
 
+  const step = (when: BuildStep["when"]) =>
+    runStep?.(when, (message) => onEvent({ kind: "progress", message, fraction: null }))?.then((ok) => {
+      if (!ok) throw new IpcError({ kind: "cancelled", message: "Build cancelled" });
+    });
+
   let result: BuildResult | null = null;
+  // Files that still have diagnostics if a step ends the build: the next build clears them.
+  let diagnosed = useBuildRun.getState().files;
   try {
-    result = await invoke(useBuildRun.getState().files, onEvent);
+    const before = step("before");
+    if (before) {
+      await before;
+      if (!ownsBuild()) return null;
+    }
+    const clear = diagnosed;
+    diagnosed = [];
+    const built = await invoke(clear, onEvent);
     if (!ownsBuild()) return null;
+    if (built.success) {
+      diagnosed = messageFiles(built.messages);
+      await step("after");
+      if (!ownsBuild()) return null;
+    }
+    result = built;
     flush();
     finished = true;
     const status: BuildStatus = result.success ? "success" : "failed";
@@ -531,6 +569,8 @@ async function executeBuild(
       title: summary,
       key: "build-finished",
       sticky: false,
+      // The result of a build the user started: nothing to turn off. A muted one stays muted.
+      suppressGroupAction: !meta.userInitiated,
       actions: offerOutput ? [{ label: "Show Build", run: () => toolWindowService().show("build", true) }] : undefined,
     });
     if (result.success) {
@@ -542,6 +582,7 @@ async function executeBuild(
           file: meta.file,
           system: result.system,
           userInitiated: meta.userInitiated,
+          outputDirs: result.outputDirs,
         });
     } else {
       showFailure();
@@ -551,12 +592,13 @@ async function executeBuild(
     flush();
     finished = true;
     if (isCancelled(e)) {
-      useBuildRun.setState({ status: "cancelled", files: [], message: null });
+      useBuildRun.setState({ status: "cancelled", files: diagnosed, message: null });
     } else {
-      const text = e instanceof Error ? e.message : String(e);
+      const recovery = goSdkRecovery(e);
+      const text = recovery?.body ?? (e instanceof Error ? e.message : String(e));
       useBuildRun.setState((s) => ({
         status: "failed",
-        files: [],
+        files: diagnosed,
         message: null,
         ...withOutput(s, `${text}\n`, "err"),
         messages: [...s.messages, { severity: "error", text, path: null, range: null, code: null }],
@@ -566,6 +608,7 @@ async function executeBuild(
         level: "error",
         title: "Build failed",
         body: text,
+        actions: recovery?.actions,
         key: "build-finished",
       });
       showFailure();

@@ -17,6 +17,54 @@ describe("parseLocationQuery", () => {
     expect(parseLocationQuery("lib.rs(3,7)")).toEqual({ text: "lib.rs", line: 2, col: 6 });
   });
 
+  it("parses the line of a repository link", () => {
+    expect(parseLocationQuery("src/a.ts#L42")).toEqual({ text: "src/a.ts", line: 41, col: null });
+    expect(parseLocationQuery("src/a.ts#L42C5")).toEqual({ text: "src/a.ts", line: 41, col: 4 });
+    expect(parseLocationQuery("docs/README.md?plain=1#L42")).toEqual({ text: "docs/README.md", line: 41, col: null });
+    expect(parseLocationQuery("build/Makefile#L7")).toEqual({ text: "build/Makefile", line: 6, col: null });
+    expect(parseLocationQuery('"My File.ts"#L7')).toEqual({ text: "My File.ts", line: 6, col: null });
+    expect(parseLocationQuery("file:///repo/My%20File.ts#L3", "/repo")).toEqual({
+      text: "My File.ts",
+      line: 2,
+      col: null,
+    });
+  });
+
+  it("opens the start of a linked range", () => {
+    for (const range of ["#L42-L50", "#L42-50", "#L42C5-L50C9"])
+      expect(parseLocationQuery(`src/a.ts${range}`)).toMatchObject({ text: "src/a.ts", line: 41 });
+  });
+
+  it("parses bracket, query and worded line suffixes", () => {
+    expect(parseLocationQuery("Foo.kt[12]")).toEqual({ text: "Foo.kt", line: 11, col: null });
+    expect(parseLocationQuery("Foo.kt[12,5]")).toEqual({ text: "Foo.kt", line: 11, col: 4 });
+    expect(parseLocationQuery("foo.ts?l=5")).toEqual({ text: "foo.ts", line: 4, col: null });
+    expect(parseLocationQuery("foo.py on line 3")).toEqual({ text: "foo.py", line: 2, col: null });
+    expect(parseLocationQuery('"src/my foo.py" at line 3')).toEqual({ text: "src/my foo.py", line: 2, col: null });
+  });
+
+  it("keeps names that only look like a location", () => {
+    for (const name of [
+      "app/[id]/page.tsx",
+      "[slug]",
+      "[12]",
+      "#L42",
+      "data[1]",
+      "app/[12]",
+      "a.ts[0]",
+      "CacheLevel#L2",
+      "com.acme.CacheLevel#L2",
+      "a.ts#L0",
+      "Foo#Label",
+      "a.ts#L4x",
+      "a.ts#section",
+      "?l=5",
+      "draw on line",
+      "online 3",
+    ])
+      expect(parseLocationQuery(name)).toEqual({ text: name, line: null, col: null });
+  });
+
   it("accepts a location after the closing quote of a path", () => {
     expect(parseLocationQuery('"README.md":2:3')).toEqual({ text: "README.md", line: 1, col: 2 });
     expect(parseLocationQuery("'src/My File.ts'(12,5)")).toEqual({ text: "src/My File.ts", line: 11, col: 4 });

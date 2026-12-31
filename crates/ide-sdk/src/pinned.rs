@@ -140,9 +140,27 @@ pub(crate) fn goroot_in_install(dir: &Path) -> Option<PathBuf> {
     [dir.to_path_buf(), dir.join("go")].into_iter().find(|d| d.join("bin").join(crate::exe("go")).is_file())
 }
 
+/// The directory holding the pinned Gleam's `gleam`.
+pub(crate) fn pinned_gleam_dir(root: &Path) -> Option<PathBuf> {
+    let (dir, _) = pinned_install(root, Tool::Gleam)?;
+    gleam_dir_in_install(&dir)
+}
+
 /// The directory holding a Gleam install's `gleam`: the install itself (mise) or its `bin`.
 pub(crate) fn gleam_dir_in_install(dir: &Path) -> Option<PathBuf> {
     [dir.to_path_buf(), dir.join("bin")].into_iter().find(|d| d.join(crate::exe("gleam")).is_file())
+}
+
+/// The `bin` directory of an Erlang install, holding `erl`.
+pub(crate) fn erlang_dir_in_install(dir: &Path) -> Option<PathBuf> {
+    Some(dir.join("bin")).filter(|d| d.join(crate::exe("erl")).is_file())
+}
+
+/// The directory holding a rebar3 install's `rebar3` escript: the install itself (mise) or its
+/// `bin` (asdf), with `rebar3.cmd` next to it on Windows.
+pub(crate) fn rebar3_dir_in_install(dir: &Path) -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) { &["rebar3", "rebar3.cmd"] } else { &["rebar3"] };
+    [dir.to_path_buf(), dir.join("bin")].into_iter().find(|d| names.iter().any(|n| d.join(n).is_file()))
 }
 
 /// A JDK install's home: the install itself, or `Contents/Home` of a macOS bundle.
@@ -255,5 +273,41 @@ mod tests {
         assert!(dir("latest").is_some_and(|d| d.ends_with("gleam/1.19.2")));
         assert!(dir("1.11").is_some_and(|d| d.ends_with("1.11.1/bin")));
         assert_eq!(dir("2"), None);
+    }
+
+    #[test]
+    fn erlang_and_rebar3_pins_find_mise_and_asdf_installs() {
+        let toml = "[tools]\n\"core:erlang\" = \"27\"\n\"github:erlang/rebar3\" = \"3.24.0\"\n";
+        assert_eq!(mise_toml_entry(toml, Tool::Erlang).as_deref(), Some("27"));
+        assert_eq!(mise_toml_entry(toml, Tool::Rebar3).as_deref(), Some("3.24.0"));
+        let short = "[tools]\nerlang = '27.3.2'\nrebar = '3.24'\n";
+        assert_eq!(mise_toml_entry(short, Tool::Erlang).as_deref(), Some("27.3.2"));
+        assert_eq!(mise_toml_entry(short, Tool::Rebar3).as_deref(), Some("3.24"));
+        let asdf_pins = "erlang 27.3.2\nrebar 3.24.0\n";
+        assert_eq!(tool_versions_entry(asdf_pins, Tool::Erlang).as_deref(), Some("27.3.2"));
+        assert_eq!(tool_versions_entry(asdf_pins, Tool::Rebar3).as_deref(), Some("3.24.0"));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mise = Manager { name: version_managers::MISE, dir: tmp.path().join("mise") };
+        let asdf = Manager { name: version_managers::ASDF, dir: tmp.path().join("asdf") };
+        let erl = crate::exe("erl");
+        write(&mise.dir.join("installs/erlang/27.3.2/bin").join(&erl), "");
+        write(&mise.dir.join("installs/erlang/29.2/bin").join(&erl), "");
+        std::fs::create_dir_all(mise.dir.join("installs/erlang/28.0/bin")).unwrap();
+        write(&asdf.dir.join("installs/erlang/26.2.5/bin").join(&erl), "");
+        write(&mise.dir.join("installs/github-erlang-rebar3/3.24.0/rebar3"), "");
+        write(&mise.dir.join("installs/github-erlang-rebar3/3.28.1/rebar3"), "");
+        write(&asdf.dir.join("installs/rebar/3.22.1/bin/rebar3"), "");
+        let managers = [mise, asdf];
+        let erlang = |v: &str| install_for(&managers, Tool::Erlang, v).and_then(|(d, _)| erlang_dir_in_install(&d));
+        let rebar3 = |v: &str| install_for(&managers, Tool::Rebar3, v).and_then(|(d, _)| rebar3_dir_in_install(&d));
+        assert!(erlang("27.3.2").is_some_and(|d| d.ends_with("mise/installs/erlang/27.3.2/bin")));
+        assert!(erlang("26").is_some_and(|d| d.ends_with("asdf/installs/erlang/26.2.5/bin")));
+        assert!(erlang("latest").is_some_and(|d| d.ends_with("erlang/29.2/bin")));
+        assert_eq!(erlang("28"), None, "an install without erl");
+        assert!(rebar3("3.24").is_some_and(|d| d.ends_with("mise/installs/github-erlang-rebar3/3.24.0")));
+        assert!(rebar3("latest").is_some_and(|d| d.ends_with("github-erlang-rebar3/3.28.1")));
+        assert!(rebar3("3.22.1").is_some_and(|d| d.ends_with("asdf/installs/rebar/3.22.1/bin")));
+        assert_eq!(rebar3("4"), None);
     }
 }

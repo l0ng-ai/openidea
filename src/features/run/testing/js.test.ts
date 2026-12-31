@@ -159,6 +159,86 @@ AssertionError: expected 1 to be 2
     expect(failedTestPaths(v3)).toEqual([["app/(auth)/login.test.ts", "login", "x › y"]]);
   });
 
+  it("reads what Vitest prints after a test's duration", () => {
+    const v3 = results(` RUN  v3.2.4 /p
+
+ ❯ src/a.test.ts (8 tests | 1 failed | 1 skipped) 816ms 13 MB heap used
+   ✓ Cart > flaky 3ms (retry x1)
+   ✓ Cart > repeated 0ms (repeat x2)
+   ✓ Cart > both 2ms (retry x4) (repeat x1)
+   × Cart > always fails 1ms (retry x2)
+     → expected 1 to be 2 // Object.is equality
+   ✓ Cart > slow flaky  809ms (retry x1)
+   ✓ Cart > waits (retry x2) 0ms
+
+ FAIL  src/a.test.ts > Cart > always fails
+AssertionError: expected 1 to be 2 // Object.is equality
+`);
+    expect(v3.get("src/a.test.ts")?.durationMs).toBe(816);
+    for (const [name, durationMs] of [
+      ["flaky", 3],
+      ["repeated", 0],
+      ["both", 2],
+      ["slow flaky", 809],
+      ["waits (retry x2)", 0],
+    ] as const)
+      expect(at(v3, "src/a.test.ts", "Cart", name), name).toMatchObject({ own: "passed", durationMs });
+    expect(failedTestPaths(v3)).toEqual([["src/a.test.ts", "Cart", "always fails"]]);
+    expect(v3.counts()).toMatchObject({ failed: 1, passed: 5 });
+
+    const tree = results(` RUN  v5.0.5 /p
+
+ ❯ src/a.test.ts (8 tests | 1 failed | 1 skipped) 812ms
+   ❯ Cart (7)
+     ✓ flaky 3ms (retry x1)
+     × always fails 1ms (retry x2) 12 MB heap used
+     ↓ noted 0ms [a [b] c]
+   ✓ top flaky 0ms (retry x1)
+
+ FAIL  src/a.test.ts > Cart > always fails
+AssertionError: expected 1 to be 2 // Object.is equality
+`);
+    expect(at(tree, "src/a.test.ts", "Cart", "flaky")?.own).toBe("passed");
+    expect(at(tree, "src/a.test.ts", "Cart", "noted")?.own).toBe("skipped");
+    expect(at(tree, "src/a.test.ts", "top flaky")?.own).toBe("passed");
+    expect(failedTestPaths(tree)).toEqual([["src/a.test.ts", "Cart", "always fails"]]);
+    expect(tree.counts().failed).toBe(1);
+
+    const verbose = results(` RUN  v5.0.5 /p
+
+ ✓ src/a.test.ts > Cart > both 4ms (retry x2) (repeat x1) 12 MB heap used
+ ✓ src/a.test.ts > Cart > waits (retry x2) 0ms 11 MB heap used
+`);
+    expect(at(verbose, "src/a.test.ts", "Cart", "both")?.durationMs).toBe(4);
+    expect(at(verbose, "src/a.test.ts", "Cart", "waits (retry x2)")?.durationMs).toBe(0);
+  });
+
+  it("keeps titles that look like those notes", () => {
+    const names = (text: string) => results(text).roots[0]!.children.map((n) => n.name);
+    expect(
+      names(` RUN  v5.0.5 /p
+
+ ✓ src/a.test.ts > waits (retry x2) 0ms
+ ✓ src/a.test.ts > waits 5ms [fast] 1ms
+ ✓ src/a.test.ts > caps at 12 MB heap used 1ms 11 MB heap used
+ ↓ src/a.test.ts > waits 5ms [slow] 0ms [not today]
+ ↓ src/a.test.ts > parses [1, 2]
+ ↓ src/a.test.ts > waits 5ms (retry x2)
+`),
+    ).toEqual([
+      "waits (retry x2)",
+      "waits 5ms [fast]",
+      "caps at 12 MB heap used",
+      "waits 5ms [slow]",
+      "parses [1, 2]",
+      "waits 5ms (retry x2)",
+    ]);
+    // Neither Vitest 2 nor Jest prints a duration for a fast test, or retries.
+    expect(names(" RUN  v2.1.9 /p\n\n × src/a.test.ts > waits 5ms (retry x2)")).toEqual(["waits 5ms (retry x2)"]);
+    const jest = results("FAIL src/a.test.js\n  ✕ waits 5ms (retry x2)\n\n  ● waits 5ms (retry x2)\n");
+    expect(failedTestPaths(jest)).toEqual([["src/a.test.js", "waits 5ms (retry x2)"]]);
+  });
+
   it("gives a file that cannot be loaded its error", () => {
     const r = results(` RUN  v5.0.5 /p
 

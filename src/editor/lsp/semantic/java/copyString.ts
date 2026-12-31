@@ -54,9 +54,14 @@ function enclosing(node: SyntaxNode | null, test: (n: SyntaxNode) => boolean): S
 
 const isPlus = (state: EditorState, n: SyntaxNode) => n.name === "BinaryExpression" && operatorOf(state, n) === "+";
 
+function nextCodeSibling(node: SyntaxNode | null): SyntaxNode | null {
+  let next = node?.nextSibling ?? null;
+  while (next?.name === "BlockComment" || next?.name === "LineComment") next = next.nextSibling;
+  return next;
+}
+
 function operatorOf(state: EditorState, n: SyntaxNode): string | null {
-  const left = n.firstChild;
-  const op = left?.nextSibling;
+  const op = nextCodeSibling(n.firstChild);
   return op ? state.sliceDoc(op.from, op.to) : null;
 }
 
@@ -65,7 +70,16 @@ function concatenationAt(state: EditorState, at: SyntaxNode): SyntaxNode | null 
   let chain = enclosing(at, (n) => isPlus(state, n));
   if (!chain) return null;
   while (chain.parent && isPlus(state, chain.parent)) chain = chain.parent;
-  return operands(state, chain).some((o) => STRINGS.has(o.name)) ? chain : null;
+  return operands(state, chain).some((o) => STRINGS.has(unparenthesized(o).name)) ? chain : null;
+}
+
+function unparenthesized(node: SyntaxNode): SyntaxNode {
+  while (node.name === "ParenthesizedExpression") {
+    const inner = nextCodeSibling(node.firstChild);
+    if (!inner?.nextSibling) break;
+    node = inner;
+  }
+  return node;
 }
 
 function operands(state: EditorState, chain: SyntaxNode): SyntaxNode[] {
@@ -93,7 +107,8 @@ function concatenationText(state: EditorState, chain: SyntaxNode): string {
 }
 
 /** The value of a literal operand, or null when it isn't one. */
-function literalValue(state: EditorState, node: SyntaxNode): string | null {
+function literalValue(state: EditorState, operand: SyntaxNode): string | null {
+  const node = unparenthesized(operand);
   const text = state.sliceDoc(node.from, node.to);
   switch (node.name) {
     case "StringLiteral":
@@ -106,27 +121,31 @@ function literalValue(state: EditorState, node: SyntaxNode): string | null {
       return text;
     case "IntegerLiteral":
       return /^(0|[1-9][0-9]*)$/.test(text) ? text : null;
-    case "ParenthesizedExpression": {
-      const inner = node.firstChild?.nextSibling;
-      return inner && inner.nextSibling ? literalValue(state, inner) : null;
-    }
     default:
       return null;
   }
 }
 
-/** A text block's value: incidental indentation and trailing spaces removed, escapes interpreted. */
-export function textBlockValue(text: string): string | null {
+/** What `String.stripIndent` takes for white space: also the ideographic space, but no no-break space. */
+const SPACE = "[\\t\\v\\f\\x1c-\\x20\\u1680\\u2000-\\u2006\\u2008-\\u200a\\u2028\\u2029\\u205f\\u3000]";
+const LEADING_SPACE = new RegExp(`^${SPACE}*`);
+const TRAILING_SPACE = new RegExp(`${SPACE}+$`);
+
+/** A text block's lines as written, escapes included, without incidental indentation and trailing spaces. */
+export function textBlockLines(text: string): string[] | null {
   const open = /^"""[ \t\f]*(\r\n|\r|\n)/.exec(text);
   if (!open || !text.endsWith('"""') || text.length < open[0].length + 3) return null;
   const lines = text.slice(open[0].length, -3).split(/\r\n|\r|\n/);
-  const blank = (line: string) => /^[ \t\f]*$/.test(line);
+  const indentOf = (line: string) => LEADING_SPACE.exec(line)![0].length;
   const last = lines.length - 1;
-  const indent = Math.min(
-    ...lines.filter((line, i) => i === last || !blank(line)).map((line) => /^[ \t\f]*/.exec(line)![0].length),
-  );
-  const stripped = lines.map((line) => (blank(line) ? "" : line.slice(indent).replace(/[ \t\f]+$/, "")));
-  return unescape(stripped.join("\n"));
+  const indent = Math.min(...lines.filter((line, i) => i === last || indentOf(line) < line.length).map(indentOf));
+  return lines.map((line) => line.slice(indent).replace(TRAILING_SPACE, ""));
+}
+
+/** A text block's value: its lines with the escapes interpreted. */
+export function textBlockValue(text: string): string | null {
+  const lines = textBlockLines(text);
+  return lines && unescape(lines.join("\n"));
 }
 
 const ESCAPES: Record<string, string> = {

@@ -81,13 +81,13 @@ pub fn clear_window(window: &str) {
 }
 
 /// Show an OS toast when the setting is on and no OpenIDEA window is focused.
-pub fn show(app: &AppHandle, window: &str, title: String, body: String) {
+pub fn show(app: &AppHandle, window: &str, title: String, body: String, silent: bool) {
     let owner = crate::state::AppState::owner_window(window).to_owned();
     let app = app.clone();
-    let _ = app.clone().run_on_main_thread(move || deliver(&app, &owner, &title, &body));
+    let _ = app.clone().run_on_main_thread(move || deliver(&app, &owner, &title, &body, silent));
 }
 
-fn deliver(app: &AppHandle, window: &str, title: &str, body: &str) {
+fn deliver(app: &AppHandle, window: &str, title: &str, body: &str, silent: bool) {
     let Some(state) = app.try_state::<crate::state::AppState>() else { return };
     let settings = state.host.global_settings.effective();
     if !settings.notifications.system_notifications {
@@ -115,8 +115,10 @@ fn deliver(app: &AppHandle, window: &str, title: &str, body: &str) {
     STATE.put_target(id, window.to_owned());
 
     let mut builder = app.notification().builder().id(id).title(title).body(body);
-    if settings.notifications.sound {
-        builder = builder.sound("default");
+    if settings.notifications.sound && !silent {
+        // Windows: tauri-winrt-notification matches sound names case-sensitively
+        // ("Default" only); anything else is sent as `<audio silent="true"/>`.
+        builder = builder.sound(if cfg!(target_os = "windows") { "Default" } else { "default" });
     }
     if let Err(e) = builder.show() {
         tracing::debug!("system notification not shown: {e}");

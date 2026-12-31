@@ -4,7 +4,7 @@ import {
   fromNavigationHistory,
   isDismissed,
   recordLocation,
-  renameLocations,
+  dropLocations,
   type RecentLocation,
 } from "../common/locations";
 import { useI18n } from "@/platform/i18n";
@@ -89,7 +89,7 @@ describe("recent locations", () => {
   });
 
   it("drops removed files", () => {
-    expect(renameLocations([loc("/d/a", 1), loc("/e", 1)], "/d", null).map((l) => l.path)).toEqual(["/e"]);
+    expect(dropLocations([loc("/d/a", 1), loc("/e", 1)], ["/d"]).map((l) => l.path)).toEqual(["/e"]);
   });
 
   it("normalises editor navigation history entries", () => {
@@ -155,6 +155,31 @@ describe("recent files switcher", () => {
     expect(initialFileIndex(items, "/p/src/Main.kt", "")).toBe(1);
     expect(initialFileIndex(items, "/p/other", "")).toBe(0);
     expect(initialFileIndex(items, "/p/src/Main.kt", "m")).toBe(0);
+  });
+
+  it("rejects letters scattered over the folders of a path", () => {
+    const paths = [
+      "/p/scenes/game/scripts/action.gd",
+      "/p/scenes/game/scripts/actions/produce_unit_action.gd",
+      "/p/scenes/game/game.gd",
+      "/p/scenes/map/map.gd",
+    ];
+    const names = (query: string) => filterRecentFiles(paths, query, { root: "/p" }).map((f) => f.name);
+    expect(names("game.gd")).toEqual(["game.gd"]);
+    expect(names("map.gd")).toEqual(["map.gd"]);
+    expect(names("scenes/map")).toEqual(["map.gd"]);
+  });
+
+  it("selects the best name match and keeps the recency order", () => {
+    const paths = ["/p/game/notes.md", "/p/src/game.ts.bak", "/p/src/game.ts", "/p/lib/game.ts"];
+    const items = filterRecentFiles(paths, "game.ts", { root: "/p" });
+    expect(items.map((f) => f.rel)).toEqual(["src/game.ts.bak", "src/game.ts", "lib/game.ts"]);
+    expect(initialFileIndex(items, "/p/src/game.ts.bak", "game.ts")).toBe(1);
+    // A path-only match is listed but any name match is preferred.
+    const mixed = filterRecentFiles(paths, "game", { root: "/p" });
+    expect(mixed.map((f) => f.rel)[0]).toBe("game/notes.md");
+    expect(initialFileIndex(mixed, null, "game")).toBe(2);
+    expect(initialFileIndex(filterRecentFiles(paths, "lib/game", { root: "/p" }), null, "lib/game")).toBe(0);
   });
 
   it("lists only open files in the switcher, most recent first", () => {

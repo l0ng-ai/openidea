@@ -1,6 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentEntry, AgentTask, SessionObservabilityReport, WorkspaceObservabilityReport } from "@/bindings";
+import type {
+  AgentEntry,
+  AgentTask,
+  ObservabilityScope,
+  SessionObservabilityReport,
+  WorkspaceObservabilityReport,
+} from "@/bindings";
 import { closeSettings, openSettings, useSettingsDialog } from "@/features/settings/model/staging";
 import { maybeEditorService, provideEditorService, type EditorService } from "@/workbench/contributions";
 import { OBSERVABILITY_KEY, OBSERVABILITY_KIND } from "./model";
@@ -275,6 +281,35 @@ describe("observabilityModel", () => {
 });
 
 describe("SessionUsageInspector & WorkspaceObservabilityEditor", () => {
+  it("shows the tokens of the whole session, of a turn, and what is missing", async () => {
+    const user = sampleEntries[0]! as Extract<AgentEntry, { type: "user" }>;
+    const entries: AgentEntry[] = [
+      ...sampleEntries,
+      { ...user, turnTokens: { input: 1_250_000, cached: 1_000_000, output: 2_500 } },
+      { ...user, turnTokens: null },
+      { ...user, turnTokens: null, doneMs: null },
+    ];
+    const kpis = async (scope: ObservabilityScope) => {
+      const report = deriveLocalSessionReport({ ...sampleTask, status: "running" }, entries, scope);
+      const backend: ObservabilityBackend = {
+        sessionReport: vi.fn().mockResolvedValue({ ...report, scope: { kind: "session" } }),
+        workspaceReport: vi.fn(),
+        exportOtel: vi.fn(),
+      };
+      render(<SessionUsageInspector task={sampleTask} entries={entries} entriesRevision={1} backend={backend} />);
+      const text = (await screen.findByTestId("usage-kpi-strip")).textContent;
+      cleanup();
+      return text;
+    };
+    // Three finished turns, one of them without counts, and a running one.
+    const session = await kpis({ kind: "session" });
+    expect(session).toContain("Total Tokens1.3Min 1.3M · cached 1M · out 4kTurns without counts: 1");
+    const second = await kpis({ kind: "turn", turn: 2 });
+    expect(second).toContain("Total Tokens1.3Min 1.3M · cached 1M · out 2.5k");
+    expect(second).not.toContain("without counts");
+    expect(await kpis({ kind: "turn", turn: 3 })).toContain("Total TokensUnavailableNo token counts reported");
+  });
+
   it("renders all 4 facets, provenance separation, and trace waterfall", async () => {
     const report: SessionObservabilityReport = deriveLocalSessionReport(sampleTask, sampleEntries, { kind: "session" });
     const backend: ObservabilityBackend = {

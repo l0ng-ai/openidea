@@ -23,7 +23,7 @@ vi.mock("@/workbench/messages", async (original) => ({
 }));
 import type { DockerContainer, DockerImage, DockerVolume } from "@/platform/ipc";
 import type { DockerTarget } from "./model";
-import { canRemoveAll, removeAll } from "./ops";
+import { canRemoveAll, remove, removeAll } from "./ops";
 import { useServices } from "./store";
 
 const ok = <T>(data: T) => ({ status: "ok" as const, data });
@@ -52,8 +52,22 @@ beforeEach(() => {
   useServices.setState({ settings: { connections: [box], registries: [] } as never, conns: {}, task: null });
 });
 
+describe("Delete… on one image", () => {
+  it("removes the selected tag, not the image under every tag", async () => {
+    ask.confirmChecked.mockResolvedValue({ checked: true });
+    await remove(image("i1", "a"));
+    expect(backend.remove.mock.calls[0]!.slice(1)).toEqual(["image", ["app:a"], true]);
+  });
+
+  it("removes an untagged image by id", async () => {
+    ask.confirmChecked.mockResolvedValue({ checked: false });
+    await remove(image("i2", "<none>"));
+    expect(backend.remove.mock.calls[0]!.slice(1)).toEqual(["image", ["i2"], false]);
+  });
+});
+
 describe("Delete… on several selected Docker objects", () => {
-  it("asks once and removes the images in one call", async () => {
+  it("asks once and removes the selected tags in one call", async () => {
     ask.confirmChecked.mockResolvedValue({ checked: false });
     await removeAll([image("i1", "a"), image("i2", "b"), image("i3", "c")]);
 
@@ -64,22 +78,22 @@ describe("Delete… on several selected Docker objects", () => {
       checkbox: expect.any(String),
     });
     expect(backend.remove).toHaveBeenCalledTimes(1);
-    expect(backend.remove.mock.calls[0]!.slice(1)).toEqual(["image", ["i1", "i2", "i3"], false]);
+    expect(backend.remove.mock.calls[0]!.slice(1)).toEqual(["image", ["app:a", "app:b", "app:c"], false]);
   });
 
   it("forces the images when asked, and removes nothing when cancelled", async () => {
     ask.confirmChecked.mockResolvedValueOnce({ checked: true }).mockResolvedValueOnce(null);
     await removeAll([image("i1", "a"), image("i2", "b")]);
-    expect(backend.remove.mock.calls[0]!.slice(1)).toEqual(["image", ["i1", "i2"], true]);
+    expect(backend.remove.mock.calls[0]!.slice(1)).toEqual(["image", ["app:a", "app:b"], true]);
 
     await removeAll([image("i1", "a"), image("i2", "b")]);
     expect(backend.remove).toHaveBeenCalledTimes(1);
   });
 
-  it("removes one image id once when several of its tags are selected", async () => {
+  it("removes each selected tag of one image, and an untagged image by id", async () => {
     ask.confirmChecked.mockResolvedValue({ checked: false });
-    await removeAll([image("i1", "a"), image("i1", "b")]);
-    expect(backend.remove.mock.calls[0]!.slice(1)).toEqual(["image", ["i1"], false]);
+    await removeAll([image("i1", "a"), image("i1", "b"), image("i2", "<none>")]);
+    expect(backend.remove.mock.calls[0]!.slice(1)).toEqual(["image", ["app:a", "app:b", "i2"], false]);
   });
 
   it("removes mixed kinds per kind, containers first, stopping running ones", async () => {
@@ -92,7 +106,7 @@ describe("Delete… on several selected Docker objects", () => {
     });
     expect(backend.remove.mock.calls.map((c) => c.slice(1))).toEqual([
       ["container", ["c1", "c2"], true],
-      ["image", ["i1"], false],
+      ["image", ["app:a"], false],
       ["volume", ["data"], false],
     ]);
   });

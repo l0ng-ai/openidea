@@ -29,6 +29,7 @@ function attr(attrs: string, name: string): string | null {
 export function mapperSql(doc: string): EmbeddedSql {
   const out = doc.replace(/[^\n]/g, " ").split("");
   const segments: EmbeddedSql["segments"] = [];
+  const parameters: NonNullable<EmbeddedSql["parameters"]> = [];
   const statements: NonNullable<EmbeddedSql["statements"]> = [];
   let statementFrom = 0;
   /** Writes `what` at `at`, as far as `room` characters allow. */
@@ -46,7 +47,10 @@ export function mapperSql(doc: string): EmbeddedSql {
       const start = from + m.index;
       for (let i = at; i < start; i++) out[i] = doc[i]!;
       if (m[1]) put(start, ENTITIES[m[1]]!, m[0].length);
-      else put(start, "?", m[0].length);
+      else {
+        put(start, "?", m[0].length);
+        parameters.push({ from: start, to: start + m[0].length, closed: m[0].endsWith("}") });
+      }
       at = start + m[0].length;
     }
     for (let i = at; i < to; i++) out[i] = doc[i]!;
@@ -146,5 +150,5 @@ export function mapperSql(doc: string): EmbeddedSql {
     if (out[i] === ",") out[i] = " ";
   }
   if (statement) statements.push({ from: statementFrom, to: doc.length });
-  return { text: out.join(""), segments, statements };
+  return { text: out.join(""), segments, statements, parameters };
 }

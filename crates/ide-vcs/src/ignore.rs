@@ -461,7 +461,7 @@ fn replace_if_unchanged(file: &Path, before: Option<Snapshot>, temp: tempfile::N
     if snapshot(file)? != before {
         return Err(IdeError::invalid("Ignore file changed while preparing the update; retry"));
     }
-    temp.persist(file).map_err(|e| IdeError::from(e.error))?;
+    ide_core::replace::persist(temp, file)?;
     Ok(())
 }
 

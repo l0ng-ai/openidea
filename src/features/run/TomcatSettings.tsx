@@ -9,6 +9,7 @@ import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { choosePath } from "@/platform/choosePath";
 import { Button, Checkbox, Dialog, Icon, IconButton, Input, Menu, Select, Tabs, T, type MenuItem } from "@/ui";
 import { useTx } from "@/platform/i18n";
+import { formatBinding } from "@/platform/keymap";
 import { BeforeLaunchTasks } from "./BeforeLaunchTasks";
 import {
   TOMCAT_BUILD_TASK,
@@ -17,6 +18,7 @@ import {
   withTomcatDeployments,
   type TomcatDeployment,
 } from "./tomcat";
+import { enhancedRedefinitionField } from "./jvmTypes";
 import styles from "./Run.module.css";
 
 const NO_CONFIGS: readonly RunConfig[] = [];
@@ -480,7 +482,7 @@ export function TomcatSettings({
                   icon="expand-all"
                   size="small"
                   iconSize={13}
-                  title="Expand (⇧⏎)"
+                  title={tx`Expand (${formatBinding("Shift+Enter")})`}
                   className={styles.tomcatInlineIconBtn}
                   onClick={() => setVmDialogOpen(true)}
                 />
@@ -570,6 +572,17 @@ export function TomcatSettings({
                   items={jreMenuItems}
                   placement="bottom-end"
                   onClose={() => setJreMenuOpen(false)}
+                />
+              </div>
+            </div>
+
+            <div className={styles.tomcatFormRow}>
+              <span />
+              <div title={tx(enhancedRedefinitionField.hint)}>
+                <Checkbox
+                  checked={config.params?.enhancedClassRedefinition === "true"}
+                  onChange={(on) => setParams({ enhancedClassRedefinition: on ? "true" : "" })}
+                  label={enhancedRedefinitionField.label}
                 />
               </div>
             </div>
@@ -800,7 +813,7 @@ export function TomcatSettings({
                     icon="folder-open"
                     size="small"
                     iconSize={13}
-                    title="Browse… (⇧⏎)"
+                    title={tx`Browse… (${formatBinding("Shift+Enter")})`}
                     disabled={config.outputFile === null || config.outputFile === undefined}
                     className={styles.tomcatInlineIconBtn}
                     onClick={() =>
@@ -1579,7 +1592,7 @@ function AddTomcatServerDialog({
               icon="folder-open"
               size="small"
               iconSize={13}
-              title="Browse… (⇧⏎)"
+              title={tx`Browse… (${formatBinding("Shift+Enter")})`}
               className={styles.tomcatInlineIconBtn}
               onClick={() => {
                 if (isTauri()) {
@@ -1629,7 +1642,7 @@ function AddTomcatServerDialog({
               icon="folder-open"
               size="small"
               iconSize={13}
-              title="Browse… (⇧⏎)"
+              title={tx`Browse… (${formatBinding("Shift+Enter")})`}
               className={styles.tomcatInlineIconBtn}
               onClick={() => {
                 if (isTauri()) {

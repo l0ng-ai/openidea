@@ -1,6 +1,6 @@
 /**
- * Java names in Spring bean XML and `web.xml`, as in IntelliJ IDEA: every segment of
- * `<bean class="com.acme.Outer$Inner">` or `<servlet-class>` is a reference. A type segment
+ * Java names in the XML files of Java frameworks (Spring, `web.xml`, logback, JPA…), as in IntelliJ
+ * IDEA: every segment of `<bean class="com.acme.Outer$Inner">` or `<servlet-class>` is a reference. A type segment
  * opens its class, found by either Java server's workspace symbols; a package segment selects
  * the package's folder in the Project view, with a chooser when several source roots have it.
  */
@@ -14,7 +14,6 @@ import {
   type ContributedDefinition,
 } from "@/editor/api";
 import { inJavaPackage, symbols } from "@/editor/lsp/docLinks/symbols";
-import { showHint } from "@/editor/lsp/hint";
 import { projectSourceRoots } from "@/editor/lsp/javaPackageNavigation";
 import { dedupeLocations, locationItems, navigateTo } from "@/editor/lsp/navigation";
 import { caretAnchor, openPopup } from "@/editor/lsp/popupStore";
@@ -116,18 +115,28 @@ export function activate(): () => void {
       const definition: ContributedDefinition = async (view, pos, superseded) => {
         const segment = javaSegmentAt(view.state, pos, ensureSyntaxTree(view.state, pos, 50) ?? syntaxTree(view.state));
         if (!segment) return false;
-        if (segment.type) {
-          const targets = await findClasses(segment.name);
-          if (superseded?.()) return true;
-          if (targets.length) await openClass(view, pos, targets, superseded);
-          else showHint(view, tx`Cannot find declaration to go to`);
-          return true;
+        for (const type of segment.guessed ? [segment.type, !segment.type] : [segment.type]) {
+          // oxlint-disable no-await-in-loop -- the other reading only when the first finds nothing
+          if (type) {
+            const targets = await findClasses(segment.name);
+            if (superseded?.()) return true;
+            if (targets.length) {
+              await openClass(view, pos, targets, superseded);
+              return true;
+            }
+          } else {
+            const dirs = await packageDirs(ctx.path, segment);
+            if (superseded?.()) return true;
+            if (dirs.length) {
+              selectPackage(view, pos, dirs);
+              return true;
+            }
+          }
+          // oxlint-enable no-await-in-loop
         }
-        const dirs = await packageDirs(ctx.path, segment);
-        if (superseded?.()) return true;
-        if (dirs.length) selectPackage(view, pos, dirs);
-        else showHint(view, tx`Cannot find declaration to go to`);
-        return true;
+        // Decline the position: plugins, LSP and links after this provider may resolve it; the
+        // gesture's final hint still appears when nobody does.
+        return false;
       };
       definition.referenceAt = (state, pos) => javaSegmentAt(state, pos);
       definition.canHandle = (state, pos) => javaSegmentAt(state, pos) !== null;

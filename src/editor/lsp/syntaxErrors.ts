@@ -11,15 +11,15 @@ import { structure } from "@/editor/structure";
 import { tx } from "@/platform/i18n";
 import { SYNTAX_ERRORS_PRODUCER } from "@/platform/inspections";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
-import { setFileDiagnostics } from "./diagnostics";
+import { holdFileDiagnostics, setFileDiagnostics } from "./diagnostics";
 import { docOf } from "./lsp";
 import { rangeToOffsets } from "./positions";
 
 const INSPECT_DELAY = 500;
 /**
- * Dialects the grammar doesn't follow: the database support checks SQL, and Django, Jinja and Razor
- * templates borrow the HTML grammar, which reads `{% if a > b %}` or `@if (a > b) { … }` as broken
- * markup. The Objective-C grammar misreads Apple's macros (`NS_ASSUME_NONNULL_BEGIN`, `typedef
+ * Dialects the grammar doesn't follow: the database support checks SQL, and Django, Jinja, Go and
+ * Razor templates borrow the HTML grammar, which reads `{% if a > b %}` or `@if (a > b) { … }` as
+ * broken markup. The Objective-C grammar misreads Apple's macros (`NS_ASSUME_NONNULL_BEGIN`, `typedef
  * NS_ENUM(...)`) and, for Objective-C++, all C++.
  */
 const SKIPPED = new Set([
@@ -27,6 +27,7 @@ const SKIPPED = new Set([
   "plaintext",
   "django-html",
   "jinja-html",
+  "gohtml",
   "razor",
   "helm-template",
   "objective-c",
@@ -108,6 +109,7 @@ export function syntaxErrorsExtension(): Extension {
   return ViewPlugin.define((view: EditorView) => {
     const doc = docOf(view);
     if (!doc || doc.virtual || SKIPPED.has(doc.language) || !isTauri()) return {};
+    const release = holdFileDiagnostics(doc.path, SYNTAX_ERRORS_PRODUCER);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let seq = 0;
     const run = async () => {
@@ -141,7 +143,7 @@ export function syntaxErrorsExtension(): Extension {
         clearTimeout(timer);
         listeners.delete(schedule);
         seq++;
-        setFileDiagnostics(doc.path, SYNTAX_ERRORS_PRODUCER, []);
+        release();
       },
     };
   });

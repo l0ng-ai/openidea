@@ -9,7 +9,7 @@ export function AgentFontZoomIndicator({ indicator }: { indicator: AgentFontZoom
       label="Agent font size"
       size={indicator.size}
       offset={indicator.offset}
-      settingsPage="agents.chat"
+      settingsPage="agents.chat#font"
       settingsTitle="Open Agent Settings"
       onReset={indicator.reset}
       onEscape={indicator.escape}

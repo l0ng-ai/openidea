@@ -13,12 +13,14 @@ import {
   gradleTaskConfig,
   gradleProjectForKey,
   mavenGoalConfig,
+  MAVEN_COMMAND,
   parseGoalLine,
   parseTaskLine,
   taskCompletions,
 } from "./model";
 import { pushHistory, readHistory, runConfig, useBuild } from "./store";
 
+/** Commands Run Anything and the terminal take over; `mvnd` is left to the shell, which starts the daemon itself. */
 const COMMANDS: Record<BuildTool, RegExp> = {
   maven: /^(\.[/\\])?mvnw?(\.cmd)?(\s|$)/i,
   gradle: /^(\.[/\\])?gradlew?(\.bat)?(\s|$)/i,
@@ -102,7 +104,7 @@ export function executeBuildLine(tool: BuildTool, text: string, projectKey?: str
   const config = buildLineConfig(tool, text, { key: projectKey });
   if (!config) return false;
   runConfig(config, "run", tool === "maven");
-  pushHistory(tool, text.replace(COMMANDS[tool], "").trim());
+  pushHistory(tool, text.replace(tool === "maven" ? MAVEN_COMMAND : COMMANDS.gradle, "").trim());
   return true;
 }
 

@@ -11,13 +11,17 @@ OpenIDEA 以两种方式使用容器：
 
 查看、启动、停止和检查容器、镜像以及 Compose 服务，请用[服务](/zh/guide/services)工具窗口。
 
+只安装 Podman 也能使用开发容器、Docker 运行目标和容器中的解释器。
+两者都已安装时优先使用 Docker，也可以[设置 `OPENIDEA_DOCKER`](/zh/guide/services) 指定可执行文件。
+如果 Podman 无法解析镜像短名称，请使用完整名称，例如 `docker.io/library/python:3.12-alpine`。
+
 ## 开发容器
 
 ### 前提条件
 
-- 本机已安装 Docker，且当前 Docker 上下文的守护进程运行在本机。项目文件夹要绑定挂载进容器，所以其他机器上的守护进程不行。
-- Dev Containers CLI（`devcontainer`）。可以在**设置 › 语言和框架 › 语言服务器**中安装 **Dev Containers CLI**（需要 Node.js），
-  也可以自己把 `devcontainer` 放到 `PATH` 中。
+- 本机有可绑定挂载项目文件夹的 Docker 或 Podman 引擎。如果使用 Podman 虚拟机，请先启动它。
+- Dev Containers CLI（`devcontainer`）。选择**在容器中重新打开**时，IDE 会提示安装缺少的 CLI，必要时还会提示下载仅供 IDE 工具使用的 Node.js。也可以自己把 `devcontainer` 放到 `PATH` 中。
+  在 Linux 或 macOS 上不想安装 Node.js 时，可以在**设置 › 语言和框架 › 语言服务器**中安装 **Dev Containers CLI (Rust)**（[devcontainer-rs](https://github.com/jooh/devcontainer-rs)）。只有官方 CLI 或它需要的 Node.js 缺失时，IDE 才会使用它。
 - 项目文件夹中有 `.devcontainer/devcontainer.json`、`.devcontainer.json` 或 `.devcontainer/<名称>/devcontainer.json`。
 - 项目必须已受信任：构建容器会执行项目自带的命令（`initializeCommand`、Dockerfile 构建）。
 - 容器为 x86_64 或 aarch64 上的 Linux。
@@ -36,6 +40,15 @@ OpenIDEA 会运行 `devcontainer up` 来构建或启动容器，然后在其中�
 该项目也会出现在欢迎页的最近项目列表中。
 
 欢迎页的对话框会直接显示连接错误。在本地项目中，**在容器中重新打开**操作会通过通知报告失败。如果有 CLI 日志，错误消息会附上日志末尾的内容。
+
+### 配置发生更改时
+
+`devcontainer up` 会原样启动已有的容器。如果在 OpenIDEA 构建容器之后，`devcontainer.json`、其 Dockerfile 或 Compose 文件发生了更改（例如编辑、拉取或切换分支），在容器中打开项目时会先列出已更改的文件：
+
+- **重新构建**：删除该容器并构建新容器。项目文件夹和卷会保留，容器中的其他文件会丢失。
+- **打开现有容器**：打开旧容器，下次打开时会再次询问。
+
+对于 `devcontainer.json`，注释、属性顺序，以及 `remoteEnv`、`forwardPorts` 等无需重新构建的属性不算更改。`postStartCommand` 和 `postAttachCommand` 也不算更改，但 CLI 会按创建容器时的内容运行它们，要使用新命令需重新构建容器。对于由早期版本或其他工具构建的容器，OpenIDEA 不会询问；也不会检查本地 features、Dockerfile 复制的文件，以及 Compose 文件引用的文件（`include`、`extends`、`env_file`、`.env`）。
 
 ### `devcontainer.json` 中哪些内容生效
 
@@ -89,3 +102,7 @@ OpenIDEA 安装的语言服务器和调试器会装进容器，位于容器用�
 容器类目标也可以作为项目的 Python 解释器，让编辑器识别镜像中安装的软件包，见 [Python](/zh/languages/python#以-docker-或-compose-运行目标作为解释器)。
 
 运行目标的整体说明（包括 SSH 目标）见[运行配置](/zh/guide/run)。
+
+### 在容器中构建 CMake
+
+**Docker** 工具链（见[工具链](/zh/languages/cpp#docker-工具链)）会在镜像的容器中完成 CMake 配置、构建、测试和运行，项目以自身路径挂载。这不需要运行目标：配置自身的命令会被改写到该镜像的容器中执行，因此配置、构建、CTest 和运行配置都在容器里进行。

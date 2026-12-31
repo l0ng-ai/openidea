@@ -3,8 +3,12 @@
 
 use crate::adapter::AdapterSpec;
 use crate::connection::{Connection, DapError, Incoming};
+use crate::exception_classes::Unsupported;
 use crate::kotlin_lsp;
-use crate::{Breakpoint, BreakpointState, DataBreakpoint, DebugManager, FunctionBreakpoint, SessionOwner};
+use crate::{
+    Breakpoint, BreakpointState, DataBreakpoint, DebugManager, ExceptionClassBreakpoint, FunctionBreakpoint,
+    SessionOwner,
+};
 use ide_core::event::DebugEvent;
 #[cfg(unix)]
 use ide_core::process::process_tree;
@@ -44,6 +48,8 @@ pub(crate) struct Session {
     pub port: Option<u16>,
     pub caps: Mutex<Value>,
     pub adapter_process: Mutex<Option<Child>>,
+    /// The administrator helper running the adapter and its program (elevated sessions).
+    pub elevated: Mutex<Option<Arc<ide_core::elevated::ElevatedProcess>>>,
     /// Processes started for `runInTerminal`.
     pub debuggees: Mutex<Vec<Child>>,
     /// The terminal a `runInTerminal` program runs in: typed input goes to it.
@@ -96,6 +102,11 @@ pub(crate) struct Session {
     pub pending_restore: Mutex<PendingRestore>,
     /// Adapter breakpoint id → (file, index in the stored list).
     pub breakpoint_ids: Mutex<HashMap<i64, (PathBuf, usize)>>,
+    /// Adapter breakpoint id, index in the stored list and name of each method breakpoint.
+    /// java-debug gives overloads (the same name) one id.
+    function_ids: Mutex<Vec<(i64, usize, String)>>,
+    /// The same for field watchpoints, with their data id.
+    data_ids: Mutex<Vec<(i64, usize, String)>>,
     /// Resolved path → the path as the IDE knows it, for adapters given resolved paths.
     resolved_paths: Mutex<HashMap<PathBuf, PathBuf>>,
     progress: Mutex<HashMap<String, TaskId>>,
@@ -131,7 +142,11 @@ pub(crate) struct Session {
     /// The run whose JVM this session attached to (Debug of a build tool's run, Attach to
     /// Process on a run): that run's thread dumps go through this session.
     pub run: Option<RunId>,
+    /// Delve's `core` mode: the session shows a crashed program's memory, nothing runs.
+    pub core_dump: bool,
     pub stream_tracer: parking_lot::Mutex<Option<Arc<dyn ide_jvm_inspect::StreamTracer>>>,
+    pub(crate) class_redefiner: parking_lot::Mutex<Option<Arc<dyn ide_jvm_inspect::ClassRedefiner>>>,
+    pub(crate) hot_swap: Arc<tokio::sync::Mutex<crate::hot_swap::HotSwap>>,
     /// Given at start: the class breakpoints must be armed before `configurationDone`.
     pub(crate) exception_classes: Option<Arc<dyn ide_jvm_inspect::ExceptionClassBreakpoints>>,
     /// A notebook kernel's session: the prefix of its notebook's cell URIs (`…/a.ipynb#`).
@@ -139,6 +154,10 @@ pub(crate) struct Session {
     /// Held from `setExceptionBreakpoints`, which drops the class breakpoints, until they are
     /// armed again, so that the last list armed is the manager's.
     pub(crate) exception_turn: tokio::sync::Mutex<()>,
+    /// The startup's exception breakpoints are out: a later list needs a request of its own.
+    pub(crate) exceptions_sent: AtomicBool,
+    /// What the Debug console has said about exception breakpoints on a class.
+    pub(crate) exception_notes: Mutex<Vec<(Unsupported, ExceptionClassBreakpoint)>>,
     pub(crate) stream_trace: parking_lot::Mutex<Option<crate::stream_trace::ActiveTrace>>,
     /// The last trace that finished, until the stop its records were read in ends.
     pub(crate) stream_trace_done: parking_lot::Mutex<Option<crate::stream_trace::DoneTrace>>,
@@ -333,6 +352,7 @@ impl Session {
         spec: AdapterSpec,
         port: Option<u16>,
         child: Option<Child>,
+        elevated: Option<Arc<ide_core::elevated::ElevatedProcess>>,
     ) -> Self {
         // Before `child` moves into the session: the adapter is the root of the job, so
         // everything it starts (java-debug's JVM) is in there by inheritance.
@@ -350,6 +370,7 @@ impl Session {
             port,
             caps: Mutex::new(Value::Null),
             adapter_process: Mutex::new(child),
+            elevated: Mutex::new(elevated),
             debuggees: Mutex::new(Vec::new()),
             program: Mutex::new(None),
             #[cfg(windows)]
@@ -377,6 +398,8 @@ impl Session {
             stop_tree: Mutex::new(None),
             pending_restore: Mutex::default(),
             breakpoint_ids: Mutex::new(HashMap::new()),
+            function_ids: Mutex::default(),
+            data_ids: Mutex::default(),
             resolved_paths: Mutex::new(HashMap::new()),
             progress: Mutex::new(HashMap::new()),
             jdwp_link: parking_lot::Mutex::new(None),
@@ -393,10 +416,15 @@ impl Session {
             dotnet: Mutex::default(),
             jvm_memory: tokio::sync::Mutex::default(),
             run: None,
+            core_dump: false,
             stream_tracer: parking_lot::Mutex::new(None),
+            class_redefiner: parking_lot::Mutex::new(None),
+            hot_swap: Arc::default(),
             exception_classes: None,
             notebook_cells: None,
             exception_turn: tokio::sync::Mutex::default(),
+            exceptions_sent: AtomicBool::new(false),
+            exception_notes: Mutex::default(),
             stream_trace: parking_lot::Mutex::new(None),
             stream_trace_done: parking_lot::Mutex::new(None),
             quirks: kotlin_lsp::Quirks::default(),
@@ -495,8 +523,11 @@ impl Session {
     /// Sends the breakpoints of one file (disabled ones omitted, plus an optional
     /// temporary line) and returns verification states aligned with `breakpoints`.
     /// Whether this session gets the breakpoints of `path`: a notebook cell's go only to the
-    /// session of that notebook's kernel, which knows the cell's code.
+    /// session of that notebook's kernel, which knows the cell's code. A core dump gets none.
     pub(crate) fn takes(&self, path: &Path) -> bool {
+        if self.core_dump {
+            return false;
+        }
         let path = path.to_string_lossy();
         !path.starts_with(crate::NOTEBOOK_CELL_SCHEME)
             || self.notebook_cells.as_deref().is_some_and(|cells| path.starts_with(cells))
@@ -522,6 +553,9 @@ impl Session {
                 }
                 if let Some(m) = b.log_message.as_deref().filter(|m| !m.is_empty()) {
                     v["logMessage"] = m.into();
+                }
+                if b.suspend_thread {
+                    v["suspendPolicy"] = "thread".into();
                 }
                 v
             })
@@ -587,6 +621,7 @@ impl Session {
             .conn
             .request_timeout("setFunctionBreakpoints", json!({ "breakpoints": sent }), Duration::from_secs(10))
             .await?;
+        *self.function_ids.lock() = returned_ids(&body, enabled.iter().map(|&i| (i, &list[i].name)));
         Ok(align_states(list.iter().map(|b| b.enabled), &enabled, &body))
     }
 
@@ -609,6 +644,7 @@ impl Session {
             .conn
             .request_timeout("setDataBreakpoints", json!({ "breakpoints": sent }), Duration::from_secs(10))
             .await?;
+        *self.data_ids.lock() = returned_ids(&body, enabled.iter().map(|&i| (i, &list[i].data_id)));
         Ok(align_states(list.iter().map(|b| b.enabled), &enabled, &body))
     }
 
@@ -644,6 +680,9 @@ impl Session {
             }
             let _ = c.start_kill();
         }
+        if let Some(elevated) = self.elevated.lock().take() {
+            elevated.kill();
+        }
         for mut c in std::mem::take(&mut *self.debuggees.lock()) {
             let _ = c.start_kill();
         }
@@ -661,6 +700,9 @@ pub(crate) const DEBUGGEE_EXIT_WAIT: Duration = Duration::from_secs(10);
 const DEBUGGEE_KILL_WAIT: Duration = Duration::from_secs(5);
 
 pub(crate) async fn remember_debuggee(s: &Arc<Session>) {
+    if s.elevated.lock().is_some() {
+        return;
+    }
     #[cfg(windows)]
     {
         let Ok(pid) = u32::try_from(s.debuggee_pid.load(Ordering::Acquire)) else { return };
@@ -680,6 +722,21 @@ pub(crate) async fn remember_debuggee(s: &Arc<Session>) {
 /// tree, because the reported pid may die before its program does.
 pub(crate) async fn signal_debuggee(s: &Arc<Session>, force: bool) {
     if s.request != "launch" {
+        return;
+    }
+    if let Some(elevated) = s.elevated.lock().clone() {
+        #[cfg(unix)]
+        if force {
+            elevated.kill();
+        } else {
+            elevated.terminate();
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = force;
+            elevated.kill();
+        }
+        s.stop_exit_code.store(if force { 1 } else { 143 }, Ordering::Release);
         return;
     }
     #[cfg(not(windows))]
@@ -722,9 +779,10 @@ pub(crate) async fn signal_debuggee(s: &Arc<Session>, force: bool) {
     }
     #[cfg(windows)]
     {
-        // Console programs have no external graceful signal; the adapter gets its chance
-        // first. The job ends the program and everything it started, members included
-        // that the captured tree never saw.
+        // The graceful path (`windows_console::interrupt`) has already asked the program
+        // itself to exit; a forced stop has no external signal left, so the job ends the
+        // program and everything it started, members included that the captured tree
+        // never saw.
         if force {
             s.stop_exit_code.store(1, Ordering::Release);
             if let Some(job) = s.job.lock().as_ref() {
@@ -774,6 +832,9 @@ fn launch_groups(s: &Session) -> Vec<libc::pid_t> {
 /// otherwise the session's job (the adapter and everything it started).
 #[cfg(windows)]
 fn launch_running(s: &Arc<Session>) -> bool {
+    if let Some(elevated) = s.elevated.lock().as_ref() {
+        return elevated.try_exit_code().is_none();
+    }
     if let Some(tree) = s.stop_tree.lock().as_ref() {
         tree.is_running()
     } else {
@@ -816,6 +877,25 @@ pub(crate) async fn wait_for_debuggee(s: &Arc<Session>, terminate: bool) {
     {
         use std::time::Instant;
         remember_debuggee(s).await;
+        // A console program can run its signal handlers if asked nicely first: send
+        // Ctrl+C the way Run does (`windows_console::interrupt`), and the loop below
+        // forces the job only when the program ignores it or the wait runs out. A program
+        // suspended at a breakpoint cannot handle the interrupt, so it keeps the old
+        // behaviour: the force below ends it.
+        if !s.suspended.get()
+            && let Ok(pid) = u32::try_from(pid)
+            && pid > 0
+        {
+            // `interrupt` spawns a helper process and waits for it: run that wait off the
+            // async threads, taking the job lock inside the blocking task.
+            let session = s.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(job) = session.job.lock().as_ref() {
+                    let _ = ide_run::interrupt(job, pid);
+                }
+            })
+            .await;
+        }
         let deadline = Instant::now() + DEBUGGEE_EXIT_WAIT;
         let mut killed: Option<Instant> = None;
         // The captured tree is the oracle when it was captured; otherwise the job (every
@@ -862,6 +942,12 @@ fn with_conditions(v: &mut Value, condition: Option<&str>, hit_condition: Option
     if let Some(c) = hit_condition.filter(|c| !c.trim().is_empty()) {
         v["hitCondition"] = c.into();
     }
+}
+
+/// The ids of the breakpoints in a `set…Breakpoints` response, each with the index and name it was sent for.
+fn returned_ids<'a>(body: &Value, sent: impl Iterator<Item = (usize, &'a String)>) -> Vec<(i64, usize, String)> {
+    let returned = body.get("breakpoints").and_then(Value::as_array).into_iter().flatten();
+    returned.zip(sent).filter_map(|(r, (i, name))| Some((r.get("id")?.as_i64()?, i, name.clone()))).collect()
 }
 
 /// States for a list whose enabled entries (`sent`, by index) went out in order.
@@ -950,12 +1036,18 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
                 quirks.saw_threads(s.suspended.ticket(), int("threadId"));
                 reason = quirks.stop_reason(reason);
             }
+            let mut description = str_("description").or_else(|| str_("text"));
+            // Delve stops on the thread that crashed by failing to continue: "runtime error".
+            if s.core_dump {
+                reason = "core dump".into();
+                description = None;
+            }
             mgr.restore_breakpoints(s).await;
             s.suspended.emit_synced(|| {
                 s.emit(DebugEvent::Stopped {
                     thread_id: int("threadId").unwrap_or(0),
                     reason,
-                    description: str_("description").or_else(|| str_("text")),
+                    description,
                     all_threads_stopped: all,
                 });
             });
@@ -990,7 +1082,8 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
         }
         // The program the adapter started: Stop must wait for it, not for the adapter's reply.
         // `process` is the DAP event; java-debug announces the same thing as `processid`.
-        "process" | "processid" => {
+        // A core dump's pid is the crashed program's: here it may be any other process.
+        "process" | "processid" if !s.core_dump => {
             if let Some(pid) = int("systemProcessId").or_else(|| int("processId")).filter(|p| *p > 0) {
                 s.debuggee_pid.store(pid, Ordering::Release);
             }
@@ -1003,9 +1096,30 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
         "breakpoint" => {
             let Some(bp) = body.get("breakpoint") else { return };
             let Some(id) = bp.get("id").and_then(Value::as_i64) else { return };
-            let Some((path, index)) = s.breakpoint_ids.lock().get(&id).cloned() else { return };
-            if mgr.update_breakpoint_state(&path, index, bp) {
-                s.emit(DebugEvent::BreakpointsChanged { path: path.into() });
+            let line = s.breakpoint_ids.lock().get(&id).cloned();
+            if let Some((path, index)) = line {
+                if mgr.update_breakpoint_state(&path, index, bp) {
+                    s.emit(DebugEvent::BreakpointsChanged { path: path.into() });
+                }
+                return;
+            }
+            // GDB describes a deleted breakpoint as it was before.
+            if body.get("reason").and_then(Value::as_str) == Some("removed") {
+                return;
+            }
+            let BreakpointState { verified, message, .. } = state_from(bp, 0);
+            let of_id = |ids: &Mutex<Vec<(i64, usize, String)>>| -> Vec<(u32, String)> {
+                ids.lock()
+                    .iter()
+                    .filter(|(i, ..)| *i == id)
+                    .map(|(_, index, name)| (*index as u32, name.clone()))
+                    .collect()
+            };
+            for (index, name) in of_id(&s.function_ids) {
+                s.emit(DebugEvent::FunctionBreakpointChanged { index, name, verified, message: message.clone() });
+            }
+            for (index, data_id) in of_id(&s.data_ids) {
+                s.emit(DebugEvent::DataBreakpointChanged { index, data_id, verified, message: message.clone() });
             }
         }
         // Godot repeats `exited` / `terminated` when the client disconnects afterwards.
@@ -1138,7 +1252,7 @@ fn as_typed(text: &str) -> std::borrow::Cow<'_, str> {
     if text.contains('\n') { text.replace("\r\n", "\r").replace('\n', "\r").into() } else { text.into() }
 }
 
-/// A `runInTerminal` program and the pseudo-terminal it runs in.
+/// A `runInTerminal` program and the pseudo-terminal (or the pipes, see [`on_pipes`]) it runs on.
 pub(crate) struct ProgramTerminal {
     writer: Arc<ide_core::input::InputWriter>,
     killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
@@ -1146,12 +1260,22 @@ pub(crate) struct ProgramTerminal {
     pid: Option<u32>,
     /// The exit code and signal, set once the program has exited and been reaped.
     exit: ProgramExit,
-    _master: Box<dyn portable_pty::MasterPty + Send>,
+    /// `None` when the program runs on pipes.
+    master: Option<Box<dyn portable_pty::MasterPty + Send>>,
 }
 
 impl ProgramTerminal {
     pub(crate) fn write(&mut self, text: &str) -> std::io::Result<()> {
-        self.writer.write(as_typed(text).as_bytes())
+        if self.master.is_some() {
+            self.writer.write(as_typed(text).as_bytes())
+        } else {
+            self.writer.write(text.as_bytes())
+        }
+    }
+
+    /// Whether what is typed shows up in the program's output by itself.
+    pub(crate) fn echoes(&self) -> bool {
+        self.master.is_some()
     }
 
     /// The program's process id while it runs.
@@ -1227,12 +1351,34 @@ pub(crate) async fn report_program_exit(s: &Arc<Session>) {
     }
 }
 
-/// The argv that runs `argv` in a console whose output code page is UTF-8 (`chcp 65001`):
-/// a Windows pseudo-console decodes what the program writes in that code page, so a JVM
-/// writing UTF-8 (java-analyzer sets it, and logback's `<charset>` ignores `-Dstdout.encoding`
-/// anyway) shows 应用 as 搴旂敤 on a Chinese system (#9059). `None` when `cmd` would read an
-/// argument as syntax: `%` expands, `"` and `^` and `!` escape, and unquoted (no whitespace)
-/// `& | < > ( )` split the line.
+/// Whether the debuggee runs on pipes, as the Run console starts it, instead of a pseudo-terminal.
+/// ConPTY re-renders what a JVM prints as a 200-column screen: long lines come back wrapped, with
+/// stray repaint characters, and are decoded in the system code page (#12072, #9059). Tests cover
+/// this path on every platform.
+fn on_pipes(adapter: &str) -> bool {
+    adapter == crate::adapter::JAVA_ANALYZER && (cfg!(windows) || cfg!(test))
+}
+
+/// The charset the JVM started by `argv` writes `stream` in: java-analyzer sets UTF-8 unless the
+/// user chose another. The last occurrence wins, as it does for the JVM.
+pub(crate) fn java_stream_encoding<'a>(argv: &'a [String], stream: &str) -> Option<&'a str> {
+    let options = [format!("-D{stream}.encoding="), format!("-Dsun.{stream}.encoding=")];
+    options.iter().find_map(|option| argv.iter().rev().find_map(|a| a.strip_prefix(option.as_str())))
+}
+
+/// The names `env` of a launch or `runInTerminal` request sets or removes: a map, or the
+/// `NAME=value` list lldb-dap also takes.
+pub(crate) fn launch_env_names(args: &Value) -> Vec<String> {
+    match args.get("env") {
+        Some(Value::Object(env)) => env.keys().cloned().collect(),
+        Some(Value::Array(env)) => {
+            let names = env.iter().filter_map(|v| v.as_str()?.split('=').next());
+            names.map(str::to_owned).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// `runInTerminal`: starts the debuggee on a pseudo-terminal, as an IDE terminal would (CodeLLDB
 /// starts a launcher that gives the program its terminal, and the program reads input only from
 /// a terminal), forwards its output to the console, and keeps the terminal for typed input.
@@ -1248,34 +1394,27 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
         return Err("runInTerminal without args".into());
     };
     s.print_launch_echo(Some((program, rest)));
-    let pair = native_pty_system()
-        .openpty(PtySize { rows: 24, cols: 200, pixel_width: 0, pixel_height: 0 })
-        .map_err(|e| format!("cannot open a terminal for {program}: {e}"))?;
-    #[cfg(unix)]
-    let wait_writable = ide_core::input::nonblocking(
-        pair.master.as_raw_fd().ok_or_else(|| format!("terminal of {program}: PTY has no file descriptor"))?,
-    )
-    .map_err(|e| format!("terminal of {program}: {e}"))?;
-    #[cfg(unix)]
-    let wait_readable = ide_core::input::readable(
-        pair.master.as_raw_fd().ok_or_else(|| format!("terminal of {program}: PTY has no file descriptor"))?,
-    )
-    .map_err(|e| format!("terminal of {program}: {e}"))?;
     let mut cmd = CommandBuilder::new(program);
     // CodeLLDB's launcher clears the terminal first; the console keeps the session's earlier output.
     cmd.args(rest.iter().filter(|a| s.adapter == crate::adapter::JAVA_ANALYZER || *a != "--clear-screen"));
     let cwd = args.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()).map_or(s.spec.cwd.as_path(), Path::new);
     // See #6806: do not inherit portable-pty's registry-built Windows env block.
     cmd.env_clear();
-    for (k, v) in ide_core::process::spawnable_host_vars_in(cwd) {
+    // debugpy's launcher merges the launch request's `env` itself, over the one it is started with.
+    let names = launch_env_names(args);
+    let names = names.iter().map(String::as_str).chain(s.spec.program_env());
+    let shell: Vec<_> = ide_core::process::shell_env_in(cwd).collect();
+    for (k, v) in ide_core::process::spawnable_launch_vars_in(cwd, names) {
         cmd.env(k, v);
     }
-    for (k, v) in ide_core::process::shell_env_in(cwd) {
+    for (k, v) in shell {
         if ide_core::process::is_spawnable_env_pair(&k, &v) {
             cmd.env(k, v);
         }
     }
-    cmd.env("TERM", "xterm-256color");
+    if !on_pipes(&s.adapter) {
+        cmd.env("TERM", "xterm-256color");
+    }
     cmd.cwd(cwd);
     if let Some(env) = args.get("env").and_then(Value::as_object) {
         for (k, v) in env {
@@ -1290,6 +1429,26 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
             };
         }
     }
+    #[cfg(windows)]
+    if let Some(path) = cmd.get_env("PATH").and_then(ide_core::process::windows_run_path) {
+        cmd.env("PATH", path);
+    }
+    if on_pipes(&s.adapter) {
+        return run_on_pipes(s, &argv, &cmd);
+    }
+    let pair = native_pty_system()
+        .openpty(PtySize { rows: 24, cols: 200, pixel_width: 0, pixel_height: 0 })
+        .map_err(|e| format!("cannot open a terminal for {program}: {e}"))?;
+    #[cfg(unix)]
+    let wait_writable = ide_core::input::nonblocking(
+        pair.master.as_raw_fd().ok_or_else(|| format!("terminal of {program}: PTY has no file descriptor"))?,
+    )
+    .map_err(|e| format!("terminal of {program}: {e}"))?;
+    #[cfg(unix)]
+    let wait_readable = ide_core::input::readable(
+        pair.master.as_raw_fd().ok_or_else(|| format!("terminal of {program}: PTY has no file descriptor"))?,
+    )
+    .map_err(|e| format!("terminal of {program}: {e}"))?;
     let reader = pair.master.try_clone_reader().map_err(|e| format!("terminal of {program}: {e}"))?;
     let writer = pair.master.take_writer().map_err(|e| format!("terminal of {program}: {e}"))?;
     let writer = ide_core::input::InputWriter::new(
@@ -1303,16 +1462,6 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
     )
     .map_err(|e| format!("terminal input worker: {e}"))?;
     let writer = Arc::new(writer);
-    // java-analyzer's JVM writes UTF-8, whatever code page the pseudo-console reads.
-    #[cfg(windows)]
-    let (reader, mute) = {
-        let mute = crate::utf8_console::Mute::new();
-        let switch = s.adapter == crate::adapter::JAVA_ANALYZER
-            && ide_core::output_encoding::console_code_page().is_some()
-            && crate::utf8_console::writes_utf8(&argv);
-        let reader: Box<dyn std::io::Read + Send> = if switch { Box::new(mute.reader(reader)) } else { reader };
-        (reader, switch.then_some(mute))
-    };
     forward_terminal_output(
         s,
         reader,
@@ -1320,30 +1469,161 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
         #[cfg(unix)]
         wait_readable,
     );
-    #[cfg(windows)]
-    if let Some(mute) = mute {
-        mute.switch_to_utf8(&*pair.slave);
-    }
     let child = pair.slave.spawn_command(cmd).map_err(|e| format!("failed to start {program}: {e}"))?;
+    drop(pair.slave);
+    Ok(program_started(s, writer, child, Some(pair.master)))
+}
+
+/// Starts `argv` with the directory and environment of `cmd` on pipes, as the Run console does.
+fn run_on_pipes(s: &Arc<Session>, argv: &[String], cmd: &portable_pty::CommandBuilder) -> Result<Value, String> {
+    use std::process::{Command, Stdio};
+    let program = &argv[0];
+    let mut command = Command::new(program);
+    command.args(&argv[1..]).env_clear().envs(cmd.iter_full_env_as_str());
+    if let Some(cwd) = cmd.get_cwd() {
+        command.current_dir(cwd);
+    }
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    ide_core::process::own_group(&mut command);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(ide_core::process::CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().map_err(|e| format!("failed to start {program}: {e}"))?;
+    let started = (|| {
+        let stdin = child.stdin.take().ok_or_else(|| std::io::Error::other("no input pipe"))?;
+        #[cfg(unix)]
+        let wait_writable = ide_core::input::nonblocking(std::os::fd::AsRawFd::as_raw_fd(&stdin))?;
+        let writer = ide_core::input::InputWriter::new(
+            format!("openidea-debug-input-{}", s.id.0),
+            Box::new(stdin),
+            #[cfg(unix)]
+            wait_writable,
+            |e| {
+                tracing::warn!("debug input: {e}");
+            },
+        )?;
+        if let Some(out) = child.stdout.take() {
+            forward_piped_output(s, out, "stdout", java_stream_encoding(argv, "stdout"))?;
+        }
+        if let Some(err) = child.stderr.take() {
+            forward_piped_output(s, err, "stderr", java_stream_encoding(argv, "stderr"))?;
+        }
+        Ok(writer)
+    })();
+    match started {
+        Ok(writer) => Ok(program_started(s, Arc::new(writer), Box::new(child), None)),
+        Err(e) => {
+            let e: std::io::Error = e;
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(format!("output of {program}: {e}"))
+        }
+    }
+}
+
+/// Keeps the started program in the session and reports that it reads typed input.
+fn program_started(
+    s: &Session,
+    writer: Arc<ide_core::input::InputWriter>,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    master: Option<Box<dyn portable_pty::MasterPty + Send>>,
+) -> Value {
+    let pid = child.process_id();
     // The program joins the session's job, so Stop reaches what it starts (its children),
     // though only the program itself is the session's child.
     #[cfg(windows)]
-    if let Some(pid) = child.process_id()
+    if let Some(pid) = pid
         && let Some(job) = s.job.lock().as_ref()
     {
         job.assign_pid(pid);
     }
-    drop(pair.slave);
-    let pid = child.process_id();
     let killer = child.clone_killer();
     let exit = ProgramExit::default();
     reap_on_exit(child, exit.clone());
-    let program = ProgramTerminal { writer, killer, pid, exit, _master: pair.master };
+    let program = ProgramTerminal { writer, killer, pid, exit, master };
     if let Some(mut previous) = s.program.lock().replace(program) {
         previous.kill();
     }
     s.owner.sink.emit(IdeEvent::Debug { session: s.id, event: DebugEvent::ProgramInput });
-    Ok(json!({ "processId": pid }))
+    json!({ "processId": pid })
+}
+
+/// How long part of a line whose encoding is not known yet waits for the rest of the line.
+const HELD_LINE: Duration = Duration::from_millis(30);
+
+/// One output pipe of the program, decoded as the Run console decodes it: as `encoding`, on
+/// Windows with the system's code page for lines that are not UTF-8 (`\r\n` as `\n`; colours are
+/// kept).
+fn forward_piped_output(
+    s: &Session,
+    mut reader: impl std::io::Read + Send + 'static,
+    category: &'static str,
+    encoding: Option<&str>,
+) -> std::io::Result<()> {
+    let session = s.id;
+    let sink = s.owner.sink.clone();
+    let decoder = ide_run::OutputDecoder::for_pipes(encoding);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(16);
+    std::thread::Builder::new().name(format!("openidea-debuggee-{category}-{}", session.0)).spawn(move || {
+        decode_piped_output(&rx, decoder, |output| {
+            sink.emit(IdeEvent::Debug { session, event: DebugEvent::Output { category: category.into(), output } });
+        });
+    })?;
+    std::thread::Builder::new().name(format!("openidea-debuggee-{category}-read-{}", session.0)).spawn(move || {
+        let mut buf = vec![0u8; 8192];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => {
+                    tracing::warn!(%session, "debuggee {category}: {e}");
+                    break;
+                }
+            }
+        }
+    })?;
+    Ok(())
+}
+
+/// Emits what arrives on `rx` as text until its sender is gone.
+pub(crate) fn decode_piped_output(
+    rx: &std::sync::mpsc::Receiver<Vec<u8>>,
+    mut decoder: ide_run::OutputDecoder,
+    emit: impl Fn(String),
+) {
+    use std::sync::mpsc::RecvTimeoutError;
+    let emit = |text: String| {
+        let text = text.replace("\r\n", "\n");
+        if !text.is_empty() {
+            emit(text);
+        }
+    };
+    let mut text = String::new();
+    loop {
+        let bytes = if decoder.holds() {
+            rx.recv_timeout(HELD_LINE)
+        } else {
+            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        match bytes {
+            Ok(bytes) => decoder.decode_into(&bytes, &mut text),
+            // Nothing more came: show a held prompt.
+            Err(RecvTimeoutError::Timeout) => decoder.release(&mut text),
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        // A `\r` at the end may start a `\r\n`.
+        let rest = if text.ends_with('\r') { text.split_off(text.len() - 1) } else { String::new() };
+        emit(std::mem::replace(&mut text, rest));
+    }
+    text.push_str(&decoder.finish());
+    emit(text);
 }
 
 /// A terminal's cursor position query (DSR). ConPTY sends one when it starts and runs the program
@@ -1622,9 +1902,10 @@ pub(crate) async fn start_kotlin_debuggee(s: &Arc<Session>, args: &mut Value) ->
     s.print_launch_echo(Some((java, &java_args)));
     let mut cmd = tokio::process::Command::new(java);
     cmd.current_dir(&s.spec.cwd);
-    ide_core::process::prepare(cmd.as_std_mut());
+    let shell: Vec<_> = ide_core::process::shell_env_in(&s.spec.cwd).collect();
+    ide_core::process::prepare_with(cmd.as_std_mut(), s.spec.program_env());
     cmd.args(&java_args)
-        .envs(ide_core::process::shell_env_in(&s.spec.cwd))
+        .envs(shell)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

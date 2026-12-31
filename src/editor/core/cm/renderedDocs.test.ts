@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, Prec, type Extension } from "@codemirror/state";
 import { java } from "@codemirror/lang-java";
 import { javascript } from "@codemirror/lang-javascript";
-import { ensureSyntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { findLanguageDescription, loadSupport } from "./languages";
 import {
   commentAt,
@@ -20,6 +20,10 @@ const zig = EditorState.languageData.of(() => [{ commentTokens: { line: "//" } }
 const ungrammaredC = EditorState.languageData.of(() => [
   { commentTokens: { line: "//", block: { open: "/*", close: "*/" } } },
 ]);
+
+/** Comment tokens above the grammar's own, as a custom file type or backend definition provides them. */
+const withCommentTokens = (commentTokens: { line?: string; block?: { open: string; close: string } }) =>
+  Prec.highest(EditorState.languageData.of(() => [{ commentTokens }]));
 
 function state(
   doc: string,
@@ -125,6 +129,55 @@ describe("docComments", () => {
   it("finds no doc comments in a document without comment syntax (plain text, logs)", () => {
     expect(docComments(state("/// not docs\n/** nor this */\ntext", { language: [] }))).toHaveLength(0);
     expect(docComments(state("/** not a block doc in Zig */\npub fn f() void {}", { language: zig }))).toHaveLength(0);
+  });
+});
+
+describe("comment-token gate", () => {
+  const DOC = "/** Docs */\nclass A {}";
+  type Tokens = { line?: string; block?: { open: string; close: string } };
+
+  const skipped: Array<{ name: string; commentTokens: Tokens }> = [
+    { name: "#", commentTokens: { line: "#" } },
+    { name: "--", commentTokens: { line: "--" } },
+    { name: "..", commentTokens: { line: ".." } },
+    { name: "%", commentTokens: { line: "%" } },
+    { name: "@REM", commentTokens: { line: "@REM" } },
+    { name: ";", commentTokens: { line: ";" } },
+    { name: "# with a #[[ block", commentTokens: { line: "#", block: { open: "#[[", close: "]]" } } },
+  ];
+
+  it.each(skipped)("skips the tree walk for the $name line comment token", ({ commentTokens }) => {
+    const s = state(DOC, { language: [withCommentTokens(commentTokens), java()] });
+    expect(syntaxTree(s).length).toBeGreaterThan(0);
+    expect(docComments(s)).toEqual([]);
+  });
+
+  const kept: Array<{ name: string; commentTokens: Tokens }> = [
+    { name: "a // line token", commentTokens: { line: "//" } },
+    { name: "a /* block token", commentTokens: { line: "//", block: { open: "/*", close: "*/" } } },
+    { name: "a # line token with a /* block token", commentTokens: { line: "#", block: { open: "/*", close: "*/" } } },
+    { name: "a block-only HTML host", commentTokens: { block: { open: "<!--", close: "-->" } } },
+    { name: "empty comment tokens", commentTokens: {} },
+    { name: "a prefix line token /", commentTokens: { line: "/" } },
+    { name: "a prefix line token ///", commentTokens: { line: "///" } },
+    { name: "a prefix line token //!", commentTokens: { line: "//!" } },
+    { name: "a prefix block token /**", commentTokens: { line: "#", block: { open: "/**", close: "*/" } } },
+  ];
+
+  it.each(kept)("keeps the tree walk with $name", ({ commentTokens }) => {
+    const s = state(DOC, { language: [withCommentTokens(commentTokens), java()] });
+    expect(syntaxTree(s).length).toBeGreaterThan(0);
+    expect(docComments(s)).toHaveLength(1);
+  });
+
+  it("finds no doc comments in Python, whose # comments cannot open one", async () => {
+    const support = await loadSupport(findLanguageDescription("Python", "/p/a.py")!);
+    const s = EditorState.create({
+      doc: "# /** docs */\n# /// docs\nx = 1\n",
+      extensions: support!,
+    });
+    ensureSyntaxTree(s, s.doc.length, 5000);
+    expect(docComments(s)).toEqual([]);
   });
 });
 
@@ -259,6 +312,33 @@ describe("languages", () => {
     expect(docComments(s).map((c) => [s.doc.lineAt(c.from).number, s.doc.lineAt(c.to).number])).toEqual([
       [first, last],
     ]);
+  });
+
+  it.each(["<script setup>", '<script setup lang="ts">'])(
+    "keeps an unfinished Vue doc comment from hiding code in %s",
+    async (script) => {
+      const language = (await loadSupport(findLanguageDescription("Vue", "/p/Example.vue")!))!;
+      const rest = "\nconst count = 1;\n\n/** Existing docs. */\nconst other = 2;\n</script>";
+      const editing = state(script + "\n/**" + rest, { language });
+      expect(replaced(editing)).toEqual([]);
+
+      const completed = state(script + "\n/** New docs. */" + rest, { language });
+      expect(replaced(completed)).toEqual([
+        [2, 2],
+        [5, 5],
+      ]);
+    },
+  );
+
+  it("renders JavaScript docs that mention the opener in their text", () => {
+    const doc = "/**\n * The opener is /**.\n */\nconst a = 1;";
+    expect(replaced(state(doc, { language: javascript() }))).toEqual([[1, 3]]);
+  });
+
+  it("renders a Rust doc comment containing a balanced nested doc comment", async () => {
+    const language = (await loadSupport(findLanguageDescription("Rust", "/p/a.rs")!))!;
+    const doc = "/** Outer docs.\n  /** Nested docs. */\n */\nfn a() {}";
+    expect(replaced(state(doc, { language }))).toEqual([[1, 3]]);
   });
 
   it("drops a line-based comment that is never closed", async () => {

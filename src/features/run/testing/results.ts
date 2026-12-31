@@ -12,11 +12,15 @@ export interface TestNode {
   own: TestStatus | null;
   durationMs?: number;
   reportName?: string;
+  /** Titles the test may have in the source instead of `name`, likeliest first. */
+  titles?: string[];
   /** Expected and actual values the runner reported with the failure. */
   comparison?: Comparison;
   location?: TestLocation;
   /** Output captured for this node: what it printed, then its failure details. */
   output: string[];
+  /** Clear All hides the link but leaves the runner's values available to Show Diff. */
+  outputCleared?: boolean;
   /** How many lines at the end of `output` are failure details, kept whatever the test printed before. */
   failureLines?: number;
   /** Printed lines left out after the first `HEAD` lines of `output`; a line there counts them. */
@@ -70,24 +74,35 @@ function cut(n: TestNode) {
   n.output.splice(HEAD, end - TAIL + (omitted ? 1 : 0), omittedLine(n.omittedLines));
 }
 
-export function nodeStatus(node: TestNode): TestStatus | null {
-  if (node.children.length === 0) return node.own;
-  let any = false;
-  let running = false;
-  let failed = false;
-  let passed = false;
-  for (const c of node.children) {
-    const s = nodeStatus(c);
-    if (!s) continue;
-    any = true;
-    if (s === "failed") failed = true;
-    else if (s === "running") running = true;
-    else if (s === "passed") passed = true;
+/** Aggregated status; `memo` shares results within one call (a cached `null` is a hit). */
+export function nodeStatus(node: TestNode, memo?: Map<TestNode, TestStatus | null>): TestStatus | null {
+  if (memo) {
+    const hit = memo.get(node);
+    if (hit !== undefined) return hit;
   }
-  if (failed || node.own === "failed") return "failed";
-  if (running) return "running";
-  if (!any) return node.own;
-  return passed ? "passed" : "skipped";
+  let result: TestStatus | null;
+  if (node.children.length === 0) {
+    result = node.own;
+  } else {
+    let any = false;
+    let running = false;
+    let failed = false;
+    let passed = false;
+    for (const c of node.children) {
+      const s = nodeStatus(c, memo);
+      if (!s) continue;
+      any = true;
+      if (s === "failed") failed = true;
+      else if (s === "running") running = true;
+      else if (s === "passed") passed = true;
+    }
+    if (failed || node.own === "failed") result = "failed";
+    else if (running) result = "running";
+    else if (!any) result = node.own;
+    else result = passed ? "passed" : "skipped";
+  }
+  memo?.set(node, result);
+  return result;
 }
 
 export class TestResults {
@@ -106,6 +121,7 @@ export class TestResults {
     this.byId.set(id, node);
     if (path.length === 1) this.roots.push(node);
     else this.node(path.slice(0, -1)).children.push(node);
+    this.version++;
     return node;
   }
 
@@ -138,6 +154,7 @@ export class TestResults {
   clearOutput() {
     for (const n of this.byId.values()) {
       n.output = [];
+      if (n.comparison) n.outputCleared = true;
       n.failureLines = undefined;
       n.omittedLines = undefined;
     }
@@ -173,6 +190,7 @@ export class TestResults {
     if (source.own && (!target.own || source.own === "failed")) target.own = source.own;
     target.durationMs ??= source.durationMs;
     if (source.reportName !== undefined) target.reportName ??= source.reportName;
+    if (source.titles) target.titles ??= source.titles;
     if (source.comparison) target.comparison ??= source.comparison;
     target.location ??= source.location;
     if (target.output.length === 0) {
@@ -201,16 +219,21 @@ export class TestResults {
           if (n.own !== "failed" || e.status === "failed") n.own = e.status;
           if (e.durationMs !== undefined) n.durationMs = e.durationMs;
           if (e.reportName !== undefined) n.reportName = e.reportName;
-          if (e.comparison) n.comparison = e.comparison;
+          if (e.titles) n.titles = e.titles;
+          if (e.comparison) {
+            n.comparison = e.comparison;
+            n.outputCleared = undefined;
+          }
           break;
         }
         case "location": {
           const n = this.node(e.path);
-          // A guessed declaration (Ruby or Django test) gives way to the real failure site.
+          // A guessed declaration (Ruby, Django or pytest test) gives way to the real failure site.
           if (
             !n.location ||
             (n.location.resolve === "rubyTest" && e.location.resolve !== "rubyTest") ||
-            (n.location.resolve === "pythonModule" && e.location.resolve === "path")
+            (n.location.resolve === "pythonModule" && e.location.resolve === "path") ||
+            (n.location.test && n.location.line === undefined && e.location.line !== undefined)
           )
             n.location = e.location;
           break;

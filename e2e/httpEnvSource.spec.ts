@@ -54,7 +54,7 @@ test("environment file selector appears only with multiple sources and drives Ru
         if (path === "/data/scratches/single/one.http") return [sources[1]];
         return sources;
       };
-      window.__ipc.handlers.http_execute = ({ path, env, envDir }) => {
+      window.__ipc.handlers.http_execute_stream = ({ path, env, envDir }) => {
         state.execCalls.push({
           path: (path as string | null) ?? null,
           env: (env as string | null) ?? null,

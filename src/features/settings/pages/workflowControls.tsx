@@ -5,7 +5,7 @@
  */
 import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
-import { Checkbox, IconButton, Input } from "@/ui";
+import { Checkbox, IconButton, Input, T } from "@/ui";
 import { NumberInput, Row, SearchLabel, Toggle } from "../components/Form";
 import { useLabelMatch, useSetting } from "../components/context";
 import { selectPage, type Scope } from "../model/staging";
@@ -86,7 +86,7 @@ export function ToggleNumber({
         aria-label={label}
       />
       {unit && <span className={clsx(styles.unit, !on && styles.disabled)}>{unit}</span>}
-      {hint && <span className={styles.inlineHint}>{hint}</span>}
+      {hint && <span className={styles.inlineHint}>{typeof hint === "string" ? <T>{hint}</T> : hint}</span>}
     </div>
   );
 }

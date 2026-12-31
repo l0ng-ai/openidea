@@ -6,6 +6,7 @@
 // `commands::catalogue!` recurses once per command, so the limit grows with the command count.
 #![recursion_limit = "1024"]
 
+mod app_badge;
 mod app_icon;
 mod application_focus;
 mod built_in_server;
@@ -17,7 +18,10 @@ mod dictation;
 #[cfg(target_os = "macos")]
 mod dock_menu;
 mod events;
+mod ipc_trace;
 mod jump_list;
+#[cfg(target_os = "linux")]
+mod linux_frame_rate;
 #[cfg(any(target_os = "linux", test))]
 mod linux_webkit;
 #[cfg(any(target_os = "linux", test))]
@@ -35,6 +39,7 @@ mod relaunch;
 mod remote_container;
 mod remote_dev;
 mod remote_iroh;
+mod remote_windows;
 mod remote_wsl;
 mod system_notifications;
 
@@ -45,6 +50,8 @@ mod titlebar;
 mod tray;
 mod updates;
 mod web_server;
+#[cfg(target_os = "macos")]
+mod wheel_speed;
 #[cfg(any(windows, test))]
 mod window_display;
 mod window_groups;
@@ -149,7 +156,25 @@ pub fn run() {
     #[cfg(debug_assertions)]
     export_bindings(&builder);
 
-    let app = tauri::Builder::default().manage(WindowsState::default());
+    let app = tauri::Builder::default().manage(WindowsState::default()).channel_interceptor(
+        |_webview, _callback, _index, body| {
+            ipc_trace::note_channel(ipc_trace::body_len(body));
+            // Not handled here: the channel sends it as usual.
+            false
+        },
+    );
+    // Tauri loads the page again by itself, but says so nowhere.
+    #[cfg(target_os = "macos")]
+    let app = app.on_web_content_process_terminate(|webview| {
+        tracing::error!(
+            window = webview.label(),
+            recent_ipc = %ipc_trace::recent(),
+            "WebKit web content process stopped unexpectedly; loading the page again"
+        );
+        if let Err(error) = webview.reload() {
+            tracing::error!(window = webview.label(), %error, "cannot load the page again");
+        }
+    });
     // Single instance first: a second launch focuses this one and opens its path argument.
     // Debug builds have a separate identifier per worktree.
     let app = app.plugin(tauri_plugin_single_instance::init(windows::on_second_instance));
@@ -163,6 +188,8 @@ pub fn run() {
         .plugin(app_icon::init());
     #[cfg(windows)]
     let app = app.plugin(windows_webview_keys::init());
+    #[cfg(windows)]
+    let app = app.plugin(app_badge::init());
     #[cfg(windows)]
     let app = app.plugin(windows_webview_recovery::init());
     #[cfg(target_os = "linux")]
@@ -204,6 +231,7 @@ pub fn run() {
         if request.message.command() == "user_font_data" { raw_invoke(request) } else { typed_invoke(request) }
     });
     app.invoke_handler(move |request| {
+        ipc_trace::note_command(request.message.command());
         let webview = request.message.webview_ref();
         if let Some(state) = webview.try_state::<AppState>() {
             let label = AppState::owner_window(webview.label());
@@ -261,8 +289,13 @@ pub fn run() {
         let state = AppState::new(app.handle().clone(), local_data_dir)?;
         let windows = app.state::<WindowsState>();
         if let Ok(cwd) = std::env::current_dir() {
-            match windows::cli_launch(&std::env::args().collect::<Vec<_>>(), &cwd) {
-                Ok(Some(launch)) => windows.set_launch("main", launch),
+            let args: Vec<_> = std::env::args().collect();
+            match windows::external_launch(&args, &cwd, &state.ssh) {
+                Ok(Some(windows::ExternalLaunch::Launch(launch))) => windows.set_launch("main", *launch),
+                // Once the projects of the last session are open again.
+                Ok(Some(windows::ExternalLaunch::LinkedFile(_))) => {
+                    windows::on_second_instance(app.handle(), args, String::new());
+                }
                 Ok(None) => {}
                 Err(error) => windows::report_cli_error(app.handle(), error),
             }
@@ -273,6 +306,7 @@ pub fn run() {
         mobile::start_if_paired(app.handle());
         {
             let state = app.state::<AppState>();
+            state.host.claude_ide.enable(&state.host);
             state.host.mcp.apply(&state.host);
             let port = state.host.global_settings.effective().debugger.built_in_server_port;
             state.built_in_server.apply(app.handle().clone(), state.host.clone(), port);
@@ -282,11 +316,14 @@ pub fn run() {
             windows::report_cli_error(app.handle(), error);
         }
         app.manage(application_focus::ApplicationFocus::default());
+        app.manage(app_badge::AppBadge::default());
         system_notifications::init(app.handle());
         #[cfg(target_os = "macos")]
         macos::intercept_system_quit(app.handle());
         #[cfg(target_os = "macos")]
         dock_menu::install(app.handle());
+        #[cfg(target_os = "macos")]
+        wheel_speed::install(app.handle());
         #[cfg(target_os = "macos")]
         if let Some(mtm) = objc2::MainThreadMarker::new() {
             macos::prepare_window_tabbing(mtm);
@@ -323,6 +360,11 @@ pub fn run() {
             }
         }
         tauri::WindowEvent::Focused(true) => {
+            if let Some(state) = window.try_state::<AppState>()
+                && let Ok(project) = state.host.project(window.label())
+            {
+                project.lsp.recheck_editor_attached_documents();
+            }
             application_focus::changed(window.app_handle(), true);
             #[cfg(windows)]
             window_display::remember(window);
@@ -349,8 +391,11 @@ pub fn run() {
                 // Any window can be the one a plugin is asking, an auxiliary one included:
                 // without this its prompt survives the window and the plugin waits forever.
                 state.plugins.forget_client(window.label());
+                plugin_web::forget_window(window.label());
+                state.new_project_hosts.lock().remove(window.label());
             }
             window_zoom::forget(window.label());
+            app_badge::forget(window.app_handle(), window.label());
             if let Some(menu_state) = window.try_state::<menu::MenuState>() {
                 menu_state.disabled_by_window.lock().remove(window.label());
             }
@@ -422,6 +467,9 @@ pub fn run() {
         }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Opened { urls } = &event {
+            for link in urls.iter().filter(|url| url.scheme() == ide_cli::link::SCHEME) {
+                windows::on_second_instance(app, vec![String::new(), link.to_string()], String::new());
+            }
             let paths = windows::opened_paths(urls);
             if app.try_state::<AppState>().is_some() {
                 windows::open_paths(app, paths);
@@ -435,10 +483,12 @@ pub fn run() {
             tracing::info!(?code, "exit requested");
         }
         if let tauri::RunEvent::Exit = event {
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             windows::flush_auxiliary_geometry(app);
             let restart = app.try_state::<WindowsState>().is_some_and(|w| w.restart_requested());
             tracing::info!(restart, "exiting");
+            #[cfg(target_os = "linux")]
+            app_badge::clear_on_exit();
             if let Some(state) = app.try_state::<AppState>() {
                 let reason = if restart {
                     ide_agent::AgentShutdownReason::Restart
@@ -447,6 +497,7 @@ pub fn run() {
                 };
                 ide_db::stop_external_tunnels_on_exit();
                 state.web_server.stop_within(&state.host.runtime, std::time::Duration::from_secs(3));
+                state.host.web.remove_html();
                 state.host.stop_processes_on_exit();
                 state.host.mcp.stop(&state.host);
                 state.host.clear_workspace_edit_history_on_exit();

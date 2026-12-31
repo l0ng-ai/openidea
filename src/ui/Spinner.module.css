@@ -3,6 +3,13 @@
   color: var(--fg-muted);
   animation: spin 0.9s linear infinite;
 }
+/* A pane kept alive but not shown (`data-kept-hidden`) is not visible, yet WebKit keeps running
+   the CSS animations inside it and updates the whole page on every frame for them. The ring's
+   animation pauses there and runs again when its pane is shown; the spokes below have no CSS
+   animation and are stepped by spokesTicker.ts in any pane. */
+:global([data-kept-hidden]) .spinner {
+  animation-play-state: paused;
+}
 /* Stepped by spokesTicker.ts: an infinite animation here makes WebKitGTK redraw every frame. */
 .spokes {
   animation: none;

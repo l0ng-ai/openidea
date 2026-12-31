@@ -61,6 +61,7 @@ import {
   swapAcceptedChanges,
   unacceptChanges,
   useAgents,
+  useVisibleProviders,
 } from "./store";
 import { taskMenu } from "./taskActions";
 import styles from "./ParallelComparison.module.css";
@@ -222,7 +223,7 @@ function AttemptTile({
           {busy && <IconButton size="small" icon="stop" title="Stop" onClick={() => void cancelTask(task.id)} />}
           <IconButton
             size="small"
-            icon="external-link"
+            icon="toolwindow-agents"
             title="Open Attempt"
             onClick={(e) => {
               if (e.altKey || e.metaKey || e.ctrlKey) {
@@ -308,9 +309,10 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
   const [sending, setSending] = useState(false);
   const [expandedAttempt, setExpandedAttempt] = useState<number | null>(null);
 
+  const visible = useVisibleProviders();
   const installedProviders = useMemo(
-    () => providers.filter((p) => p.installed || p.source.kind !== "builtin" || p.commandOverridden),
-    [providers],
+    () => visible.filter((p) => p.installed || p.source.kind !== "builtin" || p.commandOverridden),
+    [visible],
   );
   const [judgeProviderId, setJudgeProviderId] = useState<string>(
     () => draft.compareJudge?.provider ?? draft.provider ?? installedProviders[0]?.id ?? "claude",

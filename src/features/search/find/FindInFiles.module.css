@@ -158,6 +158,7 @@
 }
 .outdated .rowText,
 .outdated .rowText *,
+.outdated .rowFunction,
 .outdated .rowLocation,
 .outdated .rowLocation * {
   color: var(--fg-faint);
@@ -169,6 +170,14 @@
   text-overflow: ellipsis;
   font-family: var(--font-mono);
   font-weight: var(--fw-code);
+}
+.rowFunction {
+  flex: none;
+  max-width: 20%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--fg-secondary);
+  font-size: var(--fs-ui);
 }
 .rowLocation {
   flex: none;

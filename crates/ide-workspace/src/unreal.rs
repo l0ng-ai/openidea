@@ -9,8 +9,24 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::{Path, PathBuf};
 
-/// Generated directory beside the project root; excluded from the index, the search and the tree.
+/// Generated folders beside the project file, which hold no code of the project.
 pub const GENERATED_DIRS: &[&str] = &["Binaries", "Intermediate", "Saved", "DerivedDataCache"];
+
+/// The generated folders left out of the index and the search. `Saved` also holds the logs, the
+/// editor's config and the crash reports, which stay searchable: only its bulky folders are out.
+pub const EXCLUDED_DIRS: &[&str] = &[
+    "Binaries",
+    "DerivedDataCache",
+    "Intermediate",
+    "Saved/Autosaves",
+    "Saved/Backup",
+    "Saved/Cooked",
+    "Saved/ShaderDebugInfo",
+    "Saved/StagedBuilds",
+];
+
+/// What the engine's build writes into the folder of a plugin.
+pub const PLUGIN_EXCLUDED_DIRS: &[&str] = &["Binaries", "Intermediate"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -24,7 +40,8 @@ pub struct UnrealProjectInfo {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UnrealEngine {
-    /// `5.8` for a launcher install, or the registry key a source build registered under.
+    /// `5.8` for a launcher install or an engine the project lies in, or the registry key a source
+    /// build registered under.
     pub id: String,
     /// Absolute engine root.
     pub root: String,
@@ -37,10 +54,20 @@ pub fn project_file(root: &Path) -> Option<PathBuf> {
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("uproject")))
+        .filter(|p| is_project_file(p))
         .collect();
     found.sort();
     found.into_iter().next()
+}
+
+/// Whether `path` is named like a project file (`Game.uproject`).
+pub fn is_project_file(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("uproject"))
+}
+
+/// Whether `path` is named like a plugin's descriptor (`Tool.uplugin`).
+pub fn is_plugin_file(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("uplugin"))
 }
 
 pub fn is_project(root: &Path) -> bool {
@@ -54,7 +81,7 @@ pub fn detect(root: &Path) -> Option<UnrealProjectInfo> {
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .and_then(|json| json.get("EngineAssociation")?.as_str().map(|v| v.trim().to_owned()))
         .filter(|v| !v.is_empty());
-    let engine = engine::locate(association.as_deref())
+    let engine = engine::locate(root, association.as_deref())
         .map(|found| UnrealEngine { id: found.id, root: found.root.to_string_lossy().into_owned() });
     Some(UnrealProjectInfo { engine })
 }
@@ -76,6 +103,24 @@ mod tests {
         std::fs::create_dir_all(root.join("Content")).unwrap();
         assert!(is_project(root));
         assert!(detect(root).is_some());
+    }
+
+    #[test]
+    fn a_project_inside_an_engine_uses_that_engine() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("UE");
+        std::fs::create_dir_all(root.join("Engine/Binaries")).unwrap();
+        write(&root.join("Engine/Build/Build.version"), r#"{"MajorVersion":5,"MinorVersion":9,"PatchVersion":1}"#);
+        let project = root.join("Games/Arts");
+        let file = project.join("Arts.uproject");
+        for association in [r#"{"FileVersion":3,"EngineAssociation":""}"#, r#"{"FileVersion":3}"#] {
+            write(&file, association);
+            let engine = detect(&project).unwrap().engine.unwrap();
+            assert_eq!((engine.id.as_str(), Path::new(&engine.root)), ("5.9.1", root.as_path()));
+        }
+        // A named engine is the one to use, also when it isn't there.
+        write(&file, r#"{"FileVersion":3,"EngineAssociation":"no-such-engine"}"#);
+        assert_eq!(detect(&project).unwrap().engine, None);
     }
 
     #[test]

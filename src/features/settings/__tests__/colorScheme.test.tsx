@@ -30,7 +30,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: mocks.open, save: mocks.save
 vi.mock("@/workbench/messages", () => ({ ask: mocks.ask, confirm: mocks.confirm, showError: mocks.error }));
 vi.mock("@/platform/ipc", async (original) => {
   const actual = await original<typeof import("@/platform/ipc")>();
-  return { ...actual, commands: { ...actual.commands, fsReadText: mocks.read, fsCreateFileBytes: mocks.write } };
+  return { ...actual, commands: { ...actual.commands, fsReadText: mocks.read, fsReplaceFileBytes: mocks.write } };
 });
 const value = (key: string) => stagedValue(useSettingsDialog.getState(), "global", `editor.${key}`);
 const run = (name: string) =>
@@ -409,7 +409,7 @@ describe("scheme attribute state", () => {
       expect(screen.queryByRole("menuitem", { name: "Delete…" })).not.toBeInTheDocument();
       await run("export");
       const exported = String(mocks.write.mock.calls.at(-1)?.[1] ?? "");
-      // fsCreateFileBytes takes base64 bytes.
+      // fsReplaceFileBytes takes base64 bytes.
       expect(Buffer.from(exported, "base64").toString("utf8")).toContain("ff8f40");
     } finally {
       useContributedSchemes.setState({ schemes: [] });
@@ -594,11 +594,12 @@ describe("Diff & Merge colors", () => {
     expect(preview.style.getPropertyValue("--diff-modified-stripe")).toBe("#ff4081");
   });
 
-  it("shows the wave default following the theme's subtle text", () => {
+  it("shows IntelliJ's default wave colours for Islands Dark and Light", () => {
     _setSchemeSource(readFileSync("src/styles/tokens.css", "utf8"));
     try {
-      // The default resolves from --fg-subtle, not a hardcoded IDEA colour.
-      expect(resolvedAttribute("dark", "diffSeparatorWave").foreground).toBe("#73767c");
+      // Both Islands themes give the wave its own colour independent of --fg-subtle.
+      expect(resolvedAttribute("dark", "diffSeparatorWave").foreground).toBe("#555555");
+      expect(resolvedAttribute("light", "diffSeparatorWave").foreground).toBe("#d0d0d0");
       act(() => stage("editor.colorScheme", "global", "editor.colorScheme", "dark"));
       schemePage("editor.colorScheme.diff-and-merge");
       const tree = screen.getByRole("tree", { name: "Color scheme attributes" });

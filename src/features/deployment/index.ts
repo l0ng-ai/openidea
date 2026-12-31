@@ -10,28 +10,61 @@ import { useProject } from "@/platform/project";
 import { isRemoteWindow, useRemote } from "@/platform/remote";
 import { isWebMode } from "@/platform/webBridge";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { lazyComponent, type MenuItem } from "@/ui";
+import { lazyWhen, lazyComponent, type MenuItem } from "@/ui";
 import {
   provideRemoteHostService,
   registerMenuGroup,
   registerOverlay,
   registerToolWindow,
+  type RevisionFile,
 } from "@/workbench/contributions";
 import { executeAction } from "@/platform/actions";
-import { autoUploadOn, registerDeploymentActions } from "./actions";
-import { DeploymentDialogs } from "./Dialogs";
-import { transferMenuEntries } from "./model";
+import { autoUploadOn, registerDeploymentActions, showConflicts } from "./actions";
+import { transferMenuEntries, uploadMenuEntries } from "./model";
 import { REMOTE_HOST_WINDOW, refreshIrohHosts, useDeployment } from "./store";
 import { installDeploymentEditorHost } from "./windowBridge";
+
+const DeploymentDialogs = lazyWhen(
+  () => useDeployment((s) => !!(s.sync || s.secret)),
+  () => import("./Dialogs").then((m) => m.DeploymentDialogs),
+);
 
 /** Deployed URL of the path the last menu was prepared for. */
 let webUrlFor: { path: string; url: string | null } | null = null;
 
-function deploymentMenu(paths: string[], dirs?: boolean[]): MenuItem[] {
+function deployable(paths: string[]): boolean {
   const root = useProject.getState().project?.root;
-  const { servers } = workflowSettings().deployment;
-  if (!root || !servers.length || !paths.length) return [];
-  if (!paths.every((p) => p === root || p.startsWith(`${root}/`))) return [];
+  if (!root || !workflowSettings().deployment.servers.length || !paths.length) return false;
+  return paths.every((p) => p === root || p.startsWith(`${root}/`));
+}
+
+/** Git Log changed files: uploads them as they were in the commit. */
+function revisionMenu(paths: string[], revisions: readonly RevisionFile[]): MenuItem[] {
+  if (!deployable(paths)) return [];
+  const arg = { paths, revisions };
+  return [
+    {
+      id: "deployment",
+      label: "Deployment",
+      icon: "web",
+      submenu: [
+        ...uploadMenuEntries(workflowSettings().deployment).map(({ action, label }): MenuItem => ({
+          kind: "action",
+          action,
+          arg,
+          ...(label ? { label } : {}),
+        })),
+        { kind: "separator" },
+        { kind: "action", action: "deployment.browseRemoteHost" },
+        { kind: "action", action: "deployment.configure", label: "Configuration…" },
+      ],
+    },
+  ];
+}
+
+function deploymentMenu(paths: string[], dirs?: boolean[]): MenuItem[] {
+  if (!deployable(paths)) return [];
+  const root = useProject.getState().project?.root;
   const arg = { paths };
   const single = paths.length === 1 ? paths[0]! : null;
   const singleFile = single !== null && single !== root && dirs?.[0] !== true;
@@ -91,6 +124,7 @@ export function activate(): () => void {
     unsubProject,
     unsubRemote,
     unsubIrohHosts,
+    onIdeEvent("deploymentConflicts", (event) => showConflicts(event.conflicts)),
     registerDeploymentActions(),
     installDeploymentEditorHost(),
     registerToolWindow({
@@ -106,9 +140,10 @@ export function activate(): () => void {
     registerOverlay({ id: "deployment.dialogs", component: DeploymentDialogs }),
     registerMenuGroup({
       id: "deployment",
-      menus: ["projectView", "editor", "editorTab", "changes"],
+      menus: ["projectView", "editor", "editorTab", "changes", "gitLogChanges"],
       order: 60,
-      items: (_menu, { paths, dirs }) => deploymentMenu(paths, dirs),
+      items: (_menu, { paths, dirs, revisions }) =>
+        revisions ? revisionMenu(paths, revisions) : deploymentMenu(paths, dirs),
       prepare: async (_menu, { paths }) => {
         const single = paths.length === 1 ? paths[0]! : null;
         if (!single || !workflowSettings().deployment.servers.length) return;

@@ -1,7 +1,8 @@
 /**
- * Requirements of `requirements*.txt` / `pyproject.toml` that the project's interpreter doesn't
- * satisfy (PyCharm's "Package requirements are not satisfied"): a warning on each, quick fixes
- * and a banner that install them with pip / uv, the installer Settings › Python Interpreter uses.
+ * Requirements of requirements files, `pyproject.toml` and `Pipfile` that the project's interpreter
+ * doesn't satisfy (PyCharm's "Package requirements are not satisfied"): a warning on each, quick
+ * fixes and a banner that install them with pip / uv, the installer Settings › Python Interpreter
+ * uses.
  */
 import { StateEffect, StateField, type Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
@@ -15,9 +16,11 @@ import {
   type ContributedIntention,
   type EditorDocContext,
 } from "@/editor/api";
+import { executeAction, getAction } from "@/platform/actions";
 import { call, commands, isCancelled, nextRequestId, onIdeEvent, type PythonRequirements } from "@/platform/ipc";
 import { PYTHON_REQUIREMENTS_INSPECTION, PYTHON_REQUIREMENTS_PRODUCER } from "@/platform/inspections";
-import { useProject } from "@/platform/project";
+import { projectFolder, useProject } from "@/platform/project";
+import { isRequirementsFile } from "@/platform/pythonManifests";
 import { tx } from "@/platform/i18n";
 import { notifications, registerEditorBanner } from "@/workbench/contributions";
 import { queueTask, upsertTask } from "@/workbench/tasks";
@@ -37,7 +40,9 @@ interface State {
 const initial = (): State => ({ byPath: new Map(), installing: new Map(), ignored: false, installs: 0 });
 export const useRequirements = create<State>(initial);
 
-export const isPythonManifest = (path: string) => /(?:^|\/)(?:requirements[^/]*\.txt|pyproject\.toml)$/.test(path);
+export const isPythonManifest = (path: string) =>
+  /(?:^|[\\/])(?:pyproject\.toml|Pipfile)$/.test(path) ||
+  isRequirementsFile(path, projectFolder(useProject.getState().project, path)?.root);
 
 function setResult(path: string, result: PythonRequirements | null) {
   useRequirements.setState((s) => {
@@ -90,6 +95,7 @@ export async function installRequirements(found: PythonRequirements, lines: read
         upsertTask({ id, title, message: null, fraction: 1, done: true });
       }
     });
+    if (getAction("libraries.reload")) void executeAction("libraries.reload");
   } catch (e) {
     if (!isCancelled(e))
       notifications().notify({

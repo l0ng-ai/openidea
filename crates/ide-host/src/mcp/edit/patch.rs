@@ -158,15 +158,23 @@ fn looks_like_git_diff(lines: &[&str]) -> bool {
     markers
 }
 
-/// Refuses paths with control characters, or with `\n`-style escapes a model wrote
-/// instead of a real path.
+/// Refuses paths with control characters, or with a literal `\n`, `\r` or `\t`, which may
+/// be an escape a model wrote by mistake: adding `src\new.txt` could make the wrong file.
+/// After a Windows drive (`D:\repo`) a backslash can only be a separator.
 fn ensure_safe_path(path: &str, label: &str) -> Result<(), String> {
-    let control = path.chars().any(|c| c.is_ascii_control());
-    let escaped = ["\\n", "\\r", "\\t"].iter().any(|e| path.contains(e));
-    if control || escaped {
-        Err(format!("{label} path contains control characters or escape sequences"))
-    } else {
-        Ok(())
+    if path.chars().any(|c| c.is_ascii_control()) {
+        return Err(format!("{label} path contains control characters"));
+    }
+    let on_drive = matches!(path.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic());
+    if cfg!(windows) && on_drive {
+        return Ok(());
+    }
+    match ["\\n", "\\r", "\\t"].iter().find(|e| path.contains(*e)) {
+        Some(escape) => Err(format!(
+            "{label} path contains a literal `{escape}`, which may be a mistyped escape sequence; use `/` as the path \
+separator"
+        )),
+        None => Ok(()),
     }
 }
 

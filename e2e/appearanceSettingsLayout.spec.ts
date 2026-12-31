@@ -22,6 +22,14 @@ test("Appearance keeps themes and UI font controls grouped across Settings width
   await expect(size).toBeDisabled();
   await expect(fallback).toBeDisabled();
 
+  // The page is still scrolling smoothly from the search result: boxes read in different frames don't compare.
+  await expect
+    .poll(async () => {
+      const before = (await theme.boundingBox())?.y;
+      await page.waitForTimeout(100);
+      return (await theme.boundingBox())?.y === before;
+    })
+    .toBe(true);
   const [themeBox, gearBox, linkBox, fontBox, sizeBox, fallbackBox] = await Promise.all(
     [theme, preferences, more, font, size, fallback].map((control) => control.boundingBox()),
   );

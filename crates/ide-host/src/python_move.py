@@ -54,6 +54,8 @@ def splice(text, edits):
 
 # ---------------------------------------------------------------- what a module defines
 
+DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
 
 def targets(node):
     """The names a top-level statement defines that can be moved."""
@@ -128,21 +130,107 @@ def bindings(tree, package):
     return found
 
 
-def names_read(nodes):
-    """Every name the code reads, string annotations included."""
-    found = set()
-    for node in nodes:
-        for n in ast.walk(node):
-            if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Store):
+COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+# `except … as name`, `case … as name`, `case [*name]`, `case {**name}` (patterns: Python 3.10)
+NAMING = (ast.ExceptHandler, getattr(ast, "pattern", ast.ExceptHandler))
+
+
+def outside(n):
+    """The parts of a definition or lambda that belong to the scope around it."""
+    args = getattr(n, "args", None)
+    defaults = args.defaults + [d for d in args.kw_defaults if d] if isinstance(args, ast.arguments) else []
+    return getattr(n, "decorator_list", []) + defaults
+
+
+def bound_in(nodes):
+    """The names the code binds in its own scope, and those it declares `global`."""
+    found, shared, stack = set(), set(), list(nodes)
+    while stack:
+        n = stack.pop()
+        if isinstance(n, (ast.Import, ast.ImportFrom)):
+            found |= {(a.asname or a.name).split(".")[0] for a in n.names}
+        elif isinstance(n, ast.Global):
+            shared |= set(n.names)
+        elif isinstance(n, DEFS + (ast.Lambda,)):
+            found |= {n.name} if isinstance(n, DEFS) else set()
+            stack += outside(n) + getattr(n, "bases", []) + getattr(n, "keywords", [])
+        elif isinstance(n, COMPREHENSIONS):  # only `:=` reaches out of it
+            stack += [c.target for c in ast.walk(n) if isinstance(c, ast.NamedExpr)]
+        else:
+            if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
                 found.add(n.id)
-            for note in (getattr(n, "annotation", None), getattr(n, "returns", None)):
-                for c in ast.walk(note) if note is not None else ():
-                    if isinstance(c, ast.Constant) and isinstance(c.value, str):
-                        try:
-                            found |= names_read([ast.parse(c.value, mode="eval")])
-                        except SyntaxError:
-                            pass
-    return found
+            elif isinstance(n, NAMING):
+                found |= {getattr(n, "name", None), getattr(n, "rest", None)} - {None}
+            stack.extend(ast.iter_child_nodes(n))
+    return found, shared
+
+
+class Scope:
+    """What hides module names at some place: the names of the functions around it (`local`) and,
+    right inside a class body, those its statements before number `until` bind (`order`)."""
+
+    def __init__(self, local=frozenset(), order=None, until=0):
+        self.local, self.order, self.until = local, {} if order is None else order, until
+
+    def holds(self, name):
+        return self.order.get(name, self.until) < self.until
+
+    def hides(self, name):
+        return name in self.local or self.holds(name)
+
+
+def reads(nodes):
+    """(name node, `Scope`) for every name the code reads, string annotations included."""
+    stack = [(n, Scope()) for n in nodes]
+    while stack:
+        n, scope = stack.pop()
+        if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Store):
+            yield n, scope
+        if isinstance(n, COMPREHENSIONS):
+            first = n.generators[0].iter
+            inner = Scope(scope.local | bound_in([g.target for g in n.generators])[0])
+            for c in ast.iter_child_nodes(n):
+                parts = ast.iter_child_nodes(c) if isinstance(c, ast.comprehension) else [c]
+                stack += [(p, scope if p is first else inner) for p in parts]
+            continue
+        # `def f[T]`, `class C[T]`, `type A[T]`: everywhere but in the decorators and the defaults
+        params = {p.name for p in getattr(n, "type_params", ())}
+        typed = Scope(scope.local | params, scope.order, scope.until) if params else scope
+        body, around = (), outside(n)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            body = [n.body] if isinstance(n, ast.Lambda) else n.body
+            args = [a for a in ast.iter_child_nodes(n.args) if isinstance(a, ast.arg)]
+            own, shared = bound_in(body)
+            inner = Scope((typed.local | own | {a.arg for a in args}) - shared)
+            stack += [(c, inner) for c in body] + [(a, typed) for a in args]
+        elif isinstance(n, ast.ClassDef):
+            body, order = n.body, {}
+            for i, c in enumerate(body):
+                if not isinstance(c, ast.AnnAssign) or c.value:
+                    for name in bound_in([c])[0]:
+                        order.setdefault(name, i)
+                # `limit = limit` reads the outer name; a block may bind it before reading it
+                simple = isinstance(c, (ast.Assign, ast.AnnAssign) + DEFS)
+                stack.append((c, Scope(typed.local, order, i if simple else i + 1)))
+        stack += [(c, scope) for c in around]
+        notes = [c for c in (getattr(n, "annotation", None), getattr(n, "returns", None)) if c]
+        skipped = {*body, *around, *notes}
+        stack += [(c, typed) for c in ast.iter_child_nodes(n) if c not in skipped and not isinstance(c, ast.arguments)]
+        # Python 3.14 evaluates annotations after the whole class body, and type checkers look there
+        whole = Scope(typed.local, typed.order, float("inf"))
+        for note in notes:
+            stack.append((note, whole))
+            for c in ast.walk(note):
+                if isinstance(c, ast.Constant) and isinstance(c.value, str):
+                    try:
+                        stack.append((ast.parse(c.value, mode="eval"), whole))
+                    except SyntaxError:
+                        pass
+
+
+def names_read(nodes):
+    """Every name the code reads from the module around it."""
+    return {n.id for n, scope in reads(nodes) if n.id not in scope.local}
 
 
 # ---------------------------------------------------------------- editing a module
@@ -274,6 +362,7 @@ def rewrite_uses(path, text, package, names, source, dest, is_dest, warnings, sh
                     modules.setdefault(a.asname or a.name, []).append(node)
     rebound = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
     rebound |= {n.arg for n in ast.walk(tree) if isinstance(n, ast.arg)}
+    scopes = {id(n): scope for n, scope in reads([tree])} if is_dest else {}
     edits, after = [], {}  # after: import node -> statements to put behind it
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -289,6 +378,9 @@ def rewrite_uses(path, text, package, names, source, dest, is_dest, warnings, sh
             continue
         start, end = src.span(node)
         if is_dest:
+            root = next(n for n in ast.walk(node) if isinstance(n, ast.Name))
+            if scopes[id(root)].hides(node.attr):
+                raise Refused(f"{show}:{node.lineno}: '{node.attr}' is a local name here; rename it first")
             edits.append((start, end, node.attr))
         else:
             if takes(tree, dest):
@@ -316,8 +408,6 @@ def rewrite_uses(path, text, package, names, source, dest, is_dest, warnings, sh
 
 
 # ---------------------------------------------------------------- where the code goes
-
-DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
 def import_time(node):
@@ -375,6 +465,33 @@ def place(text, code, moved_nodes, names, path):
 # ---------------------------------------------------------------- the move
 
 
+def absolute_imports(src, nodes, package):
+    """Edits that spell the relative imports inside the moved code from the top-level package."""
+    edits = []
+    for node in (n for m in nodes for n in ast.walk(m)):
+        if isinstance(node, ast.ImportFrom) and node.level:
+            start, end = src.span(node)
+            written = re.match(r"from[\s\\]*\.[\s\\.\w]*?\bimport\b", src.text[start:end])
+            edits.append((start, start + written.end(), f"from {resolve(node.level, node.module, package)} import"))
+    return edits
+
+
+def unaliased(src, nodes, alias, name, show):
+    """Edits that call `alias` by the `name` the destination defines it with."""
+    edits, written = [], {n for m in nodes for n in ast.walk(m)}
+    for node, scope in reads(nodes):
+        if node.id != alias or alias in scope.local:
+            continue
+        start, end = src.span(node)
+        # a string annotation, or before Python 3.12 an f-string, does not tell where the name is
+        placed = node in written and src.text[start:end] == alias
+        mangled = name.startswith("__") and not name.endswith("__")  # in a class `__x` is `_C__x`
+        if not placed or mangled or scope.holds(alias) or scope.hides(name):
+            raise Refused(f"The moved code uses '{name}' of {show} as '{alias}'; remove the alias first")
+        edits.append((start, end, name))
+    return edits
+
+
 def symbols(req):
     """The movable names of the module; `selected` marks the one at the caret line."""
     tree = parse(req["text"], "the file")
@@ -424,13 +541,20 @@ def move(req):
     # what the moved code needs where it lands
     read = names_read(nodes)
     needed, from_source = [], []
+    respelled = absolute_imports(src, nodes, source["package"]) if source["package"] != dest["package"] else []
     for name in sorted(read - set(names)):
         b = here.get(name)
         if b is None:
             continue
         wanted = [f"from {source['module']} import {name}"] if b.defined else b.statements
-        if any(w.startswith(f"from {dest['module']} import ") for w in wanted):
-            continue  # it comes from the destination itself
+        own = next((w for w in wanted if w.startswith(f"from {dest['module']} import ")), None)
+        if own:  # it comes from the destination itself
+            defined = own.split(" import ")[1].split(" as ")[0]
+            if defined != name:
+                if b.count > 1:
+                    raise Refused(f"'{name}' is imported or assigned in several places; move the code by hand")
+                respelled += unaliased(src, nodes, name, defined, dest["show"])
+            continue
         if not b.defined and b.conditional and len(wanted) > 1 and not all(w.startswith("import ") for w in wanted):
             wanted = wanted[:1]  # `try: import ujson as json` / `except: import json`
         other = there.get(name)
@@ -454,6 +578,10 @@ def move(req):
     for name in sorted(read & {"__file__", "__name__", "__package__"}):
         warnings.append(f"The moved code reads {name}, which changes with the module.")
 
+    if respelled:
+        src = Src(splice(src.text, respelled))
+        tree = parse(src.text, source["show"])
+        nodes = [n for n in tree.body if any(name in names for name, _ in targets(n))]
     ranges, blocks = cut_blocks(src, tree, nodes)
 
     # the source keeps importing what it still uses

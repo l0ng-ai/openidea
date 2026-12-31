@@ -26,6 +26,7 @@ import {
 } from "@/ui";
 import {
   localPathForRemote,
+  remoteHostOptions,
   remoteHostTargets,
   remoteName,
   remoteParent,
@@ -77,13 +78,16 @@ function useCurrentTarget() {
     () => targets.find((t) => t.id === chosen) ?? resolveRemoteHostTarget(deployment, sshConfigs, null, p2pHosts),
     [targets, chosen, deployment, sshConfigs, p2pHosts],
   );
-  return { targets, target, sshConfigs, canUseP2p };
+  const rows = useMemo(() => remoteHostOptions(deployment, targets), [deployment, targets]);
+  return { targets, rows, target, sshConfigs, canUseP2p };
 }
 
 export function RemoteHostView() {
   const tx = useTx();
   const hasProject = useProject((s) => Boolean(s.project?.root));
-  const { targets, target, sshConfigs, canUseP2p } = useCurrentTarget();
+  const { targets, rows, target, sshConfigs, canUseP2p } = useCurrentTarget();
+  // A server listed under several groups has one row per group; the picked one keeps the checkmark.
+  const [pickedRow, setPickedRow] = useState<string | null>(null);
   const tree = useDeployment((s) => (target ? s.trees[target.id] : undefined)) ?? EMPTY_TREE;
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [pathDraft, setPathDraft] = useState<{ key: string; value: string } | null>(null);
@@ -107,7 +111,7 @@ export function RemoteHostView() {
   }, [tree.listings]);
   const uploadFolder = useRemoteUploadDrop(view, target ?? null, tree.error ? null : tree.root, byPath);
 
-  if (!targets.length || !target)
+  if (!targets.length)
     return (
       <div className={styles.view}>
         <EmptyState
@@ -135,8 +139,6 @@ export function RemoteHostView() {
     );
 
   const roots = tree.root ? tree.listings[tree.root] : undefined;
-  const sshConfigId = targetSshConfig(target, sshConfigs);
-  const isDirectTarget = target.kind === "ssh" || target.kind === "p2p";
   const duplicateP2pLabels = new Set(
     targets
       .filter((t) => t.kind === "p2p")
@@ -144,7 +146,7 @@ export function RemoteHostView() {
       .filter((label, index, all) => all.indexOf(label) !== index),
   );
   const allowDragOut = canDragOutRemote("connection") && !isRemoteWindow();
-  const canSyncWithLocal = target.kind === "deployment" && hasProject;
+  const canSyncWithLocal = target?.kind === "deployment" && hasProject;
   const syncWithLocal = (path: string) =>
     canSyncWithLocal && void executeAction("deployment.syncWithLocal", { server: target.id, path });
   // The toolbar's Sync with Local… works on the one selected entry, else on the root.
@@ -156,6 +158,93 @@ export function RemoteHostView() {
         : tree.root
     : null;
   const toolbarSyncMapped = !!toolbarSyncPath && !!localPathForRemote(toolbarSyncPath, tree.mappings);
+
+  const toolbar = (
+    <div className={styles.toolbar} role="toolbar" aria-label={tx("Remote host actions")}>
+      <Select
+        className={styles.serverSelect}
+        aria-label="Deployment server"
+        value={
+          target
+            ? (rows.find((r) => r.value === pickedRow && r.targetId === target.id)?.value ??
+              rows.find((r) => r.targetId === target.id)?.value ??
+              null)
+            : null
+        }
+        placeholder="Choose a server…"
+        searchable
+        options={rows.map((r) => {
+          const t = r.targetId ? targets.find((x) => x.id === r.targetId) : undefined;
+          return {
+            value: r.value,
+            label: r.label,
+            verbatim: r.verbatim ?? !r.section,
+            ...(r.section ? { section: true } : {}),
+            ...(r.tree ? { tree: r.tree } : {}),
+            ...(t?.kind === "p2p" && duplicateP2pLabels.has(t.label)
+              ? { detail: `${t.host.id.slice(0, 12)}…`, verbatimDetail: true }
+              : {}),
+          };
+        })}
+        onChange={(value) => {
+          setPickedRow(value);
+          useDeployment.setState({ remoteServer: rows.find((r) => r.value === value)?.targetId ?? value });
+        }}
+      />
+      <IconButton
+        icon="refresh"
+        size="small"
+        title="Refresh"
+        disabled={!target}
+        onClick={() => target && void refreshAll(target)}
+      />
+      <IconButton
+        icon="diff"
+        size="small"
+        title="Sync with Local…"
+        disabled={!toolbarSyncMapped}
+        onClick={() => toolbarSyncPath && syncWithLocal(toolbarSyncPath)}
+      />
+      <IconButton
+        icon="collapse-all"
+        size="small"
+        title="Collapse All"
+        disabled={!target}
+        onClick={() => target && patchTree(target.id, { expanded: new Set() })}
+      />
+      <IconButton
+        icon="settings"
+        size="small"
+        title={
+          target?.kind === "ssh"
+            ? "SSH Configurations…"
+            : target?.kind === "p2p"
+              ? "Remote Development…"
+              : "Deployment Configuration…"
+        }
+        onClick={() =>
+          void executeAction(
+            target?.kind === "ssh"
+              ? "ssh.configurations"
+              : target?.kind === "p2p"
+                ? "remote.connect"
+                : "deployment.configure",
+          )
+        }
+      />
+    </div>
+  );
+
+  if (!target)
+    return (
+      <div ref={view} className={styles.view}>
+        {toolbar}
+        <EmptyState title="Choose a server to browse its files" />
+      </div>
+    );
+
+  const sshConfigId = targetSshConfig(target, sshConfigs);
+  const isDirectTarget = target.kind === "ssh" || target.kind === "p2p";
 
   const menuFor = (node: RemoteEntry | null, selection: Set<string>): MenuItem[] => {
     const picked = [...selection].map((p) => byPath.get(p)).filter((e): e is RemoteEntry => !!e);
@@ -272,56 +361,7 @@ export function RemoteHostView() {
 
   return (
     <div ref={view} className={styles.view} {...OWNS_FILE_DROP}>
-      <div className={styles.toolbar} role="toolbar" aria-label={tx("Remote host actions")}>
-        <Select
-          className={styles.serverSelect}
-          aria-label="Deployment server"
-          value={target.id}
-          options={targets.map((t) => ({
-            value: t.id,
-            verbatim: true,
-            label: t.label,
-            ...(t.kind === "p2p" && duplicateP2pLabels.has(t.label)
-              ? { detail: `${t.host.id.slice(0, 12)}…`, verbatimDetail: true }
-              : {}),
-          }))}
-          onChange={(id) => useDeployment.setState({ remoteServer: id })}
-        />
-        <IconButton icon="refresh" size="small" title="Refresh" onClick={() => void refreshAll(target)} />
-        <IconButton
-          icon="diff"
-          size="small"
-          title="Sync with Local…"
-          disabled={!toolbarSyncMapped}
-          onClick={() => toolbarSyncPath && syncWithLocal(toolbarSyncPath)}
-        />
-        <IconButton
-          icon="collapse-all"
-          size="small"
-          title="Collapse All"
-          onClick={() => patchTree(target.id, { expanded: new Set() })}
-        />
-        <IconButton
-          icon="settings"
-          size="small"
-          title={
-            target.kind === "ssh"
-              ? "SSH Configurations…"
-              : target.kind === "p2p"
-                ? "Remote Development…"
-                : "Deployment Configuration…"
-          }
-          onClick={() =>
-            void executeAction(
-              target.kind === "ssh"
-                ? "ssh.configurations"
-                : target.kind === "p2p"
-                  ? "remote.connect"
-                  : "deployment.configure",
-            )
-          }
-        />
-      </div>
+      {toolbar}
       {isDirectTarget ? (
         <form
           className={clsx(styles.pathBar, uploadFolder === tree.root && styles.dropTarget)}

@@ -273,7 +273,7 @@
   width: 100%;
   min-height: var(--phone-hit, 44px);
 }
-.facts > span:last-child {
+.facts > span:last-of-type {
   margin-inline-start: auto;
 }
 .environment .row {

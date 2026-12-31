@@ -111,7 +111,10 @@ describe("code lens position", () => {
 
 describe("held code lens rows", () => {
   const doc = "class A {}\nclass B {}\n";
-  const view = (lenses: { pos: number; title: string; kind?: string; placeholder?: boolean }[], positions = {}) =>
+  const view = (
+    lenses: { pos: number; title: string; tooltip?: string; kind?: string; placeholder?: boolean }[],
+    positions = {},
+  ) =>
     new EditorView({
       state: EditorState.create({
         doc,
@@ -119,6 +122,15 @@ describe("held code lens rows", () => {
       }),
       parent: document.body,
     });
+
+  it("shows a lens tooltip through the global tooltip host, not a native title", () => {
+    const v = view([{ pos: 6, title: "1 usage", tooltip: "Show usages of A", kind: "usages" }]);
+    const item = v.dom.querySelector(".cm-openidea-lensItem")!;
+    expect(item.getAttribute("data-tooltip")).toBe("Show usages of A");
+    expect(item.hasAttribute("data-tooltip-verbatim")).toBe(true);
+    expect(item.hasAttribute("title")).toBe(false);
+    v.destroy();
+  });
 
   it("draws a held row invisibly with the text it holds for, hidden from screen readers", () => {
     const v = view([{ pos: 6, title: "no usages", kind: "usages", placeholder: true }]);
@@ -191,5 +203,52 @@ describe("inline lens against a folded chip", () => {
     expect(inner.style.left).toBe("");
     v.destroy();
     vi.useRealTimers();
+  });
+
+  it("steps past both a folded chip and kept closing text after it", async () => {
+    vi.useFakeTimers();
+    const chip = new Compartment();
+    class FakeTail extends WidgetType {
+      toDOM() {
+        const el = document.createElement("span");
+        el.textContent = "}) {";
+        el.getBoundingClientRect = () => ({ width: 30 }) as DOMRect;
+        return el;
+      }
+      override eq(other: WidgetType) {
+        return other instanceof FakeTail;
+      }
+    }
+    const chipDeco = () =>
+      EditorView.decorations.of(
+        Decoration.set([
+          Decoration.widget({ widget: new FakeChip(), side: 3 }).range(8),
+          Decoration.widget({ widget: new FakeTail(), side: 4 }).range(8),
+        ]),
+      );
+    const v = new EditorView({
+      state: EditorState.create({
+        doc,
+        extensions: [codeLensExtension, codeLenses.of(lenses), codeLensPositions.of({ usages: "right" }), chip.of([])],
+      }),
+      parent: document.body,
+    });
+    try {
+      const inline = v.dom.querySelector<HTMLElement>(".cm-openidea-lensInline")!;
+      const inner = inline.firstElementChild as HTMLElement;
+      await vi.advanceTimersByTimeAsync(10);
+      expect(inner.style.left).toBe("");
+
+      v.dispatch({ effects: chip.reconfigure(chipDeco()) });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(inner.style.left).toBe("calc(var(--openidea-hint-offset) + 48px)");
+
+      v.dispatch({ effects: chip.reconfigure([]) });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(inner.style.left).toBe("");
+    } finally {
+      v.destroy();
+      vi.useRealTimers();
+    }
   });
 });

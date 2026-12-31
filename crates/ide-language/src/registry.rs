@@ -1,6 +1,6 @@
 use crate::LanguageConfig;
 use crate::plugin_point::PluginLanguages;
-use ide_core::settings::{FileSettings, FileTypeAssociation};
+use ide_core::settings::{CustomFileType, FileSettings, FileTypeAssociation};
 use ide_core::{IdeError, IdeResult, LanguageId};
 use parking_lot::RwLock;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -18,6 +18,8 @@ const BUILTIN: &[(&str, &str)] = &[
     ("bat", include_str!("../../../languages/bat.toml")),
     ("blade", include_str!("../../../languages/blade.toml")),
     ("c", include_str!("../../../languages/c.toml")),
+    ("cfml", include_str!("../../../languages/cfml.toml")),
+    ("cfscript", include_str!("../../../languages/cfscript.toml")),
     ("clojure", include_str!("../../../languages/clojure.toml")),
     ("cmake", include_str!("../../../languages/cmake.toml")),
     ("cpp", include_str!("../../../languages/cpp.toml")),
@@ -29,9 +31,11 @@ const BUILTIN: &[(&str, &str)] = &[
     ("django-html", include_str!("../../../languages/django-html.toml")),
     ("dockerfile", include_str!("../../../languages/dockerfile.toml")),
     ("dotenv", include_str!("../../../languages/dotenv.toml")),
+    ("ejs", include_str!("../../../languages/ejs.toml")),
     ("elixir", include_str!("../../../languages/elixir.toml")),
     ("erb", include_str!("../../../languages/erb.toml")),
     ("erlang", include_str!("../../../languages/erlang.toml")),
+    ("fish", include_str!("../../../languages/fish.toml")),
     ("freemarker", include_str!("../../../languages/freemarker.toml")),
     ("fsharp", include_str!("../../../languages/fsharp.toml")),
     ("fsharp-signature", include_str!("../../../languages/fsharp-signature.toml")),
@@ -41,12 +45,14 @@ const BUILTIN: &[(&str, &str)] = &[
     ("gleam", include_str!("../../../languages/gleam.toml")),
     ("go", include_str!("../../../languages/go.toml")),
     ("gotmpl", include_str!("../../../languages/gotmpl.toml")),
+    ("gohtml", include_str!("../../../languages/gohtml.toml")),
     ("gherkin", include_str!("../../../languages/gherkin.toml")),
     ("gomod", include_str!("../../../languages/gomod.toml")),
     ("gowork", include_str!("../../../languages/gowork.toml")),
     ("godot-resource", include_str!("../../../languages/godot-resource.toml")),
     ("graphql", include_str!("../../../languages/graphql.toml")),
     ("groovy", include_str!("../../../languages/groovy.toml")),
+    ("gsp", include_str!("../../../languages/gsp.toml")),
     ("haskell", include_str!("../../../languages/haskell.toml")),
     ("hcl", include_str!("../../../languages/hcl.toml")),
     ("helm-template", include_str!("../../../languages/helm-template.toml")),
@@ -62,6 +68,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("javascriptreact", include_str!("../../../languages/javascriptreact.toml")),
     ("json", include_str!("../../../languages/json.toml")),
     ("jsonc", include_str!("../../../languages/jsonc.toml")),
+    ("jsonl", include_str!("../../../languages/jsonl.toml")),
     ("jsp", include_str!("../../../languages/jsp.toml")),
     ("julia", include_str!("../../../languages/julia.toml")),
     ("kotlin", include_str!("../../../languages/kotlin.toml")),
@@ -102,6 +109,12 @@ const BUILTIN: &[(&str, &str)] = &[
     ("strings", include_str!("../../../languages/strings.toml")),
     ("swift", include_str!("../../../languages/swift.toml")),
     ("t4", include_str!("../../../languages/t4.toml")),
+    // Before `terraform`: the later definition wins, so a user's terraform.toml that lists `tftest.hcl` keeps it.
+    ("terraform-deploy", include_str!("../../../languages/terraform-deploy.toml")),
+    ("terraform-mock", include_str!("../../../languages/terraform-mock.toml")),
+    ("terraform-search", include_str!("../../../languages/terraform-search.toml")),
+    ("terraform-stack", include_str!("../../../languages/terraform-stack.toml")),
+    ("terraform-test", include_str!("../../../languages/terraform-test.toml")),
     ("terraform", include_str!("../../../languages/terraform.toml")),
     ("terraform-vars", include_str!("../../../languages/terraform-vars.toml")),
     ("textproto", include_str!("../../../languages/textproto.toml")),
@@ -133,6 +146,61 @@ pub struct LanguageRegistry {
 
 type PluginFilter = dyn Fn(&str) -> bool + Send + Sync;
 
+/// Maximum filename byte length lowercased on the stack by [`NameClassifier`].
+const MAX_STACK_NAME_LEN: usize = 128;
+
+/// Calls `f` with `name` ASCII-lowercased, using a stack buffer for short ASCII names.
+fn with_ascii_lowercase<R>(name: &str, f: impl FnOnce(&str) -> R) -> R {
+    if name.len() <= MAX_STACK_NAME_LEN && name.is_ascii() {
+        let mut buf = [0u8; MAX_STACK_NAME_LEN];
+        for (dst, &src) in buf.iter_mut().zip(name.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        f(std::str::from_utf8(&buf[..name.len()]).unwrap_or_default())
+    } else {
+        f(&name.to_ascii_lowercase())
+    }
+}
+
+/// Lightweight filename-to-language classifier backed by a snapshot of [`LanguageRegistry`]'s
+/// precomputed lookup tables (including user File Types and plugin languages).
+///
+/// Creating one clones a single `Arc`; lookups perform no disk I/O and avoid heap allocations
+/// for typical ASCII filenames.
+#[derive(Clone)]
+pub struct NameClassifier {
+    state: Arc<State>,
+}
+
+impl NameClassifier {
+    /// Detects the language of `file_name` by exact filename, filename glob, or longest matching
+    /// compound extension. Returns `None` when no definition matches (plain text / unknown).
+    pub fn detect_name(&self, file_name: &str) -> Option<&LanguageId> {
+        let (t, languages) = (&self.state.tables, &self.state.languages);
+        if let Some(&i) = t.by_name.get(file_name) {
+            return Some(&languages[i].id);
+        }
+        if let Some((_, i)) = t.name_globs.iter().find(|(p, _)| wildcard_match(p, file_name)) {
+            return Some(&languages[*i].id);
+        }
+        if !file_name.contains('.') {
+            return None;
+        }
+        with_ascii_lowercase(file_name, |lower| Self::detect_ext(t, languages, lower))
+    }
+
+    fn detect_ext<'a>(t: &Tables, languages: &'a [LanguageConfig], lower: &str) -> Option<&'a LanguageId> {
+        let mut rest = lower;
+        while let Some(dot) = rest.find('.') {
+            rest = &rest[dot + 1..];
+            if let Some(&i) = t.by_ext.get(rest) {
+                return Some(&languages[i].id);
+            }
+        }
+        None
+    }
+}
+
 /// The effective definitions and their lookup tables (the user's file types applied).
 struct State {
     languages: Vec<LanguageConfig>,
@@ -147,6 +215,8 @@ struct State {
 pub struct FileTypes {
     /// Language id → patterns added to / removed from its definition.
     pub associations: BTreeMap<String, FileTypeAssociation>,
+    /// Language id → a file type the user defined.
+    pub custom: BTreeMap<String, CustomFileType>,
     /// Absolute path → language id.
     pub overrides: HashMap<PathBuf, LanguageId>,
 }
@@ -164,7 +234,7 @@ impl FileTypes {
                 Some((abs, LanguageId::new(lang.trim())))
             })
             .collect();
-        Self { associations: files.file_types.clone(), overrides }
+        Self { associations: files.file_types.clone(), custom: files.custom_file_types.clone(), overrides }
     }
 }
 
@@ -392,6 +462,11 @@ impl LanguageRegistry {
                 }
             }
         }
+        for (id, custom) in &file_types.custom {
+            if !languages.iter().any(|l| l.id.as_str() == id) {
+                languages.push(custom_language(id, custom));
+            }
+        }
         let tables = Tables::build(&languages, file_types);
         State { languages, tables, plugins_revision }
     }
@@ -413,6 +488,12 @@ impl LanguageRegistry {
         *self.state.write() = Arc::new(state);
         *current = file_types;
         true
+    }
+
+    /// Lightweight filename-only classifier using the current effective language tables
+    /// (including user File Types and enabled plugins) without cloning definitions.
+    pub fn name_classifier(&self) -> NameClassifier {
+        NameClassifier { state: self.state() }
     }
 
     /// Built-in, user and plugin definitions.
@@ -490,10 +571,10 @@ impl LanguageRegistry {
         if let Some((_, i)) = t.name_globs.iter().find(|(p, _)| wildcard_match(p, file_name)) {
             return languages[*i].id.clone();
         }
-        let user_ext = file_name
-            .to_ascii_lowercase()
-            .match_indices('.')
-            .any(|(dot, _)| t.user_exts.contains(&file_name[dot + 1..].to_ascii_lowercase()));
+        let user_ext = !t.user_exts.is_empty()
+            && with_ascii_lowercase(file_name, |lower| {
+                lower.match_indices('.').any(|(dot, _)| t.user_exts.contains(&lower[dot + 1..]))
+            });
         let framework_language = |root_marker_in_parent| {
             languages.iter().find(|l| {
                 l.framework_files
@@ -505,13 +586,18 @@ impl LanguageRegistry {
         if let Some(l) = framework_language(true).or_else(|| framework_language(false)) {
             return l.id.clone();
         }
-        let lower = file_name.to_ascii_lowercase();
-        let mut rest = lower.as_str();
-        while let Some(dot) = rest.find('.') {
-            rest = &rest[dot + 1..];
-            if let Some(&i) = t.by_ext.get(rest) {
-                return languages[i].id.clone();
+        let ext = with_ascii_lowercase(file_name, |lower| {
+            let mut rest = lower;
+            while let Some(dot) = rest.find('.') {
+                rest = &rest[dot + 1..];
+                if let Some(&i) = t.by_ext.get(rest) {
+                    return Some(i);
+                }
             }
+            None
+        });
+        if let Some(i) = ext {
+            return languages[i].id.clone();
         }
         if let Some(line) = first_line {
             if let Some((_, i)) = t.hashbangs.iter().find(|(h, _)| hashbang_runs(line, h)) {
@@ -527,6 +613,32 @@ impl LanguageRegistry {
             return cpp.id.clone();
         }
         LanguageId::plain_text()
+    }
+}
+
+/// A user-defined file type as a language; the UI highlights its keywords from the settings.
+fn custom_language(id: &str, custom: &CustomFileType) -> LanguageConfig {
+    let delimiter = |s: &str| Some(s.trim().to_owned()).filter(|s| !s.is_empty());
+    LanguageConfig {
+        id: LanguageId::new(id),
+        name: custom.name.clone(),
+        extensions: Vec::new(),
+        filenames: Vec::new(),
+        first_line: None,
+        line_comment: delimiter(&custom.line_comment),
+        block_comment: delimiter(&custom.block_comment_start).zip(delimiter(&custom.block_comment_end)),
+        indent: None,
+        ui_mode: None,
+        framework_ui_modes: Vec::new(),
+        framework_files: Vec::new(),
+        tree_sitter: None,
+        injections: false,
+        language_servers: Vec::new(),
+        debugger: None,
+        formatter: None,
+        scratch_template: None,
+        rainbow_brackets: Default::default(),
+        editing: Default::default(),
     }
 }
 
@@ -587,6 +699,9 @@ fn nearest_declares(files: &crate::FrameworkFiles, folder: &Path) -> bool {
 
 /// `*` matches any (possibly empty) run of characters, `?` exactly one; everything else is literal.
 pub fn wildcard_match(pattern: &str, name: &str) -> bool {
+    if pattern.is_ascii() && name.is_ascii() {
+        return wildcard_match_bytes(pattern.as_bytes(), name.as_bytes());
+    }
     let p: Vec<char> = pattern.chars().collect();
     let n: Vec<char> = name.chars().collect();
     let (mut pi, mut ni) = (0, 0);
@@ -610,6 +725,29 @@ pub fn wildcard_match(pattern: &str, name: &str) -> bool {
     p[pi..].iter().all(|&c| c == '*')
 }
 
+/// ASCII fast path of [`wildcard_match`]: bytes are characters, so `?` matches exactly one byte.
+fn wildcard_match_bytes(p: &[u8], n: &[u8]) -> bool {
+    let (mut pi, mut ni) = (0, 0);
+    // Position after the last `*` and the name position it is matched up to.
+    let mut star: Option<(usize, usize)> = None;
+    while ni < n.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi] == n[ni]) {
+            pi += 1;
+            ni += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star = Some((pi + 1, ni));
+            pi += 1;
+        } else if let Some((sp, sn)) = star {
+            pi = sp;
+            ni = sn + 1;
+            star = Some((sp, sn + 1));
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|&c| c == b'*')
+}
+
 fn parse(src: &str) -> Result<LanguageConfig, String> {
     toml::from_str(src).map_err(|e| e.to_string())
 }
@@ -629,6 +767,7 @@ mod tests {
         "CQL",
         "CSS",
         "Go",
+        "Go HTML Template",
         "Go Template",
         "HTML",
         "Java",
@@ -779,11 +918,13 @@ mod tests {
         "Angular Template",
         "Angular TypeScript",
         "Thymeleaf",
+        "EJS",
         "ERB",
         "T4",
         "Blade",
         "Twig",
         "JSP",
+        "GSP",
         "Razor",
         "FreeMarker",
         "Astro",
@@ -850,6 +991,24 @@ mod tests {
         ] {
             assert_eq!(detect(&reg, path), "unity-yaml", "{path}");
         }
+    }
+
+    #[test]
+    fn jsonl_is_highlighting_only() {
+        let reg = reg();
+        let jsonl = reg.get(&LanguageId::new("jsonl")).unwrap();
+        assert_eq!(jsonl.ui_mode.as_deref(), Some("JSON"));
+        assert_eq!(jsonl.tree_sitter.as_deref(), Some("json"));
+        assert!(jsonl.language_servers.is_empty(), "JSONL must not start the strict JSON server");
+        for path in ["events.jsonl", "logs/rollout.ndjson", "trace.JSONL"] {
+            assert_eq!(detect(&reg, path), "jsonl", "{path}");
+        }
+        // Plain JSON files still keep validation and their schemas.
+        let json = reg.get(&LanguageId::new("json")).unwrap();
+        assert!(!json.language_servers.is_empty());
+        assert!(json.language_servers.iter().any(|s| s.name == "vscode-json-language-server"));
+        assert_eq!(detect(&reg, "package.json"), "json");
+        assert_eq!(detect(&reg, "Assets/Core/Game.asmdef"), "jsonc");
     }
 
     #[test]
@@ -985,7 +1144,7 @@ mod tests {
         let reg = reg();
         for (lang, servers) in [
             ("python", vec!["basedpyright", "pyright", "ty", "pyrefly"]),
-            ("typescript", vec!["vtsls", "typescript-language-server"]),
+            ("typescript", vec!["vtsls", "web-ls", "typescript-language-server"]),
             ("java", vec!["java-analyzer", "jdtls", "kmp-lsp"]),
             ("kotlin", vec!["kotlin-lsp", "kotlin-language-server", "kmp-lsp"]),
         ] {
@@ -1028,6 +1187,7 @@ mod tests {
             names("typescript"),
             [
                 "vtsls",
+                "web-ls",
                 "typescript-language-server",
                 "angular-language-server",
                 "oxlint",
@@ -1038,7 +1198,13 @@ mod tests {
         );
         assert_eq!(
             names("html"),
-            ["angular-language-server", "vscode-html-language-server", "eslint", "tailwindcss-language-server"]
+            [
+                "angular-language-server",
+                "vscode-html-language-server",
+                "web-ls",
+                "eslint",
+                "tailwindcss-language-server"
+            ]
         );
         for lang in ["typescript", "html"] {
             let cfg = reg.get(&LanguageId::new(lang)).unwrap();
@@ -1222,6 +1388,9 @@ mod tests {
         let names: Vec<&str> = cfg.language_servers.iter().map(|s| s.name.as_str()).collect();
         // After the fallback: hover, rename and symbols stay with Intelephense.
         assert_eq!(names, ["intelephense", "phpantom", "phpactor", "phoxite", "devsense-php-ls", "laravel-lsp"]);
+        // Intelephense itself suggests `$parameter_bag` for a property or promoted parameter.
+        let options = serde_json::to_value(&cfg.language_servers[0].initialization_options).unwrap();
+        assert_eq!(options["completion"]["propertyCase"], "camel");
         let phpantom = &cfg.language_servers[1];
         assert!(phpantom.fallback && phpantom.args.is_empty());
         assert_eq!(phpantom.command, "phpantom_lsp");
@@ -1297,12 +1466,27 @@ mod tests {
         }
         // No other language starts a PHP server.
         for lang in reg.all() {
-            for server in lang.language_servers.iter().filter(|s| s.joins.is_some()) {
+            for server in lang.language_servers.iter().filter(|s| s.joins.as_deref() == Some("php")) {
                 assert!(["phoxite", "phpantom"].contains(&server.name.as_str()), "{}: {}", lang.id, server.name);
-                assert_eq!(server.joins.as_deref(), Some("php"), "{}", lang.id);
             }
         }
         assert!(php.language_servers.iter().all(|s| s.joins.is_none() && s.files.is_empty()));
+    }
+
+    #[test]
+    fn java_analyzer_reads_spring_configuration_where_it_serves_java() {
+        let reg = reg();
+        let server = |language: &str| {
+            let cfg = reg.get(&LanguageId::new(language)).unwrap();
+            cfg.language_servers.into_iter().find(|s| s.name == "java-analyzer").unwrap()
+        };
+        let (of_yaml, of_java) = (server("yaml"), server("java"));
+        assert_eq!(of_yaml.joins.as_deref(), Some("java"));
+        // The same program and roots as Java's, so one process serves both.
+        assert_eq!(
+            (&of_yaml.command, &of_yaml.args, &of_yaml.root_markers),
+            (&of_java.command, &of_java.args, &of_java.root_markers)
+        );
     }
 
     #[test]
@@ -1547,10 +1731,19 @@ mod tests {
             ("config.go.tmpl", "gotmpl"),
             ("config.GO.TMPL", "gotmpl"),
             ("docker-stack.yaml.tmpl", "gotmpl"),
+            ("templates/base.gohtml", "gohtml"),
+            ("templates/BASE.GOHTML", "gohtml"),
+            ("page.html.gotmpl", "gohtml"),
+            ("page.htm.gotmpl", "gohtml"),
+            ("page.html.tmpl", "html"),
             ("docker-stack.yaml", "yaml"),
             ("main.go", "go"),
         ] {
             assert_eq!(reg.detect(Path::new(path), None).as_str(), language, "{path}");
+        }
+        // gopls takes both for Go templates, by the id it knows.
+        for language in ["gotmpl", "gohtml"] {
+            assert_eq!(reg.server_language_id(&LanguageId::new(language), "gopls"), "gotmpl");
         }
     }
 
@@ -1727,6 +1920,8 @@ mod tests {
             ("x.h", "c"),
             ("x.hpp", "cpp"),
             ("x.cc", "cpp"),
+            ("kernel.cu", "cpp"),
+            ("kernel.cuh", "cpp"),
             ("blink.ino", "arduino"),
             ("P.cs", "csharp"),
             ("Views/Home/Index.cshtml", "razor"),
@@ -1741,6 +1936,7 @@ mod tests {
             ("a.rb", "ruby"),
             ("Gemfile", "ruby"),
             ("show.html.erb", "erb"),
+            ("index.ejs", "ejs"),
             ("Model.tt", "t4"),
             ("Shared.ttinclude", "t4"),
             ("index.ftl", "freemarker"),
@@ -1753,6 +1949,10 @@ mod tests {
             ("build.zig", "zig"),
             ("main.odin", "odin"),
             ("main.gleam", "gleam"),
+            ("config.fish", "fish"),
+            ("Application.cfc", "cfml"),
+            ("index.cfm", "cfml"),
+            ("tasks.cfs", "cfscript"),
             ("mix.exs", "elixir"),
             ("Main.hs", "haskell"),
             ("a.ml", "ocaml"),
@@ -1777,6 +1977,7 @@ mod tests {
             ("App.vue", "vue"),
             ("App.svelte", "svelte"),
             ("index.jsp", "jsp"),
+            ("grails-app/views/book/show.gsp", "gsp"),
             ("WEB-INF/tags/card.tag", "jsp"),
             ("index.astro", "astro"),
             ("package.json", "json"),
@@ -1803,7 +2004,14 @@ mod tests {
             ("schema.prisma", "prisma"),
             ("main.tf", "terraform"),
             ("prod.tfvars", "terraform-vars"),
+            ("network.tfcomponent.hcl", "terraform-stack"),
+            ("prod.tfdeploy.hcl", "terraform-deploy"),
+            ("tests/web.tftest.hcl", "terraform-test"),
+            ("tests/aws.tfmock.hcl", "terraform-mock"),
+            ("find.tfquery.hcl", "terraform-search"),
             ("job.nomad", "hcl"),
+            ("terragrunt.hcl", "hcl"),
+            ("tfcomponent.hcl", "hcl"),
             ("flake.nix", "nix"),
             ("setup.cfg", "ini"),
             ("app.properties", "properties"),
@@ -1811,6 +2019,13 @@ mod tests {
             (".env.local", "dotenv"),
             (".gitignore", "ignore"),
             (".worktreeinclude", "ignore"),
+            ("Dockerfile.dockerignore", "ignore"),
+            ("Dockerfile.dev.dockerignore", "ignore"),
+            ("api.Dockerfile.dockerignore", "ignore"),
+            ("Containerfile.dockerignore", "ignore"),
+            ("Dockerfile.containerignore", "ignore"),
+            ("Containerfile.dev.containerignore", "ignore"),
+            ("Dockerfile.ignore", "dockerfile"),
             (".gitattributes", "gitattributes"),
             ("server.log", "log"),
             ("player.gd", "gdscript"),
@@ -1948,6 +2163,7 @@ mod tests {
             ("#!/bin/bash", "shellscript"),
             ("#!/usr/bin/env zsh", "shellscript"),
             ("#!/bin/sh -e", "shellscript"),
+            ("#!/usr/bin/env fish", "fish"),
             ("#!/usr/bin/env node", "javascript"),
             ("#!/usr/bin/env ruby", "ruby"),
             ("#!/usr/bin/perl -w", "perl"),
@@ -1973,6 +2189,12 @@ mod tests {
         assert!(!wildcard_match("file?.txt", "file.txt"));
         assert!(wildcard_match("*", ""));
         assert!(wildcard_match("a**", "abc"));
+        assert!(wildcard_match("file?.txt", "fileé.txt"));
+        assert!(!wildcard_match("file??.txt", "fileé.txt"));
+        assert!(wildcard_match("é.*", "é.dev"));
+        assert!(!wildcard_match("é.*", "e.dev"));
+        assert!(!wildcard_match("a??c", "aéc"));
+        assert!(wildcard_match("a?c", "aéc"));
     }
 
     fn assoc(patterns: &[&str], removed: &[&str], hashbangs: &[&str]) -> FileTypeAssociation {
@@ -2007,6 +2229,52 @@ mod tests {
     }
 
     #[test]
+    fn a_custom_file_type_is_a_language_while_it_is_defined() {
+        let reg = reg().fork();
+        let custom = |start: &str, end: &str| CustomFileType {
+            name: "Acme rules".into(),
+            line_comment: " ;; ".into(),
+            block_comment_start: start.into(),
+            block_comment_end: end.into(),
+            ..Default::default()
+        };
+        let mut files = FileSettings {
+            file_types: [("custom-acme".to_owned(), assoc(&["*.acme", "Rulefile", "*.toml"], &[], &["acme"]))].into(),
+            custom_file_types: [
+                ("custom-acme".to_owned(), custom("(*", "*)")),
+                ("rust".to_owned(), custom("", "")),
+                ("custom-half".to_owned(), custom("<!", " ")),
+            ]
+            .into(),
+            file_type_overrides: [("notes.txt".to_owned(), "custom-acme".to_owned())].into(),
+            ..Default::default()
+        };
+        let apply =
+            |files: &FileSettings| reg.set_file_types(FileTypes::from_settings(files, Some(Path::new("/proj"))));
+        assert!(apply(&files));
+        for path in ["a/x.acme", "Rulefile", "Cargo.toml", "/proj/notes.txt"] {
+            assert_eq!(detect(&reg, path), "custom-acme", "{path}");
+        }
+        assert_eq!(reg.detect(Path::new("run"), Some("#!/usr/bin/env acme")).as_str(), "custom-acme");
+        let acme = reg.get(&LanguageId::new("custom-acme")).unwrap();
+        assert_eq!((acme.name.as_str(), acme.line_comment.as_deref()), ("Acme rules", Some(";;")));
+        assert_eq!(acme.block_comment, Some(("(*".into(), "*)".into())));
+        assert_eq!(
+            reg.get(&LanguageId::new("custom-half")).unwrap().block_comment,
+            None,
+            "one delimiter is not enough"
+        );
+        assert_eq!(reg.get(&LanguageId::new("rust")).unwrap().name, "Rust", "a definition's id is not taken over");
+
+        files.custom_file_types.clear();
+        assert!(apply(&files));
+        assert!(reg.get(&LanguageId::new("custom-acme")).is_none());
+        assert_eq!(detect(&reg, "x.acme"), "plaintext");
+        assert_eq!(detect(&reg, "Cargo.toml"), "toml");
+        assert_eq!(detect(&reg, "/proj/notes.txt"), "plaintext");
+    }
+
+    #[test]
     fn override_file_type_per_file() {
         let reg = reg().fork();
         let files = FileSettings {
@@ -2023,6 +2291,16 @@ mod tests {
         assert_eq!(detect(&reg, "/other/notes.txt"), "plaintext");
         assert_eq!(detect(&reg, "/abs/run"), "python");
         assert_eq!(detect(&reg, "/proj/bad.txt"), "plaintext");
+    }
+
+    #[test]
+    fn a_users_terraform_definition_keeps_its_test_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = "id = \"terraform\"\nname = \"OpenTofu\"\nextensions = [\"tf\", \"tofu\", \"tftest.hcl\"]\n";
+        std::fs::write(dir.path().join("terraform.toml"), user).unwrap();
+        let reg = LanguageRegistry::load(Some(dir.path())).unwrap();
+        assert_eq!(detect(&reg, "web.tftest.hcl"), "terraform");
+        assert_eq!(detect(&reg, "aws.tfmock.hcl"), "terraform-mock");
     }
 
     #[test]

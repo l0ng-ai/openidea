@@ -3,7 +3,8 @@
 //! as in JetBrains: a `contextSnippet`, else `line` + `column`, else the one
 //! declaration of `symbolName` in the file; `targetIndex` picks from the
 //! candidates an earlier call listed. Failures are results (`ok: false` with an
-//! `error.kind`), not tool errors, so the agent can correct the call.
+//! `error.kind`), not tool errors, so the agent can correct the call; a language
+//! server that is not ready in time is a tool error, as in the other language tools.
 //!
 //! Symbols are told apart by their definition (go to definition): the language
 //! server has no PSI elements to compare. It renames code references only;
@@ -11,9 +12,10 @@
 //! Find in Files.
 
 use super::normalize_newlines;
+use crate::mcp::language::{ask, not_final, stoppable, timeout_param};
 use crate::mcp::tool::{Call, Output, Param, ParamType, Tool};
 use crate::ops::search::SearchEvent;
-use ide_core::{DocId, FileEdit, IdeError, IdeResult, Pos, Range, TextEdit, WorkspaceEdit};
+use ide_core::{CancellationToken, DocId, FileEdit, IdeError, IdeResult, Pos, Range, TextEdit, WorkspaceEdit};
 use ide_lsp::types::GotoKind;
 use ide_search::{SearchContext, SearchQuery, SearchScope};
 use parking_lot::Mutex;
@@ -103,6 +105,7 @@ that call.",
         ParamType::Boolean,
         "Optional. Also rename the name in plain-text occurrences, such as non-code files. The default is false.",
     ))
+    .param(timeout_param())
 }
 
 // --- the result ------------------------------------------------------------------
@@ -244,7 +247,14 @@ async fn run(call: &Call) -> IdeResult<Output> {
         .await?;
     // Closed on every path out, a panic or a dropped call included.
     let _close = CloseDocument(project.clone(), transient.then_some(doc));
-    Output::json(rename(call, doc, &path, &request).await?)
+    // Only the analysis waits for the server and is repeated: nothing is written before it ends.
+    let (at, req) = (path.as_path(), &request);
+    let analyzed =
+        ask(call, doc, "renameProvider", Analysis::found_nothing, |stop| analyze(call, doc, at, req, stop)).await?;
+    Output::json(match analyzed {
+        Analysis::Done(result) => *result,
+        Analysis::Rename(planned) => write(call, at, planned).await?,
+    })
 }
 
 /// Closes a transient document when dropped.
@@ -258,12 +268,43 @@ impl Drop for CloseDocument {
     }
 }
 
-async fn rename(call: &Call, doc: DocId, path: &Path, req: &Request) -> IdeResult<RenameResult> {
-    let snap = call.project().documents.text_snapshot(doc)?;
-    let file = File { call, doc, path, text: &snap.text, language: snap.language.0.clone() };
-    let pos = match resolve_target(&file, req).await? {
+/// What the language server says about the rename.
+enum Analysis {
+    /// Nothing is to be written: refused, ambiguous or a preview.
+    Done(Box<RenameResult>),
+    Rename(Planned),
+}
+
+struct Planned {
+    edit: WorkspaceEdit,
+    symbol: Option<SymbolInfo>,
+    affects: Option<Affects>,
+    note: Option<String>,
+}
+
+impl Analysis {
+    /// The server knows no symbol there, which it also says before it has loaded the project.
+    fn found_nothing(&self) -> bool {
+        matches!(self, Self::Done(result) if result.error.as_ref()
+            .is_some_and(|e| matches!(e.kind, "symbol_not_found" | "not_renamable" | "unknown")))
+    }
+}
+
+impl From<RenameResult> for Analysis {
+    fn from(result: RenameResult) -> Self {
+        Self::Done(Box::new(result))
+    }
+}
+
+/// Finds the symbol to rename; `Err` with the result when there is none to rename.
+async fn find_symbol(
+    file: &File<'_>,
+    req: &Request,
+) -> IdeResult<Result<(Pos, Option<SymbolInfo>), Box<RenameResult>>> {
+    let refused = |result| Ok(Err(Box::new(result)));
+    let pos = match resolve_target(file, req).await? {
         Resolution::Resolved(pos) => pos,
-        Resolution::Unresolved(kind, hint) => return Ok(RenameResult::failed(kind, hint)),
+        Resolution::Unresolved(kind, hint) => return refused(RenameResult::failed(kind, hint)),
         Resolution::Ambiguous(positions) => {
             let mut candidates = Vec::new();
             for (i, pos) in positions.iter().enumerate() {
@@ -276,54 +317,67 @@ targetIndex, or narrow the call with a contextSnippet that shows the one you mea
                 req.name,
                 positions.len()
             );
-            return Ok(RenameResult { candidates: Some(candidates), ..RenameResult::failed("ambiguous_symbol", hint) });
+            let ambiguous = RenameResult::failed("ambiguous_symbol", hint);
+            return refused(RenameResult { candidates: Some(candidates), ..ambiguous });
         }
     };
     let symbol = Some(file.symbol_at(&req.name, pos).await.0);
     if req.name == req.new_name {
         let hint = format!("The symbol already has the name '{}'.", req.new_name);
-        return Ok(RenameResult::failed("new_name_matches_current", hint).with_symbol(symbol));
+        return refused(RenameResult::failed("new_name_matches_current", hint).with_symbol(symbol));
     }
     if !plausible_identifier(&req.new_name) {
         let hint = format!("'{}' is not a valid identifier for {}.", req.new_name, file.language);
-        return Ok(RenameResult::failed("new_name_invalid", hint).with_symbol(symbol));
+        return refused(RenameResult::failed("new_name_invalid", hint).with_symbol(symbol));
     }
-    let host = call.host();
-    let window = call.window();
-    match crate::ops::lsp::lsp_prepare_rename(&host, window, doc, pos).await {
-        Ok(Some(_)) => {}
+    match crate::ops::lsp::lsp_prepare_rename(&file.call.host(), file.call.window(), file.doc, pos).await {
+        Ok(Some(_)) => Ok(Ok((pos, symbol))),
         Ok(None) => {
             let hint = "This symbol cannot be renamed. A library or compiled symbol has to change upstream.";
-            return Ok(RenameResult::failed("not_renamable", hint).with_symbol(symbol));
+            refused(RenameResult::failed("not_renamable", hint).with_symbol(symbol))
         }
-        Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled => return Err(e),
-        Err(e) => return Ok(RenameResult::failed("language_not_supported", no_server_hint(&e)).with_symbol(symbol)),
+        Err(e) if not_final(&e) => Err(e),
+        Err(e) => refused(RenameResult::failed("language_not_supported", no_server_hint(&e)).with_symbol(symbol)),
     }
-    let request = crate::mcp::tool::request_id();
-    let renamed = tokio::select! {
-        r = crate::ops::lsp::lsp_rename(&host, window, request, doc, pos, req.new_name.clone()) => r,
-        _ = call.cancel.cancelled() => {
-            host.cancel_request(request);
-            return Err(IdeError::cancelled());
-        }
+}
+
+/// The edit of the rename and what it affects. Writes nothing.
+async fn analyze(call: &Call, doc: DocId, path: &Path, req: &Request, stop: CancellationToken) -> IdeResult<Analysis> {
+    let snap = call.project().documents.text_snapshot(doc)?;
+    let file = File { call, doc, path, text: &snap.text, language: snap.language.0.clone() };
+    let found = tokio::select! {
+        found = find_symbol(&file, req) => found?,
+        () = stop.cancelled() => return Err(IdeError::cancelled()),
     };
-    let renamed = match renamed {
+    let (pos, symbol) = match found {
+        Ok(found) => found,
+        Err(refused) => return Ok(Analysis::Done(refused)),
+    };
+    let host = call.host();
+    let request = crate::mcp::tool::request_id();
+    let work = crate::ops::lsp::lsp_rename(&host, call.window(), request, doc, pos, req.new_name.clone());
+    let renamed = match stoppable(call, &stop, request, work).await {
         Ok(r) => r,
-        Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled => return Err(e),
+        Err(e) if not_final(&e) => return Err(e),
         // Servers explain a clash with an existing name in the error (gopls: "would conflict with").
         Err(e) if e.message.to_lowercase().contains("conflict") => {
             let hint = "A conflict refused the rename and nothing changed. Choose another newName.";
             let conflicts = Some(vec![Conflict { description: e.message }]);
-            return Ok(RenameResult { conflicts, ..RenameResult::failed("conflicts_found", hint) }.with_symbol(symbol));
+            let refused = RenameResult { conflicts, ..RenameResult::failed("conflicts_found", hint) };
+            return Ok(refused.with_symbol(symbol).into());
         }
-        Err(e) => return Ok(RenameResult::failed("new_name_refused", e.message).with_symbol(symbol)),
+        Err(e) => return Ok(RenameResult::failed("new_name_refused", e.message).with_symbol(symbol).into()),
     };
     let mut edit = renamed.edit;
     if edit.files.is_empty() {
-        return Ok(RenameResult::failed("unknown", "The language server found nothing to rename.").with_symbol(symbol));
+        let nothing = RenameResult::failed("unknown", "The language server found nothing to rename.");
+        return Ok(nothing.with_symbol(symbol).into());
     }
     if req.in_comments || req.in_text {
-        add_text_occurrences(call, &mut edit, req).await?;
+        tokio::select! {
+            added = add_text_occurrences(call, &mut edit, req) => added?,
+            () = stop.cancelled() => return Err(IdeError::cancelled()),
+        }
     }
     for f in &edit.files {
         let paths: Vec<&Path> = match f {
@@ -336,7 +390,7 @@ targetIndex, or narrow the call with a contextSnippet that shows the one you mea
                     "{}. Nothing was renamed. A rename that must change a file outside the project cannot run here.",
                     e.message
                 );
-                return Ok(RenameResult::failed("read_only_usages", hint).with_symbol(symbol));
+                return Ok(RenameResult::failed("read_only_usages", hint).with_symbol(symbol).into());
             }
         }
     }
@@ -362,8 +416,15 @@ targetIndex, or narrow the call with a contextSnippet that shows the one you mea
     }
     let note = (!notes.is_empty()).then(|| notes.join(" "));
     if req.preview {
-        return Ok(RenameResult { ok: true, affects, resolved_symbol: symbol, note, ..RenameResult::default() });
+        let preview = RenameResult { ok: true, affects, resolved_symbol: symbol, note, ..RenameResult::default() };
+        return Ok(preview.into());
     }
+    Ok(Analysis::Rename(Planned { edit, symbol, affects, note }))
+}
+
+/// Writes the planned edit of the rename that starts in `path`.
+async fn write(call: &Call, path: &Path, planned: Planned) -> IdeResult<RenameResult> {
+    let Planned { edit, symbol, affects, note } = planned;
     // The IDE's configuration among the files: the user agrees first.
     let mut checked: Vec<&Path> = Vec::new();
     for f in &edit.files {
@@ -384,8 +445,7 @@ targetIndex, or narrow the call with a contextSnippet that shows the one you mea
         }
         _ => None,
     });
-    let (h, w) = (host.clone(), window.to_owned());
-    let written = crate::ops::lsp::apply_agent_workspace_edit(&h, &w, edit).await;
+    let written = crate::ops::lsp::apply_agent_workspace_edit(&call.host(), call.window(), edit).await;
     if let Err(e) = written {
         let hint = format!("The rename stopped while it wrote. {} Read the files again before you retry.", e.message);
         return Ok(RenameResult::failed("write_failed", hint).with_symbol(symbol));
@@ -447,12 +507,13 @@ impl File<'_> {
         Some((PathBuf::from(&*loc.path), loc.range.start))
     }
 
-    /// Whether the language server can rename at `pos`; `Err` without one.
-    async fn renameable(&self, pos: Pos) -> Result<bool, Resolution> {
+    /// Whether the language server can rename at `pos`; the inner `Err` without one.
+    async fn renameable(&self, pos: Pos) -> IdeResult<Result<bool, Resolution>> {
         let host = self.call.host();
         match crate::ops::lsp::lsp_prepare_rename(&host, self.call.window(), self.doc, pos).await {
-            Ok(found) => Ok(found.is_some()),
-            Err(e) => Err(Resolution::Unresolved("language_not_supported", no_server_hint(&e))),
+            Ok(found) => Ok(Ok(found.is_some())),
+            Err(e) if not_final(&e) => Err(e),
+            Err(e) => Ok(Err(Resolution::Unresolved("language_not_supported", no_server_hint(&e)))),
         }
     }
 
@@ -514,9 +575,9 @@ impl File<'_> {
 /// `targetIndex` picks from the list of the branch the other arguments select.
 async fn resolve_target(file: &File<'_>, req: &Request) -> IdeResult<Resolution> {
     let resolution = if let Some(snippet) = &req.snippet {
-        by_snippet(file, snippet, &req.name).await
+        by_snippet(file, snippet, &req.name).await?
     } else if let Some((line, column)) = req.position {
-        by_position(file, line, column, &req.name).await
+        by_position(file, line, column, &req.name).await?
     } else {
         by_declaration(file, &req.name).await?
     };
@@ -544,30 +605,30 @@ pathInProject, symbolName and contextSnippet as the call that listed them."
     Resolution::Resolved(candidates[index as usize - 1])
 }
 
-async fn by_snippet(file: &File<'_>, snippet: &str, name: &str) -> Resolution {
+async fn by_snippet(file: &File<'_>, snippet: &str, name: &str) -> IdeResult<Resolution> {
     if snippet.trim().is_empty() {
-        return Resolution::Unresolved("snippet_not_found", "contextSnippet is blank.".into());
+        return Ok(Resolution::Unresolved("snippet_not_found", "contextSnippet is blank.".into()));
     }
     let needle = normalize_newlines(snippet);
     if !needle.contains(name) {
-        return Resolution::Unresolved(
+        return Ok(Resolution::Unresolved(
             "name_mismatch",
             format!("contextSnippet does not contain '{name}'. Pass a snippet that shows the symbol."),
-        );
+        ));
     }
     let start = match find_snippet(file.text, &needle) {
         SnippetMatch::NotFound => {
-            return Resolution::Unresolved(
+            return Ok(Resolution::Unresolved(
                 "snippet_not_found",
                 "contextSnippet is not in this file. Read the file again and copy the snippet from its current text."
                     .into(),
-            );
+            ));
         }
         SnippetMatch::NotUnique => {
-            return Resolution::Unresolved(
+            return Ok(Resolution::Unresolved(
                 "snippet_not_unique",
                 "contextSnippet matches this file more than once. Extend it until it is unique.".into(),
-            );
+            ));
         }
         SnippetMatch::At(start) => start,
     };
@@ -575,7 +636,7 @@ async fn by_snippet(file: &File<'_>, snippet: &str, name: &str) -> Resolution {
     // Why an occurrence could not be asked about; reported only when no other one resolves.
     let mut refused = None;
     for pos in snippet_occurrences(file.text, start, needle.len(), name) {
-        match file.renameable(pos).await {
+        match file.renameable(pos).await? {
             Ok(true) => {}
             Ok(false) => continue,
             Err(no_server) => {
@@ -589,34 +650,34 @@ async fn by_snippet(file: &File<'_>, snippet: &str, name: &str) -> Resolution {
         }
     }
     if let (true, Some(refused)) = (symbols.is_empty(), refused) {
-        return refused;
+        return Ok(refused);
     }
-    match symbols.len() {
+    Ok(match symbols.len() {
         0 => Resolution::Unresolved(
             "symbol_not_found",
             format!("'{name}' inside contextSnippet does not resolve to a symbol that can be renamed."),
         ),
         1 => Resolution::Resolved(symbols[0].1),
         _ => Resolution::Ambiguous(symbols.into_iter().map(|(_, p)| p).collect()),
-    }
+    })
 }
 
-async fn by_position(file: &File<'_>, line: i64, column: i64, name: &str) -> Resolution {
+async fn by_position(file: &File<'_>, line: i64, column: i64, name: &str) -> IdeResult<Resolution> {
     let line_count = file.text.split('\n').count() as i64;
     if line < 1 || column < 1 || line > line_count {
-        return Resolution::Unresolved(
+        return Ok(Resolution::Unresolved(
             "position_out_of_bounds",
             format!("Position {line}:{column} is outside this file. Both numbers are 1-based."),
-        );
+        ));
     }
     let text = file.line(line as u32 - 1);
     let units: Vec<u16> = text.encode_utf16().collect();
     // The column has to stay on the named line: past its end it would land further down.
     if column as usize - 1 > units.len() {
-        return Resolution::Unresolved(
+        return Ok(Resolution::Unresolved(
             "position_out_of_bounds",
             format!("Column {column} is past the end of line {line}. Both numbers are 1-based."),
-        );
+        ));
     }
     let pos = Pos::new(line as u32 - 1, column as u32 - 1);
     let word = word_at(&units, pos.col as usize);
@@ -625,10 +686,10 @@ async fn by_position(file: &File<'_>, line: i64, column: i64, name: &str) -> Res
         .await
         .iter()
         .any(|p| p.line == pos.line && p.col <= pos.col && pos.col <= p.col + units_len(name));
-    match word {
+    Ok(match word {
         Some((start, w)) if w == name && in_code => {
             let at = Pos::new(pos.line, start as u32);
-            match file.renameable(at).await {
+            match file.renameable(at).await? {
                 Ok(true) => Resolution::Resolved(at),
                 Ok(false) => Resolution::Unresolved(
                     "symbol_not_found",
@@ -645,7 +706,7 @@ async fn by_position(file: &File<'_>, line: i64, column: i64, name: &str) -> Res
             "symbol_not_found",
             format!("No symbol that can be renamed sits at {line}:{column}."),
         ),
-    }
+    })
 }
 
 /// The declarations of `name` in this file: the distinct definitions of its occurrences

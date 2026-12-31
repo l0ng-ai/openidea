@@ -10,20 +10,125 @@ export type NameStyle = "camel" | "snake";
 
 const SNAKE = new Set(["python", "ruby", "rust", "elixir", "c", "zig", "lua", "gleam"]);
 
+function wordSet(list: string): ReadonlySet<string> {
+  return new Set(list.trim().split(/\s+/));
+}
+
 export function nameStyle(language: string): NameStyle {
   return SNAKE.has(language) ? "snake" : "camel";
 }
 
-const KEYWORDS = new Set(
-  (
-    "abstract and as assert async await begin bool boolean break byte case catch char class const continue def default " +
+/** For languages without a list of their own, and for names whose language is not known. */
+const KEYWORDS = wordSet(
+  "abstract and as assert async await begin bool boolean break byte case catch char class const continue def default " +
     "defer del delete do double elif else elsif end ensure enum except export extends extern false final finally float fn " +
     "for from func function global go goto if impl import in instanceof int interface is lambda let local long loop match " +
     "mod module mut native new nil none not null of or package pass private protected public raise rescue return " +
     "self short static struct super switch synchronized then this throw throws trait true try typeof undefined " +
-    "unless until use val var void volatile when where while with yield"
-  ).split(" "),
+    "unless until use val var void volatile when where while with yield",
 );
+
+const JS_KEYWORDS =
+  "arguments await break case catch class const continue debugger default delete do else enum eval export extends false " +
+  "finally for function if implements import in instanceof interface let new null package private protected public " +
+  "return static super switch this throw true try typeof undefined var void while with yield";
+const JS = wordSet(JS_KEYWORDS);
+/** `boolean` cannot name a type alias or an interface. */
+const TS = wordSet(`${JS_KEYWORDS} boolean`);
+
+/** One list for both: a C++ project's `.h` files are C to the editor. */
+const C_CPP = wordSet(
+  "NULL alignas alignof and and_eq asm auto bitand bitor bool break case catch char char8_t char16_t char32_t class " +
+    "co_await co_return co_yield compl concept const const_cast consteval constexpr constinit continue decltype default " +
+    "delete do double dynamic_cast else enum explicit export extern false float for friend goto if inline int long " +
+    "mutable namespace new noexcept not not_eq nullptr operator or or_eq private protected public register " +
+    "reinterpret_cast requires restrict return short signed sizeof static static_assert static_cast struct switch " +
+    "template this thread_local throw true try typedef typeid typename typeof typeof_unqual union unsigned using " +
+    "virtual void volatile wchar_t while xor xor_eq",
+);
+
+/**
+ * Words the introduced variable, method or type must not be called, as each language spells them.
+ * Go's include the predeclared names its code cannot do without (`nil := uuid.Nil`).
+ */
+const LANGUAGE_KEYWORDS: Record<string, ReadonlySet<string>> = {
+  javascript: JS,
+  javascriptreact: JS,
+  typescript: TS,
+  typescriptreact: TS,
+  vue: TS,
+  svelte: TS,
+  java: wordSet(
+    "_ abstract assert boolean break byte case catch char class const continue default do double else enum extends false " +
+      "final finally float for goto if implements import instanceof int interface long native new null package private " +
+      "protected public return short static strictfp super switch synchronized this throw throws transient true try var " +
+      "void volatile while yield",
+  ),
+  kotlin: wordSet(
+    "as break class continue do else false for fun if in interface is null object package return super this throw true " +
+      "try typealias typeof val var when while",
+  ),
+  scala: wordSet(
+    "abstract case catch class def do else enum export extends false final finally for forSome given if implicit import " +
+      "lazy macro match new null object override package private protected return sealed super then this throw trait true " +
+      "try type val var while with yield",
+  ),
+  groovy: wordSet(
+    "abstract as assert boolean break byte case catch char class const continue def default do double else enum extends " +
+      "false final finally float for goto if implements import in instanceof int interface long native new null package " +
+      "private protected public return short static strictfp super switch synchronized this threadsafe throw throws trait " +
+      "transient true try void volatile while",
+  ),
+  csharp: wordSet(
+    "abstract as await base bool break byte case catch char checked class const continue decimal default delegate do " +
+      "double else enum event explicit extern false finally fixed float for foreach goto if implicit in int interface " +
+      "internal is lock long namespace new null object operator out override params private protected public readonly ref " +
+      "return sbyte sealed short sizeof stackalloc static string struct switch this throw true try typeof uint ulong " +
+      "unchecked unsafe ushort using virtual void volatile while",
+  ),
+  go: wordSet(
+    "break case chan const continue default defer delete else fallthrough false for func go goto if import interface map " +
+      "new nil package range return select struct switch true type var",
+  ),
+  rust: wordSet(
+    "Self abstract as async await become box break const continue crate do dyn else enum extern false final fn for gen if " +
+      "impl in let loop macro match mod move mut override priv pub ref return self static struct super trait true try " +
+      "type typeof unsafe unsized use virtual where while yield",
+  ),
+  python: wordSet(
+    "False None True and as assert async await break class continue def del elif else except finally for from global if " +
+      "import in is lambda nonlocal not or pass raise return try while with yield",
+  ),
+  ruby: wordSet(
+    "BEGIN END __ENCODING__ __FILE__ __LINE__ alias and begin break case class def do else elsif end ensure false " +
+      "for if in module next nil not or redo rescue retry return self super then true undef unless until when while yield",
+  ),
+  swift: wordSet(
+    "Any Self as associatedtype await break case catch class continue default defer deinit do else enum extension " +
+      "fallthrough false fileprivate for func guard if import in init inout internal is let nil operator precedencegroup private " +
+      "protocol public repeat rethrows return self static struct subscript super switch throw throws true try typealias " +
+      "var where while",
+  ),
+  c: C_CPP,
+  cpp: C_CPP,
+  lua: wordSet(
+    "and break do else elseif end false for function goto if in local nil not or repeat return then true until while",
+  ),
+  elixir: wordSet("after and catch do else end false fn in nil not or rescue true when"),
+  dart: wordSet(
+    "assert await break case catch class const continue default do else enum extends false final finally for if in is new " +
+      "null rethrow return super switch this throw true try var void while with yield",
+  ),
+  zig: wordSet(
+    "addrspace align allowzero and anyerror anyframe anyopaque anytype asm async await bool break callconv catch comptime " +
+      "comptime_float comptime_int const continue defer else enum errdefer error export extern false fn for if inline " +
+      "isize linksection noalias noinline noreturn nosuspend null opaque or orelse packed pub resume return struct suspend " +
+      "switch test threadlocal true try type undefined union unreachable usingnamespace usize var void volatile while",
+  ),
+};
+
+/** Type names that are poor variable names even where the language allows them (`int := x.Int()`). */
+const TYPE_NAMES = wordSet("bool boolean byte char double float int long short void");
 
 const STRIP_PREFIXES = [
   "get",
@@ -81,12 +186,34 @@ function lastSegment(path: string): string | null {
   return m ? m[1]! : null;
 }
 
+/** Words that end in `s` but aren't plurals, besides `-ss`, `-us` and `-sis`. */
+const NOT_PLURAL = new Set(
+  (
+    "alias ans atlas axios axis bias canvas chaos cls cosmos debris dns gas has his https iris kubernetes news pos " +
+    "postgres redis series species sys this tls yes"
+  ).split(" "),
+);
+
+/** Plural endings, first match wins. */
+const SINGULARS: [RegExp, string][] = [
+  [/^(brownie|cache|calorie|cookie|die|genie|headache|lie|movie|niche|pie|rookie|selfie|tie|zombie)s$/, "$1"],
+  [/ies$/, "y"],
+  [/^(analy|cri|diagno|hypothe|parenthe|synop|synthe|the)ses$/, "$1sis"],
+  [/^(ind|vert)ices$/, "$1ex"],
+  [/^matrices$/, "matrix"],
+  [/^quizzes$/, "quiz"],
+  [/(ss|sh|ch|x)es$/, "$1"],
+  [/^(alias|atlas|bias|bonus|bus|campus|canvas|census|corpus|focus|gas|lens|nexus|radius|status|virus)es$/, "$1"],
+  [/^(echo|hero|potato|tomato|veto|zero)es$/, "$1"],
+  [/^(cal|hal|lea|loa|shel|thie|wol)ves$/, "$1f"],
+  [/^(kni|li|wi)ves$/, "$1fe"],
+  [/s$/, ""],
+];
+
 function singular(word: string): string | null {
-  if (/ies$/.test(word)) return word.slice(0, -3) + "y";
-  if (/(ss|us)$/.test(word)) return null;
-  if (/(sh|ch|x)es$/.test(word)) return word.slice(0, -2);
-  if (/s$/.test(word) && word.length > 2) return word.slice(0, -1);
-  return null;
+  if (word.length < 3 || /(ss|us|sis)$/.test(word) || NOT_PLURAL.has(word)) return null;
+  const rule = SINGULARS.find(([plural]) => plural.test(word));
+  return rule ? word.replace(rule[0], rule[1]) : null;
 }
 
 export interface SuggestInput {
@@ -225,7 +352,7 @@ export function suggestNames(input: SuggestInput): string[] {
   for (const words of wordCandidates(input.kind, input.text, input.language)) {
     if (!words.length) continue;
     const name = join(words, style);
-    if (!isIdentifier(name) || KEYWORDS.has(name.toLowerCase()) || out.includes(name)) continue;
+    if (!isIdentifier(name) || TYPE_NAMES.has(name) || isKeyword(name, input.language) || out.includes(name)) continue;
     out.push(name);
   }
   if (!out.length) out.push(input.constant ? "VALUE" : "value");
@@ -236,8 +363,10 @@ export function isIdentifier(name: string): boolean {
   return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
 }
 
-export function isKeyword(name: string): boolean {
-  return KEYWORDS.has(name.toLowerCase());
+/** Whether `name` is reserved in `language`; without one, in any of the common languages. */
+export function isKeyword(name: string, language?: string): boolean {
+  const own = language === undefined ? undefined : LANGUAGE_KEYWORDS[language];
+  return own ? own.has(name) : KEYWORDS.has(name.toLowerCase());
 }
 
 /**

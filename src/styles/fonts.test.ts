@@ -25,3 +25,26 @@ it.each(["Inter Variable", "JetBrains Mono Variable"])("covers Vietnamese text i
   });
   expect(missing).toEqual([]);
 });
+
+it("covers the signs of Powerline prompts in the bundled mono font", () => {
+  const face = [...css.matchAll(/@font-face\s*\{([^}]+)\}/g)].map((m) => m[1]!).find((f) => f.includes("U+E0B0-E0B3"));
+  expect(face).toContain('font-family: "JetBrains Mono Variable"');
+  const file = /url\("([^"]+)"\)/.exec(face!)![1]!;
+  expect(
+    readFileSync(new URL(file, import.meta.url))
+      .subarray(0, 4)
+      .toString(),
+  ).toBe("wOF2");
+});
+
+it("names a CJK font for code on Windows, after one with monospaced Latin letters", () => {
+  const tokens = readFileSync(new URL("./tokens.css", import.meta.url), "utf8");
+  const windows = /html\[data-os="windows"\]\s*\{([^}]+)\}/.exec(tokens)![1]!;
+  const families = /--font-mono:([^;]+);/
+    .exec(windows)![1]!
+    .split(",")
+    .map((name) => name.trim());
+  expect(families.indexOf("Consolas")).toBeGreaterThan(-1);
+  expect(families.indexOf('"Microsoft YaHei"')).toBeGreaterThan(families.indexOf("Consolas"));
+  expect(families.at(-1)).toBe("monospace");
+});

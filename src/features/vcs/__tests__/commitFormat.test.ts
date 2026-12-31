@@ -7,6 +7,7 @@ import { modifyReviewedApply } from "../applyCommitChecks";
 import { useVcs } from "../store";
 
 const ruffFixText = vi.hoisted(() => vi.fn());
+const goFixText = vi.hoisted(() => vi.fn());
 const refreshNow = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("../store", async (original) => ({
   ...(await original<typeof import("../store")>()),
@@ -21,7 +22,11 @@ vi.mock("@/platform/ipc", async (original) => {
   return {
     ...real,
     isTauri: () => true,
-    commands: { ...real.commands, ruffFixText: (...args: unknown[]) => ruffFixText(...args) },
+    commands: {
+      ...real.commands,
+      ruffFixText: (...args: unknown[]) => ruffFixText(...args),
+      goFixText: (...args: unknown[]) => goFixText(...args),
+    },
   };
 });
 
@@ -53,6 +58,7 @@ const selection = async (options: Partial<CommitOptions> = {}) => ({
 
 beforeEach(() => {
   ruffFixText.mockReset().mockResolvedValue(ok([]));
+  goFixText.mockReset().mockResolvedValue(ok([]));
   useProject.setState({ settings: { vcs: { commit: { reformat: true } } } as Settings });
 });
 
@@ -83,6 +89,7 @@ describe("before-commit formatting", () => {
     expect(await runCommitModifications([file], () => selection())).toEqual([]);
     expect(opened).not.toHaveBeenCalled();
     expect(ruffFixText).not.toHaveBeenCalled();
+    expect(goFixText).not.toHaveBeenCalled();
   });
 
   it("applies Ruff safe fixes to the whole current unsaved document and saves it", async () => {
@@ -229,6 +236,142 @@ describe("before-commit formatting", () => {
     } finally {
       useVcs.setState({ status: [] });
     }
+  });
+
+  describe("with go fix", () => {
+    const go = { ...file, path: "/p/source.go", relPath: "source.go" };
+    const fixed = initial.replace("const a=1;", firstEdit).replace("const c=3;", lastEdit);
+    const turnOn = (commit: object = {}) =>
+      useProject.setState({ settings: { vcs: { commit: { goFix: true, ...commit } } } as Settings });
+
+    it("fixes the whole current document, then formats it", async () => {
+      turnOn({ reformat: true });
+      const applied = mockFormat([hunk(2, "const c=0;\n")]);
+      goFixText.mockResolvedValue(ok([edit(0, firstEdit), edit(2, lastEdit)]));
+
+      await runCommitModifications([go], () => selection({ stage: [go.path] }));
+
+      expect(goFixText).toHaveBeenCalledExactlyOnceWith(go.path, initial, expect.anything());
+      // The first edit is outside the changed lines, as an import a fix adds is.
+      expect(applied.mock.calls[0]![0]).toEqual({
+        files: [{ kind: "edit", path: go.path, edits: [edit(0, firstEdit), edit(2, lastEdit)], version: 3 }],
+      });
+      expect(applied.mock.invocationCallOrder[0]!).toBeLessThan(
+        vi.mocked(commands.lspFormat).mock.invocationCallOrder[0]!,
+      );
+      expect(commands.docSave).toHaveBeenCalled();
+    });
+
+    it("fixes staged text once, before formatting it", async () => {
+      turnOn({ reformat: true });
+      const staged = { ...go, staged: "modified" as const, unstaged: null };
+      mockFormat([hunk(2, "const c=0;\n")]);
+      vi.spyOn(commands, "vcsStagedText").mockResolvedValue(ok({ text: initial, version: "stage-zero" }));
+      vi.spyOn(commands, "docAutosave").mockResolvedValue(ok(true));
+      const formatting = vi.spyOn(commands, "lspFormatText").mockResolvedValue(ok([]));
+      const saved = vi.spyOn(commands, "vcsSaveStagedText").mockResolvedValue(ok("new-version"));
+      goFixText.mockResolvedValue(ok([edit(0, firstEdit), edit(2, lastEdit)]));
+
+      await runCommitModifications([staged], () => selection());
+
+      expect(goFixText).toHaveBeenCalledExactlyOnceWith(go.path, initial, expect.anything());
+      expect(formatting).toHaveBeenCalledWith(go.path, fixed, expect.anything());
+      expect(saved).toHaveBeenCalledExactlyOnceWith(go.path, "stage-zero", fixed);
+    });
+
+    it("does not run again on staged text it has nothing for", async () => {
+      turnOn({ reformat: true });
+      mockFormat([]);
+      vi.spyOn(commands, "vcsStagedText").mockResolvedValue(ok({ text: initial, version: "stage-zero" }));
+      vi.spyOn(commands, "lspFormatText").mockResolvedValue(ok([]));
+
+      await runCommitModifications([{ ...go, staged: "modified", unstaged: null }], () => selection());
+
+      expect(goFixText).toHaveBeenCalledOnce();
+    });
+
+    it("still formats and saves the file when go fix fails", async () => {
+      turnOn({ reformat: true });
+      const applied = mockFormat([hunk(0, "const a=0;\n")]);
+      goFixText.mockResolvedValue({ status: "error", error: { kind: "invalid", message: "go fix: a.go:2:9" } });
+
+      await runCommitModifications([go], () => selection({ stage: [go.path] }));
+
+      expect(applied).toHaveBeenCalledExactlyOnceWith({
+        files: [{ kind: "edit", path: go.path, edits: [edit(0, firstEdit)], version: 3 }],
+      });
+      expect(commands.docSave).toHaveBeenCalled();
+    });
+
+    it("leaves the other files alone after a timeout, until the next commit", async () => {
+      turnOn();
+      mockFormat([hunk(0, "const a=0;\n")]);
+      goFixText.mockResolvedValue({ status: "error", error: { kind: "timedOut", message: "go fix timed out" } });
+      const other = { ...go, path: "/p/other.go", relPath: "other.go" };
+      const commit = () => runCommitModifications([go, other], () => selection({ stage: [go.path, other.path] }));
+
+      await commit();
+      expect(goFixText.mock.calls.map(([fixedPath]) => fixedPath)).toEqual([go.path]);
+      await commit();
+      expect(goFixText).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      [
+        "leaves a partial commit alone when the fixes reach an excluded change",
+        [edit(0, firstEdit), edit(2, lastEdit)],
+        0,
+      ],
+      ["fixes a partial commit outside its excluded changes", [edit(2, lastEdit)], 1],
+    ])("%s", async (_name, edits, count) => {
+      turnOn();
+      const head = "const a=0;\nconst b=2;\nconst c=0;\n";
+      const before = "const a=0;\nconst b=2;\nconst c=3;\n";
+      const excluded = hunk(0, "const a=0;\n");
+      const selected = hunk(2, "const c=0;\n");
+      vi.spyOn(commands, "vcsFileAt").mockResolvedValue(ok(head));
+      vi.spyOn(commands, "fsReadText").mockResolvedValue(ok(initial));
+      vi.spyOn(commands, "vcsPreviewPartialCommit").mockResolvedValue(ok(before));
+      vi.spyOn(commands, "vcsDiffHunks").mockImplementation(async (old, next) => {
+        if (old === head && next === initial) return [excluded, selected];
+        if (next === before) return [hunk(0, "const a = 1;\n"), hunk(2, "const c = 3;\n")];
+        return [excluded];
+      });
+      goFixText.mockResolvedValue(ok(edits));
+
+      const result = await runCommitModifications([go], () =>
+        selection({ partial: [{ path: go.path, hunks: [selected] }] }),
+      );
+
+      expect(goFixText).toHaveBeenCalledExactlyOnceWith(go.path, before, expect.anything());
+      expect(result).toHaveLength(count);
+      if (count)
+        expect(result[0]).toMatchObject({
+          prepared: { before, text: before.replace("const c=3;", lastEdit) },
+          workingEdits: [edit(2, lastEdit)],
+        });
+    });
+
+    it("runs in the reviewed apply-commit flow", async () => {
+      turnOn();
+      const staged = { ...go, staged: "modified" as const };
+      const review = { kind: "cherry-pick" as const, checkpoint: "one", message: "Apply", paths: [go.path] };
+      useVcs.setState({ status: [staged] });
+      vi.spyOn(commands, "vcsStagedText").mockResolvedValue(ok({ text: initial, version: "stage-zero" }));
+      const apply = vi.spyOn(commands, "vcsFormatApplyCommit").mockResolvedValue(ok({ ...review, checkpoint: "two" }));
+      goFixText.mockResolvedValue(ok([edit(0, firstEdit), edit(2, lastEdit)]));
+      try {
+        await modifyReviewedApply("/p", review, () => true);
+        expect(apply).toHaveBeenCalledWith(
+          "/p",
+          "one",
+          [{ path: go.path, version: "stage-zero", text: fixed }],
+          expect.anything(),
+        );
+      } finally {
+        useVcs.setState({ status: [] });
+      }
+    });
   });
 
   it("organizes imports and cleans up the staged snapshot without applying working-tree edits", async () => {

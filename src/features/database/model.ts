@@ -16,6 +16,18 @@ import { DUCKDB_JDBC_PREFIX, blankSnowflake, vendorOf, vendorOfScheme } from "./
 
 export type Cell = string | null;
 
+const NUMERIC_TYPE = /int|num|dec|real|float|double|money|serial|^bit$|^fixed\b/i;
+const NUMBER = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i;
+
+/** Numbers are right-aligned (IDEA): by type, else when every sampled value is one. */
+export function isNumericColumn(type: string, sample: readonly Cell[]): boolean {
+  // ENUM contains "num", but even digit-only labels are strings.
+  if (/^enum(?:8|16)?\b/i.test(type)) return false;
+  if (type && !/^(null|unknown)?$/i.test(type)) return NUMERIC_TYPE.test(type) && !/point|interval/i.test(type);
+  const values = sample.filter((v): v is string => v !== null);
+  return values.length > 0 && values.every((v) => NUMBER.test(v));
+}
+
 /** Tab-separated values (Excel / IDEA "Copy"): NULL is empty, tabs / newlines become spaces. */
 export function toTsv(header: readonly string[] | null, rows: ReadonlyArray<readonly Cell[]>): string {
   const clean = (v: Cell) => {
@@ -184,6 +196,23 @@ export function hasEdits(e: PendingEdits): boolean {
 /** Whether any of `rows` has a pending change. Rows from `loaded` on are the inserted ones. */
 export function rowsHaveEdits(e: PendingEdits, rows: readonly number[], loaded: number): boolean {
   return rows.some((r) => (r >= loaded ? r - loaded < e.inserts.length : e.deletes.has(r) || !!e.updates.get(r)?.size));
+}
+
+/**
+ * `e` with a new row after the inserted ones for each of `rows` (Duplicate Row), in row order: the row's values as
+ * shown (`valueAt`, pending edits included) for the columns in `copy`. The others — the primary key — stay absent,
+ * so the database fills them in (auto-increment, default) and a duplicate never collides with its original.
+ */
+export function duplicateRows(
+  e: PendingEdits,
+  rows: readonly number[],
+  copy: ReadonlyArray<{ name: string; index: number }>,
+  valueAt: (row: number, col: number) => Cell,
+): PendingEdits {
+  const added = [...rows]
+    .sort((a, b) => a - b)
+    .map((row) => new Map(copy.map((c) => [c.name, valueAt(row, c.index)] as const)));
+  return { ...e, inserts: [...e.inserts, ...added] };
 }
 
 /** `e` without the pending changes of `rows` (Revert Selected): their edits and deletes, and the inserted rows among them. */
@@ -361,7 +390,7 @@ export function connectRemedy(
   if (/^SSH authentication failed/.test(message))
     // With OpenSSH config + agent there is nothing to type unless a key is encrypted.
     return source?.ssh?.auth === "openSsh" ? null : "sshSecret";
-  if (message.startsWith("SSH ") || source?.auth === "windows") return null;
+  if (message.startsWith("SSH ") || source?.auth === "windows" || source?.auth === "pgpass") return null;
   return "password";
 }
 
@@ -487,6 +516,81 @@ function snowflakeParameter(source: Partial<DataSource>, name: string, value: st
   }
 }
 
+const decoded = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
+
+/** A MongoDB URL without its password: data source files can be shared. Atlas's `<db_password>` is no password. */
+export function splitMongoPassword(url: string): { url: string; password: string | null } {
+  const m = /^(\s*mongodb(?:\+srv)?:\/\/[^:/@]*):([^/]*)(@.*)$/i.exec(url);
+  if (!m) return { url, password: null };
+  const password = m[2]!;
+  return { url: m[1]! + m[3]!, password: !password || /^<.*>$/.test(password) ? null : decoded(password) };
+}
+
+/**
+ * One host fills the fields, and its options become driver properties. An SRV record or several
+ * hosts only connect as a URL.
+ */
+function parseMongoUrl(raw: string): { source: Partial<DataSource>; password: string | null } | null {
+  const { url, password } = splitMongoPassword(raw);
+  const m = /^mongodb(\+srv)?:\/\/(?:([^/]*)@)?([^/?@\s]+)(?:\/([^?]*))?(?:\?(.*))?$/i.exec(url);
+  if (!m) return null;
+  const srv = !!m[1];
+  const hosts = m[3]!.split(",").map((h) => /^(\[[^\]]+\]|[^:[\]]+)(?::(\d+))?$/.exec(h));
+  if (hosts.some((h) => !h || (h[2] && !(+h[2] > 0 && +h[2] < 65536)))) return null;
+  const source: Partial<DataSource> = {
+    driver: "mongodb",
+    host: hosts[0]![1]!.replace(/^\[(.*)\]$/, "$1"),
+    port: hosts[0]![2] ? +hosts[0]![2] : null,
+    user: decoded(m[2] ?? ""),
+    database: decoded(m[4] ?? ""),
+  };
+  const properties: DbProperty[] = [];
+  let tls: boolean | undefined;
+  let named = srv;
+  let insecure = false;
+  for (const [name, value] of new URLSearchParams(m[5] ?? "")) {
+    const on = value.toLowerCase() === "true";
+    switch (name.toLowerCase()) {
+      case "tls":
+      case "ssl":
+        tls = on;
+        break;
+      case "tlsinsecure":
+      case "tlsallowinvalidcertificates":
+        named = true;
+        insecure ||= on;
+        break;
+      case "tlscafile":
+        named = true;
+        source.sslCaFile = value;
+        break;
+      case "tlscertificatekeyfile":
+        named = true;
+        source.sslCertFile = value;
+        break;
+      default:
+        properties.push({ name, value });
+    }
+  }
+  if (tls ?? named) source.ssl = insecure ? "require" : "verifyFull";
+  else if (tls === false) source.ssl = "disable";
+  if (srv || hosts.length > 1) {
+    const { host, port, database, ssl } = source;
+    return {
+      source: { driver: "mongodb", host, port, user: "", database, ...(ssl ? { ssl } : {}), url, urlOnly: true },
+      password,
+    };
+  }
+  if (properties.length) source.properties = properties;
+  return { source, password };
+}
+
 /**
  * Data Source from URL (and the General tab's URL field): `postgres://user:pass@host:5432/db`,
  * `mysql://…`, `mariadb://…`, wire-compatible products (`redshift://`, `tidb://`…), the
@@ -506,6 +610,7 @@ export function parseSourceUrl(raw: string): { source: Partial<DataSource>; pass
     const file = sqlite[1]!.replace(/^\/([A-Za-z]:)/, "$1");
     return { source: { driver: "sqlite", file, name: fileSourceName(file) }, password: null };
   }
+  if (/^mongodb(?:\+srv)?:/i.test(url)) return parseMongoUrl(url);
   // JDBC thin URLs: `jdbc:oracle:thin:@//host:port/service`.
   const thin = /^(?:oracle|oracledb):thin:@(.+)$/i.exec(url);
   const m =
@@ -643,4 +748,20 @@ export function schemaTreeRows(
       });
   }
   return out;
+}
+
+const naturalOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const sortedLists = new WeakMap<object, unknown>();
+
+/**
+ * `list` by name, ignoring case, with `t2` before `t10`. The tree asks on every render and a
+ * schema can have thousands of tables, so each list is sorted once.
+ */
+export function inNaturalOrder<T extends { name: string }>(list: readonly T[]): readonly T[] {
+  let sorted = sortedLists.get(list) as readonly T[] | undefined;
+  if (!sorted) {
+    sorted = [...list].sort((a, b) => naturalOrder.compare(a.name, b.name));
+    sortedLists.set(list, sorted);
+  }
+  return sorted;
 }

@@ -5,7 +5,7 @@ import { ContextMenuHost, hideContextMenu } from "@/ui";
 import type { View, ViewEvent } from "@/bindings";
 import { getContext, setContext } from "@/platform/context";
 import { usePlugins } from "../store";
-import { executeAction, executeActionFrom, registerAction } from "@/platform/actions";
+import { executeAction, executeActionFrom, getAction, registerAction } from "@/platform/actions";
 import { bindingsFor, effectiveBindings, registerExtensionBindings, useKeymap } from "@/platform/keymap";
 import { gitBranchActions } from "@/workbench/gitActions";
 import {
@@ -24,7 +24,8 @@ import { clearUiContributions, syncUiContributions } from "../projection";
 import { pluginMenuItems, pluginViewItemMenuItems, startViewUi, withPluginSetting } from "../uiPoints";
 import { matchesPattern } from "../views/customEditor";
 import { FRAME_CSP, FRAME_TAG, frameDocument, frameTheme, type FrameTheme } from "../views/frame";
-import { focusedViewItem, PluginView, treeNodes, wantedViewport } from "../views/PluginView";
+import { focusedViewItem } from "../views/focusedItem";
+import { PluginView, treeNodes, wantedViewport } from "../views/PluginView";
 import { bumpView } from "../views/viewStore";
 
 let undefinePoints: () => void = () => {};
@@ -253,24 +254,68 @@ describe("plugin menus", () => {
     syncUiContributions(
       [
         { pluginId: "p", point: "commands", key: "compare", decl: { id: "compare", title: "Compare Revisions" } },
+        { pluginId: "p", point: "commands", key: "export", decl: { id: "export", title: "Export Commit" } },
         {
           pluginId: "p",
           point: "menus",
           key: "git.branch.context/compare",
           decl: { menu: "git.branch.context", command: "compare", when: "workspaceOpen" },
         },
+        {
+          pluginId: "p",
+          point: "menus",
+          key: "git.log.context/export",
+          decl: { menu: "git.log.context", command: "export", submenu: "PatchExport", when: "vcsKind == git" },
+        },
       ],
       [plugin],
     );
     expect(gitBranchActions("git.branch.context")).toMatchObject([
-      { id: "plugin.p.compare", title: "Compare Revisions", when: "workspaceOpen" },
+      { id: "plugin.p.compare", pluginId: "p", title: "Compare Revisions", when: "workspaceOpen" },
     ]);
+    expect(gitBranchActions("git.log.context")).toMatchObject([
+      {
+        id: "plugin.p.export",
+        pluginId: "p",
+        submenu: "PatchExport",
+        when: "vcsKind == git",
+      },
+    ]);
+    // Updating the command's title without changing the menu declaration leaves no stale cached label.
+    syncUiContributions(
+      [
+        { pluginId: "p", point: "commands", key: "compare", decl: { id: "compare", title: "Compare Revisions" } },
+        { pluginId: "p", point: "commands", key: "export", decl: { id: "export", title: "Export Selected Commits" } },
+        {
+          pluginId: "p",
+          point: "menus",
+          key: "git.branch.context/compare",
+          decl: { menu: "git.branch.context", command: "compare", when: "workspaceOpen" },
+        },
+        {
+          pluginId: "p",
+          point: "menus",
+          key: "git.log.context/export",
+          decl: { menu: "git.log.context", command: "export", submenu: "PatchExport", when: "vcsKind == git" },
+        },
+      ],
+      [plugin],
+    );
+    expect(gitBranchActions("git.log.context")[0]?.title).toBeUndefined();
+    expect(getAction("plugin.p.export")?.title).toBe("Export Selected Commits");
     const gitAction = {
       repositories: ["/repo/a", "/repo/b"],
       branch: { name: "origin/release", fullRef: "refs/remotes/origin/release", remote: true },
     };
     await executeAction("plugin.p.compare", { gitAction });
     expect(runGitCommand).toHaveBeenCalledWith("p", "compare", gitAction, null);
+    const logAction = {
+      repositories: ["/repo/a"],
+      branch: null,
+      commits: [{ repository: "/repo/a", hash: "a".repeat(40), subject: "feat: commit" }],
+    };
+    await executeAction("plugin.p.export", { gitAction: logAction });
+    expect(runGitCommand).toHaveBeenCalledWith("p", "export", logAction, null);
     expect(runCommand).not.toHaveBeenCalled();
     await executeAction("plugin.p.compare");
     expect(runCommand).toHaveBeenCalledWith("p", "compare", null, null, []);
@@ -533,6 +578,84 @@ describe("plugin menus", () => {
     ]);
     expect(pluginMenuItems("openIn", ["/p/mappers/Other.xml"], { line: 1, column: 0 }, [false])).toEqual([]);
     off();
+  });
+
+  it("projects changes and Git Log file menu entries with their paths", () => {
+    const off = registerAction({ id: "plugin.exp.export", title: "Export", run: () => {} });
+    const plugin = { id: "exp", name: "Export", status: "active", enabled: true } as unknown as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    syncUiContributions(
+      [
+        {
+          pluginId: "exp",
+          point: "menus",
+          key: "changes.context/export",
+          decl: { menu: "changes.context", command: "export", when: "resourceExtname == .java" },
+        },
+        {
+          pluginId: "exp",
+          point: "menus",
+          key: "git.log.changes.context/export",
+          decl: { menu: "git.log.changes.context", command: "export" },
+        },
+      ],
+      [plugin],
+    );
+    expect(pluginMenuItems("changes", ["/p/A.java"])).toEqual([
+      { kind: "action", action: "plugin.exp.export", arg: { path: "/p/A.java", paths: ["/p/A.java"] } },
+    ]);
+    expect(pluginMenuItems("changes", ["/p/A.txt"])).toEqual([]);
+    expect(pluginMenuItems("changes", [])).toEqual([]);
+    expect(pluginMenuItems("gitLogChanges", ["/p/A.java", "/p/B.java"])).toEqual([
+      {
+        kind: "action",
+        action: "plugin.exp.export",
+        arg: { path: "/p/A.java", paths: ["/p/A.java", "/p/B.java"] },
+      },
+    ]);
+    expect(pluginMenuItems("gitLogChanges", [])).toEqual([]);
+    off();
+  });
+
+  it("registers plugin menus in the changes context menu groups", () => {
+    const dispose = startViewUi(() => {});
+    const off = registerAction({ id: "plugin.exp.export", title: "Export", run: () => {} });
+    const plugin = { id: "exp", name: "Export", status: "active", enabled: true } as unknown as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    syncUiContributions(
+      [
+        {
+          pluginId: "exp",
+          point: "menus",
+          key: "changes.context/export",
+          decl: { menu: "changes.context", command: "export" },
+        },
+        {
+          pluginId: "exp",
+          point: "menus",
+          key: "git.log.changes.context/export",
+          decl: { menu: "git.log.changes.context", command: "export" },
+        },
+      ],
+      [plugin],
+    );
+    try {
+      const entry = {
+        kind: "action",
+        action: "plugin.exp.export",
+        arg: { path: "/p/A.java", paths: ["/p/A.java"] },
+      };
+      expect(menuGroupItems("changes", { paths: ["/p/A.java"] })).toContainEqual(entry);
+      expect(menuGroupItems("gitLogChanges", { paths: ["/p/A.java"] })).toContainEqual(entry);
+      expect(menuGroupItems("changes", { paths: [] })).toEqual([]);
+      expect(menuGroupItems("gitLogChanges", { paths: [] })).toEqual([]);
+    } finally {
+      syncUiContributions([], []);
+      off();
+      dispose();
+    }
   });
 
   it("projects view item menu entries with the item key as argument", () => {

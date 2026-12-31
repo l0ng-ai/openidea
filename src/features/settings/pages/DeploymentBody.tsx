@@ -3,7 +3,7 @@
  * mappings, excluded remote paths) and the transfer options. Consumed by the
  * deployment feature and `ide-remote` (automatic upload, remote delete).
  */
-import { useEffect, useId, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import clsx from "clsx";
 import { call, commands, IpcError, isTauri, type FsConnection, type RemoteEntry } from "@/platform/ipc";
 import { useTx, tx, txTemplate } from "@/platform/i18n";
@@ -34,7 +34,16 @@ import {
 } from "@/ui";
 import { GlobListEditor, Row } from "../components/Form";
 import { SshConfigSelect, useSshConfigs } from "../components/SshConfigSelect";
-import { usePageContext, useSetting, useSettingsFormFor } from "../components/context";
+import { usePageContext, useSetting } from "../components/context";
+import { deepEqual } from "../model/schema";
+import {
+  inheritedDeploymentDefault,
+  setPageScope,
+  useSettingsDialog,
+  type Scope,
+  type SettingsDialogState,
+} from "../model/staging";
+import { useSavedPassword } from "../components/savedPassword";
 import {
   addMapping,
   fixDefaultServer,
@@ -44,6 +53,8 @@ import {
   newServer,
   parseExcludes,
   pruneGroups,
+  projectServers,
+  sameServer,
   remoteParent,
   removeMapping,
   toggleGroupServer,
@@ -290,46 +301,13 @@ function TextField({
   );
 }
 
-interface FtpPassword {
-  password: string;
-  save: boolean;
-}
-
-/** The FTP password, staged like a setting and written to the saved passwords on Apply. */
-function useFtpPassword(secretKey: string, ftp: boolean) {
-  const page = usePageContext();
-  const form = useSettingsFormFor(page.pageId, page.scope);
-  const [known, setKnown] = useState<{ key: string; saved: boolean } | null>(null);
-  const saved = known?.key === secretKey && known.saved;
-  useEffect(() => {
-    let live = true;
-    if (ftp && isTauri())
-      void commands.sshPasswordSaved(secretKey).then(
-        (stored) => live && setKnown({ key: secretKey, saved: stored }),
-        () => {},
-      );
-    return () => {
-      live = false;
-    };
-  }, [secretKey, ftp]);
-  const base: FtpPassword = { password: "", save: saved };
-  const value = form.useExternal<FtpPassword>(`ftpPassword.${secretKey}`, base, async ({ password, save }) => {
-    if (password) await commands.sshSetSecret(secretKey, password, save);
-    else if (!save) await commands.sshSetSecret(secretKey, null, false);
-    const stored = password ? save : save && saved;
-    setKnown({ key: secretKey, saved: stored });
-    return { password: "", save: stored };
-  });
-  return { ...value, saved };
-}
-
 function FtpRows({
   ftp,
   secret,
   update,
 }: {
   ftp: FtpConnectionValid;
-  secret: ReturnType<typeof useFtpPassword>;
+  secret: ReturnType<typeof useSavedPassword>;
   update: (patch: Partial<FtpConnectionValid>) => void;
 }) {
   const hostId = useId();
@@ -409,15 +387,28 @@ type TestState =
 function ConnectionTab({
   server,
   update,
+  servers,
+  groups,
+  updateGroupById,
+  scope,
+  move,
+  moveWarning,
 }: {
+  scope: Scope;
+  move?: () => void;
+  moveWarning?: string[];
   server: DeploymentServerValid;
   update: (patch: Partial<DeploymentServerValid>) => void;
+  servers: readonly DeploymentServerValid[];
+  groups: readonly DeploymentGroupValid[];
+  updateGroupById: (id: string, group: DeploymentGroupValid) => void;
 }) {
+  const tx = useTx();
   const [browsing, setBrowsing] = useState(false);
   const [result, setTest] = useState<TestState | null>(null);
   const connection = deploymentConnection(server);
   const ftp = server.kind === "ftp" || server.kind === "ftps";
-  const secret = useFtpPassword(deploymentSecretKey(server), ftp);
+  const secret = useSavedPassword("ftpPassword", deploymentSecretKey(server), ftp);
   // A password typed but not applied yet is what Test Connection logs in with.
   const typedPassword = (ftp && secret.value.password) || null;
   const testKey = JSON.stringify([server.kind, server.sshConfig, server.ftp, server.rootPath, typedPassword]);
@@ -438,6 +429,18 @@ function ConnectionTab({
   return (
     <div className={styles.panel}>
       <TextField label="Name" value={server.name} onChange={(name) => update({ name })} />
+      {move && (
+        <>
+          <div className={styles.option}>
+            <Checkbox checked={scope === "project"} onChange={move} label="Visible only for this project" />
+          </div>
+          {moveWarning?.map((note) => (
+            <div key={note} className={styles.note}>
+              {note}
+            </div>
+          ))}
+        </>
+      )}
       <Row label="Type">
         <Select
           aria-label="Type"
@@ -507,6 +510,24 @@ function ConnectionTab({
         ) : (
           <span className={styles.error}>{errorText(test.error)}</span>
         ))}
+      <div className={styles.groupMembers} role="group" aria-label={tx("Server groups")}>
+        <div className={styles.groupTitle}>
+          <T>Server groups</T>
+        </div>
+        {groups.length === 0 && (
+          <div className={styles.note}>
+            <T>No server groups. Use Add › Server Group to create one.</T>
+          </div>
+        )}
+        {groups.map((g) => (
+          <Checkbox
+            key={g.id}
+            checked={g.servers.includes(server.id)}
+            onChange={() => updateGroupById(g.id, toggleGroupServer(g, server.id, servers))}
+            label={<span className={styles.groupLabel}>{g.name || g.id}</span>}
+          />
+        ))}
+      </div>
       {browsing && (
         <RemoteFolderDialog
           connection={connection}
@@ -695,10 +716,12 @@ type ServerTab = "connection" | "mappings" | "excluded";
 function GroupPanel({
   group,
   servers,
+  active,
   update,
 }: {
   group: DeploymentGroupValid;
   servers: readonly DeploymentServerValid[];
+  active: readonly DeploymentServerValid[];
   update: (patch: Partial<DeploymentGroupValid>) => void;
 }) {
   const tx = useTx();
@@ -718,6 +741,7 @@ function GroupPanel({
           <Checkbox
             key={s.id}
             checked={group.servers.includes(s.id)}
+            disabled={!active.includes(s)}
             onChange={() => update(toggleGroupServer(group, s.id, servers))}
             label={<span>{s.name || s.id}</span>}
           />
@@ -732,47 +756,176 @@ function GroupPanel({
 
 type Selection = { kind: "server" | "group"; id: string } | null;
 
+function useDeploymentScope(scope: Scope, inheritedDefault?: string) {
+  const [servers, setServers] = useSetting<DeploymentServerValid[]>("deployment.servers", scope);
+  const [groups, setGroups] = useSetting<DeploymentGroupValid[]>("deployment.groups", scope);
+  const [ownDefault, setDefaultServer] = useSetting<string>("deployment.defaultServer", scope);
+  const defaultServer = inheritedDefault ?? ownDefault;
+  const [defaultScope, setDefaultScope] = useSetting<Scope | null>("deployment.defaultScope", scope);
+  const dropReferences = (id: string, rest?: DeploymentServerValid[]) => {
+    if (defaultServer === id && inheritedDefault === undefined) {
+      setDefaultServer("");
+      if (scope === "project") setDefaultScope(null);
+    }
+    if (groups.some((g) => g.servers.includes(id))) {
+      // Older projects can have groups but inherit their entire server list.
+      setGroups(
+        rest ? pruneGroups(groups, rest) : groups.map((g) => ({ ...g, servers: g.servers.filter((s) => s !== id) })),
+      );
+    }
+  };
+  const remove = (id: string) => {
+    const rest = servers.filter((s) => s.id !== id);
+    setServers(rest);
+    dropReferences(id, rest);
+  };
+  return {
+    scope,
+    servers,
+    setServers,
+    groups,
+    setGroups,
+    defaultServer,
+    setDefaultServer,
+    defaultScope,
+    setDefaultScope,
+    remove,
+    dropReferences,
+  };
+}
+
 export function DeploymentServersEditor() {
   const tx = useTx();
-  const [servers, setServers] = useSetting<DeploymentServerValid[]>("deployment.servers");
-  const [groups, setGroups] = useSetting<DeploymentGroupValid[]>("deployment.groups");
-  const [defaultServer, setDefaultServer] = useSetting<string>("deployment.defaultServer");
-  const list = servers ?? [];
-  const groupList = groups ?? [];
-  const [selected, setSelected] = useState<Selection>(list[0] ? { kind: "server", id: list[0].id } : null);
+  const { scope, pageId } = usePageContext();
+  const hasProject = useProject((s) => !!s.project);
+  // Older remote hosts only support the original, single-list editor.
+  const legacy = useProject((s) => !!s.project && isTauri() && !("project" in (s.settings?.deployment ?? {})));
+  const newProjects = useSettingsDialog((s) => s.newProjects);
+  const globalLoad = useSettingsDialog((s) => s.globalLoad);
+  const savedGlobal = useSettingsDialog((s) => s.globalBase.deployment);
+  const savedProject = useSettingsDialog((s) => s.base.deployment);
+  const global = useDeploymentScope("global");
+  const inheritedDefault = useSettingsDialog(inheritedDeploymentDefault);
+  const project = useDeploymentScope("project", inheritedDefault);
+  const [autoUpload] = useSetting<string>("deployment.autoUpload", "project");
+  const page = scope === "project" ? project : global;
+  const combined = scope === "project" && !legacy;
+  const list = combined ? projectServers(project.servers, global.servers, savedGlobal.servers) : page.servers;
+  const groupList = combined
+    ? [...project.groups, ...global.groups.filter((g) => !project.groups.some((p) => p.id === g.id))]
+    : page.groups;
+  const groupOwner = (group: DeploymentGroupValid) => (page.groups.includes(group) ? page : global);
+  // A project group made by the old editor can use the inherited global list.
+  const inherited = combined && !project.servers.length && project.defaultScope !== "project";
+  const groupServers = (group: DeploymentGroupValid) =>
+    inherited && groupOwner(group) === project ? list : groupOwner(group).servers;
+  const [selected, setSelected] = useState<Selection>(null);
+  type Draft = SettingsDialogState["staged"];
+  const lastMove = useRef<{ id: string; before: Draft; after: Draft } | null>(null);
   const [tab, setTab] = useState<ServerTab>("connection");
-  const current = selected?.kind === "server" ? (list.find((s) => s.id === selected.id) ?? null) : null;
-  const currentGroup = selected?.kind === "group" ? (groupList.find((g) => g.id === selected.id) ?? null) : null;
-  const effectiveDefault = fixDefaultServer(list, defaultServer ?? "", groupList);
-
-  const commit = (next: DeploymentServerValid[]) => {
-    setServers(next);
-    const pruned = pruneGroups(groupList, next);
-    const d = fixDefaultServer(next, defaultServer ?? "", pruned);
-    if (d !== (defaultServer ?? "")) setDefaultServer(d);
-    if (pruned.some((g, i) => g !== groupList[i])) setGroups(pruned);
+  const currentGroup =
+    (selected?.kind === "group" && groupList.find((g) => g.id === selected.id)) ||
+    (!list.length ? groupList[0] : undefined);
+  const current = currentGroup ? undefined : (list.find((s) => s.id === selected?.id) ?? list[0]);
+  if (globalLoad === "pending") return <Spinner />;
+  if (globalLoad === "failed" && !legacy) return <T>Could not load global servers. Reopen Settings to try again.</T>;
+  const owner = (s: DeploymentServerValid) => (scope === "project" && project.servers.includes(s) ? project : global);
+  const source = current && owner(current);
+  const active = combined ? projectServers(project.servers, global.servers) : list;
+  const effectiveDefault = fixDefaultServer(active, page.defaultServer, groupList);
+  const setDefaultServer = (id: string) => {
+    page.setDefaultServer(id);
+    if (combined)
+      project.setDefaultScope(
+        !id || (!project.servers.length && project.groups.some((g) => g.id === id))
+          ? null
+          : project.servers.some((s) => s.id === id) || project.groups.some((g) => g.id === id)
+            ? "project"
+            : "global",
+      );
   };
+  const keepDefault = (moving?: string, target?: Scope) => {
+    if (legacy) return;
+    if (inheritedDefault !== undefined) project.setDefaultServer(inheritedDefault);
+    if (!project.defaultServer) return;
+    if (moving === project.defaultServer && target) {
+      project.setDefaultServer(moving);
+      project.setDefaultScope(target);
+    } else if (
+      !project.servers.length &&
+      !project.defaultScope &&
+      !project.groups.some((g) => g.id === project.defaultServer)
+    ) {
+      project.setDefaultScope("global");
+    }
+  };
+  const selectedIsDefault = !!effectiveDefault && (current ?? currentGroup)?.id === effectiveDefault;
   const update = (patch: Partial<DeploymentServerValid>) => {
-    if (current) commit(list.map((s) => (s.id === current.id ? { ...s, ...patch } : s)));
+    if (source) source.setServers(source.servers.map((s) => (s === current ? { ...s, ...patch } : s)));
   };
-  /** Removing the default group makes the first server the default again. */
-  const removeGroups = (rest: DeploymentGroupValid[]) => {
-    setGroups(rest);
-    const d = fixDefaultServer(list, defaultServer ?? "", rest);
-    if (d !== (defaultServer ?? "")) setDefaultServer(d);
+  const move = () => {
+    if (!current || !source) return;
+    // Toggling back before any further edit also restores the order, default and groups.
+    const before = useSettingsDialog.getState().staged;
+    if (lastMove.current?.id === current.id && lastMove.current.after === before) {
+      useSettingsDialog.setState({ staged: lastMove.current.before, error: null });
+      lastMove.current = null;
+      return;
+    }
+    const target = source === project ? global : project;
+    // The old editor copied unchanged global entries into the project. Drop just that copy.
+    const copy = target.servers.find((s) => s.id === current.id);
+    const existing = copy ?? target.servers.find((s) => sameServer(s, current));
+    if (existing && !deepEqual(existing, current)) {
+      useSettingsDialog.setState({
+        error: copy
+          ? tx(
+              "These servers have the same ID but different settings. Use Copy to create a new server, then move the copy.",
+            )
+          : target === global
+            ? tx("Global settings already have a server with this name. Rename one first.")
+            : tx("This project already has a server with this name. Rename one first."),
+      });
+      return;
+    }
+    if (!existing) {
+      // A stale member id in the destination must not gain a new upload target.
+      if (target === global || target.servers.length) target.dropReferences(current.id);
+      target.setServers([...target.servers, current]);
+    }
+    source.remove(current.id);
+    keepDefault(current.id, target.scope);
+    lastMove.current = { id: current.id, before, after: useSettingsDialog.getState().staged };
+    setSelected({ kind: "server", id: current.id });
+    if (scope === "global") setPageScope(pageId, "project");
   };
   const updateGroup = (patch: Partial<DeploymentGroupValid>) => {
-    if (currentGroup) setGroups(groupList.map((g) => (g.id === currentGroup.id ? { ...g, ...patch } : g)));
+    if (!currentGroup) return;
+    const layer = groupOwner(currentGroup);
+    layer.setGroups(layer.groups.map((g) => (g === currentGroup ? { ...g, ...patch } : g)));
   };
-  const add = (base?: DeploymentServerValid) => {
+  const add = (base?: DeploymentServerValid, groupId?: string) => {
     const server = newServer(list, base);
-    commit([...list, server]);
+    const next = [...page.servers, server];
+    page.setServers(next);
+    if (combined) keepDefault();
+    // Only the first server becomes the default by itself.
+    if (!list.length && !effectiveDefault) {
+      page.setDefaultServer(server.id);
+      if (combined) project.setDefaultScope("project");
+    }
+    if (groupId) {
+      page.setGroups(page.groups.map((g) => (g.id === groupId ? toggleGroupServer(g, server.id, next) : g)));
+    }
     setSelected({ kind: "server", id: server.id });
     setTab("connection");
   };
+  const updateGroupById = (id: string, group: DeploymentGroupValid) =>
+    source?.setGroups(source.groups.map((g) => (g.id === id ? group : g)));
   const addGroup = () => {
     const group = newGroup(groupList);
-    setGroups([...groupList, group]);
+    if (combined) keepDefault();
+    page.setGroups([...page.groups, group]);
     setSelected({ kind: "group", id: group.id });
   };
   const removeTarget = (target: Selection) => {
@@ -782,7 +935,10 @@ export function DeploymentServersEditor() {
       if (!group) return;
       const index = groupList.indexOf(group);
       const rest = groupList.filter((g) => g.id !== group.id);
-      removeGroups(rest);
+      const layer = groupOwner(group);
+      layer.setGroups(layer.groups.filter((g) => g !== group));
+      if (layer.defaultServer === group.id) layer.setDefaultServer("");
+      if (combined && inheritedDefault === undefined && project.defaultServer === group.id) setDefaultServer("");
       const next = rest[Math.min(index, rest.length - 1)] ?? null;
       setSelected(next ? { kind: "group", id: next.id } : list[0] ? { kind: "server", id: list[0].id } : null);
       return;
@@ -791,54 +947,85 @@ export function DeploymentServersEditor() {
     if (!server) return;
     const index = list.indexOf(server);
     const rest = list.filter((s) => s.id !== server.id);
-    commit(rest);
+    const layer = owner(server);
+    layer.remove(server.id);
+    if (layer === global && !legacy && !project.servers.some((s) => s.id === server.id))
+      project.dropReferences(server.id);
     const next = rest[Math.min(index, rest.length - 1)] ?? null;
     setSelected(next ? { kind: "server", id: next.id } : null);
   };
-  const remove = () => {
-    if (currentGroup) {
-      const index = groupList.indexOf(currentGroup);
-      const rest = groupList.filter((g) => g.id !== currentGroup.id);
-      removeGroups(rest);
-      const next = rest[Math.min(index, rest.length - 1)] ?? null;
-      setSelected(next ? { kind: "group", id: next.id } : list[0] ? { kind: "server", id: list[0].id } : null);
-      return;
-    }
-    if (!current) return;
-    const index = list.indexOf(current);
-    const rest = list.filter((s) => s.id !== current.id);
-    commit(rest);
-    const next = rest[Math.min(index, rest.length - 1)] ?? null;
-    setSelected(next ? { kind: "server", id: next.id } : null);
-  };
-  const isSelected = (kind: "server" | "group", id: string) => selected?.kind === kind && selected.id === id;
-  const addItems: MenuItem[] = [
-    { label: "Server", icon: "web", run: () => add() },
+  const selection: Selection = current
+    ? { kind: "server", id: current.id }
+    : currentGroup
+      ? { kind: "group", id: currentGroup.id }
+      : null;
+  const isSelected = (kind: "server" | "group", id: string) => selection?.kind === kind && selection.id === id;
+  const addItemsFor = (groupId?: string): MenuItem[] => [
+    { label: "Server", icon: "web", run: () => add(undefined, groupId) },
     { label: "Server Group", icon: "folder", run: addGroup },
   ];
+  const addItems = addItemsFor();
   // Right-click on a row works on that row (it is selected first); on the empty list it only adds.
   const rowMenu = (e: ReactMouseEvent, target: Selection) => {
     e.preventDefault();
     e.stopPropagation();
     setSelected(target);
     const server = target?.kind === "server" ? list.find((s) => s.id === target.id) : undefined;
-    const defaultItem = (id: string): MenuItem => ({
-      label: "Use as Default",
-      icon: "check",
-      disabled: id === effectiveDefault,
-      run: () => setDefaultServer(id),
-    });
+    const defaultItem = (id: string): MenuItem =>
+      id === effectiveDefault
+        ? { label: "Stop Using as Default", run: () => setDefaultServer("") }
+        : { label: "Use as Default", icon: "check", run: () => setDefaultServer(id) };
     showContextMenu(e, [
-      { label: "Add", icon: "plus", submenu: addItems },
+      {
+        label: "Add",
+        icon: "plus",
+        submenu:
+          target?.kind === "group" && page.groups.some((g) => g.id === target.id) ? addItemsFor(target.id) : addItems,
+      },
       ...(server
         ? [{ label: "Duplicate", icon: "copy", run: () => add(server) } as MenuItem, defaultItem(server.id)]
         : []),
       ...(target?.kind === "group" ? [defaultItem(target.id)] : []),
       { kind: "separator" },
-      // `remove` acts on the selection, which the state update above has not applied yet.
       { label: "Remove", icon: "minus", run: () => removeTarget(target) },
     ]);
   };
+
+  const original = savedProject.servers.some((s) => s.id === current?.id) ? savedProject : savedGlobal;
+  const grouped =
+    current && [original, source].some((layer) => layer?.groups.some((group) => group.servers.includes(current.id)));
+  const groupChanges =
+    combined &&
+    project.defaultScope !== "project" &&
+    !!savedProject.servers.length !== !!project.servers.length &&
+    project.groups.some(
+      (g) => g.id === project.defaultServer && g.servers.some((id) => global.servers.some((s) => s.id === id)),
+    );
+  const groupWarning =
+    groupChanges &&
+    (inherited
+      ? tx("The last project server is gone. The default group will upload to its global servers again.")
+      : tx("This project now has its own server, so its default group no longer uploads to global servers."));
+  const moveWarning = [
+    grouped && tx("Moving this server removes it from its current server groups."),
+    groupWarning,
+    combined &&
+      page.defaultServer &&
+      !effectiveDefault &&
+      (autoUpload === "never"
+        ? tx("The project server hides the global default.")
+        : tx("The project server hides the global default. Automatic upload will stop.")),
+    original === savedProject &&
+      source === global &&
+      !project.servers.some((s) => s.id === current?.id) &&
+      tx(
+        "Making this server global removes it from the project file. Teammates who share that file through Git will lose this server.",
+      ),
+    current &&
+      original === savedGlobal &&
+      savedGlobal.defaultServer === current.id &&
+      tx("Making this server project-only removes it as the global default for other projects."),
+  ].filter((note): note is string => !!note);
 
   return (
     <div className={styles.layout}>
@@ -853,7 +1040,13 @@ export function DeploymentServersEditor() {
               showContextMenu({ x: r.left, y: r.bottom }, addItems);
             }}
           />
-          <IconButton icon="minus" title="Remove" size="small" disabled={!current && !currentGroup} onClick={remove} />
+          <IconButton
+            icon="minus"
+            title="Remove"
+            size="small"
+            disabled={!current && !currentGroup}
+            onClick={() => removeTarget(selection)}
+          />
           <IconButton
             icon="copy"
             title="Copy"
@@ -863,12 +1056,12 @@ export function DeploymentServersEditor() {
           />
           <IconButton
             icon="check"
-            title="Use as Default"
+            title={selectedIsDefault ? "Stop Using as Default" : "Use as Default"}
             size="small"
-            disabled={(current ?? currentGroup)?.id === effectiveDefault || (!current && !currentGroup)}
+            disabled={!current && !currentGroup}
             onClick={() => {
               const id = (current ?? currentGroup)?.id;
-              if (id) setDefaultServer(id);
+              if (id) setDefaultServer(selectedIsDefault ? "" : id);
             }}
           />
         </div>
@@ -899,7 +1092,8 @@ export function DeploymentServersEditor() {
               <span className={clsx(styles.serverName, g.id === effectiveDefault && styles.default)}>
                 {g.name || g.id}
               </span>
-              <Badge>{g.servers.length}</Badge>
+              {combined && groupOwner(g) === project && <Badge>{tx("Project")}</Badge>}
+              <Badge>{groupServers(g).filter((s) => g.servers.includes(s.id) && active.includes(s)).length}</Badge>
               {g.id === effectiveDefault && <Badge tone="accent">{tx("default")}</Badge>}
             </div>
           ))}
@@ -913,9 +1107,13 @@ export function DeploymentServersEditor() {
               onContextMenu={(e) => rowMenu(e, { kind: "server", id: s.id })}
             >
               <Icon name="web" />
-              <span className={clsx(styles.serverName, s.id === effectiveDefault && styles.default)}>
+              <span
+                title={s.name || s.id}
+                className={clsx(styles.serverName, s.id === effectiveDefault && styles.default)}
+              >
                 {s.name || s.id}
               </span>
+              {!legacy && owner(s) === project && <Badge>{tx("Project")}</Badge>}
               {s.id === effectiveDefault && <Badge tone="accent">{tx("default")}</Badge>}
             </div>
           ))}
@@ -923,7 +1121,14 @@ export function DeploymentServersEditor() {
       </div>
       {currentGroup ? (
         <div className={styles.detail}>
-          <GroupPanel key={currentGroup.id} group={currentGroup} servers={list} update={updateGroup} />
+          <GroupPanel
+            key={currentGroup.id}
+            group={currentGroup}
+            servers={groupServers(currentGroup)}
+            active={active}
+            update={updateGroup}
+          />
+          {groupWarning && <div className={styles.note}>{groupWarning}</div>}
         </div>
       ) : current ? (
         <div className={styles.detail}>
@@ -938,7 +1143,19 @@ export function DeploymentServersEditor() {
               { id: "excluded", label: tx("Excluded Paths") },
             ]}
           />
-          {tab === "connection" && <ConnectionTab key={current.id} server={current} update={update} />}
+          {tab === "connection" && (
+            <ConnectionTab
+              key={current.id}
+              server={current}
+              scope={owner(current).scope}
+              move={!legacy && (scope === "project" || (hasProject && !newProjects)) ? move : undefined}
+              moveWarning={moveWarning}
+              update={update}
+              servers={source!.servers}
+              groups={source!.groups}
+              updateGroupById={updateGroupById}
+            />
+          )}
           {tab === "mappings" && <MappingsTab key={current.id} server={current} update={update} />}
           {tab === "excluded" && <ExcludedPathsTab server={current} update={update} />}
         </div>

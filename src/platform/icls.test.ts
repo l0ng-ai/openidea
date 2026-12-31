@@ -572,6 +572,23 @@ describe(".icls schemes", () => {
     expect(roundTrip.attributes["java.string"]).toEqual(imported.attributes["java.string"]);
   });
 
+  it("imports IntelliJ's JSON keys onto the JSON page only", () => {
+    const xml = `<scheme name="Json"><attributes>
+      <option name="JSON.PROPERTY_KEY"><value><option name="FOREGROUND" value="112233"/></value></option>
+      <option name="JSON.INVALID_ESCAPE"><value><option name="FOREGROUND" value="aa0000"/></value></option>
+      <option name="JSON.COLON"><value><option name="FOREGROUND" value="334455"/></value></option>
+      <option name="DEFAULT_KEYWORD"><value><option name="FOREGROUND" value="ff0000"/></value></option>
+    </attributes></scheme>`;
+    const attrs = parseIcls(xml).scheme.attributes;
+    expect(attrs.jsonPropertyKey?.foreground).toBe("#112233");
+    expect(attrs.jsonInvalidEscape?.foreground).toBe("#aa0000");
+    expect(attrs.jsonColon?.foreground).toBe("#334455");
+    expect(attrs.keyword?.foreground).toBe("#ff0000");
+    const imported = importScheme({}, parseIcls(xml).scheme);
+    const roundTrip = parseIcls(exportIcls(imported.id, imported.customs)).scheme.attributes;
+    expect(roundTrip.jsonPropertyKey?.foreground).toBe("#112233");
+  });
+
   it("imports PyCharm dot keys after shared defaults without inherited font effects", () => {
     const xml = `<scheme name="Python"><attributes>
       <option name="PY.KEYWORD"><value><option name="FOREGROUND" value="112233"/></value></option>

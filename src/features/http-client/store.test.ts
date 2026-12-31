@@ -1,5 +1,12 @@
+import type { Channel } from "@tauri-apps/api/core";
 import { beforeEach, expect, it, vi } from "vitest";
-import { IpcError, type HttpEnvironmentSource, type HttpExchange, type HttpRequestBlock } from "@/platform/ipc";
+import {
+  IpcError,
+  type HttpEnvironmentSource,
+  type HttpExchange,
+  type HttpRequestBlock,
+  type HttpStreamEvent,
+} from "@/platform/ipc";
 import {
   cancelRunning,
   copyAsCurl,
@@ -11,6 +18,7 @@ import {
   runAll,
   runRequest,
   selectEntry,
+  selectRunning,
   setEnvironment,
   setEnvironmentSource,
   useHttpClient,
@@ -22,6 +30,7 @@ const backend = vi.hoisted(() => ({
   httpEnvironments: vi.fn(),
   httpCurl: vi.fn(),
   httpExecute: vi.fn(),
+  httpExecuteStream: vi.fn(),
   httpHistoryGet: vi.fn(),
   httpRequests: vi.fn(),
   httpRunSteps: vi.fn(),
@@ -30,6 +39,14 @@ const backend = vi.hoisted(() => ({
 const writeClipboardText = vi.hoisted(() => vi.fn());
 vi.mock("@/platform/clipboard", () => ({ writeClipboardText }));
 const notify = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({
+  Channel: class MockChannel<T> {
+    onmessage: (msg: T) => void = () => {};
+    constructor(onmessage?: (msg: T) => void) {
+      if (onmessage) this.onmessage = onmessage;
+    }
+  },
+}));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/platform/ipc")>();
   // The command answers with a `Result`; the tests stub the blocks alone.
@@ -95,6 +112,9 @@ beforeEach(() => {
   backend.httpEnvironmentSources.mockResolvedValue(ok(defaultSources));
   backend.httpEnvironments.mockResolvedValue(ok(["A", "B"]));
   backend.httpExecute.mockResolvedValue(ok(exchange));
+  backend.httpExecuteStream.mockImplementation((request, filePath, body, index, env, envPath, overrides, envDir) =>
+    backend.httpExecute(request, filePath, body, index, env, envPath, overrides, envDir),
+  );
   backend.httpRequests.mockResolvedValue(blocks);
   backend.httpRunSteps.mockResolvedValue(ok([]));
 });
@@ -958,4 +978,104 @@ it("openEnvironmentFile validates stale remembered source before opening and ign
   secondRaced.release();
   await Promise.all([opening, newerLoad]);
   expect(backend.httpEnvironmentFile).toHaveBeenCalledWith(list2, true, null);
+});
+
+it("streams response headers and chunks live into state and lets the user toggle between history and live", async () => {
+  let channel!: Channel<HttpStreamEvent>;
+  let finish!: (value: ReturnType<typeof ok<HttpExchange>>) => void;
+  backend.httpExecuteStream.mockImplementationOnce(
+    (_req, _path, _text, _index, _env, _envPath, _overrides, _envDir, onEvent: Channel<HttpStreamEvent>) => {
+      channel = onEvent;
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    },
+  );
+  const older = response("old");
+  useHttpClient.setState({ history: [older.entry], exchanges: [older], selected: "old" });
+
+  const pending = runRequest(path, text, 0);
+  await vi.waitFor(() => expect(backend.httpExecuteStream).toHaveBeenCalledTimes(1));
+  expect(useHttpClient.getState().viewingLive).toBe(true);
+
+  channel.onmessage({
+    type: "head",
+    request: { name: "SSE", method: "GET", url: "http://127.0.0.1/events", headers: [], body: null },
+    status: 200,
+    statusText: "OK",
+    version: "HTTP/1.1",
+    headers: [["content-type", "text/event-stream"]],
+    contentType: "text/event-stream",
+    redirects: [],
+    ttfbMs: 12,
+    binary: false,
+  });
+  expect(useHttpClient.getState().running?.live?.response).toMatchObject({
+    status: 200,
+    body: "",
+    size: 0,
+  });
+
+  channel.onmessage({ type: "chunk", text: "data: one\n\n", size: 11, truncated: false, elapsedMs: 25 });
+  channel.onmessage({ type: "chunk", text: "data: two\n\n", size: 22, truncated: false, elapsedMs: 50 });
+  expect(useHttpClient.getState().running?.live?.response).toMatchObject({ body: "data: one\n\n", size: 11 });
+  await vi.waitFor(() =>
+    expect(useHttpClient.getState().running?.live?.response).toMatchObject({
+      body: "data: one\n\ndata: two\n\n",
+      size: 22,
+      totalMs: 50,
+    }),
+  );
+
+  // Peeking at an earlier history row does not stop the stream; selectRunning switches back.
+  await selectEntry("old");
+  expect(useHttpClient.getState().viewingLive).toBe(false);
+  selectRunning();
+  expect(useHttpClient.getState().viewingLive).toBe(true);
+
+  const finalExchange: HttpExchange = {
+    ...exchange,
+    entry: { ...exchange.entry, id: "done" },
+    response: {
+      status: 200,
+      statusText: "OK",
+      version: "HTTP/1.1",
+      headers: [["content-type", "text/event-stream"]],
+      contentType: "text/event-stream",
+      redirects: [],
+      body: "data: one\n\ndata: two\n\n",
+      size: 22,
+      truncated: false,
+      stopped: false,
+      ttfbMs: 12,
+      totalMs: 60,
+    },
+  };
+  finish(ok(finalExchange));
+  expect(await pending).toBe(true);
+  expect(useHttpClient.getState().running).toBeNull();
+  expect(useHttpClient.getState().selected).toBe("done");
+
+  // Late frames arriving after resolution are ignored.
+  channel.onmessage({ type: "chunk", text: "stale", size: 27, truncated: false, elapsedMs: 70 });
+  expect(useHttpClient.getState().running).toBeNull();
+});
+
+it.each([
+  { kind: "protocol" as const, message: "command http_execute_stream is not available remotely" },
+  { kind: "unavailable" as const, message: "command http_execute_stream is not available" },
+])("falls back to httpExecute when remote server lacks http_execute_stream ($kind)", async (error) => {
+  backend.httpExecuteStream.mockResolvedValueOnce({ status: "error", error });
+  backend.httpExecute.mockResolvedValueOnce(ok(response("legacy")));
+  expect(await runRequest(path, text, 0)).toBe(true);
+  expect(backend.httpExecute).toHaveBeenCalledTimes(1);
+  expect(useHttpClient.getState().selected).toBe("legacy");
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it("does not send the request again when streaming fails for another reason", async () => {
+  const error = { kind: "notFound" as const, message: "body.json not found" };
+  backend.httpExecuteStream.mockResolvedValueOnce({ status: "error", error });
+  await runRequest(path, text, 0);
+  expect(backend.httpExecute).not.toHaveBeenCalled();
 });

@@ -12,6 +12,7 @@ mod async_questions;
 mod attachments;
 pub mod automation;
 mod backend_changes;
+mod background;
 mod catalogs;
 mod checkpoint_retention;
 mod cli_update;
@@ -36,6 +37,7 @@ pub mod plugins;
 mod provider;
 mod quota;
 pub mod registry;
+pub mod review;
 pub mod security;
 mod shell;
 pub mod skill_installer;
@@ -45,12 +47,13 @@ pub mod swarm;
 mod swarm_mcp;
 mod timeline;
 mod tool_diff;
+mod turn_stats;
 mod worktree;
 
 pub use automation::*;
 pub use catalogs::AgentCatalogs;
 pub use cli_update::{AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult};
-pub use external::{ExternalSession, SessionScope};
+pub use external::{ExternalSession, SessionScope, SessionWorktree};
 pub use mcp_registry::{
     DEFAULT_MCP_REGISTRY_URL, McpRegistryInputField, McpRegistryInputKind, McpRegistryInstallOption, McpRegistryPage,
     McpRegistryServer, OFFICIAL_MCP_REGISTRY_URL,
@@ -71,6 +74,7 @@ use ide_vcs::Repo;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::Hasher;
@@ -86,11 +90,37 @@ pub fn login_launch_without_project(
     cwd: &Path,
     id: &str,
 ) -> IdeResult<LoginLaunch> {
+    login_launch_without_project_and_host(custom_agents_dir, secrets, cwd, id, None)
+}
+
+/// Resolves agent `id`'s interactive sign-in command without an open project, optionally
+/// targeting a GitHub Enterprise host.
+pub fn login_launch_without_project_and_host(
+    custom_agents_dir: Option<&Path>,
+    secrets: Option<&dyn EnvSecrets>,
+    cwd: &Path,
+    id: &str,
+    enterprise_host: Option<&str>,
+) -> IdeResult<LoginLaunch> {
     let spec = provider::load(custom_agents_dir, secrets)
         .into_iter()
         .find(|p| p.id == id)
         .ok_or_else(|| IdeError::not_found(format!("unknown agent '{id}'")))?;
-    spec.login_launch(cwd, None)
+    spec.login_launch_with_host(cwd, None, enterprise_host)
+}
+
+/// The account Claude Code agent `id` is signed in to, without an open project; `None` when unknown.
+pub fn claude_auth_status_without_project(
+    custom_agents_dir: Option<&Path>,
+    secrets: Option<&dyn EnvSecrets>,
+    cwd: &Path,
+    id: &str,
+) -> Option<ClaudeAuthStatus> {
+    let mut specs = provider::load(custom_agents_dir, secrets);
+    if let Some(store) = secrets {
+        model_services::attach(store, &mut specs);
+    }
+    specs.into_iter().find(|p| p.id == id)?.claude_auth_status(cwd)
 }
 
 /// The built-in agent `id` is an instance of, or `id` itself, outside a project.
@@ -192,6 +222,9 @@ const REPLAY_GRACE: Duration = Duration::from_millis(300);
 const SESSION_CLOSE_TIMEOUT: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(2) };
 /// Agents whose recorded sessions can become tasks (import, fork).
 const RECORDED_SESSION_AGENTS: [&str; 4] = ["claude", "codex", "copilot", "jcode"];
+/// Agents that open a sign-in page in the browser as soon as they start signed out: listing
+/// sessions starts them only once this project used or probed them.
+const SIGN_IN_ON_START_AGENTS: [&str; 1] = ["gemini"];
 /// Notifications are delivered on their own thread: the last `session/update`s of a turn
 /// can trail its `session/prompt` response by this much.
 const TURN_GRACE: Duration = Duration::from_millis(100);
@@ -233,6 +266,12 @@ pub(crate) const LIMITS_UPDATE: &str = "openidea_limits";
 /// A native agent's own update: the background tasks its session runs
 /// (see [`TaskState::background_tasks`]).
 pub(crate) const BACKGROUND_TASKS_UPDATE: &str = "openidea_background_tasks";
+/// Marks a background task that keeps its task `Running`: a subagent whose end is always reported.
+pub(crate) const CHILD_SESSION: &str = "childSession";
+/// The file a background task's output goes to; null until the agent reports it.
+pub(crate) const OUTPUT_PATH: &str = "outputPath";
+/// A native agent's own update: the `tokens` (see [`AgentTokens`]) used since its last one.
+pub(crate) const TOKENS_UPDATE: &str = "openidea_tokens";
 /// A turn the agent started on its own (for example, on a background wake) began or ended.
 pub(crate) const SESSION_STATE_UPDATE: &str = "openidea_session_state";
 /// A native agent's diagnostic, including warnings emitted before a session exists.
@@ -264,6 +303,9 @@ const SCHEDULED_CONFIG_TIMEOUT: Duration =
 const SESSION_LIST_PAGES: usize = 10;
 /// How long deleting a task waits for its agent to exit before removing the worktree.
 const EXIT_WAIT: Duration = Duration::from_secs(5);
+/// How long a background or pre-idle-release `_openidea/context_usage` snapshot may wait before
+/// giving up so closing an idle agent can never stall indefinitely.
+const CONTEXT_USAGE_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Change lists can each open several Git pipes; leave room for interactive VCS operations.
 const MAX_CHANGE_READS: usize = 4;
 const MAX_BATCH_TARGETS: usize = 8;
@@ -525,6 +567,7 @@ struct ProviderLimits {
 }
 
 struct Shared {
+    review: review::Queue,
     _checkpoint_store: Option<checkpoint_retention::StoreLease>,
     providers_flight: Mutex<Option<ProvidersFlight>>,
     paths: AgentPaths,
@@ -570,8 +613,12 @@ struct Shared {
     /// ACP agents that answered `initialize` without `session/list` + `session/load`: the session
     /// import doesn't start them again.
     no_session_list: Mutex<HashSet<String>>,
+    /// ACP agents that failed to list their sessions (signed out, no answer in time): not started
+    /// again for a listing until this project used or probed them.
+    failed_session_list: Mutex<HashSet<String>>,
     /// What the ACP agents listed last (`session/list`), which an import picks from.
     listed_sessions: Mutex<Vec<ExternalSession>>,
+    history_loads: Arc<HistoryLoads>,
     /// `type: "terminal"` login arguments reported during `initialize`, by provider id.
     terminal_auth_args: RwLock<HashMap<String, Vec<String>>>,
     /// Copilot CLI installs where `--headless` failed and fell back to `--acp`.
@@ -593,15 +640,54 @@ struct Shared {
     all_tasks: std::sync::OnceLock<Weak<TaskRegistry>>,
     /// Serializes claiming `pending_judge` across concurrent attempt completions or deletions.
     judge_claim_lock: Mutex<()>,
-    /// While turns of two tasks sharing the checkout overlap, the task that changed a file
-    /// first keeps it (`(checkout, relative path) -> task id`), so neither attributes the
-    /// other's work. Files a turn's own tool calls reported never need the tie-break.
-    local_change_claims: Mutex<HashMap<(PathBuf, String), String>>,
+    /// Bumped as turns start and finish, to tell whether two local turns overlapped.
+    turn_seq: AtomicU64,
+    /// Files claimed by local turns (`canonical path -> claim`), so overlapping tasks sharing a
+    /// checkout don't attribute each other's work.
+    local_change_claims: Mutex<HashMap<PathBuf, LocalChangeClaim>>,
+    /// Files saved by the user while each local turn runs, even when editor review is off.
+    local_ide_writes: Mutex<HashMap<u64, HashSet<PathBuf>>>,
     /// Bumped on every [`AgentManager::shutdown`]: in-flight turns, session opens,
     /// permissions, notifications and delayed saves started before a shutdown check
     /// their captured epoch and exit quietly instead of failing the task or overwriting
     /// what shutdown persisted.
     shutdown_epoch: AtomicU64,
+}
+
+struct LocalChangeClaim {
+    task: String,
+    seq: u64,
+}
+
+struct LocalTurn<'a> {
+    shared: &'a Shared,
+    seq: u64,
+}
+
+impl Drop for LocalTurn<'_> {
+    fn drop(&mut self) {
+        self.shared.local_ide_writes.lock().remove(&self.seq);
+    }
+}
+
+#[derive(Default)]
+struct TurnToolActivity {
+    reported_keys: HashSet<PathBuf>,
+    has_unreported_writer: bool,
+}
+
+impl TurnToolActivity {
+    fn may_attribute_unreported(&self, sibling_has_unreported_writer: bool) -> bool {
+        self.has_unreported_writer || (self.reported_keys.is_empty() && !sibling_has_unreported_writer)
+    }
+}
+
+#[derive(Default)]
+struct SiblingCheckoutActivity {
+    reported_keys: HashSet<PathBuf>,
+    ide_writes: HashSet<PathBuf>,
+    claimed_keys: HashSet<PathBuf>,
+    has_unreported_writer: bool,
 }
 
 /// What an agent offered, for the New Task page.
@@ -616,6 +702,33 @@ struct Known {
 }
 
 impl Shared {
+    fn next_turn_seq(&self) -> u64 {
+        self.turn_seq.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// The project, then the trusted projects attached to it.
+    fn project_folders(&self) -> Vec<PathBuf> {
+        let mut folders = vec![self.paths.project_root.clone()];
+        let hook = self.workspace_roots.read().clone();
+        folders.extend(hook.iter().flat_map(|hook| hook()).filter(|r| *r != self.paths.project_root));
+        folders
+    }
+
+    /// The project a session that ran in `cwd` belongs to: the innermost one holding `cwd`, or the
+    /// main checkout of the worktree it is in. The window's project when none does.
+    fn project_of(&self, cwd: &Path, linked: Option<&worktree::LinkedWorktree>) -> PathBuf {
+        let canonical = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let folders: Vec<(PathBuf, PathBuf)> = self.project_folders().into_iter().map(|f| (canonical(&f), f)).collect();
+        let holding = |at: &Path| {
+            let at = canonical(at);
+            let holding = folders.iter().filter(|(f, _)| at.starts_with(f));
+            holding.max_by_key(|(f, _)| f.components().count()).map(|(_, f)| f.clone())
+        };
+        holding(cwd)
+            .or_else(|| holding(linked?.main_root.as_deref()?))
+            .unwrap_or_else(|| self.paths.project_root.clone())
+    }
+
     /// The workspace roots offered to a session besides its own directory and project, for an
     /// agent that takes them (`sessionCapabilities.additionalDirectories`).
     fn additional_directories(&self, init: &acp::Negotiated, cwd: &Path, project_root: Option<&Path>) -> Vec<String> {
@@ -1067,13 +1180,27 @@ struct TaskFile {
     /// `None` for a worktree task, and a task saved before these were recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     touched: Option<BTreeSet<String>>,
+    /// One-based turn of the last save the IDE made for the user on each path. A rollback
+    /// crossing that save needs an explicit single-file selection.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    ide_saves: BTreeMap<String, usize>,
+    /// Read-only nested `.claude/worktrees/` paths observed in this task's conversation (tool
+    /// diffs, edit locations, and `EnterWorktree` roots). Stored separately from `touched` so
+    /// Roll Back and turn restore never write to external worktrees while `changes()` can still
+    /// read nested worktree status after restart or idle history eviction.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    claude_worktree_paths: BTreeSet<String>,
     /// The checkout as the last turn started, in task files saved before every turn's was kept.
     #[serde(default, skip_serializing)]
     turn: Option<worktree::TurnStart>,
     /// The checkout as each turn of the conversation started (by turn, `None` where it wasn't
     /// recorded), the copies in the store's `<id>.turn` folder.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "worktree::saved_turns")]
     turns: Vec<Option<worktree::TurnStart>>,
+    /// Zero-based turn indices whose prompt never reached `session/prompt` (cancelled or failed
+    /// before dispatch), so they changed no files and never entered the agent's history.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    unsent_turns: BTreeSet<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     subagents: Vec<SavedSubagent>,
     /// Turns to drop from the session once it is loaded (a fork of an earlier point).
@@ -1112,6 +1239,10 @@ struct TaskFile {
     /// single VCS pass concurrently with agent startup instead of scanning twice.
     #[serde(default, skip_serializing_if = "is_false")]
     baseline_pending: bool,
+    /// Last context-window breakdown reported by the agent, served when the session is idle or
+    /// offline after idle release / restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context_usage: Option<AgentContextUsage>,
 }
 
 /// A task file with its history left unread: what is decoded for every task at startup.
@@ -1124,6 +1255,8 @@ struct SavedHead {
     _turn: serde::de::IgnoredAny,
     #[serde(default, rename = "turns")]
     _turns: serde::de::IgnoredAny,
+    #[serde(default, rename = "unsentTurns")]
+    _unsent_turns: serde::de::IgnoredAny,
     #[serde(flatten)]
     rest: serde_json::Map<String, Value>,
 }
@@ -1136,8 +1269,10 @@ struct SavedBody {
     subagents: Vec<SavedSubagent>,
     #[serde(default)]
     turn: Option<worktree::TurnStart>,
-    #[serde(default)]
+    #[serde(default, with = "worktree::saved_turns")]
     turns: Vec<Option<worktree::TurnStart>>,
+    #[serde(default, rename = "unsentTurns")]
+    unsent_turns: BTreeSet<u32>,
 }
 
 /// The length of a JSON array, its items skipped.
@@ -1170,8 +1305,31 @@ impl<'de> Deserialize<'de> for Counted {
 fn read_head(bytes: &[u8]) -> Result<(TaskFile, usize), String> {
     let head: SavedHead = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     let mut rest = head.rest;
+    let legacy = rest.get("task").and_then(|task| task.get("imported")).is_none();
     rest.insert("entries".into(), json!([]));
-    let file = serde_json::from_value::<TaskFile>(upgrade(Value::Object(rest))).map_err(|e| e.to_string())?;
+    let mut file = serde_json::from_value::<TaskFile>(upgrade(Value::Object(rest))).map_err(|e| e.to_string())?;
+    if legacy && file.task.imported {
+        // Only possible legacy imports need a second pass. Skip message bodies and snapshots.
+        #[derive(Deserialize)]
+        struct EntryHead<'a> {
+            #[serde(rename = "type")]
+            kind: &'a str,
+            #[serde(rename = "sentMs")]
+            sent: Option<f64>,
+        }
+        #[derive(Deserialize)]
+        struct LocalHistory<'a> {
+            #[serde(borrow)]
+            entries: Vec<EntryHead<'a>>,
+            turns: Option<Counted>,
+            turn: Option<serde::de::IgnoredAny>,
+        }
+        file.task.imported = serde_json::from_slice::<LocalHistory>(bytes).is_ok_and(|h| {
+            h.turn.is_none()
+                && h.turns.is_none_or(|turns| turns.0 == 0)
+                && !h.entries.iter().any(|e| e.kind == "user" && e.sent.is_some())
+        });
+    }
     Ok((file, head.entries.0))
 }
 
@@ -1189,7 +1347,7 @@ fn read_body(path: &Path) -> Result<History, String> {
         })
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
-    Ok(History::new(entries, body.subagents, body.turn, body.turns))
+    Ok(History::new(entries, body.subagents, body.turn, body.turns, body.unsent_turns))
 }
 
 /// A session to start as a fork of the recorded one: its source, and the id the host
@@ -1254,7 +1412,23 @@ struct BusyGuard(Arc<Task>);
 
 impl Drop for BusyGuard {
     fn drop(&mut self) {
-        self.0.state.lock().busy = false;
+        let (status, finished) = {
+            let mut s = self.0.state.lock();
+            s.busy = false;
+            let status = s.task.status;
+            // A request answered during rollback or checkout can leave the task marked running.
+            let finished = status == AgentStatus::Running && self.0.rest(&mut s, None);
+            (status, finished)
+        };
+        if status == AgentStatus::Running {
+            self.0.persist();
+        }
+        if matches!(status, AgentStatus::Running | AgentStatus::NeedsInput) {
+            self.0.emit_task();
+        }
+        if finished {
+            self.0.emit_turn_finished();
+        }
     }
 }
 
@@ -1264,6 +1438,8 @@ struct History {
     conversation: Conversation,
     /// See `TaskFile::turns`.
     turns: Vec<Option<Arc<worktree::TurnStart>>>,
+    /// See `TaskFile::unsent_turns`.
+    unsent_turns: BTreeSet<u32>,
     /// The task file's conversation couldn't be read: the task shows an empty one, and saving
     /// it is refused so the file keeps what it has.
     unreadable: bool,
@@ -1275,6 +1451,7 @@ impl History {
         subagents: Vec<SavedSubagent>,
         turn: Option<worktree::TurnStart>,
         turns: Vec<Option<worktree::TurnStart>>,
+        unsent_turns: BTreeSet<u32>,
     ) -> Self {
         let conversation = Conversation::restore(entries, subagents);
         let mut turns: Vec<_> = turns.into_iter().map(|t| t.map(Arc::new)).collect();
@@ -1285,7 +1462,7 @@ impl History {
             turns.resize(turn_starts(&conversation.main.entries).len().saturating_sub(1), None);
             turns.push(Some(Arc::new(last)));
         }
-        Self { conversation, turns, unreadable: false }
+        Self { conversation, turns, unsent_turns, unreadable: false }
     }
 
     /// The history saved in the task file at `path`, settled: the agent that was running
@@ -1308,6 +1485,10 @@ impl History {
 /// How many conversations of idle tasks stay in memory once read; the least recently read are
 /// written out and read again from the task file on their next use.
 const MAX_LOADED_IDLE_HISTORIES: usize = 8;
+/// Below the time the UI gives a conversation to load.
+const HISTORY_LOAD_WAIT: Duration = Duration::from_secs(15);
+/// Reads this soon after a failed load get its error instead of starting the agent again.
+const HISTORY_RETRY_AFTER: Duration = Duration::from_secs(1);
 
 static NEXT_HISTORY_ACCESS: AtomicU64 = AtomicU64::new(1);
 
@@ -1321,8 +1502,11 @@ fn task_file(s: &TaskState) -> TaskFile {
     {
         *TASK_FILE_COPIES.lock().entry(s.task.id.clone()).or_default() += 1;
     }
+    // The header carries what the task tree lists without reading a conversation.
+    let mut task = s.task.clone();
+    task.subagents = Box::new(s.history.conversation.subagent_summaries());
     TaskFile {
-        task: s.task.clone(),
+        task,
         session_id: s.session_id.clone(),
         entries: s.history.conversation.main.entries.clone(),
         wanted: s.wanted.clone(),
@@ -1331,8 +1515,11 @@ fn task_file(s: &TaskState) -> TaskFile {
         before: (*s.before).clone(),
         saved: s.saved.clone(),
         touched: s.touched.as_deref().cloned(),
+        ide_saves: s.ide_saves.clone(),
+        claude_worktree_paths: s.claude_worktree_paths.clone(),
         turn: None,
         turns: s.history.turns.iter().map(|t| t.as_deref().cloned()).collect(),
+        unsent_turns: s.history.unsent_turns.clone(),
         subagents: s.history.conversation.saved_subagents(),
         pending_rollback: s.pending_rollback,
         title_renamed: s.title_renamed,
@@ -1345,15 +1532,17 @@ fn task_file(s: &TaskState) -> TaskFile {
         ide_mcp_invocations: s.ide_mcp_invocations.clone(),
         startup_memory_ids: s.startup_memory_ids.clone(),
         baseline_pending: s.baseline_pending,
+        context_usage: s.context_usage.clone(),
     }
 }
 
-/// Unloads the least recently read conversations beyond `keep` (never `protect`'s) of tasks
-/// that are idle; returns how many were unloaded.
-fn evict_idle_histories(tasks: Vec<Arc<Task>>, keep: usize, protect: Option<&str>) -> usize {
+/// Unloads the least recently read conversations beyond `keep` of tasks
+/// that are idle; returns how many were unloaded. One read again after it was picked stays: it is
+/// no longer among the least recently read.
+fn evict_idle_histories(tasks: Vec<Arc<Task>>, keep: usize) -> usize {
     let mut loaded: Vec<(u64, Arc<Task>)> = tasks
         .into_iter()
-        .filter(|t| protect.is_none_or(|p| p != t.id) && t.state.lock().history.is_loaded())
+        .filter(|t| t.state.lock().history.is_loaded())
         .map(|t| (t.history_access.load(Ordering::Relaxed), t))
         .collect();
     if loaded.len() <= keep {
@@ -1361,7 +1550,8 @@ fn evict_idle_histories(tasks: Vec<Arc<Task>>, keep: usize, protect: Option<&str
     }
     loaded.sort_by_key(|(access, _)| *access);
     let to_evict = loaded.len() - keep;
-    let evicted = loaded.into_iter().take(to_evict).filter(|(_, task)| task.unload_history_if_idle()).count();
+    let evicted =
+        loaded.into_iter().take(to_evict).filter(|(access, task)| task.unload_history_if_idle(Some(*access))).count();
     if evicted > 0 {
         ide_core::memory::release_free_pages_soon();
     }
@@ -1420,6 +1610,15 @@ impl std::ops::DerefMut for StoredHistory {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ContextUsageTicket {
+    provider_gen: u64,
+    turns_before: u64,
+    ctx_epoch: u64,
+    usage_rev: u64,
+    request_seq: u64,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AutonomousTurn {
     Idle,
@@ -1441,6 +1640,9 @@ struct TaskState {
     saved: Option<String>,
     /// See `TaskFile::touched`.
     touched: Option<Arc<BTreeSet<String>>>,
+    ide_saves: BTreeMap<String, usize>,
+    /// See `TaskFile::claude_worktree_paths`.
+    claude_worktree_paths: BTreeSet<String>,
     pending_rollback: u32,
     /// The user named the task; see `TaskFile::title_renamed`.
     title_renamed: bool,
@@ -1463,6 +1665,20 @@ struct TaskState {
     startup_memory_ids: Option<Vec<String>>,
     /// See `TaskFile::baseline_pending`.
     baseline_pending: bool,
+    /// See `TaskFile::context_usage`.
+    context_usage: Option<AgentContextUsage>,
+    /// Incremented on every explicit invalidation (rollback, handoff, move_to, session swap,
+    /// live model / context-tier switch) so in-flight pre-invalidation RPCs cannot overwrite or
+    /// resurrect cached context usage.
+    context_usage_epoch: u64,
+    /// Incremented whenever the session's context may have changed since the last breakdown read.
+    usage_revision: u64,
+    /// `usage_revision` covered by `context_usage`.
+    context_usage_revision: u64,
+    /// Monotonic sequence assigned to each outbound `_openidea/context_usage` request.
+    context_usage_request_seq: u64,
+    /// Highest `context_usage_request_seq` already applied to `context_usage`.
+    context_usage_applied_seq: u64,
     /// A turn is running or about to (prompts arriving now are queued).
     busy: bool,
     autonomous: AutonomousTurn,
@@ -1475,6 +1691,10 @@ struct TaskState {
     /// the like), as it sent them: unlike a turn they outlive it, so an idle release
     /// waits for the last one. A (re)started process runs nothing yet.
     background_tasks: Vec<Value>,
+    /// The output files the agent reported for its background tasks, by task id; finished ones stay readable.
+    background_outputs: HashMap<String, PathBuf>,
+    /// Set while subagents outlive the turn (see [`Task::rest`]): whether their end finishes the task.
+    waits: Option<bool>,
     /// Shell commands the user ran with `!` since the last prompt, as the text block that
     /// goes ahead of the next one.
     shell_context: Vec<String>,
@@ -1488,9 +1708,43 @@ struct TaskState {
     steers_unconfirmed: HashSet<String>,
     /// The waiting message the user asked to send now when the agent couldn't take it at once.
     steer_sent_now: Option<String>,
+    /// Turn stats (tokens per second, cache hit ratio, context usage) per session, from
+    /// the `usage_update`s of the running turn.
+    turn_stats: HashMap<String, turn_stats::TurnStats>,
+    /// Turn sequence when the current or last turn started (`0` if restored).
+    turn_start_seq: u64,
+    /// Turn sequence for which the last `history.turns` checkpoint was recorded (`0` if none).
+    turn_checkpoint_seq: u64,
+    /// Turn sequence when the last turn finished (`None` while a turn runs).
+    turn_end_seq: Option<u64>,
 }
 
 impl TaskState {
+    fn protected_saves(&self, from: usize, selection: Option<&[String]>) -> BTreeSet<String> {
+        if matches!(selection, Some([_])) {
+            return BTreeSet::new();
+        }
+        self.ide_saves
+            .iter()
+            .filter(|(rel, at)| **at >= from && selection.is_none_or(|paths| paths.contains(rel)))
+            .map(|(rel, _)| rel.clone())
+            .collect()
+    }
+
+    /// Clears cached context usage and invalidates any in-flight `_openidea/context_usage` RPC.
+    pub(crate) fn invalidate_context_usage(&mut self) {
+        self.context_usage = None;
+        self.context_usage_epoch = self.context_usage_epoch.wrapping_add(1);
+        self.usage_revision = self.usage_revision.wrapping_add(1);
+    }
+
+    /// Invalidates pre-change in-flight `_openidea/context_usage` RPCs and marks the cache stale
+    /// after a live model / context-tier change without dropping the last snapshot.
+    fn bump_context_usage_epoch(&mut self) {
+        self.context_usage_epoch = self.context_usage_epoch.wrapping_add(1);
+        self.usage_revision = self.usage_revision.wrapping_add(1);
+    }
+
     /// Moves waiting message `index` to the queue, after those moved before it this turn.
     fn requeue_steered(&mut self, index: usize) {
         let item = self.task.steering.remove(index);
@@ -1528,6 +1782,21 @@ impl TaskState {
         Ok(())
     }
 
+    fn has_child_sessions(&self) -> bool {
+        self.background_tasks.iter().any(|task| task[CHILD_SESSION] == true)
+    }
+
+    fn settle_stopped_work(&mut self) -> Vec<(Session, usize)> {
+        let dirty = self.history.conversation.settle(now_ms());
+        self.task.background.clear();
+        self.background_tasks.clear();
+        // A cancelled permission can resume the task while rollback still holds it busy.
+        if matches!(self.task.status, AgentStatus::NeedsInput | AgentStatus::Running) {
+            self.change_status(AgentStatus::Ready, None);
+        }
+        dirty
+    }
+
     fn change_status(&mut self, status: AgentStatus, error: Option<String>) {
         self.task.retry = None;
         if matches!(status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::Archived) {
@@ -1541,8 +1810,47 @@ impl TaskState {
         self.task.updated_ms = now_ms();
     }
 
+    fn check_refresh(&self) -> Result<(), String> {
+        if self.busy
+            || self.task.status != AgentStatus::Ready
+            || !self.background_tasks.is_empty()
+            || !self.task.queue.is_empty()
+            || self.pending_prompt.is_some()
+            || self.autonomous != AutonomousTurn::Idle
+        {
+            return Err("Wait for the task to finish before refreshing.".into());
+        }
+        if !self.task.imported
+            || self.session_id.is_none()
+            || self.pending_native_fork.is_some()
+            || self.pending_model.is_some()
+            || self.pending_rollback != 0
+            || self.history.unreadable
+            || !self.history.turns.is_empty()
+            || !self.task.previous_agents.is_empty()
+            || self
+                .history
+                .conversation
+                .main
+                .entries
+                .iter()
+                .any(|e| matches!(e, AgentEntry::User { sent_ms: Some(_), .. }))
+        {
+            return Err("Only imported sessions without local changes can be refreshed.".into());
+        }
+        Ok(())
+    }
+
     fn snapshot(&self) -> AgentTask {
         let mut task = self.task.clone();
+        task.turn_ended = !self.busy
+            && (task.status == AgentStatus::NeedsInput || task.status == AgentStatus::Running && self.waits.is_some());
+        // A projection of the conversation's subagent cards, so the task tree lists them without
+        // loading a conversation: recomputed while one is loaded, else the saved projection the
+        // restore read from the task file, which must stay unread until something asks for it.
+        if self.history.is_loaded() {
+            task.subagents = Box::new(self.history.conversation.subagent_summaries());
+        }
         if let Some(pending) = &self.pending_model
             && let Some(model) = task.config.iter_mut().find(|o| o.id == pending.model.id)
         {
@@ -1722,6 +2030,8 @@ struct Task {
     provider_generation: AtomicU64,
     /// Serializes starting the agent.
     connecting: tokio::sync::Mutex<()>,
+    /// Coalesces background and pre-idle-release `_openidea/context_usage` snapshots.
+    context_usage_flight: tokio::sync::Mutex<()>,
     /// Serializes replies from multiple windows to the same async question.
     answering_questions: tokio::sync::Mutex<()>,
     /// Unanswered permission requests and forms, by the `id` of their `AgentEntry::Permission`.
@@ -1737,8 +2047,8 @@ struct Task {
     /// The task has a session but none of its history (an imported session): the next load's
     /// replay becomes the task's history instead of being dropped.
     adopting_replay: AtomicBool,
-    /// A background load of the recorded session started in this run (see `load_recorded_session`).
-    recorded_load_started: AtomicBool,
+    /// The background load of the recorded session in this run (see `load_recorded_session`).
+    recorded_load: tokio::sync::watch::Sender<RecordedLoad>,
     /// The saved session failed to load and the user was told: the next start opens a new one.
     start_fresh: AtomicBool,
     /// The current turn is being cancelled to send the first queued message right away.
@@ -1805,6 +2115,8 @@ struct PendingRequest {
     rpc_id: Option<Value>,
     /// The `elicitationId` of a URL-mode elicitation, matched by `elicitation/complete`.
     elicitation_id: Option<String>,
+    /// Only the user may answer it, whatever mode the task is in (see [`security::EXPLICIT_ASK`]).
+    explicit: bool,
     /// Where to send the chosen option id; `None` cancels the request.
     reply: std::sync::mpsc::Sender<Option<String>>,
 }
@@ -1938,6 +2250,7 @@ impl AgentManager {
             git_enabled: RwLock::new(None),
             repos: RwLock::new(None),
             working_copy: RwLock::new(None),
+            review: review::Queue::default(),
             fs_changes: Mutex::new(FsChangeLog::default()),
             change_reads: Arc::new(tokio::sync::Semaphore::new(MAX_CHANGE_READS)),
             change_flights: ReadFlights::default(),
@@ -1950,7 +2263,9 @@ impl AgentManager {
             limits: RwLock::new(HashMap::new()),
             limits_changed_hook: RwLock::new(None),
             no_session_list: Mutex::default(),
+            failed_session_list: Mutex::default(),
             listed_sessions: Mutex::default(),
+            history_loads: Arc::default(),
             terminal_auth_args: RwLock::new(HashMap::new()),
             copilot_acp_fallback: Mutex::new(HashSet::new()),
             idle_release_hook: RwLock::new(None),
@@ -1963,7 +2278,9 @@ impl AgentManager {
             attention_seq: AtomicU64::new(0),
             all_tasks: std::sync::OnceLock::new(),
             judge_claim_lock: Mutex::new(()),
+            turn_seq: AtomicU64::new(0),
             local_change_claims: Mutex::new(HashMap::new()),
+            local_ide_writes: Mutex::new(HashMap::new()),
             shutdown_epoch: AtomicU64::new(0),
         });
         shared.paths.catalogs.subscribe(&shared);
@@ -1975,6 +2292,7 @@ impl AgentManager {
         let swarms = swarm::Swarms::load(swarm::dir_for(&shared.paths.store_dir));
         let tasks = Arc::new(RwLock::new(tasks));
         let _ = shared.all_tasks.set(Arc::downgrade(&tasks));
+        shared.load_review();
         Self { shared, tasks, swarms, catalog_generation: AtomicU64::new(0), organization: Mutex::new(()) }
     }
 
@@ -2179,6 +2497,7 @@ impl AgentManager {
                 log.record(WatchedChange::Paths(paths.to_vec()));
             }
         }
+        self.shared.review_changed(paths, full_rescan);
         self.wake_local_turn_previews();
     }
 
@@ -2198,6 +2517,7 @@ impl AgentManager {
                 }
             }
         }
+        self.shared.review_changed(&[], true);
         self.wake_local_turn_previews();
     }
 
@@ -2322,16 +2642,33 @@ impl AgentManager {
 
     /// Resolves the interactive sign-in command for agent `id`.
     pub fn login_launch(&self, id: &str) -> IdeResult<LoginLaunch> {
+        self.login_launch_with_host(id, None)
+    }
+
+    /// Resolves the interactive sign-in command for agent `id`, optionally targeting a
+    /// GitHub Enterprise host.
+    pub fn login_launch_with_host(&self, id: &str, enterprise_host: Option<&str>) -> IdeResult<LoginLaunch> {
         let specs = self.shared.paths.provider_specs();
         let spec = specs
             .into_iter()
             .find(|p| p.id == id)
             .ok_or_else(|| IdeError::not_found(format!("unknown agent '{id}'")))?;
         let terminal_args = self.shared.terminal_auth_args.read().get(id).cloned();
-        let launch = spec.login_launch(&self.shared.paths.project_root, terminal_args.as_deref())?;
+        let launch = match enterprise_host {
+            Some(host) => {
+                spec.login_launch_with_host(&self.shared.paths.project_root, terminal_args.as_deref(), Some(host))?
+            }
+            None => spec.login_launch(&self.shared.paths.project_root, terminal_args.as_deref())?,
+        };
         self.shared.paths.catalogs.clear_failed_cooldown(&self.shared, id);
         self.shared.clear_limits(id);
         Ok(launch)
+    }
+
+    /// The account Claude Code agent `id` is signed in to; `None` when unknown. Runs its CLI.
+    pub fn claude_auth_status(&self, id: &str) -> Option<ClaudeAuthStatus> {
+        let spec = self.shared.paths.provider_specs().into_iter().find(|p| p.id == id)?;
+        spec.claude_auth_status(&self.shared.paths.project_root)
     }
 
     /// The installs agent `id`'s Executable setting can choose (each with its `--version`,
@@ -2349,7 +2686,12 @@ impl AgentManager {
             cli_update::managed_cli(&self.shared.paths.cli_dir.join(&base), pkg, &builtin.command)
         });
         let terminal_args = self.shared.terminal_auth_args.read().get(id).cloned();
-        Ok(spec.executables(managed, &self.shared.paths.project_root, terminal_args.as_deref()))
+        let executables = spec.executables(managed, &self.shared.paths.project_root, terminal_args.as_deref());
+        if executables.signed_in == Some(true) {
+            // Sign-in may have completed in a terminal outside the IDE.
+            self.shared.paths.catalogs.clear_failed_cooldown(&self.shared, id);
+        }
+        Ok(executables)
     }
 
     /// Queries Copilot's default CLI sign-in status alongside authenticated `gh` accounts.
@@ -2604,6 +2946,24 @@ impl AgentManager {
         self.read_entries(id, subagent, <[AgentEntry]>::to_vec)
     }
 
+    /// Loads the history of an imported task being opened, and waits for it a moment; a longer load
+    /// shows its entries as they arrive. Fails when the agent couldn't load it; the next call
+    /// tries again.
+    pub async fn load_history(&self, id: &str) -> IdeResult<()> {
+        let task = self.task(id)?;
+        let epoch = self.shared.shutdown_epoch();
+        task.load_missing_history(epoch, HISTORY_LOAD_WAIT).await.map_err(IdeError::unavailable)
+    }
+
+    /// Reopen an imported session and accept only a replay extending its saved history.
+    pub async fn refresh_session(&self, id: &str) -> IdeResult<()> {
+        let task = self.task(id)?;
+        let epoch = self.shared.shutdown_epoch();
+        task.ensure_session_for(epoch, OpenFor::Refresh).await.map_err(IdeError::unavailable)?;
+        task.release_when_idle();
+        Ok(())
+    }
+
     /// Select only what the caller needs (e.g. one attachment). The task is locked during selection.
     pub fn read_entries<T>(
         &self,
@@ -2626,9 +2986,8 @@ impl AgentManager {
         if !was_loaded {
             // Unloading writes the task files: not on the reader's thread.
             let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
-            let protect = task.id.clone();
             drop(self.shared.runtime.spawn_blocking(move || {
-                evict_idle_histories(tasks, MAX_LOADED_IDLE_HISTORIES, Some(&protect));
+                evict_idle_histories(tasks, MAX_LOADED_IDLE_HISTORIES);
             }));
         }
         Ok(result)
@@ -2636,7 +2995,7 @@ impl AgentManager {
 
     /// Writes out and drops the conversations of idle tasks; returns how many were dropped.
     pub fn compact(&self) -> usize {
-        evict_idle_histories(self.tasks.read().values().cloned().collect(), 0, None)
+        evict_idle_histories(self.tasks.read().values().cloned().collect(), 0)
     }
 
     /// Session ids the tasks already hold (native drivers reuse the CLI's own id).
@@ -2646,11 +3005,12 @@ impl AgentManager {
 
     /// Sessions on this machine that no task holds yet, newest first. Reads transcripts from
     /// disk: call it off the UI and command threads. [`SessionScope::Project`] keeps the ones that
-    /// ran in the open project; [`SessionScope::All`] lists every project on the machine.
-    pub fn external_sessions(&self, scope: SessionScope) -> Vec<ExternalSession> {
+    /// ran in the open project or one attached to it, [`SessionScope::Repository`] those of every
+    /// worktree of their repositories; [`SessionScope::All`] lists every project on the machine.
+    pub fn external_sessions(&self, scope: SessionScope) -> IdeResult<Vec<ExternalSession>> {
         let mut out = Vec::new();
-        let roots: Option<Vec<PathBuf>> =
-            (scope == SessionScope::Project).then(|| vec![self.shared.paths.project_root.clone()]);
+        let folders = session_folders(&self.shared, scope)?;
+        let roots: Option<Vec<PathBuf>> = folders.as_ref().map(|f| f.iter().map(|f| f.path.clone()).collect());
         let roots = roots.as_deref();
         if let Some(spec) = self.shared.spec("claude")
             && let Some(dir) = native::claude::cli::config_dir(&spec.env)
@@ -2669,13 +3029,16 @@ impl AgentManager {
         if let Some(home) = home.as_deref() {
             out.extend(external::jcode_sessions(&home.join(".jcode"), roots));
         }
+        if let Some(folders) = folders.filter(|_| scope == SessionScope::Repository) {
+            external::place_sessions(&mut out, &folders);
+        }
         let known = self.imported_session_ids();
         out.retain(|s| {
             !known.contains(&s.session_id)
                 && !AgentCatalogs::is_reserved_session(&self.shared, &s.provider, &s.session_id)
         });
         out.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
-        out
+        Ok(out)
     }
 
     /// The external session `provider` and `session_id` name, listed by the ACP agents that
@@ -2686,16 +3049,23 @@ impl AgentManager {
         if listed {
             return self.shared.listed_sessions.lock().iter().find(|s| named(s)).cloned();
         }
-        self.external_sessions(SessionScope::All).into_iter().find(|s| named(s))
+        self.external_sessions(SessionScope::All).ok()?.into_iter().find(|s| named(s))
     }
 
     /// Sessions that ACP agents list themselves (`session/list`) and can load again
     /// (`session/load`), for the agents the transcript scanners of [`Self::external_sessions`]
     /// don't cover; none a task holds yet. Starts each such agent for its listing.
-    pub async fn listed_sessions(&self, scope: SessionScope) -> Vec<ExternalSession> {
+    pub async fn listed_sessions(&self, scope: SessionScope) -> IdeResult<Vec<ExternalSession>> {
         let mut out = Vec::new();
-        for spec in self.session_list_agents() {
-            out.extend(self.list_agent_sessions(&spec, scope).await);
+        let shared = self.shared.clone();
+        let folders = blocking(move || session_folders(&shared, scope)).await?;
+        let roots: Option<Vec<PathBuf>> = folders.as_ref().map(|f| f.iter().map(|f| f.path.clone()).collect());
+        let agents = self.session_list_agents();
+        // At once, so an agent that doesn't answer doesn't hold up the others.
+        let listed = agents.iter().map(|spec| self.list_agent_sessions(spec, roots.as_deref())).collect();
+        out.extend(swarm::join_all(listed).await.into_iter().flatten());
+        if let Some(folders) = folders.filter(|_| scope == SessionScope::Repository) {
+            external::place_sessions(&mut out, &folders);
         }
         let known = self.imported_session_ids();
         out.retain(|s| {
@@ -2703,18 +3073,19 @@ impl AgentManager {
                 && !AgentCatalogs::is_reserved_session(&self.shared, &s.provider, &s.session_id)
         });
         self.shared.listed_sessions.lock().clone_from(&out);
-        out
+        Ok(out)
     }
 
     /// The ACP agents [`Self::listed_sessions`] asks: installed, not covered by a transcript
     /// scanner, and not known to lack `session/list`. One launched through a package runner
     /// (`npx`, `uvx`) is asked only once this project used or probed it, so listing never
-    /// downloads an agent.
+    /// downloads an agent; so is one that opens its sign-in page or failed the last listing.
     fn session_list_agents(&self) -> Vec<provider::ProviderSpec> {
         self.shared.resolve_provider_env();
         let used: HashSet<String> = self.tasks.read().values().map(|t| t.state.lock().task.provider.clone()).collect();
         let probed: HashSet<String> = self.shared.probes.lock().keys().cloned().collect();
         let unsupported = self.shared.no_session_list.lock().clone();
+        let failed = self.shared.failed_session_list.lock().clone();
         self.shared
             .providers
             .read()
@@ -2726,6 +3097,8 @@ impl AgentManager {
                     && (used.contains(&p.id)
                         || probed.contains(&p.id)
                         || (!provider::is_unlisted(p)
+                            && !failed.contains(&p.id)
+                            && !SIGN_IN_ON_START_AGENTS.contains(&p.base_id())
                             && !provider::uses_package_runner(&p.command)
                             && provider::installed_with_env(p.executable(), &p.env)))
             })
@@ -2733,7 +3106,11 @@ impl AgentManager {
             .collect()
     }
 
-    async fn list_agent_sessions(&self, spec: &provider::ProviderSpec, scope: SessionScope) -> Vec<ExternalSession> {
+    async fn list_agent_sessions(
+        &self,
+        spec: &provider::ProviderSpec,
+        roots: Option<&[PathBuf]>,
+    ) -> Vec<ExternalSession> {
         let root = self.shared.paths.project_root.clone();
         let launch = {
             let (spec, cwd) = (spec.clone(), root.clone());
@@ -2749,7 +3126,7 @@ impl AgentManager {
                 return Vec::new();
             }
         };
-        let listed = tokio::time::timeout(SESSION_LIST_TIMEOUT, list_sessions(&peer, &spec.id, &root, scope)).await;
+        let listed = tokio::time::timeout(SESSION_LIST_TIMEOUT, list_sessions(&peer, &spec.id, roots)).await;
         peer.kill();
         match listed {
             Ok(Ok(Some(sessions))) => sessions,
@@ -2759,9 +3136,13 @@ impl AgentManager {
             }
             Ok(Err(e)) => {
                 tracing::debug!("listing {} sessions: {e}", spec.id);
+                self.shared.failed_session_list.lock().insert(spec.id.clone());
                 Vec::new()
             }
-            Err(_) => Vec::new(),
+            Err(_) => {
+                self.shared.failed_session_list.lock().insert(spec.id.clone());
+                Vec::new()
+            }
         }
     }
 
@@ -2782,7 +3163,8 @@ impl AgentManager {
         }
     }
 
-    /// Imports an external session as a task, loading it in the background to show its history (#312).
+    /// Imports an external session as a task. Its history is loaded once the task is opened (see
+    /// [`Self::load_history`]): each load starts an agent, and an import can bring in dozens.
     pub fn import_session(&self, provider: &str, session_id: &str) -> IdeResult<AgentTask> {
         if AgentCatalogs::is_reserved_session(&self.shared, provider, session_id) {
             return Err(IdeError::not_found(format!("unknown {provider} session {session_id}")));
@@ -2799,13 +3181,18 @@ impl AgentManager {
         let found = found.ok_or_else(|| IdeError::not_found(format!("unknown {provider} session {session_id}")))?;
         let root = self.shared.paths.project_root.clone();
         let cwd = found.cwd.map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| root.clone());
+        let linked = inspect_linked_worktree_safe(&self.shared, &root, &cwd);
+        let project = self.shared.project_of(&cwd, linked.as_ref());
         let config = self.shared.known_config(&spec.id);
         let now = now_ms();
         let id = uuid::Uuid::new_v4().simple().to_string();
         let task = AgentTask {
+            turn_ended: false,
+            imported: true,
             expired_checkpoints: None,
             previous_agents: Box::default(),
-            project_root: Some(IpcPath(root)),
+            subagents: Box::default(),
+            project_root: Some(IpcPath(project)),
             id,
             title: found.title,
             provider: spec.id.clone(),
@@ -2813,8 +3200,8 @@ impl AgentManager {
             status: AgentStatus::Ready,
             isolation: Isolation::Local,
             cwd: IpcPath(cwd),
-            branch: None,
-            base: None,
+            branch: linked.as_ref().and_then(|w| w.branch.clone()),
+            base: linked.as_ref().and_then(|w| w.base.clone()),
             base_commit: None,
             error: None,
             created_ms: now,
@@ -2852,8 +3239,11 @@ impl AgentManager {
             before: BTreeMap::new(),
             saved: None,
             touched: Some(BTreeSet::new()),
+            ide_saves: BTreeMap::new(),
+            claude_worktree_paths: BTreeSet::new(),
             turn: None,
             turns: Vec::new(),
+            unsent_turns: BTreeSet::new(),
             subagents: Vec::new(),
             pending_rollback: 0,
             title_renamed: true,
@@ -2866,17 +3256,12 @@ impl AgentManager {
             ide_mcp_invocations: Vec::new(),
             startup_memory_ids: None,
             baseline_pending: false,
+            context_usage: None,
         };
         let handle = Task::restore(file, self.shared.clone());
-        let epoch = {
-            let mut tasks = self.tasks.write();
-            let epoch = self.shared.shutdown_epoch();
-            tasks.insert(task.id.clone(), handle.clone());
-            epoch
-        };
+        self.tasks.write().insert(task.id.clone(), handle.clone());
         handle.emit_task();
         handle.persist();
-        handle.load_recorded_session(epoch);
         Ok(task)
     }
 
@@ -2907,15 +3292,20 @@ impl AgentManager {
             return Err(IdeError::invalid("the session was recorded in another directory"));
         }
         let root = self.shared.paths.project_root.clone();
+        let linked = inspect_linked_worktree_safe(&self.shared, &root, &recorded);
+        let project = self.shared.project_of(&recorded, linked.as_ref());
         let config = self.shared.known_config(&spec.id);
         let now = now_ms();
         let id = uuid::Uuid::new_v4().simple().to_string();
         // The host names the fork's session id for claude; codex and Copilot assign their own.
         let target = (provider == "claude").then(|| uuid::Uuid::new_v4().to_string());
         let task = AgentTask {
+            turn_ended: false,
+            imported: false,
             expired_checkpoints: None,
             previous_agents: Box::default(),
-            project_root: Some(IpcPath(root)),
+            subagents: Box::default(),
+            project_root: Some(IpcPath(project)),
             id,
             title: found.title,
             provider: spec.id.clone(),
@@ -2923,8 +3313,8 @@ impl AgentManager {
             status: AgentStatus::Ready,
             isolation: Isolation::Local,
             cwd: IpcPath(recorded),
-            branch: None,
-            base: None,
+            branch: linked.as_ref().and_then(|w| w.branch.clone()),
+            base: linked.as_ref().and_then(|w| w.base.clone()),
             base_commit: None,
             error: None,
             created_ms: now,
@@ -2962,8 +3352,11 @@ impl AgentManager {
             before: BTreeMap::new(),
             saved: None,
             touched: Some(BTreeSet::new()),
+            ide_saves: BTreeMap::new(),
+            claude_worktree_paths: BTreeSet::new(),
             turn: None,
             turns: Vec::new(),
+            unsent_turns: BTreeSet::new(),
             subagents: Vec::new(),
             pending_rollback: 0,
             title_renamed: true,
@@ -2976,6 +3369,7 @@ impl AgentManager {
             ide_mcp_invocations: Vec::new(),
             startup_memory_ids: None,
             baseline_pending: false,
+            context_usage: None,
         };
         let handle = Task::restore(file, self.shared.clone());
         let epoch = {
@@ -3214,8 +3608,11 @@ impl AgentManager {
         };
         let before = snapshot.before;
         let task = AgentTask {
+            turn_ended: false,
+            imported: false,
             expired_checkpoints: None,
             previous_agents: Box::default(),
+            subagents: Box::default(),
             project_root,
             id,
             title,
@@ -3269,8 +3666,11 @@ impl AgentManager {
             before,
             saved,
             touched: (req.isolation == Isolation::Local).then(BTreeSet::new),
+            ide_saves: BTreeMap::new(),
+            claude_worktree_paths: BTreeSet::new(),
             turn: None,
             turns: Vec::new(),
+            unsent_turns: BTreeSet::new(),
             subagents: Vec::new(),
             pending_rollback: 0,
             title_renamed,
@@ -3283,6 +3683,7 @@ impl AgentManager {
             ide_mcp_invocations: Vec::new(),
             startup_memory_ids: None,
             baseline_pending,
+            context_usage: None,
         };
         let handle = Task::restore(file, self.shared.clone());
         {
@@ -3525,8 +3926,11 @@ impl AgentManager {
                 })
             });
             let task = AgentTask {
+                turn_ended: false,
+                imported: false,
                 expired_checkpoints: None,
                 previous_agents: Box::default(),
+                subagents: Box::default(),
                 project_root: project_root.clone(),
                 id: item.id,
                 title: title.clone(),
@@ -3574,8 +3978,11 @@ impl AgentManager {
                 before: item.before,
                 saved: item.saved,
                 touched: (req.isolation == Isolation::Local).then(BTreeSet::new),
+                ide_saves: BTreeMap::new(),
+                claude_worktree_paths: BTreeSet::new(),
                 turn: None,
                 turns: Vec::new(),
+                unsent_turns: BTreeSet::new(),
                 subagents: Vec::new(),
                 pending_rollback: 0,
                 // Keep a stable shared title across every attempt in the comparison batch.
@@ -3589,6 +3996,7 @@ impl AgentManager {
                 ide_mcp_invocations: Vec::new(),
                 startup_memory_ids: None,
                 baseline_pending: local_baseline_pending,
+                context_usage: None,
             };
             let handle = Task::restore(file, self.shared.clone());
             if let Some(batch_baseline) = &shared_batch_baseline {
@@ -3696,12 +4104,50 @@ impl AgentManager {
         // An agent that takes messages mid-turn gets it right away (never for scheduled turns,
         // which must run their own dispatch trust and permission checks).
         let prompt = match now && scheduled.is_none() {
-            true => match task.steer(prompt, false).await {
-                Ok(()) => return Ok(()),
-                Err(prompt) => *prompt,
-            },
+            true => {
+                // If a turn is busy preparing (`ensure_session` / `checkout_before_turn`) and
+                // hasn't sent `session/prompt` yet, the composer still shows "Steer" whenever the
+                // live session supports steering. Sending `_openidea/steer` would fail with
+                // "no turn running to steer" and fall through to `task.cancel()`, silently
+                // aborting the turn the user intended to steer. Queue it instead.
+                let prompt = {
+                    let mut s = task.state.lock();
+                    if s.task.status == AgentStatus::Archived {
+                        return Err(IdeError::invalid("the task is archived"));
+                    }
+                    if s.discovering_model.is_some() {
+                        return Err(IdeError::unavailable("Model settings are still loading"));
+                    }
+                    let turn_preparing = s.busy
+                        && !task.prompt_sent.load(Ordering::Acquire)
+                        && s.autonomous != AutonomousTurn::Running
+                        && s.task.retry.is_none();
+                    if turn_preparing && task.can_steer_prompt(&s, &prompt) {
+                        let mut prompt = prompt;
+                        prompt.target_provider.get_or_insert_with(|| s.task.provider.clone());
+                        s.task.queue.push(AgentQueued {
+                            id: uuid::Uuid::new_v4().simple().to_string(),
+                            prompt,
+                            scheduled: None,
+                        });
+                        None
+                    } else {
+                        Some(prompt)
+                    }
+                };
+                let Some(prompt) = prompt else {
+                    task.persist();
+                    task.emit_task();
+                    return Ok(());
+                };
+                match task.steer(prompt, false).await {
+                    Ok(()) => return Ok(()),
+                    Err(prompt) => *prompt,
+                }
+            }
             false => prompt,
         };
+        let mut queued_id = None;
         let start = {
             let mut s = task.state.lock();
             if s.task.status == AgentStatus::Archived {
@@ -3714,8 +4160,11 @@ impl AgentManager {
                 let mut prompt = prompt;
                 prompt.target_provider.get_or_insert_with(|| s.task.provider.clone());
                 let item = AgentQueued { id: uuid::Uuid::new_v4().simple().to_string(), prompt, scheduled };
+                queued_id = Some(item.id.clone());
                 if now {
                     s.task.queue.insert(0, item);
+                    // Mark before releasing the lock so a turn finishing during `persist()` still dispatches it.
+                    task.send_now.store(true, Ordering::Release);
                 } else {
                     s.task.queue.push(item);
                 }
@@ -3741,8 +4190,8 @@ impl AgentManager {
             None => {
                 task.persist();
                 task.emit_task();
-                if now {
-                    task.send_now.store(true, Ordering::Release);
+                // The turn may have ended meanwhile, and the message be the one that runs now.
+                if now && task.state.lock().task.queue.iter().any(|item| Some(&item.id) == queued_id.as_ref()) {
                     task.cancel();
                 }
             }
@@ -3805,6 +4254,8 @@ impl AgentManager {
             let mut s = task.state.lock();
             if s.busy {
                 s.task.queue.insert(0, AgentQueued { id: item.id, prompt, scheduled });
+                // Mark before releasing the lock so a turn finishing during `persist()` still dispatches it.
+                task.send_now.store(true, Ordering::Release);
                 None
             } else {
                 // The turn ended while steering was tried: nothing is left to interrupt.
@@ -3821,8 +4272,10 @@ impl AgentManager {
             None => {
                 task.persist();
                 task.emit_task();
-                task.send_now.store(true, Ordering::Release);
-                task.cancel();
+                // The turn may have ended meanwhile, and the message be the one that runs now.
+                if task.state.lock().task.queue.iter().any(|item| item.id == queued) {
+                    task.cancel();
+                }
             }
         }
         Ok(())
@@ -3907,6 +4360,10 @@ impl AgentManager {
             return task.switch_discovered_model(target, value).await;
         };
         let previous = target.current.clone();
+        let approvals = config::is_approval_option(&target) || target.id == "collaboration_mode";
+        if approvals {
+            task.sync_review_mode().await?;
+        }
         // Cursor's `session/set_config_option` (Fast, effort) can take seconds. Show the
         // choice first so the switch and slider move immediately.
         task.persist();
@@ -3953,6 +4410,9 @@ impl AgentManager {
                 Ok(reply) => reply,
                 Err(e) => {
                     restore_config_choice(&task, &target, &value, previous.as_deref(), model_choice, previous_levels);
+                    if approvals {
+                        task.sync_review_mode().await?;
+                    }
                     task.persist();
                     task.emit_task();
                     return Err(IdeError::internal(task.describe(e)));
@@ -3973,6 +4433,8 @@ impl AgentManager {
                 model_options = task.state.lock().task.config.iter().any(config::is_per_model_option);
             }
         }
+        let changes_context = target.category.as_deref() == Some("model") || config::is_context_option(&target.id);
+        let mut context_changed = false;
         {
             let mut s = task.state.lock();
             if s.task.provider != provider
@@ -3984,19 +4446,30 @@ impl AgentManager {
                 s.task.config.retain(|o| !config::is_per_model_option(o));
             }
             if !fresh_reported && let Some(o) = s.task.config.iter_mut().find(|o| o.id == option) {
-                o.current = Some(value);
+                o.current = Some(value.clone());
             }
             s.task.model = model_of(&s.task.config).or(s.task.model.take());
             sync_usage_context_size(&mut s.task);
+            if changes_context && previous.as_deref() != Some(value.as_str()) {
+                s.bump_context_usage_epoch();
+                context_changed = true;
+            }
             let provider = s.task.provider.clone();
             let config = s.task.config.clone();
             let model = s.task.model.clone().filter(|_| model_options);
             drop(s);
             task.shared.remember(&provider, Some(&config), None, model.as_deref());
         }
+        if approvals || fresh_reported {
+            task.sync_review_mode().await?;
+        }
         task.approve_pending();
         task.persist();
         task.emit_task();
+        if context_changed {
+            let epoch = task.shared.shutdown_epoch();
+            task.refresh_context_usage(epoch);
+        }
         Ok(())
     }
 
@@ -4035,31 +4508,49 @@ impl AgentManager {
         } else if needs_replay {
             false
         } else {
-            let pre_total = turn_starts(&source.state.lock().history.conversation.main.entries).len() as u32;
-            let pre_done = pre_total - u32::from(running);
-            let pre_keep = turns.unwrap_or(pre_done).min(pre_done);
+            let (pre_sent_keep, pre_sent_total) = {
+                let s = source.state.lock();
+                let starts = turn_starts(&s.history.conversation.main.entries);
+                let pre_total = starts.len() as u32;
+                let pre_done = pre_total - u32::from(running);
+                let pre_keep = turns.unwrap_or(pre_done).min(pre_done);
+                let sent_keep = (0..pre_keep as usize).filter(|&t| !turn_never_ran(&s, &starts, t)).count() as u32;
+                let sent_total = (0..pre_total as usize).filter(|&t| !turn_never_ran(&s, &starts, t)).count() as u32;
+                (sent_keep, sent_total)
+            };
             let known_native = source
                 .live
                 .lock()
                 .as_ref()
                 .map(|l| l.capabilities)
                 .or_else(|| self.shared.probes.lock().get(&source_provider).map(|p| p.capabilities));
-            known_native.is_some_and(|c| !c.fork || (pre_keep < pre_total && !c.rollback))
+            known_native.is_some_and(|c| !c.fork || (pre_sent_keep < pre_sent_total && !c.rollback))
+                || pre_sent_keep == 0
         };
         let live =
             if !skip_native { Some(source.ensure_session(epoch).await.map_err(IdeError::internal)?) } else { None };
-        let total = turn_starts(&source.state.lock().history.conversation.main.entries).len() as u32;
-        let done = total - u32::from(running);
-        let keep = turns.unwrap_or(done).min(done);
-        if keep == 0 && running {
+        let (keep, sent_keep, sent_total) = {
+            let s = source.state.lock();
+            let starts = turn_starts(&s.history.conversation.main.entries);
+            let total = starts.len() as u32;
+            let done = total - u32::from(running);
+            let keep = turns.unwrap_or(done).min(done);
+            let sent_keep = (0..keep as usize).filter(|&t| !turn_never_ran(&s, &starts, t)).count() as u32;
+            let sent_total = (0..total as usize).filter(|&t| !turn_never_ran(&s, &starts, t)).count() as u32;
+            (keep, sent_keep, sent_total)
+        };
+        if (keep == 0 || sent_keep == 0) && running {
             if live.is_some() {
                 source.release_when_idle();
             }
             return Err(IdeError::invalid("wait until the agent finishes its first turn"));
         }
         let use_handoff = portable
+            || sent_keep == 0
             || (codex_source.is_none()
-                && live.as_ref().is_none_or(|l| !l.capabilities.fork || (keep < total && !l.capabilities.rollback)));
+                && live
+                    .as_ref()
+                    .is_none_or(|l| !l.capabilities.fork || (sent_keep < sent_total && !l.capabilities.rollback)));
         let session = if !use_handoff && let Some(live) = &live {
             let (cwd, provider_id, mcp_overrides, project_root) = {
                 let s = source.state.lock();
@@ -4085,7 +4576,7 @@ impl AgentManager {
                             &roots,
                         );
                         params["sessionId"] = json!(live.session);
-                        set_openidea_meta(&mut params, "forkTurns", json!(keep));
+                        set_openidea_meta(&mut params, "forkTurns", json!(sent_keep));
                         params
                     },
                     None,
@@ -4097,7 +4588,7 @@ impl AgentManager {
                 .and_then(Value::as_str)
                 .ok_or_else(|| IdeError::internal("the agent returned no session"))?
                 .to_owned();
-            Some((id, forked_turns(&reply) == Some(keep)))
+            Some((id, forked_turns(&reply) == Some(sent_keep)))
         } else {
             None
         };
@@ -4113,6 +4604,8 @@ impl AgentManager {
                 handoff::retain_history(&mut previous_agents, &s.task.provider, entries.len());
             }
             let mut task = AgentTask {
+                turn_ended: false,
+                imported: false,
                 expired_checkpoints: s.task.expired_checkpoints.as_deref().cloned().map(|mut expired| {
                     expired.turns = expired.turns.min(keep);
                     Box::new(expired)
@@ -4160,25 +4653,29 @@ impl AgentManager {
                 before: (*s.before).clone(),
                 saved: s.saved.clone(),
                 touched: s.touched.as_deref().cloned(),
+                ide_saves: s.ide_saves.clone(),
+                claude_worktree_paths: s.claude_worktree_paths.clone(),
                 // The copies are the source's: the fork's turns are recorded as it runs them.
                 turn: None,
                 turns: Vec::new(),
+                unsent_turns: s.history.unsent_turns.iter().copied().filter(|&t| t < keep).collect(),
                 subagents: s.history.conversation.saved_subagents(),
-                pending_rollback: if cut || use_handoff { 0 } else { total - keep },
+                pending_rollback: if cut || use_handoff { 0 } else { sent_total.saturating_sub(sent_keep) },
                 title_renamed: s.title_renamed,
                 auto_title: s.auto_title.clone(),
                 ephemeral: s.ephemeral,
-                needs_handoff: use_handoff && keep > 0,
+                needs_handoff: use_handoff && sent_keep > 0,
                 pending_native_fork: codex_source.filter(|_| !use_handoff).map(|source| ForkStart {
                     source,
                     target: None,
-                    turns: Some(keep),
+                    turns: Some(sent_keep),
                 }),
                 applied_files: BTreeMap::new(),
                 pending_judge: None,
                 ide_mcp_invocations: Vec::new(),
                 startup_memory_ids: None,
                 baseline_pending: s.baseline_pending,
+                context_usage: None,
             }
         };
         // Copying may have started the source's agent: it stops again once idle.
@@ -4186,6 +4683,8 @@ impl AgentManager {
             source.release_when_idle();
         }
         let task = Task::restore(file, self.shared.clone());
+        // The source's agent goes on with what it still works on.
+        task.state.lock().history.conversation.settle(now_ms());
         if use_handoff {
             task.state.lock().history.conversation.archive_session();
         } else if live.is_none() {
@@ -4214,45 +4713,31 @@ impl AgentManager {
     /// started; otherwise they stay as they are.
     pub async fn rollback(&self, id: &str, turns: u32, files: bool) -> IdeResult<Option<AgentPrompt>> {
         let task = self.task(id)?;
-        let (starts, cut) = {
+        let (starts, cut, sent_dropped) = {
             let mut s = task.state.lock();
             if s.busy {
                 return Err(IdeError::invalid("wait until the agent is done"));
             }
             let starts = turn_starts(&s.history.conversation.main.entries);
             let Some(&cut) = starts.get(turns as usize) else { return Ok(None) };
+            let sent_dropped =
+                (turns as usize..starts.len()).filter(|&t| !turn_never_ran(&s, &starts, t)).count() as u32;
             s.busy = true;
-            (starts, cut)
+            (starts, cut, sent_dropped)
         };
         let guard = BusyGuard(task.clone());
         // Read and checked before anything changes: a file that can't go back stops it all.
-        let planned = if files { self.plan_rewind(&task, turns as usize, starts.len()).await? } else { Vec::new() };
+        let (planned, skipped) =
+            if files { self.plan_rewind(&task, turns as usize, starts.len()).await? } else { Default::default() };
         let (had_previous_agents, has_session, provider) = {
             let s = task.state.lock();
             (!s.task.previous_agents.is_empty(), s.session_id.is_some(), s.task.provider.clone())
         };
-        let known_no_rollback = task
-            .live
-            .lock()
-            .as_ref()
-            .map(|l| !l.capabilities.rollback)
-            .or_else(|| self.shared.probes.lock().get(&provider).map(|p| !p.capabilities.rollback))
-            .unwrap_or(false);
-        let native_live = if turns > 0 && !had_previous_agents && has_session && !known_no_rollback {
-            let epoch = self.shared.shutdown_epoch();
-            let live = task.ensure_session(epoch).await.map_err(IdeError::internal)?;
-            live.capabilities.rollback.then_some(live)
-        } else {
-            None
-        };
-        if let Some(live) = native_live {
-            let drop_turns = (starts.len() - turns as usize) as u32;
-            let _: Value = live
-                .peer
-                .request("_openidea/rollback", json!({ "sessionId": live.session, "turns": drop_turns }), None)
-                .await
-                .map_err(|e| IdeError::internal(task.describe(e)))?;
+        // Every dropped turn was cancelled or failed before `session/prompt`, so the agent's
+        // session never saw them: truncate locally without rewinding or resetting the session.
+        if turns > 0 && sent_dropped == 0 && !had_previous_agents {
             let restamped = self.write_rewind(&task, planned).await?;
+            self.notify_kept_saves(id, skipped);
             let (first, dir, kept) = {
                 let mut s = task.state.lock();
                 let first = match s.history.conversation.main.entries.get(cut) {
@@ -4274,6 +4759,90 @@ impl AgentManager {
             self.shared.emit(AgentEvent::Truncated { task: id.to_owned(), length: cut as u32 });
             task.emit_task();
             self.prune_turn_copies(dir, kept).await;
+            return Ok(first);
+        }
+        let known_no_rollback = task
+            .live
+            .lock()
+            .as_ref()
+            .map(|l| !l.capabilities.rollback)
+            .or_else(|| self.shared.probes.lock().get(&provider).map(|p| !p.capabilities.rollback))
+            .unwrap_or(false);
+        let native_live = if turns > 0 && !had_previous_agents && has_session && !known_no_rollback {
+            let epoch = self.shared.shutdown_epoch();
+            let live = task.ensure_session(epoch).await.map_err(IdeError::internal)?;
+            live.capabilities.rollback.then_some(live)
+        } else {
+            None
+        };
+        if let Some(live) = native_live {
+            let drop_turns = sent_dropped;
+            let mut params = json!({ "sessionId": live.session, "turns": drop_turns });
+            task.add_subagent_links(&mut params, cut);
+            if live.driver == provider::Driver::Codex {
+                let mut s = task.state.lock();
+                let (dropped, resumed) = task.cancel_dropped_requests(&mut s, cut);
+                if !dropped.is_empty() {
+                    set_openidea_meta(&mut params, "droppedSubagents", json!(dropped));
+                }
+                if resumed {
+                    drop(s);
+                    task.emit_task();
+                }
+            }
+            let _: Value = live
+                .peer
+                .request("_openidea/rollback", params, None)
+                .await
+                .map_err(|e| IdeError::internal(task.describe(e)))?;
+            let restamped = self.write_rewind(&task, planned).await?;
+            self.notify_kept_saves(id, skipped);
+            // Claude replaces its process on rollback; Codex keeps its subagents running.
+            let stopped_work = live.driver == provider::Driver::Claude;
+            if stopped_work {
+                task.cancel_permissions();
+            }
+            let (first, dir, kept, dirty) = {
+                let mut s = task.state.lock();
+                let first = match s.history.conversation.main.entries.get(cut) {
+                    Some(AgentEntry::User { text, .. }) => {
+                        Some(AgentPrompt { text: text.clone(), ..Default::default() })
+                    }
+                    _ => None,
+                };
+                if live.driver == provider::Driver::Codex {
+                    // A request can arrive while the driver waits for the interrupted turns.
+                    task.cancel_dropped_requests(&mut s, cut);
+                }
+                let open: Vec<_> = {
+                    let pending = task.permissions.lock();
+                    s.history.conversation.main.entries[cut..].iter().filter(|entry| {
+                        matches!(entry, AgentEntry::Permission { id, chosen: None, .. } if pending.contains_key(id))
+                    }).cloned().collect()
+                };
+                s.history.conversation.truncate(cut);
+                let mut dirty = if stopped_work { s.settle_stopped_work() } else { Vec::new() };
+                for card in open {
+                    dirty.push((None, s.history.conversation.main.push(card)));
+                }
+                s.ide_mcp_invocations.retain(|r| r.turn_index > 0 && r.turn_index <= turns);
+                s.invalidate_context_usage();
+                s.task.prompt_suggestions.clear();
+                s.task.updated_ms = now_ms();
+                Self::finish_rewind(&mut s, turns as usize, restamped);
+                (first, task.turn_dir(), s.history.turns.clone(), dirty)
+            };
+            drop(guard);
+            task.streamed.lock().clear();
+            task.persist();
+            self.shared.emit(AgentEvent::Truncated { task: id.to_owned(), length: cut as u32 });
+            if !dirty.is_empty() {
+                task.mark_dirty(dirty);
+            }
+            task.emit_task();
+            self.prune_turn_copies(dir, kept).await;
+            let epoch = self.shared.shutdown_epoch();
+            task.refresh_context_usage(epoch);
             // Undoing may have started the agent: it stops again once idle.
             task.release_when_idle();
             return Ok(first);
@@ -4281,9 +4850,23 @@ impl AgentManager {
         // Dropping every turn, rewinding across an agent switch, or rolling back an agent without
         // native rollback starts a fresh session (seeded with handoff context when turns remain).
         if let Some(live) = task.take_live_for_close() {
+            if live.driver == provider::Driver::Claude {
+                // Commands beyond the reach of close_live could rewrite the files we're about to restore.
+                let stop = live.peer.request::<_, Value>(
+                    "_openidea/stop_with_commands",
+                    json!({ "sessionId": live.session }),
+                    None,
+                );
+                match tokio::time::timeout(Duration::from_secs(10), stop).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => tracing::warn!("stopping Claude commands before rollback: {e}"),
+                    Err(_) => tracing::warn!("timed out stopping Claude commands before rollback"),
+                }
+            }
             close_live(live).await;
         }
         let restamped = self.write_rewind(&task, planned).await?;
+        self.notify_kept_saves(id, skipped);
         let (first, dir, kept, dirty) = {
             let mut s = task.state.lock();
             let first = match s.history.conversation.main.entries.get(cut) {
@@ -4294,7 +4877,7 @@ impl AgentManager {
             s.pending_model = None;
             s.model_choice += 1;
             s.discovering_model = None;
-            let dirty = if turns == 0 {
+            let mut dirty = if turns == 0 {
                 s.history.conversation = Conversation::default();
                 s.ide_mcp_invocations.clear();
                 s.task.previous_agents.clear();
@@ -4308,9 +4891,11 @@ impl AgentManager {
                 }
                 s.history.conversation.archive_session()
             };
+            dirty.extend(s.settle_stopped_work());
             s.needs_handoff = turns != 0;
             // The fresh session reports its own usage; nothing carries over.
             s.task.usage = None;
+            s.invalidate_context_usage();
             s.task.prompt_suggestions.clear();
             s.pending_rollback = 0;
             s.task.updated_ms = now_ms();
@@ -4604,7 +5189,7 @@ impl AgentManager {
             std::mem::replace(&mut s.task.unread, unread) != unread
         };
         if changed {
-            task.persist();
+            task.persist_soon_for_epoch(self.shared.shutdown_epoch());
             task.emit_task();
         }
         Ok(())
@@ -4809,16 +5394,58 @@ impl AgentManager {
         self.shared.read_limits(&live, Some((id, model.as_deref()))).await
     }
 
+    /// The account the connected agent of task `id` is signed in to; `None` when it reports none,
+    /// as with an API key.
+    pub async fn account(&self, id: &str) -> IdeResult<Option<String>> {
+        let live = self.task(id)?.live.lock().clone().filter(|l| !l.peer.is_closed());
+        let Some(live) = live.filter(|l| matches!(l.quota.as_deref(), Some(quota::Source::Native))) else {
+            return Ok(None);
+        };
+        let request =
+            live.peer.request::<_, Option<String>>("_openidea/account", json!({ "sessionId": live.session }), None);
+        let account = tokio::time::timeout(Duration::from_secs(20), request)
+            .await
+            .map_err(|_| IdeError::unavailable("the agent did not report its account"))?
+            .map_err(|_| IdeError::unavailable("the agent did not report its account"))?;
+        Ok(account.filter(|a| !a.trim().is_empty()))
+    }
+
     pub async fn context_usage(&self, id: &str) -> IdeResult<AgentContextUsage> {
         let task = self.task(id)?;
-        let live = task.live.lock().clone().ok_or_else(|| IdeError::unavailable("the agent session is offline"))?;
+        let live = task.live.lock().clone().filter(|l| !l.peer.is_closed());
+        let Some(live) = live else {
+            let (cached, supports) = {
+                let s = task.state.lock();
+                (s.context_usage.clone(), s.task.capabilities.context_usage)
+            };
+            if supports && let Some(cached) = cached {
+                return Ok(cached);
+            }
+            return Err(IdeError::unavailable("the agent session is offline"));
+        };
         if !live.capabilities.context_usage {
             return Err(IdeError::unavailable("this agent does not report context details"));
         }
-        live.peer
-            .request("_openidea/context_usage", json!({ "sessionId": live.session }), None)
+        let epoch = self.shared.shutdown_epoch();
+        let ticket = task.begin_context_usage_request();
+        match live
+            .peer
+            .request::<_, AgentContextUsage>("_openidea/context_usage", json!({ "sessionId": live.session }), None)
             .await
-            .map_err(|error| IdeError::internal(task.describe(error)))
+        {
+            Ok(usage) => {
+                task.record_context_usage(usage.clone(), ticket, &live.session, epoch);
+                Ok(usage)
+            }
+            Err(error) => {
+                let disconnected =
+                    live.peer.is_closed() || task.live.lock().as_ref().is_none_or(|cur| cur.session != live.session);
+                if disconnected && let Some(cached) = task.state.lock().context_usage.clone() {
+                    return Ok(cached);
+                }
+                Err(IdeError::internal(task.describe(error)))
+            }
+        }
     }
 
     /// Stops background task `background` of task `id`.
@@ -4836,12 +5463,42 @@ impl AgentManager {
         Ok(())
     }
 
+    /// What background task `background` of task `id` printed after byte `from`, or its last part.
+    pub async fn background_output(
+        &self,
+        id: &str,
+        background: &str,
+        from: Option<u64>,
+    ) -> IdeResult<AgentBackgroundOutput> {
+        let path = self.task(id)?.state.lock().background_outputs.get(background).cloned();
+        let path = path.ok_or_else(|| IdeError::not_found("the agent did not report where the output is"))?;
+        tokio::task::spawn_blocking(move || background::read(&path, from))
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?
+    }
+
     /// Answers permission request `permission` with option `option` (`None` cancels it).
     pub fn respond(&self, id: &str, permission: u32, option: Option<String>) -> IdeResult<()> {
         let task = self.task(id)?;
         let pending = task.permissions.lock().remove(&permission);
         match pending {
             Some(request) => {
+                if matches!(option.as_deref(), Some("plan-accept-edits" | "plan-default"))
+                    && self.shared.review_option()
+                {
+                    let mut next = task.state.lock().snapshot();
+                    if next.provider == "claude" {
+                        let mode =
+                            if option.as_deref() == Some("plan-accept-edits") { "acceptEdits" } else { "default" };
+                        config::set_mode(&mut next.config, mode);
+                        self.shared.runtime.spawn_blocking(move || {
+                            task.shared.review_mode(&task.id, task.shared.reviewed(&next));
+                            config::set_mode(&mut task.state.lock().task.config, mode);
+                            let _ = request.reply.send(option);
+                        });
+                        return Ok(());
+                    }
+                }
                 let _ = request.reply.send(option);
                 Ok(())
             }
@@ -4900,11 +5557,20 @@ impl AgentManager {
     /// Stops the agent and moves the task to Archived; its worktree stays.
     pub fn archive(&self, id: &str) -> IdeResult<()> {
         let task = self.task(id)?;
+        task.retire_subagents();
         if let Some(live) = task.take_live_for_close() {
             close_live_soon(&self.shared.runtime, live);
         }
         // Not kept while archived; see `AgentManager::new`.
-        task.state.lock().task.commands = Vec::new();
+        {
+            let mut s = task.state.lock();
+            s.task.commands = Vec::new();
+            if s.autonomous == AutonomousTurn::Running {
+                s.autonomous = AutonomousTurn::Idle;
+                s.busy = false;
+                task.finish_turn_seq(&mut s);
+            }
+        }
         task.set_status(AgentStatus::Archived, None);
         Ok(())
     }
@@ -5411,6 +6077,7 @@ impl AgentManager {
         let cwd = if isolation == Isolation::Worktree {
             task.verify_worktree_cwd_confined()?
         } else {
+            ensure_not_external_worktree(&task, "switching branches in an external worktree is not supported").await?;
             if let Some(repo) = Repo::discover(&raw_cwd)? {
                 let canon_repo = ide_core::canonicalize(repo.root())?;
                 if let Some(check) = self.shared.repo_trust.read().clone()
@@ -5535,6 +6202,10 @@ impl AgentManager {
             self.forget(id);
             return Ok(());
         };
+        // Invalidate queued opens before closing the connecting peer. Refresh publication
+        // holds this same lock through its task event, so Removed always comes last.
+        task.file.lock().deleted = true;
+        task.retire_subagents();
         let live = match task.take_live_for_close() {
             Some(live) => Some(close_live(live).await),
             None => None,
@@ -5559,7 +6230,6 @@ impl AgentManager {
                     == target_root
         });
         self.tasks.write().remove(id);
-        task.file.lock().deleted = true;
         let snapshot = task.state.lock().task.clone();
         self.forget_swarm_of(&snapshot);
         let remove_remote = snapshot.remote.as_deref().cloned().filter(|remote| {
@@ -5673,7 +6343,7 @@ impl AgentManager {
         // The list drops the task now; removing a large worktree's folder can take a while.
         self.shared.emit(AgentEvent::Removed { id: id.to_owned() });
         // Its change claims go with it: a new task may claim the files it left in the checkout.
-        self.shared.local_change_claims.lock().retain(|_, task| task != id);
+        self.shared.local_change_claims.lock().retain(|_, claim| claim.task != id);
     }
 
     fn store_contains(store: &Path, path: &Path) -> bool {
@@ -5726,14 +6396,57 @@ impl AgentManager {
             .change_flights
             .read(id, async {
                 let task = self.task(id)?;
+                let project_root = task.project_root();
                 let at = task.base();
                 let (before, touched) = task.attribution();
+                let raw_wt_paths = task.raw_claude_worktree_paths();
                 let saved = task.baseline_dir();
-                read_changes(&self.shared, at.cwd().to_path_buf(), move |wc| match wc {
-                    Some(wc) => backend_changes::changes(wc, &before, saved.as_deref(), touched.as_deref()),
-                    None => at.changes(&before, touched.as_deref()),
+                let trust = self.shared.repo_trust.read().clone();
+                let (changes, backfill) = read_changes(&self.shared, at.cwd().to_path_buf(), move |wc| match wc {
+                    Some(wc) => {
+                        Ok((backend_changes::changes(wc, &before, saved.as_deref(), touched.as_deref())?, None))
+                    }
+                    None => {
+                        let orig_at = at.clone();
+                        let orig_touched = touched.clone();
+                        match resolve_effective_base(&project_root, at, touched, trust.as_deref()) {
+                            EffectiveBase::Untrusted => Ok((Vec::new(), None)),
+                            EffectiveBase::Resolved { base: at, touched, linked } => {
+                                let touched =
+                                    merge_claude_worktree_paths(&project_root, at.cwd(), touched, &raw_wt_paths);
+                                let mut listed = at.changes_with_worktrees(
+                                    &before,
+                                    saved.as_deref(),
+                                    touched.as_deref(),
+                                    trust.as_deref(),
+                                )?;
+                                if linked.is_some() {
+                                    // Keep branch-wide and pre-existing worktree changes read-only;
+                                    // only files `rollback_changes` would accept stay revertable.
+                                    let rollbackable: HashSet<String> = match orig_touched.as_deref() {
+                                        Some(t) if t.is_empty() => HashSet::new(),
+                                        other => orig_at
+                                            .changes(&before, saved.as_deref(), other)?
+                                            .into_iter()
+                                            .map(|c| c.rel_path)
+                                            .collect(),
+                                    };
+                                    for c in &mut listed {
+                                        if !rollbackable.contains(&c.rel_path) {
+                                            c.read_only = true;
+                                        }
+                                    }
+                                }
+                                Ok((listed, linked))
+                            }
+                        }
+                    }
                 })
-                .await
+                .await?;
+                if let Some(wt) = backfill {
+                    task.backfill_external_worktree(wt);
+                }
+                Ok(changes)
             })
             .await
     }
@@ -5745,19 +6458,66 @@ impl AgentManager {
             .grouped_flights
             .read(id, async {
                 let task = self.task(id)?;
+                let project_root = task.project_root();
                 let at = task.base();
                 let (before, touched) = task.attribution();
+                let raw_wt_paths = task.raw_claude_worktree_paths();
                 let saved = task.baseline_dir();
-                read_changes(&self.shared, at.cwd().to_path_buf(), move |wc| {
+                let trust = self.shared.repo_trust.read().clone();
+                let (grouped, backfill) = read_changes(&self.shared, at.cwd().to_path_buf(), move |wc| {
                     if let Some(wc) = wc {
                         let uncommitted = backend_changes::changes(wc, &before, saved.as_deref(), touched.as_deref())?;
-                        return Ok(AgentChanges { uncommitted, commits: Vec::new() });
+                        return Ok((AgentChanges { uncommitted, ..Default::default() }, None));
                     }
-                    let mut grouped = at.grouped_changes(&before)?;
-                    grouped.uncommitted = worktree::made_by_task(grouped.uncommitted, touched.as_deref());
-                    Ok(grouped)
+                    let orig_at = at.clone();
+                    let orig_touched = touched.clone();
+                    match resolve_effective_base(&project_root, at, touched, trust.as_deref()) {
+                        EffectiveBase::Untrusted => Ok((AgentChanges::default(), None)),
+                        EffectiveBase::Resolved { base: at, touched, linked } => {
+                            let touched = merge_claude_worktree_paths(&project_root, at.cwd(), touched, &raw_wt_paths);
+                            let mut grouped = at.grouped_changes(&before, saved.as_deref(), touched.as_deref())?;
+                            grouped.uncommitted = worktree::made_by_task(grouped.uncommitted, touched.as_deref());
+                            if linked.is_some() {
+                                let rollbackable: HashSet<String> = match orig_touched.as_deref() {
+                                    Some(t) if t.is_empty() => HashSet::new(),
+                                    other => {
+                                        if worktree::spans_repos(orig_at.cwd()) {
+                                            orig_at
+                                                .grouped_changes(&before, saved.as_deref(), other)?
+                                                .uncommitted
+                                                .into_iter()
+                                                .map(|c| c.rel_path)
+                                                .collect()
+                                        } else {
+                                            grouped
+                                                .uncommitted
+                                                .iter()
+                                                .filter(|c| {
+                                                    other.is_none_or(|t| {
+                                                        t.contains(&c.rel_path)
+                                                            || c.old_path.as_ref().is_some_and(|old| t.contains(old))
+                                                    })
+                                                })
+                                                .map(|c| c.rel_path.clone())
+                                                .collect()
+                                        }
+                                    }
+                                };
+                                for c in &mut grouped.uncommitted {
+                                    if !rollbackable.contains(&c.rel_path) {
+                                        c.read_only = true;
+                                    }
+                                }
+                            }
+                            Ok((grouped, linked))
+                        }
+                    }
                 })
-                .await
+                .await?;
+                if let Some(wt) = backfill {
+                    task.backfill_external_worktree(wt);
+                }
+                Ok(grouped)
             })
             .await
     }
@@ -5768,15 +6528,28 @@ impl AgentManager {
         self.shared
             .turn_flights
             .read(id, async {
-                let (cwd, turn, dir) = self.task(id)?.last_turn();
+                let task = self.task(id)?;
+                let project_root = task.project_root();
+                let (cwd, turn, dir) = task.last_turn();
                 let Some(turn) = turn else { return Ok(Vec::new()) };
+                let (is_local, my_start_seq) = {
+                    let s = task.state.lock();
+                    (s.task.isolation == Isolation::Local, s.turn_start_seq)
+                };
+                let trust = self.shared.repo_trust.read().clone();
                 read_changes(&self.shared, cwd.clone(), move |wc| {
+                    if wc.is_none() && is_external_cwd_untrusted(&project_root, &cwd, trust.as_deref()) {
+                        return Ok(Vec::new());
+                    }
                     let changed = match &turn.changed {
                         Some(changed) => changed.clone(),
-                        None => match wc {
-                            Some(wc) => backend_changes::changed_in_turn(wc, &turn)?.1,
-                            None => worktree::changed_in_turn(&cwd, &turn)?.1,
-                        },
+                        None => {
+                            let raw = match wc {
+                                Some(wc) => backend_changes::changed_in_turn(wc, &turn)?.1,
+                                None => worktree::changed_in_turn(&cwd, &turn)?.1,
+                            };
+                            if is_local { task.filter_live_local_changes(&cwd, wc, my_start_seq, &raw) } else { raw }
+                        }
                     };
                     match wc {
                         Some(wc) => backend_changes::turn_changes(wc, &turn, &dir, &changed),
@@ -5792,12 +6565,19 @@ impl AgentManager {
     /// started, in `HEAD`, or when the last turn started.
     pub async fn base_text(&self, id: &str, path: PathBuf, view: AgentChangesView) -> IdeResult<Option<String>> {
         let task = self.task(id)?;
+        let project_root = task.project_root();
+        let trust = self.shared.repo_trust.read().clone();
         if view == AgentChangesView::LastTurn {
             let (cwd, turn, dir) = task.last_turn();
             let Some(turn) = turn else { return Ok(None) };
             return checkout(&self.shared, cwd.clone(), move |wc| match wc {
                 Some(wc) => backend_changes::turn_text(wc, &path, &turn, &dir),
-                None => worktree::turn_text(&cwd, &path, &turn, &dir),
+                None => {
+                    if is_external_cwd_untrusted(&project_root, &cwd, trust.as_deref()) {
+                        return Ok(None);
+                    }
+                    worktree::turn_text(&cwd, &path, &turn, &dir)
+                }
             })
             .await;
         }
@@ -5807,16 +6587,370 @@ impl AgentManager {
             if let Some(wc) = wc {
                 return backend_changes::base_text(wc, &path, &before, saved.as_deref());
             }
-            let rev = match view {
-                AgentChangesView::Group => worktree::head_commit(at.cwd())?,
-                _ => at.rev()?,
+            let EffectiveBase::Resolved { base: at, .. } =
+                resolve_effective_base(&project_root, at, None, trust.as_deref())
+            else {
+                return Ok(None);
+            };
+            let rev = if let Some(wt_root) =
+                worktree::nested_linked_worktree_for_path(at.cwd(), &path, trust.as_deref())
+            {
+                match view {
+                    AgentChangesView::Group => worktree::head_commit(&wt_root)?,
+                    _ => worktree::inspect_linked_worktree(at.cwd(), &wt_root)
+                        .and_then(|info| info.base_commit)
+                        .or(worktree::head_commit(&wt_root)?),
+                }
+            } else if worktree::path_under_claude_worktree(at.cwd(), &path) {
+                return Ok(None);
+            } else {
+                let (rev, before) = match view {
+                    AgentChangesView::Group => {
+                        let head = worktree::head_commit(at.cwd())?;
+                        let before = at.uncommitted_before(&before, head.as_deref())?;
+                        (head, before)
+                    }
+                    _ => (at.rev()?, Cow::Borrowed(&*before)),
+                };
+                let start = worktree::text_at_task_start(at.cwd(), &path, rev.as_deref(), &before, saved.as_deref())?;
+                if let Some(text) = start {
+                    return Ok(text);
+                }
+                rev
             };
             match rev {
-                Some(rev) => worktree::file_at(at.cwd(), &path, &rev),
+                Some(rev) => worktree::file_at_with_trust(at.cwd(), &path, &rev, trust.as_deref()),
                 None => Ok(None),
             }
         })
         .await
+    }
+
+    /// Files recorded as edited by the task from its own history (`entries` diffs, `turn_diffs`,
+    /// edit tool locations, and `touched`), independent of current Git status or checkpoint expiry.
+    pub async fn recorded_changes(&self, id: &str) -> IdeResult<Vec<AgentRecordedChange>> {
+        let task = self.task(id)?;
+        task.touch_history();
+        if task.awaits_recorded_history() {
+            task.load_recorded_session(self.shared.shutdown_epoch());
+        }
+        let project_root = task.project_root();
+        let cwd = task.state.lock().task.cwd.0.clone();
+        let trust = self.shared.repo_trust.read().clone();
+        let task_for_read = task.clone();
+        let tasks_for_evict: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
+        let (was_loaded, out) = recorded_checkout(&self.shared, cwd.clone(), move |wc, git_on| {
+            let git_on = git_on && (wc.is_some() || !is_external_cwd_untrusted(&project_root, &cwd, trust.as_deref()));
+            let base_root = match wc {
+                Some(wc) => wc.root().to_path_buf(),
+                None if git_on => worktree::baseline_root(&cwd),
+                None => cwd.clone(),
+            };
+            let (was_loaded, stats, before, baseline_unknown, saved, base_commit, first_turn_head, first_turn_heads) = {
+                let s = task_for_read.state.lock();
+                let was_loaded = s.history.is_loaded();
+                let mut stats: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+                let mut read_only_locations: BTreeSet<String> = BTreeSet::new();
+                let mut turn_changed: BTreeSet<String> = BTreeSet::new();
+                let mut any_turn_recorded_changed = false;
+                for turn in s.history.turns.iter().flatten() {
+                    if let Some(changed) = &turn.changed {
+                        any_turn_recorded_changed = true;
+                        turn_changed.extend(changed.iter().cloned());
+                    }
+                }
+                let normalize = |raw: &Path| -> Option<String> {
+                    let abs = worktree::resolve_tool_path(Some(&project_root), &cwd, raw);
+                    let rel = worktree::rel_in(&base_root, &abs).ok()?;
+                    (!rel.is_empty()).then_some(rel)
+                };
+
+                let mut subagents_by_id: HashMap<&str, &[AgentEntry]> =
+                    s.history.conversation.subagent_entries().collect();
+                let mut visited_subagents: HashSet<String> = HashSet::new();
+
+                let mut record_tool = |entry: &AgentEntry, turn_tool_diffs: &mut BTreeSet<String>| {
+                    let AgentEntry::Tool { kind, status, locations, diffs, .. } = entry else { return };
+                    if *status == AgentToolStatus::Failed {
+                        return;
+                    }
+                    for diff in diffs {
+                        if let Some(rel) = normalize(&diff.path.0) {
+                            turn_tool_diffs.insert(rel.clone());
+                            let counts = stats.entry(rel).or_default();
+                            counts.0 = counts.0.saturating_add(diff.added);
+                            counts.1 = counts.1.saturating_add(diff.removed);
+                        }
+                    }
+                    if is_edit_tool_kind(kind) {
+                        for loc in locations {
+                            if let Some(rel) = normalize(&loc.0) {
+                                stats.entry(rel).or_default();
+                            }
+                        }
+                    } else if diffs.is_empty() {
+                        for loc in locations {
+                            if let Some(rel) = normalize(&loc.0) {
+                                read_only_locations.insert(rel);
+                            }
+                        }
+                    }
+                };
+
+                // Walk main entries grouped by turn so `User.turn_diffs` skips files already counted
+                // by `Tool.diffs` in the same turn (including edits made by subagents spawned in that turn).
+                let main_entries = &s.history.conversation.main.entries;
+                let starts = turn_starts(main_entries);
+                let mut pending_turn_diffs: Vec<(&[AgentToolDiff], BTreeSet<String>)> = Vec::new();
+                let mut slice_ranges: Vec<(usize, usize)> = Vec::new();
+                if starts.is_empty() {
+                    if !main_entries.is_empty() {
+                        slice_ranges.push((0, main_entries.len()));
+                    }
+                } else {
+                    if starts[0] > 0 {
+                        slice_ranges.push((0, starts[0]));
+                    }
+                    for (idx, &start) in starts.iter().enumerate() {
+                        let end = starts.get(idx + 1).copied().unwrap_or(main_entries.len());
+                        slice_ranges.push((start, end));
+                    }
+                }
+
+                for (start, end) in slice_ranges {
+                    let mut turn_tool_diffs = BTreeSet::new();
+                    let mut turn_diffs_slices: Vec<&[AgentToolDiff]> = Vec::new();
+                    let mut stack: Vec<&[AgentEntry]> = vec![&main_entries[start..end]];
+                    while let Some(entries) = stack.pop() {
+                        for entry in entries {
+                            match entry {
+                                AgentEntry::Tool { .. } => record_tool(entry, &mut turn_tool_diffs),
+                                AgentEntry::User { turn_diffs, .. } if !turn_diffs.is_empty() => {
+                                    turn_diffs_slices.push(turn_diffs.as_slice());
+                                }
+                                AgentEntry::Subagent { id, .. } => {
+                                    if visited_subagents.insert(id.clone())
+                                        && let Some(sub_entries) = subagents_by_id.remove(id.as_str())
+                                    {
+                                        stack.push(sub_entries);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    for diffs in turn_diffs_slices {
+                        pending_turn_diffs.push((diffs, turn_tool_diffs.clone()));
+                    }
+                }
+
+                // Also walk any subagent timelines whose card was absent from main entries.
+                let mut orphan_tool_diffs = BTreeSet::new();
+                for (_, sub_entries) in subagents_by_id {
+                    for entry in sub_entries {
+                        match entry {
+                            AgentEntry::Tool { .. } => record_tool(entry, &mut orphan_tool_diffs),
+                            AgentEntry::User { turn_diffs, .. } if !turn_diffs.is_empty() => {
+                                pending_turn_diffs.push((turn_diffs.as_slice(), BTreeSet::new()));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+
+                for (turn_diffs, turn_tool_diffs) in pending_turn_diffs {
+                    for diff in turn_diffs {
+                        if let Some(rel) = normalize(&diff.path.0) {
+                            if turn_tool_diffs.contains(&rel) {
+                                continue;
+                            }
+                            let counts = stats.entry(rel).or_default();
+                            counts.0 = counts.0.saturating_add(diff.added);
+                            counts.1 = counts.1.saturating_add(diff.removed);
+                        }
+                    }
+                }
+
+                if let Some(touched) = &s.touched {
+                    for raw_rel in touched.iter() {
+                        if raw_rel.is_empty() || worktree::claude_worktree_rel_root(raw_rel) == Some(raw_rel.as_str()) {
+                            continue;
+                        }
+                        // Legacy tasks in a subdirectory of a Git repo may have recorded cwd-relative
+                        // paths in `touched`; conversely, when Git is disabled (`base_root == cwd`),
+                        // `touched` may still hold repo-root-relative paths from earlier turns.
+                        let rel = if base_root != cwd {
+                            let mapped = normalize(Path::new(raw_rel));
+                            if let Some(mapped) = mapped.filter(|m| {
+                                m != raw_rel
+                                    && (stats.contains_key(m)
+                                        || read_only_locations.contains(m)
+                                        || turn_changed.contains(m)
+                                        || (!base_root.join(raw_rel).exists() && cwd.join(raw_rel).exists()))
+                            }) {
+                                mapped
+                            } else {
+                                raw_rel.clone()
+                            }
+                        } else if !git_on {
+                            cwd.ancestors()
+                                .skip(1)
+                                .find_map(|anc| {
+                                    normalize(&anc.join(raw_rel)).filter(|m| {
+                                        m != raw_rel
+                                            && (stats.contains_key(m)
+                                                || read_only_locations.contains(m)
+                                                || turn_changed.contains(m)
+                                                || (!cwd.join(raw_rel).exists() && anc.join(raw_rel).exists()))
+                                    })
+                                })
+                                .unwrap_or_else(|| raw_rel.clone())
+                        } else {
+                            raw_rel.clone()
+                        };
+                        if stats.contains_key(&rel) {
+                            continue;
+                        }
+                        if any_turn_recorded_changed
+                            && !turn_changed.contains(&rel)
+                            && read_only_locations.contains(&rel)
+                        {
+                            continue;
+                        }
+                        stats.entry(rel).or_default();
+                    }
+                } else {
+                    for rel in &turn_changed {
+                        if !rel.is_empty() {
+                            stats.entry(rel.clone()).or_default();
+                        }
+                    }
+                }
+                let baseline_expired = s.task.baseline_checkpoint_expired();
+                let baseline_unknown = s.baseline_pending || s.before.contains_key("");
+                let saved = (!baseline_expired)
+                    .then(|| s.saved.as_ref().map(|name| task_for_read.shared.paths.store_dir.join(name)))
+                    .flatten();
+                let first_turn = s.history.turns.first().and_then(|t| t.as_ref());
+                let first_turn_head = first_turn.and_then(|t| t.head.clone());
+                let first_turn_heads = first_turn.filter(|t| !t.heads.is_empty()).map(|t| t.heads.clone());
+                (
+                    was_loaded,
+                    stats,
+                    s.before.clone(),
+                    baseline_unknown,
+                    saved,
+                    s.task.base_commit.clone(),
+                    first_turn_head,
+                    first_turn_heads,
+                )
+            };
+            if stats.is_empty() {
+                return Ok((was_loaded, Vec::new()));
+            }
+            let rel_paths: Vec<String> = stats.keys().cloned().collect();
+            let availability = match wc {
+                Some(_) => backend_changes::before_availability(&rel_paths, &before, saved.as_deref()),
+                None => worktree::before_availability(
+                    &cwd,
+                    git_on,
+                    &rel_paths,
+                    &before,
+                    baseline_unknown,
+                    saved.as_deref(),
+                    base_commit.as_deref(),
+                    first_turn_head.as_deref(),
+                    first_turn_heads.as_ref(),
+                ),
+            };
+            let out = stats
+                .into_iter()
+                .map(|(rel_path, (added, removed))| {
+                    let has_before = availability.get(&rel_path).copied().unwrap_or(false);
+                    AgentRecordedChange {
+                        path: IpcPath(base_root.join(&rel_path)),
+                        rel_path,
+                        added,
+                        removed,
+                        has_before,
+                    }
+                })
+                .collect();
+            Ok((was_loaded, out))
+        })
+        .await?;
+        if !was_loaded {
+            drop(self.shared.runtime.spawn_blocking(move || {
+                evict_idle_histories(tasks_for_evict, MAX_LOADED_IDLE_HISTORIES);
+            }));
+        }
+        Ok(out)
+    }
+
+    /// Content of `path` as it was when the task started (from `<task>.before/` when dirty at task
+    /// start, else from the task's starting commit), independent of later commits.
+    pub async fn before_text(&self, id: &str, path: PathBuf) -> IdeResult<Option<String>> {
+        let task = self.task(id)?;
+        let project_root = task.project_root();
+        let cwd = task.state.lock().task.cwd.0.clone();
+        let trust = self.shared.repo_trust.read().clone();
+        let task_for_read = task.clone();
+        let tasks_for_evict: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
+        let (loaded_now, text) = recorded_checkout(&self.shared, cwd.clone(), move |wc, git_on| {
+            if wc.is_none() && git_on && is_external_cwd_untrusted(&project_root, &cwd, trust.as_deref()) {
+                return Ok((false, None));
+            }
+            let nested = wc.is_none() && git_on && worktree::spans_repos(&cwd);
+            let (loaded_now, before, baseline_unknown, saved, base_commit, first_turn_head, first_turn_heads) = {
+                let s = task_for_read.state.lock();
+                let baseline_expired = s.task.baseline_checkpoint_expired();
+                let baseline_unknown = s.baseline_pending || s.before.contains_key("");
+                let saved = (!baseline_expired)
+                    .then(|| s.saved.as_ref().map(|name| task_for_read.shared.paths.store_dir.join(name)))
+                    .flatten();
+                let base_commit = s.task.base_commit.clone();
+                let need_history = wc.is_none() && git_on && (base_commit.is_none() || nested);
+                let was_loaded = s.history.is_loaded();
+                let first_turn =
+                    (was_loaded || need_history).then(|| s.history.turns.first().and_then(|t| t.as_ref())).flatten();
+                let first_turn_head = first_turn.and_then(|t| t.head.clone());
+                let first_turn_heads = first_turn.filter(|t| !t.heads.is_empty()).map(|t| t.heads.clone());
+                (
+                    !was_loaded && need_history,
+                    s.before.clone(),
+                    baseline_unknown,
+                    saved,
+                    base_commit,
+                    first_turn_head,
+                    first_turn_heads,
+                )
+            };
+            if loaded_now {
+                task_for_read.touch_history();
+            }
+            let text = match wc {
+                Some(wc) => backend_changes::before_text(wc, &path, &before, saved.as_deref())?,
+                None => worktree::before_text(
+                    &cwd,
+                    git_on,
+                    &path,
+                    &before,
+                    baseline_unknown,
+                    saved.as_deref(),
+                    base_commit.as_deref(),
+                    first_turn_head.as_deref(),
+                    first_turn_heads.as_ref(),
+                )?,
+            };
+            Ok((loaded_now, text))
+        })
+        .await?;
+        if loaded_now {
+            drop(self.shared.runtime.spawn_blocking(move || {
+                evict_idle_histories(tasks_for_evict, MAX_LOADED_IDLE_HISTORIES);
+            }));
+        }
+        Ok(text)
     }
 
     /// What rolling the task's files back to the start of its turn `turn` writes.
@@ -5825,27 +6959,48 @@ impl AgentManager {
         task: &Arc<Task>,
         turn: usize,
         total_turns: usize,
-    ) -> IdeResult<Vec<worktree::PutBack>> {
-        let (cwd, start, before, saved, touched, dropped_changed) = {
+    ) -> IdeResult<(Vec<worktree::PutBack>, Vec<String>)> {
+        let (cwd, start, before, saved, touched, dropped_changed, protected, noop_rewind) = {
             let s = task.state.lock();
+            let starts = turn_starts(&s.history.conversation.main.entries);
             let start = s.history.turns.get(turn).cloned().flatten();
             if s.task.turn_checkpoint_expired(turn)
                 || (turn == 0 && start.is_none() && s.task.baseline_checkpoint_expired())
             {
                 return Err(IdeError::unavailable(checkpoint_retention::EXPIRED));
             }
-            let dropped = s.history.turns.get(turn..).unwrap_or(&[]);
-            let dropped_changed = (dropped.len() == total_turns - turn
-                && dropped.iter().all(|t| t.as_ref().is_some_and(|t| t.changed.is_some())))
-            .then(|| {
-                dropped
-                    .iter()
-                    .flatten()
-                    .filter_map(|t| t.changed.as_ref())
-                    .flatten()
-                    .cloned()
-                    .collect::<BTreeSet<String>>()
-            });
+            let noop_rewind = (turn..total_turns).all(|i| turn_never_ran(&s, &starts, i));
+            let start = if noop_rewind {
+                None
+            } else if start.is_some() {
+                start
+            } else {
+                // Skip leading turns that never reached `session/prompt` (their checkpoint was
+                // cancelled before any agent work ran); the first turn that actually ran holds
+                // the checkout state before any dropped changes.
+                let mut first_active = turn;
+                while first_active < total_turns
+                    && s.history.turns.get(first_active).and_then(Option::as_ref).is_none()
+                    && turn_never_ran(&s, &starts, first_active)
+                {
+                    first_active += 1;
+                }
+                if first_active > turn { s.history.turns.get(first_active).cloned().flatten() } else { None }
+            };
+            let protected = s.protected_saves(if start.is_none() { 0 } else { turn + 1 }, None);
+            let dropped_changed = (turn..total_turns)
+                .all(|i| match s.history.turns.get(i).and_then(Option::as_ref) {
+                    Some(t) => t.changed.is_some(),
+                    None => turn_never_ran(&s, &starts, i),
+                })
+                .then(|| {
+                    (turn..total_turns)
+                        .filter_map(|i| s.history.turns.get(i).and_then(Option::as_ref))
+                        .filter_map(|t| t.changed.as_ref())
+                        .flatten()
+                        .cloned()
+                        .collect::<BTreeSet<String>>()
+                });
             (
                 s.task.cwd.0.clone(),
                 start,
@@ -5853,15 +7008,37 @@ impl AgentManager {
                 s.saved.as_ref().map(|name| self.shared.paths.store_dir.join(name)),
                 s.touched.clone(),
                 dropped_changed,
+                protected,
+                noop_rewind,
             )
         };
+        if noop_rewind {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let project_root = task.project_root();
+        let trust = self.shared.repo_trust.read().clone();
         let Some(start) = start else {
             // The task's own start is the first turn's.
             if turn == 0 {
                 let at = task.base();
-                return checkout(&self.shared, at.cwd().to_path_buf(), move |wc| match wc {
-                    Some(wc) => backend_changes::plan_restore(wc, &before, saved.as_deref(), touched.as_deref(), None),
-                    None => worktree::plan_restore(&at, &before, saved.as_deref(), touched.as_deref()),
+                return checkout(&self.shared, at.cwd().to_path_buf(), move |wc| {
+                    let mut plan = match wc {
+                        Some(wc) => {
+                            backend_changes::plan_restore(wc, &before, saved.as_deref(), touched.as_deref(), None)
+                        }
+                        None => {
+                            if is_external_cwd_untrusted(&project_root, at.cwd(), trust.as_deref()) {
+                                return Err(IdeError::invalid("Git repository is not trusted"));
+                            }
+                            worktree::plan_restore(&at, &before, saved.as_deref(), touched.as_deref())
+                        }
+                    }?;
+                    let skipped: Vec<_> =
+                        plan.extract_if(.., |file| protected.contains(&file.rel)).map(|f| f.rel).collect();
+                    if !skipped.is_empty() {
+                        worktree::check_links(&plan)?;
+                    }
+                    Ok((plan, skipped))
                 })
                 .await;
             }
@@ -5871,6 +7048,9 @@ impl AgentManager {
         };
         let dir = task.turn_dir();
         checkout(&self.shared, cwd.clone(), move |wc| {
+            if wc.is_none() && is_external_cwd_untrusted(&project_root, &cwd, trust.as_deref()) {
+                return Err(IdeError::invalid("Git repository is not trusted"));
+            }
             let mut changed = match wc {
                 Some(wc) => backend_changes::changed_in_turn(wc, &start)?.1,
                 None => worktree::changed_in_turn(&cwd, &start)?.1,
@@ -5880,10 +7060,12 @@ impl AgentManager {
                 let scope = dropped_changed.as_ref().unwrap_or(touched);
                 changed.retain(|rel| scope.contains(rel));
             }
-            match wc {
+            let skipped = protected.into_iter().filter(|rel| changed.remove(rel)).collect();
+            let plan = match wc {
                 Some(wc) => backend_changes::rewind(wc, &start, &dir, &changed),
                 None => worktree::rewind(&cwd, &start, &dir, &changed),
-            }
+            }?;
+            Ok((plan, skipped))
         })
         .await
     }
@@ -5898,21 +7080,44 @@ impl AgentManager {
         if planned.is_empty() {
             return Ok(Vec::new());
         }
-        let (cwd, before, saved) = {
+        let (cwd, before, saved, is_local) = {
             let s = task.state.lock();
             let saved = s.saved.as_ref().map(|name| self.shared.paths.store_dir.join(name));
-            (s.task.cwd.0.clone(), s.before.clone(), saved)
+            (s.task.cwd.0.clone(), s.before.clone(), saved, s.task.isolation == Isolation::Local)
         };
-        checkout(&self.shared, cwd, move |wc| match wc {
-            Some(wc) => backend_changes::put_back(wc, planned, &before, saved.as_deref()),
-            None => worktree::put_back(planned, &before, saved.as_deref()),
+        let restored: Vec<String> = planned.iter().map(|file| file.rel.clone()).collect();
+        let paths: Vec<_> = planned.iter().map(|p| p.path.clone()).collect();
+        let review = self.shared.clone();
+        let cwd_for_root = cwd.clone();
+        let (base_root, restamped) = checkout(&self.shared, cwd, move |wc| {
+            let base_root =
+                wc.map(|w| w.root().to_path_buf()).unwrap_or_else(|| worktree::baseline_root(&cwd_for_root));
+            let restamped = match wc {
+                Some(wc) => backend_changes::put_back(wc, planned, &before, saved.as_deref())?,
+                None => worktree::put_back(planned, &before, saved.as_deref())?,
+            };
+            review.review_rollback(&paths);
+            Ok((base_root, restamped))
         })
-        .await
+        .await?;
+        if is_local {
+            self.release_local_claims(&task.id, &base_root, &restored);
+        }
+        Ok(restamped)
     }
 
     /// Drops the records of the turns from `turn` on and applies any restamps to `before`.
     fn finish_rewind(s: &mut TaskState, turn: usize, restamped: Vec<(String, worktree::Stamp)>) {
         s.history.turns.truncate(turn);
+        s.history.unsent_turns.retain(|&t| (t as usize) < turn);
+        // Removed messages no longer count, but the user's files are still in the checkout.
+        for at in s.ide_saves.values_mut() {
+            *at = (*at).min(turn);
+        }
+        s.turn_start_seq = 0;
+        s.turn_checkpoint_seq = 0;
+        s.turn_end_seq = Some(0);
+        s.task.stats.tokens = s.history.conversation.main.last_turn_tokens();
         if let Some(expired) = &mut s.task.expired_checkpoints {
             expired.turns = expired.turns.min(turn as u32);
         }
@@ -5929,6 +7134,17 @@ impl AgentManager {
             Ok(())
         })
         .await;
+    }
+
+    fn notify_kept_saves(&self, id: &str, skipped: Vec<String>) {
+        if !skipped.is_empty() {
+            self.shared.emit(AgentEvent::Notice {
+                task: id.to_owned(),
+                severity: "warning".into(),
+                title: "Files saved in the IDE were kept during rollback".into(),
+                description: Some(skipped.join("\n")),
+            });
+        }
     }
 
     /// Rollback: puts the task's changed files among `rel_paths` (all with `None`) back as
@@ -5950,30 +7166,83 @@ impl AgentManager {
         if task.state.lock().task.baseline_checkpoint_expired() {
             return Err(IdeError::unavailable(checkpoint_retention::EXPIRED));
         }
+        let project_root = task.project_root();
+        let trust = self.shared.repo_trust.read().clone();
         let at = task.base();
-        let (before, saved, touched) = {
+        let (before, saved, touched, is_local, protected) = {
             let s = task.state.lock();
-            (s.before.clone(), s.saved.as_ref().map(|name| self.shared.paths.store_dir.join(name)), s.touched.clone())
+            (
+                s.before.clone(),
+                s.saved.as_ref().map(|name| self.shared.paths.store_dir.join(name)),
+                s.touched.clone(),
+                s.task.isolation == Isolation::Local,
+                s.protected_saves(0, rel_paths.as_deref()),
+            )
         };
-        let (restamped, restored) = checkout(&self.shared, at.cwd().to_path_buf(), move |wc| {
-            if let Some(wc) = wc {
-                let (touched, selected) = (touched.as_deref(), rel_paths.as_deref());
-                return backend_changes::roll_back_task(wc, &before, saved.as_deref(), touched, selected);
+        let cwd_for_claims = at.cwd().to_path_buf();
+        let review = self.shared.clone();
+        let (base_root, restamped, restored, skipped) = checkout(&self.shared, cwd_for_claims.clone(), move |wc| {
+            if wc.is_none() && is_external_cwd_untrusted(&project_root, &cwd_for_claims, trust.as_deref()) {
+                return Err(IdeError::invalid("Git repository is not trusted"));
             }
-            let (changes, rev) = match view {
-                AgentChangesView::Group => (at.grouped_changes(&before)?.uncommitted, worktree::head_commit(at.cwd())?),
-                AgentChangesView::SinceStart | AgentChangesView::LastTurn => (at.changes(&before, None)?, at.rev()?),
+            let base_root =
+                wc.map(|w| w.root().to_path_buf()).unwrap_or_else(|| worktree::baseline_root(&cwd_for_claims));
+            let mut skipped = Vec::new();
+            let mut selected = |c: &AgentChange| {
+                if rel_paths.as_ref().is_some_and(|p| !p.contains(&c.rel_path)) {
+                    return false;
+                }
+                if protected.contains(&c.rel_path) || c.old_path.as_ref().is_some_and(|p| protected.contains(p)) {
+                    skipped.push(c.rel_path.clone());
+                    return false;
+                }
+                true
+            };
+            if let Some(wc) = wc {
+                let touched = touched.as_deref();
+                let selected = if protected.is_empty() {
+                    rel_paths
+                } else {
+                    let changes = backend_changes::changes(wc, &before, saved.as_deref(), touched)?;
+                    Some(changes.into_iter().filter(selected).map(|c| c.rel_path).collect())
+                };
+                let (restamped, restored) =
+                    backend_changes::roll_back_task(wc, &before, saved.as_deref(), touched, selected.as_deref())?;
+                return Ok((base_root, restamped, restored, skipped));
+            }
+            let (changes, rev, before) = match view {
+                AgentChangesView::Group => {
+                    // As it is listed: an external worktree has commits of its own too.
+                    let at = match resolve_effective_base(&project_root, at.clone(), None, trust.as_deref()) {
+                        EffectiveBase::Resolved { base, .. } => base,
+                        EffectiveBase::Untrusted => return Err(IdeError::invalid("Git repository is not trusted")),
+                    };
+                    let changes = at.grouped_changes(&before, saved.as_deref(), touched.as_deref())?.uncommitted;
+                    let head = worktree::head_commit(at.cwd())?;
+                    let before = at.uncommitted_before(&before, head.as_deref())?;
+                    (changes, head, before)
+                }
+                AgentChangesView::SinceStart | AgentChangesView::LastTurn => {
+                    let changes = at.changes(&before, saved.as_deref(), touched.as_deref())?;
+                    (changes, at.rev()?, Cow::Borrowed(&*before))
+                }
             };
             let changes = worktree::made_by_task(changes, touched.as_deref());
-            let selected = changes.iter().filter(|c| rel_paths.as_ref().is_none_or(|p| p.contains(&c.rel_path)));
+            let selected = changes.iter().filter(|c| selected(c));
             let plan = worktree::plan_selected(at.cwd(), rev.as_deref(), selected, &before, saved.as_deref())?;
             let restored: Vec<_> = plan.iter().map(|file| file.rel.clone()).collect();
+            let paths: Vec<_> = plan.iter().map(|p| p.path.clone()).collect();
             let restamped = worktree::put_back(plan, &before, saved.as_deref())?;
-            Ok((restamped, restored))
+            review.review_rollback(&paths);
+            Ok((base_root, restamped, restored, skipped))
         })
         .await?;
+        self.notify_kept_saves(id, skipped);
         {
             let mut s = task.state.lock();
+            for rel in &restored {
+                s.ide_saves.remove(rel);
+            }
             if !restamped.is_empty() {
                 let mut before = (*s.before).clone();
                 before.extend(restamped);
@@ -5988,14 +7257,31 @@ impl AgentManager {
                 *turn = Arc::new(worktree::TurnStart { changed: Some(changed), ..(**turn).clone() });
             }
         }
+        if is_local {
+            self.release_local_claims(id, &base_root, &restored);
+        }
         task.persist();
         Ok(())
     }
 
+    fn release_local_claims(&self, id: &str, base_root: &Path, restored: &[String]) {
+        if restored.is_empty() {
+            return;
+        }
+        let (_, claim_root) = canonical_claim_root(base_root);
+        let mut claims = self.shared.local_change_claims.lock();
+        for rel in restored {
+            let key = claim_file_key(&claim_root, rel);
+            if claims.get(&key).is_some_and(|c| c.task == id) {
+                claims.remove(&key);
+            }
+        }
+    }
+
     /// Puts the last turn's changed files among `rel_paths` (all with `None`) back as they
     /// were when it started.
-    async fn rollback_turn(&self, task: &Task, rel_paths: Option<Vec<String>>) -> IdeResult<()> {
-        let (cwd, turn, before, saved) = {
+    async fn rollback_turn(&self, task: &Arc<Task>, rel_paths: Option<Vec<String>>) -> IdeResult<()> {
+        let (cwd, turn, before, saved, is_local, my_start_seq, protected) = {
             let s = task.state.lock();
             if s.task.expired_checkpoints.is_some()
                 && turn_starts(&s.history.conversation.main.entries)
@@ -6011,32 +7297,62 @@ impl AgentManager {
                 turn,
                 s.before.clone(),
                 s.saved.as_ref().map(|name| self.shared.paths.store_dir.join(name)),
+                s.task.isolation == Isolation::Local,
+                s.turn_start_seq,
+                s.protected_saves(s.history.turns.len(), rel_paths.as_deref()),
             )
         };
+        let project_root = task.project_root();
+        let trust = self.shared.repo_trust.read().clone();
         let dir = task.turn_dir();
-        let restamped = checkout(&self.shared, cwd.clone(), move |wc| {
+        let task_for_read = task.clone();
+        let review = self.shared.clone();
+        let (base_root, restamped, restored, skipped) = checkout(&self.shared, cwd.clone(), move |wc| {
+            if wc.is_none() && is_external_cwd_untrusted(&project_root, &cwd, trust.as_deref()) {
+                return Err(IdeError::invalid("Git repository is not trusted"));
+            }
+            let base_root = wc.map(|w| w.root().to_path_buf()).unwrap_or_else(|| worktree::baseline_root(&cwd));
             let mut changed = match &turn.changed {
                 Some(changed) => changed.clone(),
-                None => match wc {
-                    Some(wc) => backend_changes::changed_in_turn(wc, &turn)?.1,
-                    None => worktree::changed_in_turn(&cwd, &turn)?.1,
-                },
+                None => {
+                    let raw = match wc {
+                        Some(wc) => backend_changes::changed_in_turn(wc, &turn)?.1,
+                        None => worktree::changed_in_turn(&cwd, &turn)?.1,
+                    };
+                    if is_local { task_for_read.filter_live_local_changes(&cwd, wc, my_start_seq, &raw) } else { raw }
+                }
             };
+            let skipped: Vec<_> = protected.into_iter().filter(|rel| changed.remove(rel)).collect();
             if let Some(wc) = wc {
                 let (selected, saved) = (rel_paths.as_deref(), saved.as_deref());
-                return backend_changes::roll_back_turn(wc, &turn, &dir, &changed, selected, &before, saved);
+                let restored: Vec<_> = changed
+                    .iter()
+                    .filter(|rel| selected.is_none_or(|p| p.iter().any(|q| q == *rel)))
+                    .cloned()
+                    .collect();
+                let restamped = backend_changes::roll_back_turn(wc, &turn, &dir, &changed, selected, &before, saved)?;
+                return Ok((base_root, restamped, restored, skipped));
             }
             if let Some(rel_paths) = rel_paths {
                 changed.retain(|rel| rel_paths.contains(rel));
             }
-            worktree::put_back(worktree::rewind(&cwd, &turn, &dir, &changed)?, &before, saved.as_deref())
+            let restored: Vec<_> = changed.iter().cloned().collect();
+            let plan = worktree::rewind(&cwd, &turn, &dir, &changed)?;
+            let paths: Vec<_> = plan.iter().map(|p| p.path.clone()).collect();
+            let restamped = worktree::put_back(plan, &before, saved.as_deref())?;
+            review.review_rollback(&paths);
+            Ok((base_root, restamped, restored, skipped))
         })
         .await?;
+        self.notify_kept_saves(&task.id, skipped);
         if !restamped.is_empty() {
             let mut s = task.state.lock();
             let mut before = (*s.before).clone();
             before.extend(restamped);
             s.before = Arc::new(before);
+        }
+        if is_local {
+            self.release_local_claims(&task.id, &base_root, &restored);
         }
         task.persist();
         Ok(())
@@ -6282,7 +7598,7 @@ impl AgentManager {
             if changed {
                 s.task.skill_overrides = cleaned;
             }
-            (changed, s.busy, !s.background_tasks.is_empty(), s.task.clone())
+            (changed, s.busy, !s.background_tasks.is_empty(), s.snapshot())
         };
         if changed {
             task.persist();
@@ -6311,7 +7627,7 @@ impl AgentManager {
             if changed {
                 s.task.memory_overrides = next_boxed;
             }
-            (changed, s.busy, !s.background_tasks.is_empty(), s.task.clone())
+            (changed, s.busy, !s.background_tasks.is_empty(), s.snapshot())
         };
         if changed {
             task.persist();
@@ -6395,11 +7711,15 @@ impl AgentManager {
         self.shared.mcp_session_nonces.lock().clear();
         self.shared.swarm_mcp.clear();
         self.detach_sinks();
+        self.shared.review_distrust();
+        // Read before the agents stop: stopping one forgets its background commands.
+        let under_way = self.shared.review_under_way();
         for task in tasks {
             task.network_poke.notify_waiters();
             let was_live = task.kill().is_some();
             task.finish_shutdown(was_live, reason);
         }
+        self.shared.review_finish(under_way);
     }
 }
 
@@ -6425,6 +7745,14 @@ impl AgentTask {
             self.background.clear();
             let waiting = std::mem::take(&mut self.steering);
             self.queue.splice(0..0, waiting);
+            // Subagents of a turn that did not survive are as stopped as the turn is.
+            for sub in self.subagents.iter_mut() {
+                if matches!(sub.status, AgentSubagentStatus::Running | AgentSubagentStatus::NeedsInput) {
+                    sub.status = AgentSubagentStatus::Cancelled;
+                    sub.ended_ms = Some(now_ms());
+                    sub.cancellable = false;
+                }
+            }
         }
         // Archived tasks' next sessions report their own commands.
         if self.status == AgentStatus::Archived {
@@ -6536,6 +7864,7 @@ impl Task {
             std::mem::take(&mut file.subagents),
             file.turn.take(),
             std::mem::take(&mut file.turns),
+            std::mem::take(&mut file.unsent_turns),
         );
         Self::assemble(file, StoredHistory::loaded(history), adopt, shared)
     }
@@ -6601,6 +7930,8 @@ impl Task {
                 before: Arc::new(file.before),
                 saved: file.saved,
                 touched: file.touched.map(Arc::new),
+                ide_saves: file.ide_saves,
+                claude_worktree_paths: file.claude_worktree_paths,
                 pending_rollback: file.pending_rollback,
                 title_renamed: file.title_renamed,
                 auto_title: file.auto_title,
@@ -6613,16 +7944,28 @@ impl Task {
                 ide_mcp_invocations: file.ide_mcp_invocations,
                 startup_memory_ids: file.startup_memory_ids,
                 baseline_pending: file.baseline_pending,
+                context_usage: file.context_usage,
+                context_usage_epoch: 0,
+                usage_revision: 0,
+                context_usage_revision: 0,
+                context_usage_request_seq: 0,
+                context_usage_applied_seq: 0,
                 busy: false,
                 autonomous: AutonomousTurn::Idle,
                 pending_prompt: None,
                 active_scheduled_turn: None,
                 background_tasks: Vec::new(),
+                background_outputs: HashMap::new(),
+                waits: None,
                 shell_context: Vec::new(),
                 idle_since: None,
                 steers_requeued: Vec::new(),
                 steers_unconfirmed: HashSet::new(),
                 steer_sent_now: None,
+                turn_stats: HashMap::new(),
+                turn_start_seq: 0,
+                turn_checkpoint_seq: 0,
+                turn_end_seq: Some(0),
             }),
             live: Mutex::new(None),
             connecting_peer: Mutex::new(None),
@@ -6630,6 +7973,7 @@ impl Task {
             shared_baseline: Mutex::new(None),
             provider_generation: AtomicU64::new(0),
             connecting: tokio::sync::Mutex::new(()),
+            context_usage_flight: tokio::sync::Mutex::new(()),
             answering_questions: tokio::sync::Mutex::new(()),
             permissions: Mutex::new(HashMap::new()),
             next_permission: AtomicU32::new(1),
@@ -6638,7 +7982,7 @@ impl Task {
             replay_notify: tokio::sync::Notify::new(),
             loading_session: Mutex::new(None),
             adopting_replay: AtomicBool::new(adopt),
-            recorded_load_started: AtomicBool::new(false),
+            recorded_load: tokio::sync::watch::Sender::new(RecordedLoad::NotStarted),
             start_fresh: AtomicBool::new(false),
             send_now: AtomicBool::new(false),
             cancel_pending: AtomicBool::new(false),
@@ -6670,10 +8014,69 @@ impl Task {
         })
     }
 
+    fn project_root(&self) -> PathBuf {
+        self.state
+            .lock()
+            .task
+            .project_root
+            .as_ref()
+            .map(|p| p.0.clone())
+            .unwrap_or_else(|| self.shared.paths.project_root.clone())
+    }
+
     /// The files already changed when the task started, and the files its turns changed.
     fn attribution(&self) -> (Arc<Snapshot>, Option<Arc<BTreeSet<String>>>) {
         let s = self.state.lock();
         (s.before.clone(), s.touched.clone())
+    }
+
+    /// Backfills read-only branch/base metadata onto a previously persisted external linked
+    /// worktree task once a gated Git read discovers its linked worktree. Schedules persistence
+    /// off-thread only when history is already loaded so `changes()` never blocks Tokio workers,
+    /// deserializes unloaded history, or alters write-path attribution (`touched`/`base_commit`).
+    fn backfill_external_worktree(self: &Arc<Self>, wt: worktree::LinkedWorktree) {
+        let (changed, loaded) = {
+            let mut s = self.state.lock();
+            if s.task.isolation != Isolation::Local || s.task.branch.is_some() {
+                (false, false)
+            } else {
+                let mut dirty = false;
+                if wt.branch.is_some() {
+                    s.task.branch = wt.branch;
+                    dirty = true;
+                }
+                if s.task.base.is_none() && wt.base.is_some() {
+                    s.task.base = wt.base;
+                    dirty = true;
+                }
+                (dirty, s.history.is_loaded())
+            }
+        };
+        if changed {
+            if loaded {
+                self.persist_soon_for_epoch(self.shared.shutdown_epoch());
+            }
+            self.emit_task();
+        }
+    }
+
+    /// Collects raw tool paths mentioning `.claude/worktrees/` from persisted read-only metadata
+    /// and any already-loaded conversation entries without touching the filesystem or
+    /// deserializing unloaded history.
+    fn raw_claude_worktree_paths(self: &Arc<Self>) -> Vec<PathBuf> {
+        let (out, added, loaded) = {
+            let mut s = self.state.lock();
+            if s.touched.is_none() {
+                return Vec::new();
+            }
+            let added = sync_claude_worktree_paths(&mut s);
+            let out = s.claude_worktree_paths.iter().map(PathBuf::from).collect();
+            (out, added, s.history.is_loaded())
+        };
+        if added && loaded {
+            self.persist_soon_for_epoch(self.shared.shutdown_epoch());
+        }
+        out
     }
 
     /// Where the copies of the files as the task found them are kept, if there are any.
@@ -6746,6 +8149,9 @@ impl Task {
             }
             s.history.turns = earlier;
             s.history.turns.resize(index, None);
+            if turn.is_some() {
+                s.turn_checkpoint_seq = s.turn_start_seq;
+            }
             s.history.turns.push(turn);
         }
         *self.preview_cursor.lock() = cursor;
@@ -6879,6 +8285,9 @@ impl Task {
             }
             s.history.turns = earlier;
             s.history.turns.resize(index, None);
+            if turn.is_some() {
+                s.turn_checkpoint_seq = s.turn_start_seq;
+            }
             s.history.turns.push(turn);
         }
         *self.preview_cursor.lock() = cursor;
@@ -6890,23 +8299,18 @@ impl Task {
     // concurrent commands and the user can all be changing the same checkout.
     async fn refresh_turn_previews(self: &Arc<Self>, epoch: u64) {
         let (cwd, Some(start), dir) = self.last_turn() else { return };
-        let (index, reported, anchor, previous, writes) = {
+        let (index, reported, anchor, previous, writes, is_local, my_start_seq) = {
             let s = self.state.lock();
             let entries = &s.history.conversation.main.entries;
             let Some(index) = running_turn(entries) else { return };
-            let mut reported = BTreeSet::new();
             let mut anchor = None;
             for entry in &entries[index..] {
-                if let AgentEntry::Tool { id, kind, diffs, status, .. } = entry {
-                    if may_write_files(kind)
-                        && diffs.is_empty()
-                        && matches!(status, AgentToolStatus::Completed | AgentToolStatus::Failed)
-                    {
-                        anchor = Some(id);
-                    }
-                    if *status != AgentToolStatus::Failed {
-                        reported.extend(diffs.iter().map(|d| worktree::normalize_path_key(cwd.join(&d.path.0))));
-                    }
+                if let AgentEntry::Tool { id, kind, diffs, status, .. } = entry
+                    && may_write_files(kind)
+                    && diffs.is_empty()
+                    && matches!(status, AgentToolStatus::Completed | AgentToolStatus::Failed)
+                {
+                    anchor = Some(id);
                 }
             }
             if anchor.is_none() || start.changed.as_ref().is_some_and(BTreeSet::is_empty) {
@@ -6914,9 +8318,18 @@ impl Task {
                 self.set_turn_previews(index, Vec::new(), None, epoch);
                 return;
             }
+            let reported = collect_turn_reported_diffs(&s.history.conversation, index, &cwd);
             let AgentEntry::User { turn_diffs, sent_ms, .. } = &entries[index] else { return };
             let previous: Vec<_> = turn_diffs.iter().map(|diff| diff.path.0.clone()).collect();
-            (index, reported, anchor.cloned(), previous, unreported_writes(&entries[index..], *sent_ms))
+            (
+                index,
+                reported,
+                anchor.cloned(),
+                previous,
+                unreported_writes(&entries[index..], *sent_ms),
+                s.task.isolation == Isolation::Local,
+                s.turn_start_seq,
+            )
         };
         // During a live turn on the watched project root, consult the FS/VCS change log so
         // read-only commands do zero `git status` work and small edits only scan the affected
@@ -6946,14 +8359,22 @@ impl Task {
                     .map(|c| (c.last_fs_seq, c.live_end.clone(), c.committed.clone()))
             };
             match cursor_snap {
-                Some((last_seq, live_end, committed)) => match self.shared.fs_changes.lock().since(last_seq) {
-                    WatchedDelta::Clean => return,
-                    WatchedDelta::Unwatched => PreviewPlan::FullUnwatched,
-                    WatchedDelta::FullRescan { seq } => PreviewPlan::FullRescan { seq },
-                    WatchedDelta::Scoped { seq, paths, repo_roots } => {
-                        PreviewPlan::Scoped { seq, paths, repo_roots, live_end, committed }
+                Some((last_seq, live_end, committed)) => {
+                    let delta = self.shared.fs_changes.lock().since(last_seq);
+                    match delta {
+                        WatchedDelta::Clean => {
+                            if is_local && !previous.is_empty() && self.has_overlapping_local_sibling(my_start_seq) {
+                                self.prune_sibling_turn_previews(index, &cwd, &previous, my_start_seq, epoch).await;
+                            }
+                            return;
+                        }
+                        WatchedDelta::Unwatched => PreviewPlan::FullUnwatched,
+                        WatchedDelta::FullRescan { seq } => PreviewPlan::FullRescan { seq },
+                        WatchedDelta::Scoped { seq, paths, repo_roots } => {
+                            PreviewPlan::Scoped { seq, paths, repo_roots, live_end, committed }
+                        }
                     }
-                },
+                }
                 None => {
                     let log = self.shared.fs_changes.lock();
                     if log.attached { PreviewPlan::FullRescan { seq: log.seq } } else { PreviewPlan::FullUnwatched }
@@ -6975,6 +8396,7 @@ impl Task {
         let _cancel_guard = cancel.clone().drop_guard();
         let cancel_worker = cancel.clone();
         let start_for_cursor = start.clone();
+        let task_for_read = self.clone();
         let read = read_changes(&self.shared, cwd.clone(), move |wc| {
             let mut next_cursor: Option<PreviewCursorUpdate> = None;
             let live;
@@ -7023,6 +8445,13 @@ impl Task {
             if cancel_worker.is_cancelled() {
                 return Err(IdeError::cancelled());
             }
+            let filtered;
+            let changed = if is_local && start.changed.is_none() && !changed.is_empty() {
+                filtered = task_for_read.filter_live_local_changes(&cwd, wc, my_start_seq, changed);
+                &filtered
+            } else {
+                changed
+            };
             let diffs =
                 worktree::turn_previews(&cwd, wc, &start, &dir, changed, &reported, &previous, writes.as_ref())?;
             Ok((diffs, next_cursor))
@@ -7076,51 +8505,206 @@ impl Task {
         }
     }
 
-    /// Claims `rel` in the checkout at `cwd` for this task: true when this task (or an earlier
-    /// turn of it) changed the file first, so its changes list is the only one to show it.
-    /// Only a tie-break for files changed while two turns ran together: a turn whose tool
-    /// calls reported their files never gets here, so a later task that edits a file an
-    /// earlier task's turn had claimed still lists its own edit.
-    fn claim_change(&self, cwd: &Path, rel: &str) -> bool {
-        let mut claims = self.shared.local_change_claims.lock();
-        claims.entry((cwd.to_path_buf(), rel.to_owned())).or_insert_with(|| self.id.clone()).as_str() == self.id
-    }
-
-    /// The files the turn's own tool calls reported (diff paths and locations), relative to
-    /// the checkout at `cwd`: when an agent reports them, attribute exactly those, and fall
-    /// back to the whole-checkout diff only when the turn reported none.
-    fn reported_turn_files(&self, cwd: &Path) -> Vec<String> {
-        let s = self.state.lock();
-        let entries = &s.history.conversation.main.entries;
-        let Some(index) = turn_starts(entries).last().copied() else { return Vec::new() };
-        let mut reported = BTreeSet::new();
-        for entry in &entries[index..] {
-            let AgentEntry::Tool { locations, diffs, status, .. } = entry else { continue };
-            if *status == AgentToolStatus::Failed {
-                continue;
-            }
-            let paths = diffs.iter().map(|d| d.path.0.clone()).chain(locations.iter().map(|p| p.0.clone()));
-            for path in paths {
-                if let Ok(rel) = worktree::rel_in(cwd, &cwd.join(path)) {
-                    reported.insert(rel);
+    async fn prune_sibling_turn_previews(
+        self: &Arc<Self>,
+        index: usize,
+        cwd: &Path,
+        previous: &[PathBuf],
+        my_start_seq: u64,
+        epoch: u64,
+    ) {
+        let task = self.clone();
+        let cwd = cwd.to_path_buf();
+        let previous = previous.to_vec();
+        let excluded = read_changes(&self.shared, cwd.clone(), move |wc| {
+            let base_root = wc.map(|w| w.root().to_path_buf()).unwrap_or_else(|| worktree::baseline_root(&cwd));
+            let (canon_base, claim_root) = canonical_claim_root(&base_root);
+            let self_activity = task.turn_tool_activity(&cwd, &canon_base, &claim_root);
+            let sibling = task.sibling_activity(&cwd, &canon_base, &claim_root, my_start_seq, true);
+            let dropped: HashSet<PathBuf> = previous
+                .into_iter()
+                .filter(|path| {
+                    let abs = worktree::normalize_lexical(&cwd.join(path));
+                    let Ok(rel) = worktree::rel_in(&canon_base, &abs) else { return false };
+                    !keeps_live_local_file(&claim_root, &rel, &self_activity, &sibling)
+                })
+                .collect();
+            Ok(dropped)
+        })
+        .await;
+        if let Ok(dropped) = excluded
+            && !dropped.is_empty()
+        {
+            let mut s = self.state.lock();
+            if !self.shared.shut_down_since(epoch)
+                && let Some(AgentEntry::User { turn_diffs, .. }) = s.history.conversation.main.entries.get_mut(index)
+            {
+                let before_len = turn_diffs.len();
+                turn_diffs.retain(|d| !dropped.contains(&d.path.0));
+                if turn_diffs.len() != before_len {
+                    drop(s);
+                    self.mark_dirty([(None, index)]);
                 }
             }
         }
-        reported.into_iter().collect()
+    }
+
+    fn finish_turn_seq(&self, s: &mut TaskState) {
+        if s.turn_end_seq.is_none() {
+            s.turn_end_seq = Some(self.shared.next_turn_seq());
+        }
+    }
+
+    fn turn_tool_activity(&self, cwd: &Path, canon_base: &Path, claim_root: &Path) -> TurnToolActivity {
+        let s = self.state.lock();
+        collect_turn_tool_activity(&s.history.conversation, cwd, canon_base, claim_root)
+    }
+
+    fn filter_live_local_changes(
+        &self,
+        cwd: &Path,
+        wc: Option<&dyn ide_vcs::Backend>,
+        my_start_seq: u64,
+        raw: &BTreeSet<String>,
+    ) -> BTreeSet<String> {
+        let base_root = wc.map(|w| w.root().to_path_buf()).unwrap_or_else(|| worktree::baseline_root(cwd));
+        let (canon_base, claim_root) = canonical_claim_root(&base_root);
+        let self_activity = self.turn_tool_activity(cwd, &canon_base, &claim_root);
+        let sibling = self.sibling_activity(cwd, &canon_base, &claim_root, my_start_seq, true);
+        attribute_live_turn_changes(raw, &claim_root, &self_activity, &sibling)
+    }
+
+    fn has_overlapping_local_sibling(&self, my_start_seq: u64) -> bool {
+        let Some(tasks_map) = self.shared.all_tasks.get().and_then(Weak::upgrade) else { return false };
+        let siblings: Vec<Arc<Task>> = tasks_map.read().values().filter(|t| t.id != self.id).cloned().collect();
+        siblings.into_iter().any(|other| overlaps_local_turn(&other.state.lock(), my_start_seq))
+    }
+
+    fn sibling_activity(
+        &self,
+        my_cwd: &Path,
+        canon_base: &Path,
+        claim_root: &Path,
+        my_start_seq: u64,
+        include_claims: bool,
+    ) -> SiblingCheckoutActivity {
+        let mut out = SiblingCheckoutActivity::default();
+        // A save is another writer's report. An explicit agent edit still counts, but a
+        // command running at the same time cannot claim this path from a checkout diff.
+        if let Some(writes) = self.shared.local_ide_writes.lock().get(&my_start_seq) {
+            out.ide_writes.clone_from(writes);
+        }
+        if let Some(tasks_map) = self.shared.all_tasks.get().and_then(Weak::upgrade) {
+            let siblings: Vec<Arc<Task>> = tasks_map.read().values().filter(|t| t.id != self.id).cloned().collect();
+            for other in siblings {
+                let (other_cwd, other_running, other_activity) = {
+                    let s = other.state.lock();
+                    if !overlaps_local_turn(&s, my_start_seq) {
+                        continue;
+                    }
+                    let other_cwd = s.task.cwd.0.clone();
+                    let running = s.task.status != AgentStatus::Archived
+                        && (s.turn_end_seq.is_none() || has_active_subagent(&s.history.conversation));
+                    let activity =
+                        collect_turn_tool_activity(&s.history.conversation, &other_cwd, canon_base, claim_root);
+                    (other_cwd, running, activity)
+                };
+                out.reported_keys.extend(other_activity.reported_keys);
+                // Finished siblings already recorded their claims; only live ones can still have
+                // unreported writes without claims.
+                if other_running && other_activity.has_unreported_writer {
+                    let same_checkout = if other_cwd == my_cwd {
+                        true
+                    } else {
+                        let (_, other_root) = canonical_claim_root(&other_cwd);
+                        other_root.starts_with(claim_root) || claim_root.starts_with(&other_root)
+                    };
+                    if same_checkout {
+                        out.has_unreported_writer = true;
+                    }
+                }
+            }
+        }
+        if include_claims {
+            let claims = self.shared.local_change_claims.lock();
+            for (path, claim) in claims.iter() {
+                if claim.task != self.id && claim.seq > my_start_seq && path.starts_with(claim_root) {
+                    out.claimed_keys.insert(path.clone());
+                }
+            }
+        }
+        out
+    }
+
+    fn attribute_recorded_turn_changes(
+        &self,
+        cwd: &Path,
+        base_root: &Path,
+        my_start_seq: u64,
+        end_seq: u64,
+        in_worktree: &[String],
+        all: &BTreeSet<String>,
+    ) -> (Vec<String>, BTreeSet<String>, Vec<String>) {
+        let (canon_base, claim_root) = canonical_claim_root(base_root);
+        let self_activity = self.turn_tool_activity(cwd, &canon_base, &claim_root);
+        let sibling = self.sibling_activity(cwd, &canon_base, &claim_root, my_start_seq, false);
+        let in_worktree_set: HashSet<&str> = in_worktree.iter().map(String::as_str).collect();
+        let mut touched_add = Vec::new();
+        let mut ide_saves = Vec::new();
+        let mut attributed_all = BTreeSet::new();
+
+        let mut claims = self.shared.local_change_claims.lock();
+        let may_unreported = self_activity.may_attribute_unreported(sibling.has_unreported_writer);
+        for rel in all {
+            let key = claim_file_key(&claim_root, rel);
+            if sibling.ide_writes.contains(&key) {
+                ide_saves.push(rel.clone());
+                // Explicit edits still appear in Changes, but bulk rollback must keep the user's part.
+                if !self_activity.reported_keys.contains(&key) {
+                    continue;
+                }
+            }
+            let keep = self_activity.reported_keys.contains(&key)
+                || (may_unreported
+                    && !sibling.reported_keys.contains(&key)
+                    && !claims.get(&key).is_some_and(|c| c.task != self.id && c.seq > my_start_seq));
+            if !keep {
+                continue;
+            }
+            claims.insert(key, LocalChangeClaim { task: self.id.clone(), seq: end_seq });
+            attributed_all.insert(rel.clone());
+            if in_worktree_set.contains(rel.as_str()) {
+                touched_add.push(rel.clone());
+            }
+        }
+        (touched_add, attributed_all, ide_saves)
     }
 
     /// Records the files that changed in the checkout while the turn ran: the turn's, and in
     /// the project's own checkout also the task's.
     async fn record_turn_changes(self: &Arc<Self>, epoch: u64) {
-        let (cwd, turn, dir) = self.last_turn();
-        let Some(turn) = turn else { return };
-        let start = turn.clone();
-        // The files this turn's tool calls reported: they attribute exactly when present.
-        let reported = self.reported_turn_files(&cwd);
-        let (before, handed) = {
-            let s = self.state.lock();
-            (s.before.clone(), s.saved.clone())
+        let (cwd, turn, dir, before, handed, is_local, my_start_seq) = {
+            let mut s = self.state.lock();
+            let current_turn = (s.turn_checkpoint_seq == s.turn_start_seq)
+                .then(|| s.history.turns.last().cloned().flatten())
+                .flatten()
+                .filter(|t| t.changed.is_none());
+            let Some(turn) = current_turn else {
+                self.finish_turn_seq(&mut s);
+                return;
+            };
+            (
+                s.task.cwd.0.clone(),
+                turn,
+                self.turn_dir(),
+                s.before.clone(),
+                s.saved.clone(),
+                s.task.isolation == Isolation::Local,
+                s.turn_start_seq,
+            )
         };
+        let start = turn.clone();
+        let summary_dir = dir.clone();
         let kept_in = format!("{}.before", self.id);
         let into = self.shared.paths.store_dir.join(&kept_in);
         // A fork reads its source's copies until it has some of its own to add.
@@ -7128,9 +8712,11 @@ impl Task {
         let forked = handed.is_some();
         let checkout_cwd = cwd.clone();
         let read = checkout(&self.shared, cwd.clone(), move |wc| {
+            let base_root =
+                wc.map(|w| w.root().to_path_buf()).unwrap_or_else(|| worktree::baseline_root(&checkout_cwd));
             let Some(wc) = wc else {
                 let (in_worktree, all) = worktree::changed_in_turn(&checkout_cwd, &start)?;
-                return Ok((in_worktree, all, Vec::new()));
+                return Ok((base_root, in_worktree, all, Vec::new()));
             };
             let (in_worktree, all) = backend_changes::changed_in_turn(wc, &start)?;
             let kept = match &handed {
@@ -7143,32 +8729,66 @@ impl Task {
                 tracing::warn!("keeping the files as an agent task found them: {e}");
                 backend_changes::unread().into_iter().collect()
             });
-            Ok((in_worktree, all, kept))
+            Ok((base_root, in_worktree, all, kept))
         });
-        let Ok((in_worktree, all, kept)) = read.await else { return };
+        let Ok((base_root, in_worktree, all, kept)) = read.await else {
+            self.finish_turn_seq(&mut self.state.lock());
+            return;
+        };
+        if self.shared.shut_down_since(epoch) {
+            return;
+        }
+        let end_seq = self.shared.next_turn_seq();
+        let (touched_add, attributed_all, ide_saves) = if is_local {
+            self.attribute_recorded_turn_changes(&cwd, &base_root, my_start_seq, end_seq, &in_worktree, &all)
+        } else {
+            (in_worktree.clone(), all, Vec::new())
+        };
+        // Mark the turn finished before the summary diff so later turns don't overlap it.
         {
             let mut s = self.state.lock();
             if self.shared.shut_down_since(epoch) {
                 return;
             }
-            if !in_worktree.is_empty()
+            s.turn_end_seq = Some(end_seq);
+        }
+        let summary = if attributed_all.is_empty() {
+            None
+        } else {
+            vcs(&self.shared, {
+                let cwd = self.state.lock().task.cwd.0.clone();
+                let start = turn.clone();
+                let changed = attributed_all.clone();
+                let dir = summary_dir.clone();
+                move || worktree::turn_changes(&cwd, &start, &dir, &changed)
+            })
+            .await
+            .map_err(|e| {
+                tracing::warn!("summarizing what turn of agent task {} changed: {e}", self.id);
+                e
+            })
+            .ok()
+            .and_then(|changes| {
+                (!changes.is_empty()).then(|| AgentTurnSummary {
+                    files: changes.len() as u32,
+                    added: changes.iter().map(|c| c.added).sum(),
+                    removed: changes.iter().map(|c| c.removed).sum(),
+                })
+            })
+        };
+        {
+            let mut s = self.state.lock();
+            if self.shared.shut_down_since(epoch) {
+                return;
+            }
+            sync_claude_worktree_paths(&mut s);
+            let turn_count = s.history.turns.len();
+            s.ide_saves.extend(ide_saves.into_iter().map(|rel| (rel, turn_count)));
+            if !touched_add.is_empty()
                 && let Some(touched) = &s.touched
             {
                 let mut touched = (**touched).clone();
-                if reported.is_empty() {
-                    // Two turns ran together and the tools reported nothing: the file stays
-                    // with whichever task's turn changed it first, so neither lists the
-                    // other's work.
-                    for rel in in_worktree {
-                        if self.claim_change(&cwd, &rel) {
-                            touched.insert(rel);
-                        }
-                    }
-                } else {
-                    // The turn's own tool calls reported these files: attribute exactly them,
-                    // so a file another task's earlier turn claimed still counts as ours.
-                    touched.extend(reported);
-                }
+                touched.extend(touched_add);
                 s.touched = Some(Arc::new(touched));
             }
             if !kept.is_empty() {
@@ -7180,7 +8800,26 @@ impl Task {
                 s.before = Arc::new(before);
             }
             if let Some(last) = s.history.turns.last_mut() {
-                *last = Some(Arc::new(worktree::TurnStart { changed: Some(all), ..(*turn).clone() }));
+                *last = Some(Arc::new(worktree::TurnStart { changed: Some(attributed_all), ..(*turn).clone() }));
+            }
+            // The turn's message owns its summary: it started the turn, so it ends it.
+            let changed = s
+                .history
+                .conversation
+                .main
+                .entries
+                .iter()
+                .rposition(|e| matches!(e, AgentEntry::User { steered: false, turn_summary: None, .. }))
+                .map(|i| {
+                    if let AgentEntry::User { turn_summary, .. } = &mut s.history.conversation.main.entries[i] {
+                        *turn_summary = summary;
+                    }
+                    (None, i)
+                });
+            if let Some((session, index)) = changed {
+                drop(s);
+                self.mark_dirty([(session, index)]);
+                return;
             }
         }
         self.persist_soon_for_epoch(epoch);
@@ -7245,6 +8884,11 @@ impl Task {
             let background = shown_background(&tasks, &state.task.background);
             let shown = background != *state.task.background;
             *state.task.background = background;
+            for task in &tasks {
+                if let (Some(id), Some(path)) = (task["task_id"].as_str(), task[OUTPUT_PATH].as_str()) {
+                    state.background_outputs.insert(id.to_owned(), path.into());
+                }
+            }
             state.background_tasks = tasks;
             if emptied {
                 // Void a release scheduled while the tasks still ran: it would stop the
@@ -7254,6 +8898,7 @@ impl Task {
             (emptied, shown)
         };
         if shown {
+            self.review_background();
             self.emit_task();
         }
         emptied
@@ -7262,6 +8907,7 @@ impl Task {
     fn clear_shown_background(&self) {
         let cleared = !std::mem::take(&mut self.state.lock().task.background).is_empty();
         if cleared {
+            self.review_background();
             self.emit_task();
         }
     }
@@ -7289,6 +8935,9 @@ impl Task {
                 s.busy = true;
                 s.idle_since = None;
                 s.active_scheduled_turn = None;
+                s.bump_context_usage_epoch();
+                s.turn_start_seq = self.shared.next_turn_seq();
+                s.turn_end_seq = None;
                 s.change_status(AgentStatus::Running, None);
             }
             self.persist_for_epoch(epoch);
@@ -7305,6 +8954,7 @@ impl Task {
                 return;
             }
             if s.task.status == AgentStatus::Archived {
+                self.finish_turn_seq(&mut s);
                 s.busy = false;
                 return;
             }
@@ -7312,6 +8962,7 @@ impl Task {
             self.cancel_pending.store(false, Ordering::Release);
             self.send_now.store(false, Ordering::Release);
             let dirty = self.end_turn(&mut s, Some(now_ms()));
+            self.finish_turn_seq(&mut s);
             s.busy = false;
             s.active_scheduled_turn = None;
             let held = s.requeue_steering();
@@ -7335,12 +8986,14 @@ impl Task {
         self.persist_for_epoch(epoch);
         self.emit_task();
         if !stopped && next.is_none() {
-            self.emit_attention(AgentAttentionReason::Finished);
+            self.emit_turn_finished();
         }
         if let Some((prompt, scheduled)) = next {
             let task = self.clone();
             self.shared.runtime.spawn(async move { task.run_scheduled(prompt, scheduled, epoch).await });
         } else {
+            self.state.lock().bump_context_usage_epoch();
+            self.refresh_context_usage(epoch);
             self.release_when_idle();
         }
     }
@@ -7352,34 +9005,60 @@ impl Task {
         self.emit_task();
     }
 
-    /// Like [`Self::set_status`], but drops the update if `shutdown()` ran since `epoch`.
-    fn finish_status_for_epoch(
-        &self,
-        status: AgentStatus,
-        error: Option<String>,
-        mark_unread: bool,
-        epoch: u64,
-    ) -> bool {
+    /// The status of a task without a turn: `Ready`, or while subagents of an agent that reports
+    /// their end still work, `Running` (`NeedsInput` when one asks). `completed` is how the turn
+    /// ended, `None` for the one before. Returns whether that finishes the task.
+    fn rest(&self, s: &mut TaskState, completed: Option<bool>) -> bool {
+        let completed = completed.or(s.waits).unwrap_or(false);
+        let works = s.has_child_sessions();
+        let finished = completed && !works;
+        let unread = s.task.unread || finished;
+        s.waits = works.then_some(completed);
+        let status = match works {
+            false => AgentStatus::Ready,
+            true if self.permissions.lock().is_empty() => AgentStatus::Running,
+            true => AgentStatus::NeedsInput,
+        };
+        s.change_status(status, None);
+        s.task.unread = unread;
+        finished
+    }
+
+    /// Lets the task rest once its turn ended (`completed`: not stopped), or once the subagents
+    /// at work changed (`None`). Returns false when a new turn or `shutdown()` since `epoch` took over.
+    fn finish_turn(self: &Arc<Self>, completed: Option<bool>, epoch: u64) -> bool {
         let mut file = self.file.lock();
         if self.shared.shut_down_since(epoch) {
             return false;
         }
-        {
+        let finished = {
             let mut s = self.state.lock();
             if s.busy {
                 // A new turn already took over after the previous one released the task.
                 return false;
             }
-            s.change_status(status, error);
-            if mark_unread {
-                s.task.unread = true;
-            }
-        }
+            let completed = match (completed, s.task.status, s.has_child_sessions()) {
+                // Stop ended the subagents since the turn released the task.
+                (Some(completed), ..) => completed && !self.explicit_stop.swap(false, Ordering::AcqRel),
+                (None, AgentStatus::Ready, true) => true,
+                (None, AgentStatus::Running | AgentStatus::NeedsInput, false)
+                    if s.waits.is_some() && self.permissions.lock().is_empty() =>
+                {
+                    s.waits == Some(true)
+                }
+                _ => return true,
+            };
+            self.rest(&mut s, Some(completed))
+        };
         // Saved first: whoever reacts to the status change finds it on disk.
         self.saves_asked.fetch_add(1, Ordering::AcqRel);
         self.save_locked(&mut file);
         drop(file);
         self.emit_task();
+        if finished {
+            self.emit_turn_finished();
+        }
+        self.maybe_spawn_auto_judge(epoch);
         true
     }
 
@@ -7409,6 +9088,22 @@ impl Task {
             event_id: format!("{}:{tag}:{n}", self.id),
             reason,
         });
+    }
+
+    /// A completed turn asks for the user's answer while a question it asked is still open.
+    fn emit_turn_finished(&self) {
+        let open_question = self
+            .state
+            .lock()
+            .history
+            .conversation
+            .main
+            .entries
+            .iter()
+            .rev()
+            .take_while(|entry| !matches!(entry, AgentEntry::User { .. }))
+            .any(|entry| matches!(entry, AgentEntry::Question { chosen: None, .. }));
+        self.emit_attention(if open_question { AgentAttentionReason::Input } else { AgentAttentionReason::Finished });
     }
 
     /// After NeedsInput + optional auto-approve: notify only when the user must still answer.
@@ -7595,8 +9290,9 @@ impl Task {
 
     /// Writes the task file and drops the conversation from memory when the task is idle; it is
     /// read again on its next use. Written here, under the state lock: some changes (`apply_local`)
-    /// wait for the turn's next `persist` and aren't in the file yet.
-    fn unload_history_if_idle(&self) -> bool {
+    /// wait for the turn's next `persist` and aren't in the file yet. `last_access` keeps a
+    /// history that was read since the caller saw that access.
+    fn unload_history_if_idle(&self, last_access: Option<u64>) -> bool {
         let mut file = self.file.lock();
         if file.deleted {
             return false;
@@ -7607,6 +9303,7 @@ impl Task {
         }
         let mut s = self.state.lock();
         if !s.history.is_loaded()
+            || last_access.is_some_and(|access| access != self.history_access.load(Ordering::Relaxed))
             || s.history.unreadable
             || s.ephemeral
             || s.busy
@@ -7619,9 +9316,11 @@ impl Task {
         }
         let asked = self.saves_asked.fetch_add(1, Ordering::AcqRel) + 1;
         let path = self.shared.paths.store_dir.join(format!("{}.json", self.id));
-        if let Err(e) =
-            serde_json::to_vec(&task_file(&s)).map_err(|e| e.to_string()).and_then(|b| write_file(&path, &b))
-        {
+        // Most conversations were only read: a file that has it all is not written again.
+        let written = serde_json::to_vec(&task_file(&s)).map_err(|e| e.to_string()).and_then(|bytes| {
+            if std::fs::read(&path).is_ok_and(|saved| saved == bytes) { Ok(()) } else { write_file(&path, &bytes) }
+        });
+        if let Err(e) = written {
             tracing::warn!("saving agent task {}: {e}", self.id);
             return false;
         }
@@ -7647,6 +9346,8 @@ impl Task {
                 s.requeue_steering();
                 s.busy = false;
                 s.autonomous = AutonomousTurn::Idle;
+                self.finish_turn_seq(&mut s);
+                let mut pushed_unsent = false;
                 if let Some(unsent) = s.pending_prompt.take()
                     && !archived
                 {
@@ -7667,7 +9368,18 @@ impl Task {
                         retry_attempt: None,
                         turn_tokens: None,
                         turn_diffs: Vec::new(),
+                        turn_summary: None,
                     });
+                    pushed_unsent = true;
+                }
+                if s.history.is_loaded()
+                    && (pushed_unsent
+                        || (in_flight
+                            && !self.prompt_sent.load(Ordering::Acquire)
+                            && running_turn(&s.history.conversation.main.entries).is_some()))
+                    && let Some(turn_idx) = turn_starts(&s.history.conversation.main.entries).len().checked_sub(1)
+                {
+                    s.history.unsent_turns.insert(turn_idx as u32);
                 }
                 if in_flight {
                     let approval_mode = config::approval_fingerprint(&s.task.config);
@@ -7697,6 +9409,7 @@ impl Task {
             self.cancel_pending.store(false, Ordering::Release);
             self.explicit_stop.store(false, Ordering::Release);
             self.send_now.store(false, Ordering::Release);
+            self.prompt_sent.store(false, Ordering::Release);
             self.saves_asked.fetch_add(1, Ordering::AcqRel);
         }
         self.save_locked(&mut file);
@@ -8007,6 +9720,8 @@ impl Task {
     ) {
         self.explicit_stop.store(false, Ordering::Release);
         self.force_resume_now.store(false, Ordering::Release);
+        // Not as soon as the last background task ends: the agent may still report on it.
+        self.recycle_if_pending();
         let mut network_resumes_this_turn: u32 = 0;
         let mut capacity_retries = 0;
         loop {
@@ -8085,6 +9800,16 @@ impl Task {
                 self.state.lock().active_scheduled_turn = None;
                 return;
             }
+            let local_turn = {
+                let mut s = self.state.lock();
+                s.turn_start_seq = self.shared.next_turn_seq();
+                s.turn_end_seq = None;
+                (s.task.isolation == Isolation::Local).then(|| {
+                    let seq = s.turn_start_seq;
+                    self.shared.local_ide_writes.lock().insert(seq, HashSet::new());
+                    LocalTurn { shared: &self.shared, seq }
+                })
+            };
             let mut result = tokio::select! {
                 result = self.turn(&prompt, epoch) => result,
                 () = self.stream_turn_previews(epoch) => unreachable!(),
@@ -8092,11 +9817,24 @@ impl Task {
             if self.shared.shut_down_since(epoch) {
                 return;
             }
+            if !self.prompt_sent.load(Ordering::Acquire) {
+                let mut s = self.state.lock();
+                if let Some(turn_idx) = turn_starts(&s.history.conversation.main.entries).len().checked_sub(1) {
+                    s.history.unsent_turns.insert(turn_idx as u32);
+                    if let Some(Some(turn)) = s.history.turns.get_mut(turn_idx)
+                        && turn.changed.is_none()
+                    {
+                        *turn = Arc::new(worktree::TurnStart { changed: Some(BTreeSet::new()), ..(**turn).clone() });
+                    }
+                }
+            }
             tokio::time::sleep(TURN_GRACE).await;
             if self.shared.shut_down_since(epoch) {
                 return;
             }
+            self.review_turn(false).await;
             self.record_turn_changes(epoch).await;
+            drop(local_turn);
             self.refresh_turn_previews(epoch).await;
             if self.shared.shut_down_since(epoch) {
                 return;
@@ -8125,14 +9863,9 @@ impl Task {
                     return;
                 }
             }
-            let explicit_stop = self.explicit_stop.swap(false, Ordering::AcqRel);
-            if explicit_stop && result.is_err() {
-                result = Ok("cancelled".into());
-            }
-            self.cancel_pending.store(false, Ordering::Release);
             if let Err(ref failure) = result
                 && failure.network
-                && !explicit_stop
+                && !self.explicit_stop.load(Ordering::Acquire)
             {
                 let window_mins = self.effective_recovery_window_mins();
                 if window_mins == 0 {
@@ -8141,7 +9874,7 @@ impl Task {
                 }
                 if network_resumes_this_turn < MAX_NETWORK_RESUMES_PER_TURN {
                     // Kill any broken child session before waiting for network to return.
-                    if let Some(live) = self.live.lock().take() {
+                    if let Some(live) = self.take_live() {
                         live.peer.kill();
                         self.cancel_permissions();
                     }
@@ -8171,9 +9904,27 @@ impl Task {
                     }
                 }
             }
-            let send_now = self.send_now.swap(false, Ordering::AcqRel);
-            let (changed, next, archived) = {
+            let (changed, next, archived, turn_at_end, ctx_epoch_at_end, had_background) = {
                 let mut s = self.state.lock();
+                // An agent can return end_turn when Stop cancels a permission request.
+                // Take the stop under the same lock as the decision to send the next message.
+                let explicit_stop = self.explicit_stop.swap(false, Ordering::AcqRel);
+                if explicit_stop {
+                    result = Ok("cancelled".into());
+                }
+                let cancelled = self.cancel_pending.swap(false, Ordering::AcqRel);
+                let send_now = self.send_now.swap(false, Ordering::AcqRel);
+                // A Stop before the turn began is known only from its cancel.
+                let mut stopped = explicit_stop || cancelled && !send_now;
+                while s.has_child_sessions() && (stopped || self.explicit_stop.swap(false, Ordering::AcqRel)) {
+                    drop(s);
+                    stopped = false;
+                    self.cancel_pending.store(false, Ordering::Release);
+                    if self.end_subagents(true) {
+                        result = Ok("cancelled".into());
+                    }
+                    s = self.state.lock();
+                }
                 if self.shared.shut_down_since(epoch) {
                     return;
                 }
@@ -8183,6 +9934,9 @@ impl Task {
                     if result.is_ok() && s.task.status != AgentStatus::Archived {
                         s.autonomous = AutonomousTurn::Running;
                         s.active_scheduled_turn = None;
+                        s.bump_context_usage_epoch();
+                        s.turn_start_seq = self.shared.next_turn_seq();
+                        s.turn_end_seq = None;
                         if explicit_stop {
                             self.explicit_stop.store(true, Ordering::Release);
                         }
@@ -8191,6 +9945,7 @@ impl Task {
                     s.autonomous = AutonomousTurn::Idle;
                 }
                 let changed = self.end_turn(&mut s, Some(now_ms()));
+                self.finish_turn_seq(&mut s);
                 let archived = s.task.status == AgentStatus::Archived;
                 let held = s.requeue_steering();
                 let go_on = !archived
@@ -8200,11 +9955,14 @@ impl Task {
                         Err(_) => false,
                     };
                 let next = (go_on && !s.task.queue.is_empty()).then(|| s.task.queue.remove(0));
+                let (turn_at_end, ctx_epoch_at_end) = (self.turns.load(Ordering::Acquire), s.context_usage_epoch);
+                // Read before the task is free: they can end while the turn is being saved.
+                let had_background = !s.background_tasks.is_empty();
                 if next.is_none() {
                     s.busy = false;
                     s.active_scheduled_turn = None;
                 }
-                (changed, next, archived)
+                (changed, next, archived, turn_at_end, ctx_epoch_at_end, had_background)
             };
             self.mark_dirty(changed);
             if archived {
@@ -8240,22 +9998,46 @@ impl Task {
                     recovery = None;
                 }
                 (None, Ok(stop)) => {
-                    let completed = stop != "cancelled";
-                    if !self.finish_status_for_epoch(AgentStatus::Ready, None, completed, epoch) {
+                    if !self.finish_turn(Some(stop != "cancelled"), epoch) {
                         return;
                     }
-                    if completed {
-                        self.emit_attention(AgentAttentionReason::Finished);
+                    self.mark_context_usage_stale();
+                    // With background work the recycle waits for the next turn: a report may still come.
+                    if !had_background && self.has_pending_recycle() {
+                        let candidate = self
+                            .live
+                            .lock()
+                            .clone()
+                            .filter(|l| l.resumable && l.capabilities.context_usage && !l.peer.is_closed());
+                        if let Some(candidate) = candidate {
+                            self.capture_context_usage(&candidate, epoch).await;
+                            if self.shared.shut_down_since(epoch) {
+                                return;
+                            }
+                            if self.recycle_if_still_idle(turn_at_end, ctx_epoch_at_end, &candidate.session) {
+                                return;
+                            }
+                            // Another turn or busy operation took over during capture; it owns
+                            // recycling and idle release from here.
+                            if self.turns.load(Ordering::Acquire) != turn_at_end || self.state.lock().busy {
+                                return;
+                            }
+                            // A live config switch or rollback already scheduled its replacement
+                            // capture; keep the live session up and ensure idle release is armed.
+                            if self.state.lock().context_usage_epoch != ctx_epoch_at_end {
+                                return self.release_when_idle();
+                            }
+                        } else {
+                            let is_resumable = self.live.lock().as_ref().is_some_and(|l| l.resumable);
+                            if !is_resumable {
+                                self.refresh_context_usage(epoch);
+                            }
+                            if self.recycle_if_pending() {
+                                return;
+                            }
+                        }
                     }
-                    self.maybe_spawn_auto_judge(epoch);
-                    if (self.mcp_reload_pending.swap(false, Ordering::AcqRel)
-                        || self.skills_reload_pending.swap(false, Ordering::AcqRel)
-                        || self.memory_reload_pending.swap(false, Ordering::AcqRel))
-                        && self.state.lock().background_tasks.is_empty()
-                    {
-                        self.recycle_resumable_session();
-                        return;
-                    }
+                    self.refresh_context_usage(epoch);
                     return self.release_when_idle();
                 }
                 (None, Err(failure)) => return self.fail(failure, epoch),
@@ -8370,7 +10152,7 @@ impl Task {
         }
         let s = self.state.lock();
         match s.history.conversation.main.entries.last() {
-            Some(AgentEntry::Agent { text }) => cursor_error_line(text).map(str::to_owned),
+            Some(AgentEntry::Agent { text, .. }) => cursor_error_line(text).map(str::to_owned),
             _ => None,
         }
     }
@@ -8413,7 +10195,7 @@ impl Task {
     fn settle_interrupted(self: &Arc<Self>, reason: InterruptionReason, epoch: u64) {
         self.cancel_permissions();
         if reason == InterruptionReason::NetworkTimeout
-            && let Some(live) = self.live.lock().take()
+            && let Some(live) = self.take_live()
         {
             live.peer.kill();
         }
@@ -8425,8 +10207,14 @@ impl Task {
             let mut s = self.state.lock();
             let now = now_ms();
             let dirty = s.history.conversation.settle(now);
+            self.finish_turn_seq(&mut s);
             let approval_mode = config::approval_fingerprint(&s.task.config);
             s.requeue_steering();
+            // Meant for this turn: left set, the next message would be taken for a stopped one.
+            self.explicit_stop.store(false, Ordering::Release);
+            self.cancel_pending.store(false, Ordering::Release);
+            self.send_now.store(false, Ordering::Release);
+            self.prompt_sent.store(false, Ordering::Release);
             s.busy = false;
             s.autonomous = AutonomousTurn::Idle;
             s.active_scheduled_turn = None;
@@ -8456,6 +10244,62 @@ impl Task {
         }
     }
 
+    /// Whether a settings change queued a recycle that can proceed now.
+    fn has_pending_recycle(&self) -> bool {
+        let pending = [&self.mcp_reload_pending, &self.skills_reload_pending, &self.memory_reload_pending];
+        pending.iter().any(|p| p.load(Ordering::Acquire))
+            && self.state.lock().background_tasks.is_empty()
+            && self.permissions.lock().is_empty()
+    }
+
+    /// Recycles the session for a settings change that came while the agent worked, unless
+    /// something of it still does.
+    fn recycle_if_pending(&self) -> bool {
+        let recycle = self.has_pending_recycle();
+        if recycle {
+            self.recycle_resumable_session();
+        }
+        recycle
+    }
+
+    /// Recycles `expected_session` only if no new turn, autonomous wake, rollback, archive, or
+    /// live config switch took over while an async pre-recycle snapshot awaited on the session.
+    fn recycle_if_still_idle(&self, expected_turn: u64, expected_ctx_epoch: u64, expected_session: &str) -> bool {
+        let pending = [&self.mcp_reload_pending, &self.skills_reload_pending, &self.memory_reload_pending];
+        let live = {
+            let mut live = self.live.lock();
+            let mut s = self.state.lock();
+            if s.busy
+                || s.task.status == AgentStatus::Archived
+                || s.autonomous != AutonomousTurn::Idle
+                || self.turns.load(Ordering::Acquire) != expected_turn
+                || s.context_usage_epoch != expected_ctx_epoch
+                || !s.background_tasks.is_empty()
+                || !self.permissions.lock().is_empty()
+                || !pending.iter().any(|p| p.load(Ordering::Acquire))
+            {
+                return false;
+            }
+            let matching =
+                live.as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed() && l.session == expected_session);
+            if !matching {
+                return false;
+            }
+            for flag in pending {
+                flag.store(false, Ordering::Release);
+            }
+            s.idle_since = None;
+            live.take()
+        };
+        if let Some(live) = live {
+            tracing::debug!("agent task {}: recycling idle resumable session", self.id);
+            live.peer.kill();
+            self.cancel_permissions();
+            self.clear_shown_background();
+        }
+        true
+    }
+
     /// Drops an idle resumable live session so the next turn reloads it.
     fn recycle_resumable_session(&self) {
         self.mcp_reload_pending.store(false, Ordering::Release);
@@ -8474,7 +10318,7 @@ impl Task {
         }
     }
 
-    async fn switch_discovered_model(&self, target: AgentConfigOption, value: String) -> IdeResult<()> {
+    async fn switch_discovered_model(self: &Arc<Self>, target: AgentConfigOption, value: String) -> IdeResult<()> {
         let provider = self.state.lock().task.provider.clone();
         let candidate =
             self.shared.paths.catalogs.selectable_model(&self.shared, &provider, &value).ok_or_else(|| {
@@ -8515,7 +10359,7 @@ impl Task {
         let model_choice = selection.generation;
         // A prompt starting during the switch must not grab the peer we're about to recycle.
         let connecting = self.connecting.lock().await;
-        {
+        let previous_model = {
             let s = self.state.lock();
             if s.model_choice != model_choice {
                 return Ok(());
@@ -8523,7 +10367,8 @@ impl Task {
             if s.task.status == AgentStatus::Archived {
                 return Err(IdeError::invalid("the task is archived"));
             }
-        }
+            s.task.model.clone()
+        };
         let live = self.live.lock().clone();
         let result = if let Some(live) = live.as_ref().filter(|l| !l.peer.is_closed()) {
             let (method, mut params) = config::set_request(&target, &value);
@@ -8542,7 +10387,7 @@ impl Task {
 
         let refused = match result {
             Ok(Some(reply)) => {
-                let (config, model) = {
+                let (config, model, model_changed) = {
                     let mut s = self.state.lock();
                     if s.model_choice != model_choice {
                         return Ok(());
@@ -8566,17 +10411,25 @@ impl Task {
                         model.values.push(candidate);
                     }
                     model.current = Some(value.clone());
+                    let model_changed = previous_model.as_deref() != Some(value.as_str());
                     s.task.model = Some(value.clone());
                     sync_usage_context_size(&mut s.task);
+                    if model_changed {
+                        s.bump_context_usage_epoch();
+                    }
                     s.pending_model = None;
                     s.wanted.retain(|c| c.id != target.id);
                     s.wanted.push(AgentConfigChoice { id: target.id, value });
                     let model = s.task.model.clone().filter(|_| s.task.config.iter().any(config::is_per_model_option));
-                    (s.task.config.clone(), model)
+                    (s.task.config.clone(), model, model_changed)
                 };
                 self.shared.remember(&provider, Some(&config), None, model.as_deref());
                 self.persist();
                 self.emit_task();
+                if model_changed {
+                    let epoch = self.shared.shutdown_epoch();
+                    self.refresh_context_usage(epoch);
+                }
                 return Ok(());
             }
             refused => refused,
@@ -8660,6 +10513,7 @@ impl Task {
             s.pending_model = None;
             s.needs_handoff = !s.history.conversation.main.entries.is_empty();
             s.task.usage = None;
+            s.invalidate_context_usage();
             s.task.updated_ms = now_ms();
             s.history.conversation.archive_session()
         };
@@ -8774,35 +10628,191 @@ impl Task {
                     return;
                 }
             }
-            let live = {
-                let mut live = task.live.lock();
-                let mut state = task.state.lock();
-                if is_stale()
-                    || state.busy
-                    || state.task.status == AgentStatus::Archived
-                    || !state.background_tasks.is_empty()
-                    || !task.permissions.lock().is_empty()
-                {
-                    None
-                } else if live.as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed()) {
-                    state.idle_since = None;
-                    live.take()
-                } else {
-                    None
-                }
-            };
-            if let Some(live) = live {
-                tracing::debug!("agent task {}: idle, stopping the agent until the next message", task.id);
-                close_live(live).await;
-                task.clear_shown_background();
-                let task = task.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    if task.unload_history_if_idle() {
-                        ide_core::memory::release_free_pages_soon();
-                    }
-                })
-                .await;
+            task.stop_idle_agent(shutdown, is_stale).await;
+        });
+    }
+
+    /// Stops the process of an idle agent that reloads its session with the next message.
+    async fn stop_idle_agent(self: &Arc<Self>, shutdown: u64, is_stale: impl Fn() -> bool) {
+        let candidate = {
+            let live = self.live.lock();
+            let state = self.state.lock();
+            if is_stale()
+                || state.busy
+                || state.task.status == AgentStatus::Archived
+                || !state.background_tasks.is_empty()
+                || !self.permissions.lock().is_empty()
+            {
+                None
+            } else {
+                live.as_ref()
+                    .filter(|l| l.resumable && !l.peer.is_closed())
+                    .cloned()
+                    .map(|l| (l, state.context_usage_epoch))
             }
+        };
+        let Some((candidate, candidate_ctx_epoch)) = candidate else { return };
+        // Capture while `self.live` is still published so concurrent shutdown/delete/eviction/prompt
+        // still see and own the live process.
+        if candidate.capabilities.context_usage {
+            self.capture_context_usage(&candidate, shutdown).await;
+        }
+        let (live, reschedule) = {
+            let mut live = self.live.lock();
+            let mut state = self.state.lock();
+            if is_stale()
+                || state.busy
+                || state.task.status == AgentStatus::Archived
+                || !state.background_tasks.is_empty()
+                || !self.permissions.lock().is_empty()
+            {
+                (None, false)
+            } else if state.context_usage_epoch != candidate_ctx_epoch {
+                // A native rollback or live model/context-tier change happened during capture;
+                // keep the live session up so its replacement refresh can finish, then release on
+                // a fresh idle window.
+                (None, true)
+            } else if live
+                .as_ref()
+                .is_some_and(|l| l.resumable && !l.peer.is_closed() && l.session == candidate.session)
+            {
+                state.idle_since = None;
+                (live.take(), false)
+            } else {
+                (None, false)
+            }
+        };
+        if reschedule {
+            self.release_when_idle();
+            return;
+        }
+        if let Some(live) = live {
+            tracing::debug!("agent task {}: idle, stopping the agent until the next message", self.id);
+            close_live(live).await;
+            self.clear_shown_background();
+            let task = self.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if task.unload_history_if_idle(None) {
+                    ide_core::memory::release_free_pages_soon();
+                }
+            })
+            .await;
+        }
+    }
+
+    fn mark_context_usage_stale(&self) {
+        let mut s = self.state.lock();
+        s.usage_revision = s.usage_revision.wrapping_add(1);
+    }
+
+    fn begin_context_usage_request(&self) -> ContextUsageTicket {
+        let provider_gen = self.provider_generation.load(Ordering::Acquire);
+        let turns_before = self.turns.load(Ordering::Acquire);
+        let mut s = self.state.lock();
+        s.context_usage_request_seq = s.context_usage_request_seq.wrapping_add(1);
+        ContextUsageTicket {
+            provider_gen,
+            turns_before,
+            ctx_epoch: s.context_usage_epoch,
+            usage_rev: s.usage_revision,
+            request_seq: s.context_usage_request_seq,
+        }
+    }
+
+    fn needs_context_usage_snapshot(&self) -> bool {
+        let s = self.state.lock();
+        if s.ephemeral {
+            return false;
+        }
+        let stale = s.context_usage.is_none() || s.context_usage_revision != s.usage_revision;
+        if !stale {
+            return false;
+        }
+        s.task.usage.is_some() || (s.history.is_loaded() && !s.history.conversation.main.entries.is_empty())
+    }
+
+    fn record_context_usage(
+        self: &Arc<Self>,
+        usage: AgentContextUsage,
+        ticket: ContextUsageTicket,
+        session_id: &str,
+        epoch: u64,
+    ) {
+        let (changed, emit_task, can_persist) = {
+            let mut s = self.state.lock();
+            if self.shared.shut_down_since(epoch)
+                || self.provider_generation.load(Ordering::Acquire) != ticket.provider_gen
+                || s.session_id.as_deref() != Some(session_id)
+                || self.turns.load(Ordering::Acquire) != ticket.turns_before
+                || s.context_usage_epoch != ticket.ctx_epoch
+                || ticket.request_seq < s.context_usage_applied_seq
+            {
+                return;
+            }
+            s.context_usage_applied_seq = ticket.request_seq;
+            let same_meter =
+                s.task.usage.as_ref().is_none_or(|u| u.used == usage.total_tokens && u.size == usage.max_tokens);
+            let next_rev = if !s.busy && same_meter { s.usage_revision } else { ticket.usage_rev };
+            s.context_usage_revision = next_rev;
+            let mut emit_task = false;
+            if usage.max_tokens > 0 && (s.task.usage.is_none() || s.usage_revision == ticket.usage_rev) {
+                let prev_cost = s.task.usage.as_ref().and_then(|u| u.cost.clone());
+                let updated = AgentUsage { used: usage.total_tokens, size: usage.max_tokens, cost: prev_cost };
+                if s.task.usage.as_ref() != Some(&updated) {
+                    s.task.usage = Some(updated);
+                    emit_task = true;
+                }
+            }
+            let changed = emit_task || s.context_usage.as_ref() != Some(&usage);
+            s.context_usage = Some(usage);
+            (changed, emit_task, s.history.is_loaded())
+        };
+        if emit_task {
+            self.emit_task();
+        }
+        if changed && can_persist {
+            self.persist_soon_for_epoch(epoch);
+        }
+    }
+
+    async fn capture_context_usage(self: &Arc<Self>, live: &Live, epoch: u64) {
+        if !live.capabilities.context_usage || live.peer.is_closed() || !self.needs_context_usage_snapshot() {
+            return;
+        }
+        let _flight = self.context_usage_flight.lock().await;
+        if live.peer.is_closed() || !self.needs_context_usage_snapshot() || self.shared.shut_down_since(epoch) {
+            return;
+        }
+        let ticket = self.begin_context_usage_request();
+        let request = live.peer.request::<_, AgentContextUsage>(
+            "_openidea/context_usage",
+            json!({ "sessionId": live.session }),
+            None,
+        );
+        match tokio::time::timeout(CONTEXT_USAGE_SNAPSHOT_TIMEOUT, request).await {
+            Ok(Ok(usage)) => {
+                self.record_context_usage(usage, ticket, &live.session, epoch);
+            }
+            Ok(Err(error)) => {
+                tracing::debug!("agent task {}: caching context usage failed: {error}", self.id);
+            }
+            Err(_) => {
+                tracing::debug!("agent task {}: caching context usage timed out", self.id);
+            }
+        }
+    }
+
+    fn refresh_context_usage(self: &Arc<Self>, epoch: u64) {
+        let Some(live) = self.live.lock().clone().filter(|l| l.capabilities.context_usage && !l.peer.is_closed())
+        else {
+            return;
+        };
+        if !self.needs_context_usage_snapshot() || self.shared.shut_down_since(epoch) {
+            return;
+        }
+        let task = self.clone();
+        self.shared.runtime.spawn(async move {
+            task.capture_context_usage(&live, epoch).await;
         });
     }
 
@@ -8815,7 +10825,7 @@ impl Task {
         let gone = self.live.lock().as_ref().is_none_or(|l| l.peer.is_closed());
         // The next message starts the agent again (loading the session): what failed may
         // be fixed outside it meanwhile (signed in, updated, another model chosen).
-        if !gone && let Some(live) = self.live.lock().take() {
+        if !gone && let Some(live) = self.take_live() {
             live.peer.kill();
         }
         let mut file = self.file.lock();
@@ -8824,6 +10834,7 @@ impl Task {
         }
         let dirty = {
             let mut s = self.state.lock();
+            self.finish_turn_seq(&mut s);
             let mut dirty = if gone { s.history.conversation.settle(now_ms()) } else { Vec::new() };
             let i = s
                 .history
@@ -8833,6 +10844,7 @@ impl Task {
             dirty.push((None, i));
             s.task.background.clear();
             s.requeue_steering();
+            self.prompt_sent.store(false, Ordering::Release);
             s.busy = false;
             s.autonomous = AutonomousTurn::Idle;
             s.active_scheduled_turn = None;
@@ -8922,6 +10934,22 @@ impl Task {
         });
     }
 
+    /// Whether this task's live session supports mid-turn steering for `prompt` (matching when
+    /// the composer presents the action as "Steer" rather than "Send now").
+    fn can_steer_prompt(&self, s: &TaskState, prompt: &AgentPrompt) -> bool {
+        if prompt.swarm
+            || !prompt.target_config.is_empty()
+            || prompt.target_provider.as_ref().is_some_and(|target| target != &s.task.provider)
+            || s.task.status != AgentStatus::Running
+        {
+            return false;
+        }
+        let Some(live) = self.live.lock().clone().filter(|l| l.capabilities.steer && !l.peer.is_closed()) else {
+            return false;
+        };
+        (prompt.images.is_empty() || live.capabilities.images) && steer_method(&live.init).is_some()
+    }
+
     /// Adds `prompt` to the running turn when the agent takes that; gives it back otherwise.
     /// `now` asks the agent to take it at once instead of at its next step. An agent that
     /// says the message waits for it keeps it in `steering` until it reports taking it.
@@ -8937,9 +10965,10 @@ impl Task {
         let cursor = self.shared.base_id(&provider) == "cursor";
         let running = {
             let s = self.state.lock();
+            let turn_active = self.prompt_sent.load(Ordering::Acquire) || s.autonomous == AutonomousTurn::Running;
             // During Cursor backoff the ACP turn has already ended. Send Now must
             // cancel the wait and dispatch the new prompt as a turn of its own.
-            s.busy && s.task.status == AgentStatus::Running && !(cursor && s.task.retry.is_some())
+            s.busy && s.task.status == AgentStatus::Running && turn_active && !(cursor && s.task.retry.is_some())
         };
         let Some((live, method)) = live
             .filter(|l| running && (prompt.images.is_empty() || l.capabilities.images))
@@ -9075,6 +11104,7 @@ impl Task {
             retry_attempt: None,
             turn_tokens: None,
             turn_diffs: Vec::new(),
+            turn_summary: None,
         });
     }
 
@@ -9106,7 +11136,12 @@ impl Task {
         }
         let i = {
             let mut s = self.state.lock();
+            self.prompt_sent.store(false, Ordering::Release);
             s.pending_prompt = None;
+            s.waits = None;
+            // Once continued locally the task no longer represents a pure import. Persist
+            // this even when history is later unloaded and the list has only task metadata.
+            s.task.imported = false;
             let i = s.history.conversation.main.push(AgentEntry::User {
                 text: prompt.text.clone(),
                 attachments,
@@ -9118,6 +11153,7 @@ impl Task {
                 retry_attempt,
                 turn_tokens: None,
                 turn_diffs: Vec::new(),
+                turn_summary: None,
             });
             s.change_status(if starting { AgentStatus::Starting } else { AgentStatus::Running }, None);
             i
@@ -9137,6 +11173,9 @@ impl Task {
         self.prompt_sent.store(false, Ordering::Release);
         {
             let mut s = self.state.lock();
+            // A new turn measures afresh: the previous turn's samples are not its speed.
+            s.turn_stats.values_mut().for_each(turn_stats::TurnStats::reset);
+            s.task.stats.tokens = None;
             s.task.resets_ms = None;
             s.idle_since = None;
         }
@@ -9171,7 +11210,7 @@ impl Task {
         if self.cancel_pending.load(Ordering::Acquire) {
             return Ok("cancelled".into());
         }
-        self.resume_running(epoch);
+        self.review_turn(true).await;
         if !prompt.images.is_empty() && !live.capabilities.images {
             return Err(Failure::from("This agent can't read images.".to_owned()));
         }
@@ -9203,6 +11242,7 @@ impl Task {
             s.history.conversation.main.seal();
             self.prompt_sent.store(true, Ordering::Release);
         }
+        self.resume_running(epoch);
         let mut result: Result<Value, RpcError> =
             live.peer.request("session/prompt", json!({ "sessionId": live.session, "prompt": content }), None).await;
         if live.driver == provider::Driver::Copilot
@@ -9519,7 +11559,11 @@ impl Task {
     /// A task holding a recorded session but none of its history (an import whose load failed or
     /// was cut short) that is idle and not yet loading it in this run.
     fn awaits_recorded_history(&self) -> bool {
-        if self.recorded_load_started.load(Ordering::Acquire) || !self.adopts_replay() || self.live.lock().is_some() {
+        *self.recorded_load.borrow() == RecordedLoad::NotStarted && self.lacks_recorded_history()
+    }
+
+    fn lacks_recorded_history(&self) -> bool {
+        if !self.adopts_replay() || self.live.lock().is_some() {
             return false;
         }
         let provider = self.state.lock().task.provider.clone();
@@ -9528,22 +11572,87 @@ impl Task {
         !s.busy
             && s.session_id.is_some()
             && s.pending_native_fork.is_none()
-            && RECORDED_SESSION_AGENTS.contains(&base.as_str())
+            // An import from an agent's own list keeps the title it had there.
+            && (RECORDED_SESSION_AGENTS.contains(&base.as_str()) || s.title_renamed)
     }
 
     /// Opens the recorded session in the background, once per run: its replay shows the history
     /// before a first message (#312).
     fn load_recorded_session(self: &Arc<Self>, epoch: u64) {
-        if self.recorded_load_started.swap(true, Ordering::AcqRel) {
+        let started = self.recorded_load.send_if_modified(|load| {
+            let start = *load == RecordedLoad::NotStarted;
+            if start {
+                *load = RecordedLoad::Running;
+            }
+            start
+        });
+        if !started {
             return;
         }
         let task = self.clone();
+        let slots = self.shared.history_loads.clone();
         self.shared.runtime.spawn(async move {
-            match task.ensure_session_for(epoch, OpenFor::History).await {
-                Ok(_) => task.release_when_idle(),
-                Err(e) => tracing::warn!("agent task {}: loading its recorded session failed: {e}", task.id),
-            }
+            // Every load runs an agent process with its MCP servers: a batch of them takes turns.
+            let slot = slots.running.acquire().await;
+            let loaded = task.ensure_session_for(epoch, OpenFor::History).await;
+            let end = match loaded {
+                Ok(_) => {
+                    task.mark_context_usage_stale();
+                    task.refresh_context_usage(epoch);
+                    task.release_when_idle();
+                    // Kept until their release, the processes of a batch would still pile up.
+                    let oldest = {
+                        let mut kept = slots.kept.lock();
+                        kept.push_back((Arc::downgrade(&task), task.turns.load(Ordering::Acquire)));
+                        if kept.len() > MAX_HISTORY_LOADS { kept.pop_front() } else { None }
+                    };
+                    if let Some((oldest, turn)) = oldest
+                        && let Some(oldest) = oldest.upgrade()
+                    {
+                        oldest.stop_idle_agent(epoch, || oldest.turns.load(Ordering::Acquire) != turn).await;
+                    }
+                    RecordedLoad::Done
+                }
+                Err(e) => {
+                    tracing::warn!("agent task {}: loading its recorded session failed: {e}", task.id);
+                    RecordedLoad::Failed(e, std::time::Instant::now())
+                }
+            };
+            drop(slot);
+            task.recorded_load.send_replace(end);
         });
+    }
+
+    /// Loads the history of a task that holds a recorded session without it, or joins the load
+    /// under way, and waits for it up to `wait`. An earlier failure is tried again, but not the one
+    /// that just happened: clearing what it replayed makes the UI read the conversation again.
+    async fn load_missing_history(self: &Arc<Self>, epoch: u64, wait: Duration) -> Result<(), String> {
+        if !self.adopts_replay() {
+            return Ok(());
+        }
+        if self.lacks_recorded_history() {
+            self.recorded_load.send_if_modified(|load| {
+                if matches!(load, RecordedLoad::Failed(_, at) if at.elapsed() >= HISTORY_RETRY_AFTER) {
+                    *load = RecordedLoad::NotStarted;
+                }
+                false
+            });
+            self.load_recorded_session(epoch);
+        }
+        let mut load = self.recorded_load.subscribe();
+        let deadline = tokio::time::Instant::now() + wait;
+        while *load.borrow_and_update() == RecordedLoad::Running {
+            // A message sent meanwhile shows at once.
+            if self.state.lock().busy || tokio::time::Instant::now() >= deadline {
+                return Ok(());
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(200), load.changed()).await;
+        }
+        let end = load.borrow().clone();
+        match end {
+            RecordedLoad::Failed(e, _) if self.lacks_recorded_history() => Err(e),
+            _ => Ok(()),
+        }
     }
 
     async fn ensure_session(self: &Arc<Self>, epoch: u64) -> Result<Live, String> {
@@ -9564,10 +11673,37 @@ impl Task {
         if self.shared.shut_down_since(epoch) {
             return Err("The agent manager shut down.".into());
         }
-        if let Some(live) = self.live.lock().clone()
-            && !live.peer.is_closed()
-        {
-            return Ok(live);
+        if open_for == OpenFor::Refresh {
+            // A closed task's history may still be on disk. Check it before releasing the idle peer.
+            let task = self.clone();
+            let old = tokio::task::spawn_blocking(move || {
+                if task.file.lock().deleted {
+                    return Err(String::from("The task was deleted."));
+                }
+                let mut live = task.live.lock();
+                let s = task.state.lock();
+                s.check_refresh()?;
+                if *task.recorded_load.borrow() == RecordedLoad::Running
+                    || task.start_fresh.load(Ordering::Acquire)
+                    || live.as_ref().is_some_and(|l| !l.resumable)
+                    || !task.permissions.lock().is_empty()
+                {
+                    return Err(String::from("The session is still active or cannot be resumed."));
+                }
+                Ok(live.take())
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            if let Some(old) = old {
+                close_live(old).await;
+            }
+        }
+        let live = self.live.lock().clone();
+        if let Some(live) = live {
+            if !live.peer.is_closed() {
+                return Ok(live);
+            }
+            live.peer.end_children();
         }
         let (provider_id, saved, pending) = {
             let s = self.state.lock();
@@ -9643,8 +11779,12 @@ impl Task {
             }
         }
         {
+            let publication = (open_for == OpenFor::Refresh).then(|| self.file.lock());
             let mut slot = self.live.lock();
-            if self.shared.shut_down_since(epoch) || live.peer.is_closed() {
+            if publication.as_ref().is_some_and(|file| file.deleted)
+                || self.shared.shut_down_since(epoch)
+                || live.peer.is_closed()
+            {
                 drop(slot);
                 *self.connecting_peer.lock() = None;
                 live.peer.kill();
@@ -9861,6 +12001,9 @@ impl Task {
 
         let mut tried_auth = false;
         let mut session = None;
+        if open_for == OpenFor::Refresh && pending_native_fork.is_some() {
+            return Err(SessionOpenError::no_fallback("The session changed while refreshing."));
+        }
         if let Some(fork) = pending_native_fork {
             if !capabilities.fork {
                 return Err(SessionOpenError::no_fallback("the agent can't continue a recorded session"));
@@ -9888,19 +12031,28 @@ impl Task {
             session = Some((id, reply));
         } else {
             let start_fresh = self.start_fresh.load(Ordering::Acquire);
-            if pending_model.is_some() && (saved.is_none() || !can_load || start_fresh) {
+            if (pending_model.is_some() || open_for == OpenFor::Refresh)
+                && (saved.is_none() || !can_load || start_fresh)
+            {
                 return Err(SessionOpenError::no_fallback("The agent does not support resuming this session."));
             }
             if let (Some(id), true, false) = (saved, can_load, start_fresh) {
                 // The replay goes before what this turn already showed (the user's message).
-                let shown = self.adopts_replay().then(|| self.take_entries());
+                let refresh = open_for == OpenFor::Refresh;
+                if refresh {
+                    let candidate = self.state.lock().history.conversation.refresh_candidate();
+                    *client.refresh.lock() = Some((id.clone(), base_id == "cursor", candidate));
+                }
+                let shown = (!refresh && self.adopts_replay()).then(|| self.take_entries());
                 self.replay_complete.store(false, Ordering::Release);
                 *self.loading_session.lock() = Some(id.clone());
                 self.replaying.store(true, Ordering::Release);
                 let mut params = opening_params.clone();
                 params["sessionId"] = json!(&id);
-                if shown.is_some() {
+                if refresh || shown.is_some() {
                     params["replayFrom"] = json!({ "type": "start" });
+                } else {
+                    self.add_subagent_links(&mut params, usize::MAX);
                 }
                 let loaded = self
                     .load_session_with_recovery(
@@ -9922,7 +12074,15 @@ impl Task {
                 if let Some(shown) = shown {
                     if loaded.is_ok() {
                         self.adopting_replay.store(false, Ordering::Release);
-                        let changed = self.end_turn(&mut self.state.lock(), None);
+                        let mut state = self.state.lock();
+                        let cut =
+                            if state.task.imported { state.history.conversation.defer_tool_tail(None) } else { None };
+                        let changed = self.end_turn(&mut state, None);
+                        drop(state);
+                        if let Some(length) = cut {
+                            self.streamed.lock().clear();
+                            self.shared.emit(AgentEvent::Truncated { task: self.id.clone(), length: length as u32 });
+                        }
                         self.mark_dirty(changed);
                     } else {
                         // A failed load may still have replayed part of it.
@@ -9946,7 +12106,7 @@ impl Task {
                         // Warm-up, timeouts and writer conflicts can clear before the next attempt,
                         // and only a message whose failure the user sees may give up the session.
                         let writer_conflict = is_codex_writer_conflict(spec.driver, &e);
-                        if writer_conflict && open_for != OpenFor::History {
+                        if writer_conflict && open_for == OpenFor::Message {
                             return Err(SessionOpenError::no_fallback(format!(
                                 "Couldn't reopen this conversation's {} session: {}\n\nAnother Codex process or \
                                  session still holds this thread's writer lock. Close it and Retry, or Fork to \
@@ -9959,7 +12119,7 @@ impl Task {
                             || matches!(e, RpcError::Timeout)
                             || writer_conflict
                             || pending_model.is_some()
-                            || open_for == OpenFor::History
+                            || open_for != OpenFor::Message
                         {
                             return Err(SessionOpenError::no_fallback(format!(
                                 "Couldn't reopen this conversation's {} session: {}",
@@ -10043,7 +12203,8 @@ impl Task {
         let pending = std::mem::take(&mut self.state.lock().pending_rollback);
         if pending > 0 {
             if resumed && capabilities.rollback {
-                let params = json!({ "sessionId": session_id, "turns": pending });
+                let mut params = json!({ "sessionId": session_id, "turns": pending });
+                self.add_subagent_links(&mut params, usize::MAX);
                 if let Err(e) = peer.request::<_, Value>("_openidea/rollback", params, None).await {
                     tracing::warn!("agent task {}: dropping {pending} forked turns failed: {e}", self.id);
                 }
@@ -10280,6 +12441,10 @@ impl Task {
         if self.shared.shut_down_since(epoch) {
             return Err(SessionOpenError::no_fallback("The agent manager shut down."));
         }
+        let publication = (open_for == OpenFor::Refresh).then(|| self.file.lock());
+        if publication.as_ref().is_some_and(|file| file.deleted) {
+            return Err(SessionOpenError::no_fallback("The task was deleted."));
+        }
         let remembered = {
             let mut s = self.state.lock();
             if self.shared.shut_down_since(epoch) {
@@ -10313,6 +12478,33 @@ impl Task {
             if let Some(discovery) = adopted_discovery.take() {
                 discovery.consume().map_err(SessionOpenError::no_fallback)?;
             }
+            if open_for == OpenFor::Refresh {
+                s.check_refresh().map_err(SessionOpenError::no_fallback)?;
+                let (parent, _, mut replay) = client
+                    .refresh
+                    .lock()
+                    .take()
+                    .ok_or_else(|| SessionOpenError::no_fallback("No session history received."))?;
+                let current = &s.history.conversation;
+                replay.defer_tool_tail(Some(current.main.entries.len()));
+                replay.end_turn(None, &HashSet::new());
+                let conflict = || {
+                    SessionOpenError::no_fallback(
+                        "The recording is empty or conflicts with the saved conversation. The conversation was kept.",
+                    )
+                };
+                if parent != session_id || s.session_id.as_ref() != Some(&session_id) {
+                    return Err(conflict());
+                }
+                let changed = replay.recording_changes(current).ok_or_else(conflict)?;
+                if !changed.is_empty() {
+                    s.history.conversation = replay;
+                    self.streamed.lock().clear();
+                    self.mark_dirty(changed);
+                    s.task.updated_ms = now_ms();
+                }
+                self.adopting_replay.store(false, Ordering::Release);
+            }
             let remembered = options.clone();
             s.task.model = model_of(&options).or(s.task.model.take());
             s.task.config = options;
@@ -10320,6 +12512,9 @@ impl Task {
             s.task.capabilities = task_capabilities(capabilities);
             if !resumed && !s.task.previous_agents.is_empty() {
                 s.needs_handoff = true;
+            }
+            if !capabilities.context_usage || s.session_id.as_deref() != Some(session_id.as_str()) {
+                s.invalidate_context_usage();
             }
             s.session_id = Some(session_id.clone());
             // The recorded session is forked (or the fork resumed): the one-shot intent is spent.
@@ -10336,6 +12531,7 @@ impl Task {
         }
         self.persist_soon_for_epoch(epoch);
         self.emit_task();
+        drop(publication);
         stop_on_err.hand_off();
         Ok(Live {
             quota,
@@ -10379,6 +12575,7 @@ impl Task {
         let task = self.clone();
         let epoch = self.shared.shutdown_epoch();
         self.shared.runtime.spawn(async move {
+            let mut context_changed = false;
             for (option, value) in due {
                 if task.shared.shut_down_since(epoch) {
                     return;
@@ -10401,6 +12598,10 @@ impl Task {
                         }
                         s.task.model = model_of(&s.task.config).or(s.task.model.take());
                         sync_usage_context_size(&mut s.task);
+                        if option.category.as_deref() == Some("model") || config::is_context_option(&option.id) {
+                            s.bump_context_usage_epoch();
+                            context_changed = true;
+                        }
                         // As in `set_config`: a copy without per-model options can't vouch for them.
                         let model = s.task.model.clone().filter(|_| {
                             reply.get("configOptions").is_some()
@@ -10424,6 +12625,9 @@ impl Task {
             task.approve_pending();
             task.persist_soon_for_epoch(epoch);
             task.emit_task();
+            if context_changed {
+                task.refresh_context_usage(epoch);
+            }
         });
     }
 
@@ -10500,6 +12704,9 @@ impl Task {
         let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
         let (provider, is_child) = {
             let s = self.state.lock();
+            if s.history.conversation.drops_update(session, kind, update) {
+                return;
+            }
             (s.task.provider.clone(), s.history.conversation.owner(session).is_some())
         };
         let base = self.shared.base_id(&provider);
@@ -10510,12 +12717,8 @@ impl Task {
             if is_child && matches!(kind, "replay_complete" | "notice") {
                 return;
             }
-            // AIR terminal events can only update a child already announced by its parent.
-            if kind == "subagent_update" && !timeline::is_announcement(update) {
-                let child = update.get("sessionId").and_then(Value::as_str);
-                if self.state.lock().history.conversation.owner(child).is_none() {
-                    return;
-                }
+            if self.state.lock().history.conversation.orphan_cursor_update(session, kind, update) {
+                return;
             }
         }
         if kind == "replay_complete" {
@@ -10546,6 +12749,9 @@ impl Task {
         }
         // A subagent's title, settings and usage are its own, not the task's.
         if is_child {
+            if kind == "usage_update" {
+                self.turn_stats_of(session, update);
+            }
             if !SESSION_STATE.contains(&kind) && (!self.replaying.load(Ordering::Acquire) || self.adopts_replay()) {
                 self.apply(session, kind, update, epoch);
             }
@@ -10572,10 +12778,28 @@ impl Task {
         if kind == BACKGROUND_TASKS_UPDATE {
             if !self.replaying.load(Ordering::Acquire) {
                 let tasks = update.get("tasks").and_then(Value::as_array).cloned().unwrap_or_default();
+                let emptied = self.set_background_tasks(tasks);
+                self.finish_turn(None, epoch);
                 // The last one finished while the agent is up: the usual delay starts over.
-                if self.set_background_tasks(tasks) {
+                if emptied {
                     self.release_when_idle();
                 }
+            }
+            return;
+        }
+        if kind == TOKENS_UPDATE {
+            if !self.replaying.load(Ordering::Acquire)
+                && let Ok(used) = AgentTokens::deserialize(&update["tokens"])
+            {
+                let index = {
+                    let mut s = self.state.lock();
+                    let Some((index, turn)) = s.history.conversation.main.add_turn_tokens(&used) else { return };
+                    s.task.stats.tokens = Some(turn);
+                    index
+                };
+                self.mark_dirty([(None, index)]);
+                self.persist_soon_for_epoch(epoch);
+                self.emit_task();
             }
             return;
         }
@@ -10631,6 +12855,7 @@ impl Task {
         }
         // Session state (also while `session/load` replays history).
         let driver = self.live.lock().as_ref().map(|live| live.driver);
+        let mut usage_changed = false;
         let task_changed = {
             let mut s = self.state.lock();
             match kind {
@@ -10652,15 +12877,20 @@ impl Task {
                     true
                 }
                 "usage_update" => {
-                    let prev_cost = s.task.usage.as_ref().and_then(|u| u.cost.clone());
-                    s.task.usage = config::usage_of(update)
-                        .map(|mut u| {
-                            if u.cost.is_none() {
-                                u.cost = prev_cost;
-                            }
-                            u
-                        })
-                        .or(s.task.usage.take());
+                    let next = config::usage_of(update).map(|mut u| {
+                        if u.cost.is_none() {
+                            u.cost = s.task.usage.as_ref().and_then(|prev| prev.cost.clone());
+                        }
+                        u
+                    });
+                    if let Some(next) = next
+                        && s.task.usage.as_ref() != Some(&next)
+                    {
+                        s.task.usage = Some(next);
+                        s.usage_revision = s.usage_revision.wrapping_add(1);
+                        usage_changed = true;
+                    }
+                    s.task.stats.turn = s.turn_stats.entry(String::new()).or_default().sample(update, now_ms());
                     true
                 }
                 "prompt_suggestions_update" => {
@@ -10677,20 +12907,28 @@ impl Task {
             }
         };
         if task_changed {
+            if matches!(kind, "config_option_update" | "current_mode_update") {
+                let next = self.state.lock().snapshot();
+                self.shared.review_mode(&self.id, self.shared.reviewed(&next));
+            }
             if kind == "prompt_suggestions_update" || self.state.lock().prompt_optimization.is_some() {
                 self.emit_task();
                 return;
             }
-            let (config, commands, model) = {
+            let (config, commands, model, busy, history_loaded) = {
                 let s = self.state.lock();
                 (
                     s.task.config.clone(),
                     s.task.commands.clone(),
                     s.task.model.clone().filter(|_| kind == "config_option_update"),
+                    s.busy,
+                    s.history.is_loaded(),
                 )
             };
             self.shared.remember(&provider, Some(&config), Some(&commands), model.as_deref());
-            if kind != "usage_update" {
+            if kind != "usage_update"
+                || (usage_changed && !busy && history_loaded && !self.replaying.load(Ordering::Acquire))
+            {
                 self.persist_soon_for_epoch(epoch);
             }
             self.emit_task();
@@ -10704,11 +12942,7 @@ impl Task {
         }
         if self.replaying.load(Ordering::Acquire) {
             if self.adopts_replay() {
-                if kind == "user_message_chunk" {
-                    self.adopt_user_chunk(update);
-                } else {
-                    self.apply(session, kind, update, epoch);
-                }
+                self.apply(session, kind, update, epoch);
             }
             return;
         }
@@ -10728,42 +12962,33 @@ impl Task {
         self.apply(session, kind, update, epoch);
     }
 
-    fn adopts_replay(&self) -> bool {
-        self.adopting_replay.load(Ordering::Acquire)
-    }
-
-    /// A user message of the adopted history: live turns show the user's own, so only a replay's count.
-    fn adopt_user_chunk(self: &Arc<Self>, update: &Value) {
-        let content = update.get("content");
-        let image = content.and_then(images::from_content);
-        let text = if image.is_some() { String::new() } else { timeline::content_text(content).unwrap_or_default() };
-        if text.is_empty() && image.is_none() {
+    /// A subagent's own `usage_update`: its turn stats live on its card, keyed by session.
+    fn turn_stats_of(self: &Arc<Self>, session: Option<&str>, update: &Value) {
+        if self.replaying.load(Ordering::Acquire) {
             return;
         }
-        let changed = {
+        let stats = {
             let mut s = self.state.lock();
-            let entries = &mut s.history.conversation.main.entries;
-            // The chunks of one message arrive in a row.
-            if let Some(AgentEntry::User { text: shown, images, .. }) = entries.last_mut() {
-                shown.push_str(&text);
-                images.extend(image);
-                entries.len() - 1
-            } else {
-                s.history.conversation.main.push(AgentEntry::User {
-                    text,
-                    attachments: Vec::new(),
-                    images: image.into_iter().collect(),
-                    sent_ms: None,
-                    done_ms: None,
-                    steered: false,
-                    recovery: None,
-                    retry_attempt: None,
-                    turn_tokens: None,
-                    turn_diffs: Vec::new(),
-                })
-            }
+            s.turn_stats.entry(session.unwrap_or_default().to_owned()).or_default().sample(update, now_ms())
         };
-        self.mark_dirty([(None, changed)]);
+        if let Some(stats) = stats {
+            self.shared.emit(AgentEvent::TurnStats {
+                task: self.id.clone(),
+                session: session.map(str::to_owned),
+                stats: Box::new(stats),
+            });
+        }
+    }
+
+    fn add_subagent_links(&self, params: &mut Value, len: usize) {
+        let links = self.state.lock().history.conversation.agent_links(len);
+        if !links.is_empty() {
+            set_openidea_meta(params, "subagents", Value::Array(links));
+        }
+    }
+
+    fn adopts_replay(&self) -> bool {
+        self.adopting_replay.load(Ordering::Acquire)
     }
 
     fn apply(self: &Arc<Self>, session: Option<&str>, kind: &str, update: &Value, epoch: u64) {
@@ -10772,7 +12997,15 @@ impl Task {
         let applied = {
             let mut s = self.state.lock();
             let conversation = &mut s.history.conversation;
-            let applied = conversation.apply(session, update, now_ms());
+            if conversation.drops_update(session, kind, update) {
+                return;
+            }
+            let now = now_ms();
+            let applied = if self.replaying.load(Ordering::Acquire) {
+                conversation.apply_replayed(session, update, now)
+            } else {
+                conversation.apply(session, update, now)
+            };
             if applied.iter().any(|(owner, index)| {
                 let Some(AgentEntry::Tool { kind, status, .. }) = conversation.main.entries.get(*index) else {
                     return false;
@@ -10785,6 +13018,7 @@ impl Task {
             }
             applied
         };
+        let asked = kind == "user_question" && !applied.is_empty() && !self.replaying.load(Ordering::Acquire);
         self.mark_dirty(applied);
         // A subagent that stopped working no longer waits for what it asked.
         if kind == "subagent_update"
@@ -10799,13 +13033,24 @@ impl Task {
         } else if kind == "user_question" {
             self.persist_soon_for_epoch(epoch);
         }
+        // The turn goes on without an answer, so the status never says that one is waited for.
+        if asked {
+            let marked_unread = !std::mem::replace(&mut self.state.lock().task.unread, true);
+            if marked_unread {
+                self.emit_task();
+            }
+            self.emit_attention(AgentAttentionReason::Input);
+        }
     }
 
     /// Blocks the calling (blocking-pool) thread until the user answers. `rpc_id` is the
     /// request's JSON-RPC id.
     fn ask_permission(self: &Arc<Self>, params: &Value, rpc_id: Option<Value>, epoch: u64) -> Value {
         // Reject before consulting command policies or the session's automatic approvals.
-        if self.shared.shut_down_since(epoch) || self.state.lock().prompt_optimization.is_some() {
+        if self.shared.shut_down_since(epoch) || {
+            let s = self.state.lock();
+            s.prompt_optimization.is_some() || s.history.conversation.is_dropped(params["sessionId"].as_str())
+        } {
             return json!({ "outcome": { "outcome": "cancelled" } });
         }
         let id = self.next_permission.fetch_add(1, Ordering::Relaxed);
@@ -10838,6 +13083,10 @@ impl Task {
         let command = security::extract_command(params);
         // What the card names as the command: not for a request that grants more than running it.
         let shown = command.as_deref().filter(|_| !security::widens_access(params)).map(shown_command);
+        let asked_for = security::explicit_ask(params);
+        let explicit = asked_for.is_some();
+        let reason =
+            asked_for.and_then(|ask| ask["reason"].as_str()).filter(|r| !r.trim().is_empty()).map(str::to_owned);
         let is_judge = self.state.lock().task.batch.as_deref().is_some_and(|b| b.role == AgentBatchRole::Judge);
         if is_judge {
             let reject = options
@@ -10849,6 +13098,7 @@ impl Task {
                 id,
                 title,
                 command: shown,
+                reason,
                 options,
                 questions: Vec::new(),
                 form: None,
@@ -10870,6 +13120,7 @@ impl Task {
                         id,
                         title,
                         command: shown.clone(),
+                        reason,
                         options,
                         questions: Vec::new(),
                         form: None,
@@ -10881,7 +13132,7 @@ impl Task {
                         None => json!({ "outcome": { "outcome": "cancelled" } }),
                     };
                 }
-                security::PolicyDecision::Allowed if !security::widens_access(params) => {
+                security::PolicyDecision::Allowed if !explicit && !security::widens_access(params) => {
                     if let Some(allow) = options
                         .iter()
                         .find(|o| o.kind == "allow_once")
@@ -10895,6 +13146,7 @@ impl Task {
         }
         // Short-circuit bypass approvals without recording a permission entry, flashing NeedsInput, or persisting.
         if !self.cancel_pending.load(Ordering::Acquire)
+            && !explicit
             && questions.is_empty()
             && let Some(option) = options.iter().find(|o| o.kind == "allow_once")
             && config::bypass_approvals(&self.state.lock().task.config)
@@ -10913,6 +13165,7 @@ impl Task {
                     id,
                     title,
                     command: shown,
+                    reason,
                     options: options.clone(),
                     questions,
                     form: None,
@@ -10920,7 +13173,9 @@ impl Task {
                     chosen: None,
                 });
                 let session = s.history.conversation.owner(params.get("sessionId").and_then(Value::as_str));
-                self.permissions.lock().insert(id, PendingRequest { session, rpc_id, elicitation_id: None, reply: tx });
+                self.permissions
+                    .lock()
+                    .insert(id, PendingRequest { session, rpc_id, elicitation_id: None, explicit, reply: tx });
                 s.change_status(AgentStatus::NeedsInput, None);
                 entry
             };
@@ -10963,7 +13218,7 @@ impl Task {
             let session = s.history.conversation.owner(params.get("sessionId").and_then(Value::as_str));
             s.history.conversation.record_permission_wait(&session, tool_call_id, wait_ms).map(|i| (session, i))
         });
-        self.settle(entry, name, epoch);
+        self.settle(id, name, epoch);
         if let Some(dirty) = wait_dirty {
             self.mark_dirty([dirty]);
         }
@@ -11023,7 +13278,10 @@ impl Task {
         {
             elicitation::in_schema_order(form, raw);
         }
-        if self.shared.shut_down_since(epoch) || self.state.lock().prompt_optimization.is_some() {
+        if self.shared.shut_down_since(epoch) || {
+            let s = self.state.lock();
+            s.prompt_optimization.is_some() || s.history.conversation.is_dropped(params["sessionId"].as_str())
+        } {
             return Ok(match &parsed {
                 elicitation::Elicitation::Form(form) => elicitation::answer(form, None).0,
                 elicitation::Elicitation::Url(_) => elicitation::answer_url(None).0,
@@ -11057,6 +13315,7 @@ impl Task {
                     id,
                     title,
                     command: None,
+                    reason: None,
                     options: elicitation::options(),
                     questions: questions.clone().unwrap_or_default(),
                     form: form_field,
@@ -11064,7 +13323,9 @@ impl Task {
                     chosen: None,
                 });
                 let session = s.history.conversation.owner(params.get("sessionId").and_then(Value::as_str));
-                self.permissions.lock().insert(id, PendingRequest { session, rpc_id, elicitation_id, reply: tx });
+                self.permissions
+                    .lock()
+                    .insert(id, PendingRequest { session, rpc_id, elicitation_id, explicit: false, reply: tx });
                 s.change_status(AgentStatus::NeedsInput, None);
                 entry
             };
@@ -11088,7 +13349,7 @@ impl Task {
         if self.shared.shut_down_since(epoch) {
             return Ok(response);
         }
-        self.settle(entry, chosen, epoch);
+        self.settle(id, chosen, epoch);
         Ok(response)
     }
 
@@ -11104,34 +13365,49 @@ impl Task {
         }
     }
 
-    /// Records the answer to the request at `entry`; the turn runs on once nothing else waits.
+    /// Records the answer to the request; the turn runs on once nothing else waits.
     /// Saved before it returns, which is before the agent is told: a restart after that keeps the answer.
-    fn settle(self: &Arc<Self>, entry: usize, chosen: String, epoch: u64) {
+    fn settle(self: &Arc<Self>, request: u32, chosen: String, epoch: u64) {
         let mut file = self.file.lock();
         if self.shared.shut_down_since(epoch) {
             return;
         }
-        let resumed = {
+        let (entry, resumed, finished) = {
             let mut s = self.state.lock();
-            if let Some(AgentEntry::Permission { chosen: answer, .. }) =
-                s.history.conversation.main.entries.get_mut(entry)
-            {
-                *answer = Some(chosen);
+            let mut entry = None;
+            let mut finished = false;
+            for (i, card) in s.history.conversation.main.entries.iter_mut().enumerate().rev() {
+                if let AgentEntry::Permission { id, chosen: answer, .. } = card
+                    && *id == request
+                {
+                    *answer = Some(chosen);
+                    entry = Some(i);
+                    break;
+                }
             }
             let resumed = s.task.status == AgentStatus::NeedsInput && self.permissions.lock().is_empty();
             if resumed {
                 // A subagent can still ask after the turn that started it ended.
-                let status = if s.busy { AgentStatus::Running } else { AgentStatus::Ready };
-                s.change_status(status, None);
+                if s.busy {
+                    s.change_status(AgentStatus::Running, None);
+                } else {
+                    finished = self.rest(&mut s, None);
+                }
             }
-            resumed
+            (entry, resumed, finished)
         };
         self.saves_asked.fetch_add(1, Ordering::AcqRel);
         self.save_locked(&mut file);
         drop(file);
-        self.mark_dirty([(None, entry)]);
+        if let Some(entry) = entry {
+            self.mark_dirty([(None, entry)]);
+        }
         if resumed {
             self.emit_task();
+        }
+        if finished {
+            self.emit_turn_finished();
+            self.maybe_spawn_auto_judge(epoch);
         }
     }
 
@@ -11147,6 +13423,7 @@ impl Task {
             if let AgentEntry::Permission { id, options, questions, chosen: None, .. } = entry
                 && questions.is_empty()
                 && let Some(option) = options.iter().find(|o| o.kind == "allow_once")
+                && pending.get(id).is_some_and(|request| !request.explicit)
                 && let Some(request) = pending.remove(id)
             {
                 let _ = request.reply.send(Some(option.id.clone()));
@@ -11165,6 +13442,21 @@ impl Task {
         for (_, request) in self.permissions.lock().extract_if(|_, r| &r.session == session) {
             let _ = request.reply.send(None);
         }
+    }
+
+    /// Set Ready here because a cancelled request would otherwise set Running while rollback holds the task busy.
+    fn cancel_dropped_requests(&self, s: &mut TaskState, cut: usize) -> (HashSet<String>, bool) {
+        let dropped = s.history.conversation.subagents_after(cut);
+        let mut pending = self.permissions.lock();
+        let before = pending.len();
+        for (_, request) in pending.extract_if(|_, r| r.session.as_ref().is_some_and(|id| dropped.contains(id))) {
+            let _ = request.reply.send(None);
+        }
+        let resumed = before != 0 && pending.is_empty() && s.task.status == AgentStatus::NeedsInput;
+        if resumed {
+            s.change_status(AgentStatus::Ready, None);
+        }
+        (dropped, resumed)
     }
 
     /// Answers the open request the agent sent with JSON-RPC id `rpc_id` as cancelled: the agent withdrew it.
@@ -11193,14 +13485,52 @@ impl Task {
         }
         let open: HashSet<u32> = pending.keys().copied().collect();
         drop(pending);
+        self.prompt_sent.store(false, Ordering::Release);
         s.history.conversation.end_turn(done, &open)
     }
 
-    fn cancel_explicit(&self) {
-        if self.state.lock().busy {
-            self.explicit_stop.store(true, Ordering::Release);
+    fn cancel_explicit(self: &Arc<Self>) {
+        let in_turn = {
+            let s = self.state.lock();
+            if s.busy {
+                // Under the lock: the turn's end takes it there before it releases the task.
+                self.explicit_stop.store(true, Ordering::Release);
+                self.send_now.store(false, Ordering::Release);
+            }
+            s.busy
+        };
+        if in_turn || !self.end_subagents(false) {
+            self.cancel();
         }
-        self.cancel();
+    }
+
+    /// Ends the subagents that go on after the turn, which `session/cancel` leaves at work, with
+    /// their session: the next message loads it again. False when there are none, or when the
+    /// agent can't load a session.
+    fn end_subagents(self: &Arc<Self>, in_turn: bool) -> bool {
+        let live = {
+            let mut live = self.live.lock();
+            let mut s = self.state.lock();
+            if s.busy != in_turn || !s.has_child_sessions() {
+                return false;
+            }
+            let Some(live) = live.take_if(|live| live.resumable) else { return false };
+            s.waits = None;
+            s.idle_since = None;
+            if !in_turn {
+                self.explicit_stop.store(true, Ordering::Release);
+                s.change_status(AgentStatus::Ready, None);
+            }
+            live
+        };
+        live.peer.end_children();
+        close_live_soon(&self.shared.runtime, live);
+        if !in_turn {
+            self.persist();
+            self.emit_task();
+            self.maybe_spawn_auto_judge(self.shared.shutdown_epoch());
+        }
+        true
     }
 
     fn cancel(&self) {
@@ -11228,9 +13558,24 @@ impl Task {
         if let Some(peer) = self.connecting_peer.lock().take() {
             peer.kill();
         }
-        let live = self.live.lock().take()?;
+        let live = self.take_live()?;
         self.state.lock().idle_since = None;
         self.clear_shown_background();
+        Some(live)
+    }
+
+    /// Archives a task with subagents at work before they end, so that nothing reports it `Ready`.
+    fn retire_subagents(&self) {
+        let mut s = self.state.lock();
+        if s.has_child_sessions() {
+            s.change_status(AgentStatus::Archived, None);
+        }
+    }
+
+    /// Detaches the live session; its subagents end here.
+    fn take_live(&self) -> Option<Live> {
+        let live = self.live.lock().take()?;
+        live.peer.end_children();
         Some(live)
     }
 
@@ -11271,6 +13616,8 @@ struct Client {
     limits_generation: u64,
     epoch: u64,
     opening_config: Mutex<Option<OpeningConfig>>,
+    /// A manual reread must not publish partial entries or clear the original on failure.
+    refresh: Mutex<Option<(String, bool, Conversation)>>,
 }
 
 /// Config replays belong to the candidate connection until its model and settings are confirmed.
@@ -11286,6 +13633,7 @@ impl Client {
             provider_generation: task.provider_generation.load(Ordering::Acquire),
             limits_generation: task.shared.limits_generation(&task.state.lock().task.provider),
             epoch,
+            refresh: Mutex::new(None),
             opening_config: Mutex::new(
                 opening_session.map(|id| OpeningConfig { session: id.to_owned(), options: None }),
             ),
@@ -11356,6 +13704,27 @@ impl Handler for Client {
             {
                 if params.get("sessionId").and_then(Value::as_str) == Some(opening.session.as_str()) {
                     opening.options = Some(update.clone());
+                }
+                return;
+            }
+            let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+            let session = params["sessionId"].as_str();
+            if let Some((parent, cursor, history)) = self.refresh.lock().as_mut() {
+                let owner = history.owner(session);
+                if (session != Some(parent.as_str()) && owner.is_none()) || history.drops_update(session, kind, update)
+                {
+                    return;
+                }
+                if *cursor && history.orphan_cursor_update(session, kind, update) {
+                    return;
+                }
+                if kind == "replay_complete" {
+                    if owner.is_none() {
+                        task.replay_complete.store(true, Ordering::Release);
+                        task.replay_notify.notify_waiters();
+                    }
+                } else {
+                    history.apply_replayed(session, update, now_ms());
                 }
                 return;
             }
@@ -11434,6 +13803,10 @@ fn shown_command(command: &str) -> String {
 
 /// The script of a `<shell> -c <quoted script>` command line, when the whole line is exactly that.
 pub(crate) fn shell_script(command: &str) -> Option<String> {
+    let command = command.trim();
+    if let Some(script) = powershell_script(command) {
+        return Some(script);
+    }
     let (shell, rest) = command.split_once(' ')?;
     if !matches!(shell.rsplit('/').next(), Some("sh" | "bash" | "zsh")) {
         return None;
@@ -11469,6 +13842,168 @@ pub(crate) fn shell_script(command: &str) -> Option<String> {
         }
     }
     Some(out)
+}
+
+/// Whether a program is PowerShell, from its name or the last part of its path.
+fn is_powershell_program(program: &str) -> bool {
+    let base = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
+    let base = base.strip_suffix(".exe").unwrap_or(&base);
+    matches!(base, "pwsh" | "powershell")
+}
+
+/// The program and the rest of a command line. A quoted program ends at its closing quote; an
+/// unquoted Windows path with spaces ends at its `.exe`.
+fn command_program(command: &str) -> Option<(&str, &str)> {
+    if let Some(quoted) = command.strip_prefix('"') {
+        let end = quoted.find('"')?;
+        return Some((&quoted[..end], &quoted[end + 1..]));
+    }
+    let end = command.find(char::is_whitespace).unwrap_or(command.len());
+    if is_powershell_program(&command[..end]) {
+        return Some((&command[..end], &command[end..]));
+    }
+    let drive_path = matches!(command.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic());
+    if !drive_path && !command.starts_with("\\\\") {
+        return None;
+    }
+    let lower = command.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(offset) = lower[from..].find(".exe") {
+        let end = from + offset + 4;
+        if command[end..].starts_with(char::is_whitespace) && is_powershell_program(&command[..end]) {
+            return Some((&command[..end], &command[end..]));
+        }
+        from = end;
+    }
+    None
+}
+
+/// One whitespace-delimited argument; a double-quoted word loses its quotes. `\"` inside it is a
+/// literal quote (Windows command-line quoting), so paths keep their backslashes.
+fn command_word(text: &str) -> Option<(String, &str)> {
+    let text = text.trim_start();
+    if text.is_empty() {
+        return None;
+    }
+    let Some(quoted) = text.strip_prefix('"') else {
+        let end = text.find(char::is_whitespace).unwrap_or(text.len());
+        return Some((text[..end].to_owned(), &text[end..]));
+    };
+    let mut out = String::new();
+    let mut slashes = 0usize;
+    for (i, c) in quoted.char_indices() {
+        if c == '\\' {
+            slashes += 1;
+            continue;
+        }
+        if c == '"' {
+            if slashes % 2 == 1 {
+                out.push_str(&"\\".repeat(slashes / 2));
+                out.push('"');
+                slashes = 0;
+                continue;
+            }
+            out.push_str(&"\\".repeat(slashes / 2));
+            return Some((out, &quoted[i + 1..]));
+        }
+        if slashes > 0 {
+            out.push_str(&"\\".repeat(slashes));
+            slashes = 0;
+        }
+        out.push(c);
+    }
+    None
+}
+
+/// A PowerShell script written as one quoted literal: `'...'` (a doubled `''` is one quote) or
+/// `"..."` (Windows command-line `\"` and PowerShell `""` both give a quote). Anything after the
+/// literal other than whitespace means the line is not a plain wrapper and stays as it is.
+fn script_literal(text: &str) -> Option<String> {
+    let quote = text.chars().next()?;
+    if quote != '\'' && quote != '"' {
+        return None;
+    }
+    let body = &text[1..];
+    let mut out = String::new();
+    let mut slashes = 0usize;
+    let mut pos = 0usize;
+    while pos < body.len() {
+        let c = body[pos..].chars().next()?;
+        let next = pos + c.len_utf8();
+        if quote == '"' && c == '\\' {
+            slashes += 1;
+            pos = next;
+            continue;
+        }
+        if c == quote {
+            if quote == '"' && slashes % 2 == 1 {
+                out.push_str(&"\\".repeat(slashes / 2));
+                out.push('"');
+                slashes = 0;
+                pos = next;
+                continue;
+            }
+            if slashes > 0 {
+                out.push_str(&"\\".repeat(slashes / 2));
+                slashes = 0;
+            }
+            if body[next..].starts_with(quote) {
+                out.push(quote);
+                pos = next + quote.len_utf8();
+                continue;
+            }
+            return text[1 + next..].trim().is_empty().then_some(out);
+        }
+        if slashes > 0 {
+            out.push_str(&"\\".repeat(slashes));
+            slashes = 0;
+        }
+        out.push(c);
+        pos = next;
+    }
+    None
+}
+
+/// The script of a PowerShell line: `pwsh(.exe)` / `powershell(.exe)`, its path quoted or ending
+/// at `.exe`, flags such as `-NoProfile` or `-ExecutionPolicy Bypass`, then `-Command` / `-c`
+/// and one quoted script. `-File` and `-EncodedCommand` lines are left alone.
+fn powershell_script(command: &str) -> Option<String> {
+    let (program, rest) = command_program(command)?;
+    if !is_powershell_program(program) {
+        return None;
+    }
+    let mut rest = rest.trim_start();
+    loop {
+        let (flag, after) = command_word(rest)?;
+        let flag = flag.to_ascii_lowercase();
+        if flag == "-command" || flag == "-c" {
+            return script_literal(after.trim_start());
+        }
+        if flag.len() < 2 || !flag.starts_with('-') || !flag[1..].chars().all(|c| c.is_ascii_alphabetic()) {
+            return None;
+        }
+        if matches!(flag.as_str(), "-file" | "-encodedcommand" | "-e" | "-ec" | "-enc" | "-f") {
+            return None;
+        }
+        rest = after.trim_start();
+        // PowerShell parameters that take a value, which is not the command.
+        if matches!(
+            flag.as_str(),
+            "-executionpolicy"
+                | "-windowstyle"
+                | "-inputformat"
+                | "-outputformat"
+                | "-version"
+                | "-configurationname"
+                | "-custompipename"
+                | "-workingdirectory"
+                | "-psconsolefile"
+                | "-settingsfile"
+        ) {
+            let (_value, after) = command_word(rest)?;
+            rest = after.trim_start();
+        }
+    }
 }
 
 /// The questions a permission request asks, and whether they answer by question index.
@@ -11803,7 +14338,8 @@ fn prepare_prompt_file(
         prepared.readonly_snapshot = true;
         return prepared;
     }
-    if attachments::is_within_any(path, workspace_roots) {
+    // An agent can't read inside an archive, even one of the project's.
+    if attachments::is_within_any(path, workspace_roots) && !ide_vfs::is_archive_path(path) {
         return prepare_file(path, options);
     }
     if let Ok(staged) = attachments::stage_external_file(task_stage_dir, path, workspace_roots) {
@@ -11817,7 +14353,19 @@ fn prepare_prompt_file(
 
 /// A task file from before a field existed, with that field's empty value.
 fn upgrade(mut file: Value) -> Value {
+    // Older imports kept their external title and had no local title or checkout baseline.
+    let legacy_import = file["sessionId"].is_string()
+        && file["titleRenamed"] == true
+        && file["autoTitle"].is_null()
+        && file["pendingNativeFork"].is_null()
+        && file["before"].is_null()
+        && file["task"]["batch"].is_null()
+        && file["task"]["automation"].is_null()
+        && file["task"]["swarm"].is_null()
+        && file["task"]["remote"].is_null()
+        && file["task"]["isolation"] == "local";
     if let Some(task) = file.get_mut("task").and_then(Value::as_object_mut) {
+        task.entry("imported").or_insert(Value::Bool(legacy_import));
         for (key, empty) in [
             ("config", json!([])),
             ("commands", json!([])),
@@ -11974,7 +14522,7 @@ fn cursor_error_line(text: &str) -> Option<&str> {
 fn unanswered_prompt(entries: &[AgentEntry]) -> Option<(String, Vec<AgentImage>)> {
     let i = entries.iter().rposition(|e| matches!(e, AgentEntry::User { steered: false, .. }))?;
     let quiet = entries[i + 1..].iter().all(|e| match e {
-        AgentEntry::Agent { text } => text.trim().is_empty() || cursor_error_line(text) == Some(text.trim()),
+        AgentEntry::Agent { text, .. } => text.trim().is_empty() || cursor_error_line(text) == Some(text.trim()),
         AgentEntry::Error { .. } => true,
         _ => false,
     });
@@ -12065,7 +14613,13 @@ fn shown_background(tasks: &[Value], known: &[AgentBackgroundTask]) -> Vec<Agent
             let id = task.get("task_id")?.as_str()?.to_owned();
             let started_ms = known.iter().find(|seen| seen.id == id).map_or(now, |seen| seen.started_ms);
             let text = |key: &str| task.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
-            Some(AgentBackgroundTask { id, kind: text("task_type"), description: text("description"), started_ms })
+            Some(AgentBackgroundTask {
+                id,
+                kind: text("task_type"),
+                description: text("description"),
+                started_ms,
+                has_output: task.get(OUTPUT_PATH).is_some(),
+            })
         })
         .collect()
 }
@@ -12164,8 +14718,371 @@ fn turn_starts(entries: &[AgentEntry]) -> Vec<usize> {
         .collect()
 }
 
+/// Whether turn `turn` never reached `session/prompt`, so it changed no files and never entered
+/// the agent's own turn history.
+fn turn_never_ran(s: &TaskState, starts: &[usize], turn: usize) -> bool {
+    if s.history.unsent_turns.contains(&(turn as u32)) {
+        return true;
+    }
+    // Tasks persisted before `unsent_turns` existed: a turn cancelled during its pre-turn
+    // checkpoint left no `TurnStart` and no entries after its user message.
+    if s.history.turns.get(turn).and_then(Option::as_ref).is_some() {
+        return false;
+    }
+    let Some(&entry_idx) = starts.get(turn) else { return false };
+    let next = starts.get(turn + 1).copied().unwrap_or(s.history.conversation.main.entries.len());
+    entry_idx + 1 == next
+        && matches!(
+            s.history.conversation.main.entries.get(entry_idx),
+            Some(AgentEntry::User {
+                done_ms: Some(_),
+                turn_tokens: None,
+                turn_diffs,
+                turn_summary: None,
+                ..
+            }) if turn_diffs.is_empty()
+        )
+}
+
 fn may_write_files(kind: &str) -> bool {
-    matches!(kind, "execute" | "other" | "edit" | "delete" | "move")
+    is_edit_tool_kind(kind) || matches!(kind, "execute" | "other")
+}
+
+/// ACP tool kinds that modify files on disk (excluding read/search/fetch tools).
+fn is_edit_tool_kind(kind: &str) -> bool {
+    matches!(kind, "edit" | "write" | "create" | "delete" | "move")
+}
+
+fn canonical_claim_root(root: &Path) -> (PathBuf, PathBuf) {
+    let canon = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let key = worktree::normalize_path_key(canon.clone());
+    (canon, key)
+}
+
+fn claim_file_key(claim_root: &Path, rel: &str) -> PathBuf {
+    worktree::normalize_path_key(claim_root.join(rel))
+}
+
+fn has_active_subagent(conv: &Conversation) -> bool {
+    let active =
+        |entries: &[AgentEntry]| entries.iter().any(|e| matches!(e, AgentEntry::Subagent { ended_ms: None, .. }));
+    active(&conv.main.entries) || conv.subagent_entries().any(|(_, entries)| active(entries))
+}
+
+fn overlaps_local_turn(s: &TaskState, my_start_seq: u64) -> bool {
+    if s.task.isolation != Isolation::Local {
+        return false;
+    }
+    if s.task.status != AgentStatus::Archived && has_active_subagent(&s.history.conversation) {
+        return true;
+    }
+    if s.turn_start_seq == 0 {
+        return false;
+    }
+    match s.turn_end_seq {
+        None => s.task.status != AgentStatus::Archived,
+        Some(end) => my_start_seq > 0 && end > my_start_seq,
+    }
+}
+
+fn walk_turn_entries<'a>(conv: &'a Conversation, start: usize, mut visit: impl FnMut(&'a AgentEntry)) {
+    let entries = &conv.main.entries;
+    if start >= entries.len() {
+        return;
+    }
+    let turn_sent_ms = match &entries[start] {
+        AgentEntry::User { sent_ms, .. } => *sent_ms,
+        _ => None,
+    };
+    let subagents_by_id: HashMap<&str, &[AgentEntry]> = conv.subagent_entries().collect();
+    let mut visited: HashSet<&str> = HashSet::new();
+    let mut stack: Vec<&[AgentEntry]> = vec![&entries[start..]];
+    // Also include subagents started in earlier turns that were still running during this turn.
+    for entry in &entries[..start] {
+        if let AgentEntry::Subagent { id, ended_ms, .. } = entry
+            && (ended_ms.is_none() || (turn_sent_ms.is_some() && *ended_ms >= turn_sent_ms))
+        {
+            visit(entry);
+            if visited.insert(id.as_str())
+                && let Some(sub_entries) = subagents_by_id.get(id.as_str())
+            {
+                stack.push(sub_entries);
+            }
+        }
+    }
+    while let Some(slice) = stack.pop() {
+        for entry in slice {
+            visit(entry);
+            if let AgentEntry::Subagent { id, .. } = entry
+                && visited.insert(id.as_str())
+                && let Some(sub_entries) = subagents_by_id.get(id.as_str())
+            {
+                stack.push(sub_entries);
+            }
+        }
+    }
+}
+
+fn collect_turn_reported_diffs(conv: &Conversation, start: usize, cwd: &Path) -> BTreeSet<PathBuf> {
+    let mut reported = BTreeSet::new();
+    walk_turn_entries(conv, start, |entry| {
+        if let AgentEntry::Tool { diffs, status, .. } = entry
+            && *status != AgentToolStatus::Failed
+        {
+            for diff in diffs {
+                reported.insert(worktree::normalize_path_key(worktree::normalize_lexical(&cwd.join(&diff.path.0))));
+            }
+        }
+    });
+    reported
+}
+
+fn collect_turn_tool_activity(
+    conv: &Conversation,
+    cwd: &Path,
+    canon_base: &Path,
+    claim_root: &Path,
+) -> TurnToolActivity {
+    let mut out = TurnToolActivity::default();
+    let Some(start) = turn_starts(&conv.main.entries).last().copied() else { return out };
+    walk_turn_entries(conv, start, |entry| match entry {
+        AgentEntry::Tool { kind, locations, diffs, status, .. } => {
+            if matches!(kind.as_str(), "execute" | "other") && diffs.is_empty() {
+                out.has_unreported_writer = true;
+            }
+            if *status == AgentToolStatus::Failed {
+                return;
+            }
+            let mut record = |path: &Path| {
+                let abs = worktree::normalize_lexical(&cwd.join(path));
+                if let Ok(rel) = worktree::rel_in(canon_base, &abs)
+                    && !rel.is_empty()
+                    && worktree::claude_worktree_rel_root(&rel).is_none()
+                {
+                    out.reported_keys.insert(claim_file_key(claim_root, &rel));
+                }
+            };
+            for diff in diffs {
+                record(&diff.path.0);
+            }
+            if is_edit_tool_kind(kind) {
+                if diffs.is_empty() && locations.is_empty() {
+                    out.has_unreported_writer = true;
+                }
+                for loc in locations {
+                    record(&loc.0);
+                }
+            }
+        }
+        AgentEntry::Subagent { ended_ms, .. } if ended_ms.is_none() => {
+            out.has_unreported_writer = true;
+        }
+        _ => {}
+    });
+    out
+}
+
+fn keeps_live_local_file(
+    claim_root: &Path,
+    rel: &str,
+    self_activity: &TurnToolActivity,
+    sibling: &SiblingCheckoutActivity,
+) -> bool {
+    let key = claim_file_key(claim_root, rel);
+    if self_activity.reported_keys.contains(&key) {
+        return true;
+    }
+    if !self_activity.may_attribute_unreported(sibling.has_unreported_writer) {
+        return false;
+    }
+    !sibling.ide_writes.contains(&key) && !sibling.reported_keys.contains(&key) && !sibling.claimed_keys.contains(&key)
+}
+
+fn attribute_live_turn_changes(
+    changed: &BTreeSet<String>,
+    claim_root: &Path,
+    self_activity: &TurnToolActivity,
+    sibling: &SiblingCheckoutActivity,
+) -> BTreeSet<String> {
+    changed.iter().filter(|rel| keeps_live_local_file(claim_root, rel, self_activity, sibling)).cloned().collect()
+}
+
+/// Whether a tool call title represents Claude Code's `EnterWorktree` tool.
+fn is_enter_worktree_tool(title: &str) -> bool {
+    title == "EnterWorktree" || title == "Enter worktree" || title.starts_with("Enter worktree ")
+}
+
+/// Scans already-loaded conversation entries (main and subagents) for read-only
+/// `.claude/worktrees/` tool paths and records them into `s.claude_worktree_paths` without
+/// touching `s.touched` or deserializing unloaded history.
+fn sync_claude_worktree_paths(s: &mut TaskState) -> bool {
+    if !s.history.is_loaded() {
+        return false;
+    }
+    let mut found = Vec::new();
+    let mut maybe_push = |path: &Path| {
+        let raw = path.to_string_lossy();
+        if raw.contains(".claude/worktrees/") || raw.contains(".claude\\worktrees\\") {
+            found.push(raw.into_owned());
+        }
+    };
+    let mut scan = |entries: &[AgentEntry]| {
+        for entry in entries {
+            let AgentEntry::Tool { kind, title, locations, diffs, status, .. } = entry else { continue };
+            if *status == AgentToolStatus::Failed {
+                continue;
+            }
+            for diff in diffs {
+                maybe_push(&diff.path.0);
+            }
+            if is_edit_tool_kind(kind) || is_enter_worktree_tool(title) {
+                for loc in locations {
+                    maybe_push(&loc.0);
+                }
+            }
+        }
+    };
+    scan(&s.history.conversation.main.entries);
+    for (_, sub_entries) in s.history.conversation.subagent_entries() {
+        scan(sub_entries);
+    }
+    let mut added = false;
+    for path in found {
+        if s.claude_worktree_paths.insert(path) {
+            added = true;
+        }
+    }
+    added
+}
+
+/// Refuses unmanaged checkout operations (such as switching branches) on external linked Git
+/// worktrees (`isolation == Isolation::Local` with `cwd` in a linked worktree distinct from
+/// `project_root`).
+async fn ensure_not_external_worktree(task: &Arc<Task>, message: &'static str) -> IdeResult<()> {
+    let (isolation, cwd) = {
+        let s = task.state.lock();
+        (s.task.isolation, s.task.cwd.0.clone())
+    };
+    let project_root = task.project_root();
+    if isolation != Isolation::Local || cwd == project_root {
+        return Ok(());
+    }
+    let is_external = blocking(move || Ok(worktree::inspect_linked_worktree(&project_root, &cwd).is_some())).await?;
+    if is_external {
+        return Err(IdeError::invalid(message));
+    }
+    Ok(())
+}
+
+/// Inspects `cwd` as a linked Git worktree only when Git is enabled, the worktree's owning main
+/// repository is trusted (if a trust hook is installed), and using the project's configured Git
+/// executable.
+fn inspect_linked_worktree_safe(shared: &Shared, project_root: &Path, cwd: &Path) -> Option<worktree::LinkedWorktree> {
+    if !git_enabled(shared) {
+        return None;
+    }
+    let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
+    let trust = shared.repo_trust.read().clone();
+    ide_vcs::with_git_executable(git.as_deref(), || {
+        let wt = worktree::inspect_linked_worktree(project_root, cwd)?;
+        worktree::linked_worktree_trusted(&wt, trust.as_deref()).then_some(wt)
+    })
+}
+
+/// Normalizes any in-memory `.claude/worktrees/` tool paths inside the blocking VCS pool (where
+/// `with_known_repos` `RepoScope` is active) and merges them into a read-only `touched` copy —
+/// preserving file-level attribution for file edits and whole-worktree attribution for
+/// `EnterWorktree` roots.
+fn merge_claude_worktree_paths(
+    project_root: &Path,
+    cwd: &Path,
+    touched: Option<Arc<BTreeSet<String>>>,
+    raw_wt_paths: &[PathBuf],
+) -> Option<Arc<BTreeSet<String>>> {
+    if raw_wt_paths.is_empty() {
+        return touched;
+    }
+    let touched = touched?;
+    let base_root = worktree::baseline_root(cwd);
+    let mut extra = BTreeSet::new();
+    for path in raw_wt_paths {
+        let abs = worktree::resolve_tool_path(Some(project_root), cwd, path);
+        if let Ok(rel) = worktree::rel_in(&base_root, &abs).or_else(|_| worktree::rel_in(cwd, &abs))
+            && worktree::claude_worktree_rel_root(&rel).is_some()
+            && !touched.contains(&rel)
+        {
+            extra.insert(rel);
+        }
+    }
+    if extra.is_empty() {
+        return Some(touched);
+    }
+    let mut merged = (*touched).clone();
+    merged.extend(extra);
+    Some(Arc::new(merged))
+}
+
+enum EffectiveBase {
+    Untrusted,
+    Resolved {
+        base: worktree::TaskBase,
+        touched: Option<Arc<BTreeSet<String>>>,
+        linked: Option<worktree::LinkedWorktree>,
+    },
+}
+
+/// Whether an external `cwd != project_root` belongs to an untrusted Git repository (either a
+/// linked worktree whose owning main repo is untrusted, or another untrusted checkout).
+fn is_external_cwd_untrusted(
+    project_root: &Path,
+    cwd: &Path,
+    repo_trust: Option<&(dyn Fn(&Path) -> bool + Send + Sync)>,
+) -> bool {
+    if cwd == project_root {
+        return false;
+    }
+    let Some(check) = repo_trust else { return false };
+    if let Some(wt) = worktree::inspect_linked_worktree(project_root, cwd) {
+        return !worktree::linked_worktree_trusted(&wt, Some(check));
+    }
+    Repo::discover(cwd).ok().flatten().and_then(|r| ide_core::canonicalize(r.root()).ok()).is_some_and(|c| !check(&c))
+}
+
+/// Upgrades a `TaskBase::Local` whose `cwd` is a trusted external linked Git worktree distinct
+/// from `project_root` into `TaskBase::Worktree` (with `touched = None`) for read-only change
+/// listing and diff lookups, returning `EffectiveBase::Untrusted` when `cwd` belongs to an
+/// untrusted repository so callers never fall through to unrestricted Git CLI execution.
+fn resolve_effective_base(
+    project_root: &Path,
+    at: worktree::TaskBase,
+    touched: Option<Arc<BTreeSet<String>>>,
+    repo_trust: Option<&(dyn Fn(&Path) -> bool + Send + Sync)>,
+) -> EffectiveBase {
+    if let worktree::TaskBase::Local { cwd, start } = &at
+        && cwd != project_root
+    {
+        if let Some(wt) = worktree::inspect_linked_worktree(project_root, cwd) {
+            if !worktree::linked_worktree_trusted(&wt, repo_trust) {
+                return EffectiveBase::Untrusted;
+            }
+            // Orphan/unborn external worktrees have no commit to diff against: stay on `TaskBase::Local`
+            // (with `touched: None`) so `read_changes` lists files via `repo.status()` instead of failing
+            // on `HEAD`.
+            let base = match start.clone().or_else(|| wt.base_commit.clone()) {
+                Some(rev) => worktree::TaskBase::Worktree { cwd: cwd.clone(), base: rev },
+                None => worktree::TaskBase::Local { cwd: cwd.clone(), start: None },
+            };
+            return EffectiveBase::Resolved { base, touched: None, linked: Some(wt) };
+        }
+        if let Some(check) = repo_trust
+            && let Ok(Some(repo)) = Repo::discover(cwd)
+            && let Ok(canon) = ide_core::canonicalize(repo.root())
+            && !check(&canon)
+        {
+            return EffectiveBase::Untrusted;
+        }
+    }
+    EffectiveBase::Resolved { base: at, touched, linked: None }
 }
 
 /// When the turn's tool calls that may write files without reporting them, and its subagents,
@@ -12599,7 +15516,7 @@ async fn start_judge_task(
                 .iter()
                 .rev()
                 .find_map(|e| match e {
-                    AgentEntry::Agent { text } if !text.trim().is_empty() => Some(text.clone()),
+                    AgentEntry::Agent { text, .. } if !text.trim().is_empty() => Some(text.clone()),
                     _ => None,
                 })
                 .unwrap_or_default();
@@ -12736,8 +15653,11 @@ async fn start_judge_task(
 
     let now = now_ms();
     let task = AgentTask {
+        turn_ended: false,
+        imported: false,
         expired_checkpoints: None,
         previous_agents: Box::default(),
+        subagents: Box::default(),
         project_root: Some(IpcPath(root)),
         id,
         title: format!("Judge: {base_title}"),
@@ -12800,8 +15720,11 @@ async fn start_judge_task(
         before: BTreeMap::new(),
         saved: None,
         touched: Some(BTreeSet::new()),
+        ide_saves: BTreeMap::new(),
+        claude_worktree_paths: BTreeSet::new(),
         turn: None,
         turns: Vec::new(),
+        unsent_turns: BTreeSet::new(),
         subagents: Vec::new(),
         pending_rollback: 0,
         title_renamed: true,
@@ -12814,6 +15737,7 @@ async fn start_judge_task(
         ide_mcp_invocations: Vec::new(),
         startup_memory_ids: None,
         baseline_pending: false,
+        context_usage: None,
     };
     let handle = Task::restore(file, shared.clone());
     {
@@ -12842,7 +15766,17 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| e.to_string())?;
+    (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        // Without the flush, a power loss can keep the rename but not the data,
+        // and this file is the only copy of the conversation.
+        ide_vfs::sync(&file, path)?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })()
+    .map_err(|e| e.to_string())?;
     #[cfg(test)]
     {
         *FILE_WRITES.lock().entry(path.to_owned()).or_default() += 1;
@@ -12940,6 +15874,33 @@ async fn checkout<T: Send + 'static>(
             return Err(IdeError::unavailable("Git integration is disabled"));
         }
         ide_vcs::with_git_executable(git.as_deref(), || worktree::with_known_repos(known, || f(wc.as_deref())))
+    })
+    .await
+}
+
+/// Like [`checkout`], but never fails when Git integration is disabled: recorded task edits and
+/// saved `.before/` copies still work without Git.
+async fn recorded_checkout<T: Send + 'static>(
+    shared: &Shared,
+    cwd: PathBuf,
+    f: impl FnOnce(Option<&dyn ide_vcs::Backend>, bool) -> IdeResult<T> + Send + 'static,
+) -> IdeResult<T> {
+    let hook = shared.working_copy.read().clone();
+    let enabled = git_enabled(shared);
+    let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
+    let known = if enabled { known_repos(shared, &cwd) } else { None };
+    blocking(move || {
+        let wc = match hook {
+            Some(hook) => backend_changes::find(&hook, enabled, &cwd).ok().flatten(),
+            None => None,
+        };
+        if enabled {
+            ide_vcs::with_git_executable(git.as_deref(), || {
+                worktree::with_known_repos(known, || f(wc.as_deref(), true))
+            })
+        } else {
+            f(wc.as_deref(), false)
+        }
     })
     .await
 }
@@ -13114,42 +16075,46 @@ async fn read_changes<T: Send + 'static>(
 }
 
 /// The sessions `peer` lists (`session/list`, following its cursor), or `None` when the agent
-/// can't list sessions or load one again. [`SessionScope::Project`] asks for `root` and keeps the
-/// sessions that ran in it; [`SessionScope::All`] asks for every session the agent has.
+/// can't list sessions or load one again. Asks for each of `roots` and keeps the sessions that ran in
+/// it; `None` asks for every session the agent has.
 async fn list_sessions(
     peer: &Peer,
     provider: &str,
-    root: &Path,
-    scope: SessionScope,
+    roots: Option<&[PathBuf]>,
 ) -> Result<Option<Vec<ExternalSession>>, RpcError> {
     let reply = peer.request::<_, Value>("initialize", acp::initialize_params(&client_info()), None).await?;
     let init = acp::Negotiated::from_initialize(&reply);
     if !init.session("list") || !init.load_session() {
         return Ok(None);
     }
-    // Agents may match `cwd` as a string: pass the project root as it is spelled.
-    let project = (scope == SessionScope::Project).then(|| root.to_string_lossy().into_owned());
-    let mut out = Vec::new();
-    let mut cursor: Option<String> = None;
-    for _ in 0..SESSION_LIST_PAGES {
-        let mut params = json!({});
-        if let Some(cwd) = &project {
-            params["cwd"] = json!(cwd);
-        }
-        if let Some(c) = &cursor {
-            params["cursor"] = json!(c);
-        }
-        let page = peer.request::<_, Value>("session/list", params, None).await?;
-        out.extend(
-            page.get("sessions")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|s| listed_session(provider, project.is_some().then_some(root), s)),
-        );
-        cursor = page.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_owned);
-        if cursor.is_none() {
-            break;
+    let roots = roots.map_or_else(|| vec![None], |roots| roots.iter().map(|r| Some(r.as_path())).collect());
+    let mut out: Vec<ExternalSession> = Vec::new();
+    let mut seen = HashSet::new();
+    for root in roots {
+        // Agents may match `cwd` as a string: pass the project root as it is spelled.
+        let project = root.map(Path::to_string_lossy);
+        let mut cursor: Option<String> = None;
+        for _ in 0..SESSION_LIST_PAGES {
+            let mut params = json!({});
+            if let Some(cwd) = &project {
+                params["cwd"] = json!(cwd);
+            }
+            if let Some(c) = &cursor {
+                params["cursor"] = json!(c);
+            }
+            let page = peer.request::<_, Value>("session/list", params, None).await?;
+            out.extend(
+                page.get("sessions")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| listed_session(provider, root, s))
+                    .filter(|s| seen.insert(s.session_id.clone())),
+            );
+            cursor = page.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
         }
     }
     Ok(Some(out))
@@ -13183,7 +16148,37 @@ fn listed_session(provider: &str, root: Option<&Path>, session: &Value) -> Optio
         created_ms,
         in_use: false,
         forkable: false,
+        worktree: None,
     })
+}
+
+/// The folders whose sessions `scope` lists, or `None` for every folder on the machine.
+fn session_folders(shared: &Shared, scope: SessionScope) -> IdeResult<Option<Vec<external::SessionFolder>>> {
+    let root = &shared.paths.project_root;
+    match scope {
+        SessionScope::Project => Ok(Some(
+            shared.project_folders().into_iter().map(|path| external::SessionFolder { path, worktree: None }).collect(),
+        )),
+        SessionScope::Repository => {
+            if !git_enabled(shared) {
+                return Err(IdeError::unavailable("Git integration is disabled"));
+            }
+            let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
+            ide_vcs::with_git_executable(git.as_deref(), || {
+                // Several when they lie below the project's folder.
+                let repos = match known_repos(shared, root) {
+                    Some((_, repos)) => repos.all().to_vec(),
+                    None => {
+                        let found: Vec<_> =
+                            shared.project_folders().iter().map(|f| Repo::discover(f)).collect::<IdeResult<_>>()?;
+                        found.into_iter().flatten().map(Arc::new).collect()
+                    }
+                };
+                external::repository_folders(&shared.project_folders(), &repos).map(Some)
+            })
+        }
+        SessionScope::All => Ok(None),
+    }
 }
 
 #[cfg(test)]
@@ -13292,7 +16287,7 @@ fn entry_event(
 ) -> Option<AgentEvent> {
     let whole = |subagent| AgentEvent::Entry { task: task.to_owned(), subagent, index: i as u32, entry: entry.clone() };
     let text = match entry {
-        AgentEntry::Agent { text } | AgentEntry::Thought { text, .. } => Some(text),
+        AgentEntry::Agent { text, .. } | AgentEntry::Thought { text, .. } => Some(text),
         AgentEntry::Tool { .. } => return tool_event(task, streamed, subagent, i, entry),
         _ => None,
     };
@@ -13360,8 +16355,10 @@ fn tool_event(
         started_ms,
         ended_ms,
         command,
+        raw_command,
         description,
         attribution,
+        compaction,
     } = entry
     else {
         return None;
@@ -13378,12 +16375,14 @@ fn tool_event(
         started_ms: *started_ms,
         ended_ms: *ended_ms,
         command: command.clone(),
+        raw_command: raw_command.clone(),
         description: description.clone(),
         attribution: attribution.as_ref().map(|a| {
             let mut stripped = (**a).clone();
             stripped.result_bytes = None;
             Box::new(stripped)
         }),
+        compaction: compaction.clone(),
     };
     let text = output.as_deref().unwrap_or_default();
     let key = (subagent, i);
@@ -13427,11 +16426,36 @@ impl SessionOpenError {
     }
 }
 
+/// Background loads of recorded sessions at the same time, and agents left running after one.
+const MAX_HISTORY_LOADS: usize = 2;
+
+/// Limits the agents started only to read a recorded history.
+struct HistoryLoads {
+    running: tokio::sync::Semaphore,
+    /// Tasks whose agent still runs after a load, oldest first, with their turn count then.
+    kept: Mutex<VecDeque<(std::sync::Weak<Task>, u64)>>,
+}
+
+impl Default for HistoryLoads {
+    fn default() -> Self {
+        Self { running: tokio::sync::Semaphore::new(MAX_HISTORY_LOADS), kept: Mutex::default() }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum RecordedLoad {
+    NotStarted,
+    Running,
+    Done,
+    Failed(String, std::time::Instant),
+}
+
 /// Why a session opens: for a message, whose failure the user sees, or to show the recorded history.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OpenFor {
     Message,
     History,
+    Refresh,
 }
 
 /// Registers an opening peer on `task.connecting_peer` so `kill()` can terminate it
@@ -13443,8 +16467,9 @@ struct OpeningPeer<'a> {
 
 impl<'a> OpeningPeer<'a> {
     fn register(task: &'a Task, peer: Peer, epoch: u64) -> Option<Self> {
+        let file = task.file.lock();
         let mut slot = task.connecting_peer.lock();
-        if task.shared.shut_down_since(epoch) {
+        if file.deleted || task.shared.shut_down_since(epoch) {
             drop(slot);
             peer.kill();
             return None;

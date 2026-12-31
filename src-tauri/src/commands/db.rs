@@ -12,7 +12,20 @@ use tauri::{State, Window};
 #[specta::specta]
 pub async fn db_import_global_sources(state: State<'_, AppState>, sources: Vec<ide_db::DataSource>) -> IdeResult<u32> {
     let dir = state.host.data_dir.clone();
-    ide_host::ops::blocking(move || ide_db::source::import_global(&dir, sources)).await
+    let ids: Vec<String> = sources.iter().map(|s| s.id.clone()).collect();
+    let (added, imported) = ide_host::ops::blocking(move || {
+        let added = ide_db::source::import_global(&dir, sources)?;
+        let imported = ide_host::ops::db::import_jetbrains_consoles_best_effort(&dir, &ids);
+        Ok((added, imported))
+    })
+    .await?;
+    ide_host::ops::db::emit_imported_consoles(&state.host, imported);
+    if added > 0 {
+        for project in state.host.projects() {
+            project.sink.emit(ide_core::IdeEvent::DbSourcesChanged);
+        }
+    }
+    Ok(added)
 }
 
 /// Writes exported result data (CSV, JSON, SQL…) to `path`. Stays in the
@@ -103,6 +116,31 @@ pub async fn db_server_version(window: Window, state: State<'_, AppState>, id: S
     ide_host::ops::db::server_version(&state.host, window.label(), &id).await
 }
 
+/// Show the resolved SSH host and existing local permissions without reading any secrets.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn db_pgpass_review(
+    window: Window,
+    state: State<'_, AppState>,
+    source: ide_db::DataSource,
+) -> IdeResult<(Option<String>, bool, bool)> {
+    state.host.project(window.label())?.db.pgpass_review(&source).await
+}
+
+/// Allows the local PostgreSQL password file for the destination reviewed in the dialog.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn db_approve_pgpass(
+    window: Window,
+    state: State<'_, AppState>,
+    source: ide_db::DataSource,
+    reviewed_host: Option<String>,
+) -> IdeResult<()> {
+    state.host.project(window.label())?.db.approve_pgpass(&source, reviewed_host.as_deref()).await
+}
+
 /// Records the exact helper and destination reviewed in the local data-source dialog.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
@@ -139,6 +177,8 @@ pub async fn db_test_external_tunnel(
 
 ide_command::desktop_domain!(
     db_approve_external_tunnel,
+    db_approve_pgpass,
+    db_pgpass_review,
     db_test_external_tunnel,
     db_dump_info,
     db_export_file,

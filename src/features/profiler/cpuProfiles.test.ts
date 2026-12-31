@@ -30,7 +30,7 @@ vi.mock("@/platform/ipc", async (orig) => {
   };
 });
 
-const { isSnapshotPath, openSnapshotFiles, showCpuProfiles } = await import("./cpuProfiles");
+const { isJfrPath, isSnapshotPath, openSnapshotFiles, showCpuProfiles } = await import("./cpuProfiles");
 const { resetProfiler, useProfiler } = await import("./store");
 
 beforeEach(() => {
@@ -71,8 +71,8 @@ describe("Open Snapshot", () => {
   it("opens each .cpuprofile file as its own snapshot", async () => {
     await openSnapshotFiles(["/work/app/CPU.1.cpuprofile", "C:\\ci\\run.cpuprofile"]);
     expect(collected).toEqual([
-      { kind: "snapshotFile", path: "/work/app/CPU.1.cpuprofile", root: "/work/app" },
-      { kind: "snapshotFile", path: "C:\\ci\\run.cpuprofile", root: "/work/app" },
+      { kind: "snapshotFile", path: "/work/app/CPU.1.cpuprofile", root: "/work/app", mode: null },
+      { kind: "snapshotFile", path: "C:\\ci\\run.cpuprofile", root: "/work/app", mode: null },
     ]);
     expect(names()).toEqual(["run.cpuprofile", "CPU.1.cpuprofile"]);
   });
@@ -114,10 +114,53 @@ describe("Open Snapshot", () => {
     ]);
   });
 
+  it("opens a JFR recording's CPU and allocation samples as two snapshots, CPU first", async () => {
+    profile = { ...profile, profiler: "JFR", mode: "cpu" };
+    await openSnapshotFiles("/srv/logs/server.jfr");
+    expect(collected).toEqual([
+      { kind: "snapshotFile", path: "/srv/logs/server.jfr", root: "/work/app", mode: null },
+      { kind: "snapshotFile", path: "/srv/logs/server.jfr", root: "/work/app", mode: "allocations" },
+    ]);
+    const { snapshots, activeId } = useProfiler.getState();
+    expect(snapshots.map((s) => [s.name, s.path])).toEqual([
+      ["server.jfr", "/srv/logs/server.jfr"],
+      ["server.jfr", "/srv/logs/server.jfr#allocations"],
+    ]);
+    expect(activeId).toBe(snapshots[0]!.id);
+    // Opening it again replaces both instead of adding two more.
+    await openSnapshotFiles("/srv/logs/server.jfr");
+    expect(useProfiler.getState().snapshots).toHaveLength(2);
+  });
+
+  it("opens a JFR recording without allocation samples as one snapshot", async () => {
+    profile = { ...profile, profiler: "JFR", mode: "cpu" };
+    fails = (spec) => spec.kind === "snapshotFile" && spec.mode === "allocations";
+    await openSnapshotFiles("/srv/cpu.jfr");
+    expect(names()).toEqual(["cpu.jfr"]);
+    expect(notified).toEqual([]);
+  });
+
+  it("does not ask a recording that opened with its allocations for them again", async () => {
+    profile = { ...profile, profiler: "JFR", mode: "allocations" };
+    await openSnapshotFiles("/srv/alloc.jfr");
+    expect(collected).toHaveLength(1);
+    expect(names()).toEqual(["alloc.jfr"]);
+  });
+
+  it("says why a recording does not open", async () => {
+    fails = true;
+    await openSnapshotFiles("/srv/cut.jfr");
+    expect(notified.map((n) => n.title)).toEqual(["Cannot open the profiler snapshot"]);
+    expect(names()).toEqual([]);
+  });
+
   it("recognises snapshot files by extension", () => {
     expect(isSnapshotPath("/a/CPU.20261126.cpuprofile")).toBe(true);
     expect(isSnapshotPath("/a/X.CPUPROFILE")).toBe(true);
     expect(isSnapshotPath("/a/cpuprofile.json")).toBe(false);
+    expect(isSnapshotPath("C:\\srv\\Flight.JFR")).toBe(true);
+    expect(isJfrPath("/a/recording.jfr")).toBe(true);
+    expect(isJfrPath("/a/recording.jfr.txt")).toBe(false);
     expect(["/a/out.pstats", "/a/run.PROF", "/a/app.pstat", "/a/prof"].map(isSnapshotPath)).toEqual([
       true,
       true,

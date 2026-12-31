@@ -5,13 +5,15 @@
  * follow the code. ⌘-click (Ctrl-click) in the gutter toggles a bookmark, as
  * in IDEA.
  */
-import { RangeSet, StateEffect, StateField, type Extension, type Text, type Transaction } from "@codemirror/state";
-import { EditorView, GutterMarker, ViewPlugin, gutter, type ViewUpdate } from "@codemirror/view";
-import { emptyGutterSpacer } from "@/editor/api";
+import { RangeSet, StateField, type Extension, type Text } from "@codemirror/state";
+import { EditorView, GutterMarker, ViewPlugin, gutter } from "@codemirror/view";
+import { emptyGutterSpacer, lineMarks, type LineMarkStore } from "@/editor/api";
+import { followClosedFiles } from "@/editor/core/markedFiles";
 import { hasPrimaryModifier } from "@/platform/keymap";
+import { clip, sameLineMark } from "@/platform/lineMark";
 import { tx } from "@/platform/i18n";
 import { iconMarkup } from "@/ui";
-import { bookmarkLabel, sortBookmarks, updateBookmarks, useBookmarks, type Bookmark } from "./store";
+import { bookmarkLabel, replaced, sortBookmarks, updateBookmarks, useBookmarks, type Bookmark } from "./store";
 
 const ICON_SIZE = "var(--openidea-gutter-icon-size, 14px)";
 
@@ -54,69 +56,25 @@ class SpacerMarker extends GutterMarker {
 
 const spacer = new SpacerMarker();
 
-const setMarks = StateEffect.define<readonly Bookmark[]>();
-
-function build(doc: Text, bookmarks: readonly Bookmark[]) {
+function buildMarkers(doc: Text, bookmarks: readonly Bookmark[]) {
   const seen = new Set<number>();
   const ranges = bookmarks
-    .filter((m) => m.line >= 0 && m.line < doc.lines && !seen.has(m.line) && seen.add(m.line))
+    .filter((m) => !m.lost && m.line >= 0 && m.line < doc.lines && !seen.has(m.line) && seen.add(m.line))
     .sort((a, b) => a.line - b.line)
     .map((m) =>
       new BookmarkMarker(m.mnemonic ?? null, bookmarkLabel(m) || tx("(empty line)")).range(doc.line(m.line + 1).from),
     );
-  return { bookmarks, markers: RangeSet.of(ranges) };
+  return RangeSet.of(ranges);
 }
 
-function moveBookmarks(bookmarks: readonly Bookmark[], tr: Transaction): readonly Bookmark[] {
-  if (bookmarks.length === 0) return bookmarks;
-  const { doc } = tr.startState;
-  const { changes, newDoc } = tr;
-  const removals: { from: number; to: number }[] = [];
-  changes.iterChanges((from, to, _fromB, _toB, insert) => {
-    if (from < to && insert.lines === 1) removals.push({ from, to });
-  });
-  const seen = new Set<number>();
-  const moved: Bookmark[] = [];
-  for (const bookmark of bookmarks) {
-    if (bookmark.line < 0 || bookmark.line >= doc.lines) {
-      moved.push(bookmark);
-      continue;
-    }
-    const line = doc.line(bookmark.line + 1);
-    // A line disappears when deletion covers its text and a line break.
-    // An empty line uses its following break, so deleting its predecessor leaves it intact.
-    if (
-      removals.some(
-        ({ from, to }) => from <= line.from && to >= line.to && (to > line.to || (line.length > 0 && from < line.from)),
-      )
-    )
-      continue;
-    const next = newDoc.lineAt(changes.mapPos(line.from, 1));
-    if (seen.has(next.number)) continue;
-    seen.add(next.number);
-    const number = next.number - 1;
-    moved.push(
-      number === bookmark.line ? bookmark : { ...bookmark, line: number, text: next.text.trim().slice(0, 200) },
-    );
-  }
-  return moved;
-}
-
-const sameBookmarks = (a: readonly Bookmark[], b: readonly Bookmark[]) =>
-  a.length === b.length &&
-  a.every((mark, i) => {
-    const other = b[i]!;
-    return (
-      mark === other ||
-      (mark.path === other.path &&
-        mark.line === other.line &&
-        mark.text === other.text &&
-        mark.mnemonic === other.mnemonic &&
-        mark.description === other.description &&
-        mark.list === other.list &&
-        mark.created === other.created)
-    );
-  });
+const sameBookmark = (a: Bookmark, b: Bookmark) =>
+  a.path === b.path &&
+  sameLineMark(a, b) &&
+  a.text === b.text &&
+  a.mnemonic === b.mnemonic &&
+  a.description === b.description &&
+  a.list === b.list &&
+  a.created === b.created;
 
 const fileBookmarks = (list: readonly Bookmark[], path: string) => list.filter((b) => b.path === path);
 
@@ -128,35 +86,36 @@ function gutterLine(view: EditorView, e: MouseEvent): number | null {
   return block ? view.state.doc.lineAt(block.from).number - 1 : null;
 }
 
-export function bookmarkGutter(path: string, toggle: (line: number) => void): Extension {
-  const field = StateField.define<ReturnType<typeof build>>({
-    create: (state) => build(state.doc, fileBookmarks(useBookmarks.getState().items, path)),
-    update(value, tr) {
-      const effect = tr.effects.find((e) => e.is(setMarks));
-      if (effect) return build(tr.newDoc, effect.value);
-      return tr.docChanged ? build(tr.newDoc, moveBookmarks(value.bookmarks, tr)) : value;
-    },
+const bookmarkMarks = (path: string): LineMarkStore<Bookmark> => ({
+  key: `bookmarks:${path}`,
+  read: () => fileBookmarks(useBookmarks.getState().items, path),
+  write: (own) => updateBookmarks((list) => sortBookmarks([...list.filter((b) => b.path !== path), ...own])),
+  subscribe: (changed) => useBookmarks.subscribe((s, prev) => s.items !== prev.items && changed()),
+  same: sameBookmark,
+  update: (b, patch, text) => replaced(b, { ...b, ...patch, ...(text === undefined ? {} : { text: clip(text) }) }),
+});
+
+/** Bookmarks also follow their lines in files that have no editor. */
+export const followClosedBookmarks = () =>
+  followClosedFiles<Bookmark>({
+    paths: () => useBookmarks.getState().items.map((b) => b.path),
+    marks: bookmarkMarks,
+    subscribe: (changed) => useBookmarks.subscribe((s, prev) => s.items !== prev.items && changed()),
   });
 
-  const sync = ViewPlugin.fromClass(
+export function bookmarkGutter(path: string, toggle: (line: number) => void): Extension {
+  const marks = lineMarks(bookmarkMarks(path));
+  const field = StateField.define<RangeSet<BookmarkMarker>>({
+    create: (state) => buildMarkers(state.doc, state.field(marks.field)),
+    update: (value, tr) =>
+      tr.docChanged || tr.startState.field(marks.field, false) !== tr.state.field(marks.field)
+        ? buildMarkers(tr.newDoc, tr.state.field(marks.field))
+        : value,
+  });
+
+  const clicks = ViewPlugin.fromClass(
     class {
-      private unsub: () => void;
-      private pending = false;
       constructor(private readonly view: EditorView) {
-        this.unsub = useBookmarks.subscribe((s, prev) => {
-          if (s.items === prev.items) return;
-          const want = fileBookmarks(s.items, path);
-          if (sameBookmarks(want, fileBookmarks(prev.items, path))) return;
-          if (!sameBookmarks(want, this.view.state.field(field).bookmarks)) {
-            this.view.dispatch({ effects: setMarks.of(want) });
-          }
-        });
-        // Bookmarks may have changed while this editor was being created.
-        if (!sameBookmarks(fileBookmarks(useBookmarks.getState().items, path), view.state.field(field).bookmarks)) {
-          queueMicrotask(() =>
-            view.dispatch({ effects: setMarks.of(fileBookmarks(useBookmarks.getState().items, path)) }),
-          );
-        }
         // Capture phase: runs before the breakpoint gutter's click handler, which ⌘-click must not reach.
         view.dom.addEventListener("mousedown", this.onMouseDown, true);
       }
@@ -168,36 +127,22 @@ export function bookmarkGutter(path: string, toggle: (line: number) => void): Ex
         e.stopPropagation();
         toggle(line);
       };
-      update(u: ViewUpdate) {
-        if (!u.docChanged || this.pending) return;
-        if (sameBookmarks(u.startState.field(field).bookmarks, u.state.field(field).bookmarks)) return;
-        this.pending = true;
-        // Write back after the update cycle (dispatching inside update is not allowed).
-        queueMicrotask(() => {
-          this.pending = false;
-          const view = this.view;
-          if (!view.dom.isConnected) return;
-          const marks = view.state.field(field).bookmarks;
-          if (sameBookmarks(marks, fileBookmarks(useBookmarks.getState().items, path))) return;
-          updateBookmarks((list) => sortBookmarks([...list.filter((b) => b.path !== path), ...marks]));
-        });
-      }
       destroy() {
-        this.unsub();
         this.view.dom.removeEventListener("mousedown", this.onMouseDown, true);
       }
     },
   );
 
   return [
+    marks.extension,
     field,
-    sync,
+    clicks,
     gutter({
       class: "cm-openidea-bookmarks",
-      markers: (v) => v.state.field(field).markers,
+      markers: (v) => v.state.field(field),
       // Reserve the bookmark's width only while this file has bookmarks.
       initialSpacer: () => emptyGutterSpacer,
-      updateSpacer: (_spacer, u) => (u.state.field(field).markers.size ? spacer : emptyGutterSpacer),
+      updateSpacer: (_spacer, u) => (u.state.field(field).size ? spacer : emptyGutterSpacer),
     }),
     theme,
   ];

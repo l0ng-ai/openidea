@@ -7,13 +7,12 @@
  * along the file's change chain by swapping this dialog's content.
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { bindingsFor, normalizeBinding, registerKeyClaim } from "@/platform/keymap";
 import { Dialog } from "@/ui";
 import type { EditorInput } from "@/workbench/contributions";
 import { DiffEditor } from "./DiffEditor";
 import { clearDiffSurfaceFontZoom, DiffFontZoomProvider } from "./diffFontZoom";
 import { diffInput, diffTitle, type DiffData } from "./diffInput";
-import { openDialog } from "./dialogs";
+import { showFront } from "./diffFront";
 import { GitMergeDiff } from "./GitMergeDiff";
 import { currentStagedDiffPath, stagedDocumentAtPath } from "./stagedDocument";
 
@@ -37,34 +36,9 @@ export function saveDiffDialogSize(size: { w: number; h: number }) {
   }
 }
 
-/** The open diff dialog's close function (one diff window at a time, as in IDEA). */
-let shown: (() => void) | null = null;
-
-/** Shows `render`'s window, replacing the open diff window instead of stacking another on top. */
-export function showFront(render: (onClose: () => void) => ReactNode): () => void {
-  shown?.();
-  shown = null;
-  const close = openDialog((c) =>
-    render(() => {
-      if (shown === close) shown = null;
-      c();
-    }),
-  );
-  shown = close;
-  return () => {
-    if (shown === close) shown = null;
-    close();
-  };
-}
-
 /** Opens `data` in a front dialog; returns its close function. */
 export function openDiffDialog(data: DiffData): () => void {
   return showFront((onClose) => <DiffDialog data={data} onClose={onClose} />);
-}
-
-/** Closes the open diff dialog, if any: the diff moved to a window or an editor tab. */
-export function closeOpenDiffDialog() {
-  shown?.();
 }
 
 /** Opens a merge commit's file (parent ↔ merge result ↔ parent, a `git-merge-diff` input) in front. */
@@ -86,7 +60,6 @@ export function DiffDialogFrame({
   onClose: () => void;
   children: ReactNode;
 }) {
-  const body = useRef<HTMLDivElement>(null);
   // The size the user last resized the diff window to (#2328), else the usual default.
   const [initialSize] = useState(
     () =>
@@ -94,19 +67,6 @@ export function DiffDialogFrame({
         w: Math.min(1100, globalThis.innerWidth - 64),
         h: Math.min(720, globalThis.innerHeight - 64),
       },
-  );
-  useEffect(
-    () =>
-      registerKeyClaim((e, stroke) => {
-        const dialog = body.current?.closest('[role="dialog"]');
-        if (!dialog || !(e.target instanceof Element) || e.target.closest('[role="dialog"]') !== dialog) return false;
-        if (!bindingsFor("toolwindow.closeContent").some((b) => normalizeBinding(b) === stroke)) return false;
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-        return true;
-      }),
-    [onClose],
   );
   return (
     <Dialog
@@ -122,7 +82,6 @@ export function DiffDialogFrame({
       buttons={[{ label: "Close", role: "cancel" }]}
     >
       <div
-        ref={body}
         className="vcsDiffDialogBody"
         // Focus the body, not the toolbar's first button: like an editor tab's host, it hands focus
         // to the diff's text, so F7 and the other diff keys work at once.

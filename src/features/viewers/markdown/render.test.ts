@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Marked } from "marked";
 import { renderMath } from "@/editor/lsp/renderMarkdownMath";
 import {
+  classifyTableToken,
   createMarkdownRenderer,
   frontMatter,
   headingLine,
@@ -12,6 +13,7 @@ import {
   parseMarkdownBlocks,
   previewLineAtOffset,
   previewOffsetForLine,
+  previewPositionAtOffset,
   renderMarkdown,
   resolveLink,
   slugify,
@@ -43,6 +45,52 @@ it("marks only rendered Markdown fences for copying", () => {
     [false, "raw marker"],
     [true, "graph TD"],
   ]);
+});
+
+describe("alerts", () => {
+  const html = (source: string, breaks = false) => {
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown(source, { breaks });
+    return root;
+  };
+  const alert = (root: HTMLElement) => {
+    const aside = root.querySelector("aside");
+    return aside && [aside.dataset.mdxCallout, ...[...aside.children].map((child) => child.textContent?.trim())];
+  };
+
+  it.each([
+    ["NOTE", "note", "Note"],
+    ["TIP", "tip", "Tip"],
+    ["IMPORTANT", "important", "Important"],
+    ["WARNING", "warning", "Warning"],
+    ["CAUTION", "danger", "Caution"],
+    ["note", "note", "Note"],
+  ])("shows a quote that starts with [!%s] as an alert", (marker, kind, title) => {
+    expect(alert(html(`> [!${marker}]\n> Read **this** first.\n>\n> - one`))).toEqual([
+      kind,
+      title,
+      "Read this first.",
+      "one",
+    ]);
+  });
+
+  it("drops the marker line with hard breaks, trailing blanks and a separate paragraph", () => {
+    expect(alert(html("> [!TIP]\n> Text", true))).toEqual(["tip", "Tip", "Text"]);
+    expect(alert(html("> [!TIP]  \n> Text"))).toEqual(["tip", "Tip", "Text"]);
+    expect(alert(html("> [!TIP]\n>\n> Text"))).toEqual(["tip", "Tip", "Text"]);
+    expect(html("> [!TIP]\n> `code` & more").querySelector("aside")!.innerHTML).toContain(
+      "<p><code>code</code> &amp; more</p>",
+    );
+  });
+
+  it.each(["> [!NOTE] Same line", "> [!OTHER]\n> Text", "> Text\n> [!NOTE]", "> [!NOTE]", "[!NOTE]\nText"])(
+    "keeps %j as written",
+    (source) => {
+      const root = html(source);
+      expect(root.querySelector("aside")).toBeNull();
+      expect(root.textContent).toContain(source.includes("OTHER") ? "[!OTHER]" : "[!NOTE]");
+    },
+  );
 });
 
 describe("front matter", () => {
@@ -130,6 +178,51 @@ describe("markdown preview rendering", () => {
       ["1", "First note. ↩"],
       ["2", "Second note. ↩"],
     ]);
+  });
+
+  it.each([
+    ["one\ntwo\n  three\n\nAfter", "one\ntwo\nthree ↩", "After"],
+    ["one\ntwo\n[^2]: other\nnote", "one\ntwo ↩", ""],
+    ["one\n\n    two\nthree", "one\ntwo\nthree ↩", ""],
+    ["- item\ntwo", "item\ntwo\n↩", ""],
+    ["> quote\ntwo", "quote\ntwo\n↩", ""],
+    ["one\n# Title", "one ↩", "Title"],
+    ["one\n- item", "one ↩", "item"],
+    ["one\n<https://example.com>", "one\nhttps://example.com ↩", ""],
+    ["one\ntwo\n    - item", "one\ntwo\nitem\n↩", ""],
+    ["one\n\n    ```\n    a\n\n    b\ntwo", "one\na\nb\n↩", "two"],
+    ["one\ntwo\n    ===\nthree", "one\ntwo↩", "three"],
+    ["one\n===", "one ↩", "==="],
+    ["one\n--", "one ↩", "--"],
+    ["a | b\n--- | ---", "a | b ↩", "--- | ---"],
+    ["one\na | b\n--- | ---", "one ↩", "a\nb"],
+    ["one\ntwo\n---", "one ↩", "two"],
+    ["one\n2. item", "one ↩", "item"],
+    ["one\n<div>two</div>", "one ↩", "two"],
+    ["# Title\ntwo", "Title↩", "two"],
+    ["```\n    code\n    ```\ntwo", "code\n↩", "two"],
+    ["\ntwo", "↩", "two"],
+  ])("continues a footnote's paragraph on lines without an indent: %j", (note, inside, after) => {
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown(`See[^1][^2].\n\n[^1]: ${note}`);
+    const text = (element: Element | null | undefined) => element?.textContent.replace(/\s*\n\s*/g, "\n").trim() ?? "";
+    expect(text(root.querySelector('[role="doc-footnote"] > div'))).toBe(inside);
+    const body = [...root.children].slice(1, -1);
+    expect(body.map(text).join("\n")).toBe(after);
+  });
+
+  it("ends a footnote at block math", () => {
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown("See[^1].\n\n[^1]: one\n$$\na\n\nb\n$$");
+    expect(root.querySelector('[role="doc-footnote"] p')?.textContent).toBe("one ↩");
+    expect(root.querySelectorAll("[data-math]")).toHaveLength(1);
+  });
+
+  it("reads the inline content of such lines once, and of what follows them", () => {
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown("See[^1].\n\n[^1]: *one*\n*two*[^1]\n\n[^1]: again\nno\n\n*After*[^1]");
+    expect([...root.querySelectorAll("em")].map((em) => em.textContent)).toEqual(["After", "one", "two"]);
+    expect(root.querySelectorAll('[role="doc-backlink"]')).toHaveLength(3);
   });
 
   it("keeps code and unresolved footnotes literal and numbers each preview independently", () => {
@@ -413,6 +506,14 @@ describe("markdown preview rendering", () => {
     expect(slugify("Hello, World! v2")).toBe("hello-world-v2");
   });
 
+  it("makes heading anchors from the visible text, as GitHub does", () => {
+    const text = "## [1.2.0](https://example.com/v1.2.0) `<T>` _x_\n\n## हिन्दी\n";
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown(text);
+    expect([...root.querySelectorAll("h2")].map((h) => h.id)).toEqual(["user-content-120-t-x", "user-content-हिन्दी"]);
+    expect(headingLine(text, "120-t-x")).toBe(0);
+  });
+
   it("reserves literal and generated heading anchors in document order", () => {
     const titles = ["Setup", "Setup-1", "Setup", "Setup-2", "Setup"];
     const text = titles.map((title) => "## " + title).join("\n\n");
@@ -523,6 +624,20 @@ describe("markdown preview rendering", () => {
     expect(previewOffsetForLine(blocks, 2, 400, sourceOffsets)).toBe(110);
     expect(previewOffsetForLine(blocks, 3, 400, sourceOffsets)).toBe(120);
     expect(previewOffsetForLine(blocks, 4, 400, sourceOffsets)).toBe(130);
+  });
+
+  it("maps a preview offset back to the source position shown there", () => {
+    const blocks = [
+      { line: 2, endLine: 4, top: 10, bottom: 110 },
+      { line: 6, endLine: 7, top: 130, bottom: 160, offsetForLine: (line: number) => 130 + (line - 6) * 30 },
+    ];
+    const sourceOffsets = [0, 1, 2, 82, 102, 103, 104, 112];
+    for (const line of [2.5, 3, 3.75, 4, 5, 6, 6.5]) {
+      const offset = previewOffsetForLine(blocks, line, 400, sourceOffsets);
+      expect(previewPositionAtOffset(blocks, offset, 400, sourceOffsets)).toBeCloseTo(line, 2);
+    }
+    expect(previewPositionAtOffset(blocks, 0, 400, sourceOffsets)).toBe(0);
+    expect(previewPositionAtOffset([], 50, 400)).toBe(0);
   });
 
   it("finds the block at the top of a scrolled preview", () => {
@@ -702,5 +817,60 @@ describe("markdown preview re-rendering", () => {
     const root = document.createElement("div");
     root.innerHTML = html;
     expect(root.querySelector('[data-line="2"] b')?.textContent).toBe("Still bold.");
+  });
+});
+
+describe("table inline token wrapping annotations", () => {
+  it("classifies short atomic tokens as nowrap, long unbroken runs as breakable, and multi-word/hyphenated/CJK as default", () => {
+    expect(classifyTableToken("datetime")).toBe("nowrap");
+    expect(classifyTableToken("string")).toBe("nowrap");
+    expect(classifyTableToken("--dry-run")).toBe("nowrap");
+    expect(classifyTableToken("GetItemMetadata")).toBe("nowrap");
+    expect(classifyTableToken("中文标识")).toBe("nowrap");
+
+    expect(classifyTableToken("git fetch origin main && git rebase origin/main")).toBeNull();
+    expect(classifyTableToken("550e8400-e29b-41d4-a716-446655440000")).toBeNull();
+    expect(classifyTableToken("/v1/orders/{id}/cancel")).toBeNull();
+    expect(classifyTableToken("这是一个很长的中文链接标题用于测试表格列宽自动换行")).toBeNull();
+    expect(classifyTableToken("   ")).toBeNull();
+
+    expect(classifyTableToken("packages/checkout-api/src/handlers/inventory/ReservationController.ts")).toBe(
+      "breakable",
+    );
+    expect(classifyTableToken("https://example.com/docs/guides/markdown/tables/column-width-layout")).toBe("breakable");
+    expect(classifyTableToken("very_long_database_column_identifier_without_spaces")).toBe("breakable");
+  });
+
+  it("annotates short and long table cell code/links without marking pre blocks or honoring spoofed attributes", () => {
+    const source = [
+      "| `id` | Type | Reference |",
+      "| --- | --- | --- |",
+      "| `time` | `datetime` | [See `string` docs](https://example.com) |",
+      "| `path` | `packages/checkout-api/src/handlers/inventory/ReservationController.ts` | https://example.com/docs/guides/markdown/tables/column-width-layout |",
+      "| `cmd` | `git fetch origin && git rebase` | [PR-123](https://example.com/pr/123) |",
+      "",
+      '<table><tr><td><pre><code>short</code></pre></td><td><span data-md-nowrap="" data-md-breakable="">spoof</span></td></tr></table>',
+      "",
+      "Outside table `datetime`.",
+    ].join("\n");
+
+    const html = renderMarkdown(source);
+    expect(createMarkdownRenderer()(source)).toBe(html);
+
+    const root = document.createElement("div");
+    root.innerHTML = html;
+
+    const nowrapTexts = [...root.querySelectorAll("[data-md-nowrap]")].map((el) => el.textContent);
+    expect(nowrapTexts).toEqual(["id", "time", "datetime", "string", "path", "cmd", "PR-123"]);
+
+    const breakableTexts = [...root.querySelectorAll("[data-md-breakable]")].map((el) => el.textContent);
+    expect(breakableTexts).toEqual([
+      "packages/checkout-api/src/handlers/inventory/ReservationController.ts",
+      "https://example.com/docs/guides/markdown/tables/column-width-layout",
+    ]);
+
+    expect(root.querySelector("pre code")?.hasAttribute("data-md-nowrap")).toBe(false);
+    expect(root.querySelector("span")?.hasAttribute("data-md-nowrap")).toBe(false);
+    expect(root.querySelector("span")?.hasAttribute("data-md-breakable")).toBe(false);
   });
 });

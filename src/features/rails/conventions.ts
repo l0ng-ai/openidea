@@ -25,22 +25,39 @@ type RailsFile =
   | { kind: "view"; root: string; resource: string; file: string }
   | { kind: "model"; root: string; model: string };
 
-const IRREGULAR: Record<string, string> = { person: "people", man: "men", woman: "women", child: "children" };
-const IRREGULAR_SINGULAR = Object.fromEntries(Object.entries(IRREGULAR).map(([s, p]) => [p, s]));
+/** ActiveSupport's default plural rules, first match wins. */
+const PLURALS: [RegExp, string][] = [
+  [/\b(equipment|information|rice|money|species|series|fish|sheep|jeans|police)$/, "$1"],
+  [/(p)(?:erson|eople)$/, "$1eople"],
+  [/(m)[ae]n$/, "$1en"],
+  [/(child)(?:ren)?$/, "$1ren"],
+  [/(quiz)$/, "$1zes"],
+  [/^(ox)(?:en)?$/, "$1en"],
+  [/^([ml])(?:ouse|ice)$/, "$1ice"],
+  [/(matr|vert|ind)(?:ix|ex)$/, "$1ices"],
+  [/(x|ch|ss|sh)$/, "$1es"],
+  [/([^aeiouy]|qu)y$/, "$1ies"],
+  [/([^f])fe$/, "$1ves"],
+  [/([lr])f$/, "$1ves"],
+  [/sis$/, "ses"],
+  [/([ti])(?:um|a)$/, "$1a"],
+  [/(buffal|tomat)o$/, "$1oes"],
+  [/(bus|alias|status)$/, "$1es"],
+  [/(octop|vir)(?:us|i)$/, "$1i"],
+  [/^(ax|test)is$/, "$1es"],
+  [/s?$/, "s"],
+];
 
-export function pluralize(word: string): string {
-  if (IRREGULAR[word]) return IRREGULAR[word];
-  if (/[^aeiou]y$/.test(word)) return `${word.slice(0, -1)}ies`;
-  if (/(?:s|x|z|ch|sh)$/.test(word)) return `${word}es`;
-  return `${word}s`;
-}
-
-export function singularize(word: string): string {
-  if (IRREGULAR_SINGULAR[word]) return IRREGULAR_SINGULAR[word];
-  if (/[^aeiou]ies$/.test(word)) return `${word.slice(0, -3)}y`;
-  if (/(?:ss|x|z|ch|sh)es$/.test(word)) return word.slice(0, -2);
-  if (/[^s]s$/.test(word)) return word.slice(0, -1);
-  return word;
+/**
+ * The plurals a Rails app may use for `word`: ActiveSupport's default, then the regular one, which apps configure
+ * where the default is odd (`human` → `humen`, `index` → `indices`).
+ */
+export function plurals(word: string): string[] {
+  const [rule, plural] = PLURALS.find(([re]) => re.test(word))!;
+  const regular = /[^aeiou]y$/.test(word)
+    ? `${word.slice(0, -1)}ies`
+    : `${word}${/(?:s|x|z|ch|sh)$/.test(word) ? "es" : "s"}`;
+  return [...new Set([word.replace(rule, plural), regular])];
 }
 
 const camel = (s: string) => s.replace(/(?:^|_)([a-z0-9])/g, (_, c: string) => c.toUpperCase());
@@ -110,6 +127,35 @@ async function existing(fs: RailsFs, path: string, group: RailsGroup, label?: st
   return names?.includes(path.slice(dir.length + 1)) ? [{ path, group, label }] : [];
 }
 
+const lastSegment = (resource: string) => resource.slice(resource.lastIndexOf("/") + 1);
+
+/** The namespaces around `name`, innermost first: `shop/admin/user` → `shop/admin/`, `shop/` and the top level. */
+function namespaces(name: string): string[] {
+  const parts = name.split("/").slice(0, -1);
+  return [...parts.map((_, i) => `${parts.slice(0, parts.length - i).join("/")}/`), ""];
+}
+
+/**
+ * The models `resource` is named after, in its namespace and the ones around it (`Admin::UsersController` may manage
+ * `Admin::User` or `User`). Rails derives the plural from the model; the way back is ambiguous.
+ */
+async function models(fs: RailsFs, root: string, resource: string): Promise<RailsTarget[]> {
+  const plural = lastSegment(resource);
+  const found = await Promise.all(
+    namespaces(resource).map(async (namespace): Promise<RailsTarget[]> => {
+      const names = (await fs.list(`${root}/app/models/${namespace}`.replace(/\/$/, ""))) ?? [];
+      return names
+        .filter((n) => {
+          const model = /^(.+)\.rb$/.exec(n)?.[1];
+          return model !== undefined && (model === plural || plurals(model).includes(plural));
+        })
+        .sort()
+        .map((n) => ({ path: `${root}/app/models/${namespace}${n}`, group: "model" }));
+    }),
+  );
+  return found.flat();
+}
+
 async function controller(fs: RailsFs, root: string, resource: string, action: string | null): Promise<RailsTarget[]> {
   const path = `${root}/app/controllers/${resource}_controller.rb`;
   const text = await fs.read(path);
@@ -118,8 +164,6 @@ async function controller(fs: RailsFs, root: string, resource: string, action: s
   const name = controllerName(resource);
   return [{ path, group: "controller", line, label: line === undefined ? name : `${name}#${action}` }];
 }
-
-const lastSegment = (resource: string) => resource.slice(resource.lastIndexOf("/") + 1);
 
 export async function railsTargets(path: string, text: string, offset: number, fs: RailsFs): Promise<RailsTarget[]> {
   const file = railsFile(path);
@@ -131,7 +175,7 @@ export async function railsTargets(path: string, text: string, offset: number, f
       return [
         ...(await views(fs, root, file.resource, action)),
         ...(await existing(fs, `${root}/app/helpers/${file.resource}_helper.rb`, "helper")),
-        ...(await existing(fs, `${root}/app/models/${singularize(lastSegment(file.resource))}.rb`, "model")),
+        ...(await models(fs, root, file.resource)),
       ];
     }
     case "view":
@@ -142,12 +186,17 @@ export async function railsTargets(path: string, text: string, offset: number, f
     case "helper":
       return [...(await controller(fs, root, file.resource, null)), ...(await views(fs, root, file.resource, null))];
     case "model": {
-      const table = pluralize(lastSegment(file.model));
+      const resources = namespaces(file.model).flatMap((namespace) =>
+        plurals(lastSegment(file.model)).map((plural) => namespace + plural),
+      );
+      const controllers = await Promise.all(resources.map((r) => controller(fs, root, r, null)));
+      // A module may prefix its tables with its name: `Admin::User` is in `admin_users` or `users`.
+      const tables = resources.map((r) => r.replaceAll("/", "_"));
       const migrations = ((await fs.list(`${root}/db/migrate`)) ?? [])
-        .filter((n) => new RegExp(`^\\d+_\\w*(?:create|to)_${table}\\.rb$`).test(n))
+        .filter((n) => new RegExp(`^\\d+_\\w*(?:create|to)_(?:${tables.join("|")})\\.rb$`).test(n))
         .sort()
         .map((n): RailsTarget => ({ path: `${root}/db/migrate/${n}`, group: "migration" }));
-      return [...(await controller(fs, root, table, null)), ...migrations];
+      return [...controllers.flat(), ...migrations];
     }
   }
 }

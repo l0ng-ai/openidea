@@ -5,6 +5,7 @@ import {
   call,
   commands,
   emitLocalIdeEvent,
+  IpcError,
   type ChannelFrame,
   type ExecutionEvent,
   type ProjectInfo,
@@ -338,6 +339,47 @@ describe("reconnect single flight", () => {
     await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
     expect(connect.mock.calls[1]![0]).toEqual({ kind: "iroh", host: "endpoint" });
     expect(useRemote.getState().reconnecting).toBe(true);
+  });
+
+  const connected = {
+    status: "ok" as const,
+    data: {
+      target: session.target,
+      root: session.root,
+      host: session.host,
+      serverVersion: "0.1.0",
+      os: "linux",
+      commands: [],
+      project: project as never,
+    },
+  };
+
+  it.each([
+    ["unavailable", 0],
+    ["timedOut", 1],
+  ] as const)("keeps retrying when the project cannot be read after reconnecting (%s)", async (kind, disconnects) => {
+    vi.spyOn(commands, "menuSetRemoteRecent").mockResolvedValue(undefined as never);
+    const close = vi.spyOn(commands, "closeProject").mockResolvedValue(undefined as never);
+    const disconnect = vi.spyOn(commands, "remoteDisconnect").mockResolvedValue(undefined as never);
+    const current = vi
+      .spyOn(commands, "projectCurrent")
+      .mockRejectedValueOnce(new IpcError({ kind, message: "Lost the connection to box" }))
+      .mockResolvedValue({ ...project, name: "from-host" } as never);
+    const connect = vi.spyOn(commands, "remoteConnect").mockResolvedValue(connected);
+    const lost: Array<string | null> = [];
+    const off = useRemote.subscribe((s) => lost.push(s.lost));
+    uninstall = installReconnect(() => Promise.resolve());
+    emitLocalIdeEvent({ type: "remoteConnectionLost", host: "box" });
+    await vi.waitFor(() => expect(useRemote.getState().lost).toBeNull());
+    off();
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(current).toHaveBeenCalledTimes(2);
+    expect(close).not.toHaveBeenCalled();
+    expect(disconnect).toHaveBeenCalledTimes(disconnects);
+    // Never shown as connected in between.
+    expect(lost.lastIndexOf("box")).toBeLessThan(lost.indexOf(null));
+    expect(useRemote.getState().session?.host).toBe("box");
+    await vi.waitFor(() => expect(useProject.getState().project?.name).toBe("from-host"));
   });
 
   it("does not clear the project or reconnecting when a stale attempt finishes", async () => {

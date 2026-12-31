@@ -100,7 +100,7 @@ const scenarios = [
   {
     id: "streaming",
     label: "逐步加载",
-    hint: "先显示短文件名；3 秒后追加超长文件名，左列应自动变宽并受宽度上限约束。再次选择可重播。",
+    hint: "先显示短文件名；3 秒后追加超长文件名，窗口宽度和列边界应保持稳定，仅向下增高。再次选择可重播。",
     groups: shortGroups,
   },
 ] as const;

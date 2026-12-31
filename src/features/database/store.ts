@@ -28,10 +28,13 @@ import {
   type DbObjectKind,
   type DbPlanNode,
   type DbSchemaObjects,
+  type DbServerObjects,
+  type DbSkippedSource,
   type DbSourceFolder,
   type DbQueryResult,
   type DbStatementOutcome,
   type DbTableDetails,
+  type DbTableElements,
   type DbTableInfo,
   type DbTableKind,
   type DbTableSize,
@@ -70,25 +73,36 @@ import {
   effectiveSsh,
   idleTargets,
   newSourceId,
+  passesObjectFilter,
   sourceIcon,
   supportsExplain,
   splitTarget,
   targetOf,
 } from "./model";
-import { nodeTarget, tableFolder, type DbNode } from "./nodes";
+import {
+  isTable,
+  nodeTarget,
+  objectOf,
+  OBJECT_KINDS,
+  TABLE_KIND_SQL,
+  tableFolder,
+  tableOf,
+  type DbNode,
+  type ObjectKind,
+} from "./nodes";
+import { partitionAncestors } from "./partitions";
 import { MANAGED_CONSOLE_PATH, SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, type TableRef } from "./tableInput";
 import type { DiagramData } from "./erDiagram";
 import type { ExportData, ExportFormat } from "./export";
-import type { DbObjectRef } from "./objects";
+import { canDrop, runsSql, type DbObjectRef } from "./objects";
 import type { SqlCatalog } from "./sql/complete";
-import { nameMatcher, sqlDriverOf } from "./sql/dialect";
-import { formatted } from "./sql/format";
+import { nameMatcher, sqlDriverOf, type SqlDriver } from "./sql/dialect";
 import { lex, type Token } from "./sql/lexer";
 import { bindParams, findParams, unbindRange } from "./sql/params";
 import { unsafeStatement, type UnsafeStatement } from "./sql/unsafe";
 import { isReadOnlyQuery } from "./sql/readOnly";
-import { pageFetch } from "./resultView";
+import { ALL_ROWS, ALL_ROWS_CHUNK, pageFetch, supportsAllRows } from "./resultView";
 import type { TableSnapshot } from "./schemaCompare";
 import { resolutionScopeOf, resolutionScopesOf, type SqlResolutionScope } from "./resolutionScopes";
 import { databaseRequest, invalidateDatabaseRequests, projectRequest } from "./requests";
@@ -102,6 +116,34 @@ export const DB_TOOL_WINDOW = "database";
 const BINDINGS_KEY = "openidea.database.consoles";
 const CONSOLE_SCHEMAS_KEY = "openidea.database.consoleSchemas";
 const VIEW_OPTIONS_KEY = "openidea.database.viewOptions";
+/** The Database tree's view options (IntelliJ's View Options) with their defaults. */
+const VIEW_OPTIONS = {
+  groupNamespaces: false,
+  groupServerObjects: true,
+  groupSchemaObjects: true,
+  groupObjectElements: true,
+  groupByPrefix: false,
+  separateProceduresAndFunctions: false,
+  elementsUnderSchema: false,
+  naturalOrder: true,
+  sortSources: true,
+  showAllNamespaces: false,
+  showEmptyGroups: false,
+  showSingleLevels: true,
+  showGenerated: true,
+  showVirtualObjects: true,
+  showQueryFiles: true,
+  showTableComments: true,
+  showTableSizes: false,
+  commentsInsteadOfDetails: false,
+  showRefreshTime: false,
+  boldSources: false,
+};
+export type DbViewOption = keyof typeof VIEW_OPTIONS;
+interface ViewOptions extends Record<DbViewOption, boolean> {
+  /** *Filter*: the kinds of schema objects that are not listed. */
+  hiddenKinds: readonly ObjectKind[];
+}
 const MAX_TABS = 12;
 const RESULT_DELIVERY_TIMEOUT_MS = 15_000;
 /**
@@ -265,6 +307,12 @@ const MAX_OUTPUT = 2000;
 /** Load state of a tree level. */
 export type Loaded<T> = { status: "loading" } | { status: "error"; message: string } | { status: "ok"; value: T };
 
+/** A schema of a data source, as Compare Structure picks it: `schema` is empty until one is chosen. */
+export interface SchemaSide {
+  id: string;
+  schema: string;
+}
+
 export type DialogState =
   /** Data source properties; `preset` seeds a new one (New › Data Source › PostgreSQL). */
   | { kind: "source"; source: DataSource | null; preset?: Partial<DataSource>; password?: string | null }
@@ -275,8 +323,8 @@ export type DialogState =
   | { kind: "renameDatabase"; id: string; database: string }
   /** New or rename a user data source folder; `sources` joins them when creating. */
   | { kind: "sourceFolder"; folder: DbSourceFolder | null; sources?: string[] }
-  /** Confirm Drop / Truncate, with a preview of the statement. */
-  | { kind: "drop"; id: string; object: DbObjectRef }
+  /** Confirm Drop / Truncate, with a preview of the statement(s). */
+  | { kind: "drop"; id: string; objects: DbObjectRef[] }
   | { kind: "truncate"; id: string; schema: string; table: string }
   /** New › Database of data source `id`; New › Schema in target `id`. */
   | { kind: "createDatabase"; id: string }
@@ -295,12 +343,14 @@ export type DialogState =
   /** Export Data of a result or table page; `source` names it (`main.customers`). */
   | { kind: "export"; data: ExportData; source: string; format?: ExportFormat }
   | { kind: "ddlPreview"; text: string }
+  /** Preview Pending Changes: the statements Submit would run. */
+  | { kind: "pendingChanges"; statements: string[] }
   /** Browse Query History of target `id`; Paste goes to console `path`. */
   | { kind: "history"; id: string; path: string | null }
   /** Import Data from File into a table. */
   | { kind: "import"; id: string; schema: string; table: string }
-  /** Compare Structure: `source` starts as the schema the action was invoked on. */
-  | { kind: "compareSchemas"; source: { id: string; schema: string } | null }
+  /** Compare Structure: the schemas it starts with, from the rows the action was invoked on. */
+  | { kind: "compareSchemas"; source: SchemaSide | null; target: SchemaSide | null }
   /** Export with 'pg_dump' of a database, schema or table. */
   | { kind: "dump"; target: string; database: string; schemas?: string; tables?: string; serverVersion: number | null }
   /** Restore with 'pg_restore' / 'psql' into a database. */
@@ -331,13 +381,15 @@ export interface ConsoleExecution {
 
 export type StatementProgress = Extract<ExecutionEvent, { type: "started" | "completed" }>;
 
-interface DatabaseState {
+interface DatabaseState extends ViewOptions {
   sources: DataSource[];
   folders: DbSourceFolder[];
   loaded: boolean;
   foldersLoaded: boolean;
   /** Connected targets (see `splitTarget`). */
   connected: Set<string>;
+  /** Connected targets whose TLS handshake failed (SSL mode Prefer goes on without it). */
+  unencrypted: ReadonlySet<string>;
   /** Targets or whole sources deactivated until the next deliberate database operation. */
   pausedConsoleMetadata: ReadonlySet<string>;
   /** Data source id → databases of its server (PostgreSQL). */
@@ -349,6 +401,10 @@ interface DatabaseState {
   /** `${id}\u0000${schema}` → tables. */
   tables: Record<string, Loaded<DbTableInfo[]>>;
   tableSizes: Record<string, Loaded<ReadonlyMap<string, DbTableSize>>>;
+  /** `${id}\u0000${schema}` → the keys, indexes and so on of all its tables. */
+  elements: Record<string, Loaded<DbTableElements[]>>;
+  /** Target → the objects that belong to no schema. */
+  serverObjects: Record<string, Loaded<DbServerObjects>>;
   /** `${id}\u0000${schema}\u0000${table}` → columns / indexes. */
   details: Record<string, Loaded<DbTableDetails>>;
   /** `${id}\u0000${schema}\u0000${table}` (+catalog) → DDL text, prefetched so Go to DDL opens at once. */
@@ -365,9 +421,6 @@ interface DatabaseState {
   ddlFiles: Record<string, { id: string; schema: string; table: string; catalog?: string }>;
   /** Console path → its active schema (unqualified names resolve there; see `consoleSchema`). */
   consoleSchemas: Record<string, string>;
-  separateProceduresAndFunctions: boolean;
-  showTableComments: boolean;
-  showTableSizes: boolean;
   completion: Record<string, DbCompletion>;
   results: ResultTab[];
   /** Results shown in the editor under their statements (In-Editor Results), oldest first. */
@@ -390,6 +443,8 @@ interface DatabaseState {
   selectedNodes: DbNode[];
   /** The toolbar's New popup is open. */
   newMenuOpen: boolean;
+  /** The toolbar's View Options popup is open. */
+  viewMenuOpen: boolean;
   workspaceSettingsRequest: string | null;
   /** Expanded nodes of the Database tree. */
   treeExpanded: Set<string>;
@@ -435,20 +490,26 @@ function consoleTargetFromPath(path: string, sources: readonly DataSource[]): st
   return database ? `${source.id}:${database}` : source.id;
 }
 
-function readViewOptions(): Pick<
-  DatabaseState,
-  "separateProceduresAndFunctions" | "showTableComments" | "showTableSizes"
-> {
+/** The view options in `value`; one it lacks, as in a value an older version stored, has its default. */
+function viewOptionsFrom(value: Partial<Record<keyof ViewOptions, unknown>>): ViewOptions {
+  const { hiddenKinds } = value;
+  const options: ViewOptions = {
+    ...VIEW_OPTIONS,
+    hiddenKinds: Array.isArray(hiddenKinds) ? OBJECT_KINDS.filter((kind) => hiddenKinds.includes(kind)) : [],
+  };
+  for (const option of Object.keys(VIEW_OPTIONS) as DbViewOption[]) {
+    const stored = value[option];
+    if (typeof stored === "boolean") options[option] = stored;
+  }
+  return options;
+}
+
+function readViewOptions(): ViewOptions {
   try {
     const raw = localStorage.getItem(VIEW_OPTIONS_KEY);
-    const value = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-    return {
-      separateProceduresAndFunctions: value.separateProceduresAndFunctions === true,
-      showTableComments: value.showTableComments !== false,
-      showTableSizes: value.showTableSizes === true,
-    };
+    return viewOptionsFrom(raw ? (JSON.parse(raw) as Partial<Record<keyof ViewOptions, unknown>>) : {});
   } catch {
-    return { separateProceduresAndFunctions: false, showTableComments: true, showTableSizes: false };
+    return viewOptionsFrom({});
   }
 }
 
@@ -460,12 +521,15 @@ export const useDatabase = create<DatabaseState>(() => ({
   loaded: false,
   foldersLoaded: false,
   connected: new Set(),
+  unencrypted: new Set(),
   pausedConsoleMetadata: new Set(),
   databases: {},
   catalogs: {},
   schemas: {},
   tables: {},
   tableSizes: {},
+  elements: {},
+  serverObjects: {},
   details: {},
   ddl: {},
   objects: {},
@@ -487,6 +551,7 @@ export const useDatabase = create<DatabaseState>(() => ({
   selectedNode: null,
   selectedNodes: [],
   newMenuOpen: false,
+  viewMenuOpen: false,
   workspaceSettingsRequest: null,
   treeExpanded: new Set(),
   treeReveal: null,
@@ -516,36 +581,21 @@ useDatabase.subscribe((state, previous) => {
     if (tab.plan || keys.has(resultKey(tab))) continue;
     const schema = tab.schema ?? consoleSchema(tab.path);
     const console = sourceById(tab.sourceId)?.driver === "postgres" ? tab.path : null;
-    void call(commands.dbReleaseResult(tab.sourceId, tab.outcome.statement.text, schema || null, console)).catch(
+    void call(commands.dbReleaseResult(tab.sourceId, tab.outcome.statement.text, schema || null, console, null)).catch(
       () => {},
     );
   }
 });
 
-export function toggleSeparateProceduresAndFunctions() {
-  const separateProceduresAndFunctions = !useDatabase.getState().separateProceduresAndFunctions;
-  useDatabase.setState({ separateProceduresAndFunctions });
-  saveViewOptions();
+export function toggleViewOption(option: DbViewOption) {
+  setViewOptions({ [option]: !useDatabase.getState()[option] });
 }
 
-export function toggleShowTableComments() {
-  const showTableComments = !useDatabase.getState().showTableComments;
-  useDatabase.setState({ showTableComments });
-  saveViewOptions();
-}
-
-export function toggleShowTableSizes() {
-  useDatabase.setState((state) => ({ showTableSizes: !state.showTableSizes }));
-  saveViewOptions();
-}
-
-function saveViewOptions() {
-  const { separateProceduresAndFunctions, showTableComments, showTableSizes } = useDatabase.getState();
+export function setViewOptions(options: Partial<ViewOptions>) {
+  useDatabase.setState(options);
   try {
-    localStorage.setItem(
-      VIEW_OPTIONS_KEY,
-      JSON.stringify({ separateProceduresAndFunctions, showTableComments, showTableSizes }),
-    );
+    // Another window can have changed other options since this one read them.
+    localStorage.setItem(VIEW_OPTIONS_KEY, JSON.stringify({ ...readViewOptions(), ...options }));
   } catch {
     // Per-viewer convenience only.
   }
@@ -609,10 +659,10 @@ function sourceMutation(id: string): () => boolean {
   return () => project() && sourceMutations.get(id) === intent;
 }
 
-/** The cached names come from the server before the visibility rules are applied. */
+/** The cached names come from the server: neither visibility rules nor virtual foreign keys change them. */
 function sourceMetadataKey(source: DataSource | undefined): string | undefined {
   if (!source) return undefined;
-  const { introspection, ...connection } = source;
+  const { introspection, virtualForeignKeys: _, ...connection } = source;
   const metadata: DbIntrospection_Deserialize = {
     ...introspection,
     showSystem: !!introspection?.showSystem,
@@ -635,6 +685,31 @@ function completionScopeKey(source: DataSource): string | undefined {
     rules?.allSchemas === false ? patterns(rules.schemas) : null,
     source.driver === "mysql" && rules?.allDatabases === false ? patterns(rules.databases) : null,
   ]);
+}
+
+let reportedSkipped = "";
+
+/** Says which data sources a newer version wrote, once until they change. */
+async function reportSkippedSources(current: () => boolean): Promise<void> {
+  if (!hostSupports("db_skipped_sources")) return;
+  let skipped: DbSkippedSource[];
+  try {
+    skipped = await call(commands.dbSkippedSources());
+  } catch {
+    return; // The sources this version can read are listed all the same.
+  }
+  if (!current()) return;
+  const names = skipped.map((s) => `${s.name || s.id} (${s.driver})`).join(", ");
+  const report = names && `${useProject.getState().project?.root}\n${names}`;
+  if (report === reportedSkipped) return;
+  reportedSkipped = report;
+  if (!names) return;
+  notifications().notify({
+    level: "warning",
+    title: "Some data sources were skipped",
+    body: tx`This version of OpenIDEA has no driver for ${names}. The entries stay in the data source file: update OpenIDEA to use them.`,
+    key: "db-sources-skipped",
+  });
 }
 
 export async function loadSources(): Promise<void> {
@@ -680,6 +755,8 @@ export async function loadSources(): Promise<void> {
         : s.completion;
       return { sources, connected: new Set(live), completion, loaded: true };
     });
+    if (useDatabase.getState().connected.size) void loadUnencrypted();
+    void reportSkippedSources(current);
   } catch (e) {
     if (request !== sourcesRequest || !current()) return;
     useDatabase.setState({ loaded: true });
@@ -832,6 +909,8 @@ function forget(id: string) {
       completion: dropKeys(s.completion),
       tables: dropKeys(s.tables),
       tableSizes: dropKeys(s.tableSizes),
+      elements: dropKeys(s.elements),
+      serverObjects: dropKeys(s.serverObjects),
       details: dropKeys(s.details),
       ddl: dropKeys(s.ddl),
       objects: dropKeys(s.objects),
@@ -1045,6 +1124,13 @@ function applyConnectDefaults(id: string) {
     void setManualCommit(id, true).catch(() => {});
 }
 
+/** An older server of a remote window doesn't tell. */
+async function loadUnencrypted() {
+  const current = projectRequest();
+  const targets = await call(commands.dbUnencrypted()).catch(() => null);
+  if (targets && current()) useDatabase.setState({ unencrypted: new Set(targets) });
+}
+
 /** Runs `op`, asking for passwords / host key trust and retrying when the connection needs them. */
 export async function withConnection<T>(id: string, op: () => Promise<T>): Promise<T> {
   const current = databaseRequest(id);
@@ -1066,7 +1152,10 @@ export async function withConnection<T>(id: string, op: () => Promise<T>): Promi
           connected: fresh ? new Set(state.connected).add(id) : state.connected,
           pausedConsoleMetadata,
         });
-        if (fresh) applyConnectDefaults(id);
+        if (fresh) {
+          applyConnectDefaults(id);
+          void loadUnencrypted();
+        }
       }
       return r;
     } catch (e) {
@@ -1138,7 +1227,8 @@ export async function disconnect(id: string): Promise<void> {
 
 /** Disconnects targets idle past their data source's Auto-disconnect; returns the stopper. */
 export function watchIdleConnections(everyMs = 5000): () => void {
-  const timer = setInterval(() => {
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const tick = () => {
     const s = useDatabase.getState();
     const running = new Set(Object.keys(s.running).map(consoleSource));
     const pending = new Set([...s.consolePendingTx].map((key) => consoleScopes.get(key)?.id));
@@ -1147,14 +1237,33 @@ export function watchIdleConnections(everyMs = 5000): () => void {
       lastUsed.delete(t);
       void disconnect(t).then(() => log("info", `${targetLabel(t)}: disconnected after being idle`));
     }
-  }, everyMs);
-  return () => clearInterval(timer);
+  };
+  // Only run the timer while a connection exists: most windows have none. It goes on in a hidden
+  // window, where a connection is most likely to be idle.
+  const sync = () => {
+    const run = useDatabase.getState().connected.size > 0;
+    if (run && timer === undefined) timer = setInterval(tick, everyMs);
+    if (!run && timer !== undefined) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+  };
+  const unsubscribe = useDatabase.subscribe(sync);
+  sync();
+  return () => {
+    unsubscribe();
+    if (timer !== undefined) clearInterval(timer);
+  };
 }
 
 /** Managed consoles show their source in the tab. Ordinary SQL files can also inherit a source tint. */
-export function consoleDecorations(s: Pick<DatabaseState, "consoles" | "sources">): Map<string, FileDecoration> {
+export function consoleDecorations(
+  s: Pick<DatabaseState, "consoles" | "sources"> & Partial<Pick<DatabaseState, "databases">>,
+  consolesDir?: string | null,
+): Map<string, FileDecoration> {
   const out = new Map<string, FileDecoration>();
   const roots = new Set<string>();
+  if (consolesDir) roots.add(consolesDir.replace(/[\\/]+$/, ""));
   for (const [path, target] of Object.entries(s.consoles)) {
     const { id, database } = splitTarget(target);
     const source = s.sources.find((x) => x.id === id);
@@ -1163,7 +1272,7 @@ export function consoleDecorations(s: Pick<DatabaseState, "consoles" | "sources"
     // db_console_path and db_consoles own this directory, including already saved consoles.
     const match = MANAGED_CONSOLE_PATH.exec(path);
     if (match) {
-      const folder = path.replace(/[\\/]console(?:_\d+)?\.sql$/i, "");
+      const folder = path.replace(/[\\/][^\\/]+\.sql$/i, "");
       const root = folder.replace(/[\\/][^\\/]+$/, "");
       const name = source.name || id;
       const label = database ? `${name}: ${database}` : name;
@@ -1177,7 +1286,17 @@ export function consoleDecorations(s: Pick<DatabaseState, "consoles" | "sources"
     const separator = root.includes("\\") ? "\\" : "/";
     for (const source of s.sources) {
       if (!source.id) continue;
-      out.set(`${root}${separator}${source.id}`, { label: source.name || source.id, icon: sourceIcon(source) });
+      const name = source.name || source.id;
+      const icon = sourceIcon(source);
+      out.set(`${root}${separator}${source.id}`, { label: name, icon });
+      const dbs = s.databases?.[source.id];
+      if (dbs?.status === "ok") {
+        for (const db of dbs.value.names) {
+          const safe = db.replace(/[^\p{L}\p{N}_-]/gu, "_");
+          const folder = `${root}${separator}${source.id}.${safe}`;
+          if (!out.has(folder)) out.set(folder, { label: `${name}: ${db}`, icon });
+        }
+      }
     }
   }
   return out;
@@ -1224,6 +1343,41 @@ export function databaseDropTarget(nodes: readonly DbNode[]) {
     names.add(node.name);
   }
   return { kind: "dropDatabase" as const, id, databases: [...names] };
+}
+
+/**
+ * Drop never narrows a table/view selection to a subset, crosses schemas or data sources, or writes to read-only
+ * sources. Tables and views may be dropped together, views first; materialized views only among themselves.
+ */
+export function tableDropTarget(nodes: readonly DbNode[]) {
+  const first = nodes[0];
+  if (first?.kind !== "table" || first.catalog !== undefined) return null;
+  const source = sourceById(first.id);
+  if (!source || source.readOnly) return null;
+  const driver = source.driver ?? "sqlite";
+  const materialized = first.table.kind === "materializedView";
+  const objects: DbObjectRef[] = [];
+  const seen = new Set<string>();
+  for (const node of nodes) {
+    if (
+      node.kind !== "table" ||
+      node.catalog !== undefined ||
+      node.id !== first.id ||
+      node.schema !== first.schema ||
+      (node.table.kind === "materializedView") !== materialized ||
+      node.table.generated ||
+      !node.table.name
+    )
+      return null;
+    const object: DbObjectRef = { kind: node.table.kind, schema: node.schema, name: node.table.name };
+    if (!canDrop(driver, object)) return null;
+    if (seen.has(node.table.name)) continue;
+    seen.add(node.table.name);
+    objects.push(object);
+  }
+  // A table that a selected view reads cannot be dropped before the view.
+  objects.sort((a, b) => Number(b.kind === "view") - Number(a.kind === "view"));
+  return objects.length ? { kind: "drop" as const, id: first.id, objects } : null;
 }
 
 /** The target New › Schema creates a schema in: a database node, or a data source that shows schemas directly. */
@@ -1281,12 +1435,25 @@ export async function refresh(id: string, levels = loadedLevels(id)): Promise<vo
   const listed = useDatabase.getState().databases[id];
   const present = (catalog?: string) =>
     catalog === undefined || (listed?.status === "ok" && listed.value.names.includes(catalog));
-  await Promise.all(schemas.filter(([t, catalog]) => valid(t) && present(catalog)).map(([t, c]) => loadSchemas(t, c)));
-  if (!current()) return;
   // Loading a DuckDB catalog already loaded its tables along with its schemas.
+  const reloadTables = (of: (target: string) => boolean) =>
+    Promise.all(
+      tables
+        .filter(([t, , catalog]) => of(t) && valid(t) && catalog === undefined)
+        .map(([t, schema]) => loadTables(t, schema)),
+    );
+  // The tables of a database do not wait for the schemas of the others: the tree reads an open
+  // level that has none (*Single-Object Levels* off).
   await Promise.all(
-    tables.filter(([t, , catalog]) => valid(t) && catalog === undefined).map(([t, schema]) => loadTables(t, schema)),
+    schemas
+      .filter(([t, catalog]) => valid(t) && present(catalog))
+      .map(async ([t, catalog]) => {
+        await loadSchemas(t, catalog);
+        if (current() && catalog === undefined) await reloadTables((target) => target === t);
+      }),
   );
+  if (!current()) return;
+  await reloadTables((target) => !schemas.some(([t, catalog]) => t === target && catalog === undefined));
   if (!current()) return;
   const exists = (t: string, schema: string, table: string, catalog?: string) => {
     const l = useDatabase.getState().tables[tablesKey(t, schema, catalog)];
@@ -1295,7 +1462,9 @@ export async function refresh(id: string, levels = loadedLevels(id)): Promise<vo
   await Promise.all(details.filter((d) => valid(d[0]) && exists(...d)).map((d) => loadDetails(...d)));
 }
 
-function metadataRequest(id: string, cache: "databases" | "schemas" | "tables" | "details" | "tableSizes", key = id) {
+type MetadataCache = "databases" | "schemas" | "tables" | "details" | "tableSizes" | "elements" | "serverObjects";
+
+function metadataRequest(id: string, cache: MetadataCache, key = id) {
   const current = databaseRequest(id);
   const loading = { status: "loading" as const };
   useDatabase.setState((s) => ({ ...s, [cache]: { ...s[cache], [key]: loading } }));
@@ -1314,6 +1483,10 @@ export async function loadDatabases(id: string): Promise<void> {
   }
 }
 
+/** When each loaded list of tables was read. */
+const tableReads = new WeakMap<readonly DbTableInfo[], Date>();
+export const tablesReadAt = (tables: readonly DbTableInfo[]): Date | undefined => tableReads.get(tables);
+
 export async function loadSchemas(id: string, catalog?: string): Promise<void> {
   const key = schemasKey(id, catalog);
   const current = metadataRequest(id, "schemas", key);
@@ -1321,6 +1494,7 @@ export async function loadSchemas(id: string, catalog?: string): Promise<void> {
     if (catalog !== undefined) {
       const catalogSchemas = await withConnection(id, () => call(commands.dbDatabaseCatalog(id, catalog)));
       if (!current()) return;
+      for (const schema of catalogSchemas) tableReads.set(schema.tables, new Date());
       useDatabase.setState((s) => {
         const tables = { ...s.tables };
         for (const schema of catalogSchemas)
@@ -1345,9 +1519,11 @@ export async function loadTables(id: string, schema: string, catalog?: string): 
   if (catalog !== undefined) return loadSchemas(id, catalog);
   const key = tablesKey(id, schema);
   const current = metadataRequest(id, "tables", key);
+  forgetTableElements(id, schema);
   try {
     const value = await withConnection(id, () => call(commands.dbTables(id, schema)));
     if (!current()) return;
+    tableReads.set(value, new Date());
     // Routines / sequences are extras: a server refusing their catalog still lists tables.
     const objects = await call(commands.dbSchemaObjects(id, schema)).catch(() => null);
     if (!current()) return;
@@ -1380,11 +1556,51 @@ export async function loadTableSizes(id: string, schema: string): Promise<void> 
   }
 }
 
+async function loadExtras<T>(
+  id: string,
+  cache: "elements" | "serverObjects",
+  key: string,
+  read: () => Promise<T>,
+): Promise<void> {
+  const current = metadataRequest(id, cache, key);
+  let loaded: Loaded<T>;
+  try {
+    loaded = { status: "ok", value: await withConnection(id, read) };
+  } catch (e) {
+    loaded = { status: "error", message: message(e) };
+  }
+  if (current()) useDatabase.setState((s) => ({ ...s, [cache]: { ...s[cache], [key]: loaded } }));
+}
+
+export const loadServerObjects = (id: string): Promise<void> =>
+  loadExtras(id, "serverObjects", id, () => call(commands.dbServerObjects(id)));
+
+export const loadTableElements = (id: string, schema: string): Promise<void> =>
+  loadExtras(id, "elements", tablesKey(id, schema), () => call(commands.dbTableElements(id, schema)));
+
+/** After a change to a table of `schema`. The tree reads the elements again while it lists them. */
+export function forgetTableElements(id: string, schema: string): void {
+  useDatabase.setState((s) => {
+    const { [tablesKey(id, schema)]: _, ...elements } = s.elements;
+    return { elements };
+  });
+}
+
+/** Whether `n` is, or belongs to, a table that Oracle made itself: Oracle refuses to modify those. */
+export function inGeneratedTable(n: DbNode): boolean {
+  if (n.kind === "table") return !!n.table.generated;
+  const t = tableOf(n);
+  const tables = t && useDatabase.getState().tables[tablesKey(t.id, t.schema, t.catalog)];
+  return tables?.status === "ok" && tables.value.some((table) => table.name === t!.table && !!table.generated);
+}
+
+/** Whether `n` is such a table or its columns, which cannot be renamed or dropped. An index added to it can. */
+export const isGenerated = (n: DbNode): boolean =>
+  (n.kind === "table" || n.kind === "column" || n.kind === "group") && inGeneratedTable(n);
+
 /** The tables of `schema` on target `id` with their columns, indexes and foreign keys (Compare Structure). */
 export async function schemaSnapshot(id: string, schema: string, signal?: AbortSignal): Promise<TableSnapshot[]> {
-  const tables = (await withConnection(id, () => call(commands.dbTables(id, schema)))).filter(
-    (t) => t.kind === "table",
-  );
+  const tables = (await withConnection(id, () => call(commands.dbTables(id, schema)))).filter((t) => isTable(t.kind));
   const out: TableSnapshot[] = [];
   let next = 0;
   const worker = async () => {
@@ -1478,15 +1694,44 @@ export async function revealInTree(
   const match =
     tables?.status === "ok" ? tables.value.find((t) => (duck ? eq(t.name, table) : t.name === table)) : undefined;
   if (match) table = match.name;
+  kind ??= match?.kind ?? "table";
+  // A partition sits in the `partitions` group of its shown parent, which may be a partition itself.
+  const objectFilter = source?.introspection?.objectFilter;
+  const shownTables =
+    tables?.status === "ok" ? tables.value.filter((entry) => passesObjectFilter(entry.name, objectFilter)) : [];
+  const ancestors = isTable(kind) ? partitionAncestors(schema, table, shownTables, duck ? eq : undefined) : [];
+  for (const ancestorName of ancestors) {
+    if (!loaded(useDatabase.getState().details[detailsKey(id, schema, ancestorName, catalog)])) {
+      // oxlint-disable-next-line no-await-in-loop -- each parent is loaded in order and checks staleness before proceeding
+      await loadDetails(id, schema, ancestorName, catalog);
+      if (!current()) return;
+    }
+  }
   if (column && !loaded(useDatabase.getState().details[detailsKey(id, schema, table, catalog)]))
     await loadDetails(id, schema, table, catalog);
   if (!current()) return;
-  kind ??= match?.kind ?? "table";
   const schemaNode = schemaNodeKey(id, schema, catalog);
-  const folder = `${schemaNode}/${tableFolder(kind)}`;
-  const tableKey = `${folder}/${treeIdentifier(table, catalog)}`;
+  const folder = `${schemaNode}/${tableFolder(ancestors.length ? "table" : kind)}`;
+  const parents: string[] = [];
+  let within = folder;
+  for (const name of ancestors) {
+    const parentKey = `${within}/${treeIdentifier(name, catalog)}`;
+    within = `${parentKey}/partitions`;
+    parents.push(parentKey, within);
+  }
+  const tableKey = `${within}/${treeIdentifier(table, catalog)}`;
+  const sourceFolder = useDatabase.getState().folders.find((entry) => entry.sources.includes(sourceId));
+  const rootParents = sourceFolder ? [`source-folder:${sourceFolder.id}`] : [];
   selectInTree(
-    [sourceId, ...databaseNode, schemaNode, folder, ...(column ? [tableKey, `${tableKey}/columns`] : [])],
+    [
+      ...rootParents,
+      sourceId,
+      ...databaseNode,
+      schemaNode,
+      folder,
+      ...parents,
+      ...(column ? [tableKey, `${tableKey}/columns`] : []),
+    ],
     column ? `${tableKey}/columns/${treeIdentifier(column, catalog)}` : tableKey,
   );
 }
@@ -1495,7 +1740,7 @@ export async function revealInTree(
  * Expands `open` and selects node `key` in the Database tool window, showing it.
  * A node the tree doesn't show (filtered out, dropped) selects its nearest shown ancestor.
  */
-function selectInTree(open: string[], key: string) {
+export function selectInTree(open: string[], key: string) {
   useDatabase.setState((s) => ({
     treeExpanded: new Set([...s.treeExpanded, ...open]),
     treeReveal: { path: [...open, key], seq: (s.treeReveal?.seq ?? 0) + 1 },
@@ -1565,6 +1810,86 @@ const cancelWaiters = new Map<RequestId, Set<() => void>>();
 const incompleteResultDelivery = Symbol("incomplete SQL result delivery");
 const streamingResultTabs = new Set<number>();
 
+/** One progressive All-rows load: its cancellation flag, active request and optional canceller. */
+interface AllLoad {
+  cancelled: boolean;
+  request: RequestId | null;
+  cancel?: () => void;
+  loaded?: boolean;
+  parent?: RequestId;
+  loadId?: string;
+  cursor?: { sourceId: string; statement: string; schema: string | null; path: string };
+  before?: { page?: number; pageSize?: number; total?: number | null };
+}
+/** Progressive All loads by result tab id (query results and console result tabs). */
+const allResultLoads = new Map<number, AllLoad>();
+
+function quietProgress() {
+  return {
+    emit: () => {},
+    current: () => true,
+    onStatementCancelled: () => {},
+    onIncompleteDelivery: () => {},
+  };
+}
+
+function releaseLoadCursor(load: AllLoad) {
+  if (!load.loadId || !load.cursor) return;
+  const { sourceId, statement, schema, path } = load.cursor;
+  const console = sourceById(sourceId)?.driver === "postgres" ? path : null;
+  void call(commands.dbReleaseResult(sourceId, statement, schema, console, load.loadId)).catch(() => {});
+}
+
+/** Keeps the rows loaded so far after an All load stops: more rows may exist, so not a total. */
+function stopPartialAllLoad(tabId: number) {
+  const tab = findResult(tabId);
+  const result = tab?.outcome.result;
+  if (!tab || !result) {
+    patchResult(tabId, { busy: false });
+    return;
+  }
+  patchResult(tabId, {
+    busy: false,
+    page: 0,
+    pageSize: ALL_ROWS,
+    total: null,
+    outcome: { ...tab.outcome, result: { ...result, hasMore: true } },
+  });
+}
+
+function cancelAllLoad(tabId: number) {
+  const load = allResultLoads.get(tabId);
+  if (!load || load.cancelled) return;
+  if (load.cancel) {
+    // The console load's own cancel stops it synchronously and removes its ownership.
+    load.cancel();
+    return;
+  }
+  allResultLoads.delete(tabId);
+  load.cancelled = true;
+  // Before the first chunk, restore the page that was showing; after it, keep the partial rows
+  // marked as stopped (still more rows, unknown total).
+  if (findResult(tabId)) {
+    if (load.loaded) stopPartialAllLoad(tabId);
+    else patchResult(tabId, { busy: false, ...(load.before ?? {}) });
+  }
+  releaseLoadCursor(load);
+  if (load.request !== null) void commands.cancelRequest(load.request);
+}
+
+// Closing or replacing a tab drops its All load; release its cursor before the tab is gone.
+useDatabase.subscribe((state, previous) => {
+  if (state.results === previous.results && state.inline === previous.inline) return;
+  if (!allResultLoads.size) return;
+  const live = new Set([...state.results, ...state.inline].map((tab) => tab.id));
+  for (const tabId of [...allResultLoads.keys()]) if (!live.has(tabId)) cancelAllLoad(tabId);
+});
+
+/** Stops an All-rows load of result tab `tabId` (its partial rows stay shown). */
+export function cancelResultLoad(tabId: number) {
+  cancelAllLoad(tabId);
+}
+
 /** The schema model of `id` for completion (cached; one load at a time). */
 export function loadCompletion(id: string): Promise<DbCompletion | null> {
   const cached = useDatabase.getState().completion[id];
@@ -1627,7 +1952,7 @@ export async function loadDuckdbCatalog(id: string, wanted?: string): Promise<Sq
             .find((s) => eq(s.name, schema))
             ?.tables.map((table) => ({
               name: table.name,
-              view: table.kind !== "table",
+              view: !isTable(table.kind),
             })) ?? null)
         : null,
   };
@@ -1750,8 +2075,15 @@ export function consoleSource(path: string): string | null {
   return s.sources.length === 1 ? (s.sources[0]!.id ?? null) : null;
 }
 
+function lacksConsole(id: string): boolean {
+  if (runsSql(sourceById(id)?.driver)) return false;
+  notifications().notify({ level: "info", title: "MongoDB data sources have no query console yet" });
+  return true;
+}
+
 /** Opens (creating it on first use) the query console of data source `id`, switched to `schema` if given. */
 export async function openConsole(id: string, schema?: string): Promise<void> {
+  if (lacksConsole(id)) return;
   try {
     const path = await call(commands.dbConsolePath(id));
     if (!(await rebindConsole(path, id))) return;
@@ -1777,6 +2109,7 @@ export async function openConsoleFile(id: string, path: string, schema?: string)
 
 /** Creates and opens another query console of data source `id` (DataGrip's New › Query Console). */
 export async function newConsole(id: string, schema?: string): Promise<void> {
+  if (lacksConsole(id)) return;
   try {
     const before = new Set(await consoleFiles(id));
     const after = await call(commands.dbConsoles(id, true));
@@ -1864,7 +2197,7 @@ function outcomeUpdates(
   const pending =
     consoleUsesManualCommit(state, id, path) &&
     !consoleHasPending(state, id, path) &&
-    outcomes.some((outcome) => !outcome.error && !READS.test(outcome.statement.text));
+    outcomes.some(({ error, statement }) => (error ? abortsTransaction(id, error) : !READS.test(statement.text)));
   const scope = postgresConsoleKey(state, id, path);
   return {
     output: [...state.output, ...lines].slice(-MAX_OUTPUT),
@@ -2115,12 +2448,16 @@ async function run(
     onStatementCancelled: () => void;
     onIncompleteDelivery: () => void;
   },
+  cursorLoad: string | null = null,
 ): Promise<DbStatementOutcome[]> {
+  const cursor = cursorLoad !== null;
   const current = databaseRequest(id);
   const wasConnected = useDatabase.getState().connected.has(id);
   // Only a query that is safe to run again has its cells cut: the whole value is read by running it again.
-  const driver = sourceById(id)?.driver ?? "sqlite";
+  const driver = sqlDriverOf(sourceById(id));
   const cellLimit = statements.every((s) => isReadOnlyQuery(s.text, driver)) ? CELL_LIMIT : null;
+  // All rows are fetched progressively in chunks, never as one unbounded request.
+  const fetchRows = maxRows === ALL_ROWS ? ALL_ROWS_CHUNK : maxRows;
   const outcomes = await withConsoleConnection(
     id,
     path,
@@ -2128,7 +2465,20 @@ async function run(
       const execute = async () => {
         progress?.emit({ type: "started", index: 0 });
         const outcomes = await call(
-          commands.dbExecute(request, id, statements, skip, maxRows, schema || null, cellLimit, console, manual),
+          cursorLoad !== null
+            ? commands.dbExecuteCursor({
+                request,
+                id,
+                statements,
+                skip,
+                maxRows: fetchRows,
+                schema: schema || null,
+                cellLimit,
+                console,
+                consoleManual: manual,
+                cursor: cursorLoad,
+              })
+            : commands.dbExecute(request, id, statements, skip, fetchRows, schema || null, cellLimit, console, manual),
         ).catch((error: unknown) => {
           if (isCancelled(error)) progress?.onStatementCancelled();
           throw error;
@@ -2136,7 +2486,7 @@ async function run(
         outcomes.forEach((outcome, index) => progress?.emit({ type: "completed", index, outcome }));
         return outcomes;
       };
-      if (!progress || statements.length === 1 || !hostSupports("db_execute_stream")) return execute();
+      if (!progress || statements.length === 1 || cursor || !hostSupports("db_execute_stream")) return execute();
       const outcomes: DbStatementOutcome[] = [];
       return streamExecution({
         request,
@@ -2159,7 +2509,7 @@ async function run(
               request,
               id,
               statements,
-              maxRows,
+              fetchRows,
               schema || null,
               cellLimit,
               channel,
@@ -2183,12 +2533,35 @@ async function run(
   return outcomes;
 }
 
+/** Why statements stopped: `title` names the failed statement, or the target when none could run. */
+export interface SqlFailure {
+  title: string;
+  error: string;
+}
+
+/** A cancelled run is not `ok` and has no failure. */
+export interface SqlRun {
+  ok: boolean;
+  failure?: SqlFailure;
+}
+
 /**
  * Runs statements the tree's object actions generated (Drop, Rename, Modify
  * Table…) on `id`, logging them to Output; false (and a notification) on error.
  * With `schema` and `path`, they run as that console's statements do.
  */
 export async function runSql(id: string, texts: string[], schema?: string, path?: string): Promise<boolean> {
+  const { ok, failure } = await tryRunSql(id, texts, schema, path);
+  if (failure) notifySqlFailure(failure);
+  return ok;
+}
+
+export function notifySqlFailure({ title, error }: SqlFailure): void {
+  notifications().notify({ level: "error", title, body: error });
+}
+
+/** {@link runSql} for a caller that shows the failure itself. */
+export async function tryRunSql(id: string, texts: string[], schema?: string, path?: string): Promise<SqlRun> {
   const statements = texts.map((t) => {
     const text = t.trim().replace(/;$/, "");
     return { from: 0, to: text.length, text };
@@ -2196,19 +2569,125 @@ export async function runSql(id: string, texts: string[], schema?: string, path?
   try {
     const outcomes = await run(id, statements, nextRequestId(), undefined, 0, schema, path);
     const failed = outcomes.find((o) => o.error);
-    if (failed) {
-      notifications().notify({
-        level: "error",
-        title: `[${targetLabel(id)}] ${failed.statement.text}`,
-        body: failed.error ?? "",
-      });
-      return false;
-    }
-    return true;
+    if (!failed) return { ok: true };
+    return {
+      ok: false,
+      failure: { title: `[${targetLabel(id)}] ${failed.statement.text}`, error: failed.error ?? "" },
+    };
   } catch (e) {
-    if (!isCancelled(e))
-      notifications().notify({ level: "error", title: `Cannot execute on ${targetLabel(id)}`, body: message(e) });
-    return false;
+    if (isCancelled(e)) return { ok: false };
+    return { ok: false, failure: { title: tx`Cannot execute on ${targetLabel(id)}`, error: message(e) } };
+  }
+}
+
+export interface DropObjectsResult {
+  dropped: string[];
+  /** `title` is set when no notification was shown: the caller shows this failure. */
+  failed?: { name: string; error: string; title?: string };
+}
+
+function sameObject(a: DbObjectRef, b: DbObjectRef): boolean {
+  return (
+    a.kind === b.kind &&
+    a.schema === b.schema &&
+    a.name === b.name &&
+    (a.column ?? "") === (b.column ?? "") &&
+    (a.table ?? "") === (b.table ?? "") &&
+    (a.arguments ?? "") === (b.arguments ?? "")
+  );
+}
+
+/** Removes dropped objects (and children of dropped tables/views) from the tree's selection snapshot. */
+function pruneDroppedSelection(id: string, dropped: readonly DbObjectRef[]) {
+  if (!dropped.length) return;
+  useDatabase.setState((s) => {
+    const isDropped = (node: DbNode) => {
+      if (nodeTarget(node) !== id) return false;
+      const ref = objectOf(node);
+      if (ref && dropped.some((o) => sameObject(ref, o))) return true;
+      if ("schema" in node && "table" in node && typeof node.table === "string") {
+        const { schema, table } = node;
+        if (dropped.some((o) => Object.hasOwn(TABLE_KIND_SQL, o.kind) && o.schema === schema && o.name === table))
+          return true;
+      }
+      return false;
+    };
+    const selectedNodes = s.selectedNodes.filter((node) => !isDropped(node));
+    const selectedNode = s.selectedNode && !isDropped(s.selectedNode) ? s.selectedNode : (selectedNodes[0] ?? null);
+    if (selectedNodes.length === s.selectedNodes.length && selectedNode === s.selectedNode) return s;
+    return {
+      selectedNode,
+      selectedSource: selectedNode ? nodeTarget(selectedNode) : null,
+      selectedNodes,
+    };
+  });
+}
+
+/**
+ * Drops `plan` in order on `id`, stopping at the first failure.
+ * Reports which objects were dropped and which one failed so the dialog can offer the rest.
+ * A failure notifies only when `plan` has several objects.
+ */
+export async function dropObjects(
+  id: string,
+  plan: readonly { name: string; sql: string; object?: DbObjectRef }[],
+): Promise<DropObjectsResult> {
+  if (!plan.length) return { dropped: [] };
+  const statements = plan.map(({ sql }) => {
+    const text = sql.trim().replace(/;$/, "");
+    return { from: 0, to: text.length, text };
+  });
+  const manualPg = sourceById(id)?.driver === "postgres" && useDatabase.getState().manualCommit.has(id);
+  const hadPendingTx = useDatabase.getState().pendingTx.has(id);
+  try {
+    const outcomes = await run(id, statements, nextRequestId(), undefined, 0);
+    const dropped: string[] = [];
+    const droppedRefs: DbObjectRef[] = [];
+    let failed: { item: (typeof plan)[number]; statementText: string; error: string } | null = null;
+    for (let i = 0; i < outcomes.length && i < plan.length; i++) {
+      const outcome = outcomes[i]!;
+      const item = plan[i]!;
+      if (outcome.error) {
+        failed = { item, statementText: outcome.statement.text, error: outcome.error };
+        break;
+      }
+      dropped.push(item.name);
+      if (item.object) droppedRefs.push(item.object);
+    }
+    if (failed) {
+      const { item, statementText, error } = failed;
+      const only = plan.length === 1;
+      const failure = { name: item.name, error, ...(only && { title: `[${targetLabel(id)}] ${statementText}` }) };
+      // On PostgreSQL in manual-commit mode, a failed statement aborts the entire transaction (25P02),
+      // so earlier statements in this batch were not committed and cannot be reported as dropped.
+      if (manualPg) {
+        if (!hadPendingTx) await finishTransaction(id, false);
+        const name = item.name;
+        if (!only) notifications().notify({ level: "error", title: tx`Failed to drop ${name}`, body: error });
+        return { dropped: [], failed: failure };
+      }
+      pruneDroppedSelection(id, droppedRefs);
+      if (!only) {
+        const count = dropped.length;
+        const total = plan.length;
+        const name = item.name;
+        const names = dropped.join(", ");
+        notifications().notify({
+          level: "error",
+          title: count ? tx`Dropped ${count} of ${total}; failed on ${name}` : tx`Failed to drop ${name}`,
+          body: count ? `${tx`Dropped: ${names}`}\n${error}` : error,
+        });
+      }
+      return { dropped, failed: failure };
+    }
+    pruneDroppedSelection(id, droppedRefs);
+    return { dropped };
+  } catch (e) {
+    if (isCancelled(e)) return { dropped: [] };
+    const failure = { title: tx`Cannot execute on ${targetLabel(id)}`, error: message(e) };
+    if (plan.length === 1) return { dropped: [], failed: { name: plan[0]!.name, ...failure } };
+    notifySqlFailure(failure);
+    return { dropped: [], failed: { name: plan[0]!.name, error: failure.error } };
   }
 }
 
@@ -2268,8 +2747,19 @@ export async function runScriptFileOn(
     prepared = true;
     totalStatements = parsed.length;
     if (!parsed.length) return;
+    const scriptRows = useDatabase.getState().maxRows;
     const outcomes = await call(
-      commands.dbExecute(request, id, parsed, 0, useDatabase.getState().maxRows, schema || null, null, null, null),
+      commands.dbExecute(
+        request,
+        id,
+        parsed,
+        0,
+        scriptRows === ALL_ROWS ? ALL_ROWS_CHUNK : scriptRows,
+        schema || null,
+        null,
+        null,
+        null,
+      ),
     );
     const batchFailed = outcomes.filter((o) => o.error).length;
     ran += outcomes.length - batchFailed;
@@ -2341,7 +2831,7 @@ export async function runScriptFileOn(
               request,
               id,
               filePath,
-              useDatabase.getState().maxRows,
+              useDatabase.getState().maxRows === ALL_ROWS ? ALL_ROWS_CHUNK : useDatabase.getState().maxRows,
               schema || null,
               null,
               channel,
@@ -2386,25 +2876,28 @@ export async function runScriptFileOn(
  * Creates a database on data source `id` with `sql` after disconnecting `template`, then refreshes
  * the data source, reloading what the tree had shown of `template` too.
  */
-export async function createDatabase(id: string, template: string, sql: string): Promise<boolean> {
+export async function createDatabase(id: string, template: string, sql: string): Promise<SqlRun> {
   const levels = loadedLevels(id);
   await disconnect(`${id}:${template}`);
   try {
     // Asks for a password the data source does not save, like any statement it runs.
     await withConnection(id, () => call(commands.dbCreateDatabase(id, template, sql)));
   } catch (e) {
-    notifications().notify({ level: "error", title: tx`Cannot create database`, body: message(e) });
     void refresh(id, levels);
-    return false;
+    return { ok: false, failure: { title: tx`Cannot create database`, error: message(e) } };
   }
   void refresh(id, levels);
-  return true;
+  return { ok: true };
 }
 
 /** Stop at the first failure; the dialog may offer the remaining targets again. */
-export async function dropDatabases(id: string, plan: readonly { database: string; sql: string }[]): Promise<number> {
+export async function dropDatabases(
+  id: string,
+  plan: readonly { database: string; sql: string }[],
+): Promise<{ dropped: number; failure?: SqlFailure }> {
   const current = databaseRequest(id);
   let dropped = 0;
+  let failure: SqlFailure | undefined;
   for (const { database, sql } of plan) {
     if (!current()) break;
     try {
@@ -2415,20 +2908,20 @@ export async function dropDatabases(id: string, plan: readonly { database: strin
       await withConnection(id, () => call(commands.dbDropDatabase(id, database, sql)));
       dropped++;
     } catch (e) {
-      notifications().notify({ level: "error", title: tx`Cannot drop database ${database}`, body: message(e) });
+      failure = { title: tx`Cannot drop database ${database}`, error: message(e) };
       break;
     }
   }
   if (dropped && current()) void refresh(id);
-  return dropped;
+  return { dropped, failure };
 }
 
 /** Renames `database` of data source `id` with `sql` after closing the sessions on it. */
-export async function renameDatabase(id: string, database: string, sql: string): Promise<boolean> {
+export async function renameDatabase(id: string, database: string, sql: string): Promise<SqlRun> {
   await disconnect(`${id}:${database}`);
-  if (!(await runSql(id, [sql]))) return false;
-  void refresh(id);
-  return true;
+  const run = await tryRunSql(id, [sql]);
+  if (run.ok) void refresh(id);
+  return run;
 }
 
 /** Opens the query console of `id` with `text` appended and selected (SQL Scripts › …). */
@@ -2462,13 +2955,25 @@ export async function openConsoleWith(id: string, text: string, schema?: string)
 }
 
 /** DDL laid out like IDEA's: SQLite returns the statements as they were typed. */
-export function readableDdl(text: string, driver: DbDriver | undefined): string {
-  return driver === "sqlite" ? formatted(text, driver) : text;
+export async function readableDdl(text: string, driver: DbDriver | undefined): Promise<string> {
+  return driver === "sqlite" ? (await import("./sql/format")).formatted(text, driver) : text;
+}
+
+/** Writes a generated DDL file next to the console: on the project host in a remote window
+ * (`db_export_file` stays in the desktop shell, where the console's path does not exist), on
+ * this machine otherwise. */
+async function writeDdlFile(path: string, text: string): Promise<void> {
+  if (isRemoteWindow()) {
+    // Create Patch's writer: it replaces a file in one step, so a failed write keeps the old one.
+    await call(commands.vcsWritePatch(path, text, null));
+    return;
+  }
+  await call(commands.dbExportFile(path, text));
 }
 
 /** Writes a generated DDL file; its file lives outside the project, so an open editor is reloaded here. */
 async function writeDdl(path: string, text: string): Promise<void> {
-  await call(commands.dbExportFile(path, text));
+  await writeDdlFile(path, text);
   await executeActionQuietly("file.reloadFromDisk", [path]);
 }
 
@@ -2491,7 +2996,7 @@ export async function openDdl(id: string, schema: string, name: string, catalog?
       hasMachineRoute() ? null : call(commands.dbConsolePath(id)),
     ]);
     if (cached === undefined) useDatabase.setState((s) => ({ ddl: { ...s.ddl, [key]: text } }));
-    const ddl = readableDdl(text, sourceById(id)?.driver);
+    const ddl = await readableDdl(text, sourceById(id)?.driver);
     if (console === null) return openDialog({ kind: "ddlPreview", text: ddl });
     const safe = (s: string) => s.replace(/[^\w.-]+/g, "_");
     const path = console.replace(/[^\\/]*$/, `${safe(schema)}.${safe(name)}.sql`);
@@ -2506,6 +3011,15 @@ export async function openDdl(id: string, schema: string, name: string, catalog?
   }
 }
 
+/** Shows the statements of pending changes, which `read` gets. */
+export async function previewChanges(read: () => Promise<string[]>): Promise<void> {
+  try {
+    openDialog({ kind: "pendingChanges", statements: await read() });
+  } catch (e) {
+    notifications().notify({ level: "error", title: "Cannot preview the changes", body: message(e), key: "db-submit" });
+  }
+}
+
 /**
  * Re-reads the table's DDL into the file `openDdl` generated, replacing what it holds. Used by
  * the Reload in the generated file's tab: the text there is a snapshot of the catalog at the
@@ -2516,7 +3030,7 @@ export async function reloadDdl(path: string): Promise<void> {
   if (!target) return;
   try {
     const text = await withConnection(target.id, () => call(commands.dbDdl(target.id, target.schema, target.table)));
-    await writeDdl(path, readableDdl(text, sourceById(target.id)?.driver));
+    await writeDdl(path, await readableDdl(text, sourceById(target.id)?.driver));
     const key = detailsKey(target.id, target.schema, target.table, target.catalog);
     useDatabase.setState((s) => ({ ddl: { ...s.ddl, [key]: text } }));
     notifications().notify({ level: "info", title: `Reloaded the DDL of ${target.table}`, key: "db-ddl-reload" });
@@ -2615,6 +3129,14 @@ export async function executeConsole(
     onStart?.(statements);
     if (!inline) revealDatabaseResults(path);
     const pageSize = useDatabase.getState().maxRows;
+    const runDriver = sourceById(id)?.driver ?? "sqlite";
+    const runDialect = sqlDriverOf(sourceById(id));
+    const allRun =
+      pageSize === ALL_ROWS &&
+      statements.length === 1 &&
+      supportsAllRows(runDriver) &&
+      isReadOnlyQuery(statements[0]?.text ?? "", runDialect);
+    const allLoad = allRun ? String(request) : null;
     const source = sourceById(id);
     const schema =
       consoleSchema(path) ||
@@ -2624,6 +3146,7 @@ export async function executeConsole(
     if (!ownsRun() || (wasOpen && !editor?.openPaths?.()?.includes(path))) return [];
     let logConnected = !useDatabase.getState().connected.has(id);
     let runNumber: number | undefined;
+    const tabIds: Array<number | undefined> = [];
     let queued: StatementProgress[] = [];
     let frame: number | undefined;
     const publish = () => {
@@ -2644,7 +3167,16 @@ export async function executeConsole(
         const index = resultIds.size + 1;
         const title = index === 1 ? tx`Result ${runNumber}` : tx`Result ${runNumber}-${index}`;
         const outcome = (inline ? placed?.get(event.index) : undefined) ?? event.outcome;
-        const tab = { id: nextTab++, title, path, sourceId: id, schema, outcome, page: 0, pageSize };
+        // All rows can be continued only for read-only statements; a mutating result keeps a
+        // finite chunk page instead of pretending to be an All load.
+        const tabPageSize =
+          pageSize === ALL_ROWS && !isReadOnlyQuery(outcome.statement.text, runDialect)
+            ? ALL_ROWS_CHUNK
+            : pageSize === ALL_ROWS && !allRun
+              ? ALL_ROWS_CHUNK
+              : pageSize;
+        const tab = { id: nextTab++, title, path, sourceId: id, schema, outcome, page: 0, pageSize: tabPageSize };
+        tabIds[event.index] = tab.id;
         resultIds.add(tab.id);
         if (!inline) streamingResultTabs.add(tab.id);
         tabs.push(tab);
@@ -2675,21 +3207,38 @@ export async function executeConsole(
     };
     let outcomes: DbStatementOutcome[];
     try {
-      outcomes = await run(id, statements, request, pageSize, 0, schema, path, {
-        emit,
-        current: ownsRun,
-        onStatementCancelled: () => {
-          statementCancelled = true;
+      outcomes = await run(
+        id,
+        statements,
+        request,
+        pageSize,
+        0,
+        schema,
+        path,
+        {
+          emit,
+          current: ownsRun,
+          onStatementCancelled: () => {
+            statementCancelled = true;
+          },
+          onIncompleteDelivery: () => {
+            deliveryIncomplete = true;
+          },
         },
-        onIncompleteDelivery: () => {
-          deliveryIncomplete = true;
-        },
-      });
+        allLoad,
+      );
     } finally {
       if (frame !== undefined) cancelAnimationFrame(frame);
       publish();
     }
     if (!ownsRun()) return [];
+    if (pageSize === ALL_ROWS) {
+      for (const [index, outcome] of outcomes.entries()) {
+        const tabId = tabIds[index];
+        // oxlint-disable-next-line no-await-in-loop -- one cursor per target: results continue in order
+        if (tabId !== undefined && outcome.result?.hasMore) await loadConsoleAllRows(id, path, tabId, request, ownsRun);
+      }
+    }
     if (deliveryIncomplete) {
       const summary = tx("SQL result delivery was incomplete. The final execution status is unknown.");
       log("info", summary, undefined, path);
@@ -2871,6 +3420,8 @@ export async function explainConsole(path: string, text: string, from: number, t
   } catch (e) {
     if (!current() || isCancelled(e)) return;
     log("error", `[${targetLabel(id)}] ${message(e)}`, undefined, path);
+    if (consoleUsesManualCommit(useDatabase.getState(), id, path) && abortsTransaction(id, message(e)))
+      setPending(id, true, path);
     if (!ownsSelection()) return;
     showOutputFor(path);
     notifications().notify({
@@ -2903,7 +3454,7 @@ export async function openObjectDdl(id: string, schema: string, kind: DbObjectKi
     if (console === null) return openDialog({ kind: "ddlPreview", text });
     const safe = (s: string) => s.replace(/[^\w.-]+/g, "_");
     const path = console.replace(/[^\\/]*$/, `${safe(schema)}.${safe(name)}.sql`);
-    await call(commands.dbExportFile(path, text));
+    await writeDdlFile(path, text);
     bindConsole(path, id);
     await editorService().openFile(path, { focus: true });
   } catch (e) {
@@ -2933,7 +3484,7 @@ export async function rerunResult(tabId: number): Promise<void> {
 
 /** Whether result tab `tab` can show other pages: running its query again only reads. */
 export function pageable(tab: ResultTab): boolean {
-  return !tab.plan && isReadOnlyQuery(tab.outcome.statement.text, sourceById(tab.sourceId)?.driver ?? "sqlite");
+  return !tab.plan && isReadOnlyQuery(tab.outcome.statement.text, sqlDriverOf(sourceById(tab.sourceId)));
 }
 
 /** Row `row` (from 0, over all pages) of result tab `tab`'s query, with its cells whole. */
@@ -2990,6 +3541,12 @@ function patchResult(tabId: number, p: Partial<ResultTab>) {
 export async function loadResultPage(tabId: number, page: number, pageSize: number, rerun = false): Promise<void> {
   const tab = findResult(tabId);
   if (!tab || tab.busy || tab.plan) return;
+  if (pageSize === ALL_ROWS) {
+    // All rows are read by continuing a cursor snapshot of a read-only query; never replay a
+    // mutating statement or fall back to OFFSET re-runs on drivers without cursors.
+    if (!pageable(tab) || !supportsAllRows(sourceById(tab.sourceId)?.driver ?? "sqlite")) return;
+    return loadAllResult(tab, rerun);
+  }
   if (page > 0 && !pageable(tab)) return;
   patchResult(tabId, { busy: true });
   const { maxRows, skip } = pageFetch(page, pageSize);
@@ -3022,12 +3579,238 @@ export async function loadResultPage(tabId: number, page: number, pageSize: numb
   }
 }
 
+/**
+ * Loads every row of result tab `tab` progressively in [`ALL_ROWS_CHUNK`] requests,
+ * appending each chunk so the virtualized grid shows progress, and stops on cancel.
+ * Only read-only result statements are continued; other tabs keep their original page.
+ */
+async function loadAllResult(tab: ResultTab, _rerun: boolean): Promise<void> {
+  if (!pageable(tab) || !supportsAllRows(sourceById(tab.sourceId)?.driver ?? "sqlite")) return;
+  const tabId = tab.id;
+  const before = { page: tab.page, pageSize: tab.pageSize, total: tab.total };
+  const schema = tab.schema ?? consoleSchema(tab.path);
+  const load: AllLoad = {
+    cancelled: false,
+    request: null,
+    loaded: false,
+    before,
+    cursor: { sourceId: tab.sourceId, statement: tab.outcome.statement.text, schema: schema || null, path: tab.path },
+  };
+  allResultLoads.set(tabId, load);
+  const current = () => !load.cancelled && allResultLoads.get(tabId) === load && findResult(tabId) !== undefined;
+  patchResult(tabId, { busy: true, page: 0, pageSize: ALL_ROWS, total: null });
+  const progress = quietProgress();
+  let completed = false;
+  try {
+    let base: DbQueryResult | undefined;
+    let outcome: DbStatementOutcome = tab.outcome;
+    const rows: DbQueryResult["rows"] = [];
+    const truncated: DbQueryResult["truncated"] = [];
+    let skip = 0;
+    let loaded = false;
+    while (current()) {
+      const request = nextRequestId();
+      load.request = request;
+      load.loadId ??= String(request);
+      // oxlint-disable-next-line no-await-in-loop -- chunks are appended in order from one cursor
+      const [next] = await run(
+        tab.sourceId,
+        [tab.outcome.statement],
+        request,
+        ALL_ROWS_CHUNK,
+        skip,
+        schema,
+        tab.path,
+        progress,
+        load.loadId,
+      );
+      load.request = null;
+      if (!current()) return;
+      const result = next?.result;
+      if (!result) {
+        if (load.loaded) stopPartialAllLoad(tabId);
+        else patchResult(tabId, { busy: false, ...before });
+        if (next?.error) {
+          log("error", next.error, undefined, tab.path);
+          showOutputFor(tab.path);
+        }
+        return;
+      }
+      if (!base) {
+        base = { ...result, rows: [], truncated: [], hasMore: result.hasMore };
+        outcome = next!;
+      }
+      const offset = rows.length;
+      for (const cut of result.truncated ?? []) truncated.push({ ...cut, row: cut.row + offset });
+      rows.push(...result.rows);
+      loaded = true;
+      load.loaded = true;
+      // An empty page with hasMore must not spin forever; treat it as the end.
+      const done = !result.hasMore || result.rows.length === 0;
+      const merged: DbQueryResult = {
+        ...base,
+        rows,
+        truncated,
+        hasMore: !done,
+        elapsedMs: Math.max(base.elapsedMs ?? 0, result.elapsedMs ?? 0),
+      };
+      patchResult(tabId, {
+        outcome: { ...outcome, result: merged },
+        page: 0,
+        pageSize: ALL_ROWS,
+        busy: !done,
+        total: done ? rows.length : null,
+      });
+      if (done) {
+        completed = true;
+        return;
+      }
+      skip += result.rows.length;
+    }
+    if (!loaded && current()) patchResult(tabId, { busy: false, ...before });
+  } catch (e) {
+    if (!load.cancelled && allResultLoads.get(tabId) === load) {
+      if (!isCancelled(e)) log("error", message(e), undefined, tab.path);
+      if (load.loaded) stopPartialAllLoad(tabId);
+      else patchResult(tabId, { busy: false, ...before });
+    }
+  } finally {
+    if (allResultLoads.get(tabId) === load) {
+      allResultLoads.delete(tabId);
+      if (!completed) {
+        if (load.request !== null) void commands.cancelRequest(load.request);
+        releaseLoadCursor(load);
+        if (findResult(tabId)) {
+          if (load.loaded) stopPartialAllLoad(tabId);
+          else if (findResult(tabId)?.busy) patchResult(tabId, { busy: false });
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Continues an All-rows console result tab from the initial chunk, appending chunks
+ * while its execution request stays current; Stop/cancel aborts its active request.
+ */
+async function loadConsoleAllRows(
+  id: string,
+  path: string,
+  tabId: number,
+  runRequest: RequestId,
+  ownsRun: () => boolean,
+): Promise<void> {
+  const tab = findResult(tabId);
+  const initial = tab?.outcome.result;
+  if (!tab || tab.pageSize !== ALL_ROWS || !initial?.hasMore) return;
+  const driver = sourceById(id)?.driver ?? "sqlite";
+  // Re-running a mutating statement could execute it again: only read-only queries can be
+  // read past the first chunk by running them again.
+  if (!isReadOnlyQuery(tab.outcome.statement.text, sqlDriverOf(sourceById(id))) || !supportsAllRows(driver)) return;
+  const schema = tab.schema ?? consoleSchema(path);
+  const load: AllLoad = {
+    cancelled: false,
+    request: null,
+    loaded: true,
+    parent: runRequest,
+    loadId: String(runRequest),
+    cursor: { sourceId: tab.sourceId, statement: tab.outcome.statement.text, schema: schema || null, path },
+    cancel: () => {
+      if (load.cancelled) return;
+      load.cancelled = true;
+      if (allResultLoads.get(tabId) === load) allResultLoads.delete(tabId);
+      if (findResult(tabId)) stopPartialAllLoad(tabId);
+      releaseLoadCursor(load);
+      if (load.request !== null) cancelExecution(load.request);
+    },
+  };
+  allResultLoads.set(tabId, load);
+  const current = () =>
+    !load.cancelled && allResultLoads.get(tabId) === load && ownsRun() && findResult(tabId) !== undefined;
+  const progress = quietProgress();
+  const base: DbQueryResult = {
+    ...initial,
+    rows: initial.rows,
+    truncated: (initial.truncated ?? []).slice(),
+    hasMore: true,
+  };
+  let skip = base.rows.length;
+  let completed = false;
+  patchResult(tabId, { busy: true, total: null });
+  try {
+    while (current()) {
+      const request = nextRequestId();
+      load.request = request;
+      // oxlint-disable-next-line no-await-in-loop -- console result chunks are appended in order
+      const [next] = await run(
+        id,
+        [tab.outcome.statement],
+        request,
+        ALL_ROWS_CHUNK,
+        skip,
+        schema,
+        path,
+        progress,
+        load.loadId,
+      );
+      if (load.request === request) load.request = null;
+      if (!current()) return;
+      const result = next?.result;
+      if (!result) {
+        if (next?.error) log("error", `[${targetLabel(id)}] ${next.error}`, undefined, path);
+        return;
+      }
+      const offset = base.rows.length;
+      for (const cut of result.truncated ?? []) base.truncated.push({ ...cut, row: cut.row + offset });
+      base.rows.push(...result.rows);
+      const done = !result.hasMore || result.rows.length === 0;
+      const merged: DbQueryResult = {
+        ...base,
+        rows: base.rows,
+        truncated: base.truncated,
+        hasMore: !done,
+      };
+      patchResult(tabId, {
+        outcome: { ...tab.outcome, result: merged },
+        busy: !done,
+        total: done ? base.rows.length : null,
+      });
+      if (done) {
+        completed = true;
+        return;
+      }
+      skip += result.rows.length;
+    }
+  } catch (e) {
+    // Stop on this tab cancels its own continuation request; the initial console run still
+    // completed normally, so its result tabs replace the previous ones with the partial rows.
+    if (!load.cancelled && !isCancelled(e)) {
+      log("error", `[${targetLabel(id)}] ${message(e)}`, undefined, path);
+    }
+  } finally {
+    // Only close what is still this load's: a cancelled or superseded load must not touch a
+    // newer page or a retried All load that replaced its map entry.
+    if (allResultLoads.get(tabId) === load) {
+      allResultLoads.delete(tabId);
+      if (!completed) {
+        if (findResult(tabId)) stopPartialAllLoad(tabId);
+        releaseLoadCursor(load);
+        if (load.request !== null) cancelExecution(load.request);
+      }
+    }
+  }
+}
+
 /** `SELECT COUNT(*)` over a query, for queries that can be a subquery. */
-function countQuery(text: string, driver: DbDriver): string | null {
-  if (!/^\s*(\(|select\b|with\b|values\b|table\b)/i.test(text)) return null;
+function countQuery(text: string, driver: SqlDriver): string | null {
   const query = text.trim();
+  const { tokens } = lex(query, driver);
+  const first = tokens[0];
+  const canWrap =
+    first?.text === "(" || (first?.kind === "word" && ["SELECT", "WITH", "VALUES", "TABLE"].includes(first.upper));
+  if (!canWrap) return null;
   const { lead, counted, tail } =
-    driver === "sqlServer" ? sqlServerCount(query) : { lead: "", counted: query, tail: "" };
+    driver === "sqlServer" ? sqlServerCount(query, tokens) : { lead: "", counted: query, tail: "" };
   // `)` on its own line: a trailing line comment (`… from t -- note`) would swallow it.
   return `${lead}select count(*) from (\n${counted}\n) q${tail}`;
 }
@@ -3037,10 +3820,10 @@ function countQuery(text: string, driver: DbDriver): string | null {
  * neither a leading WITH (CTEs start a statement) nor an OPTION clause (it ends one), nor an ORDER BY
  * without TOP, OFFSET or FOR XML / JSON (error 1033); such an ORDER BY does not change the count.
  */
-function sqlServerCount(query: string): { lead: string; counted: string; tail: string } {
+function sqlServerCount(query: string, tokens: readonly Token[]): { lead: string; counted: string; tail: string } {
   const outer: Token[] = [];
   let depth = 0;
-  for (const t of lex(query, "sqlServer").tokens) {
+  for (const t of tokens) {
     if (t.text === ")") depth = Math.max(0, depth - 1);
     else if (depth === 0) outer.push(t);
     if (t.text === "(") depth++;
@@ -3064,18 +3847,21 @@ function sqlServerCount(query: string): { lead: string; counted: string; tail: s
   };
 }
 
-const resultDriver = (tab: ResultTab): DbDriver => sourceById(tab.sourceId)?.driver ?? "sqlite";
+function resultCountQuery(tab: ResultTab): string | null {
+  return pageable(tab) ? countQuery(tab.outcome.statement.text, sqlDriverOf(sourceById(tab.sourceId))) : null;
+}
 
 /** Whether the rows of result tab `tab` can be counted. */
 export function countable(tab: ResultTab): boolean {
-  return pageable(tab) && countQuery(tab.outcome.statement.text, resultDriver(tab)) !== null;
+  return resultCountQuery(tab) !== null;
 }
 
 /** Counts the rows of result tab `tabId`'s whole query (the pager's "of 501+"). */
 export async function countResult(tabId: number): Promise<number | null> {
   const tab = findResult(tabId);
-  if (!tab || tab.busy || !countable(tab)) return null;
-  const text = countQuery(tab.outcome.statement.text, resultDriver(tab))!;
+  if (!tab || tab.busy) return null;
+  const text = resultCountQuery(tab);
+  if (text === null) return null;
   patchResult(tabId, { busy: true });
   try {
     const [outcome] = await run(
@@ -3100,6 +3886,14 @@ export async function countResult(tabId: number): Promise<number | null> {
 
 /** Statements that only read (they leave a manual transaction clean). */
 const READS = /^\s*(select|show|pragma|explain|describe|desc|values|table)\b/i;
+
+/**
+ * Whether a statement that failed with `error` left a manual transaction to roll back. PostgreSQL refuses
+ * everything else in it (25P02). Its own errors start with their SQLSTATE; others never reached the server.
+ */
+function abortsTransaction(id: string, error: string): boolean {
+  return sourceById(id)?.driver === "postgres" && /^\[[0-9A-Z]{5}\] /.test(error);
+}
 
 export function consoleUsesManualCommit(state: DatabaseState, id: string, path?: string): boolean {
   const key = postgresConsoleKey(state, id, path);
@@ -3241,6 +4035,7 @@ function raceCancel<T>(request: RequestId | undefined, promise: Promise<T>): Pro
 function cancelExecution(request: RequestId) {
   stopResultDelivery.get(request)?.();
   for (const abort of [...(cancelWaiters.get(request) ?? [])]) abort();
+  for (const load of [...allResultLoads.values()]) if (load.parent === request) load.cancel?.();
   void commands.cancelRequest(request);
 }
 
@@ -3275,6 +4070,7 @@ export function selectResult(id: number, path?: string) {
 }
 
 export function closeResult(id: number) {
+  cancelResultLoad(id);
   useDatabase.setState((s) => {
     const index = s.results.findIndex((r) => r.id === id);
     if (index < 0) return s;
@@ -3298,6 +4094,7 @@ export function closeResult(id: number) {
 /** Closes in-editor results `ids`. */
 export function closeInlineResults(ids: readonly number[]) {
   if (!ids.length) return;
+  for (const id of ids) cancelResultLoad(id);
   useDatabase.setState((s) => ({ inline: s.inline.filter((r) => !ids.includes(r.id)) }));
 }
 

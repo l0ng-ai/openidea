@@ -12,8 +12,8 @@ vi.mock("@/workbench/contributions", async (original) => ({
   searchEndpoints: (root: string | null) => mocks.searchEndpoints(root),
 }));
 
-const { EndpointsHeaderActions, EndpointsView, resetEndpointsView, useEndpointsView, useEndpointsViewOptions } =
-  await import("./EndpointsView");
+const { EndpointsHeaderActions, EndpointsView } = await import("./EndpointsView");
+const { resetEndpointsView, useEndpointsView, useEndpointsViewOptions } = await import("./viewState");
 const { refreshEndpoints, useEndpoints } = await import("./store");
 
 const project = {

@@ -324,6 +324,9 @@ export const lspTheme = EditorView.theme({
   // shrink and scroll inside the popup instead of running past its border.
   ".cm-tooltip.cm-tooltip-hover": { ...tooltipSurface, display: "flex", flexDirection: "column" },
   ".cm-tooltip-hover > .cm-tooltip-section": { minHeight: 0, flexShrink: 1 },
+  // CodeMirror's light base theme hardcodes a `#bbb` top border here; stacked sections
+  // separate with the popup border, like every other divider in the app.
+  ".cm-tooltip-hover > .cm-tooltip-section:not(:first-child)": { borderTop: "1px solid var(--border-popup)" },
   ".cm-lsp-hover": {
     maxWidth: "min(580px, var(--cm-diagnostic-hover-width, 580px))",
     maxHeight: "380px",
@@ -448,6 +451,8 @@ export const lspTheme = EditorView.theme({
     boxShadow: "var(--shadow-popup)",
     whiteSpace: "pre-wrap",
   },
+  ".cm-lsp-import-hint": { all: "unset", cursor: "default" },
+  ".cm-lsp-import-hint-keys": { color: "var(--fg-muted)", marginLeft: "var(--space-1)" },
   ".cm-lsp-hint-spinner": { display: "inline-flex", verticalAlign: "-2px", marginRight: "var(--space-2)" },
   // The hint is the tooltip element itself: beat the editor theme's `.cm-tooltip` width.
   ".cm-tooltip.cm-lsp-hint": { maxWidth: "min(480px, 100%)" },
@@ -759,6 +764,10 @@ export const lspTheme = EditorView.theme({
   // RustRover's trait methods (`into`, `to_string`): italic in the function colour.
   ".cm-sem-rust-trait-method": { fontStyle: "italic" },
   ".cm-sem-static": { fontStyle: "var(--syn-static-italic, italic)" },
+  '&:where([data-language="Java"]) .cm-sem-function:where(.cm-sem-static:not(.cm-sem-declaration))': {
+    ...inheritedStyle("java-static-method-call", "function-call"),
+    fontStyle: "var(--syn-java-static-method-call-italic, var(--syn-static-italic, italic))",
+  },
   ".cm-sem-php-class-constant": {
     ...inheritedStyle("php-class-constant", "constant"),
     fontStyle: "var(--syn-php-class-constant-italic, var(--syn-constant-italic, italic))",

@@ -1,4 +1,5 @@
 import { commandSession } from "@/platform/hostCommands";
+import { isCancelled } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { isTrashUnavailable, type TrashSupport } from "@/platform/trash";
 import { ask } from "@/workbench/messages";
@@ -37,6 +38,7 @@ const nameOf = (path: string) =>
  * Deletes `paths` in order through `remove`, to the Trash unless `permanently` (the user already
  * agreed to a permanent delete). Items the Trash refused stay in place until one question —
  * Delete Permanently, Cancel being the default — and only those are deleted again, permanently.
+ * A cancellation thrown by `remove` stops before that item.
  */
 export async function deleteToTrash<T>(
   paths: readonly string[],
@@ -70,6 +72,7 @@ export async function deleteToTrash<T>(
         // oxlint-disable-next-line no-await-in-loop -- deletes run in selection order
         deleted.push({ path, value: await remove(path, permanent) });
       } catch (error) {
+        if (isCancelled(error)) return false;
         reject(path, error);
       }
     }

@@ -28,9 +28,12 @@ pub(crate) enum Redeclaration {
 pub(crate) struct LangKinds {
     pub grammars: &'static [&'static str],
     pub blocks: &'static [&'static str],
-    /// Branches of a `switch` / `when` (`case 1:` with its statements): moved as one statement,
-    /// among their sibling branches only.
+    /// Branches of a `switch` / `when` (`case 1:` with its statements), or a `rescue` next to the
+    /// statements of its block: moved as one statement, among their sibling branches only.
     pub clauses: &'static [&'static str],
+    /// Branches with a fixed place among the statements of a block (Ruby `else`, `ensure`):
+    /// neither moved nor swapped with a neighbour.
+    pub fixed_clauses: &'static [&'static str],
     pub members: &'static [&'static str],
     /// A block whose parent has one of these kinds is a member container (Python class bodies).
     pub member_parents: &'static [&'static str],
@@ -63,6 +66,7 @@ pub(crate) const DEFAULT: LangKinds = LangKinds {
     grammars: NONE,
     blocks: &["block", "statement_block", "compound_statement", "statement_list", "statements"],
     clauses: NONE,
+    fixed_clauses: NONE,
     members: &["class_body", "declaration_list", "field_declaration_list", "enum_body", "interface_body"],
     member_parents: NONE,
     expressions: NONE,
@@ -213,6 +217,8 @@ static TABLES: &[LangKinds] = &[
     LangKinds {
         grammars: &["ruby"],
         blocks: &["body_statement", "then", "else", "do", "block_body", "begin", "ensure", "rescue", "when"],
+        clauses: &["rescue"],
+        fixed_clauses: &["else", "ensure"],
         members: NONE,
         member_parents: &["class", "module", "singleton_class"],
         expressions: &[
@@ -340,6 +346,7 @@ static TABLES: &[LangKinds] = &[
     LangKinds {
         grammars: &["elixir"],
         blocks: &["do_block", "stab_clause", "body", "else_block", "after_block", "rescue_block", "catch_block"],
+        clauses: &["else_block", "after_block", "rescue_block", "catch_block"],
         members: NONE,
         expressions: &[
             "call",
@@ -543,6 +550,10 @@ impl Kinds {
 
     pub(crate) fn is_clause(&self, node: &Node) -> bool {
         self.table.clauses.contains(&node.kind())
+    }
+
+    pub(crate) fn is_fixed_clause(&self, node: &Node) -> bool {
+        self.table.fixed_clauses.contains(&node.kind())
     }
 
     pub(crate) fn is_block(&self, node: &Node) -> bool {

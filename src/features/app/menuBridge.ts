@@ -21,12 +21,14 @@ import {
   useKeymap,
 } from "@/platform/keymap";
 import { auxiliaryWindow } from "@/platform/auxWindow";
+import { isPowerSaveMode } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
 import { hiddenMenuEntries, onWorkflowSettingsChange } from "@/platform/workflowSettings";
 import { useOtherVcsRoots } from "@/platform/gitEnabled";
 import { syncRemoteRecentMenu } from "@/platform/remote";
 import { useContributions, useMenuSlotItems, useStandaloneEditor } from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
+import { usePresentationMode } from "@/workbench/presentationMode";
 import { useFullscreen } from "@/workbench/zenMode";
 import { javaFileNameOf, menuLabelParams } from "@/workbench/menuLabels";
 import { orderStatusItems } from "@/workbench/StatusBar";
@@ -71,10 +73,33 @@ const layersClosed = () =>
   });
 
 /**
+ * Once a `modeless="window"` dialog, which opens no layer, closes: true. False as soon as the user
+ * clicks or focuses something beside it.
+ */
+const closedInUse = (dialog: Element) =>
+  new Promise<boolean>((resolve) => {
+    const check = (target: EventTarget | null) => {
+      const beside =
+        target instanceof Element && !dialog.contains(target) && !target.closest('[data-popup], [role="dialog"]');
+      if (dialog.isConnected && !beside) return;
+      document.removeEventListener("focusin", onEvent, true);
+      document.removeEventListener("pointerdown", onEvent, true);
+      closed.disconnect();
+      resolve(!dialog.isConnected);
+    };
+    const onEvent = (e: Event) => check(e.target);
+    document.addEventListener("focusin", onEvent, true);
+    document.addEventListener("pointerdown", onEvent, true);
+    // Not the focus it gives back: a window in the background may get no event for that.
+    const closed = new MutationObserver(() => check(null));
+    closed.observe(document.body, { childList: true, subtree: true });
+  });
+
+/**
  * After an item chosen in this window's Settings window ran here (the backend brought this window
  * forward): once the dialog or popup it opened closes, or right away if it opened none, Settings comes
  * back to the front, as IDEA's Settings dialog stays under the dialogs opened from the menu. Not when
- * focus has moved on (a new window, a native dialog).
+ * focus has moved on (a new window, a native dialog, work beside a `modeless="window"` dialog).
  */
 export async function returnFocusAfterMenu(
   ran: Promise<boolean>,
@@ -84,6 +109,11 @@ export async function returnFocusAfterMenu(
   await ran;
   await new Promise((r) => setTimeout(r, delay));
   await layersClosed();
+  const dialog = document.activeElement?.closest("[data-modeless-window]");
+  if (dialog) {
+    if (!(await closedInUse(dialog))) return;
+    await layersClosed();
+  }
   if (document.hasFocus()) await focusWindow();
 }
 
@@ -342,6 +372,7 @@ export function installMenuBridge(): () => void {
     useDistractionFree.subscribe((s, prev) => {
       if (s.active !== prev.active) push();
     }),
+    usePresentationMode.subscribe(() => push()),
     // View › Appearance › Enter / Exit Zen Mode also follows full screen.
     useFullscreen.subscribe((s, prev) => {
       if (s.on !== prev.on && useDistractionFree.getState().active) push();
@@ -364,8 +395,12 @@ export function installMenuBridge(): () => void {
     useProject.subscribe((s, prev) => {
       if (s.project !== prev.project) void commands.menuRefresh();
       if (s.lightEdit !== prev.lightEdit) push();
-      // View › Appearance check marks and Status Bar Widgets.
-      if (s.settings?.appearance !== prev.settings?.appearance) push();
+      // View › Appearance check marks, Status Bar Widgets and File › Power Save Mode.
+      if (
+        s.settings?.appearance !== prev.settings?.appearance ||
+        isPowerSaveMode(s.settings) !== isPowerSaveMode(prev.settings)
+      )
+        push();
     }),
     // Settings › Git › Enable Git integration shows or hides the Git menu.
     onWorkflowSettingsChange(

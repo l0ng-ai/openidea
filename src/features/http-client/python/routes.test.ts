@@ -1,6 +1,14 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { maskPython, moduleOf, normalizePath, pythonRoutes, type PythonSource } from "./routes";
+import {
+  maskPython,
+  missingModules,
+  moduleOf,
+  normalizePath,
+  parsePython,
+  pythonRoutes,
+  type PythonSource,
+} from "./routes";
 
 const src = (rel: string, text: string): PythonSource => ({ path: `/p/${rel}`, rel, text });
 const brief = (sources: PythonSource[]) =>
@@ -135,6 +143,107 @@ def probe(): ...
       "FastAPI GET /users/{path} app.routers.users.user_file 3:0",
       "FastAPI HEAD /v2/x/things app.routers.v2.things.probe 3:0",
     ]);
+  });
+
+  it("follows a router through the modules that import it from one another", () => {
+    const router = (path: string) => `from fastapi import APIRouter
+router = APIRouter()
+
+@router.get("${path}")
+def read(): ...
+`;
+    const main = src(
+      "app/main.py",
+      `from fastapi import FastAPI
+import app.api
+from app import api as routes
+from app.api import items_router, loop, orders
+
+application = FastAPI()
+application.include_router(items_router, prefix="/a")
+application.include_router(orders.router, prefix="/b")
+application.include_router(routes.users_router, prefix="/c")
+application.include_router(app.api.users_router, prefix="/d")
+application.include_router(loop, prefix="/e")
+`,
+    );
+    const api = src(
+      "app/api/__init__.py",
+      `from .v1 import items_router, orders
+from .v1.users import router as users_router
+from .v1 import loop
+`,
+    );
+    const v1 = src(
+      "app/api/v1/__init__.py",
+      `from .items import router as items_router
+from . import orders
+from app.api import loop
+`,
+    );
+    const sources = [
+      main,
+      api,
+      v1,
+      src("app/api/v1/items.py", router("/items")),
+      src("app/api/v1/orders.py", router("/orders")),
+      src("app/api/v1/users.py", router("/users")),
+    ];
+    expect(pythonRoutes(sources).map((r) => r.url)).toEqual(["/a/items", "/b/orders", "/c/users", "/d/users"]);
+  });
+
+  it("looks for a module next to the file importing it before another service's module of that name", () => {
+    const service = (name: string, child: string) => [
+      src(
+        `${name}/app/main.py`,
+        `from fastapi import FastAPI\nfrom app.api import router\napp = FastAPI()\napp.include_router(router, prefix="/${name}")\n`,
+      ),
+      src(`${name}/app/api/__init__.py`, `from .${child} import router\n`),
+      src(
+        `${name}/app/api/${child}.py`,
+        `from fastapi import APIRouter\nrouter = APIRouter()\n@router.get("/${child}")\ndef read(): ...\n`,
+      ),
+    ];
+    const urls = (sources: PythonSource[]) => pythonRoutes(sources).map((r) => r.url);
+    expect(urls([...service("one", "items"), ...service("two", "users")])).toEqual(["/one/items", "/two/users"]);
+  });
+
+  it("looks further when the nearest module of that name lacks the router, and stops at circular imports", () => {
+    const sources = [
+      src(
+        "svc/app/main.py",
+        `from fastapi import FastAPI\nfrom users import router\napp = FastAPI()\napp.include_router(router, prefix="/api")\n`,
+      ),
+      src("svc/app/users.py", `import fastapi\nfrom users import router\n`),
+      src(
+        "libs/users/__init__.py",
+        `from fastapi import APIRouter\nrouter = APIRouter()\n@router.get("/users")\ndef read(): ...\n`,
+      ),
+    ];
+    expect(pythonRoutes(sources).map((r) => r.url)).toEqual(["/api/users"]);
+
+    const circle = Array.from({ length: 12 }, (_, i) => [
+      src(`l${i}/common/__init__.py`, "from base import router\n"),
+      src(`k${i}/base/__init__.py`, "from common import router\n"),
+    ]).flat();
+    const test = src("tests/t.py", `import fastapi\nfrom common import router\n@router.get("/a")\ndef t(): ...\n`);
+    expect(pythonRoutes([test, ...circle])).toEqual([]);
+    expect(missingModules([test, ...circle].map(parsePython)).length).toBeLessThan(100);
+  });
+
+  it("follows relative imports in a project folder that is itself a package", () => {
+    const init = `from flask import Flask\nfrom . import auth\nfrom .shop import bp\nfrom . import config\napp = Flask(__name__)
+app.register_blueprint(auth.bp, url_prefix=config.AUTH)\napp.register_blueprint(bp, url_prefix="/shop")\n`;
+    const views = (path: string) =>
+      `from flask import Blueprint\nbp = Blueprint("b", __name__)\n@bp.get("${path}")\ndef view(): ...\n`;
+    const sources = [
+      src("__init__.py", init),
+      src("auth.py", views("/login")),
+      src("shop.py", views("/cart")),
+      src("config.py", `AUTH = "/auth"\n`),
+    ];
+    expect(pythonRoutes(sources).map((r) => r.url)).toEqual(["/auth/login", "/shop/cart"]);
+    expect(missingModules(sources.map(parsePython))).toEqual([]);
   });
 
   it("matches imports of a src layout and skips paths built at runtime", () => {

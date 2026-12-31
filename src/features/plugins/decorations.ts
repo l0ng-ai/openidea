@@ -22,6 +22,8 @@ import { logError } from "@/platform/errorLog";
 import { useProject } from "@/platform/project";
 import { addPathIconProvider, bumpFileIconRevision } from "@/ui";
 import { setFileDecorations, type FileDecoration } from "@/workbench/contributions";
+import { isLive, usePlugins } from "./store";
+import { updateEditorNotices } from "./editorNotices";
 import { pluginActionId } from "./corePoints";
 import styles from "./decorations.module.css";
 
@@ -72,6 +74,21 @@ const colors: Record<string, string> = {
   strikethrough: "var(--fg-editor)",
   muted: "var(--fg-muted)",
 };
+const fontFamilies: Record<string, string> = {
+  editor: "var(--openidea-editor-font, var(--font-mono))",
+  monospace: "var(--font-mono)",
+  ui: "var(--font-ui)",
+};
+const fontWeights: Record<string, string> = {
+  normal: "400",
+  medium: "500",
+  semibold: "600",
+  bold: "700",
+};
+const fontStyles: Record<string, string> = {
+  normal: "normal",
+  italic: "italic",
+};
 
 function currentSets(sets: DecorationSet[], tree: boolean) {
   // Editor annotations follow the file, so a set applies wherever its file is open —
@@ -120,7 +137,14 @@ function updateTree(plugin: string, sets: DecorationSet[]) {
 /** Replace a plugin's snapshots. Project roots are filtered on every render. */
 export function setPluginDecorations(plugin: string, sets: DecorationSet[]) {
   versions.set(plugin, (versions.get(plugin) ?? 0) + 1);
+  const previous = snapshots.get(plugin) ?? [];
   snapshots.set(plugin, sets);
+  if (updateEditorNotices(plugin, sets)) {
+    // A notice publication carries the whole snapshot. Replaying unchanged ranges
+    // would move marks mapped through unsaved edits back to their original offsets.
+    const other = (s: DecorationSet) => !s.notice;
+    if (JSON.stringify(previous.filter(other)) === JSON.stringify(sets.filter(other))) return;
+  }
   updateTree(plugin, sets);
   refreshOpenHovers(plugin);
   for (const editor of useEditorRegistry.getState().editors) editor.view.dispatch({ effects: refresh.of(null) });
@@ -152,11 +176,49 @@ function colorStyle(item: PluginDecoration, background: boolean): string | null 
   return css.length ? `${css.join("; ")};` : null;
 }
 
-/** A label's own colors (API 1.25), as the custom properties its `::before` reads. */
+/** A validated percentage font size (API 1.26), or null. */
+function fontSizePercent(size: number | null | undefined): number | null {
+  return typeof size === "number" && Number.isInteger(size) && size >= 50 && size <= 200 ? size : null;
+}
+
+/** Inline CSS for an item's typography override (API 1.26), or null. Unset dimensions emit nothing. */
+function fontStyle(item: PluginDecoration): string | null {
+  const font = item.font;
+  if (!font) return null;
+  const css: string[] = [];
+  const family = font.family ? fontFamilies[font.family] : null;
+  if (family) css.push(`font-family: ${family}`);
+  const size = fontSizePercent(font.sizePercent);
+  if (size != null) css.push(`font-size: ${size}%`);
+  const weight = font.weight ? fontWeights[font.weight] : null;
+  if (weight) css.push(`font-weight: ${weight}`);
+  const style = font.style ? fontStyles[font.style] : null;
+  if (style) css.push(`font-style: ${style}`);
+  return css.length ? `${css.join("; ")};` : null;
+}
+
+/** Combines optional inline declarations, or null when there are none. */
+function joinCss(...parts: (string | null)[]): string | null {
+  const css = parts.filter(Boolean).join(" ");
+  return css || null;
+}
+
+/** A label's own colors (API 1.25) and typography (API 1.26), as the custom properties its `::before` reads. */
 function labelStyle(item: PluginDecoration): string | null {
   const foreground = hexColor(item.colors?.foreground);
   const background = hexColor(item.colors?.background);
   const css = [foreground && `--label-fg: ${foreground}`, background && `--label-bg: ${background}`].filter(Boolean);
+  const font = item.font;
+  if (font) {
+    const family = font.family ? fontFamilies[font.family] : null;
+    if (family) css.push(`--label-font-family: ${family}`);
+    const size = fontSizePercent(font.sizePercent);
+    if (size != null) css.push(`--label-font-size: ${size}%`);
+    const weight = font.weight ? fontWeights[font.weight] : null;
+    if (weight) css.push(`--label-font-weight: ${weight}`);
+    const style = font.style ? fontStyles[font.style] : null;
+    if (style) css.push(`--label-font-style: ${style}`);
+  }
   return css.length ? `${css.join("; ")};` : null;
 }
 
@@ -164,7 +226,7 @@ function labelStyle(item: PluginDecoration): string | null {
 function itemClass(item: PluginDecoration): string | null {
   if (item.label) return "";
   if (Object.hasOwn(colors, item.style)) return styles[item.style] ?? "";
-  return item.style === "" && colorStyle(item, true) ? "" : null;
+  return item.style === "" && (colorStyle(item, true) || fontStyle(item)) ? "" : null;
 }
 
 /**
@@ -556,8 +618,8 @@ export function decorationExtension(ctx: EditorDocContext) {
               hover: item.hover,
               markdown: item.markdownHover || "",
               actions: item.actions ?? [],
-              css: colorStyle(item, false),
-              markCss: item.label ? labelStyle(item) : colorStyle(item, true),
+              css: joinCss(colorStyle(item, false), fontStyle(item)),
+              markCss: item.label ? labelStyle(item) : joinCss(colorStyle(item, true), fontStyle(item)),
               label: item.label ?? null,
             });
           }
@@ -736,24 +798,45 @@ function markdownHover(
   };
 }
 
+function livePlugins() {
+  const { loaded, plugins } = usePlugins.getState();
+  return loaded ? new Set(plugins.filter((p) => isLive(p.status)).map((p) => p.id)) : null;
+}
+
 /** Catch up editors and project trees opened after publication. */
 export function startPluginDecorations(): () => void {
   let disposed = false;
   let revision = 0;
-  const load = () => {
-    const at = ++revision;
+  const load = (resume?: Set<string>) => {
+    const at = resume ? revision : ++revision;
     const before = new Map(versions);
     if (isTauri())
       void Promise.resolve(commands.pluginDecorationSets())
         .then((all) => {
           if (disposed || at !== revision) return;
-          for (const plugin of snapshots.keys())
-            if (!all[plugin] && versions.get(plugin) === before.get(plugin)) setPluginDecorations(plugin, []);
-          for (const [plugin, sets] of Object.entries(all))
-            if (versions.get(plugin) === before.get(plugin)) setPluginDecorations(plugin, sets);
+          const live = livePlugins();
+          for (const plugin of resume ?? new Set([...snapshots.keys(), ...Object.keys(all)])) {
+            if (versions.get(plugin) !== before.get(plugin) || (live && !live.has(plugin))) continue;
+            if (all[plugin] || snapshots.get(plugin)?.length) setPluginDecorations(plugin, all[plugin] ?? []);
+          }
         })
         .catch(() => {});
   };
+  // A disabled plugin's final clear event can be filtered out for this window.
+  // On re-enable, recover its shared snapshot without replaying other plugins' mapped ranges.
+  const offPlugins = usePlugins.subscribe((state, prev) => {
+    if (state.plugins === prev.plugins) return;
+    const live = livePlugins();
+    if (!live) return;
+    for (const [plugin, sets] of snapshots) {
+      if (sets.length && !live.has(plugin)) setPluginDecorations(plugin, []);
+    }
+    if (!prev.loaded) return;
+    for (const p of prev.plugins) if (isLive(p.status)) live.delete(p.id);
+    // Ignore outstanding reads from before this plugin was enabled, even on first publication.
+    for (const plugin of live) versions.set(plugin, (versions.get(plugin) ?? 0) + 1);
+    if (live.size) load(live);
+  });
   const offProject = useProject.subscribe((s, prev) => {
     if (s.project?.root === prev.project?.root) return;
     for (const [plugin, sets] of snapshots) updateTree(plugin, sets);
@@ -767,6 +850,7 @@ export function startPluginDecorations(): () => void {
   load();
   return () => {
     disposed = true;
+    offPlugins();
     offProject();
     off();
     for (const plugin of snapshots.keys()) setPluginDecorations(plugin, []);
