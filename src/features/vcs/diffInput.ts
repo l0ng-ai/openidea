@@ -228,7 +228,7 @@ export function withChain(items: readonly DiffData[], index: number): DiffData {
   return { ...items[index]!, chain };
 }
 
-/** Where `data` is in its chain: the files counter of the diff toolbar ("2/5 files"). */
+/** The position of `data` in its chain, shown in the Go to Changed File tooltip. */
 export function chainPosition(data: DiffData): { index: number; count: number } | null {
   const chain = data.chain;
   if (!chain) return null;
