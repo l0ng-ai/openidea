@@ -489,6 +489,13 @@
   min-width: var(--size-icon-button-small);
   height: var(--size-icon-button-small);
 }
+.dbToolbarPlugins {
+  display: flex;
+  gap: inherit;
+}
+.dbToolbarPlugins:empty {
+  display: none;
+}
 .dbToolbarSep {
   flex: none;
   width: 1px;
