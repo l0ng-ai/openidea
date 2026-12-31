@@ -162,6 +162,10 @@ pub struct MavenProject {
     pub aggregated: bool,
     pub plugins: Vec<MavenPlugin>,
     pub dependencies: Vec<MavenDependency>,
+    /// Last complete sync, independent of verbose tree diagnostics and the sync time.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub resolution: Option<u64>,
     /// Exclusions by dependency management key. A sync replaces the dependency tree
     /// but its output does not include the exclusions declared on each edge.
     #[serde(skip)]
@@ -3049,6 +3053,7 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
             aggregated,
             plugins,
             dependencies,
+            resolution: None,
             dependency_exclusions,
             system_paths,
             maven_system_paths,

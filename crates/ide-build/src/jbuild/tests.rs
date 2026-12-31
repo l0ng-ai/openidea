@@ -55,7 +55,7 @@ fn war_web_files_and_build_outputs_do_not_invalidate_the_java_build_model() {
             &step,
             None,
             "test",
-            Vec::new(),
+            Default::default(),
             &CancellationToken::new(),
         )
         .unwrap()
@@ -103,7 +103,7 @@ fn a_model_is_reused_with_the_repository_maven_is_told_to_use() {
     let project = &model.maven.as_ref().unwrap().projects[0];
     let fingerprint = |args: &[&str]| {
         let (step, cancel) = (maven_build_step("mvn", args, &root), CancellationToken::new());
-        model::prepare_fingerprint(&root, &[project], &step, None, "test", Vec::new(), &cancel).unwrap()
+        model::prepare_fingerprint(&root, &[project], &step, None, "test", Default::default(), &cancel).unwrap()
     };
     let option = |name: &str| format!("-Dmaven.repo.local={}", tmp.path().join(name).display());
 
@@ -4698,7 +4698,7 @@ fn a_launch_does_not_prepare_unrelated_sibling_reactors() {
         ("core", core.clone()),
         ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"])),
     ];
-    let Some(f) = workspace(&projects, &[core], &SOURCES) else { return };
+    let Some(mut f) = workspace(&projects, &[core], &SOURCES) else { return };
     f.steps();
     let built = f.launch(false);
     assert_eq!(built.failure, None, "{:?}", built.messages);
@@ -4710,6 +4710,19 @@ fn a_launch_does_not_prepare_unrelated_sibling_reactors() {
 
     // A second launch with nothing changed hits the prepare cache immediately.
     assert_eq!(f.steps_of_launch(), Vec::<String>::new());
+
+    // A sync of a sibling has no effect, but a linked producer refreshes the consumer
+    // even if its own effective POM did not change.
+    let set_resolution = |f: &mut Fixture, dir: &str| {
+        let projects = &mut f.model.maven.as_mut().unwrap().projects;
+        projects.iter_mut().find(|p| p.dir == dir).unwrap().resolution = Some(1);
+    };
+    set_resolution(&mut f, "ap-center");
+    assert!(f.steps_of_launch().is_empty());
+    set_resolution(&mut f, "core");
+    let steps = f.steps_of_launch();
+    assert!(steps.iter().any(|s| s.contains("process-resources") && s.contains("(in app)")), "{steps:?}");
+    assert!(f.steps_of_launch().is_empty());
 
     // Editing an unrelated sibling service must not invalidate `app`'s cached build.
     f.write("ap-center/pom.xml", &standalone_pom("ap-center", "2", &[]));
@@ -5022,4 +5035,84 @@ fn a_skipped_test_compiles_when_it_is_run_or_recompiled() {
     assert!(class.is_file());
     assert_eq!(f.build(Target::Project).failure, None);
     assert!(class.is_file());
+}
+
+#[test]
+fn republished_dependency_refreshes_the_launch_once() {
+    let pom = |name, deps: &[&str]| standalone_pom(name, "1", deps);
+    let installed = [pom("legacy", &[]), pom("shared", &[]), pom("bridge", &["legacy:1"])];
+    let app = pom("app", &["shared:1", "bridge:1"]);
+    let Some(mut f) = workspace(&[("app", app)], &installed, &[SOURCES[1]]) else { return };
+    let p = &f.model.maven.as_ref().unwrap().projects[0];
+    let options = crate::sync::SyncOptions {
+        maven_command: Some(p.command.clone()),
+        maven_options: p.options.clone(),
+        env: p.env.clone(),
+        maven_repo: Some(f.root.join(".repo")),
+        maven_settings: ide_core::settings::MavenSettings {
+            linked_projects: vec!["app/pom.xml".into()],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let sync = |f: &mut Fixture| {
+        crate::sync::sync_maven(&f.root, &f.cache, &options, &CancellationToken::new(), &|_| {}).unwrap();
+        // Launch reloads the project from disk, including the last sync's resolution.
+        f.model = crate::load_linked(
+            &f.root,
+            &f.cache,
+            options.maven_repo.clone(),
+            &options.maven_settings,
+            &Default::default(),
+            &Default::default(),
+        );
+        let m = f.model.maven.as_mut().unwrap();
+        assert_eq!(m.sync_error, None);
+        assert!(!m.stale);
+        let app = &mut m.projects[0];
+        assert!(app.resolution.is_some());
+        app.command = options.maven_command.clone().unwrap();
+        app.env = options.env.clone();
+        app.options = options.maven_options.clone();
+    };
+    sync(&mut f);
+    let old = |p: &PathBuf| p.ends_with("legacy-1.jar");
+    let first = f.launch(false);
+    assert_eq!(first.failure, None);
+    assert!(first.class_paths.iter().any(old), "{:?}", first.class_paths);
+    assert!(f.steps_of_launch().is_empty());
+    // Same GAV and JAR, but the new POM depends on a library the app already has.
+    f.write(".repo/t/bridge/1/bridge-1.pom", &pom("bridge", &["shared:1"]));
+    sync(&mut f);
+    let bridge =
+        f.model.maven.as_ref().unwrap().projects[0].dependencies.iter().find(|d| d.artifact_id == "bridge").unwrap();
+    assert!(bridge.children.iter().all(|d| !d.resolved()));
+    assert!(bridge.children.iter().any(|d| d.artifact_id == "shared"));
+    let next = f.launch(false);
+    assert_eq!(next.failure, None);
+    assert!(!next.class_paths.iter().any(old), "{:?}", next.class_paths);
+    assert!(next.class_paths.iter().any(|p| p.ends_with("shared-1.jar")));
+    let steps = f.steps();
+    assert_eq!(steps.iter().filter(|s| s.contains("process-resources")).count(), 1, "{steps:?}");
+    let dir = model::reactor_dir(&f.cache, "app");
+    for name in ["prepare.json", "model.json"] {
+        assert!(!std::fs::read_to_string(dir.join(name)).unwrap().contains("legacy-1.jar"));
+    }
+    sync(&mut f);
+    f.service = JavaBuildService::default();
+    assert!(f.steps_of_launch().is_empty());
+    f.write(SOURCES[1].0, &APP_SRC.replace("c.C.name()", "42"));
+    assert_eq!(f.steps_of_launch(), ["javac app (main, 1 file)"]);
+    assert_eq!(run_app(&f.launch(false).class_paths), "42");
+
+    // A failed sync cannot replace the last complete resolution with direct dependencies.
+    let m = f.model.maven.as_mut().unwrap();
+    let saved = m.projects[0].resolution;
+    let mut broken = options.clone();
+    broken.maven_options.push("invalid-lifecycle-phase".into());
+    crate::sync::sync_maven(&f.root, &f.cache, &broken, &CancellationToken::new(), &|_| {}).unwrap();
+    crate::sync::apply_maven_cache(&f.root, &f.cache, m);
+    assert!(m.sync_error.is_some());
+    assert_eq!(m.projects[0].resolution, saved);
+    assert!(f.steps_of_launch().is_empty());
 }
