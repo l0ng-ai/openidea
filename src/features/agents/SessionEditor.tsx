@@ -8,7 +8,7 @@ import { isWorktreeSession } from "./worktreePath";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { Button, EmptyState, Icon, IconButton, T } from "@/ui";
-import { usePaneShown, type EditorInput } from "@/workbench/contributions";
+import { maybeEditorService, usePaneShown, type EditorInput } from "@/workbench/contributions";
 import clsx from "clsx";
 import {
   type ComponentProps,
@@ -60,7 +60,7 @@ import {
   useForwardComposerFocus,
   type FocusedSession,
 } from "./sessionFocus";
-import { cancelTask, loadEntries, markVisible, useAgents } from "./store";
+import { cancelTask, loadEntries, markVisible, openSubagent as openSubagentPage, openTask, useAgents } from "./store";
 import { PhoneSession } from "./phoneTasks";
 import { CoordinatorLink, PhoneDecisions, PhoneHeader } from "./PhoneConversation";
 import { useSwarm } from "./swarm";
@@ -75,8 +75,8 @@ export function SessionEditor({
   docked?: boolean;
   ref?: Ref<FocusedSession>;
 }) {
-  const id = (input.data as { task: string }).task;
-  return <TaskSession ref={ref} key={id} id={id} docked={docked} />;
+  const data = input.data as { task: string; subagent?: string };
+  return <TaskSession ref={ref} key={data.task} id={data.task} input={input} docked={docked} />;
 }
 
 /**
@@ -159,7 +159,20 @@ function QuoteSelection({ root, task }: { root: RefObject<HTMLDivElement | null>
   );
 }
 
-function TaskSession({ id, docked, ref }: { id: string; docked: boolean; ref?: Ref<FocusedSession> }) {
+function TaskSession({
+  id,
+  input,
+  docked,
+  ref,
+}: {
+  id: string;
+  input: EditorInput;
+  docked: boolean;
+  ref?: Ref<FocusedSession>;
+}) {
+  const data = input.data as { task: string; subagent?: string };
+  // A subagent's own tab opens on that subagent; the task's tab opens on its conversation.
+  const tabSubagent = data.subagent ?? null;
   // A kept-alive tab stays mounted behind the shown one: it isn't read there, nor searched.
   const shown = usePaneShown();
   const task = useAgents((s) => s.tasks.get(id));
@@ -174,7 +187,16 @@ function TaskSession({ id, docked, ref }: { id: string; docked: boolean; ref?: R
     project?.workspace ? (task?.projectRoot ?? project.root) : null,
   );
   // The subagent conversation shown, with the subagents that lead to it (empty: the task's own).
-  const [path, setPath] = useState<string[]>([]);
+  const dockedSubagent = useAgents((s) => (docked ? s.dockedSubagent : null));
+  const [path, setPath] = useState<string[]>(() =>
+    tabSubagent ? [tabSubagent] : dockedSubagent ? [dockedSubagent] : [],
+  );
+  // The docked session follows the list: opening a subagent there shows it in place.
+  const [dockedSeen, setDockedSeen] = useState(dockedSubagent);
+  if (docked && dockedSeen !== dockedSubagent) {
+    setDockedSeen(dockedSubagent);
+    setPath(dockedSubagent ? [dockedSubagent] : []);
+  }
   const view = path.at(-1) ?? null;
   const viewEntries = useAgentsWhileShown(shown, (s) => s.entries.get(entriesKey(id, view)));
   const loadError = useAgents((s) => s.entryLoads.get(entriesKey(id, view))?.error);
@@ -199,7 +221,14 @@ function TaskSession({ id, docked, ref }: { id: string; docked: boolean; ref?: R
       void loadEntries(id, view).catch(() => undefined);
     }
   }, [id, view, connected, shown]);
-  const openSubagent = useCallback((sub: string) => setPath((p) => [...p, sub]), []);
+  // A card opens the subagent's page: its own tab beside the task, or in place when docked.
+  const openSubagent = useCallback(
+    (sub: string) => {
+      if (!docked) openSubagentPage(id, sub);
+      else setPath((p) => (p.includes(sub) ? p : [...p, sub]));
+    },
+    [docked, id],
+  );
   // Answers in flight, kept across entry reloads so a refresh doesn't lose what was typed.
   const drafts = useRef(new Map<string, QuestionAnswer[]>());
   const [finding, setFinding] = useState(false);
@@ -242,6 +271,16 @@ function TaskSession({ id, docked, ref }: { id: string; docked: boolean; ref?: R
   }, [session]);
   const requestComposerFocus = useCallback(() => setInputFocus((n) => n + 1), []);
   useForwardComposerFocus(sessionRoot, canFocusInput, requestComposerFocus);
+  /** Subagent pages only read: back goes up a level, and out of a subagent's own tab to its task. */
+  const goBack = () => {
+    if (!docked && tabSubagent && path.length <= 1) {
+      void Promise.resolve(maybeEditorService()?.closeInput?.(input.key)).then(() => openTask(id));
+      return;
+    }
+    const next = path.slice(0, -1);
+    setPath(next);
+    if (docked && !next.length) useAgents.setState({ dockedSubagent: null });
+  };
   // Forward editor-tab focus to the composer. In the tool window keep arrow navigation on the tab strip.
   useEffect(() => {
     if (!canFocusInput || phone) return;
@@ -312,9 +351,16 @@ function TaskSession({ id, docked, ref }: { id: string; docked: boolean; ref?: R
           />
         </FoldedContent.Provider>
         {view ? (
-          <div className={styles.readOnly}>
-            <T>Subagents take their instructions from the agent that started them.</T>
-          </div>
+          <>
+            <div className={styles.readOnly}>
+              <T>Subagents take their instructions from the agent that started them.</T>
+            </div>
+            <div className={styles.subagentFooter}>
+              <Button variant="ghost" icon="arrow-left" onClick={goBack}>
+                <T>{tabSubagent && path.length <= 1 ? "Back to Task" : "Back to conversation"}</T>
+              </Button>
+            </div>
+          </>
         ) : (
           <>
             {phone ? (

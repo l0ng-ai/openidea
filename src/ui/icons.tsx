@@ -496,6 +496,7 @@ const ICONS = {
   unlock: "general/unlocked",
   scratches: "fileTypes/scratches",
   "external-link": "ide/externalLink",
+  "synchronize-scrolling": "actions/synchronizeScrolling",
   "move-to-window": "actions/moveToWindow",
   "collapse-all": "general/collapseAll",
   "expand-all": "general/expandAll",

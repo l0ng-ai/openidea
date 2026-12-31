@@ -79,6 +79,23 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A subagent row hangs under its task: a guide line on the indent boundary, and the title its
+   task row gives it. */
+.subagentLabel {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  flex: 0 1 auto;
+  border-left: 1px solid var(--border-indent-guide);
+  padding-left: var(--space-1-5);
+  margin-left: var(--space-3);
+}
+.subagentIcon {
+  flex: none;
+  color: var(--fg-subtle);
+  --icon-color: currentColor;
+}
 .title[data-unread] {
   color: var(--fg-strong);
   font-weight: 600;
