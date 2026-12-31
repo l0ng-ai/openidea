@@ -166,6 +166,13 @@ function uniqueFolder(
 
 const isMac = () => typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
 
+export interface RunConfigsCloseGuard {
+  hasUnapplied: () => boolean;
+  isInvalid: () => boolean;
+  saveForClose: () => Promise<boolean>;
+  focusFirstInvalid: () => void;
+}
+
 export interface EditConfigsDialogProps {
   standalone?: boolean;
   initialTarget?: string | null;
@@ -173,7 +180,8 @@ export interface EditConfigsDialogProps {
   requestedImport?: { source: RunImportSource; key: number } | null;
   launchKey?: number;
   onSaved?: (payload: { selectedId?: string | null; launch?: { id: string; debug: boolean } }) => Promise<void> | void;
-  onRequestClose?: () => void;
+  onRequestClose?: (force?: boolean) => void;
+  closeGuardRef?: { current: RunConfigsCloseGuard | null };
 }
 
 const ENTER_OWNERS =
@@ -187,6 +195,7 @@ export function EditConfigsDialog({
   launchKey = 0,
   onSaved,
   onRequestClose,
+  closeGuardRef,
 }: EditConfigsDialogProps = {}) {
   const os = usePlatform((s) => s.os);
   const ownTitleBar = usePlatform((s) => s.overlayTitleBar || s.framelessTitleBar);
@@ -304,7 +313,8 @@ export function EditConfigsDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the dialog opens
   }, []);
 
-  const close = () => (standalone ? onRequestClose?.() : useRun.setState({ editorOpen: false, editTarget: null }));
+  const close = (force = false) =>
+    standalone ? onRequestClose?.(force) : useRun.setState({ editorOpen: false, editTarget: null });
   const current = selection?.type === "config" ? (draft.find((c) => c.id === selection.id) ?? null) : null;
   const templateFor = (kind: string): RunConfig | null => {
     const t = typeFor(kind);
@@ -496,16 +506,16 @@ export function EditConfigsDialog({
       if (standalone) {
         if (launchAfter) {
           await onSaved?.({ selectedId: launchAfter.id, launch: launchAfter });
-          close();
+          close(true);
         } else if (andClose) {
           await onSaved?.({ selectedId: current?.id ?? null });
-          close();
+          close(true);
         } else {
           await onSaved?.({});
         }
       } else if (andClose) {
         if (current) selectConfig(current.id);
-        close();
+        close(true);
       }
       return true;
     } catch (e) {
@@ -603,10 +613,35 @@ export function EditConfigsDialog({
   const closeRef = useRef(close);
   const saveRef = useRef(save);
   const canOkRef = useRef(!saving && !invalid);
+  const hasUnappliedRef = useRef(dirty || templatesDirty);
+  const invalidRef = useRef(invalid);
+  const firstBadRef = useRef<string | null>(blocking[0] ?? null);
   addingRef.current = adding;
   closeRef.current = close;
   saveRef.current = save;
   canOkRef.current = !saving && !invalid;
+  hasUnappliedRef.current = dirty || templatesDirty;
+  invalidRef.current = invalid;
+  firstBadRef.current = blocking[0] ?? null;
+
+  useEffect(() => {
+    if (!standalone || !closeGuardRef) return;
+    closeGuardRef.current = {
+      hasUnapplied: () => hasUnappliedRef.current,
+      isInvalid: () => invalidRef.current,
+      saveForClose: async () => saveRef.current(false),
+      focusFirstInvalid: () => {
+        const firstBad = firstBadRef.current;
+        if (firstBad) {
+          setMode("configs");
+          setSelection({ type: "config", id: firstBad });
+        }
+      },
+    };
+    return () => {
+      closeGuardRef.current = null;
+    };
+  }, [standalone, closeGuardRef]);
 
   useEffect(() => {
     if (!standalone) return;
@@ -615,13 +650,13 @@ export function EditConfigsDialog({
       const mod = e.metaKey || e.ctrlKey;
       if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "w") {
         e.preventDefault();
-        closeRef.current();
+        closeRef.current(false);
         return;
       }
       if (e.key === "Escape") {
         if (isPopupOpen() || addingRef.current || document.querySelector('[role="dialog"]')) return;
         e.preventDefault();
-        closeRef.current();
+        closeRef.current(false);
         return;
       }
       if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
@@ -1033,7 +1068,7 @@ export function EditConfigsDialog({
         {splitContent}
         <footer className={styles.editWindowFooter}>
           <div className={styles.editWindowFooterStart}>{footerStart}</div>
-          <DialogButtons buttons={dialogButtons} onCancel={close} />
+          <DialogButtons buttons={dialogButtons} onCancel={() => close(true)} />
         </footer>
         {adding && <AddConfigPopup anchor={adding} onPick={add} onClose={() => setAdding(null)} />}
       </section>

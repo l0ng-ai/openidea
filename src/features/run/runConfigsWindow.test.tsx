@@ -19,7 +19,12 @@ const mocks = vi.hoisted(() => ({
   emitTo: vi.fn(async () => {}),
   destroy: vi.fn(async () => {}),
   setTitle: vi.fn(async () => {}),
+  ask: vi.fn(async (_request?: unknown) => ({ button: "cancel", checked: false })),
   closeRequested: null as null | ((event: { preventDefault(): void }) => void),
+}));
+
+vi.mock("@/workbench/messages", () => ({
+  ask: mocks.ask,
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -54,6 +59,7 @@ vi.mock("@/platform/remote", async (importOriginal) => ({
 }));
 
 import type { RunConfig } from "@/platform/ipc";
+import { AUX_CLOSED } from "@/platform/auxWindow";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { acquirePopup } from "@/ui";
@@ -61,6 +67,7 @@ import { EditConfigsDialog } from "./EditConfigsDialog";
 import {
   activateRunConfigsWindow,
   openRunConfigsWindow,
+  RUN_CONFIGS_CHANGED,
   RUN_CONFIGS_CLOSED,
   RunConfigsWindow,
 } from "./runConfigsWindow";
@@ -97,6 +104,8 @@ describe("Run/Debug Configurations standalone window", () => {
     mocks.destroy.mockReset();
     mocks.destroy.mockResolvedValue(undefined);
     mocks.setTitle.mockClear();
+    mocks.ask.mockReset();
+    mocks.ask.mockResolvedValue({ button: "cancel", checked: false });
     mocks.closeRequested = null;
     resetRuns();
     localStorage.clear();
@@ -306,6 +315,100 @@ describe("Run/Debug Configurations standalone window", () => {
 
     await waitFor(() => expect(mocks.emitTo).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(mocks.destroy).toHaveBeenCalledTimes(1));
+    dispose();
+  });
+
+  it("prompts on window close with unapplied edits and cancels parent close on Cancel", async () => {
+    mocks.ask.mockResolvedValueOnce({ button: "cancel", checked: false });
+
+    const dispose = activateRunConfigsWindow("main");
+    render(<RunConfigsWindow />);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Name" })).toBeInTheDocument());
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Edited App" } });
+    const preventDefault = vi.fn();
+    mocks.closeRequested!({ preventDefault });
+
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(mocks.ask).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(mocks.emitTo).toHaveBeenCalledWith("main", AUX_CLOSED, {
+        label: "run-configs-main",
+        closed: false,
+        documents: [],
+      }),
+    );
+    expect(mocks.runSaveConfigs).not.toHaveBeenCalled();
+    expect(mocks.destroy).not.toHaveBeenCalled();
+    dispose();
+  });
+
+  it("saves unapplied edits and closes when user chooses Save in the close prompt", async () => {
+    mocks.ask.mockResolvedValueOnce({ button: "save", checked: false });
+
+    const dispose = activateRunConfigsWindow("main");
+    render(<RunConfigsWindow />);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Name" })).toBeInTheDocument());
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Saved App" } });
+    fireEvent.keyDown(window, { key: "w", metaKey: true });
+
+    await waitFor(() => expect(mocks.ask).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mocks.runSaveConfigs).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mocks.emitTo).toHaveBeenCalledWith("main", RUN_CONFIGS_CHANGED, {}));
+    await waitFor(() => expect(mocks.emitTo).toHaveBeenCalledWith("main", RUN_CONFIGS_CLOSED, { saved: true }));
+    await waitFor(() => expect(mocks.destroy).toHaveBeenCalledTimes(1));
+    dispose();
+  });
+
+  it("discards unapplied edits and closes when user chooses Don't Save in the close prompt", async () => {
+    mocks.ask.mockResolvedValueOnce({ button: "discard", checked: false });
+
+    const dispose = activateRunConfigsWindow("main");
+    render(<RunConfigsWindow />);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Name" })).toBeInTheDocument());
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Discarded App" } });
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    await waitFor(() => expect(mocks.ask).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mocks.emitTo).toHaveBeenCalledWith("main", RUN_CONFIGS_CLOSED, { saved: false }));
+    await waitFor(() => expect(mocks.destroy).toHaveBeenCalledTimes(1));
+    expect(mocks.runSaveConfigs).not.toHaveBeenCalled();
+    dispose();
+  });
+
+  it("omits Save in the close prompt when unapplied edits are invalid", async () => {
+    mocks.ask.mockResolvedValueOnce({ button: "discard", checked: false });
+
+    const dispose = activateRunConfigsWindow("main");
+    render(<RunConfigsWindow />);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Name" })).toBeInTheDocument());
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "" } });
+    mocks.closeRequested!({ preventDefault: vi.fn() });
+
+    await waitFor(() => expect(mocks.ask).toHaveBeenCalledTimes(1));
+    const req = mocks.ask.mock.calls[0]?.[0] as { buttons: Array<{ id: string }>; focusCancel?: boolean };
+    expect(req.buttons.map((b) => b.id)).toEqual(["discard"]);
+    expect(req.focusCancel).toBe(true);
+    await waitFor(() => expect(mocks.destroy).toHaveBeenCalledTimes(1));
+    dispose();
+  });
+
+  it("closes without prompting after edits have been applied", async () => {
+    const dispose = activateRunConfigsWindow("main");
+    render(<RunConfigsWindow />);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Name" })).toBeInTheDocument());
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "Applied App" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(mocks.runSaveConfigs).toHaveBeenCalledTimes(1));
+
+    mocks.closeRequested!({ preventDefault: vi.fn() });
+    await waitFor(() => expect(mocks.emitTo).toHaveBeenCalledWith("main", RUN_CONFIGS_CLOSED, { saved: true }));
+    await waitFor(() => expect(mocks.destroy).toHaveBeenCalledTimes(1));
+    expect(mocks.ask).not.toHaveBeenCalled();
     dispose();
   });
 });

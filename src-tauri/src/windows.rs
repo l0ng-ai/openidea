@@ -892,6 +892,11 @@ impl AuxKind {
         !self.dialog() && self != Self::ToolWindow
     }
 
+    /// Asks about its own unsaved changes before its parent project window closes or the app quits.
+    pub fn prompts_before_parent_close(self) -> bool {
+        self.shares_documents() || matches!(self, AuxKind::RunConfigs)
+    }
+
     /// Has no actions of its own: menu items run in its project window, which owns the menu.
     pub fn runs_menu_in_parent(self) -> bool {
         self.dialog() || self == Self::ToolWindow
@@ -1130,13 +1135,21 @@ pub fn document_windows(app: &AppHandle, parent: &str) -> Vec<String> {
         .collect()
 }
 
+/// `parent`'s auxiliary windows whose close guard settles unsaved changes before `parent` closes.
+pub fn guarded_auxiliary_windows(app: &AppHandle, parent: &str) -> Vec<String> {
+    app.webview_windows()
+        .into_keys()
+        .filter(|label| auxiliary(label).is_some_and(|(kind, p)| kind.prompts_before_parent_close() && p == parent))
+        .collect()
+}
+
 /// Closes `parent`'s auxiliary windows: they show (and would apply to) the project it is leaving.
-/// Windows with documents are destroyed: the parent's leave guard has already settled their
-/// unsaved changes (`closeAuxiliaryWindows` in the UI).
+/// Guarded windows are destroyed: the parent's leave guard has already settled their
+/// unsaved changes (`closeDocumentWindows` in the UI).
 pub fn close_auxiliary_windows(app: &AppHandle, parent: &str) {
     for (label, window) in app.webview_windows() {
         match auxiliary(&label) {
-            Some((kind, p)) if p == parent && kind.shares_documents() => {
+            Some((kind, p)) if p == parent && kind.prompts_before_parent_close() => {
                 tracing::debug!(label, parent, kind = kind.name(), "destroying auxiliary window");
                 drop(window.destroy());
             }
@@ -5150,7 +5163,10 @@ mod tests {
         assert_eq!(auxiliary("run-configs-main"), Some((AuxKind::RunConfigs, "main")));
         assert_eq!(auxiliary("run-configs-project-2"), Some((AuxKind::RunConfigs, "project-2")));
         assert!(AuxKind::RunConfigs.needs_project());
+        assert!(!AuxKind::RunConfigs.multiple());
         assert!(!AuxKind::RunConfigs.shares_documents());
+        assert!(AuxKind::RunConfigs.prompts_before_parent_close());
+        assert!(!AuxKind::Settings.prompts_before_parent_close());
         assert!(AuxKind::RunConfigs.runs_menu_in_parent());
         for label in ["main", "project-1", "comparison-main", "comparison-main-x", "settings-", "settingsmain"] {
             assert_eq!(auxiliary(label), None, "{label}");

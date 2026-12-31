@@ -409,6 +409,11 @@ pub fn run() {
                     "openidea://run-configs/closed",
                     serde_json::json!({ "saved": false }),
                 );
+                let parent_closing =
+                    window.try_state::<WindowsState>().is_some_and(|w| w.quitting() || w.is_closing(parent));
+                if !parent_closing && let Some(parent_window) = window.app_handle().get_webview_window(parent) {
+                    windows::focus(&parent_window);
+                }
             }
             if windows::auxiliary_parent(window.label()).is_none() {
                 tracing::info!(window = window.label(), "project window closed");

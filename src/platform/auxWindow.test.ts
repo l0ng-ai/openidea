@@ -1,9 +1,36 @@
-import { describe, expect, it } from "vitest";
-import { auxiliaryWindow } from "./auxWindow";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AUX_CLOSED, auxiliaryWindow, closeDocumentWindows, type AuxCloseResult } from "./auxWindow";
+import * as ipc from "./ipc";
 import capability from "../../src-tauri/capabilities/default.json";
 import bridgeCapability from "../../src-tauri/capabilities/e2e.json";
 
+const winMocks = vi.hoisted(() => ({
+  allWindows: [] as Array<{
+    label: string;
+    unminimize: ReturnType<typeof vi.fn>;
+    show: ReturnType<typeof vi.fn>;
+    setFocus: ReturnType<typeof vi.fn>;
+    close: ReturnType<typeof vi.fn>;
+    once: ReturnType<typeof vi.fn>;
+  }>,
+  parentListen: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/window", () => ({
+  getAllWindows: async () => winMocks.allWindows,
+  getCurrentWindow: () => ({
+    label: "main",
+    listen: winMocks.parentListen,
+  }),
+}));
+
 describe("auxiliaryWindow", () => {
+  afterEach(() => {
+    winMocks.allWindows = [];
+    winMocks.parentListen.mockReset();
+    vi.restoreAllMocks();
+  });
+
   it("reads the kind and parent from the label", () => {
     expect(auxiliaryWindow("settings-main")).toEqual({ kind: "settings", parent: "main" });
     expect(auxiliaryWindow("settings-project-2")).toEqual({ kind: "settings", parent: "project-2" });
@@ -44,5 +71,41 @@ describe("auxiliaryWindow", () => {
     ]) {
       expect(auxiliaryWindow(label)).toBeNull();
     }
+  });
+
+  it("asks run-configs-<parent> to close before closing the parent and aborts on cancel", async () => {
+    vi.spyOn(ipc, "isTauri").mockReturnValue(true);
+    let auxClosedHandler: ((event: { payload: AuxCloseResult }) => void) | undefined;
+    winMocks.parentListen.mockImplementation(async (event: string, cb: (e: { payload: AuxCloseResult }) => void) => {
+      if (event === AUX_CLOSED) auxClosedHandler = cb;
+      return () => {};
+    });
+
+    const settingsChild = {
+      label: "settings-main",
+      unminimize: vi.fn(async () => {}),
+      show: vi.fn(async () => {}),
+      setFocus: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+      once: vi.fn(async () => () => {}),
+    };
+    const runConfigsChild = {
+      label: "run-configs-main",
+      unminimize: vi.fn(async () => {}),
+      show: vi.fn(async () => {}),
+      setFocus: vi.fn(async () => {}),
+      close: vi.fn(async () => {
+        auxClosedHandler?.({ payload: { label: "run-configs-main", closed: false, documents: [] } });
+      }),
+      once: vi.fn(async () => () => {}),
+    };
+    winMocks.allWindows = [settingsChild, runConfigsChild];
+
+    expect(await closeDocumentWindows()).toBe(false);
+    expect(settingsChild.close).not.toHaveBeenCalled();
+    expect(runConfigsChild.unminimize).toHaveBeenCalledTimes(1);
+    expect(runConfigsChild.show).toHaveBeenCalledTimes(1);
+    expect(runConfigsChild.setFocus).toHaveBeenCalledTimes(1);
+    expect(runConfigsChild.close).toHaveBeenCalledTimes(1);
   });
 });

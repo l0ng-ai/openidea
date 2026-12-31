@@ -466,7 +466,7 @@ pub fn window_close_context(app: AppHandle, window: Window, windows: State<'_, W
         _ => all.len() + dormant,
     };
     let quitting = windows.quitting();
-    let has_document_windows = !windows::document_windows(&app, window.label()).is_empty();
+    let has_document_windows = !windows::guarded_auxiliary_windows(&app, window.label()).is_empty();
     // AppKit can deliver the selected tab's close before its siblings have registered theirs.
     let grouped = windows.groups.lock().group(window.label()).is_some();
     let batch = quitting || pending.len() > 1 || windows.in_tab_close_batch(window.label()) || grouped;

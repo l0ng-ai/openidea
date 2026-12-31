@@ -9,16 +9,18 @@ import { create } from "zustand";
 import { emitTo } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { RunConfigsLaunch } from "@/bindings";
+import { AUX_CLOSED, type AuxCloseResult } from "@/platform/auxWindow";
 import { useBuildModel } from "@/platform/buildModel";
 import { logError } from "@/platform/errorLog";
-import { useTx } from "@/platform/i18n";
+import { t, useTx } from "@/platform/i18n";
 import { call, commands, isTauri, type RunImportSource } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
+import { ask } from "@/workbench/messages";
 import { OverlayHost } from "@/workbench/OverlayHost";
 import { useApplyTheme, windowBackgroundHex } from "@/workbench/theme";
 import { WindowResizeHandles } from "@/workbench/WindowResizeHandles";
-import { EditConfigsDialog } from "./EditConfigsDialog";
+import { EditConfigsDialog, type RunConfigsCloseGuard } from "./EditConfigsDialog";
 import { loadConfigs } from "./store";
 
 const LAUNCH_EVENT = "openidea://launch";
@@ -147,6 +149,7 @@ export function RunConfigsWindow() {
   const savedAnyRef = useRef(false);
   const closedSentRef = useRef(false);
   const closingRef = useRef(false);
+  const closeGuardRef = useRef<RunConfigsCloseGuard | null>(null);
   const windowTitle = tx("Run/Debug Configurations");
 
   useEffect(() => {
@@ -160,11 +163,47 @@ export function RunConfigsWindow() {
     if (launch?.dirty) savedAnyRef.current = false;
   }, [launchKey, launch?.dirty]);
 
-  const closeWindow = async () => {
+  const stayOpen = async (winLabel: string) => {
+    if (!parent || !isTauri()) return;
+    const result: AuxCloseResult = { label: winLabel, closed: false, documents: [] };
+    await emitTo<AuxCloseResult>(parent, AUX_CLOSED, result).catch((err) =>
+      logError("cannot report cancelled Run/Debug Configurations close", err),
+    );
+  };
+
+  const closeWindow = async (force = false) => {
     if (closingRef.current) return;
     closingRef.current = true;
     const win = isTauri() ? getCurrentWebviewWindow() : null;
     try {
+      const guard = closeGuardRef.current;
+      if (!force && guard?.hasUnapplied()) {
+        const invalid = guard.isInvalid();
+        const answer = await ask({
+          title: t("app.unsaved.title"),
+          body: t("app.unsaved.fileBody", { name: tx("Run/Debug Configurations") }),
+          buttons: invalid
+            ? [{ id: "discard", label: t("app.unsaved.discard") }]
+            : [
+                { id: "save", label: t("app.unsaved.saveFile"), primary: true },
+                { id: "discard", label: t("app.unsaved.discard") },
+              ],
+          focusCancel: invalid,
+        });
+        if (answer.button === "save") {
+          const saved = await guard.saveForClose();
+          if (!saved) {
+            if (win) await stayOpen(win.label);
+            closingRef.current = false;
+            return;
+          }
+        } else if (answer.button !== "discard") {
+          if (invalid) guard.focusFirstInvalid();
+          if (win) await stayOpen(win.label);
+          closingRef.current = false;
+          return;
+        }
+      }
       if (parent && !closedSentRef.current && win) {
         closedSentRef.current = true;
         await notifyClosed(parent, savedAnyRef.current);
@@ -172,6 +211,7 @@ export function RunConfigsWindow() {
       if (win) await win.destroy();
     } catch (e) {
       logError("cannot close Run/Debug Configurations window", e);
+      if (win) await stayOpen(win.label);
       closingRef.current = false;
     }
   };
@@ -185,7 +225,7 @@ export function RunConfigsWindow() {
     void getCurrentWebviewWindow()
       .onCloseRequested((event) => {
         event.preventDefault();
-        void closeWindow();
+        void closeWindow(false);
       })
       .then((u) => (disposed ? u() : (off = u)));
     return () => {
@@ -205,8 +245,8 @@ export function RunConfigsWindow() {
     }
   };
 
-  const handleRequestClose = () => {
-    void closeWindow();
+  const handleRequestClose = (force = false) => {
+    void closeWindow(force);
   };
 
   const requestedImport =
@@ -225,6 +265,7 @@ export function RunConfigsWindow() {
           launchKey={launchKey}
           onSaved={handleSaved}
           onRequestClose={handleRequestClose}
+          closeGuardRef={closeGuardRef}
         />
       )}
       <OverlayHost />
