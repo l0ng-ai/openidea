@@ -265,6 +265,12 @@
   justify-content: center;
   color: var(--fg-muted);
 }
+.chevron > * {
+  transition: rotate var(--dur-fast) var(--ease);
+}
+.chevron > .chevronOpen {
+  rotate: 90deg;
+}
 .icon {
   flex: none;
   margin-right: 2px;

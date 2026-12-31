@@ -15,6 +15,7 @@ import {
   isReserved,
   joinKeywords,
   nameMatcher,
+  PLPGSQL_KEYWORDS,
   predicateKeywords,
   statementStarters,
   type SqlDriver,
@@ -32,7 +33,9 @@ export type CandidateKind =
   | "schema"
   | "alias"
   | "join"
-  | "type";
+  | "type"
+  | "variable"
+  | "parameter";
 
 export interface SqlCandidate {
   /** Filter / display text. */
@@ -55,6 +58,7 @@ export interface SqlCandidate {
   /** Column decorations. */
   primaryKey?: boolean;
   foreignKey?: boolean;
+  nullable?: boolean;
   /** Side-panel documentation (plain text). */
   doc?: string;
 }
@@ -238,10 +242,16 @@ export function sqlCandidates({
     boost,
     primaryKey: !!c.primaryKey,
     foreignKey: isFk(table, c.name),
+    nullable: c.nullable,
     doc: c.dataType
       ? `${owner}.${c.name} ${c.dataType}${c.nullable === false ? " NOT NULL" : ""}${c.primaryKey ? " PRIMARY KEY" : ""}`
       : undefined,
   });
+
+  const variables = () => {
+    for (const v of a.variables ?? [])
+      out.push({ label: v.name, kind: v.kind, type: v.type?.toUpperCase(), insert: v.text, boost: 42 });
+  };
 
   if (ctx.kind === "exclude") {
     const seen = new Set<string>();
@@ -269,6 +279,9 @@ export function sqlCandidates({
         const t = refTable(ref);
         return columnsOf(ref).map((c) => columnCandidate(c, refName(ref), t, 50));
       }
+      const variable = a.variables?.find((v) => eq(v.name, first));
+      const row = variable?.row && findTable(variable.row.schema, variable.row.name);
+      if (row) return row.columns.map((c) => columnCandidate(c, variable.name, row, 50));
     }
     if (a.qualifier.length === 1) {
       // DuckDB rejects two-part names when a catalog and a schema share the qualifier.
@@ -307,8 +320,25 @@ export function sqlCandidates({
     return t ? t.columns.map((c) => columnCandidate(c, t.name, t, 50)) : [];
   }
 
+  const closer = a.routine?.closer;
+  if (closer && ctx.kind !== "statement") keywords([closer], 12);
+
   switch (ctx.kind) {
     case "statement":
+      if (a.routine?.place) {
+        const { place } = a.routine;
+        keywords(PLPGSQL_KEYWORDS[place], place === "type" ? 10 : -10);
+        if (place === "statement" || place === "target") variables();
+        if (place === "type") {
+          keywords(
+            DATA_TYPES[driver].map((t) => t.toUpperCase()),
+            20,
+          );
+          // `orders.total%TYPE`, `orders%ROWTYPE`
+          out.push(...tables.map((t) => tableCandidate(t, 0)));
+        }
+        return out;
+      }
       // Below the live templates (`sel`, `ins`…), as in IDEA.
       keywords(statementStarters(driver), -10);
       return out;
@@ -443,6 +473,7 @@ export function sqlCandidates({
         out.push(columnsCandidate(r, names, 30, inner.length > 1));
     }
     if (assigning) return;
+    variables();
     if (!inner.length && a.fromInsert !== null && clause === "select") {
       // No FROM yet: any column, and accepting it adds the FROM.
       let n = 0;

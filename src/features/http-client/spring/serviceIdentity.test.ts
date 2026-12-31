@@ -73,6 +73,11 @@ describe("source-declared Spring service identity", () => {
         "application-dev.yaml": "spring.application.name: admin\n",
       },
       { "application.yaml": "spring.application.name: users\n---\nspring.application.name: admin\n" },
+      {
+        "application.yaml":
+          "spring.application.name: users\nspring: # settings\n  config: # external\n    import: other.yml\n",
+      },
+      { "application.yaml": "spring: # settings\n  application:\n    name: '#users'\n" },
       { "application.yaml": "spring.application.name: users\nspring.config.activate.on-profile: dev\n" },
       { "application.properties": "spring.application.name=users\nspring.config.import=optional:configserver:\n" },
       {

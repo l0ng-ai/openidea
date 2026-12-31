@@ -9,12 +9,15 @@ import { call, commands } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
 import { updateSource } from "@/platform/updateSource";
-import { Checkbox, selectableText } from "@/ui";
+import { Checkbox, lazyComponent, selectableText } from "@/ui";
+import { releaseArtSeed } from "@/ui/releaseArtSeed";
+import { useAppIcon } from "@/platform/appIcon";
 import type { EditorInput } from "@/workbench/contributions";
 import { setShowAfterUpdate, type WhatsNewData } from "./model";
 import styles from "./WhatsNew.module.css";
 
 const RELEASES = "https://github.com/l0ng-ai/openidea/releases";
+const ReleaseArt = lazyComponent(() => import("@/ui/ReleaseArtView").then((m) => m.ReleaseArt));
 
 function releasePage(version: string) {
   return version ? RELEASES + "/tag/v" + version : RELEASES;
@@ -22,6 +25,7 @@ function releasePage(version: string) {
 
 export function WhatsNewPage({ input }: { input: EditorInput }) {
   const t = useT();
+  const logo = useAppIcon();
   const locale = useI18n((s) => s.locale);
   const data = input.data as Partial<WhatsNewData> | undefined;
   const version = data?.version ?? "";
@@ -53,8 +57,16 @@ export function WhatsNewPage({ input }: { input: EditorInput }) {
     <div className={styles.page}>
       <header className={styles.header}>
         <div className={styles.column}>
-          <h1 className={styles.title}>{t("app.whatsNew.title")}</h1>
-          <div className={styles.version}>{t("app.whatsNew.version", { version })}</div>
+          <div className={styles.hero}>
+            <ReleaseArt seed={releaseArtSeed({ build: data?.build, version })} className={styles.heroArt} />
+            <div className={styles.heroContent}>
+              <img className={styles.heroLogo} src={logo} alt="" width={44} height={44} draggable={false} />
+              <div className={styles.heroText}>
+                <h1 className={styles.title}>{t("app.whatsNew.title")}</h1>
+                <div className={styles.version}>{t("app.whatsNew.version", { version })}</div>
+              </div>
+            </div>
+          </div>
         </div>
       </header>
       <div className={styles.body}>

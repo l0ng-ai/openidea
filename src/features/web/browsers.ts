@@ -1,11 +1,13 @@
 /** Installed browsers, the built-in server's URLs, and per-file preview state. */
-import { hasMachineRoute } from "@/platform/tauriCore";
 import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
 import { hasFileType } from "@/platform/fileTypes";
-import { call, commands, isTauri, type Browser } from "@/platform/ipc";
+import { tx } from "@/platform/i18n";
+import { call, commands } from "@/platform/ipc";
+import { openConfiguredBrowser } from "@/platform/openUrl";
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
+import { _resetInstalledBrowsersForTests, loadInstalledBrowsers, useInstalledBrowsers } from "@/platform/webBrowsers";
 import { hasIcon } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 
@@ -25,26 +27,15 @@ export const isWebPagePath = (path: string) => isHtmlPath(path) || /\.(html?|xht
 /** Files a browser can show (Open In › Browser). */
 export const isWebPath = (path: string) => isWebPagePath(path) || /\.svg$/i.test(path);
 
-export const useBrowsers = create<{ list: Browser[] }>(() => ({ list: [] }));
-
-let loading: Promise<void> | null = null;
+export const useBrowsers = useInstalledBrowsers;
 
 /** Discovers installed browsers once per window; callers share the same request. */
-export function loadBrowsers(): Promise<void> {
-  return (loading ??= (async () => {
-    if (!isTauri() || hasMachineRoute()) return;
-    try {
-      useBrowsers.setState({ list: await call(commands.webBrowsers()) });
-    } catch (e) {
-      loading = null;
-      console.warn("web browsers", e);
-    }
-  })());
+export async function loadBrowsers(): Promise<void> {
+  await loadInstalledBrowsers();
 }
 
 export function _resetBrowsersForTests(): void {
-  loading = null;
-  useBrowsers.setState({ list: [] });
+  _resetInstalledBrowsersForTests();
 }
 
 export const browserIcon = (id: string) => (hasIcon(`browser-${id}`) ? `browser-${id}` : "web");
@@ -86,7 +77,17 @@ export function webUrl(path: string): Promise<string> {
 export async function openInBrowser(path: string, browser: string | null = null): Promise<void> {
   try {
     await executeAction("file.save");
-    await call(commands.webOpen(await webUrl(path), browser));
+    const result = await openConfiguredBrowser(await webUrl(path), { browser });
+    if (result?.fellBack) {
+      notifications().notify({
+        level: "warning",
+        title: tx("Browser not found"),
+        body: result.fallbackReason
+          ? tx`${result.fallbackReason}. Opened in the system default browser instead.`
+          : tx("Opened in the system default browser instead."),
+        key: "web-open-fallback",
+      });
+    }
   } catch (e) {
     notifications().notify({
       level: "error",

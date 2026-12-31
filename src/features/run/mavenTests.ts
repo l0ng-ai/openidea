@@ -12,7 +12,10 @@ const replaced = (a: string) =>
 
 /** `args` running only the tests `pattern` selects (Surefire syntax), replacing an earlier selection. */
 export function withMavenTests(args: readonly string[], pattern: string): string[] {
-  return [...args.filter((a) => !replaced(a)), `-Dtest=${pattern}`, ...OWN];
+  // Maven treats everything after -- as a goal, even a -D property.
+  const end = args.indexOf("--");
+  const before = end < 0 ? args : args.slice(0, end);
+  return [...before.filter((a) => !replaced(a)), `-Dtest=${pattern}`, ...OWN, ...(end < 0 ? [] : args.slice(end))];
 }
 
 /**

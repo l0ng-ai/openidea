@@ -567,9 +567,12 @@ function ScriptResult({ script }: { script: HttpScriptResult }) {
         </table>
       )}
       {script.logs.length > 0 && (
-        <pre className={styles.pre} aria-label={tx("Log")}>
-          {script.logs.join("\n")}
-        </pre>
+        <section aria-labelledby="http-response-handler-log">
+          <h3 id="http-response-handler-log" className={styles.scriptSectionTitle}>
+            {tx("Response handler log")}
+          </h3>
+          <pre className={styles.pre}>{script.logs.join("\n")}</pre>
+        </section>
       )}
     </>
   );

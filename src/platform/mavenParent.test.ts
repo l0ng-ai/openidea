@@ -74,6 +74,33 @@ describe("the parent of a new Maven module", () => {
     expect(withMavenModule(added, "services/a")).toBe(added);
   });
 
+  it("keeps an existing module listed by a relative directory or its POM", () => {
+    for (const path of ["./services/orders/", "services/./orders", "services/orders/pom.xml"]) {
+      const text = `<project><packaging>pom</packaging><modules><module>${path}</module></modules></project>`;
+      expect(withMavenModule(text, "services/orders")).toBe(text);
+    }
+  });
+
+  it.each(["<![CDATA[services/orders]]>", "services/&#x6f;rders", "services/<!-- api -->orders"])(
+    "compares the XML text of a module path in %s",
+    (path) => {
+      const text = `<project><packaging>pom</packaging><modules><module>${path}</module></modules></project>`;
+      expect(withMavenModule(text, "services/orders")).toBe(text);
+    },
+  );
+
+  it("decodes a module path only once and escapes a newly inserted path", () => {
+    const text = "<project><packaging>pom</packaging><modules><module>a&amp;b</module></modules></project>";
+    expect(withMavenModule(text, "a&b")).toBe(text);
+    expect(withMavenModule(text, "a&amp;b")).toContain("<module>a&amp;amp;b</module>");
+  });
+
+  it("distinguishes other module directories and custom POMs", () => {
+    const text =
+      "<project><packaging>pom</packaging><modules><module>../orders</module><module>orders/custom.xml</module></modules></project>";
+    expect(withMavenModule(text, "orders")).toContain("<module>orders</module>");
+  });
+
   it("makes a project without modules an aggregator", () => {
     const text =
       "<project>\r\n  <artifactId>app</artifactId>\r\n  <version>1</version>\r\n  <name>App</name>\r\n</project>\r\n";

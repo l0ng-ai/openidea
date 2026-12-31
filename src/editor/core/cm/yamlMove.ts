@@ -47,10 +47,11 @@ export function contentEnd(state: EditorState, node: SyntaxNode): Line {
   if (node.name === "-") for (value = node.nextSibling; value?.name === "Comment";) value = value.nextSibling;
   const last = value?.name === "Item" && value.to > value.from ? lastToken(value) : lastToken(node);
   let line = doc.lineAt(last.to);
-  while (line.from > node.from && !line.text.trim()) line = doc.line(line.number - 1);
-  // With `+` the blank lines below a block scalar are part of its value.
+  // Whitespace past a block scalar's indentation is data, even on a line of its own.
   const header = last.name === "BlockLiteralContent" ? last.parent?.getChild("BlockLiteralHeader") : null;
-  if (header && state.sliceDoc(header.from, header.to).includes("+"))
+  if (!header) while (line.from > node.from && !line.text.trim()) line = doc.line(line.number - 1);
+  // With `+` the blank lines below a block scalar are part of its value.
+  else if (state.sliceDoc(header.from, header.to).includes("+"))
     while (line.number + 1 < doc.lines && !doc.line(line.number + 1).text.trim()) line = doc.line(line.number + 1);
   return line;
 }

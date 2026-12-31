@@ -118,9 +118,44 @@ fn a_cut_off_file_is_classified_by_its_type_header() {
     assert_eq!(jvm_type_header("package a;\nimport b.C;\n/* unterminated class {"), None);
 
     let cut = "@Service\npublic abstract class Foo extends Base {\n  void m() {\n    /*\n     * doc";
-    assert_eq!(presentation("java", cut).kind, None, "the cut-off text itself doesn't parse");
+    // The cut-off text doesn't parse as a declaration, but the header fallback
+    // classifies it directly.
+    assert_eq!(presentation("java", cut).kind, Some(AbstractClass));
     let closed = format!("{}}}", jvm_type_header(cut).unwrap());
     assert_eq!(presentation("java", &closed).kind, Some(AbstractClass));
+}
+
+#[test]
+fn a_parse_error_keeps_the_declared_kind() {
+    // Error recovery can swallow the whole declaration into a top-level ERROR node
+    // (Kotlin 2.2 `$$"…"` that the grammar doesn't support yet, or a string that is
+    // still being typed); the file still declares its type, so icons and markers stay.
+    for (language, source, kind) in [
+        (
+            "kotlin",
+            "@Service\nclass Foo {\n    @Value($$\"${demo.kafka.topic}\")\n    private lateinit var topic: String\n}\n",
+            Class,
+        ),
+        ("kotlin", "class Foo {\n    val x = \"unclosed\n    val y = 1\n}\n", Class),
+        ("kotlin", "interface Foo {\n    val s = $$\"${demo.kafka.topic}\"\n}\n", Interface),
+        ("kotlin", "abstract class Foo {\n    val s = $$\"${demo.kafka.topic}\"\n}\n", AbstractClass),
+        ("kotlin", "object Foo {\n    val s = $$\"${demo.kafka.topic}\"\n}\n", Object),
+    ] {
+        assert_eq!(presentation(language, source).kind, Some(kind), "{language}: {source}");
+    }
+    // Markers derived from the declaration survive too.
+    assert!(presentation(
+        "kotlin",
+        "@Deprecated(\"x\")\nclass Foo {\n    @Value($$\"${demo.kafka.topic}\")\n    private lateinit var topic: String\n}\n"
+    )
+    .deprecated);
+    assert!(presentation(
+        "kotlin",
+        "@SpringBootApplication\nclass Foo {\n    @Value($$\"${demo.kafka.topic}\")\n    private lateinit var topic: String\n}\n"
+    )
+    .spring_boot);
+    // A broken file that declares no type stays unclassified.
+    assert_eq!(presentation("kotlin", "val s = $$\"${demo.kafka.topic}\"\n"), JvmPresentation::default());
 }
 
 #[test]

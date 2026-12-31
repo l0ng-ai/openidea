@@ -3,6 +3,7 @@ import { firstEntry, historyPage, withHistoryTimeout, withPage } from "./history
 import { bindMobileImages, clearMobileImages, originalImages } from "./mobileImages";
 import { commandSession, hostSupports } from "@/platform/hostCommands";
 import { phoneServes } from "@/phone/route";
+import { useFormFactor } from "@/platform/formFactor";
 import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import { Channel } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useState } from "react";
@@ -27,7 +28,9 @@ import type {
   Isolation,
   NewAgentBatchTarget,
   RequestId,
+  KnownText,
 } from "@/bindings";
+import { whenAllSynced } from "@/editor/api";
 import { useChangesOptions } from "./changesOptions";
 import { auxiliaryWindow, windowLabel } from "@/platform/auxWindow";
 import { isMuted } from "@/workbench/notificationStore";
@@ -107,6 +110,8 @@ import {
   isWaitingForNetwork,
   providerLogo,
   sessionKey,
+  subagentKey,
+  subagentSummaryTitle,
   updateEntryInPlace,
   upsertEntry,
 } from "./model";
@@ -954,12 +959,18 @@ export async function connect(resume?: AbortSignal): Promise<void> {
       for (const key of current.entryLoads.keys()) if (isTaskKey(key, task.id)) refresh.add(key);
     }
   }
+  // Preserve overrides started while a connect(resume) snapshot was in flight.
+  const byId = new Map(tasks.map((t) => [t.id, applyPendingOverrides(t)]));
+  const previous = useAgents.getState();
   useAgents.setState({
     loaded: true,
     error: null,
-    ...(key && !tasks.some((t) => t.id === useAgents.getState().docked) ? { docked: null } : {}),
-    // Preserve overrides started while a connect(resume) snapshot was in flight.
-    tasks: new Map(tasks.map((t) => [t.id, applyPendingOverrides(t)])),
+    ...filterDockedTabs(previous, (id) => {
+      if (id === HOME) return true;
+      const task = byId.get(id);
+      return !!task && (task.status !== "archived" || previous.tasks.get(id)?.status === "archived");
+    }),
+    tasks: byId,
     unread: initialUnread,
     entries,
     entryRevisions: new Map(),
@@ -1234,7 +1245,8 @@ export function releaseClosedTaskCache(taskId: string) {
   closedTaskMru.push(taskId);
   while (closedTaskMru.length > CACHED_CLOSED_TASKS) {
     const oldest = closedTaskMru.shift()!;
-    if (!isTaskOpenInUi(oldest)) dropTaskCache(oldest, !!draftWorkspace());
+    if (!isTaskOpenInUi(oldest))
+      dropTaskCache(oldest, !!draftWorkspace() || useAgents.getState().dockedTabs.includes(oldest));
   }
 }
 
@@ -1334,6 +1346,7 @@ export function disconnect() {
     organize: EMPTY_ORGANIZE,
     organizeRoot: null,
     docked: null,
+    dockedTabs: [],
     lastTask: null,
     homeOpen: false,
     homeGroup: null,
@@ -1375,11 +1388,7 @@ function onEvent(e: AgentEvent) {
       if (e.task.status === "archived") {
         setUnread(e.task.id, false, false);
         if (prev && prev.status !== "archived") {
-          const patch: Partial<AgentsState> = {};
-          if (s.docked === e.task.id) patch.docked = null;
-          if (s.lastTask === e.task.id) patch.lastTask = null;
-          if (s.lastComposer === e.task.id) patch.lastComposer = HOME;
-          if (Object.keys(patch).length) useAgents.setState(patch);
+          useAgents.setState(retireTaskTab(s, e.task.id));
           closeTaskTabs(e.task.id);
         }
         if (prev?.status !== "archived" && !isTaskOpenInUi(e.task.id)) dropTaskCache(e.task.id);
@@ -1444,9 +1453,7 @@ function onEvent(e: AgentEvent) {
         unread,
         ...withoutTaskCache(s, e.id),
         organize,
-        ...(s.docked === e.id ? { docked: null } : {}),
-        ...(s.lastTask === e.id ? { lastTask: null } : {}),
-        ...(s.lastComposer === e.id ? { lastComposer: HOME } : {}),
+        ...retireTaskTab(s, e.id),
       });
       clearAgentTaskFontZoom(sessionKey(e.id));
       clearDismissedAssets(e.id);
@@ -1913,22 +1920,43 @@ export async function rollbackChanges(
   }
 }
 
-/** Copies a worktree task's changed files into the local checkout, uncommitted. */
-export async function acceptChanges(task: string, relPaths: string[] | null): Promise<AgentAcceptOutcome> {
+/** Runs a copy to or from the checkout, and shows it until the list was read again or that takes long. */
+async function copying<T>(task: string, paths: readonly string[] | null, copy: () => Promise<T>) {
+  const mine = { task, paths };
+  useAgents.setState((s) => ({ copies: [...s.copies, mine] }));
   try {
-    return await call(commands.agentAcceptChanges(task, relPaths));
+    return await copy();
   } finally {
-    await refreshChanges(task);
+    // An older list can do no harm: its versions are refused.
+    await Promise.race([refreshChanges(task), new Promise((done) => setTimeout(done, 10_000))]);
+    useAgents.setState((s) => ({ copies: s.copies.filter((other) => other !== mine) }));
   }
 }
 
+/** A file to accept, with its row when the list has one. */
+export type AcceptedFile = Pick<AgentChange, "relPath"> & Partial<AgentChange>;
+
+/** Copies `files` as their rows show them, the first with this `text`, into the local checkout, uncommitted. */
+export function acceptChanges(
+  task: string,
+  files: readonly AcceptedFile[] | null,
+  text: KnownText | null = null,
+): Promise<AgentAcceptOutcome> {
+  const paths = files && files.map((file) => file.relPath);
+  // A rename shows its old name gone.
+  const old = (files ?? []).flatMap((f): [string, string][] => (f.oldPath ? [[f.oldPath, ""]] : []));
+  const own = (files ?? []).flatMap((f): [string, string][] => (f.accept ? [[f.relPath, f.accept.version]] : []));
+  const versions = files && Object.fromEntries([...old, ...own]);
+  return copying(task, paths, async () => {
+    // What is typed in either file must be known there, to be left alone.
+    await whenAllSynced().catch(() => {});
+    return call(commands.agentAcceptChanges(task, paths, versions, text));
+  });
+}
+
 /** Puts back the files that accepting `task` replaced, leaving later edits by the user alone. */
-export async function unacceptChanges(task: string): Promise<AgentAcceptOutcome> {
-  try {
-    return await call(commands.agentUnacceptChanges(task));
-  } finally {
-    await refreshChanges(task);
-  }
+export function unacceptChanges(task: string): Promise<AgentAcceptOutcome> {
+  return copying(task, [], () => call(commands.agentUnacceptChanges(task)));
 }
 
 /** Swaps accepted changes in the local checkout from `fromTask` to `toTask`. */
@@ -2063,15 +2091,39 @@ export function useAgentCommands(
 }
 
 /** Opens the task's session; `focus: false` opens it in the editor without taking focus (a click in the task list). */
-export function openTask(task: string, options: { focus?: boolean } = {}) {
+export function openTask(task: string, options: { focus?: boolean; replaceHome?: boolean } = {}) {
+  if (routeToWindow(task)) return;
+  if (sessionLocation() === "toolWindow") {
+    showDockedTask(task, options.replaceHome);
+    return;
+  }
+  forgetClosed(task);
+  useAgents.setState({ lastTask: task, homeOpen: false, lastComposer: task });
+  openTaskInEditor(task, options.focus ?? true);
+}
+
+/**
+ * Opens a subagent's read-only page: its own tab beside the parent (the docked session shows it in
+ * place). A subagent is not a task, so the tab keys on `agent:<task>/<subagent>`.
+ */
+export function openSubagent(task: string, subagent: string, options: { focus?: boolean } = {}) {
   if (routeToWindow(task)) return;
   forgetClosed(task);
   if (sessionLocation() === "toolWindow") {
-    showDockedTask(task);
+    showDockedTask(task, false, subagent);
     return;
   }
   useAgents.setState({ lastTask: task, homeOpen: false, lastComposer: task });
-  openTaskInEditor(task, options.focus ?? true);
+  const parent = useAgents.getState().tasks.get(task);
+  const sub = parent?.subagents?.find((s) => s.id === subagent);
+  void editorService().openInput(
+    {
+      kind: SESSION_KIND,
+      key: subagentKey(task, subagent),
+      data: { task, subagent, title: parent?.title, subTitle: sub ? subagentSummaryTitle(sub) : undefined },
+    },
+    { focus: options.focus ?? true },
+  );
 }
 
 function openTaskInEditor(task: string, focus = true) {
@@ -2080,15 +2132,58 @@ function openTaskInEditor(task: string, focus = true) {
   void editorService().openInput({ kind: SESSION_KIND, key: sessionKey(task), data: { task, title } }, { focus });
 }
 
-function showDockedTask(task: string) {
-  const previousDocked = useAgents.getState().docked;
-  useAgents.setState({
-    docked: task,
-    lastTask: task,
-    homeOpen: false,
-    lastComposer: task,
-  });
-  if (previousDocked && previousDocked !== task) releaseClosedTaskCache(previousDocked);
+function dockedSelection(id?: string) {
+  if (!id) return { docked: null, dockedSubagent: null, homeOpen: false };
+  if (id === HOME) return { docked: null, dockedSubagent: null, homeOpen: true, lastComposer: HOME };
+  forgetClosed(id);
+  return { docked: id, dockedSubagent: null, homeOpen: false, lastTask: id, lastComposer: id };
+}
+
+/** Prefer the tab to the right of the selection, then its left neighbour. */
+function filterDockedTabs(s: AgentsState, keep: (id: string) => boolean) {
+  const active = s.homeOpen ? HOME : s.docked;
+  const dockedTabs = s.dockedTabs.filter(keep);
+  if (!active || keep(active)) return { dockedTabs };
+  const index = s.dockedTabs.indexOf(active);
+  const next = s.dockedTabs.slice(index + 1).find(keep) ?? dockedTabs.at(-1);
+  return { dockedTabs, ...dockedSelection(next) };
+}
+
+function retireTaskTab(s: AgentsState, id: string) {
+  return {
+    ...(s.lastTask === id ? { lastTask: null } : {}),
+    ...(s.lastComposer === id ? { lastComposer: HOME } : {}),
+    ...filterDockedTabs(s, (key) => key !== id),
+  };
+}
+
+/** Switch views without resetting the New Task draft's group or project. */
+export function activateDockedTab(id: string, replaceHome = false) {
+  const { docked, dockedTabs, focus } = useAgents.getState();
+  let tabs = dockedTabs;
+  if (useFormFactor.getState().formFactor === "phone") tabs = [];
+  else if (!tabs.includes(id)) {
+    tabs =
+      replaceHome && tabs.includes(HOME) && !canSend(composerDraft(HOME))
+        ? tabs.map((key) => (key === HOME ? id : key))
+        : [...tabs, id];
+  }
+  // A previous Send to Agent focus request must not fire again when switching back with the arrow keys.
+  useAgents.setState({ dockedTabs: tabs, focus: focus?.key === id ? focus : null, ...dockedSelection(id) });
+  if (docked && docked !== id) releaseClosedTaskCache(docked);
+}
+
+/** Closing a tab leaves the task, its draft and any running turn intact. */
+export function closeDockedTab(id: string) {
+  const s = useAgents.getState();
+  if (!s.dockedTabs.includes(id) && (s.homeOpen ? HOME : s.docked) !== id) return;
+  useAgents.setState(filterDockedTabs(s, (key) => key !== id));
+  if (id !== HOME) releaseClosedTaskCache(id);
+}
+
+function showDockedTask(task: string, replaceHome = false, subagent: string | null = null) {
+  activateDockedTab(task, replaceHome);
+  if (subagent) useAgents.setState({ dockedSubagent: subagent });
   toolWindowService().show(TOOL_WINDOW, true);
   void editorService().closeInput?.(sessionKey(task));
 }
@@ -2120,7 +2215,7 @@ export function setSessionLocation(location: SessionLocation) {
       .sort((a, b) => (b.updatedMs ?? b.createdMs ?? 0) - (a.updatedMs ?? a.createdMs ?? 0))[0]?.id;
   const previousDocked = s.docked;
   saveSessionLocation(location);
-  useAgents.setState({ docked: null, homeOpen: false });
+  useAgents.setState({ docked: null, dockedSubagent: null, homeOpen: false, dockedTabs: [] });
   // The docked task itself reopens in the new location unless the New Task page takes its place.
   if (previousDocked && (home || previousDocked !== task)) releaseClosedTaskCache(previousDocked);
   if (home) {
@@ -2135,7 +2230,7 @@ export function setSessionLocation(location: SessionLocation) {
 /** Back from the session or New Task page shown in the tool window to the task list (a phone). */
 export function closeInline() {
   const { docked } = useAgents.getState();
-  useAgents.setState({ docked: null, homeOpen: false });
+  useAgents.setState({ docked: null, dockedSubagent: null, homeOpen: false, dockedTabs: [] });
   if (docked) releaseClosedTaskCache(docked);
 }
 
@@ -2153,7 +2248,7 @@ export function undockTask() {
 export function openTaskInEditorLocation(task: string) {
   const previousDocked = useAgents.getState().docked;
   saveSessionLocation("editor");
-  useAgents.setState({ docked: null, homeOpen: false });
+  useAgents.setState({ docked: null, dockedSubagent: null, homeOpen: false, dockedTabs: [] });
   if (previousDocked && previousDocked !== task) releaseClosedTaskCache(previousDocked);
   openTask(task);
 }
@@ -2177,6 +2272,11 @@ export async function closeAndNewTask() {
 /** Opens the New Task page; `prompt` pre-fills it, and its task starts in the user's `group`. */
 export function openHome(prompt?: string, group?: string) {
   if (routeToWindow(null, prompt, group)) return;
+  if (prompt === undefined && group === undefined && useAgents.getState().dockedTabs.includes(HOME)) {
+    activateDockedTab(HOME);
+    toolWindowService().show(TOOL_WINDOW, true);
+    return;
+  }
   const project = useProject.getState().project;
   useAgents.setState({ lastComposer: HOME, homeGroup: group ? { id: group } : null });
   if (project?.workspace) {
@@ -2186,9 +2286,7 @@ export function openHome(prompt?: string, group?: string) {
   }
   if (prompt !== undefined) updateComposer(HOME, { text: prompt });
   if (sessionLocation() === "toolWindow") {
-    const previousDocked = useAgents.getState().docked;
-    useAgents.setState({ docked: null, homeOpen: true });
-    if (previousDocked) releaseClosedTaskCache(previousDocked);
+    activateDockedTab(HOME);
     toolWindowService().show(TOOL_WINDOW, true);
     void editorService().closeInput?.(HOME_KEY);
     return;
@@ -2301,7 +2399,7 @@ export async function startTask(
     remember(composer.text.trim());
     clearSubmittedComposer(HOME, composer, started, task.id);
     const closed = await editorService().closeInput?.(HOME_KEY);
-    if (generation === started && closed !== false) openTask(task.id);
+    if (generation === started && closed !== false) openTask(task.id, { replaceHome: true });
     if (command !== null && generation === started)
       void execShell(task.id, command).catch((e: unknown) =>
         notifications().notify({ level: "error", title: "Couldn't send the message", body: String(e) }),
@@ -2317,7 +2415,7 @@ export function openComparison(batchId: string, options: { focus?: boolean; titl
   const { title: batchTitle, attempts } = collectBatchTasks(state.tasks.values(), batchId, true);
   for (const t of attempts) forgetClosed(t.id);
   const title = options.title ?? (batchTitle || undefined);
-  useAgents.setState({ homeOpen: false, lastComposer: compareKey(batchId) });
+  useAgents.setState({ lastComposer: compareKey(batchId) });
   void editorService().openInput(
     { kind: COMPARE_KIND, key: compareKey(batchId), data: { batchId, title } },
     { focus: options.focus ?? true },
@@ -2442,9 +2540,10 @@ export async function startCompareTasks(
     const closed = await editorService().closeInput?.(HOME_KEY);
     if (generation === started && closed !== false) {
       if (created.tasks.length > 1 || builtJudge) {
+        if (!canSend(composerDraft(HOME))) closeDockedTab(HOME);
         openComparison(created.batchId, { title: created.tasks[0]?.title });
       } else if (created.tasks[0]) {
-        openTask(created.tasks[0].id);
+        openTask(created.tasks[0].id, { replaceHome: true });
       }
     }
     if (command !== null && generation === started) {
