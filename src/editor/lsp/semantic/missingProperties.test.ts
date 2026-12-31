@@ -292,6 +292,13 @@ describe("Add missing properties in YAML", () => {
     expect(await fix("yaml", doc, "app: port")).toBe('top:\n  x: 1\n  "app: port": ‹›8080\n');
   });
 
+  it("recognizes anchored and string-tagged YAML keys before adding missing properties", async () => {
+    expect(await fix("yaml", "«top»:\n  &key name: a\n", "name")).toBeNull();
+    expect(await fix("yaml", '«top»:\n  !!str &key "na\\u006de": a\n', "name", "port")).toBe(
+      'top:\n  !!str &key "na\\u006de": a\n  port: ‹›8080\n',
+    );
+  });
+
   it("checks escaped YAML keys by value before adding a missing property", async () => {
     expect(await fix("yaml", "«x»x: 1\n'it''s': 2\n", "it's")).toBeNull();
     expect(await fix("yaml", '«x»x: 1\n"na\\u006de": 2\n', "name")).toBeNull();
