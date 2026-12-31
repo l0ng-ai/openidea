@@ -575,7 +575,9 @@ fn interactive_rebase_reword_keeps_lines_starting_with_a_hash() {
 
 #[test]
 fn interactive_rebase_squash_without_message_combines_messages() {
-    let (fx, ids) = linear();
+    let (fx, mut ids) = linear();
+    fx.git(&["commit", "--amend", "-m", "c4\n\n# details"]);
+    ids[3] = fx.head();
     let (cancel, out) = quiet();
     fx.repo()
         .interactive_rebase(
@@ -586,8 +588,7 @@ fn interactive_rebase_squash_without_message_combines_messages() {
         )
         .unwrap();
     let msg = fx.git(&["log", "-1", "--format=%B"]);
-    assert!(msg.contains("c3") && msg.contains("c4"), "{msg}");
-    assert!(!msg.contains('#'), "comment lines must be stripped: {msg}");
+    assert_eq!(msg, "c3\n\nc4\n\n# details");
 }
 
 #[test]
@@ -2881,6 +2882,32 @@ fn patch_diff_reads_the_local_and_patched_versions_without_writing_the_repositor
     assert!(fx.exists("old-name.txt"));
     assert!(!fx.exists("new-name.txt"));
     assert!(!fx.exists("add.txt"));
+}
+
+#[test]
+fn no_prefix_patch_keeps_real_directories_in_preview_and_selected_apply() {
+    let fx = Fixture::new();
+    let paths = ["a/note.txt", "b/café.txt", "b/note.txt"];
+    fx.write("note.txt", "old\n");
+    for path in paths {
+        fx.write(path, "old\n");
+    }
+    fx.commit_all("base");
+    for path in paths {
+        fx.write(path, "new\n");
+    }
+    let patch = fx.git(&["-c", "core.quotePath=true", "diff", "--no-prefix"]);
+    fx.git(&["restore", "."]);
+
+    let repo = fx.repo();
+    let files = repo.patch_preview(&patch).unwrap();
+    assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), paths);
+    assert!(files.iter().all(|f| f.applies && f.old_path.is_none()));
+    let outcome = repo.apply_selected_patch(&patch, &["b/note.txt".into()]).unwrap();
+    assert_eq!(outcome.applied, ["b/note.txt"]);
+    assert_eq!(fx.read("b/note.txt"), "new\n");
+    assert_eq!(fx.read("a/note.txt"), "old\n");
+    assert_eq!(fx.read("note.txt"), "old\n");
 }
 
 #[test]

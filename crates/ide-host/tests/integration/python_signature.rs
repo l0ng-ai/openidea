@@ -1084,3 +1084,142 @@ fn imports_from_a_file_with_a_syntax_error_do_not_stop_the_change() {
     );
     assert!(warnings.iter().any(|w| w.starts_with("u.py:4:")), "{warnings:?}");
 }
+
+#[test]
+#[ignore = "needs rope"]
+fn renames_the_parameter_in_sphinx_docstring_entries() {
+    check(
+        &[(
+            "m.py",
+            "def load(path, limit=10):\n    \"\"\"Loads rows.\n\n    :param path: file to read\n    :type path: str\n    :param limit: how many rows\n    \"\"\"\n    return path\n\n\nload(1)\n",
+        )],
+        change("m.py", "def load(", "load(", "load", vec![("source", "", 0), ("limit", "10", 1)]),
+        &[(
+            "m.py",
+            "def load(source, limit=10):\n    \"\"\"Loads rows.\n\n    :param source: file to read\n    :type source: str\n    :param limit: how many rows\n    \"\"\"\n    return source\n\n\nload(1)\n",
+        )],
+    );
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn renames_and_removes_epytext_docstring_entries() {
+    check(
+        &[(
+            "m.py",
+            "def load(path, limit=10):\n    \"\"\"Loads rows.\n\n    @param path: file to read\n    @type path: str\n    @param limit: how many rows\n    \"\"\"\n    return path\n",
+        )],
+        change("m.py", "def load(", "load(", "load", vec![("source", "", 0)]),
+        &[(
+            "m.py",
+            "def load(source):\n    \"\"\"Loads rows.\n\n    @param source: file to read\n    @type source: str\n    \"\"\"\n    return source\n",
+        )],
+    );
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn renames_and_removes_google_docstring_entries() {
+    check(
+        &[(
+            "m.py",
+            "def load(path, limit=10):\n    \"\"\"Loads rows.\n\n    Args:\n        path: file to read\n            one per line\n        limit: how many rows\n    \"\"\"\n    return path\n",
+        )],
+        change("m.py", "def load(", "load(", "load", vec![("source", "", 0)]),
+        &[(
+            "m.py",
+            "def load(source):\n    \"\"\"Loads rows.\n\n    Args:\n        source: file to read\n            one per line\n    \"\"\"\n    return source\n",
+        )],
+    );
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn renames_and_removes_numpy_docstring_entries() {
+    check(
+        &[(
+            "m.py",
+            "def load(path, limit=10):\n    \"\"\"Loads rows.\n\n    Parameters\n    ----------\n    path : str\n        file to read\n    limit : int\n        how many rows\n    \"\"\"\n    return path\n",
+        )],
+        change("m.py", "def load(", "load(", "load", vec![("source", "", 0)]),
+        &[(
+            "m.py",
+            "def load(source):\n    \"\"\"Loads rows.\n\n    Parameters\n    ----------\n    source : str\n        file to read\n    \"\"\"\n    return source\n",
+        )],
+    );
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn a_constructor_change_updates_the_class_docstring() {
+    check(
+        &[(
+            "m.py",
+            "class C:\n    \"\"\"A reader.\n\n    Args:\n        path: file to read\n    \"\"\"\n\n    def __init__(self, path):\n        \"\"\"Opens it.\"\"\"\n        self.path = path\n",
+        )],
+        change("m.py", "def __init__", "__init__", "__init__", vec![("self", "", 0), ("source", "", 1)]),
+        &[(
+            "m.py",
+            "class C:\n    \"\"\"A reader.\n\n    Args:\n        source: file to read\n    \"\"\"\n\n    def __init__(self, source):\n        \"\"\"Opens it.\"\"\"\n        self.path = source\n",
+        )],
+    );
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn prose_and_the_entries_of_other_parameters_stay() {
+    check(
+        &[(
+            "m.py",
+            "def load(path):\n    \"\"\"Loads rows.\n\n    The path may be relative.\n\n    :param path: file to read\n    :returns: the rows\n    \"\"\"\n    return path\n",
+        )],
+        change("m.py", "def load(", "load(", "load", vec![]),
+        &[(
+            "m.py",
+            "def load():\n    \"\"\"Loads rows.\n\n    The path may be relative.\n\n    :returns: the rows\n    \"\"\"\n    return path\n",
+        )],
+    );
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn the_docstrings_of_overrides_follow_the_change() {
+    check(
+        &[(
+            "m.py",
+            "class A:\n    def f(self, path):\n        \"\"\"Loads.\n\n        :param path: file to read\n        \"\"\"\n\n\nclass B(A):\n    def f(self, path):\n        \"\"\"Loads.\n\n        :param path: file to read\n        \"\"\"\n",
+        )],
+        change("m.py", "def f(", "f(", "f", vec![("self", "", 0), ("source", "", 1)]),
+        &[(
+            "m.py",
+            "class A:\n    def f(self, source):\n        \"\"\"Loads.\n\n        :param source: file to read\n        \"\"\"\n\n\nclass B(A):\n    def f(self, source):\n        \"\"\"Loads.\n\n        :param source: file to read\n        \"\"\"\n",
+        )],
+    );
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn descriptions_and_other_sections_are_not_parameter_entries() {
+    check(
+        &[(
+            "m.py",
+            "def load(path, limit, *rest):\n    \"\"\"Loads rows.\n\n    Args:\n        path (str): file to read\n            limit: is not this\n\n            path: neither\n        limit: how many rows\n            path: goes too\n        *rest: the others\n\n    Returns:\n        path: what was read\n    \"\"\"\n\n\ndef save(path, limit):\n    \"\"\"Saves rows.\n\n    Parameters\n    ----------\n    path : str\n        path: file to write\n    limit\n        how many rows\n\n        path: goes too\n\n    Returns\n    -------\n    path : str\n        what was written\n    \"\"\"\n",
+        )],
+        change("m.py", "def load(", "load(", "load", vec![("source", "", 0), ("*more", "", 2)]),
+        &[(
+            "m.py",
+            "def load(source, *more):\n    \"\"\"Loads rows.\n\n    Args:\n        source (str): file to read\n            limit: is not this\n\n            path: neither\n        *more: the others\n\n    Returns:\n        path: what was read\n    \"\"\"\n\n\ndef save(path, limit):\n    \"\"\"Saves rows.\n\n    Parameters\n    ----------\n    path : str\n        path: file to write\n    limit\n        how many rows\n\n        path: goes too\n\n    Returns\n    -------\n    path : str\n        what was written\n    \"\"\"\n",
+        )],
+    );
+    check(
+        &[(
+            "m.py",
+            "def save(path, limit):\n    \"\"\"Saves rows.\n\n    Parameters\n    ----------\n    path : str\n        path: file to write\n    limit\n        how many rows\n\n        path: goes too\n\n    Returns\n    -------\n    path : str\n        what was written\n    \"\"\"\n",
+        )],
+        change("m.py", "def save(", "save(", "save", vec![("target", "", 0)]),
+        &[(
+            "m.py",
+            "def save(target):\n    \"\"\"Saves rows.\n\n    Parameters\n    ----------\n    target : str\n        path: file to write\n\n    Returns\n    -------\n    path : str\n        what was written\n    \"\"\"\n",
+        )],
+    );
+}

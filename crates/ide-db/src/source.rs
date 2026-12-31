@@ -862,7 +862,7 @@ struct SourcesFile {
 
 /// The project's data sources.
 pub fn load(root: &Path) -> IdeResult<Vec<DataSource>> {
-    let mut sources = read(&project_dir::path(root, FILE))?;
+    let mut sources = read(&project_dir::path(root, FILE))?.known;
     for source in &mut sources {
         source.global = false;
     }
@@ -876,7 +876,7 @@ pub fn save(root: &Path, sources: &[DataSource]) -> IdeResult<()> {
 
 /// The global data sources stored in `dir` (the app data directory).
 pub fn load_global(dir: &Path) -> IdeResult<Vec<DataSource>> {
-    let mut sources = read(&dir.join(FILE))?;
+    let mut sources = read(&dir.join(FILE))?.known;
     for s in &mut sources {
         s.global = true;
     }
@@ -936,22 +936,36 @@ pub fn import_global(dir: &Path, imported: Vec<DataSource>) -> IdeResult<u32> {
     Ok(added)
 }
 
-fn read(path: &Path) -> IdeResult<Vec<DataSource>> {
+#[derive(Default)]
+struct ParsedSources {
+    known: Vec<DataSource>,
+    skipped: Vec<(usize, toml::Value)>,
+}
+
+fn read(path: &Path) -> IdeResult<ParsedSources> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(ParsedSources::default()),
         Err(e) => return Err(e.into()),
     };
     let invalid = |e: toml::de::Error| IdeError::invalid(format!("{}: {e}", path.display()));
     let error = match toml::from_str::<SourcesFile>(&text) {
-        Ok(file) => return Ok(file.sources),
+        Ok(file) => return Ok(ParsedSources { known: file.sources, skipped: Vec::new() }),
         Err(e) => e,
     };
     let entries = entries(&text);
     if !entries.iter().any(is_skipped) {
         return Err(invalid(error));
     }
-    entries.into_iter().filter(|e| !is_skipped(e)).map(|e| e.try_into().map_err(invalid)).collect()
+    let mut parsed = ParsedSources::default();
+    for (index, entry) in entries.into_iter().enumerate() {
+        if is_skipped(&entry) {
+            parsed.skipped.push((index, entry));
+        } else {
+            parsed.known.push(entry.try_into().map_err(invalid)?);
+        }
+    }
+    Ok(parsed)
 }
 
 /// A data source left out because this version has no driver for it: a newer one wrote it.
@@ -1001,11 +1015,7 @@ pub fn skipped_global(dir: &Path) -> Vec<DbSkippedSource> {
 }
 
 fn write(path: &Path, sources: &[DataSource]) -> IdeResult<()> {
-    let current = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.into()),
-    };
+    let skipped = read(path)?.skipped;
     let mut ids = HashSet::new();
     for s in sources {
         if s.id.is_empty() || s.name.trim().is_empty() {
@@ -1027,7 +1037,7 @@ fn write(path: &Path, sources: &[DataSource]) -> IdeResult<()> {
             table.remove("global");
         }
         // What this version can't read stays in the file, in its place.
-        for (i, entry) in entries(&current).into_iter().enumerate().filter(|(_, e)| is_skipped(e)) {
+        for (i, entry) in skipped {
             list.insert(i.min(list.len()), entry);
         }
     }
@@ -1448,6 +1458,8 @@ mod tests {
                     [[data-source]]\nid = \"a\"\nname = \"a\"\nport = \"x\"\n";
         std::fs::write(dir.join(FILE), text).unwrap();
         assert!(load(tmp.path()).unwrap_err().message.contains(FILE));
+        assert!(save(tmp.path(), &[]).unwrap_err().message.contains(FILE));
+        assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), text);
     }
 
     #[test]

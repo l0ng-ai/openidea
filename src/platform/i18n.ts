@@ -452,6 +452,11 @@ function formatNumber(n: number, locale: string): string {
   return f.format(n);
 }
 
+/** A whole number as the UI language writes it, for text built at runtime: 6,210 in English, 6.210 in Portuguese. */
+export function txNumber(n: number): string {
+  return formatNumber(n, useI18n.getState().locale);
+}
+
 function display(value: MessageParams[string], locale: string): string {
   if (typeof value === "number") return formatNumber(value, locale);
   return String(value);

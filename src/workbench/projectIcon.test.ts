@@ -15,6 +15,7 @@ import {
 const files = new Map<string, string>();
 /** The remote host's disk. */
 const hostFiles = new Map<string, string>();
+const detect = vi.fn<(root: string) => Promise<string | null>>();
 let hostLost = false;
 /** What a hostile host puts in place of the image header. */
 let hostReply: string | null = null;
@@ -37,6 +38,8 @@ function backend(cmd: string, args: Record<string, string>, disk = files): unkno
   switch (cmd) {
     case "fs_read_image":
       return `${hostReply ?? "data:image/svg+xml;base64,"}${read(args.path!)}`;
+    case "project_detect_icon":
+      return detect(args.root!);
     case "fs_read_range":
       return { offset: 0, data: read(args.path!), total: atob(read(args.path!)).length };
     case "fs_copy":
@@ -54,12 +57,15 @@ function backend(cmd: string, args: Record<string, string>, disk = files): unkno
       if (hostLost) throw { kind: "unavailable", message: "Connection lost", data: null };
       if (oldServer && args.cmd === "fs_replace_file_bytes")
         throw { kind: "unavailable", message: "command fs_replace_file_bytes is not available remotely", data: null };
-      return JSON.stringify(backend(args.cmd!, JSON.parse(args.args!), hostFiles));
+      return Promise.resolve(backend(args.cmd!, JSON.parse(args.args!), hostFiles)).then((value) =>
+        JSON.stringify(value),
+      );
   }
   return null;
 }
 
 beforeEach(() => {
+  detect.mockReset().mockResolvedValue(null);
   vi.stubGlobal("__TAURI_INTERNALS__", {
     transformCallback: () => 0,
     invoke: async (cmd: string, args: Record<string, string>) => backend(cmd, args),
@@ -110,6 +116,34 @@ describe("project icon", () => {
     await act(() => setProjectIcon("/work/idea", null));
     await waitFor(() => expect(result.current).toBe("data:image/svg+xml;base64,aWRlYQ=="));
     await expect(setProjectIcon("/work/idea", "/pics/logo.gif")).rejects.toThrow("SVG or PNG");
+  });
+
+  it("uses a detected image only without a custom icon, and restores it after reset", async () => {
+    const root = "/work/detected";
+    const icon = "data:image/x-icon;base64,AAABAAEA";
+    detect.mockResolvedValue(icon);
+    files.set("/pics/logo.svg", "bG9nbw==");
+    const { result } = renderHook(() => useProjectIcon(root));
+    await waitFor(() => expect(result.current).toBe(icon));
+    expect(hasCustomProjectIcon(root)).toBe(false);
+    await act(() => setProjectIcon(root, "/pics/logo.svg"));
+    await waitFor(() => expect(result.current).toBe("data:image/svg+xml;base64,bG9nbw=="));
+    expect(detect).toHaveBeenCalledExactlyOnceWith(root);
+    await act(() => setProjectIcon(root, null));
+    await waitFor(() => expect(result.current).toBe(icon));
+  });
+
+  it("does not let a late detection overwrite a newly chosen icon", async () => {
+    const root = "/work/changing";
+    let resolve!: (url: string) => void;
+    detect.mockReturnValueOnce(new Promise((done) => (resolve = done)));
+    const { result } = renderHook(() => useProjectIcon(root));
+    await waitFor(() => expect(detect).toHaveBeenCalledWith(root));
+    files.set("/pics/mark.svg", "bWFyaw==");
+    await act(() => setProjectIcon(root, "/pics/mark.svg"));
+    await act(async () => resolve("data:image/png;base64,b2xk"));
+    expect(result.current).toBe("data:image/svg+xml;base64,bWFyaw==");
+    expect(hasCustomProjectIcon(root)).toBe(true);
   });
 
   it("keeps the icon when the new one can't be read or written", async () => {
@@ -192,6 +226,25 @@ describe("project icon", () => {
         os: "linux",
         commands,
       });
+
+    it.each([
+      ["data:image/webp;base64,UklGRg==", "data:image/webp;base64,UklGRg=="],
+      ["https://example.org/track.png", null],
+    ])("only uses inline images detected on the project host: %s", async (reply, expected) => {
+      const root = expected ? "/home/me/web" : "/home/me/external";
+      enableRemote({
+        target: { kind: "wsl", distro: "Ubuntu" },
+        root,
+        host: "Ubuntu",
+        os: "linux",
+        commands: [...COMMANDS, "project_detect_icon"],
+      });
+      detect.mockResolvedValue(reply);
+      const { result } = renderHook(() => useProjectIcon(`wsl://Ubuntu${root}`));
+      await waitFor(() => expect(detect).toHaveBeenCalledExactlyOnceWith(root));
+      expect(result.current).toBe(expected);
+      expect(JSON.stringify(localStorage)).not.toContain("example.org");
+    });
 
     it("is read from its host, once connected", async () => {
       hostFiles.set("/home/me/app/.idea/icon.svg", "aWRlYQ==");

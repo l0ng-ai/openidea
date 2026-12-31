@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nodeSchema, routineFolder, tableFolder, type DbNode } from "./nodes";
+import { columnIcon, nodeSchema, routineFolder, tableFolder, type DbNode } from "./nodes";
 
 describe("schema folders", () => {
   it("combines routines by default and separates them on request", () => {
@@ -14,6 +14,21 @@ describe("schema folders", () => {
     expect(tableFolder("foreignTable")).toBe("foreignTables");
     expect(tableFolder("view")).toBe("views");
     expect(tableFolder("materializedView")).toBe("materializedViews");
+  });
+});
+
+describe("the icon of a column", () => {
+  it("names the column's key and marks one that takes no NULL", () => {
+    expect(columnIcon({ nullable: true })).toBe("db-column");
+    expect(columnIcon({ nullable: false })).toBe("db-column-not-null");
+    expect(columnIcon({ primaryKey: true, foreignKey: true, nullable: false })).toBe("db-column-key-not-null");
+    expect(columnIcon({ foreignKey: true, nullable: false })).toBe("db-column-fk-not-null");
+    expect(columnIcon({ foreignKey: true, nullable: true })).toBe("db-column-fk");
+  });
+
+  it("has no mark when it is not known whether the column takes NULL", () => {
+    expect(columnIcon({})).toBe("db-column");
+    expect(columnIcon({ primaryKey: true })).toBe("db-column-key");
   });
 });
 

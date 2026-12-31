@@ -824,3 +824,81 @@ fn structural_ranges_have_shell_heredoc_texts_in_their_statement() {
     let src = &format!("z\n{x}\ny\n");
     assert_eq!(move_texts("shellscript", src, "cat"), [Some("z"), Some(x), Some("y")]);
 }
+
+#[test]
+fn structural_ranges_find_shell_statements_after_then() {
+    let src = "x\nif [ a ]; then\n  b\n  c\nelif [ d ]; then\n  e\n  f\nelse\n  g\n  h\nfi\ny\n";
+    let whole = "if [ a ]; then\n  b\n  c\nelif [ d ]; then\n  e\n  f\nelse\n  g\n  h\nfi";
+    assert_eq!(move_texts("shellscript", src, "b\n"), [None, Some("b"), Some("c")]);
+    // Neither the branches nor their conditions are neighbours of the statements.
+    assert_eq!(move_texts("shellscript", src, "c\n"), [Some("b"), Some("c"), None]);
+    assert_eq!(move_texts("shellscript", src, "e\n"), [None, Some("e"), Some("f")]);
+    assert_eq!(move_texts("shellscript", src, "f\n"), [Some("e"), Some("f"), None]);
+    assert_eq!(move_texts("shellscript", src, "g\n"), [None, Some("g"), Some("h")]);
+    // On a condition or a keyword the statement is the whole `if`.
+    for at in ["if", "[ a", "then", "elif", "[ d", "else", "fi\ny"] {
+        assert_eq!(move_texts("shellscript", src, at), [Some("x"), Some(whole), Some("y")], "{at}");
+    }
+
+    // A condition of several commands, a comment, and groups, which are statements as well.
+    let src = "if a\n  b\nthen\n  # note\n  { c; }\n  ( d )\n  if e; then\n    f\n  fi\nfi\n";
+    assert_eq!(move_texts("shellscript", src, "b\n"), [None, Some(src.trim_end()), None]);
+    assert_eq!(move_texts("shellscript", src, "{ c"), [None, Some("{ c; }"), Some("( d )")]);
+    assert_eq!(move_texts("shellscript", src, "( d"), [Some("{ c; }"), Some("( d )"), Some("if e; then\n    f\n  fi")]);
+    assert_eq!(move_texts("shellscript", src, "f\n  fi"), [None, Some("f"), None]);
+}
+
+#[test]
+fn structural_ranges_keep_shell_case_patterns_out_of_the_statements() {
+    let case = "case $1 in\n  (a | \"b\")\n    c\n    d\n    ;;\n  @(e|f)) g ;&\n  *)\n    h\nesac";
+    let src = &format!("x\n{case}\ny\n");
+    assert_eq!(move_texts("shellscript", src, "c\n"), [None, Some("c"), Some("d")]);
+    assert_eq!(move_texts("shellscript", src, "d\n"), [Some("c"), Some("d"), None]);
+    assert_eq!(move_texts("shellscript", src, "g ;&"), [None, Some("g"), None]);
+    assert_eq!(move_texts("shellscript", src, "h\n"), [None, Some("h"), None]);
+    for at in ["case", "$1", "esac"] {
+        assert_eq!(move_texts("shellscript", src, at), [Some("x"), Some(case), Some("y")], "{at}");
+    }
+    // On a pattern the branch moves, among the branches. The last one stays: it has no `;;`.
+    let first = "(a | \"b\")\n    c\n    d\n    ;;";
+    let second = "@(e|f)) g ;&";
+    for at in ["(a", "\"b", ";;"] {
+        assert_eq!(move_texts("shellscript", src, at), [None, Some(first), Some(second)], "{at}");
+    }
+    assert_eq!(move_texts("shellscript", src, "@(e"), [Some(first), Some(second), None]);
+    assert_eq!(move_texts("shellscript", src, "*)"), [None, Some("*)\n    h\n"), None]);
+    let src = &src.replace("h\n", "h ;;\n");
+    assert_eq!(move_texts("shellscript", src, "@(e"), [Some(first), Some(second), Some("*)\n    h ;;")]);
+}
+
+#[test]
+fn structural_ranges_take_the_shell_if_for_a_line_with_its_fi() {
+    let inner = "if b; then\n    c\n    d; e; fi";
+    let src = &format!("x\nif a; then\n  {inner}\n  f; g\nelse h; fi\ny\n");
+    let whole = &src[2..src.len() - 3];
+    assert_eq!(move_texts("shellscript", src, "c\n"), [None, Some("c"), Some("d")]);
+    assert_eq!(move_texts("shellscript", src, "d; e"), [None, Some(inner), Some("f")]);
+    assert_eq!(move_texts("shellscript", src, "f; g"), [Some(inner), Some("f"), Some("g")]);
+    assert_eq!(move_texts("shellscript", src, "else"), [Some("x"), Some(whole), Some("y")]);
+    let src = "x\nif a; then\n  b\n  if c; then\n    d; fi; fi\ny\n";
+    assert_eq!(move_texts("shellscript", src, "d; fi"), [Some("x"), Some(&src[2..src.len() - 3]), Some("y")]);
+}
+
+#[test]
+fn shell_arithmetic_is_one_statement() {
+    let src = "x\n(( i += 1, j++ ))\ny\n";
+    for at in ["((", "i +", "j++"] {
+        assert_eq!(move_texts("shellscript", src, at), [Some("x"), Some("(( i += 1, j++ ))"), Some("y")], "{at}");
+    }
+}
+
+#[test]
+fn expression_at_finds_the_shell_statement_after_then() {
+    let statement = |src: &str, at: &str| {
+        let e = service().expression_at(&snap(&lang("shellscript"), src), span(src, at), &none()).unwrap();
+        text_at(src, e.statement.unwrap().range).to_owned()
+    };
+    let src = "if a \"$x\"; then\n  b \"$y\"\nfi\n";
+    assert_eq!(statement(src, "\"$y\""), "b \"$y\"");
+    assert_eq!(statement(src, "\"$x\""), src.trim_end());
+}

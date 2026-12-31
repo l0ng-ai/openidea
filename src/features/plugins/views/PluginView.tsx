@@ -33,6 +33,7 @@ import {
   SplitHandle,
   SplitPanel,
   Tree,
+  lazyComponent,
   showContextMenu,
   type MenuItem,
 } from "@/ui";
@@ -48,9 +49,10 @@ import {
 import { localizeView, usePluginT } from "../pluginText";
 import { viewItemProps } from "./focusedItem";
 import { currentViewLocation, onViewMessage, useViewLocation, useViewRevision } from "./viewStore";
-import { ServicePane } from "./ServicePane";
 import { useTableColumnWidths } from "./useTableColumnWidths";
 import styles from "./PluginView.module.css";
+
+const ServicePane = lazyComponent(() => import("./ServicePane").then((m) => m.ServicePane));
 
 export interface PluginViewProps {
   pluginId: string;

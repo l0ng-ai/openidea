@@ -647,6 +647,12 @@ fragment H on Node { "}" }
     );
   });
 
+  it("keeps repeated keys inside the formatted response data", () => {
+    expect(formatBody('{"data":{"name":"first","name":"second"}}')).toBe(
+      '{\n  "data": {\n    "name": "first",\n    "name": "second"\n  }\n}',
+    );
+  });
+
   it("formats a response body with numeric values kept exact", () => {
     expect(formatBody('{"id":9007199254740993,"amount":1.0000000000000000002}')).toBe(
       '{\n  "id": 9007199254740993,\n  "amount": 1.0000000000000000002\n}',

@@ -120,6 +120,56 @@ describe("wrapTransEdit", () => {
     );
   });
 
+  it.each([
+    ["an attribute", "Hi {{ user.name }}!", "with name=user.name %}Hi {{ name }}!"],
+    ["a filter", "Hi {{ name|upper }}!", "with name2=name|upper %}Hi {{ name2 }}!", "{{ name }}"],
+    ["a filter with a quoted argument", '{{ x|default:"a b" }} left', 'with x=x|default:"a b" %}{{ x }} left'],
+    [
+      "a filter between spaces",
+      "Hi {{ user.name | default:'a | b' }}!",
+      "with name=user.name|default:'a | b' %}Hi {{ name }}!",
+    ],
+    ["an index", "First: {{ items.0 }}", "with items=items.0 %}First: {{ items }}"],
+    ["a translated literal", '{{ _("Yes") }} or no', 'with value=_("Yes") %}{{ value }} or no'],
+    ["a repeated expression", "{{ a.b }}, {{a.b}}", "with b=a.b %}{{ b }}, {{ b }}"],
+    [
+      "expressions of the same name",
+      "{{ name }} {{ user.name }} {{ shop.name }}",
+      "with name2=user.name name3=shop.name %}{{ name }} {{ name2 }} {{ name3 }}",
+    ],
+  ])("binds %s to a name for blocktrans", (_name, text, expected, plain = "") => {
+    const selected = plain ? `${plain} ${text}` : text;
+    const [open, body] = expected.split(" %}") as [string, string];
+    expect(editFor(selected, selected)?.insert).toBe(
+      `{% blocktrans ${open} %}${plain && `${plain} `}${body}{% endblocktrans %}`,
+    );
+  });
+
+  it("keeps the spacing of plain variables", () => {
+    expect(editFor("Hi {{name}}, {{ user.age }}", "Hi {{name}}, {{ user.age }}")?.insert).toBe(
+      "{% blocktrans with age=user.age %}Hi {{name}}, {{ age }}{% endblocktrans %}",
+    );
+  });
+
+  it("is not available for an expression that would end the tag", () => {
+    const text = 'Hi {{ name|default:"%}" }}';
+    expect(editFor(text, text)).toBeNull();
+    expect(editFor("Hi {{ }}", "Hi {{ }}")).toBeNull();
+  });
+
+  it("uses blocktrans for text that a string in a tag can't hold", () => {
+    for (const text of ["C:\\", "a\\\\b", '"a\\"', "50 %} off"])
+      expect(editFor(text, text)?.insert).toBe(`{% blocktrans %}${text}{% endblocktrans %}`);
+  });
+
+  it("adds a load when the i18n load is below or loads other tags", () => {
+    const load = { from: 0, insert: "{% load i18n %}\n" };
+    expect(editFor("Hello\n{% load i18n %}", "Hello")?.load).toEqual(load);
+    expect(editFor("{% load get_language from i18n %}\nHello", "Hello")?.load).toEqual(load);
+    expect(editFor("{% load trans from i18n %}\nHi {{ name }}", "Hi {{ name }}")?.load).toEqual(load);
+    expect(editFor("{% load blocktrans from i18n %}\nHi {{ name }}", "Hi {{ name }}")?.load).toBeNull();
+  });
+
   it("rejects empty, whitespace-only, partial variable and bare variable selections", () => {
     expect(wrapTransEdit(textDoc("Hello"), "\n", 1, 1)).toBeNull();
     expect(wrapTransEdit(textDoc("   "), "\n", 0, 3)).toBeNull();

@@ -198,6 +198,9 @@ export interface GeneralExtras {
   /** Hibernate background project tabs after `hibernateInactiveTabsMinutes` without focus. */
   hibernateInactiveTabs: boolean;
   hibernateInactiveTabsMinutes: number;
+  /** Stop web language servers after `stopIdleLanguageServersMinutes` without an open file. */
+  stopIdleLanguageServers: boolean;
+  stopIdleLanguageServersMinutes: number;
   dateFormat: DateFormatValid;
 }
 
@@ -334,6 +337,8 @@ export const DEFAULT_GENERAL_EXTRAS: GeneralExtras = {
   recentProjectsLimit: 0,
   hibernateInactiveTabs: false,
   hibernateInactiveTabsMinutes: 30,
+  stopIdleLanguageServers: true,
+  stopIdleLanguageServersMinutes: 30,
   dateFormat: { overrideSystem: false, pattern: "dd.MM.yyyy", use24Hour: true, pretty: true },
 };
 
@@ -503,6 +508,12 @@ export function validateGeneralExtras(raw: unknown): GeneralExtras {
     hibernateInactiveTabsMinutes: int(
       g.hibernateInactiveTabsMinutes,
       d.hibernateInactiveTabsMinutes,
+      HIBERNATE_TAB_MINUTES_LIMITS,
+    ),
+    stopIdleLanguageServers: bool(g.stopIdleLanguageServers, d.stopIdleLanguageServers),
+    stopIdleLanguageServersMinutes: int(
+      g.stopIdleLanguageServersMinutes,
+      d.stopIdleLanguageServersMinutes,
       HIBERNATE_TAB_MINUTES_LIMITS,
     ),
     dateFormat: {

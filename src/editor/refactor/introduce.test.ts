@@ -810,6 +810,220 @@ describe("Introduce Variable fallback", () => {
     });
   });
 
+  describe("Swift bodies that return their only expression", () => {
+    /** Introduces `target` in `src`: `path` is the tree from the file down to the block, `stmt` its only statement. */
+    async function swift(src: string, path: Array<[string, string]>, stmt: [string, string], target: string) {
+      const at = src.indexOf(target, src.indexOf(stmt[1]));
+      const v = editor(src, "swift", "/p/a.swift", { anchor: at, head: at + target.length });
+      nodes = [];
+      let from = 0;
+      for (const [kind, needle] of [["source_file", src] as [string, string], ...path, stmt]) {
+        from = src.indexOf(needle, from);
+        nodes.push({ kind, from, to: from + needle.length, field: null, parent: nodes.at(-1) ?? null });
+      }
+      const [block, statement] = nodes.slice(-2) as [FakeNode, FakeNode];
+      const e: FakeNode = { ...statement, kind: "additive_expression", from: at, to: at + target.length };
+      for (const m of src.matchAll(/\{ x in return 1 \}|\breturn\b/g)) {
+        const parent = nodes.findLast((n) => n.from <= m.index && n.to >= m.index + m[0].length)!;
+        const kind = m[0] === "return" ? "control_transfer_statement" : "lambda_literal";
+        nodes.push({ kind, from: m.index, to: m.index + m[0].length, field: null, parent });
+        if (kind === "lambda_literal") {
+          const at = m.index + m[0].indexOf("return");
+          nodes.push({ kind: "control_transfer_statement", from: at, to: at + 6, field: null, parent: nodes.at(-1)! });
+        }
+      }
+      if (target !== stmt[1]) nodes.push({ ...e, parent: statement });
+      else statement.kind = e.kind;
+      expressionAt = () => ({
+        expression: toSyntax(e),
+        exact: true,
+        candidates: [toSyntax(e)],
+        statement: toSyntax(statement),
+        block: toSyntax(block),
+        functionBoundary: null,
+        hasError: false,
+      });
+      await introduceFallback(v, "variable", "notReady");
+      return v.state.doc.toString();
+    }
+
+    const CALL: [string, string] = ["call_expression", "f(a + 1)"];
+    const BODY: [string, string] = ["statements", "f(a + 1)"];
+    const inBody = (head: string, owner: string, declaration: string) => {
+      const src = `${head} { f(a + 1) }`;
+      const last = src.slice(src.lastIndexOf("\n") + 1).trimStart();
+      const path: Array<[string, string]> = [[declaration, last], [owner, "{ f(a + 1) }"], BODY];
+      return swift(src, path, CALL, "a + 1");
+    };
+
+    it.each([
+      ["func g() -> Int", "function_body", "function_declaration"],
+      ["func g(_ h: () -> Void) async throws -> [Int]", "function_body", "function_declaration"],
+      ["func g() -> Void?", "function_body", "function_declaration"],
+      ["func g() -> () -> Int", "function_body", "function_declaration"],
+      ["var g: Int", "computed_property", "property_declaration"],
+      ["subscript(i: Int) -> Int", "computed_property", "subscript_declaration"],
+      ["xs.map", "lambda_literal", "call_expression"],
+      ["queue.sync", "lambda_literal", "call_expression"],
+      ["xs.forEach(p)\n  xs.reduce(0)", "lambda_literal", "call_expression"],
+      ["let g: () -> Int =", "lambda_literal", "property_declaration"],
+      ["func g(@ViewBuilder h: () -> V) -> some View", "function_body", "function_declaration"],
+    ])("adds return in %s", async (head, owner, declaration) => {
+      expect(await inBody(head, owner, declaration)).toBe(`${head} { let value = a + 1; return f(value) }`);
+    });
+
+    it.each([
+      ["func g()", "function_body", "function_declaration"],
+      ["func g(_ h: () -> Int)", "function_body", "function_declaration"],
+      ["func g() -> Void", "function_body", "function_declaration"],
+      ["func g() -> ()", "function_body", "function_declaration"],
+      ["init()", "function_body", "init_declaration"],
+      ["var g = 1 { didSet", "didset_clause", "property_declaration"],
+      ["@ViewBuilder var g: some View", "computed_property", "property_declaration"],
+      ["var body: some View", "computed_property", "property_declaration"],
+      ["xs.forEach", "lambda_literal", "call_expression"],
+      ["queue.asyncAfter(deadline: t)", "lambda_literal", "call_expression"],
+      ["view.onTapGesture", "lambda_literal", "call_expression"],
+      ["load(completion:", "lambda_literal", "call_expression"],
+      ["Timer.scheduledTimer(withTimeInterval: f(1), repeats: false)", "lambda_literal", "call_expression"],
+      ["let g: (Int) -> Void =", "lambda_literal", "property_declaration"],
+      ["@available(iOS, deprecated: 16) var g: (Int) -> Void =", "lambda_literal", "property_declaration"],
+      ["queue.asyncAfter(deadline: t + ms(Int(d(1))))", "lambda_literal", "call_expression"],
+      ["view.onReceive(xs.filter { $0.ok })", "lambda_literal", "call_expression"],
+      ["defer", "lambda_literal", "call_expression"],
+      ["static var g: [f]", "computed_property", "property_declaration"],
+      ["var g: (() -> Void)? =", "lambda_literal", "property_declaration"],
+      ["func body(content: Content) -> some View", "function_body", "function_declaration"],
+      ["func makeBody(configuration: Configuration) -> some View", "function_body", "function_declaration"],
+    ])("adds none in %s", async (head, owner, declaration) => {
+      expect(await inBody(head, owner, declaration)).toBe(`${head} { let value = a + 1; f(value) }`);
+    });
+
+    it.each([
+      ["{ x -> Int in f(a + 1) }", "xs.forEach", "return "],
+      ["{ (x: Int) -> Void in f(a + 1) }", "xs.map", ""],
+    ])("follows the result type of a closure: %s", async (lambda, call, returns) => {
+      const src = `${call} ${lambda}`;
+      const path: Array<[string, string]> = [["call_expression", src], ["lambda_literal", lambda], BODY];
+      expect(await swift(src, path, CALL, "a + 1")).toBe(
+        src.replace("f(a + 1)", `let value = a + 1; ${returns}f(value)`),
+      );
+    });
+
+    it("tells a getter from a setter", async () => {
+      const src = "var g: Int { get { f(a + 1) } }";
+      const path = (kind: string): Array<[string, string]> => [
+        ["property_declaration", src],
+        ["computed_property", "{ get { f(a + 1) } }"],
+        [kind, "get { f(a + 1) }"],
+        BODY,
+      ];
+      expect(await swift(src, path("computed_getter"), CALL, "a + 1")).toContain("; return f(value)");
+      expect(await swift(src, path("computed_setter"), CALL, "a + 1")).toContain("; f(value)");
+    });
+
+    it("returns the whole expression, on its own line and beside comments", async () => {
+      const src = "xs.map { x in // c\n  x + 1 // d\n}";
+      const path: Array<[string, string]> = [
+        ["call_expression", src],
+        ["lambda_literal", src.slice(7)],
+        ["statements", "x + 1 // d\n"],
+      ];
+      expect(await swift(src, path, ["additive_expression", "x + 1"], "x + 1")).toBe(
+        "xs.map { x in // c\n  let value = x + 1\n  return value // d\n}",
+      );
+    });
+
+    it.each([
+      ["assignment", "y = a + 1"],
+      ["control_transfer_statement", "return a + 1"],
+      ["control_transfer_statement", "throw E(a + 1)"],
+    ])("leaves a statement as it is (%s: %s)", async (kind, stmt) => {
+      const src = `func g() -> Int { ${stmt} }`;
+      const path: Array<[string, string]> = [
+        ["function_declaration", src],
+        ["function_body", `{ ${stmt} }`],
+        ["statements", stmt],
+      ];
+      expect(await swift(src, path, [kind, stmt], "a + 1")).toBe(
+        `func g() -> Int { let value = a + 1; ${stmt.replace("a + 1", "value")} }`,
+      );
+    });
+
+    it("leaves a body of several statements as it is", async () => {
+      const src = "xs.map { p(1); f(a + 1) }";
+      const path: Array<[string, string]> = [
+        ["call_expression", src],
+        ["lambda_literal", "{ p(1); f(a + 1) }"],
+        ["statements", "p(1); f(a + 1)"],
+      ];
+      expect(await swift(src, path, CALL, "a + 1")).toBe("xs.map { p(1); let value = a + 1; f(value) }");
+    });
+
+    it.each([
+      ["func g() -> Int", "switch a + 1 { case 1: 2; default: 3 }", "switch_statement", true],
+      ["func g() -> Int", "if a + 1 { 1 } else { 2 }", "if_statement", true],
+      ["func g() -> Int", "if a + 1 { return 1 } else { return 2 }", "if_statement", false],
+      ["func g()", "if a + 1 { p(1) } else { p(2) }", "if_statement", false],
+      ["func g() -> Int", "if a + 1 { throw E(1) } else { throw E(2) }", "if_statement", false],
+      ["func g() -> Int", "if a + 1 { throw E(1) } else { 2 }", "if_statement", true],
+      ["func g() -> Int", "if a + 1 { log(); throw E(1) } else { fatalError() }", "if_statement", false],
+      ["func g() -> Int", "if h(a + 1, { b }) { throw E(1) } else { throw E(2) }", "if_statement", false],
+      [
+        "func g() -> Int",
+        "switch a + 1 { case (x: 1, y: 2): throw E(1); default: throw E(2) }",
+        "switch_statement",
+        false,
+      ],
+      ["func g() -> Int", "fatalError(a + 1)", "call_expression", false],
+      ["func g() -> Int", "switch a + 1 { case 1: throw E(1); default: throw E(2) }", "switch_statement", false],
+      ["func g() -> Int", "a + 1 & mask", "bitwise_operation", true],
+      ["func g() -> Int", "if a + 1 { h { x in return 1 } } else { 2 }", "if_statement", true],
+    ])("returns a branching value only: %s { %s }", async (head, stmt, kind, returned) => {
+      const src = `${head} { ${stmt} }`;
+      const path: Array<[string, string]> = [
+        ["function_declaration", src],
+        ["function_body", `{ ${stmt} }`],
+        ["statements", stmt],
+      ];
+      const after = stmt.replace("a + 1", "value");
+      expect(await swift(src, path, [kind, stmt], "a + 1")).toBe(
+        `${head} { let value = a + 1; ${returned ? "return " : ""}${after} }`,
+      );
+    });
+
+    it.each([
+      ["func g() -> Int { if b { f(a + 1) } else { 2 } }", true],
+      ["func g() -> Int { if b { f(a + 1) } else { return 2 } }", false],
+      ["func g() { if b { f(a + 1) } else { p(2) } }", false],
+      ["var body: some View { if b { f(a + 1) } else { p(2) } }", false],
+    ])("refuses in a branch of a value: %s", async (src, refused) => {
+      const stmt = src.slice(src.indexOf("if b"), -2);
+      const [declaration, owner] = src.startsWith("var")
+        ? ["property_declaration", "computed_property"]
+        : ["function_declaration", "function_body"];
+      const path: Array<[string, string]> = [
+        [declaration, src],
+        [owner, `{ ${stmt} }`],
+        ["statements", stmt],
+        ["if_statement", stmt],
+        BODY,
+      ];
+      expect(await swift(src, path, CALL, "a + 1")).toBe(
+        refused ? src : src.replace("f(a + 1)", "let value = a + 1; f(value)"),
+      );
+      if (refused) expect(showHint.mock.calls.at(-1)?.[1]).toMatch(/a branch of an `if` or `switch` used as a value/);
+    });
+
+    it("refuses in a branch of an if after `=`, not of one in a script", async () => {
+      const branch = "if b { f(a + 1) } else { 2 }";
+      const path: Array<[string, string]> = [["if_statement", branch], BODY];
+      const assigned = `let x = ${branch}`;
+      expect(await swift(assigned, [["property_declaration", assigned], ...path], CALL, "a + 1")).toBe(assigned);
+      expect(await swift(branch, path, CALL, "a + 1")).toContain("let value = a + 1; f(value)");
+    });
+  });
+
   it("tells postfix .var there is no statement in a field initializer", async () => {
     const src = "class A {\n  boolean x = ready && check();\n}\n";
     const v = editor(src, "java", "/p/A.java", { anchor: 0 });

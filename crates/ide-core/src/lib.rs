@@ -51,6 +51,7 @@ pub mod version_managers;
 pub mod web_server_settings;
 pub mod workflow_settings;
 pub mod wsl;
+pub mod xml_encoding;
 
 pub use canonical::canonicalize;
 pub use error::{IdeError, IdeResult};
