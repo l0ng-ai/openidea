@@ -140,6 +140,7 @@ impl PeerHandle for OnceLock<Peer> {
 pub struct Call {
     pub host: Arc<Host>,
     pub window: String,
+    pub(crate) client: Option<ClientKind>,
     pub args: Value,
     channel_sink: ChannelSink,
 }
@@ -370,7 +371,7 @@ impl Dispatcher {
             return Err(IdeError::unavailable(format!("command {cmd} is not available")));
         };
         host.authorize_call(&window, trust, &args)?;
-        let call = Call { host, window, args, channel_sink };
+        let call = Call { host, window, client: None, args, channel_sink };
         handler(call).await
     }
 }
@@ -788,19 +789,21 @@ impl Handler for ServerHandler {
                             format!("window {} belongs to another client", call.window),
                         )));
                     }
-                    let window = match daemon {
+                    let (window, client) = match daemon {
                         Some((daemon, generation)) => {
                             // A client that calls before `initialize` (an earlier version) gives no name.
                             if daemon.kind(generation) == ClientKind::Pending {
                                 daemon.initialize(&self.host, &Value::Null, generation).map_err(error_reply)?;
                             }
-                            daemon.kind(generation).server_window(&call.window).map_err(error_reply)?
+                            let client = daemon.kind(generation);
+                            (client.server_window(&call.window).map_err(error_reply)?, Some(client))
                         }
-                        None => call.window,
+                        None => (call.window, None),
                     };
                     let c = Call {
                         host: self.host.clone(),
                         window,
+                        client,
                         args: call.args,
                         channel_sink: channels.sink(peer_channel_sink(self.peer.clone())),
                     };
