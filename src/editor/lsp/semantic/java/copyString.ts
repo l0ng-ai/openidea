@@ -70,7 +70,16 @@ function concatenationAt(state: EditorState, at: SyntaxNode): SyntaxNode | null 
   let chain = enclosing(at, (n) => isPlus(state, n));
   if (!chain) return null;
   while (chain.parent && isPlus(state, chain.parent)) chain = chain.parent;
-  return operands(state, chain).some((o) => STRINGS.has(o.name)) ? chain : null;
+  return operands(state, chain).some((o) => STRINGS.has(unparenthesized(o).name)) ? chain : null;
+}
+
+function unparenthesized(node: SyntaxNode): SyntaxNode {
+  while (node.name === "ParenthesizedExpression") {
+    const inner = nextCodeSibling(node.firstChild);
+    if (!inner?.nextSibling) break;
+    node = inner;
+  }
+  return node;
 }
 
 function operands(state: EditorState, chain: SyntaxNode): SyntaxNode[] {
@@ -98,7 +107,8 @@ function concatenationText(state: EditorState, chain: SyntaxNode): string {
 }
 
 /** The value of a literal operand, or null when it isn't one. */
-function literalValue(state: EditorState, node: SyntaxNode): string | null {
+function literalValue(state: EditorState, operand: SyntaxNode): string | null {
+  const node = unparenthesized(operand);
   const text = state.sliceDoc(node.from, node.to);
   switch (node.name) {
     case "StringLiteral":
@@ -111,10 +121,6 @@ function literalValue(state: EditorState, node: SyntaxNode): string | null {
       return text;
     case "IntegerLiteral":
       return /^(0|[1-9][0-9]*)$/.test(text) ? text : null;
-    case "ParenthesizedExpression": {
-      const inner = nextCodeSibling(node.firstChild);
-      return inner && inner.nextSibling ? literalValue(state, inner) : null;
-    }
     default:
       return null;
   }
