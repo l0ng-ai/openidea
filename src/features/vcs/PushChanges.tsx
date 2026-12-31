@@ -5,7 +5,7 @@
  * its message, author and time.
  */
 import { useEffect, useMemo, useState } from "react";
-import type { ChangedFile, Commit, RevisionChange } from "@/bindings";
+import type { ChangedFile, Commit, PushInspection, RevisionChange } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
@@ -28,9 +28,19 @@ function readGroupByDirectory(): boolean {
   }
 }
 
-/** Identifies what `PushChanges` shows; render it with this `key` so a new selection starts afresh. */
-export const pushChangesKey = (repo: string | null, commits: readonly Commit[]) =>
-  `${repo ?? ""}:${commits.map((c) => c.id).join(" ")}`;
+/** First-parent changes of a pull merge include files the target already has.
+ * Compare the tips for the whole fast-forward push, never for a selected commit. */
+export function pushChangesRange(repo: string | null, commits: readonly Commit[], inspection?: PushInspection) {
+  const base =
+    inspection?.state === "ready" &&
+    inspection.remoteTip &&
+    commits.length > 1 &&
+    commits[0]?.id === inspection.localTip &&
+    commits.some((c) => c.parents.length > 1)
+      ? inspection.remoteTip
+      : null;
+  return { base, key: `${repo ?? ""}:${base ?? ""}:${commits.map((c) => c.id).join(" ")}` };
+}
 
 /**
  * `commits` newest first, as the dialog lists them (stable across renders). `onShowAll`: a single
@@ -39,11 +49,13 @@ export const pushChangesKey = (repo: string | null, commits: readonly Commit[]) 
 export function PushChanges({
   repo,
   commits,
+  base,
   onShowAll,
   onSelectFile,
 }: {
   repo: string | null;
   commits: readonly Commit[];
+  base?: string | null;
   onShowAll?: () => void;
   onSelectFile?: (change: LogChange | null) => void;
 }) {
@@ -55,17 +67,20 @@ export function PushChanges({
   useEffect(() => {
     if (!commits.length) return;
     let alive = true;
-    const single = commits.length === 1 ? commits[0]! : null;
-    const load: Promise<(ChangedFile | RevisionChange)[]> = single
-      ? call(commands.vcsCommitFiles(repo, single.id))
-      : call(commands.vcsCommitsChanges(repo, commits.map((c) => c.id).reverse()));
+    const tip = commits[0]!;
+    const single = commits.length === 1 ? tip : null;
+    const load: Promise<(ChangedFile | RevisionChange)[]> = base
+      ? call(commands.vcsDiffRevisions(repo, base, tip.id))
+      : single
+        ? call(commands.vcsCommitFiles(repo, single.id))
+        : call(commands.vcsCommitsChanges(repo, commits.map((c) => c.id).reverse()));
     load
-      .then((f) => alive && setChanges(toLogChanges(f, single, repo)))
+      .then((f) => alive && setChanges(toLogChanges(f, base ? { ...tip, parents: [base] } : single, repo)))
       .catch((e) => alive && setError(e instanceof Error ? e.message : String(e)));
     return () => {
       alive = false;
     };
-  }, [repo, commits]);
+  }, [repo, commits, base]);
 
   const tree = useMemo(
     () => (!changes ? [] : byDirectory ? buildFileTree(changes, (f) => f.path) : flatFileNodes(changes, (f) => f.path)),

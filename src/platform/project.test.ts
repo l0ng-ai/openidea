@@ -15,6 +15,8 @@ import {
   useProject,
 } from "./project";
 import { confirmProjectTrust } from "./projectTrust";
+// openProject imports it on demand: loaded here, a slow load does not count against the tests' timeouts.
+import "./keymap";
 
 vi.mock("./projectTrust", () => ({ confirmProjectTrust: vi.fn(async () => {}) }));
 vi.mock("./ipc", async (original) => ({

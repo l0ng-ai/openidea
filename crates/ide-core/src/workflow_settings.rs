@@ -672,6 +672,8 @@ pub struct DebuggerSettings {
     pub show_on_breakpoint: bool,
     pub focus_app_on_breakpoint: bool,
     pub hide_on_termination: bool,
+    /// Mute Breakpoints goes off once the last debug session ends.
+    pub unmute_on_finish: bool,
     /// A breakpoint or exception hit brings the Debug tool window's Threads & Variables tab to the front.
     pub variables_on_breakpoint: bool,
     pub breakpoints_any_file: bool,
@@ -680,6 +682,8 @@ pub struct DebuggerSettings {
     pub inline_values: bool,
     /// Data Views: list variables by name instead of the adapter's order.
     pub sort_values: bool,
+    /// Data Views: leave null elements out of arrays and collections.
+    pub hide_null_elements: bool,
     /// Data Views: evaluate watches while the program runs, where the debugger can (JavaScript).
     pub live_watches: bool,
     pub value_tooltip: bool,
@@ -706,11 +710,13 @@ impl Default for DebuggerSettings {
             show_on_breakpoint: true,
             focus_app_on_breakpoint: false,
             hide_on_termination: false,
+            unmute_on_finish: false,
             variables_on_breakpoint: true,
             breakpoints_any_file: false,
             run_to_cursor_inlay: true,
             inline_values: true,
             sort_values: false,
+            hide_null_elements: false,
             live_watches: false,
             value_tooltip: true,
             value_tooltip_on_selection: true,
@@ -755,6 +761,10 @@ pub struct CppDebuggerSettings {
 pub struct RunSettings {
     /// Target for configurations without an explicit target. Empty = local.
     pub default_target: String,
+    /// Whether to populate the run configuration list from project files.
+    pub auto_detect_configurations: bool,
+    /// Stable configuration kind ids. Saved configurations are never filtered.
+    pub excluded_configuration_types: Vec<String>,
     pub confirm_rerun: bool,
     /// Ask before closing a Run tab whose process is still running.
     pub confirm_terminate: bool,
@@ -765,10 +775,18 @@ pub struct RunSettings {
     pub termination_timeout_ms: u32,
 }
 
+impl RunSettings {
+    pub fn detects(&self, kind: &str) -> bool {
+        self.auto_detect_configurations && !self.excluded_configuration_types.iter().any(|excluded| excluded == kind)
+    }
+}
+
 impl Default for RunSettings {
     fn default() -> Self {
         Self {
             default_target: String::new(),
+            auto_detect_configurations: true,
+            excluded_configuration_types: Vec::new(),
             confirm_rerun: true,
             confirm_terminate: true,
             show_on_start: true,
@@ -892,6 +910,8 @@ pub struct ExternalTool {
     pub working_directory: String,
     pub synchronize_after: bool,
     pub open_console: bool,
+    /// Regular expressions with `$FILE_PATH$`, `$LINE$` and `$COLUMN$`: matching output links to the file.
+    pub output_filters: Vec<String>,
 }
 
 impl Default for ExternalTool {
@@ -907,6 +927,7 @@ impl Default for ExternalTool {
             working_directory: "$ProjectFileDir$".into(),
             synchronize_after: true,
             open_console: true,
+            output_filters: Vec::new(),
         }
     }
 }

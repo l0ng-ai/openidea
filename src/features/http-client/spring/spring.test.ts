@@ -171,6 +171,20 @@ class Users {
     });
   });
 
+  it("renders named Map request parameters but skips maps that collect all values", () => {
+    const [controller] = springControllers(`@RestController
+class SearchController {
+    @GetMapping("/search")
+    String search(@RequestParam("filter") Map<String, String> filters,
+                  @RequestParam(name = "sort", defaultValue = "id:asc") java.util.Map<String, String> order,
+                  @RequestParam Map<String, String> all,
+                  @RequestHeader Map<String, String> headers) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost:8080" })).toBe(
+      "### SearchController.search\nGET http://localhost:8080/search?filter={{filter}}&sort=id%3Aasc\n",
+    );
+  });
+
   it("encodes literal query parameters without escaping request variables", () => {
     const [controller] = springControllers(`@RestController
 class SearchController {
@@ -508,6 +522,19 @@ describe("server address", () => {
     }
   });
 
+  it("uses HTTPS for a server SSL bundle or PEM certificate unless explicitly disabled", () => {
+    const bundle = parseProperties("server.port=8443\nserver.ssl.bundle=web");
+    const pem = parseYaml(
+      "server:\n  port: 8443\n  ssl:\n    certificate: classpath:server.crt\n    certificate-private-key: classpath:server.key",
+    );
+    for (const config of [bundle, pem]) {
+      expect(hostFromConfig([config])).toBe("https://localhost:8443");
+      expect(hostFromConfig([parseProperties("server.ssl.enabled=off"), config])).toBe("http://localhost:8443");
+    }
+    const unused = parseProperties("spring.ssl.bundle.pem.web.keystore.certificate=classpath:server.crt");
+    expect(hostFromConfig([unused])).toBe("http://localhost:8080");
+  });
+
   it("uses https for a key store unless server.ssl.enabled is false", () => {
     const keyStore = "server.port=8443\nserver.ssl.key-store=classpath:keystore.p12\n";
     expect(hostFromConfig([parseProperties(keyStore)])).toBe("https://localhost:8443");
@@ -713,6 +740,66 @@ public class OwnerRestController implements OwnersApi, java.io.Serializable {
   it("finds nothing extra without the interface", () => {
     const [ctrl] = controllersOf(controller('@RequestMapping("/api")'));
     expect(ctrl!.endpoints.map((e) => e.methodName)).toEqual(["count"]);
+  });
+});
+
+describe("custom route annotations composed from @RequestMapping", () => {
+  const OPEN_API = `
+@RequestMapping
+@Target(ElementType.METHOD)
+@Retention(RetentionPolicy.RUNTIME)
+public @interface OpenApi {
+    @AliasFor(annotation = RequestMapping.class)
+    String name() default "";
+
+    String desc() default "";
+
+    @AliasFor(annotation = RequestMapping.class, attribute = "value")
+    String[] value() default {};
+
+    @AliasFor(annotation = RequestMapping.class, attribute = "path")
+    String[] path() default {};
+
+    @AliasFor(annotation = RequestMapping.class)
+    RequestMethod[] method() default RequestMethod.POST;
+}`;
+  const CONTROLLER = `
+@RestController
+@RequestMapping({"/api/open/v2"})
+class ExampleController {
+    @OpenApi("/seal/fetchSignResult")
+    public void fetchSignResult() {}
+}`;
+
+  it("uses the annotation declaration's @AliasFor path and default POST method", () => {
+    const [controller] = springControllers(CONTROLLER + OPEN_API);
+    expect(controller!.endpoints.map((e) => `${e.httpMethod} ${e.paths.join(",")} ${e.methodName}`)).toEqual([
+      "POST /api/open/v2/seal/fetchSignResult fetchSignResult",
+    ]);
+  });
+
+  it("honours explicit path and method arguments over the defaults", () => {
+    const controller = `
+@RestController
+@RequestMapping("/api")
+class Items {
+    @OpenApi(path = "/items/{id}", method = RequestMethod.GET)
+    public void item() {}
+}`;
+    const [ctrl] = springControllers(controller + OPEN_API);
+    expect(ctrl!.endpoints.map((e) => `${e.httpMethod} ${e.paths[0]}`)).toEqual(["GET /api/items/{id}"]);
+  });
+
+  it("ignores annotations that are not composed from @RequestMapping", () => {
+    const [ctrl] = springControllers(`
+public @interface Marker {}
+@RestController
+@RequestMapping("/api")
+class MarkerController {
+    @Marker
+    public void notRouted() {}
+}`);
+    expect(ctrl!.endpoints).toEqual([]);
   });
 });
 

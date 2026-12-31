@@ -38,6 +38,7 @@ import {
   watchConsoleSessions,
   type ResultTab,
 } from "./store";
+import { hashOf } from "./cutCells";
 import { ALL_ROWS, ALL_ROWS_CHUNK } from "./resultView";
 import { registerResultTabActions } from "./resultTabActions";
 import { activeTableEditor, installTableEditorFocus, type TableCommand } from "./tableEditorFocus";
@@ -50,6 +51,7 @@ const backend = vi.hoisted(() => ({
   readOnly: false,
   details: vi.fn(),
   applyEdits: vi.fn(),
+  editStatements: vi.fn(),
   execute: vi.fn(),
   resultRow: vi.fn(),
   releaseConsole: vi.fn(),
@@ -73,6 +75,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       ...actual.commands,
       dbTableDetails: backend.details,
       dbApplyEdits: backend.applyEdits,
+      dbEditStatements: backend.editStatements,
       dbExecute: backend.execute,
       dbExecuteCursor: (input: {
         request: number;
@@ -201,6 +204,7 @@ beforeEach(() => {
   backend.readOnly = false;
   backend.details.mockResolvedValue({ status: "ok", data: details });
   backend.applyEdits.mockResolvedValue({ status: "ok", data: 1 });
+  backend.editStatements.mockResolvedValue({ status: "ok", data: [] });
   backend.execute.mockImplementation((_request: unknown, _id: unknown, statements: Array<{ text: string }>) => {
     const st = statements[0]!;
     const r = result(
@@ -218,25 +222,41 @@ beforeEach(() => {
 });
 
 describe("editable result grid", () => {
-  it("logs a binary key and value as the bytes the submit writes", async () => {
-    backend.driver = "mysql";
-    const tab = show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["0x0102", "0xCAFE"]]);
-    tab.outcome.result!.columns = [
-      { name: "id", typeName: "VARBINARY" },
-      { name: "name", typeName: "BLOB" },
-    ];
+  it("previews the statements the backend writes for the changes, and submits nothing", async () => {
+    const statements = [`UPDATE "public"."users" SET "name" = 'O''Hara' WHERE "id" = '1'`];
+    backend.editStatements.mockResolvedValue({ status: "ok", data: statements });
+    show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
     await act(async () => render(<ResultsView />));
-    fireEvent.doubleClick(await screen.findByRole("gridcell", { name: "0xCAFE" }));
+    const preview = screen.getByRole("button", { name: "Preview Pending Changes" });
+    expect(preview).toBeDisabled();
+    fireEvent.doubleClick(await screen.findByRole("gridcell", { name: "Ann" }));
     const input = screen.getByRole("textbox", { name: "Edit name" });
-    fireEvent.change(input, { target: { value: "0xCAFF" } });
+    fireEvent.change(input, { target: { value: "O'Hara" } });
     fireEvent.keyDown(input, { key: "Enter" });
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Submit" })));
-    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
-      { kind: "update", key: [{ column: "id", value: "0x0102" }], values: [{ column: "name", value: "0xCAFF" }] },
+    await act(async () => fireEvent.click(preview));
+    expect(backend.editStatements).toHaveBeenCalledWith("pg", "public", "users", [
+      { kind: "update", key: [{ column: "id", value: "1" }], values: [{ column: "name", value: "O'Hara" }] },
     ]);
-    expect(useDatabase.getState().output.map((line) => line.text)).toContain(
-      "UPDATE public.users SET name = X'CAFF' WHERE id = X'0102'",
-    );
+    expect(useDatabase.getState().dialog).toEqual({ kind: "pendingChanges", statements });
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+    useDatabase.setState({ dialog: null });
+  });
+
+  it("submits without the statements in the Output log on an older paired desktop", async () => {
+    usePairedHost.setState({ host: false, commands: ["db_execute", "db_apply_edits"] }, true);
+    try {
+      show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
+      await act(async () => render(<ResultsView />));
+      fireEvent.mouseDown(await screen.findByRole("gridcell", { name: "Ann" }), { button: 0 });
+      fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => "Eve" } });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Submit" })));
+      expect(backend.editStatements).not.toHaveBeenCalled();
+      expect(backend.applyEdits).toHaveBeenCalledExactlyOnceWith("pg", "public", "users", [
+        { kind: "update", key: [{ column: "id", value: "1" }], values: [{ column: "name", value: "Eve" }] },
+      ]);
+    } finally {
+      usePairedHost.setState(null, true);
+    }
   });
 
   it("keeps every cell of a pasted row in the submitted edits", async () => {
@@ -258,7 +278,31 @@ describe("editable result grid", () => {
     ]);
   });
 
+  it("keeps the original key and field when editing a moved result column", async () => {
+    show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
+    await act(async () => render(<ResultsView />));
+    const headers = screen.getAllByRole("columnheader");
+    vi.spyOn(screen.getByRole("grid"), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 500, 120));
+    fireEvent.mouseDown(headers[1]!, { button: 0, clientX: 175, clientY: 10 });
+    fireEvent.pointerMove(window, { clientX: 60, clientY: 10 });
+    fireEvent.pointerUp(window, { clientX: 60, clientY: 10 });
+    const cell = screen.getAllByRole("gridcell")[0]!;
+    expect(cell.textContent).toBe("Ann");
+    fireEvent.doubleClick(cell);
+    const input = screen.getByRole("textbox", { name: "Edit name" });
+    fireEvent.change(input, { target: { value: "Bob" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    });
+    expect(backend.applyEdits).toHaveBeenCalledWith("pg", "public", "users", [
+      { kind: "update", key: [{ column: "id", value: "1" }], values: [{ column: "name", value: "Bob" }] },
+    ]);
+  });
+
   it("makes a single-table select with its primary key editable and submits in one transaction", async () => {
+    const statement = `UPDATE "public"."users" SET "name" = 'Bob' WHERE "id" = '1'`;
+    backend.editStatements.mockResolvedValue({ status: "ok", data: [statement] });
     const tab = show("SELECT * FROM users WHERE id < 10", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
     await act(async () => render(<ResultsView />));
     expect(screen.queryByRole("note")).toBeNull();
@@ -273,9 +317,9 @@ describe("editable result grid", () => {
     expect(backend.applyEdits).toHaveBeenCalledWith("pg", "public", "users", [
       { kind: "update", key: [{ column: "id", value: "1" }], values: [{ column: "name", value: "Bob" }] },
     ]);
-    // The generated statement is in the console's Output log, and the grid refreshed.
+    // The backend's statement is in the console's Output log, and the grid refreshed.
     const output = useDatabase.getState().output.map((l) => l.text);
-    expect(output).toContain("UPDATE public.users SET name = 'Bob' WHERE id = '1'");
+    expect(output).toContain(statement);
     await screen.findByRole("gridcell", { name: "Ann" });
     expect(useDatabase.getState().results[0]!.id).toBe(tab.id);
   });
@@ -732,7 +776,7 @@ describe("pasting Copy as INSERT into result rows", () => {
       [["1", "Ann", "Ann"]],
     );
     await act(async () => render(<ResultsView />));
-    expect(screen.queryByRole("button", { name: "Add Row" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Add Row" })).toBeDisabled();
     const cells = screen.getAllByRole("gridcell");
     fireEvent.mouseDown(cells[0]!, { button: 0 });
     fireEvent.mouseUp(window);
@@ -767,7 +811,7 @@ describe("pasting Copy as INSERT into result rows", () => {
       [["1", "Ann"]],
     );
     await act(async () => render(<ResultsView />));
-    expect(screen.queryByRole("button", { name: "Add Row" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Add Row" })).toBeDisabled();
     const cell = await screen.findByRole("gridcell", { name: "Ann" });
     fireEvent.mouseDown(cell, { button: 0 });
     fireEvent.mouseUp(window);
@@ -883,6 +927,47 @@ describe("unsubmitted edits of a result", () => {
     expect(backend.execute).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("gridcell", { name: "Changed" })).toBeNull();
     expect(useDatabase.getState().results[0]).toMatchObject({ page, pageSize });
+  });
+
+  it.each([
+    [
+      "the whole value",
+      "Ann, the whole name",
+      [{ kind: "insert", values: [{ column: "name", value: "Ann, the whole name" }] }],
+    ],
+    ["nothing, when the row changed meanwhile,", "Bob", undefined],
+  ])("Duplicate Rows copies %s of a value the page cut short", async (_what, stored, submitted) => {
+    const tab = show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
+    const whole = "Ann, the whole name";
+    tab.outcome.result!.truncated = [{ row: 0, column: 1, length: whole.length, hash: hashOf(whole) }];
+    backend.resultRow.mockResolvedValue({
+      status: "ok",
+      data: result([{ name: "id" }, { name: "name" }], [["1", stored]]),
+    });
+    await act(async () => render(<ResultsView />));
+    act(() => screen.getByRole("grid").focus());
+    const duplicate = () => activeTableEditor()!.commands!.duplicateRows!;
+    act(() => {
+      duplicate().run([0]);
+    });
+    // The result is busy while the value is read, so nothing is submitted meanwhile.
+    expect(duplicate().enabled([0])).toBe(false);
+    await act(async () => {});
+    expect(duplicate().enabled([0])).toBe(true);
+    await act(async () => fireEvent.click(button("Submit")));
+    expect(backend.applyEdits.mock.lastCall?.[3]).toEqual(submitted);
+  });
+
+  it("Duplicate Rows copies an edit of a value the page cut short without reading the value", async () => {
+    const tab = show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
+    tab.outcome.result!.truncated = [{ row: 0, column: 1, length: 9, hash: 1 }];
+    await act(async () => render(<ResultsView />));
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[1]!, { button: 0 });
+    fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => "Eve" } });
+    act(() => screen.getByRole("grid").focus());
+    await act(async () => activeTableEditor()!.commands!.duplicateRows!.run([0]));
+    expect(backend.resultRow).not.toHaveBeenCalled();
+    expect(screen.getAllByRole("gridcell")[3]!.textContent).toBe("Eve");
   });
 
   it("does not ask once they are reverted", async () => {
@@ -1081,7 +1166,7 @@ describe("read-only results with a reason", () => {
     fireEvent.doubleClick(screen.getByRole("gridcell", { name: String(rows[0]![0]) }));
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).readOnly).toBe(true);
     expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled();
     expect(backend.applyEdits).not.toHaveBeenCalled();
   });
 
@@ -1099,7 +1184,7 @@ describe("read-only results with a reason", () => {
     expect(await screen.findByRole("note")).toHaveTextContent(
       "Read-only: the result has no primary key of public.users.",
     );
-    expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled();
   });
 
   it.each(["clickhouse", "jdbc"] as const)("keeps %s read-only", async (driver) => {
@@ -1111,7 +1196,7 @@ describe("read-only results with a reason", () => {
         ? "Use the query console to change JDBC data."
         : "Use the query console to change ClickHouse data.",
     );
-    expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled();
   });
 
   it("keeps a read-only data source read-only", async () => {
@@ -1119,7 +1204,7 @@ describe("read-only results with a reason", () => {
     show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
     await act(async () => render(<ResultsView />));
     expect(await screen.findByRole("note")).toHaveTextContent("Read-only data source.");
-    expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled();
   });
 
   it("keeps a table without a primary key read-only", async () => {

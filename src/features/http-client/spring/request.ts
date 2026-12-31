@@ -102,14 +102,19 @@ export function hostFromConfig(configs: Map<string, string>[]): string {
     return null;
   };
   const quarkusHttps = /^disabled$/i.test(get("quarkus.http.insecure-requests") ?? "");
-  // `server.ssl.enabled` defaults to true, so a key store alone turns TLS on; an explicit false turns it off.
+  // Spring Boot enables TLS by default when the server has a key store, SSL bundle or PEM certificate.
   const enabled = get("server.ssl.enabled")?.trim() ?? "";
   const micronautHttps = /^true$/i.test(get("micronaut.server.ssl.enabled", "micronaut.ssl.enabled") ?? "");
   const ssl =
     quarkusHttps ||
     micronautHttps ||
     /^(?:true|on|yes|1)$/i.test(enabled) ||
-    (!/^(?:false|off|no|0)$/i.test(enabled) && !!get(...springPropertyNames("server.ssl.key-store")));
+    (!/^(?:false|off|no|0)$/i.test(enabled) &&
+      !!(
+        get(...springPropertyNames("server.ssl.key-store")) ||
+        get("server.ssl.bundle") ||
+        get("server.ssl.certificate")
+      ));
   const port = quarkusHttps
     ? (get("quarkus.http.ssl-port") ?? "8443")
     : micronautHttps

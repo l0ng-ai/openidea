@@ -31,6 +31,7 @@ import {
   type SelectOption,
 } from "@/ui";
 import { setEditorOutline, useEditorTabId, type EditorInput, type EditorOutlineNode } from "@/workbench/contributions";
+import { CELL_CLIPBOARD_MENU, cellClipboardKey } from "./cellClipboard";
 import { CellEditor } from "./CellEditor";
 import { CellTiming } from "./CellTiming";
 import { debugCell } from "./debugCell";
@@ -170,6 +171,11 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
     virtualizer.scrollToIndex(index, { align: reveal.align ?? "start" });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per request; the virtualizer is a new object each render
   }, [reveal, session]);
+  const empty = !!state.snapshot && !cells.length;
+  useLayoutEffect(() => {
+    // The last cell went with the keyboard focus: the keys for Paste and Undo still have to work.
+    if (empty && document.activeElement === document.body) root.current?.focus();
+  }, [empty]);
   useLayoutEffect(() => {
     const element = root.current;
     if (!element) return;
@@ -177,11 +183,11 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
       if (event.inputType !== "historyUndo" && event.inputType !== "historyRedo") return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      invoke(event.inputType === "historyUndo" ? session.undo() : session.redo());
+      invoke(event.inputType === "historyUndo" ? session.undo(view) : session.redo(view));
     };
     element.addEventListener("beforeinput", history, true);
     return () => element.removeEventListener("beforeinput", history, true);
-  }, [session, invoke]);
+  }, [session, view, invoke]);
 
   // Markdown cells follow the Markdown preview size, code cells and outputs the editor font, not the UI font.
   const markdownFontSize = useMarkdownPreviewFontSize();
@@ -234,9 +240,12 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
           if (key === "z" || key === "y") {
             event.preventDefault();
             event.stopPropagation();
-            invoke(event.shiftKey || key === "y" ? session.redo() : session.undo());
+            invoke(event.shiftKey || key === "y" ? session.redo(view) : session.undo(view));
           }
         }
+      }}
+      onKeyDown={(event) => {
+        if (empty) cellClipboardKey(event);
       }}
     >
       <div className={styles.toolbar} role="toolbar" aria-label={tx("Notebook toolbar")}>
@@ -321,13 +330,13 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
           icon="undo"
           title="Undo"
           disabled={historyDisabled || (!state.snapshot?.canUndo && !state.pending)}
-          onClick={() => invoke(session.undo())}
+          onClick={() => invoke(session.undo(view))}
         />
         <IconButton
           icon="redo"
           title="Redo"
           disabled={historyDisabled || !state.snapshot?.canRedo}
-          onClick={() => invoke(session.redo())}
+          onClick={() => invoke(session.redo(view))}
         />
         <IconButton icon="save" title="Save" disabled={disabled} onClick={() => invoke(session.save())} />
         <IconButton
@@ -556,9 +565,15 @@ function NotebookCellView({
         if (view && pos !== null && !view.state.selection.ranges.some((r) => r.from <= pos && pos <= r.to))
           view.dispatch({ selection: EditorSelection.cursor(pos) });
         const text = copyMenuFor(target) ?? textFieldMenuFor(target);
-        showContextMenu(event, [...(text ? [...text, { kind: "separator" as const }] : []), ...SPLIT_MERGE_MENU]);
+        showContextMenu(event, [
+          ...(text ? [...text, { kind: "separator" as const }] : []),
+          ...CELL_CLIPBOARD_MENU,
+          { kind: "separator" },
+          ...SPLIT_MERGE_MENU,
+        ]);
       }}
       onKeyDown={(event) => {
+        if (cellClipboardKey(event)) return;
         if (event.key !== "Enter" || event.target !== event.currentTarget || frozen) return;
         if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
         event.preventDefault();

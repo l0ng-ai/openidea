@@ -4,6 +4,7 @@
  * this singleton; other features use the EditorService and editor/api.
  */
 import { saveOnBlur } from "./saveOnBlur";
+import type { EditorView } from "@codemirror/view";
 import type { ReactNode } from "react";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
@@ -240,7 +241,7 @@ async function languageFilters(): Promise<SaveDialogFilter[]> {
   return cachedLanguageFilters ?? [];
 }
 
-export const useGotoLine = create<{ open: boolean }>(() => ({ open: false }));
+export const useGotoLine = create<{ open: boolean; pane?: EditorView }>(() => ({ open: false }));
 
 /** Paths of open file tabs, all panes in visual order, unique. */
 export function openFilePaths(s: TabsState): string[] {

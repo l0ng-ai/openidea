@@ -3,16 +3,19 @@ import { createElement } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { FileStatus, ProjectInfo } from "@/bindings";
 import { useProject } from "@/platform/project";
+import { provideNotificationService } from "@/workbench/contributions";
 import { showConflictsDialog } from "../conflictsUi";
 import { VcsDialogHost } from "../dialogs";
 import { trackMergeCompletion } from "../mergeCompletion";
-import { useVcs } from "../store";
+import { applyStatus, useVcs } from "../store";
 
-const { mergeBase, log, operation, cancelled } = vi.hoisted(() => ({
+const { mergeBase, log, operation, cancelled, notify, refresh } = vi.hoisted(() => ({
+  refresh: vi.fn(),
   mergeBase: vi.fn(),
   log: vi.fn(),
   operation: vi.fn(),
   cancelled: vi.fn(),
+  notify: vi.fn(),
 }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -28,6 +31,11 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   };
 });
 
+vi.mock("../store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../store")>()),
+  refreshNow: async () => void refresh(),
+}));
+
 vi.mock("../ops", async (importOriginal) => {
   const ops = await importOriginal<typeof import("../ops")>();
   return {
@@ -36,7 +44,7 @@ vi.mock("../ops", async (importOriginal) => {
       _description: string,
       _options: unknown,
       invoke: Parameters<typeof ops.runGitOperationWith>[2],
-    ) => invoke({ request: 1, output: vi.fn<Parameters<typeof invoke>[0]["output"]>(), cancelled }),
+    ) => (await invoke({ request: 1, output: vi.fn<Parameters<typeof invoke>[0]["output"]>(), cancelled })) ?? true,
   };
 });
 
@@ -57,11 +65,15 @@ function conflict(path: string): FileStatus {
 describe("the completion of a conflicted branch merge", () => {
   beforeEach(() => {
     useProject.setState({ project });
+    notify.mockClear();
+    refresh.mockReset();
+    provideNotificationService({ notify, expire: vi.fn() } as never);
     useVcs.setState({
       root: "/project",
       repo: "/c",
       roots: ["/a", "/b", "/c"],
       status: [],
+      statusLoaded: false,
       resolvedConflicts: new Set(),
     });
     publish("a-before", "b-before", { "/a": "merge", "/b": "merge" });
@@ -154,5 +166,51 @@ describe("the completion of a conflicted branch merge", () => {
     await session?.finish();
     await vi.waitFor(() => expect(success).toHaveBeenCalledExactlyOnceWith());
     expect(operation.mock.calls.map(([root]) => root)).toEqual(["/a", "/b"]);
+  });
+
+  it("commits itself once the last conflict of its merge is resolved", async () => {
+    const success = vi.fn();
+    applyStatus([conflict("/a/a.txt"), conflict("/b/b.txt")], null);
+    await trackMergeCompletion(roots, project, success);
+    applyStatus([conflict("/b/b.txt")], null);
+    expect(operation).not.toHaveBeenCalled();
+    expect(success).not.toHaveBeenCalled();
+
+    applyStatus([], null);
+    await vi.waitFor(() => expect(success).toHaveBeenCalledExactlyOnceWith());
+    expect(operation.mock.calls.map(([root, , op]) => [root, op])).toEqual([
+      ["/a", { op: "finishMerge", branch: "main", head: "a-before", target: "/a-source" }],
+      ["/b", { op: "finishMerge", branch: "main", head: "b-before", target: "/b-source" }],
+    ]);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Merge committed" }));
+  });
+
+  it("commits only its repository's merge while another repository still has conflicts", async () => {
+    const success = vi.fn();
+    applyStatus([conflict("/a/a.txt"), conflict("/b/b.txt")], null);
+    await trackMergeCompletion(["/a"], project, success);
+    applyStatus([conflict("/b/b.txt")], null);
+    await vi.waitFor(() => expect(success).toHaveBeenCalledExactlyOnceWith());
+    expect(operation.mock.calls.map(([root]) => root)).toEqual(["/a"]);
+    expect(useVcs.getState().operations["/b"]).toBe("merge");
+  });
+
+  it("still commits itself when the status was behind at the start", async () => {
+    const success = vi.fn();
+    applyStatus([], null);
+    refresh.mockImplementationOnce(() => applyStatus([conflict("/a/a.txt")], null));
+    await trackMergeCompletion(["/a"], project, success);
+    await vi.waitFor(() => expect(useVcs.getState().status).toHaveLength(1));
+    expect(operation).not.toHaveBeenCalled();
+    applyStatus([], null);
+    await vi.waitFor(() => expect(success).toHaveBeenCalledExactlyOnceWith());
+    expect(operation.mock.calls.map(([root]) => root)).toEqual(["/a"]);
+  });
+
+  it("does not finish an untracked external, --no-commit or --squash merge", () => {
+    applyStatus([conflict("/a/a.txt")], null);
+    applyStatus([], null);
+    expect(operation).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Merge committed" }));
   });
 });

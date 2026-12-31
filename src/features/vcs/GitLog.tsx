@@ -220,9 +220,11 @@ export function LogView() {
     const tab = s.logTabs.find((t) => t.id === (scope ?? s.shownLog));
     return tab?.kind === "history" && stripSlash(tab.target) !== tab.repo ? tab.target : null;
   });
+  // History Up to Here is a file's, whatever is at its path now.
+  const upToCommit = useGitLog((s) => !!s.logTabs.find((t) => t.id === (scope ?? s.shownLog))?.revision);
   const [filePath, setFilePath] = useState<string | null>(null);
   useEffect(() => {
-    if (!historyPath) return;
+    if (!historyPath || upToCommit) return;
     let live = true;
     void call(commands.fsEntryKind(historyPath))
       .catch(() => null)
@@ -232,7 +234,7 @@ export function LogView() {
     return () => {
       live = false;
     };
-  }, [historyPath]);
+  }, [historyPath, upToCommit]);
   const branchesLoaded = useVcs((s) => s.branchesLoaded);
   const statusLoaded = useVcs((s) => s.statusLoaded);
   const storeLoading = useVcs((s) => s.loading);
@@ -383,7 +385,7 @@ export function LogView() {
       void reloadLog({ preserve: true });
   }, [version, active, serverRefsToken]);
 
-  if (historyPath && historyPath === filePath)
+  if (historyPath && (upToCommit || historyPath === filePath))
     return (
       // Its own layout per preview location, so each keeps its sizes (IDEA: vcs.history.diff.splitter.proportion).
       <SplitGroup

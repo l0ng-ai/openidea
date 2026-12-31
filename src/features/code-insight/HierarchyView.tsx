@@ -24,6 +24,7 @@ import {
 import { isUnplaced } from "@/editor/navigation/structureNav";
 import { AtResult, currentRange, resultAt } from "@/editor/resultPositions";
 import {
+  canExportHierarchy,
   closeHierarchyTab,
   collapseAllHierarchy,
   expandAllHierarchy,
@@ -64,7 +65,7 @@ import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
 type Node = { kind: "root"; id: string } | { kind: "item"; id: string; node: HierarchyNode };
 
 /** The name a tab shows: a method hierarchy's root is `Class.method`. */
-const rootLabel = (root: HierarchyRoot) =>
+export const rootLabel = (root: HierarchyRoot) =>
   root.method ? `${root.name}.${root.method.replace(/\(.*$/, "")}` : root.name;
 
 const OPTIONS_KEY = "openidea.hierarchy.view.v1";
@@ -93,7 +94,7 @@ const byName = (a: HierarchyNode, b: HierarchyNode) =>
   names.compare(a.item.path, b.item.path);
 /** Sorted copies by loaded level: levels arriving later don't re-sort the ones already shown. */
 const sortedLevels = new WeakMap<readonly HierarchyNode[], HierarchyNode[]>();
-function sortedLevel(level: readonly HierarchyNode[]): HierarchyNode[] {
+export function sortedLevel(level: readonly HierarchyNode[]): HierarchyNode[] {
   let sorted = sortedLevels.get(level);
   if (!sorted) sortedLevels.set(level, (sorted = [...level].sort(byName)));
   return sorted;
@@ -157,6 +158,14 @@ const BUILTIN_SCOPE_OPTIONS: readonly SelectOption<HierarchyScope>[] = [
   { value: "currentFile", label: "Current File" },
 ];
 
+/** The scope's name in the toolbar's list. */
+export function hierarchyScopeLabel(scope: HierarchyScope, t: (text: string) => string): string {
+  const custom = customHierarchyScopeName(scope);
+  if (custom !== null) return custom;
+  const entry = BUILTIN_SCOPE_OPTIONS.find((opt) => opt.value === scope);
+  return entry ? t(entry.label) : "";
+}
+
 function HierarchyToolbar({
   projectRoot,
   scope,
@@ -176,6 +185,7 @@ function HierarchyToolbar({
 }) {
   const mode = useHierarchy((s) => s.mode);
   const direction = useHierarchy((s) => s.direction);
+  const canExport = useHierarchy(canExportHierarchy);
   const autoscroll = useHierarchyOptions((s) => s.autoscroll);
   const sortAlphabetically = useHierarchyOptions((s) => s.sortAlphabetically);
   const t = useTx();
@@ -254,6 +264,14 @@ function HierarchyToolbar({
           onClick={() => useHierarchyOptions.setState({ autoscroll: !autoscroll })}
         />
       </div>
+      <IconButton
+        icon="export"
+        action="hierarchy.exportToTextFile"
+        size="small"
+        iconSize={16}
+        title="Export to Text File…"
+        disabled={!canExport}
+      />
       <Select<HierarchyScope>
         variant="ghost"
         aria-label={t("Scope")}
@@ -268,7 +286,7 @@ function HierarchyToolbar({
 }
 
 /** How a class relates to the method: a subtype without its own inherits it, a supertype without one lacks it. */
-function presenceLabel(presence: MethodPresence, direction: HierarchyDirection, method: string): string {
+export function presenceLabel(presence: MethodPresence, direction: HierarchyDirection, method: string): string {
   if (presence === "defines") return tx`defines ${method}`;
   return direction === "outgoing" ? tx`inherits ${method}` : tx`doesn't declare ${method}`;
 }
@@ -290,12 +308,7 @@ export function HierarchyView() {
   const scope = useHierarchyScope(customScopes);
   const t = useTx();
   const roots = useMemo<Node[]>(() => (root ? [{ kind: "root", id: ROOT_ID }] : []), [root]);
-  const scopeLabel = useMemo(() => {
-    const custom = customHierarchyScopeName(scope);
-    if (custom !== null) return custom;
-    const entry = BUILTIN_SCOPE_OPTIONS.find((opt) => opt.value === scope);
-    return entry ? t(entry.label) : "";
-  }, [scope, t]);
+  const scopeLabel = hierarchyScopeLabel(scope, t);
 
   const sortAlphabetically = useHierarchyOptions((s) => s.sortAlphabetically);
   const currentFile = root && openedPath(root);

@@ -861,7 +861,7 @@ pub fn script_java_version(text: &str) -> Option<u32> {
         s.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
     };
     for key in ["JavaLanguageVersion.of(", "sourceCompatibility", "jvmToolchain("] {
-        if let Some(v) = text.find(key).and_then(|i| number(&text[i + key.len()..])) {
+        if let Some(v) = text.match_indices(key).find_map(|(i, _)| number(&text[i + key.len()..])) {
             return Some(v);
         }
     }
@@ -2709,6 +2709,12 @@ Pattern: clean<TaskName>: Cleans the output files of a task.
 
         let none = tempfile::tempdir().unwrap();
         assert!(load(none.path()).is_none());
+    }
+
+    #[test]
+    fn java_version_after_a_gradle_property_read() {
+        let script = "val previous = java.sourceCompatibility\njava { sourceCompatibility = JavaVersion.VERSION_17 }";
+        assert_eq!(script_java_version(script), Some(17));
     }
 
     #[test]

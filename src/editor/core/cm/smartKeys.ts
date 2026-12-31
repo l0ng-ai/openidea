@@ -132,7 +132,9 @@ function blankLineIndent(state: EditorState, line: Line): number {
 }
 
 /** Vim's Normal and Visual modes: keys there only move the caret. */
-const VIM_COMMAND_MODE = ["normal", "visual"].map((mode) => `[data-openidea-vim][data-vim-mode="${mode}"]`).join();
+export const VIM_COMMAND_MODE = ["normal", "visual"]
+  .map((mode) => `[data-openidea-vim][data-vim-mode="${mode}"]`)
+  .join();
 
 /** Indents each caret's blank line up to its proper indent; false when none is short of it. */
 const indentBlankLines: Command = (view) => {

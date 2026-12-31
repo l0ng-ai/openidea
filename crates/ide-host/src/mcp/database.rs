@@ -78,7 +78,7 @@ fn database_field(source: &DataSource) -> String {
 /// lists them: all, or those matching the Schemas tab's patterns plus the configured one.
 fn databases_in_scope(source: &DataSource, databases: ide_db::Databases) -> Vec<String> {
     let scope = &source.introspection;
-    if source.options.single_database {
+    if source.options.single_database || source.auth == ide_db::DbAuth::Pgpass {
         return vec![databases.current];
     }
     if scope.all_databases {
@@ -115,6 +115,9 @@ async fn target(call: &Call, connection_id: &str, source: &DataSource) -> IdeRes
     };
     if database.contains(':') {
         return Err(IdeError::invalid("database must be a name from list_database_schemas' `databases`"));
+    }
+    if source.auth == ide_db::DbAuth::Pgpass && database != source.database {
+        return Err(IdeError::invalid("Choose the approved PostgreSQL database"));
     }
     let databases = bounded(call, METADATA_TIMEOUT, call.project().db.databases(connection_id))
         .await
@@ -517,6 +520,7 @@ include the data source URL, host or user.",
 }
 
 async fn execute_query(call: Call) -> IdeResult<Output> {
+    call.require_trust()?;
     let connection_id = call.str("connectionId")?;
     let sql = call.str("sql")?;
     let max_rows = match call.opt_i64("maxRows")? {
@@ -819,6 +823,9 @@ mod tests {
         source.introspection.databases = vec!["svc_?_dev".into()];
         assert_eq!(databases_in_scope(&source, databases()), ["postgres", "svc_a_dev", "svc_b_dev"]);
         source.options.single_database = true;
+        assert_eq!(databases_in_scope(&source, databases()), ["postgres"]);
+        source.options.single_database = false;
+        source.auth = ide_db::DbAuth::Pgpass;
         assert_eq!(databases_in_scope(&source, databases()), ["postgres"]);
     }
 

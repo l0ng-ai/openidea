@@ -163,6 +163,8 @@ exclude = ["**/.git", "**/node_modules", "**/target", "**/dist"]
 
 文件自身的条目优先于 `.editorconfig`。文件夹的条目在 `.editorconfig` 未设置 `charset` 时生效，并优先于项目编码；最近的文件夹优先。编码未知或路径在项目之外的条目会被忽略。
 
+非 UTF-8 的 XML 文件按其 `<?xml … encoding="…"?>` 声明的编码读取和保存，除非其字节在该编码中无效；只有文件自身的条目优先于该声明。
+
 ### `[files]`
 
 | 键                       | 默认值                                        | 说明                                                                                                                                                                        |
@@ -173,7 +175,7 @@ exclude = ["**/.git", "**/node_modules", "**/target", "**/dist"]
 | `ignoredNames`           | 内置列表                                      | **忽略文件和文件夹**：在各处都隐藏的名称，例如 `.DS_Store`。                                                                                                                |
 | `customFileTypes`        | 无                                            | 在 **已识别的文件类型** 中添加的文件类型，按 id（以 `custom-` 开头）：`name`、`lineComment`、`blockCommentStart`、`blockCommentEnd`、`keywords`（最多四组）、`ignoreCase`。 |
 | `trimTrailingWhitespace` | `true`                                        | 保存时移除行尾空格。                                                                                                                                                        |
-| `ensureFinalNewline`     | `true`                                        | 保存的文件都以换行符结尾。                                                                                                                                                  |
+| `ensureFinalNewline`     | `false`                                       | 保存的文件都以换行符结尾。                                                                                                                                                  |
 | `localHistoryDays`       | `5`                                           | **本地历史记录保留时长**，按有改动的天数计算。                                                                                                                              |
 | `localHistoryMaxMb`      | `512`                                         | **每个项目的最大本地历史记录大小**，单位 MB。                                                                                                                               |
 

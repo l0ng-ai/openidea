@@ -10,8 +10,8 @@ use ide_db::split::SqlStatement;
 use ide_db::workspace::WorkspaceJoinPlan;
 use ide_db::{
     CompletionModel, ConsoleId, DataSource, Databases, DbObjectKind, DbRowEdit, DbSourceFolder, DbVisibilityChange,
-    HistoryEntry, PlanNode, QueryResult, SchemaObjects, SortKey, TableDetails, TableGrant, TableInfo, TablePage,
-    TableSize,
+    HistoryEntry, PlanNode, QueryResult, SchemaObjects, ServerObjects, SortKey, TableDetails, TableElements,
+    TableGrant, TableInfo, TablePage, TableSize,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -408,6 +408,13 @@ pub async fn db_table_details(
 }
 
 #[command(trust = trusted)]
+pub async fn db_table_elements(host: &Host, window: &str, id: String, schema: String) -> IdeResult<Vec<TableElements>> {
+    // The keys, indexes, checks and triggers of every table of `schema`.
+    let db = host.project(window)?.db.clone();
+    db.table_elements(&id, &schema).await
+}
+
+#[command(trust = trusted)]
 pub async fn db_catalog_table_details(
     host: &Host,
     window: &str,
@@ -446,6 +453,13 @@ pub async fn db_schema_objects(host: &Host, window: &str, id: String, schema: St
     // The routines and sequences of `schema` (the tree's `routines` / `sequences`).
     let db = host.project(window)?.db.clone();
     db.schema_objects(&id, &schema).await
+}
+
+#[command(trust = trusted)]
+pub async fn db_server_objects(host: &Host, window: &str, id: String) -> IdeResult<ServerObjects> {
+    // The roles, extensions and other objects of target `id` that belong to no schema.
+    let db = host.project(window)?.db.clone();
+    db.server_objects(&id).await
 }
 
 #[command(trust = trusted)]
@@ -1009,6 +1023,20 @@ pub async fn db_apply_edits(
     Ok(db.apply_edits(&id, &schema, &table, &edits).await? as f64)
 }
 
+#[command(trust = trusted)]
+pub async fn db_edit_statements(
+    host: &Host,
+    window: &str,
+    id: String,
+    schema: String,
+    table: String,
+    edits: Vec<DbRowEdit>,
+) -> IdeResult<Vec<String>> {
+    // The statements `db_apply_edits` runs for `edits`, to show them; runs none.
+    let db = host.project(window)?.db.clone();
+    db.edit_statements(&id, &schema, &table, &edits).await
+}
+
 #[command(trust = always)]
 pub async fn db_console_path(host: &Host, id: String) -> IdeResult<IpcPath> {
     // The query console file of data source `id` (`<dataDir>/consoles/db/<id>/console.sql`),
@@ -1343,6 +1371,7 @@ pub async fn server_version(host: &Host, window: &str, id: &str) -> IdeResult<u3
 ide_command::domain!(
     db:
     db_apply_edits,
+    db_edit_statements,
     db_workspace_join,
     db_completion,
     db_connect,
@@ -1386,6 +1415,7 @@ ide_command::domain!(
     db_saved_catalog,
     db_schema_objects,
     db_schemas,
+    db_server_objects,
     db_session_context,
     db_set_manual_commit,
     db_set_console_manual_commit,
@@ -1396,6 +1426,7 @@ ide_command::domain!(
     db_sources,
     db_statements,
     db_table_details,
+    db_table_elements,
     db_table_grants,
     db_table_page,
     db_table_sizes,

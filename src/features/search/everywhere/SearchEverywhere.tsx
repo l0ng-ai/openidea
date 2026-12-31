@@ -1,4 +1,5 @@
 import { writeClipboardText } from "@/platform/clipboard";
+import { fileTypeDetector } from "@/platform/fileTypes";
 import {
   onSearchCategoriesChanged,
   onEndpointsChanged,
@@ -63,7 +64,7 @@ import { setTextSearchOption, useFindPopup } from "../find/store";
 import { CodePreview, type PreviewHighlight } from "../find/parts";
 import { SeController, type SeSnapshot } from "./controller";
 import { ipcDeps, loadLanguages } from "./deps";
-import { fileTypeDetector, filterActive, isFilterTab, resolveFilter } from "./filters";
+import { filterActive, isFilterTab, resolveFilter } from "./filters";
 import { FilterPopup } from "./FilterPopup";
 import {
   MORE_STEP_ALL,

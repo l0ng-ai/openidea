@@ -32,6 +32,9 @@ import {
 import { EditorSlot, type SlotHost } from "./slot";
 import { utf8Length } from "../sync/DocSync";
 import { formatOptionsOf } from "@/editor/lsp/format";
+import { diagnosticsFor } from "@/editor/lsp/diagnostics";
+import { lspDoc } from "@/editor/lsp/lsp";
+import { stringConcatenationExtension } from "@/editor/lsp/semantic/javascript/stringConcatenation";
 import { convertIndentsToSpacesSpec, convertIndentsToTabsSpec } from "../cm/lines";
 
 const host: SlotHost = {
@@ -64,7 +67,8 @@ function deferred() {
   return { promise, resolve };
 }
 
-function setup(files: Record<string, string>, settings = {}) {
+function setup(files: Record<string, string>, given = {}) {
+  const settings = { files: { ensureFinalNewline: true }, ...given };
   _resetLanguages();
   const backend: MemoryBackend = createMemoryBackend(files);
   const scheduled: Array<() => void> = [];
@@ -1003,6 +1007,103 @@ describe("DocumentManager + slots", () => {
     }
   });
 
+  describe("a file that becomes a library source while it is open", () => {
+    const file = "/p/gen/a.ts";
+    const exclude = (manager: DocumentManager, excluded: string[]) => {
+      useProject.setState({ settings: { projectStructure: { excluded } } as never });
+      manager.applySettings();
+    };
+    beforeEach(() => {
+      useProject.setState({ project: { root: "/p" } as never, settings: null });
+      useProjectRoots.setState({ root: "/p", detected: [], linkedModules: [], librariesListed: true });
+    });
+    afterEach(() => {
+      useProjectRoots.setState({ root: null, detected: [], linkedModules: [], librariesListed: false });
+      useProject.setState({ project: null, settings: null });
+    });
+
+    it("loses its inspection problems when its folder is marked as Excluded, and has them again after", async () => {
+      const remove = registerEditorContribution({
+        id: "test.inspection",
+        extensions: (ctx) => [lspDoc.of(ctx), stringConcatenationExtension()],
+      });
+      const { manager } = setup({ [file]: 'const s = "a" + b;\n' });
+      const slot = new EditorSlot(await manager.acquire(file), "t1", host);
+      const problems = () => diagnosticsFor(file).length;
+      try {
+        slot.mount(document.body);
+        await vi.waitFor(() => expect(problems()).toBe(1), 5000);
+        exclude(manager, ["gen"]);
+        await vi.waitFor(() => expect(problems()).toBe(0), 5000);
+        exclude(manager, []);
+        await vi.waitFor(() => expect(problems()).toBe(1), 5000);
+      } finally {
+        slot.dispose();
+        remove();
+      }
+    });
+
+    it("configures only its own editors, once per change", async () => {
+      const { manager } = setup({ [file]: "let a;", "/p/src/b.ts": "let b;" });
+      const slot = new EditorSlot(await manager.acquire(file), "t1", host);
+      const other = new EditorSlot(await manager.acquire("/p/src/b.ts"), "t2", host);
+      const sync = vi.spyOn(slot, "syncContributions");
+      const untouched = vi.spyOn(other, "syncContributions");
+      exclude(manager, []);
+      expect(sync).not.toHaveBeenCalled();
+      exclude(manager, ["gen"]);
+      exclude(manager, ["gen", "out"]);
+      expect(sync).toHaveBeenCalledExactlyOnceWith(true);
+      exclude(manager, ["gen/other"]);
+      expect(sync).toHaveBeenCalledTimes(2);
+      expect(untouched).not.toHaveBeenCalled();
+      slot.dispose();
+      other.dispose();
+    });
+
+    it("follows library roots and detected folders that arrive after it opened, and stays editable", async () => {
+      const { manager } = setup({ [file]: "let a;" });
+      const model = await manager.acquire(file);
+      const slot = new EditorSlot(model, "t1", host);
+      const sync = vi.spyOn(slot, "syncContributions");
+      const dispose = setLibraryRoots("test", ["/p/gen"]);
+      expect(sync).toHaveBeenCalledTimes(1);
+      dispose();
+      expect(sync).toHaveBeenCalledTimes(2);
+      useProjectRoots.setState({ detected: [{ path: "gen", kind: "excluded", detectedFrom: "/p/pom.xml" }] });
+      expect(sync).toHaveBeenCalledTimes(3);
+      expect(model.getMeta().readOnly).toBe(false);
+      slot.dispose();
+    });
+
+    it("is not configured anew when another project opens in the window", async () => {
+      const { manager } = setup({ [file]: "let a;" });
+      const slot = new EditorSlot(await manager.acquire(file), "t1", host);
+      const sync = vi.spyOn(slot, "syncContributions");
+      useProject.setState({ project: { root: "/q" } as never, settings: {} as never });
+      manager.applySettings();
+      useProjectRoots.setState({ root: "/q" });
+      expect(sync).not.toHaveBeenCalled();
+      slot.dispose();
+    });
+
+    it("leaves a linked module's file alone while the libraries are listed again", async () => {
+      const linked = "/linked/src/Direct.java";
+      const { manager } = setup({ [linked]: "class Direct {}" });
+      useProjectRoots.setState({
+        linkedModules: ["/linked"],
+        detected: [{ path: "linked", kind: "source", detectedFrom: "/linked/pom.xml" }],
+      });
+      const slot = new EditorSlot(await manager.acquire(linked), "t1", host);
+      const sync = vi.spyOn(slot, "syncContributions");
+      useProjectRoots.setState({ librariesListed: false });
+      exclude(manager, ["out"]);
+      useProjectRoots.setState({ librariesListed: true });
+      expect(sync).not.toHaveBeenCalled();
+      slot.dispose();
+    });
+  });
+
   describe("a library source whose module is linked to the project", () => {
     const path = "/linked/src/Foo.java";
     const link = (linkedModules: string[], librariesListed = true) =>
@@ -1665,6 +1766,21 @@ describe("save cleanup", () => {
     ]);
   });
 
+  it("leaves a missing final line break alone unless it is asked for (#13634)", async () => {
+    const { backend, manager } = setup({ "/p/a.yml": "a: 1\nb: 2" }, { files: {} });
+    let slot: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.yml");
+      slot = new EditorSlot(model, "t1", host);
+      slot.dispatchLocal({ changes: { from: 4, insert: "0" }, userEvent: "input.type" });
+      await model.save("explicit");
+      expect(backend.files.get("/p/a.yml")).toBe("a: 10\nb: 2");
+    } finally {
+      slot?.dispose();
+      manager.stop();
+    }
+  });
+
   it("undoes the added final line break together with the edit before it (#14221)", async () => {
     const { backend, manager } = setup({ "/p/a.txt": "a\nb\n" });
     const parent = document.createElement("div");
@@ -1686,6 +1802,63 @@ describe("save cleanup", () => {
 
       expect(redo(view)).toBe(true);
       expect(view.state.doc.toString()).toBe("a\nb\nENDPROBE\n");
+    } finally {
+      slot?.dispose();
+      manager.stop();
+    }
+  });
+
+  it("keeps the original end of a file without a final line break when a saved edit is undone (#15223)", async () => {
+    const path = "/p/a.txt";
+    const { backend, manager } = setup({ [path]: "a\nb" });
+    const parent = document.createElement("div");
+    let slot: EditorSlot | undefined;
+    const saved: string[] = [];
+    const off = onEditorEvent((e) => {
+      if (e.type === "docSaved" && e.path === path) saved.push(e.path);
+    });
+    try {
+      const model = await manager.acquire(path);
+      slot = new EditorSlot(model, "t1", host);
+      const view = slot.mount(parent);
+      view.dispatch({ changes: { from: 3, insert: "X" }, selection: { anchor: 4 }, userEvent: "input.type" });
+      await model.save("explicit");
+      expect(backend.files.get(path)).toBe("a\nbX\n");
+
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb");
+      await model.save("auto");
+      expect(backend.files.get(path)).toBe("a\nb");
+      expect(model.getMeta().dirty).toBe(false);
+      expect(useDocMeta.getState()[path]?.dirty).toBe(false);
+      // The VCS store refreshes the saved path from this event.
+      expect(saved).toEqual([path, path]);
+    } finally {
+      off();
+      slot?.dispose();
+      manager.stop();
+    }
+  });
+
+  it("does not strip trailing spaces again after undoing the saved edit that touched them (#15223)", async () => {
+    const { backend, manager } = setup({ "/p/a.txt": "a   \nb\n" });
+    const parent = document.createElement("div");
+    let slot: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.txt");
+      slot = new EditorSlot(model, "t1", host);
+      const view = slot.mount(parent);
+      view.dispatch({ changes: { from: 1, insert: "x" }, selection: { anchor: 6 }, userEvent: "input.type" });
+      await model.save("explicit");
+      expect(backend.files.get("/p/a.txt")).toBe("ax\nb\n");
+
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a   \nb\n");
+      // Caret off line 1, so its trailing spaces are not protected from trimming.
+      view.dispatch({ selection: { anchor: 6 } });
+      await model.save("auto");
+      expect(backend.files.get("/p/a.txt")).toBe("a   \nb\n");
+      expect(model.getMeta().dirty).toBe(false);
     } finally {
       slot?.dispose();
       manager.stop();

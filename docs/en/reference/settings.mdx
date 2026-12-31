@@ -163,6 +163,8 @@ Sub-tables such as `[editor.general]`, `[editor.appearance]`, `[editor.completio
 
 A file's own entry wins over `.editorconfig`. A folder's entry applies where `.editorconfig` sets no `charset`, and wins over the project encoding; the nearest folder wins. An entry with an unknown encoding or a path outside the project is ignored.
 
+An XML file that is not UTF-8 is read and saved in the encoding its `<?xml … encoding="…"?>` declaration names, unless its bytes are not valid there; only the file's own entry wins over that.
+
 ### `[files]`
 
 | Key                      | Default                                       | Description                                                                                                                                                                                   |
@@ -173,7 +175,7 @@ A file's own entry wins over `.editorconfig`. A folder's entry applies where `.e
 | `ignoredNames`           | a built-in list                               | **Ignore files and folders**: names hidden everywhere, such as `.DS_Store`.                                                                                                                   |
 | `customFileTypes`        | none                                          | File types you added in **Recognized File Types**, by id (starts with `custom-`): `name`, `lineComment`, `blockCommentStart`, `blockCommentEnd`, `keywords` (up to four lists), `ignoreCase`. |
 | `trimTrailingWhitespace` | `true`                                        | Remove trailing spaces on save.                                                                                                                                                               |
-| `ensureFinalNewline`     | `true`                                        | End every saved file with a line break.                                                                                                                                                       |
+| `ensureFinalNewline`     | `false`                                       | End every saved file with a line break.                                                                                                                                                       |
 | `localHistoryDays`       | `5`                                           | **Keep local history for** this many days with changes.                                                                                                                                       |
 | `localHistoryMaxMb`      | `512`                                         | **Maximum local history size per project**, in MB.                                                                                                                                            |
 

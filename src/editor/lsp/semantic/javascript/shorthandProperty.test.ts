@@ -244,6 +244,35 @@ describe("neither action", () => {
   });
 });
 
+describe("the braces of a JSX tag with type arguments", () => {
+  it.each([
+    "x = <T<A> a={¦a} />;",
+    "x = <T<A> a={a} b={¦b} />;",
+    "x = <T<A> a={¦a} b={b}>{c}</T>;",
+    "x = <T<A> a={a}>{¦c}</T>;",
+    "x = <T<A> a={a}>{¦b}{c}</T>;",
+    "x = <T<A> a={a}>{b} {¦c}</T>;",
+    "x = <T<A>>{¦b}</T>;",
+    "x = <T.U<A, B>\n  a={(b) => b}\n  c-d={¦d}\n/>;",
+    "function f() {\n  return (\n    <T<A>\n      a={false}\n      b={¦b}\n    />\n  );\n}\nconst c = <div />;",
+    'x = (\n  <T<A | "b">\n    a={f("c")}\n    d={¦d}\n    e={g === "h" ? 1 : 2}\n  />\n);',
+  ])("are not an object in %s", (code) => {
+    expect(run(EXPAND, code)).toBeNull();
+  });
+
+  it("are told from an object that is assigned", () => {
+    expect(run(EXPAND, "x = {¦a};")).toBe("x = {a: a};");
+    expect(run(EXPAND, "a.b={¦c};")).toBe("a.b={c: c};");
+    expect(run(EXPAND, "const x={¦a};")).toBe("const x={a: a};");
+    expect(run(EXPAND, "x={¦a};")).toBe("x={a: a};");
+    expect(run(EXPAND, "let b: A<B<C>>; x={¦a};")).toBe("let b: A<B<C>>; x={a: a};");
+    expect(run(EXPAND, "x = <T<A> />;\nf = () => ({¦a});")).toBe("x = <T<A> />;\nf = () => ({a: a});");
+    expect(run(EXPAND, "f(x={¦a});")).toBe("f(x={a: a});");
+    expect(run(REPLACE, "x={¦a: a};")).toBe("x={a};");
+    expect(run(EXPAND, "x = <T a={{¦b}} />;")).toBe("x = <T a={{b: b}} />;");
+  });
+});
+
 describe("shorthandProperties", () => {
   it("finds longhand and shorthand properties with their edits", () => {
     const doc = "const o = {foo: foo, bar};\nconst {baz: baz = 1} = o;";

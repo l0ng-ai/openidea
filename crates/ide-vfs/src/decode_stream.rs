@@ -3,6 +3,7 @@
 
 use crate::encoding::{SNIFF_LEN, sniff_utf16};
 use encoding_rs::{Decoder, Encoding, UTF_8, UTF_16BE, UTF_16LE};
+use ide_core::xml_encoding::declared_encoding;
 use std::io::{self, Read};
 
 /// Raw bytes read per step; a step holds this plus its UTF-8 expansion (at most 3x).
@@ -20,8 +21,8 @@ pub struct DecodedReader<R> {
     done: bool,
 }
 
-/// Decodes the file `open` reads like [`decode_text`](crate::decode_text) does (BOM, UTF-8 and
-/// UTF-16 as detected, other text as `fallback` or else the detected encoding) without holding
+/// Decodes the file `open` reads like [`decode_text`](crate::decode_text) does (BOM, UTF-8,
+/// UTF-16 and an XML declaration as detected, other text as `fallback` or else the detected encoding) without holding
 /// it: `None` for binary content, else a reader of the text as UTF-8.
 ///
 /// Deciding the encoding of text that is neither BOM-marked nor UTF-8 needs a pass over the whole
@@ -38,11 +39,11 @@ fn decode_stream_in<R: Read>(
     fallback: Option<&str>,
     chunk: usize,
 ) -> io::Result<Option<DecodedReader<R>>> {
-    let Some((detected, bom_len, has_bom)) = detect(&mut open, chunk)? else { return Ok(None) };
+    let Some((detected, bom_len, certain)) = detect(&mut open, chunk)? else { return Ok(None) };
     let fallback = fallback.and_then(|label| Encoding::for_label(label.trim().as_bytes()));
     let encoding = match fallback {
         Some(enc)
-            if !has_bom && enc != detected && detected != UTF_8 && detected != UTF_16LE && detected != UTF_16BE =>
+            if !certain && enc != detected && detected != UTF_8 && detected != UTF_16LE && detected != UTF_16BE =>
         {
             enc
         }
@@ -56,7 +57,7 @@ fn decode_stream_in<R: Read>(
 }
 
 /// The encoding [`decode`](crate::encoding::decode) finds for the file, its BOM length and
-/// whether it has a BOM; `None` for binary content.
+/// whether a BOM or an XML declaration names it; `None` for binary content.
 fn detect<R: Read>(
     open: &mut impl FnMut() -> io::Result<R>,
     chunk: usize,
@@ -73,8 +74,16 @@ fn detect<R: Read>(
     }
     let mut detector = chardetng::EncodingDetector::new();
     let mut utf8 = Utf8Check::default();
-    detector.feed(&head, false);
-    utf8.feed(&head);
+    let declared = declared_encoding(&head);
+    let mut in_declared = declared.map(DecodeCheck::new);
+    let mut feed = |bytes: &[u8]| {
+        detector.feed(bytes, false);
+        utf8.feed(bytes);
+        if let Some(check) = &mut in_declared {
+            check.feed(bytes, false);
+        }
+    };
+    feed(&head);
     if n == SNIFF_LEN {
         let mut buf = vec![0; chunk];
         loop {
@@ -82,13 +91,18 @@ fn detect<R: Read>(
             if n == 0 {
                 break;
             }
-            detector.feed(&buf[..n], false);
-            utf8.feed(&buf[..n]);
+            feed(&buf[..n]);
         }
     }
     detector.feed(&[], true);
-    let encoding = if utf8.is_valid() { UTF_8 } else { detector.guess(None, true) };
-    Ok(Some((encoding, 0, false)))
+    let encoding = if utf8.is_valid() {
+        UTF_8
+    } else if let Some(enc) = declared.filter(|_| in_declared.is_some_and(DecodeCheck::finish)) {
+        enc
+    } else {
+        detector.guess(None, true)
+    };
+    Ok(Some((encoding, 0, declared == Some(encoding))))
 }
 
 /// Reads until `buf` is full or the reader ends.
@@ -150,6 +164,36 @@ impl Utf8Check {
     /// Whether everything fed so far was UTF-8 (a truncated final character is not).
     fn is_valid(&self) -> bool {
         !self.invalid && self.tail.is_empty()
+    }
+}
+
+/// Checks that bytes fed in pieces are all characters of one encoding.
+struct DecodeCheck {
+    decoder: Decoder,
+    out: Vec<u8>,
+    invalid: bool,
+}
+
+impl DecodeCheck {
+    fn new(encoding: &'static Encoding) -> Self {
+        Self { decoder: encoding.new_decoder_without_bom_handling(), out: Vec::new(), invalid: false }
+    }
+
+    fn feed(&mut self, bytes: &[u8], last: bool) {
+        if self.invalid {
+            return;
+        }
+        let needed = self.decoder.max_utf8_buffer_length(bytes.len()).unwrap_or(bytes.len() * 3 + 16);
+        if self.out.len() < needed {
+            self.out.resize(needed, 0);
+        }
+        self.invalid = self.decoder.decode_to_utf8(bytes, &mut self.out, last).3;
+    }
+
+    /// Ends the input: whether all of it was valid; a truncated final character is not.
+    fn finish(mut self) -> bool {
+        self.feed(&[], true);
+        !self.invalid
     }
 }
 
@@ -290,6 +334,14 @@ mod tests {
         let gbk = encoding_rs::GBK.encode(&chinese).0.into_owned();
         let head = "plain ascii line\n".repeat(1500);
         inputs.push(("gbk after a long ascii head".to_string(), [head.as_bytes(), &gbk].concat()));
+        let xml = |label: &str| format!("<?xml version=\"1.0\" encoding=\"{label}\"?>\n<a>");
+        let short = encoding_rs::GBK.encode("\u{8ba2}\u{5355}</a>").0.into_owned();
+        inputs.push(("xml declared gbk".to_string(), [xml("GBK").as_bytes(), &short].concat()));
+        inputs.push(("long xml declared gbk".to_string(), [xml("GBK").as_bytes(), head.as_bytes(), &short].concat()));
+        inputs.push(("xml declared gbk, cut".to_string(), [xml("GBK").as_bytes(), &gbk[..gbk.len() - 2]].concat()));
+        inputs.push(("xml declared utf-8, is gbk".to_string(), [xml("UTF-8").as_bytes(), &gbk].concat()));
+        inputs.push(("xml declared gbk, is utf-8".to_string(), [xml("GBK").as_bytes(), chinese.as_bytes()].concat()));
+        inputs.push(("xml declared gbk, is not".to_string(), [xml("GBK").as_bytes(), b"caf\xe9 \xff</a>"].concat()));
         // Characters at every alignment against the sniffing head and the chunks.
         for pad in 0..5 {
             let mut bytes = "x".repeat(SNIFF_LEN - 3 + pad).into_bytes();

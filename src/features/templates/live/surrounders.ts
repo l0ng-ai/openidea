@@ -5,6 +5,7 @@
  * expression surrounders wrap a selection within a line.
  */
 import { TS_LANGS } from "./builtins";
+import type { JsonSurroundTarget } from "./jsonSurround";
 import type { LiveTemplate, TemplateVariable } from "./model";
 
 export interface Surrounder {
@@ -253,6 +254,24 @@ const templateTags = set("template", [
   },
   { description: "{{ }}", body: "{{ $SELECTION$ }}$END$", kind: "expression" },
 ]);
+
+const property = [v("NAME", '"property"')];
+const [jsonValueObject, jsonPropertiesObject, jsonArray, jsonQuotes] = set("json", [
+  { description: "Object Literal", body: '{\n\t"$NAME$": $SELECTION$\n}$END$', variables: property },
+  { description: "Object Literal", body: '"$NAME$": {\n\t$SELECTION$\n}$END$', variables: property },
+  { description: "Array Literal", body: "[\n\t$SELECTION$\n]$END$" },
+  { description: "Quotes", body: "$SELECTION$$END$" },
+]) as [Surrounder, Surrounder, Surrounder, Surrounder];
+
+/** IDEA's JSON surrounders for what is selected. */
+export function jsonSurrounders(kind: JsonSurroundTarget["kind"]): Surrounder[] {
+  if (kind === "properties") return [jsonPropertiesObject];
+  return kind === "value" ? [jsonValueObject, jsonArray, jsonQuotes] : [jsonArray, jsonQuotes];
+}
+
+/** The text a surrounder puts in place of `$SELECTION$`: JSON's Quotes makes a string of it. */
+export const surroundedText = (s: Pick<Surrounder, "id">, selection: string) =>
+  s.id === jsonQuotes.id ? JSON.stringify(selection) : selection;
 
 const BY_LANGUAGE: Record<string, readonly Surrounder[]> = {
   java,

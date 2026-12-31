@@ -38,6 +38,7 @@ import {
   diffEditSideExtensions,
   diffSideExtensions,
   embeddedEditorExtensions,
+  revealDiffPosition,
   revisionSideExtensions,
   type DocumentAttachment,
   type WorkingCopyTarget,
@@ -89,6 +90,7 @@ import {
 } from "./cm";
 import { collapsedDiffLines } from "./collapsedDiffLines";
 import {
+  appendChunk,
   applyChunk,
   arrowControls,
   chunkAt,
@@ -109,6 +111,7 @@ import {
   loadDiffOptions,
   saveDiffOptions,
   getDiffInsights,
+  isAppendable,
   transferChunk,
   type DiffMode,
   type DiffViewOptions,
@@ -481,6 +484,8 @@ export interface DiffBlockHandle {
   hasFocus(): boolean;
   isReady(): boolean;
   chunkCount(): number;
+  /** The text on the right as shown now: `null` when there is none to show, `undefined` while it loads. */
+  text(): string | null | undefined;
 }
 
 export interface DiffEditorProps {
@@ -1171,7 +1176,7 @@ function TwoPaneDiff({
           return false;
         },
       });
-    const collapseUnchanged = opts.collapse ? { margin: 3, minSize: 6 } : undefined;
+    const collapseUnchanged = opts.collapse ? { margin: 4, minSize: 6 } : undefined;
     const diffConfig = ideaDiffConfig(opts.ignore, opts.highlight);
     // One side alone has no words to compare: IDEA tints its lines, without fragments.
     const highlightChanges = opts.highlight !== "lines" && opts.highlight !== "none" && !single;
@@ -1194,6 +1199,7 @@ function TwoPaneDiff({
         path: att?.path ?? path,
         fontZoom: currentDiffSurfaceFontZoom(fontZoomKey),
       }),
+      revealDiffPosition.of(revealPos),
       collapseUnchanged ? collapsedDiffLines() : [],
       changedRanges,
       wrapSlot.of(codeSoftWraps(softWrapRef.current, softWrapIndentRef.current)),
@@ -1279,11 +1285,11 @@ function TwoPaneDiff({
         : [];
     if (viewMode === "split") {
       let merge: MergeView | null = null;
-      const apply = (i: number, source: Side) => {
+      const apply = (i: number, source: Side, append = false) => {
         const chunk = merge?.chunks[i];
         if (!merge || !chunk) return;
         if (indexSide) applyIndexChange(chunk, source);
-        else applyChunk(merge, i, source);
+        else if (!append || !appendChunk(merge, i, source)) applyChunk(merge, i, source);
       };
       // Every split diff but a fitted block scrolls its panes themselves: a content-tall
       // pane would render its horizontal scrollbar at the content's end, out of reach
@@ -1300,10 +1306,16 @@ function TwoPaneDiff({
           ? hunkButtons(source, (chunk) => ({
               label: source === "b" ? APPLY_LEFT : canReplaceA ? APPLY_RIGHT : "Revert Change",
               icon: source === "a" ? "diff-arrow-right" : "diff-arrow-left",
-              run: () => {
+              run: (append) => {
                 const index = merge?.chunks.indexOf(chunk) ?? -1;
-                if (index >= 0) apply(index, source);
+                if (index >= 0) apply(index, source, append);
               },
+              appendIcon:
+                indexSide || !isAppendable(chunk)
+                  ? undefined
+                  : source === "a"
+                    ? "diff-arrow-right-down"
+                    : "diff-arrow-left-down",
             }))
           : [];
       // IDEA's colouring: lines by chunk type, carried into the gutters, and typed word highlights.
@@ -1357,7 +1369,7 @@ function TwoPaneDiff({
         revertControls: panes ? undefined : canRevert ? "a-to-b" : canReplaceA ? "b-to-a" : undefined,
         renderRevertControl:
           !panes && (canReplaceA || canRevert)
-            ? arrowControls(() => merge, { toA: canReplaceA, toB: canRevert }, apply)
+            ? arrowControls(() => merge, { toA: canReplaceA, toB: canRevert, appends: !indexSide }, apply)
             : undefined,
         // Words are highlighted by type (`diffWords`), and gutters tinted instead of a change bar.
         highlightChanges: false,
@@ -1708,6 +1720,8 @@ function TwoPaneDiff({
   const stopJump = useRef(() => {});
   const readyRef = useRef(false);
   readyRef.current = (ready && !binary && !error && !!viewsRef.current) || !!binary || !!error;
+  const shownTextRef = useRef<DiffBlockHandle["text"]>(() => undefined);
+  shownTextRef.current = () => (binary || error ? null : ready ? viewsRef.current?.b.state.doc.toString() : undefined);
 
   useEffect(() => {
     if (binary || error) onChunksChangeRef.current?.([], true, true);
@@ -1883,6 +1897,7 @@ function TwoPaneDiff({
     hasFocus: () => !!viewsRef.current && (viewsRef.current.b.hasFocus || !!viewsRef.current.a?.hasFocus),
     isReady: () => readyRef.current,
     chunkCount: () => (viewsRef.current ? (getChunks(viewsRef.current.b.state)?.chunks.length ?? 0) : 0),
+    text: () => shownTextRef.current(),
   });
   blockHandleRef.current.step = stepBlock;
   blockHandleRef.current.jumpToChunk = jumpToChunk;
@@ -2315,7 +2330,7 @@ function TwoPaneDiff({
             {
               id: "openDiffWindow",
               label: "Show Diff in Separate Window",
-              icon: "external-link",
+              icon: "move-to-window",
               run: () => {
                 void Promise.resolve(indexDoc?.save())
                   .then(() => executeAction("vcs.showDiffInNewWindow", deletedOneSided ? input_ : data))

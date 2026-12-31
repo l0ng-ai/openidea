@@ -119,22 +119,26 @@ pub(crate) async fn resolve_launch(
     progress("Resolving the module");
     let project = host.project(window)?;
     let module = ide_core::project_roots::resolve(&project.root, &module);
-    let scope = std::sync::Arc::new({
+    let (scope, mut model) = {
         let (project, module) = (project.clone(), module.clone());
-        tokio::task::spawn_blocking(move || workspace::scope_for(&project, &module))
+        tokio::task::spawn_blocking(move || super::build::workspace_links::scope_and_model(&project, &module, gradle))
             .await
             .map_err(|e| IdeError::internal(e.to_string()))??
-    });
+    };
+    let scope = std::sync::Arc::new(scope);
+    if gradle {
+        model.maven = None;
+    }
     if !project.lsp.java_served_by_jdtls(&module) {
         return resolve_launch_without_jdtls(
             host,
             &project,
             module,
             scope,
+            model,
             test,
             policy,
             include_provided,
-            gradle,
             cancel,
             events,
         )
@@ -153,7 +157,6 @@ pub(crate) async fn resolve_launch(
         tokio::task::spawn_blocking(move || {
             launches.snapshots.lock().initialize();
             let root = &scope.root;
-            let model = load_launch_model(&scope, gradle);
             let non_java = build && compile::launch_has_non_java_sources(root, &model, &module, test);
             let is_maven = is_maven_module(root, &model, &module);
             let served = served_by_service(root, &model, &scope.settings, &module);
@@ -173,10 +176,10 @@ pub(crate) async fn resolve_launch(
             &project,
             module,
             scope,
+            std::sync::Arc::unwrap_or_clone(model),
             test,
             policy,
             include_provided,
-            gradle,
             cancel,
             events,
         )
@@ -651,10 +654,10 @@ async fn resolve_launch_without_jdtls(
     project: &std::sync::Arc<crate::Project>,
     module: PathBuf,
     scope: std::sync::Arc<workspace::Scope>,
+    mut model: BuildModel,
     test: bool,
     policy: BuildPolicy,
     include_provided: bool,
-    gradle: bool,
     cancel: &CancellationToken,
     events: Option<LaunchEvents>,
 ) -> IdeResult<JavaLaunchInfo> {
@@ -666,7 +669,6 @@ async fn resolve_launch_without_jdtls(
         let structure_project = project.clone();
         let config = host.config_dir.clone();
         tokio::task::spawn_blocking(move || {
-            let mut model = load_launch_model(&scope, gradle);
             let aggregator = is_maven_aggregator(&scope.root, &model, &module);
             let on_event = |event: BuildEvent| {
                 if let Some(events) = &events {
@@ -2734,6 +2736,9 @@ pub async fn java_library_constants(
                     None => std::fs::read(path.join(&entry)).ok(),
                 };
                 let Some(bytes) = bytes else { continue };
+                if let Some(decl) = ide_build::jbuild::annotation_decl(&bytes) {
+                    return Ok(Some(annotation_source(&decl)));
+                }
                 let Some(constants) = ide_build::jbuild::constant_fields(&bytes) else { continue };
                 return Ok(Some(constants_source(&class, &constants)));
             }
@@ -2855,6 +2860,55 @@ fn constants_source(class: &str, constants: &[(String, ide_build::jbuild::Consta
     }
     out.push_str("}\n");
     out
+}
+
+/// `decl` as Java source of the annotation declaration (`@RequestMapping @interface OpenApi { … }`).
+fn annotation_source(decl: &ide_build::jbuild::AnnotationDecl) -> String {
+    let (package, name) = decl.name.rsplit_once('.').unwrap_or(("", &decl.name));
+    let mut out = if package.is_empty() { String::new() } else { format!("package {package};\n") };
+    for meta in &decl.annotations {
+        out.push_str(&format!("@{}\n", annotation_use_source(meta)));
+    }
+    out.push_str(&format!("public @interface {name} {{\n"));
+    for member in &decl.members {
+        for ann in &member.annotations {
+            out.push_str(&format!("  @{}\n", annotation_use_source(ann)));
+        }
+        out.push_str(&format!("  {} {}()", member.ty, member.name));
+        if let Some(default) = &member.default {
+            out.push_str(&format!(" default {}", element_value_source(default)));
+        }
+        out.push_str(";\n");
+    }
+    out.push_str("}\n");
+    out
+}
+
+fn annotation_use_source(ann: &ide_build::jbuild::AnnotationUse) -> String {
+    if ann.values.is_empty() {
+        return ann.ty.clone();
+    }
+    let values: Vec<String> =
+        ann.values.iter().map(|(name, value)| format!("{name} = {}", element_value_source(value))).collect();
+    format!("{}({})", ann.ty, values.join(", "))
+}
+
+fn element_value_source(value: &ide_build::jbuild::ElementValue) -> String {
+    use ide_build::jbuild::ElementValue as V;
+    match value {
+        V::String(s) => java_string_literal(s),
+        V::Integer(n) => n.to_string(),
+        V::Float(f) => format!("{f:?}"),
+        V::Boolean(b) => b.to_string(),
+        V::Char(c) => format!("'{}'", c.escape_default()),
+        V::Enum { ty, name } => format!("{ty}.{name}"),
+        V::Class(ty) => format!("{ty}.class"),
+        V::Annotation(a) => annotation_use_source(a),
+        V::Array(items) => {
+            let items: Vec<String> = items.iter().map(element_value_source).collect();
+            format!("{{{}}}", items.join(", "))
+        }
+    }
 }
 
 fn java_string_literal(s: &str) -> String {

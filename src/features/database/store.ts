@@ -28,11 +28,13 @@ import {
   type DbObjectKind,
   type DbPlanNode,
   type DbSchemaObjects,
+  type DbServerObjects,
   type DbSkippedSource,
   type DbSourceFolder,
   type DbQueryResult,
   type DbStatementOutcome,
   type DbTableDetails,
+  type DbTableElements,
   type DbTableInfo,
   type DbTableKind,
   type DbTableSize,
@@ -77,7 +79,17 @@ import {
   splitTarget,
   targetOf,
 } from "./model";
-import { isTable, nodeTarget, objectOf, TABLE_KIND_SQL, tableFolder, type DbNode } from "./nodes";
+import {
+  isTable,
+  nodeTarget,
+  objectOf,
+  OBJECT_KINDS,
+  TABLE_KIND_SQL,
+  tableFolder,
+  tableOf,
+  type DbNode,
+  type ObjectKind,
+} from "./nodes";
 import { partitionAncestors } from "./partitions";
 import { MANAGED_CONSOLE_PATH, SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, type TableRef } from "./tableInput";
@@ -86,7 +98,6 @@ import type { ExportData, ExportFormat } from "./export";
 import { canDrop, runsSql, type DbObjectRef } from "./objects";
 import type { SqlCatalog } from "./sql/complete";
 import { nameMatcher, sqlDriverOf, type SqlDriver } from "./sql/dialect";
-import { formatted } from "./sql/format";
 import { lex, type Token } from "./sql/lexer";
 import { bindParams, findParams, unbindRange } from "./sql/params";
 import { unsafeStatement, type UnsafeStatement } from "./sql/unsafe";
@@ -105,6 +116,34 @@ export const DB_TOOL_WINDOW = "database";
 const BINDINGS_KEY = "openidea.database.consoles";
 const CONSOLE_SCHEMAS_KEY = "openidea.database.consoleSchemas";
 const VIEW_OPTIONS_KEY = "openidea.database.viewOptions";
+/** The Database tree's view options (IntelliJ's View Options) with their defaults. */
+const VIEW_OPTIONS = {
+  groupNamespaces: false,
+  groupServerObjects: true,
+  groupSchemaObjects: true,
+  groupObjectElements: true,
+  groupByPrefix: false,
+  separateProceduresAndFunctions: false,
+  elementsUnderSchema: false,
+  naturalOrder: true,
+  sortSources: true,
+  showAllNamespaces: false,
+  showEmptyGroups: false,
+  showSingleLevels: true,
+  showGenerated: true,
+  showVirtualObjects: true,
+  showQueryFiles: true,
+  showTableComments: true,
+  showTableSizes: false,
+  commentsInsteadOfDetails: false,
+  showRefreshTime: false,
+  boldSources: false,
+};
+export type DbViewOption = keyof typeof VIEW_OPTIONS;
+interface ViewOptions extends Record<DbViewOption, boolean> {
+  /** *Filter*: the kinds of schema objects that are not listed. */
+  hiddenKinds: readonly ObjectKind[];
+}
 const MAX_TABS = 12;
 const RESULT_DELIVERY_TIMEOUT_MS = 15_000;
 /**
@@ -268,6 +307,12 @@ const MAX_OUTPUT = 2000;
 /** Load state of a tree level. */
 export type Loaded<T> = { status: "loading" } | { status: "error"; message: string } | { status: "ok"; value: T };
 
+/** A schema of a data source, as Compare Structure picks it: `schema` is empty until one is chosen. */
+export interface SchemaSide {
+  id: string;
+  schema: string;
+}
+
 export type DialogState =
   /** Data source properties; `preset` seeds a new one (New › Data Source › PostgreSQL). */
   | { kind: "source"; source: DataSource | null; preset?: Partial<DataSource>; password?: string | null }
@@ -298,12 +343,14 @@ export type DialogState =
   /** Export Data of a result or table page; `source` names it (`main.customers`). */
   | { kind: "export"; data: ExportData; source: string; format?: ExportFormat }
   | { kind: "ddlPreview"; text: string }
+  /** Preview Pending Changes: the statements Submit would run. */
+  | { kind: "pendingChanges"; statements: string[] }
   /** Browse Query History of target `id`; Paste goes to console `path`. */
   | { kind: "history"; id: string; path: string | null }
   /** Import Data from File into a table. */
   | { kind: "import"; id: string; schema: string; table: string }
-  /** Compare Structure: `source` starts as the schema the action was invoked on. */
-  | { kind: "compareSchemas"; source: { id: string; schema: string } | null }
+  /** Compare Structure: the schemas it starts with, from the rows the action was invoked on. */
+  | { kind: "compareSchemas"; source: SchemaSide | null; target: SchemaSide | null }
   /** Export with 'pg_dump' of a database, schema or table. */
   | { kind: "dump"; target: string; database: string; schemas?: string; tables?: string; serverVersion: number | null }
   /** Restore with 'pg_restore' / 'psql' into a database. */
@@ -334,7 +381,7 @@ export interface ConsoleExecution {
 
 export type StatementProgress = Extract<ExecutionEvent, { type: "started" | "completed" }>;
 
-interface DatabaseState {
+interface DatabaseState extends ViewOptions {
   sources: DataSource[];
   folders: DbSourceFolder[];
   loaded: boolean;
@@ -352,6 +399,10 @@ interface DatabaseState {
   /** `${id}\u0000${schema}` → tables. */
   tables: Record<string, Loaded<DbTableInfo[]>>;
   tableSizes: Record<string, Loaded<ReadonlyMap<string, DbTableSize>>>;
+  /** `${id}\u0000${schema}` → the keys, indexes and so on of all its tables. */
+  elements: Record<string, Loaded<DbTableElements[]>>;
+  /** Target → the objects that belong to no schema. */
+  serverObjects: Record<string, Loaded<DbServerObjects>>;
   /** `${id}\u0000${schema}\u0000${table}` → columns / indexes. */
   details: Record<string, Loaded<DbTableDetails>>;
   /** `${id}\u0000${schema}\u0000${table}` (+catalog) → DDL text, prefetched so Go to DDL opens at once. */
@@ -368,9 +419,6 @@ interface DatabaseState {
   ddlFiles: Record<string, { id: string; schema: string; table: string; catalog?: string }>;
   /** Console path → its active schema (unqualified names resolve there; see `consoleSchema`). */
   consoleSchemas: Record<string, string>;
-  separateProceduresAndFunctions: boolean;
-  showTableComments: boolean;
-  showTableSizes: boolean;
   completion: Record<string, DbCompletion>;
   results: ResultTab[];
   /** Results shown in the editor under their statements (In-Editor Results), oldest first. */
@@ -393,6 +441,8 @@ interface DatabaseState {
   selectedNodes: DbNode[];
   /** The toolbar's New popup is open. */
   newMenuOpen: boolean;
+  /** The toolbar's View Options popup is open. */
+  viewMenuOpen: boolean;
   workspaceSettingsRequest: string | null;
   /** Expanded nodes of the Database tree. */
   treeExpanded: Set<string>;
@@ -438,20 +488,26 @@ function consoleTargetFromPath(path: string, sources: readonly DataSource[]): st
   return database ? `${source.id}:${database}` : source.id;
 }
 
-function readViewOptions(): Pick<
-  DatabaseState,
-  "separateProceduresAndFunctions" | "showTableComments" | "showTableSizes"
-> {
+/** The view options in `value`; one it lacks, as in a value an older version stored, has its default. */
+function viewOptionsFrom(value: Partial<Record<keyof ViewOptions, unknown>>): ViewOptions {
+  const { hiddenKinds } = value;
+  const options: ViewOptions = {
+    ...VIEW_OPTIONS,
+    hiddenKinds: Array.isArray(hiddenKinds) ? OBJECT_KINDS.filter((kind) => hiddenKinds.includes(kind)) : [],
+  };
+  for (const option of Object.keys(VIEW_OPTIONS) as DbViewOption[]) {
+    const stored = value[option];
+    if (typeof stored === "boolean") options[option] = stored;
+  }
+  return options;
+}
+
+function readViewOptions(): ViewOptions {
   try {
     const raw = localStorage.getItem(VIEW_OPTIONS_KEY);
-    const value = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-    return {
-      separateProceduresAndFunctions: value.separateProceduresAndFunctions === true,
-      showTableComments: value.showTableComments !== false,
-      showTableSizes: value.showTableSizes === true,
-    };
+    return viewOptionsFrom(raw ? (JSON.parse(raw) as Partial<Record<keyof ViewOptions, unknown>>) : {});
   } catch {
-    return { separateProceduresAndFunctions: false, showTableComments: true, showTableSizes: false };
+    return viewOptionsFrom({});
   }
 }
 
@@ -469,6 +525,8 @@ export const useDatabase = create<DatabaseState>(() => ({
   schemas: {},
   tables: {},
   tableSizes: {},
+  elements: {},
+  serverObjects: {},
   details: {},
   ddl: {},
   objects: {},
@@ -490,6 +548,7 @@ export const useDatabase = create<DatabaseState>(() => ({
   selectedNode: null,
   selectedNodes: [],
   newMenuOpen: false,
+  viewMenuOpen: false,
   workspaceSettingsRequest: null,
   treeExpanded: new Set(),
   treeReveal: null,
@@ -525,30 +584,15 @@ useDatabase.subscribe((state, previous) => {
   }
 });
 
-export function toggleSeparateProceduresAndFunctions() {
-  const separateProceduresAndFunctions = !useDatabase.getState().separateProceduresAndFunctions;
-  useDatabase.setState({ separateProceduresAndFunctions });
-  saveViewOptions();
+export function toggleViewOption(option: DbViewOption) {
+  setViewOptions({ [option]: !useDatabase.getState()[option] });
 }
 
-export function toggleShowTableComments() {
-  const showTableComments = !useDatabase.getState().showTableComments;
-  useDatabase.setState({ showTableComments });
-  saveViewOptions();
-}
-
-export function toggleShowTableSizes() {
-  useDatabase.setState((state) => ({ showTableSizes: !state.showTableSizes }));
-  saveViewOptions();
-}
-
-function saveViewOptions() {
-  const { separateProceduresAndFunctions, showTableComments, showTableSizes } = useDatabase.getState();
+export function setViewOptions(options: Partial<ViewOptions>) {
+  useDatabase.setState(options);
   try {
-    localStorage.setItem(
-      VIEW_OPTIONS_KEY,
-      JSON.stringify({ separateProceduresAndFunctions, showTableComments, showTableSizes }),
-    );
+    // Another window can have changed other options since this one read them.
+    localStorage.setItem(VIEW_OPTIONS_KEY, JSON.stringify({ ...readViewOptions(), ...options }));
   } catch {
     // Per-viewer convenience only.
   }
@@ -861,6 +905,8 @@ function forget(id: string) {
       completion: dropKeys(s.completion),
       tables: dropKeys(s.tables),
       tableSizes: dropKeys(s.tableSizes),
+      elements: dropKeys(s.elements),
+      serverObjects: dropKeys(s.serverObjects),
       details: dropKeys(s.details),
       ddl: dropKeys(s.ddl),
       objects: dropKeys(s.objects),
@@ -1305,6 +1351,7 @@ export function tableDropTarget(nodes: readonly DbNode[]) {
       node.id !== first.id ||
       node.schema !== first.schema ||
       (node.table.kind === "materializedView") !== materialized ||
+      node.table.generated ||
       !node.table.name
     )
       return null;
@@ -1374,12 +1421,25 @@ export async function refresh(id: string, levels = loadedLevels(id)): Promise<vo
   const listed = useDatabase.getState().databases[id];
   const present = (catalog?: string) =>
     catalog === undefined || (listed?.status === "ok" && listed.value.names.includes(catalog));
-  await Promise.all(schemas.filter(([t, catalog]) => valid(t) && present(catalog)).map(([t, c]) => loadSchemas(t, c)));
-  if (!current()) return;
   // Loading a DuckDB catalog already loaded its tables along with its schemas.
+  const reloadTables = (of: (target: string) => boolean) =>
+    Promise.all(
+      tables
+        .filter(([t, , catalog]) => of(t) && valid(t) && catalog === undefined)
+        .map(([t, schema]) => loadTables(t, schema)),
+    );
+  // The tables of a database do not wait for the schemas of the others: the tree reads an open
+  // level that has none (*Single-Object Levels* off).
   await Promise.all(
-    tables.filter(([t, , catalog]) => valid(t) && catalog === undefined).map(([t, schema]) => loadTables(t, schema)),
+    schemas
+      .filter(([t, catalog]) => valid(t) && present(catalog))
+      .map(async ([t, catalog]) => {
+        await loadSchemas(t, catalog);
+        if (current() && catalog === undefined) await reloadTables((target) => target === t);
+      }),
   );
+  if (!current()) return;
+  await reloadTables((target) => !schemas.some(([t, catalog]) => t === target && catalog === undefined));
   if (!current()) return;
   const exists = (t: string, schema: string, table: string, catalog?: string) => {
     const l = useDatabase.getState().tables[tablesKey(t, schema, catalog)];
@@ -1388,7 +1448,9 @@ export async function refresh(id: string, levels = loadedLevels(id)): Promise<vo
   await Promise.all(details.filter((d) => valid(d[0]) && exists(...d)).map((d) => loadDetails(...d)));
 }
 
-function metadataRequest(id: string, cache: "databases" | "schemas" | "tables" | "details" | "tableSizes", key = id) {
+type MetadataCache = "databases" | "schemas" | "tables" | "details" | "tableSizes" | "elements" | "serverObjects";
+
+function metadataRequest(id: string, cache: MetadataCache, key = id) {
   const current = databaseRequest(id);
   const loading = { status: "loading" as const };
   useDatabase.setState((s) => ({ ...s, [cache]: { ...s[cache], [key]: loading } }));
@@ -1407,6 +1469,10 @@ export async function loadDatabases(id: string): Promise<void> {
   }
 }
 
+/** When each loaded list of tables was read. */
+const tableReads = new WeakMap<readonly DbTableInfo[], Date>();
+export const tablesReadAt = (tables: readonly DbTableInfo[]): Date | undefined => tableReads.get(tables);
+
 export async function loadSchemas(id: string, catalog?: string): Promise<void> {
   const key = schemasKey(id, catalog);
   const current = metadataRequest(id, "schemas", key);
@@ -1414,6 +1480,7 @@ export async function loadSchemas(id: string, catalog?: string): Promise<void> {
     if (catalog !== undefined) {
       const catalogSchemas = await withConnection(id, () => call(commands.dbDatabaseCatalog(id, catalog)));
       if (!current()) return;
+      for (const schema of catalogSchemas) tableReads.set(schema.tables, new Date());
       useDatabase.setState((s) => {
         const tables = { ...s.tables };
         for (const schema of catalogSchemas)
@@ -1438,9 +1505,11 @@ export async function loadTables(id: string, schema: string, catalog?: string): 
   if (catalog !== undefined) return loadSchemas(id, catalog);
   const key = tablesKey(id, schema);
   const current = metadataRequest(id, "tables", key);
+  forgetTableElements(id, schema);
   try {
     const value = await withConnection(id, () => call(commands.dbTables(id, schema)));
     if (!current()) return;
+    tableReads.set(value, new Date());
     // Routines / sequences are extras: a server refusing their catalog still lists tables.
     const objects = await call(commands.dbSchemaObjects(id, schema)).catch(() => null);
     if (!current()) return;
@@ -1472,6 +1541,48 @@ export async function loadTableSizes(id: string, schema: string): Promise<void> 
     }));
   }
 }
+
+async function loadExtras<T>(
+  id: string,
+  cache: "elements" | "serverObjects",
+  key: string,
+  read: () => Promise<T>,
+): Promise<void> {
+  const current = metadataRequest(id, cache, key);
+  let loaded: Loaded<T>;
+  try {
+    loaded = { status: "ok", value: await withConnection(id, read) };
+  } catch (e) {
+    loaded = { status: "error", message: message(e) };
+  }
+  if (current()) useDatabase.setState((s) => ({ ...s, [cache]: { ...s[cache], [key]: loaded } }));
+}
+
+export const loadServerObjects = (id: string): Promise<void> =>
+  loadExtras(id, "serverObjects", id, () => call(commands.dbServerObjects(id)));
+
+export const loadTableElements = (id: string, schema: string): Promise<void> =>
+  loadExtras(id, "elements", tablesKey(id, schema), () => call(commands.dbTableElements(id, schema)));
+
+/** After a change to a table of `schema`. The tree reads the elements again while it lists them. */
+export function forgetTableElements(id: string, schema: string): void {
+  useDatabase.setState((s) => {
+    const { [tablesKey(id, schema)]: _, ...elements } = s.elements;
+    return { elements };
+  });
+}
+
+/** Whether `n` is, or belongs to, a table that Oracle made itself: Oracle refuses to modify those. */
+export function inGeneratedTable(n: DbNode): boolean {
+  if (n.kind === "table") return !!n.table.generated;
+  const t = tableOf(n);
+  const tables = t && useDatabase.getState().tables[tablesKey(t.id, t.schema, t.catalog)];
+  return tables?.status === "ok" && tables.value.some((table) => table.name === t!.table && !!table.generated);
+}
+
+/** Whether `n` is such a table or its columns, which cannot be renamed or dropped. An index added to it can. */
+export const isGenerated = (n: DbNode): boolean =>
+  (n.kind === "table" || n.kind === "column" || n.kind === "group") && inGeneratedTable(n);
 
 /** The tables of `schema` on target `id` with their columns, indexes and foreign keys (Compare Structure). */
 export async function schemaSnapshot(id: string, schema: string, signal?: AbortSignal): Promise<TableSnapshot[]> {
@@ -2830,8 +2941,8 @@ export async function openConsoleWith(id: string, text: string, schema?: string)
 }
 
 /** DDL laid out like IDEA's: SQLite returns the statements as they were typed. */
-export function readableDdl(text: string, driver: DbDriver | undefined): string {
-  return driver === "sqlite" ? formatted(text, driver) : text;
+export async function readableDdl(text: string, driver: DbDriver | undefined): Promise<string> {
+  return driver === "sqlite" ? (await import("./sql/format")).formatted(text, driver) : text;
 }
 
 /** Writes a generated DDL file next to the console: on the project host in a remote window
@@ -2871,7 +2982,7 @@ export async function openDdl(id: string, schema: string, name: string, catalog?
       hasMachineRoute() ? null : call(commands.dbConsolePath(id)),
     ]);
     if (cached === undefined) useDatabase.setState((s) => ({ ddl: { ...s.ddl, [key]: text } }));
-    const ddl = readableDdl(text, sourceById(id)?.driver);
+    const ddl = await readableDdl(text, sourceById(id)?.driver);
     if (console === null) return openDialog({ kind: "ddlPreview", text: ddl });
     const safe = (s: string) => s.replace(/[^\w.-]+/g, "_");
     const path = console.replace(/[^\\/]*$/, `${safe(schema)}.${safe(name)}.sql`);
@@ -2886,6 +2997,15 @@ export async function openDdl(id: string, schema: string, name: string, catalog?
   }
 }
 
+/** Shows the statements of pending changes, which `read` gets. */
+export async function previewChanges(read: () => Promise<string[]>): Promise<void> {
+  try {
+    openDialog({ kind: "pendingChanges", statements: await read() });
+  } catch (e) {
+    notifications().notify({ level: "error", title: "Cannot preview the changes", body: message(e), key: "db-submit" });
+  }
+}
+
 /**
  * Re-reads the table's DDL into the file `openDdl` generated, replacing what it holds. Used by
  * the Reload in the generated file's tab: the text there is a snapshot of the catalog at the
@@ -2896,7 +3016,7 @@ export async function reloadDdl(path: string): Promise<void> {
   if (!target) return;
   try {
     const text = await withConnection(target.id, () => call(commands.dbDdl(target.id, target.schema, target.table)));
-    await writeDdl(path, readableDdl(text, sourceById(target.id)?.driver));
+    await writeDdl(path, await readableDdl(text, sourceById(target.id)?.driver));
     const key = detailsKey(target.id, target.schema, target.table, target.catalog);
     useDatabase.setState((s) => ({ ddl: { ...s.ddl, [key]: text } }));
     notifications().notify({ level: "info", title: `Reloaded the DDL of ${target.table}`, key: "db-ddl-reload" });

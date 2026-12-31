@@ -5,6 +5,8 @@ import type { DirectoryHistory, HistoryEntry } from "@/bindings";
 const historyListDir = vi.fn();
 const historyRestore = vi.fn();
 const historyPutLabel = vi.fn();
+const createPatch = vi.fn();
+const copyPatch = vi.fn();
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -26,7 +28,12 @@ vi.mock("../DiffEditor", () => ({
     </div>
   ),
 }));
+vi.mock("../patches", () => ({
+  showCreatePatchForLocalHistory: (change: unknown) => createPatch(change),
+  copyLocalHistoryAsPatch: (change: unknown) => copyPatch(change),
+}));
 
+import { ContextMenuHost } from "@/ui";
 import { useProject } from "@/platform/project";
 import { LocalHistoryEditor, localHistoryInput, revisionRange, snapshotsBefore } from "../LocalHistory";
 import { putLabel } from "../localHistoryActions";
@@ -149,6 +156,74 @@ describe("Local History", () => {
     // Keyboard navigation goes back to a single revision.
     fireEvent.keyDown(list, { key: "ArrowDown" });
     expect(screen.getByTestId("diff")).toHaveTextContent(/Second \| Current/);
+  });
+
+  it("creates patches of what the diff shows", async () => {
+    const entries = [
+      snap("/p/a.ts", 30, "Third", "c"),
+      label(25, "Before Git checkout"),
+      snap("/p/a.ts", 20, "Second", "b"),
+      snap("/p/a.ts", 10, "First", "a"),
+    ];
+    historyListDir.mockResolvedValue({ status: "ok", data: { entries, deleted: [] } });
+    render(
+      <>
+        <LocalHistoryEditor input={localHistoryInput("/p/a.ts")} />
+        <ContextMenuHost />
+      </>,
+    );
+    const list = await screen.findByRole("listbox", { name: "Revisions" });
+    const row = (i: number) => within(list).getAllByRole("option")[i]!;
+    const button = screen.getByRole("button", { name: "Create Patch…" });
+    fireEvent.click(button);
+    expect(createPatch).toHaveBeenLastCalledWith({ path: "/p/a.ts", before: id("c"), after: null, deleted: false });
+
+    // Right-clicking selects the row; a label stands for the last revision before it.
+    fireEvent.contextMenu(row(1));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Create Patch…" }));
+    await waitFor(() =>
+      expect(createPatch).toHaveBeenLastCalledWith({ path: "/p/a.ts", before: id("b"), after: null, deleted: false }),
+    );
+    expect(row(1)).toHaveAttribute("aria-selected", "true");
+
+    // Two revisions stay selected when one of them is right-clicked.
+    fireEvent.mouseDown(row(0), { button: 0 });
+    fireEvent.click(row(0));
+    fireEvent.mouseDown(row(3), { button: 0, metaKey: true });
+    fireEvent.click(row(3), { metaKey: true });
+    fireEvent.contextMenu(row(0));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy as Patch to Clipboard" }));
+    await waitFor(() =>
+      expect(copyPatch).toHaveBeenLastCalledWith({ path: "/p/a.ts", before: id("a"), after: id("c"), deleted: false }),
+    );
+
+    // Another row replaces them.
+    fireEvent.contextMenu(row(2));
+    expect(screen.getByTestId("diff")).toHaveTextContent(/Second \| Current/);
+  });
+
+  it("creates no patch of a folder's label, and a deletion for a deleted file", async () => {
+    const entries = [label(25, "Before Git checkout"), snap("/p/src/b.ts", 20, "Deleted", "b")];
+    historyListDir.mockResolvedValue({ status: "ok", data: { entries, deleted: ["/p/src/b.ts"] } });
+    render(<LocalHistoryEditor input={localHistoryInput("/p/src")} />);
+    const list = await screen.findByRole("listbox", { name: "Revisions" });
+    const button = screen.getByRole("button", { name: "Create Patch…" });
+    expect(button).toBeDisabled();
+    fireEvent.keyDown(list, { key: "ArrowDown" });
+    fireEvent.click(button);
+    expect(createPatch).toHaveBeenLastCalledWith({ path: "/p/src/b.ts", before: id("b"), after: null, deleted: true });
+  });
+
+  it("creates a patch between two revisions of a deleted file", async () => {
+    const entries = [snap("/p/b.ts", 20, "Deleted", "b"), snap("/p/b.ts", 10, "Saved", "a")];
+    historyListDir.mockResolvedValue({ status: "ok", data: { entries, deleted: ["/p/b.ts"] } });
+    render(<LocalHistoryEditor input={localHistoryInput("/p/b.ts")} />);
+    const list = await screen.findByRole("listbox", { name: "Revisions" });
+    const older = within(list).getAllByRole("option")[1]!;
+    fireEvent.mouseDown(older, { button: 0, shiftKey: true });
+    fireEvent.click(older, { shiftKey: true });
+    fireEvent.click(screen.getByRole("button", { name: "Create Patch…" }));
+    expect(createPatch).toHaveBeenLastCalledWith({ path: "/p/b.ts", before: id("a"), after: id("b"), deleted: true });
   });
 
   it("puts a label", async () => {

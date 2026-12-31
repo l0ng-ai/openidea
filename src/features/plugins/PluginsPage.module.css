@@ -553,6 +553,18 @@
   font-family: var(--font-mono);
   font-size: var(--fs-small);
 }
+.errorText {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.errorActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  font-family: var(--font-ui);
+}
 .facts {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);

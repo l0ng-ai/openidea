@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import { fileTypeDetector } from "@/platform/fileTypes";
 import type { SearchQuery, SymbolMatch } from "@/platform/ipc";
 import { SeController, type SeDeps, type SeSnapshot } from "../everywhere/controller";
 import {
   DEFAULT_FILTERS,
-  fileTypeDetector,
   filterableLanguages,
   filterActive,
   passesFilter,

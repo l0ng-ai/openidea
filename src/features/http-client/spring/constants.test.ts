@@ -19,7 +19,7 @@ async function paths(text: string, files: ConstantFiles) {
   const file = parseSource(text);
   const pool = new ConstantPool(files);
   await pool.load([file]);
-  return controllersOf(file, pool.resolverFor(file)).flatMap((c) =>
+  return controllersOf(file, pool.resolverFor(file), new Map(), pool.metaResolver()).flatMap((c) =>
     c.endpoints.map((e) => `${e.httpMethod} ${e.paths}`),
   );
 }
@@ -78,6 +78,66 @@ public class FactorController {
     expect(library).toHaveBeenCalledWith("com.example.api.ApiConstant", expect.any(Number));
     // A class it doesn't import is never looked up in the libraries.
     expect(library.mock.calls.every(([fqn]) => fqn.startsWith("com.example.api."))).toBe(true);
+  });
+
+  it("reads the declaration the backend writes for a class file, and spares the budget for constants", async () => {
+    const declaration = `package com.example.annotation;
+@org.springframework.web.bind.annotation.RequestMapping
+@java.lang.annotation.Target(value = {java.lang.annotation.ElementType.METHOD})
+public @interface OpenApi {
+  @org.springframework.core.annotation.AliasFor(annotation = org.springframework.web.bind.annotation.RequestMapping.class, attribute = "value")
+  java.lang.String[] value() default {};
+  @org.springframework.core.annotation.AliasFor(annotation = org.springframework.web.bind.annotation.RequestMapping.class)
+  org.springframework.web.bind.annotation.RequestMethod[] method() default {org.springframework.web.bind.annotation.RequestMethod.POST};
+}
+`;
+    const library = vi.fn(async (fqn: string) => (fqn === "com.example.annotation.OpenApi" ? declaration : null));
+    const files = {
+      ...project({ "/p/Paths.java": 'package com.acme; class Paths { static final String A = "/a"; }' }),
+    };
+    const others = Array.from({ length: 120 }, (_, i) => `@Note${i} void n${i}() {}`).join("\n");
+    const text = `package com.acme.web;
+import com.example.annotation.OpenApi;
+@RestController
+@RequestMapping(Paths.A)
+class ExampleController {
+    @OpenApi("/send") public void send() {}
+}`;
+    const pool = new ConstantPool({ ...files, libraryClass: library });
+    const [noisy, file] = [parseSource(`class Noisy { ${others} }`), parseSource(text)];
+    await pool.load([noisy, file]);
+    const [found] = controllersOf(file, pool.resolverFor(file), new Map(), pool.metaResolver());
+    expect(found!.endpoints[0]!.paths).toEqual(["/a/send"]);
+  });
+
+  it("reads a custom route annotation's declaration from a dependency jar (#15257)", async () => {
+    const annotationSource = `package com.example.annotation;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.core.annotation.AliasFor;
+@RequestMapping
+public @interface OpenApi {
+    @AliasFor(annotation = RequestMapping.class)
+    String name() default "";
+    @AliasFor(annotation = RequestMapping.class, attribute = "value")
+    String[] value() default {};
+    @AliasFor(annotation = RequestMapping.class, attribute = "path")
+    String[] path() default {};
+    @AliasFor(annotation = RequestMapping.class)
+    RequestMethod[] method() default RequestMethod.POST;
+}`;
+    const library = vi.fn(async (fqn: string) => (fqn === "com.example.annotation.OpenApi" ? annotationSource : null));
+    const files = { ...project({}), libraryClass: library };
+    const text = `package com.acme.web;
+import com.example.annotation.OpenApi;
+@RestController
+@RequestMapping({"/api/open/v2"})
+class ExampleController {
+    @OpenApi("/seal/fetchSignResult") public void fetchSignResult() {}
+    @OpenApi(value = "/other", method = RequestMethod.GET) public void other() {}
+}`;
+    expect(await paths(text, files)).toEqual(["POST /api/open/v2/seal/fetchSignResult", "GET /api/open/v2/other"]);
+    expect(library).toHaveBeenCalledWith("com.example.annotation.OpenApi", expect.any(Number));
   });
 
   it("looks up a load's library classes as one resolution, apart from a load that overlaps it", async () => {

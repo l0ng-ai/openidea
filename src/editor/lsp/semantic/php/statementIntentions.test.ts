@@ -74,6 +74,43 @@ describe("Add braces", () => {
     expect(ids("if ($a) f(); el¦se if ($b) g();")).not.toContain("php.addBraces");
     expect(ids("if ($a) f¦oo();")).not.toContain("php.addBraces");
   });
+
+  it.each([
+    ["i¦f ($a) echo $x ?>\n<p>end</p>", "if ($a) {\n    echo $x;\n} ?>\n<p>end</p>"],
+    ["i¦f ($a) echo $x; ?>\n<p>end</p>", "if ($a) {\n    echo $x;\n} ?>\n<p>end</p>"],
+    ["if ($a) f(); el¦se g() ?>", "if ($a) f(); else {\n    g();\n} ?>"],
+    ["fore¦ach ($xs as $x) echo $x ?><b><?php g();", "foreach ($xs as $x) {\n    echo $x;\n} ?><b><?php g();"],
+    ["i¦f ($a) if ($b) echo $x ?>\ntail", "if ($a) {\n    if ($b) echo $x;\n} ?>\ntail"],
+    ["i¦f ($a) foreach ($b as $c) { f($c); } ?>", "if ($a) {\n    foreach ($b as $c) { f($c); }\n} ?>"],
+    [
+      "i¦f ($a) foreach ($b as $c): f($c); endforeach ?>",
+      "if ($a) {\n    foreach ($b as $c): f($c); endforeach;\n} ?>",
+    ],
+    ["i¦f ($a) $f = function () { g(); } ?>", "if ($a) {\n    $f = function () { g(); };\n} ?>"],
+  ])("closes a statement that ended at ?>, and leaves the HTML after it outside: %s", (code, result) => {
+    expect(applied("php.addBraces", code)).toBe(result);
+  });
+
+  it("adds no second ; after a global or static", () => {
+    expect(applied("php.addBraces", "i¦f ($a) if ($b) global $x;")).toBe("if ($a) {\n    if ($b) global $x;\n}");
+    expect(applied("php.addBraces", "i¦f ($a) if ($b) static $x ?>")).toBe("if ($a) {\n    if ($b) static $x;\n} ?>");
+  });
+
+  it.each([
+    "i¦f ($a) echo $x ?>\n<?php else echo $y;",
+    "if ($a) fore¦ach ($xs as $x) f() ?>\n<?php else g();",
+    "if ($a) if ($b) f(); el¦se g() ?>\n<?php else h();",
+    "fore¦ach ($xs as $x) if ($x) f() ?>\n<?php else g();",
+    "do i¦f ($a) f() ?>\n<?php while ($b);",
+    "d¦o if ($a) f() ?>\n<?php while ($b);",
+  ])("is not offered when an else or while continues after the ?>: %s", (code) => {
+    expect(ids(code)).not.toContain("php.addBraces");
+  });
+
+  it("is offered in front of a separate while loop and in alternative syntax", () => {
+    expect(ids("i¦f ($a) f() ?>\n<?php while ($b) g();")).toContain("php.addBraces");
+    expect(ids("if ($a): fore¦ach ($xs as $x) f() ?>\n<?php else: g(); endif;")).toContain("php.addBraces");
+  });
 });
 
 describe("Remove braces", () => {
@@ -97,6 +134,38 @@ describe("Remove braces", () => {
     expect(ids("i¦f ($a) { if ($b) f(); } else g();")).not.toContain("php.removeBraces");
     expect(ids("i¦f ($a) { foreach ($b as $c) if ($c) f(); } else g();")).not.toContain("php.removeBraces");
     expect(ids("i¦f ($a) { foreach ($b as $c) { if ($c) f(); } } else g();")).toContain("php.removeBraces");
+  });
+
+  it.each([
+    "i¦f ($a) { if ($b) f(); } /* c */ else g();",
+    "i¦f ($a) { if ($b) f(); } // c\nelseif ($c) g();",
+    "if ($a) fore¦ach ($xs as $x) { if ($x) f(); } else g();",
+    "if ($a) if ($b) f(); el¦se { if ($c) g(); } else h();",
+    "if ($a): fore¦ach ($xs as $x) { if ($x) f(); } else: g(); endif;",
+    "if ($a): wh¦ile ($b) { if ($c) f(); } /* c */ elseif ($d): g(); endif;",
+  ])("keeps the braces that keep an else from an inner if: %s", (code) => {
+    expect(ids(code)).not.toContain("php.removeBraces");
+  });
+
+  it("removes the braces when no else can move", () => {
+    expect(applied("php.removeBraces", "i¦f ($a) { if ($b) f(); else g(); } /* c */ else h();")).toBe(
+      "if ($a)\n    if ($b) f(); else g(); /* c */ else h();",
+    );
+    expect(ids("i¦f ($a) { f(); } /* c */ else g();")).toContain("php.removeBraces");
+    expect(
+      applied("php.removeBraces", "if ($a): fore¦ach ($xs as $x) { if ($x) f(); } ?>\n<?php else: g(); endif;"),
+    ).toBe("if ($a): foreach ($xs as $x)\n    if ($x) f(); ?>\n<?php else: g(); endif;");
+    expect(ids("i¦f ($a) { do if ($b) f(); while ($c); } else g();")).toContain("php.removeBraces");
+    expect(ids("if ($a) { fore¦ach ($xs as $x) { if ($x) f(); } } else g();")).toContain("php.removeBraces");
+    expect(ids("if ($a): wh¦ile ($b) { if ($c) f(); } endif;")).toContain("php.removeBraces");
+  });
+
+  it("keeps the braces around HTML that follows an inner if", () => {
+    expect(ids("i¦f ($a) { if ($b) f() ?><b>t</b><?php }")).not.toContain("php.removeBraces");
+    expect(ids("i¦f ($a) { foreach ($b as $c) if ($c) { f(); } ?><b>t</b><?php }")).not.toContain("php.removeBraces");
+    expect(applied("php.removeBraces", "i¦f ($a) { if ($b) f(); } ?><b>t</b>")).toBe(
+      "if ($a)\n    if ($b) f(); ?><b>t</b>",
+    );
   });
 });
 

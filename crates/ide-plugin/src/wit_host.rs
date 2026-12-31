@@ -601,8 +601,23 @@ fn range_to_wit(r: &ide_core::Range) -> wit::Range {
 }
 
 impl StoreData {
+    fn network_grants(&self) -> Vec<Capability> {
+        let mut grants = self.granted.clone();
+        if grants.iter().any(|cap| matches!(cap, Capability::NetSetting { .. })) {
+            grants.extend(self.host.setting_network_grants(&self.subject, &self.granted));
+        }
+        grants
+    }
+
     fn require(&self, cap: Capability) -> Result<(), wit::Error> {
-        if self.granted.iter().any(|g| g.covers(&cap)) { Ok(()) } else { Err(wit::Error::Denied(cap.to_string())) }
+        if self.granted.iter().any(|g| g.covers(&cap))
+            || (matches!(cap, Capability::Net(_) | Capability::NetHttp(_))
+                && self.network_grants().iter().any(|g| g.covers(&cap)))
+        {
+            Ok(())
+        } else {
+            Err(wit::Error::Denied(cap.to_string()))
+        }
     }
 
     /// A handle keeps working for as long as its owner holds it, except while the plugin
@@ -2955,8 +2970,8 @@ impl StoreData {
     /// `start`. Its timeout is at most `cap`, or the call's remaining budget.
     fn net_request(&mut self, req: net::Request, cap: Option<Duration>) -> Result<HttpRequest, wit::Error> {
         let capability = net_capability(&req.url).map_err(wit::Error::Invalid)?;
-        let mut grants = self.granted.clone();
-        if let Err(e) = self.require(capability.clone()) {
+        let mut grants = self.network_grants();
+        if !grants.iter().any(|g| g.covers(&capability)) {
             // `net:ask`: an HTTPS (or loopback) host the manifest does not list
             // may ask the user — commands and view actions from a window only. Plain
             // HTTP elsewhere always needs `net.http:<host>`.
@@ -2968,7 +2983,7 @@ impl StoreData {
                 _ => false,
             };
             if !allowed {
-                return Err(e);
+                return Err(wit::Error::Denied(capability.to_string()));
             }
             grants.push(capability.clone());
         }

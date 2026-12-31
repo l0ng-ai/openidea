@@ -98,6 +98,52 @@ export interface GradleRunOptions {
   skipTests: boolean;
 }
 
+/** When a goal runs with the project's build (IDEA's Execute Before Build and the like), in menu order. */
+export const GOAL_TRIGGER_PHASES = ["beforeBuild", "afterBuild", "beforeRebuild", "afterRebuild"] as const;
+export type GoalTriggerPhase = (typeof GOAL_TRIGGER_PHASES)[number];
+
+export interface GoalTrigger {
+  phase: GoalTriggerPhase;
+  /** `mavenProjectKey` of the goal's project. */
+  project: string;
+  /** A lifecycle phase (`compile`) or `prefix:goal`. */
+  goal: string;
+}
+
+type GoalNode = Extract<BuildNode, { kind: "phase" | "goal" }>;
+
+export function isMavenGoal(node: BuildNode | undefined): node is GoalNode {
+  return node?.kind === "phase" || node?.kind === "goal";
+}
+
+export function mavenGoalOf(node: GoalNode): string {
+  return node.kind === "phase" ? node.phase : `${node.plugin.prefix}:${node.goal}`;
+}
+
+const sameTrigger = (a: GoalTrigger, b: GoalTrigger) =>
+  a.phase === b.phase && a.project === b.project && a.goal === b.goal;
+
+function goalTrigger(node: GoalNode, phase: GoalTriggerPhase): GoalTrigger {
+  return { phase, project: mavenProjectKey(node.project), goal: mavenGoalOf(node) };
+}
+
+export function goalTriggerPhases(node: GoalNode, triggers: readonly GoalTrigger[]): GoalTriggerPhase[] {
+  if (!triggers.length) return [];
+  return GOAL_TRIGGER_PHASES.filter((phase) => triggers.some((t) => sameTrigger(t, goalTrigger(node, phase))));
+}
+
+/** Adds every node's goal to `phase`, after the goals already there, or takes them all out. */
+export function withGoalTriggers(
+  triggers: readonly GoalTrigger[],
+  nodes: readonly GoalNode[],
+  phase: GoalTriggerPhase,
+  on: boolean,
+): GoalTrigger[] {
+  const changed = nodes.map((n) => goalTrigger(n, phase));
+  if (!on) return triggers.filter((t) => !changed.some((c) => sameTrigger(c, t)));
+  return [...triggers, ...changed.filter((c) => !triggers.some((t) => sameTrigger(c, t)))];
+}
+
 // ---------------------------------------------------------------------------
 // Maven tree
 
