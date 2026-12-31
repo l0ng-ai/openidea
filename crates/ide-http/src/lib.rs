@@ -5,6 +5,7 @@
 //! timed), [`grpc`] sends the `GRPC` ones, [`cookies`] keeps cookies between requests and [`history`] keeps the
 //! responses. [`auth`] gets OAuth 2.0 tokens for them. [`client`] builds every HTTP client
 //! of the backend, with the proxy of System Settings › HTTP Proxy.
+//! [`oauth`] has the common parts of a sign-in in the web browser.
 
 pub mod auth;
 mod body;
@@ -27,6 +28,7 @@ mod pac_proxy;
 pub use pac::system_route;
 #[cfg(target_os = "macos")]
 pub use pac_proxy::child_proxy_url;
+pub mod oauth;
 pub mod parse;
 mod script;
 pub mod tunnel;

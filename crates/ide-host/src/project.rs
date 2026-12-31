@@ -2007,8 +2007,26 @@ impl Host {
                 }),
             )));
         }
+        let sign_ins = self.mcp_sign_ins.clone();
+        let servers = {
+            let root = root.clone();
+            Arc::new(move || crate::ops::agent::session_mcp_servers(&settings, &approvals, &secrets, &root))
+        };
+        {
+            let (servers, sign_ins, root) = (servers.clone(), sign_ins.clone(), root.clone());
+            agents.set_mcp_prepare_hook(Box::new(move || {
+                let (servers, sign_ins, root) = (servers.clone(), sign_ins.clone(), root.clone());
+                Box::pin(async move {
+                    if let Ok(servers) = crate::ops::blocking(move || Ok(servers())).await {
+                        sign_ins.prepare(&servers, Some(&root)).await;
+                    }
+                })
+            }));
+        }
         agents.set_mcp_servers_hook(Box::new(move || {
-            crate::ops::agent::session_mcp_servers(&settings, &approvals, &secrets, &root)
+            let mut servers = servers();
+            sign_ins.authorize(&mut servers, Some(&root));
+            servers
         }));
         {
             let mcp_executable = self.mcp_executable.clone();

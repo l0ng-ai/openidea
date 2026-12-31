@@ -502,6 +502,9 @@ type Connector = Arc<
 /// Returns the configured MCP servers (User and Workspace) for this project.
 pub type McpServersFn = dyn Fn() -> Vec<McpServer> + Send + Sync;
 
+/// Gets the MCP servers ready for a session about to start, such as their sign-ins.
+pub type McpPrepareFn = dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync;
+
 /// Returns the executable of the running built-in MCP server, if any.
 pub type McpExecutableFn = dyn Fn() -> Option<PathBuf> + Send + Sync;
 
@@ -631,6 +634,7 @@ struct Shared {
     /// `None` disables idle release).
     idle_release_hook: RwLock<Option<IdleReleaseHook>>,
     mcp_servers_hook: RwLock<Option<Arc<McpServersFn>>>,
+    mcp_prepare_hook: RwLock<Option<Arc<McpPrepareFn>>>,
     mcp_executable_hook: RwLock<Option<Arc<McpExecutableFn>>>,
     /// Other machines swarm members can run on.
     machines: RwLock<Option<Arc<dyn machines::Machines>>>,
@@ -1008,6 +1012,13 @@ impl Shared {
         servers.extend(mcp::acp_mcp_servers(&configured, provider, init, overrides));
         let off = Self::mcp_off(&configured, provider, overrides);
         McpForSession { servers, off }
+    }
+
+    async fn prepare_mcp_servers(&self) {
+        let ready = self.mcp_prepare_hook.read().as_ref().map(|hook| hook());
+        if let Some(ready) = ready {
+            ready.await;
+        }
     }
 
     fn mcp_servers_off_for_session(&self, provider: &str, overrides: &BTreeMap<String, bool>) -> Vec<String> {
@@ -2277,6 +2288,7 @@ impl AgentManager {
             copilot_acp_fallback: Mutex::new(HashSet::new()),
             idle_release_hook: RwLock::new(None),
             mcp_servers_hook: RwLock::new(None),
+            mcp_prepare_hook: RwLock::new(None),
             mcp_executable_hook: RwLock::new(None),
             machines: RwLock::new(None),
             skills_policy_hook: RwLock::new(None),
@@ -2795,6 +2807,11 @@ impl AgentManager {
     /// Provides the user and workspace MCP servers configured in settings.
     pub fn set_mcp_servers_hook(&self, hook: Box<McpServersFn>) {
         *self.shared.mcp_servers_hook.write() = Some(Arc::from(hook));
+    }
+
+    /// Provides what is awaited before a session is given the configured MCP servers.
+    pub fn set_mcp_prepare_hook(&self, hook: Box<McpPrepareFn>) {
+        *self.shared.mcp_prepare_hook.write() = Some(Arc::from(hook));
     }
 
     /// Provides the executable of the running built-in MCP server for this host.
@@ -4566,6 +4583,7 @@ impl AgentManager {
                 (t.cwd.0.clone(), t.provider.clone(), t.mcp_overrides.clone(), t.project_root.clone().map(|p| p.0))
             };
             let base_id = source.shared.base_id(&provider_id);
+            source.shared.prepare_mcp_servers().await;
             let mcp_servers = source.shared.mcp_servers_for_session(&base_id, &live.init, &mcp_overrides, None);
             let roots = source.shared.additional_directories(&live.init, &cwd, project_root.as_deref());
             let skills_delivery = source.stage_skills(stage_key(live.driver), &cwd).await;
@@ -11984,6 +12002,7 @@ impl Task {
                 (McpForSession { servers: Vec::new(), off }, Vec::new(), None, None, cwd_s)
             }
             None => {
+                self.shared.prepare_mcp_servers().await;
                 let mcp_servers = self.shared.mcp_servers_for_session(
                     &base_id,
                     &init,
