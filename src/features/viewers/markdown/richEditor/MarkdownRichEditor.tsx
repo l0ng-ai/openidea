@@ -41,9 +41,10 @@ import {
   usePreviewHighlights,
 } from "../highlight";
 import { forwardDraftFocus, publishPreviewTop, type LiveMarkdown, useLiveMarkdown } from "../live";
-import { patchSingleCodeBlock, resolveCodeBlockRange } from "../codeBlockRange";
+import { patchSingleCodeBlock, type RenderedCodeBlock, resolveCodeBlockRange } from "../codeBlockRange";
 import { trackMarkdownCopy } from "../markdownCopy";
 import { MarkdownFontZoomIndicator, useMarkdownFontZoomIndicator } from "../MarkdownFontZoomIndicator";
+import { PreviewFind } from "../PreviewFind";
 import { headingLine, resolveLink } from "../render";
 import { syncBalancedTableColumns } from "../tableAutoBalance";
 import { useTableColumnResize } from "../tableColumnWidths";
@@ -138,16 +139,24 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
   const fontZoom = useLiveMarkdown((s) => s[path]?.fontZoom ?? 0);
   const fontSize = useMarkdownPreviewFontSize();
   const zoomScale = Number((Math.max(4, fontSize + fontZoom) / fontSize).toFixed(4));
+  const focusEditorSurface = useCallback(() => {
+    const editable = proseHostRef.current?.querySelector<HTMLElement>("[contenteditable='true'], .ProseMirror");
+    (editable ?? scrollRef.current)?.focus({ preventScroll: true });
+  }, []);
   const { stepZoom, indicator: zoomIndicator } = useMarkdownFontZoomIndicator(
     path,
     scrollRef,
     fontSize,
     fontZoom,
-    () => {
-      const editable = proseHostRef.current?.querySelector<HTMLElement>("[contenteditable='true']");
-      (editable ?? scrollRef.current)?.focus();
-    },
+    focusEditorSurface,
   );
+  const shortcutFocus = useRef(false);
+  const setShortcutFocus = useCallback((focused: boolean) => {
+    if (shortcutFocus.current === focused) return;
+    shortcutFocus.current = focused;
+    setContext("markdownPreviewShortcutFocus", focused);
+  }, []);
+  useLayoutEffect(() => () => setShortcutFocus(false), [shown, setShortcutFocus]);
 
   const findBackingEditor = useCallback(() => {
     if (draftView) return { view: draftView, readOnly: false };
@@ -572,41 +581,19 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
   }, [path, stepZoom]);
 
   const resolveBlockRange = useCallback(
-    (pos: number | undefined, language: string, text: string) => {
-      const doc = findBackingEditor()?.view.state.doc ?? liveText;
-      if (!doc) return null;
-      let range: { line: number; endLine: number } | null = null;
-      let occurrence = 0;
-      if (editor && typeof pos === "number" && pos >= 0 && pos <= editor.state.doc.content.size) {
-        const resolved = editor.state.doc.resolve(pos);
-        const topIndex = resolved.index(0);
-        const blockRange = blockLinesRef.current[topIndex];
-        if (blockRange) range = { line: blockRange.line, endLine: blockRange.endLine };
-        const topNode = editor.state.doc.child(topIndex);
-        let topStart = 0;
-        for (let i = 0; i < topIndex; i++) topStart += editor.state.doc.child(i).nodeSize;
-        const normalizedLang = language.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
-        const normalizedText = text.replace(/\r\n/g, "\n").replace(/\n+$/, "");
-        if (topNode.type.name !== "codeBlock") {
-          topNode.descendants((child, relPos) => {
-            const absPos = topStart + 1 + relPos;
-            if (absPos >= pos) return false;
-            if (child.type.name === "codeBlock") {
-              const childLang =
-                (typeof child.attrs.language === "string" ? child.attrs.language : "")
-                  .trim()
-                  .split(/\s+/)[0]
-                  ?.toLowerCase() ?? "";
-              const childText = child.textContent.replace(/\r\n/g, "\n").replace(/\n+$/, "");
-              if (childLang === normalizedLang && childText === normalizedText) occurrence++;
-            }
-            return true;
-          });
-        }
-      }
-      return resolveCodeBlockRange(doc, { range, language, text, occurrence });
+    (pos: number | undefined) => {
+      if (!editor || pos === undefined) return null;
+      const doc = findBackingEditor()?.view.state.doc ?? useLiveMarkdown.getState()[path]?.text;
+      const rendered: RenderedCodeBlock[] = [];
+      let index = -1;
+      editor.state.doc.descendants((node, at) => {
+        if (node.type.name !== "codeBlock") return;
+        if (at === pos) index = rendered.length;
+        rendered.push({ language: String(node.attrs.language ?? ""), text: node.textContent });
+      });
+      return resolveCodeBlockRange(doc, rendered, index);
     },
-    [editor, findBackingEditor, liveText],
+    [editor, findBackingEditor, path],
   );
 
   const hostContext = useMemo(
@@ -621,12 +608,22 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
 
   return (
     <RichEditorHostContext.Provider value={hostContext}>
-      <div className={styles.root} style={surfaceStyle} data-markdown-rich-editor="">
+      <div
+        className={styles.root}
+        style={surfaceStyle}
+        data-markdown-rich-editor=""
+        onFocus={() => setShortcutFocus(true)}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setShortcutFocus(false);
+        }}
+      >
         {editor && <RichToolbar editor={editor} readOnly={readOnly} />}
+        <PreviewFind root={scrollRef} shown={shown} previewOnly onCloseFocus={focusEditorSurface} />
         <div ref={editorPaneRef} className={styles.editorPane}>
           <div
             ref={scrollRef}
             className={clsx(styles.scroll, hideNativeScrollbar)}
+            tabIndex={-1}
             onClick={handleLinkClick}
             onFocus={() => setContext("markdownPreviewFocus", true)}
             onBlur={(e) => {

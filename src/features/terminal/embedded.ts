@@ -20,6 +20,7 @@ import { terminalKeyAction } from "./keys";
 import { useProject } from "@/platform/project";
 import { usePlatform } from "@/platform/platformInfo";
 import { workflowSettings } from "@/platform/workflowSettings";
+import { installOsc52 } from "./osc52";
 import { OutputGate } from "./outputGate";
 import { fitScheduler, settledResize } from "./fit";
 import { watchWindowsPty, windowsPtyOptions } from "./windowsPty";
@@ -105,6 +106,7 @@ export function createEmbeddedTerminal(host: HTMLElement, opts: EmbeddedTerminal
     watchWindowsPty(term),
     term.onData((d) => opts.onData(d)),
     term.onBinary((d) => opts.onData(d)),
+    installOsc52(term, () => "Terminal"),
     term.registerLinkProvider({
       provideLinks(y, callback) {
         callback(

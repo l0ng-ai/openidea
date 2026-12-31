@@ -127,7 +127,8 @@ describe("diff review font zoom", () => {
     expect(cmZooms(container)).toEqual([1, 1]);
 
     // Switching from side-by-side to unified preserves the diff's font zoom.
-    fireEvent.click(screen.getByRole("button", { name: "Unified Viewer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Viewer" }));
+    fireEvent.click(screen.getByRole("option", { name: "Unified viewer" }));
     await waitFor(() => expect(container.querySelectorAll(".cm-editor")).toHaveLength(1));
     expect(cmZooms(container)).toEqual([1]);
 

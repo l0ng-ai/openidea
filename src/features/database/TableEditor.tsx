@@ -21,6 +21,7 @@ import { editorService, notifications, useEditorTabId, type EditorInput } from "
 import { SqlFilterInput } from "./SqlFilterInput";
 import { FilterHistoryMenu } from "./FilterHistoryMenu";
 import { AutoRefreshMenu } from "./AutoRefreshMenu";
+import { EditButtons } from "./EditButtons";
 import { pauseAutoRefresh, useAutoRefreshTimer } from "./autoRefresh";
 import { clearHistory, historyEntries, recordHistory, removeHistory, type FilterHistoryKind } from "./filterHistory";
 import { ColumnsPopup } from "./ColumnsPopup";
@@ -29,11 +30,11 @@ import {
   DataView,
   ExtractorSelect,
   PanelToggle,
-  copyFormatOf,
+  type ExtractorFormat,
   exportMenu,
   type DataPanel,
 } from "./DataView";
-import { tableTarget, type ExportData, type ExportFormat } from "./export";
+import { tableTarget, type ExportData } from "./export";
 import {
   buildRowEdits,
   colorVar,
@@ -53,6 +54,7 @@ import {
   openDialog,
   openDdl,
   prefetchDdl,
+  previewChanges,
   sourceById,
   useDatabase,
   withConnection,
@@ -160,7 +162,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
   const [edits, setEdits] = useState<PendingEdits>(emptyEdits);
   const [panel, setPanel] = useState<DataPanel | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [extractor, setExtractor] = useState<ExportFormat>("csv");
+  const [extractor, setExtractor] = useState<ExtractorFormat>("csv");
   // The ORDER BY field while it's being edited; it shows the sort otherwise.
   const [orderDraft, setOrderDraft] = useState<string | null>(null);
   const [whereHistory, setWhereHistory] = useState<string[]>(() => historyEntries(ref, "where"));
@@ -533,6 +535,12 @@ export function TableEditor({ input }: { input: EditorInput }) {
     }
   };
 
+  const preview = () => {
+    if (!page) return;
+    const list = buildRowEdits(names, page.result.rows, pk, edits);
+    void previewChanges(() => call(commands.dbEditStatements(ref.id, ref.schema, ref.table, list)));
+  };
+
   /** Shows the rows `next` describes, which drops the edits of these. */
   const showRows = (next: Partial<Pick<TableViewState, "offset" | "limit" | "sort" | "filter">>) => {
     const shown = { offset, limit, sort, filter };
@@ -640,7 +648,8 @@ export function TableEditor({ input }: { input: EditorInput }) {
   };
 
   // The rows being loaded drop the edits: none can be added meanwhile.
-  const rowsEditable = editable && !busy;
+  // A failed load shows its error in place of the rows.
+  const rowsEditable = editable && !busy && !error;
   // As in IDEA, rows already marked for deletion cannot be deleted again.
   const canDeleteRows = useCallback(
     (rows: number[]) => rowsEditable && rows.length > 0 && !rows.every((r) => edits.deletes.has(r)),
@@ -665,11 +674,15 @@ export function TableEditor({ input }: { input: EditorInput }) {
     dirty: false,
     submit: () => {},
     revert: () => {},
+    preview: () => {},
     showColumns: () => {},
   }).current;
   handle.dirty = editable && dirty && !busy;
   handle.submit = () => {
     if (editable && dirty && !busy) void submit();
+  };
+  handle.preview = () => {
+    if (editable && dirty && !busy) preview();
   };
   handle.revert = () => {
     if (editable && !busy) setEdits(emptyEdits());
@@ -781,6 +794,16 @@ export function TableEditor({ input }: { input: EditorInput }) {
           disabled={!busy}
           onClick={() => tableLoadCancel(tabId)?.()}
         />
+        <EditButtons
+          canAdd={rowsEditable}
+          canDelete={rowsEditable && canDeleteSelected}
+          canSubmit={editable && dirty && !busy}
+          onAdd={addRow}
+          onDelete={() => deleteRows(selectedRows.current)}
+          onRevert={() => setEdits(emptyEdits())}
+          onPreview={preview}
+          onSubmit={() => void submit()}
+        />
         <IconButton
           icon="search"
           title="Search"
@@ -797,40 +820,6 @@ export function TableEditor({ input }: { input: EditorInput }) {
         >
           DDL
         </Button>
-        {editable && (
-          <>
-            <span className={styles.toolbarSeparator} />
-            <IconButton
-              icon="plus"
-              title="Add Row"
-              shortcut={shortcutLabel("db.addRow")}
-              disabled={busy}
-              onClick={addRow}
-            />
-            {/* After Add Row, as in IDEA's data editor toolbar. */}
-            <IconButton
-              icon="minus"
-              title="Delete Rows"
-              shortcut={shortcutLabel("db.deleteRows")}
-              disabled={!canDeleteSelected || busy}
-              onClick={() => deleteRows(selectedRows.current)}
-            />
-            <IconButton
-              icon="revert"
-              title="Revert"
-              shortcut={shortcutLabel("db.revertChanges")}
-              disabled={!dirty || busy}
-              onClick={() => setEdits(emptyEdits())}
-            />
-            <IconButton
-              icon="arrow-up"
-              title="Submit"
-              shortcut={shortcutLabel("db.submitChanges")}
-              disabled={!dirty || busy}
-              onClick={() => void submit()}
-            />
-          </>
-        )}
         {busy && <Spinner size={12} />}
         <span className={styles.spacer} />
         <ExtractorSelect value={extractor} onChange={setExtractor} />
@@ -843,7 +832,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
           onClick={(e) => showExport({ x: e.clientX, y: e.clientY })}
         />
         <IconButton
-          icon="import"
+          icon="general-import"
           title="Import Data from File…"
           disabled={!rowsEditable}
           onClick={() => openDialog({ kind: "import", id: ref.id, schema: ref.schema, table: ref.table })}
@@ -1005,7 +994,6 @@ export function TableEditor({ input }: { input: EditorInput }) {
             panel={panel}
             onPanelChange={setPanel}
             onSelectedRowsChange={onSelectedRowsChange}
-            copyFormat={copyFormatOf(extractor)}
             columnReference={(column) =>
               columnReference(source?.driver ?? "sqlite", ref.schema, ref.table, column, ref.catalog)
             }

@@ -424,10 +424,10 @@ export const buildNodesArg = (nodes: readonly BuildNodeContext[]) =>
     })),
   });
 
-/** 0-based line and UTF-16 column range inside a Markdown document. */
+/** 0-based lines and UTF-16 columns, named as in the plugin API's `range`. */
 export interface MarkdownCodeBlockRange {
-  start: { line: number; col: number };
-  end: { line: number; col: number };
+  start: { line: number; character: number };
+  end: { line: number; character: number };
 }
 
 /** A fenced code block rendered in Markdown Live Preview or Preview Only, as contributors see it. */
@@ -446,6 +446,8 @@ export interface MarkdownCodeBlockContext {
   endLine: number | null;
   /** Exact body range from column 0 of the first body line to column 0 of the closing fence line, or null. */
   contentRange: MarkdownCodeBlockRange | null;
+  /** What every line written to `contentRange` must start with (`""` outside lists and quotes), or null when unresolved. */
+  linePrefix: string | null;
   /** Whether the Markdown document is currently read-only. */
   readOnly: boolean;
   /** Surface hosting the button: `"live"` (Live Preview) or `"preview"` (Preview Only / Split preview). */
@@ -473,6 +475,7 @@ export const markdownCodeBlockArg = (block: MarkdownCodeBlockContext) =>
     startLine: block.startLine,
     endLine: block.endLine,
     contentRange: block.contentRange,
+    linePrefix: block.linePrefix,
     readOnly: block.readOnly,
     viewMode: block.viewMode,
   });

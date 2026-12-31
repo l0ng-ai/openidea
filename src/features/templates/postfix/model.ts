@@ -5,6 +5,7 @@
  */
 import { language as languageFacet, syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
+import type { SyntaxNode } from "@lezer/common";
 import { C_LANGS, CPP_LANGS, TS_LANGS } from "../live/builtins";
 import type { TemplateVariable } from "../live/model";
 import { charAround } from "@/platform/codePoints";
@@ -259,7 +260,7 @@ const goReturn = (error: string, at?: { state: EditorState; pos: number }) =>
   at ? goErrorReturn(at.state, at.pos, error) : `return ${error}`;
 
 /** `T{}.f()` in an `if` header needs parentheses, or Go reads its `{` as the start of the block. */
-const inHeader = (expression: string) => (/^[^(]*\{/.test(expression) ? `(${expression})` : expression);
+const inHeader = (expression: string) => (hasBareLiteral(expression, "go") ? `(${expression})` : expression);
 
 /** GoLand's `.rr` / `.reterr`: checks an error variable as is, and any other expression through a new `err`. */
 const returnError: Omit<Def, "key"> = {
@@ -1606,6 +1607,33 @@ function startsCStatement(state: EditorState, pos: number): boolean {
   }
 }
 
+/** Go and Rust expressions that the scan cuts at a brace or a type: `P { x: 1 }`, `match a { … }`, `[]int{1}`, `[]byte(s)`, `<T as D>::f`. */
+const CUT_EXPRESSION =
+  /^(?:TypedLiteral|FunctionLiteral|Conversion|StructExpression|ScopedIdentifier|(?:Match|If|Loop|While|For)Expression|(?:Unsafe|Async)Block)$/;
+
+/** Where the expression that the scan began reading at `start` really starts; null when that can't be told. */
+function wholeExpressionStart(state: EditorState, start: number, dot: number): number | null {
+  let from = start;
+  let macro = false;
+  for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(start, 1); n; n = n.parent) {
+    if (n.name === "MacroInvocation") macro = true;
+    if (n.from < from && n.to <= dot && CUT_EXPRESSION.test(n.name) && n.lastChild!.from >= from) from = n.from;
+  }
+  if (!macro || from < start || state.sliceDoc(start, start + 1) !== "{") return from;
+  // The arguments of a Rust macro are only tokens in the tree.
+  const before = state.sliceDoc(Math.max(0, start - 200), start);
+  const name = /(?:\$|::)?(?:[\p{L}\p{N}_]+::)*_*\p{Lu}[\p{L}\p{N}_]*\s*$/u.exec(before);
+  if (name) {
+    const rest = before.slice(0, name.index);
+    // Part of a longer name, or `match A {`, `|x| -> A {`
+    if (/(?:[\p{L}\p{N}_:.$>]|->\s+|\b(?:match|if|while|in)\s+)$/u.test(rest)) return null;
+    return start - name[0].length;
+  }
+  if (/\b(?:return|break)\s*$/.test(before)) return start;
+  // `unsafe {`, `match f() {`, `P::<u8> {`
+  return /(?:[\p{L}\p{N}_)]|[^\s=]>)\s*$/u.test(before) ? null : start;
+}
+
 /**
  * Finds the postfix key and candidate expressions before the caret: `foo.bar().if|`
  * → key `if`, expressions [`foo.bar()`]. Wider expressions (`a + b`) are
@@ -1626,8 +1654,14 @@ export function findPostfixTarget(state: EditorState, pos: number, language: str
 
   const windowFrom = Math.max(0, dot - 4000);
   const text = state.sliceDoc(windowFrom, dot);
-  const start = windowFrom + scanExpressionStart(text, text.length, language);
+  const braced = BRACED_HEADER_LANGS.has(language);
+  let start = windowFrom + scanExpressionStart(text, text.length, language);
   if (start >= dot) return null;
+  if (braced) {
+    const whole = wholeExpressionStart(state, start, dot);
+    if (whole === null) return null;
+    start = whole;
+  }
   const inner = state.sliceDoc(start, dot);
   if (!key && /^\d[\d'_]*$/.test(inner)) return null; // `1.` is a number literal being typed
   const cFamily = C_LANGS.includes(language);
@@ -1665,7 +1699,11 @@ export function findPostfixTarget(state: EditorState, pos: number, language: str
     if (n.from >= start) continue;
     const textN = state.sliceDoc(n.from, dot).trim();
     if (!textN || KEYWORD_START.test(textN) || textN.endsWith(".")) break;
-    if (/[;{}]/.test(textN.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, ""))) break;
+    // An unclosed `println!(a, b`
+    if (braced && n.name.endsWith("Tokens")) break;
+    // The braces of a Go or Rust literal at `start` are no statement's.
+    const own = braced && !inner.startsWith("{") ? state.sliceDoc(n.from, start) : textN;
+    if (/[;{}]/.test(own.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, ""))) break;
     if (cFamily && C_DECLARATION.test(textN)) break;
     if (candidates.some((c) => c.text === textN)) continue;
     candidates.push(candidateAt(n.from, textN));
@@ -1699,6 +1737,10 @@ export function isCompound(expr: string, language = ""): boolean {
       if (c === ")" && depth === 0 && /[\w"']/.test(expr[i + 1] ?? "")) return true;
     } else if (language === "php" && depth === 0 && c === "." && !/\d/.test(expr[i + 1] ?? "")) {
       return true;
+    } else if (language === "rust" && depth === 0 && expr.startsWith("..", i)) {
+      return true;
+    } else if (language === "rust" && c === " " && expr[i + 1] === "{") {
+      // `P { x: 1 }`
     } else if (
       depth === 0 &&
       /[\s+\-*/%<>=&|^?:,]/.test(c) &&
@@ -1728,8 +1770,50 @@ export function bindsLooserThanComparison(expr: string): boolean {
   return /(?:^|[^<>-])[<>](?![<>-])/.test(surface);
 }
 
+/** Languages whose `if`, `for` and `match` take a condition without parentheses. */
+const BRACED_HEADER_LANGS = new Set(["go", "rust"]);
+
+/** Before a brace that can't be taken for a block: Go's `[]T{`, `map[K]*T{`, `struct{…}{` and `func() T {`, with brackets emptied. */
+const GO_TYPE =
+  /(?:^|[^\p{L}\p{N}_)\]}])(?:\[\]|map\[\]|func\(\)|(?:struct|interface)\b)(?:\[\]|map\[\]|\*|(?:<-)?chan\b(?:<-)?|func\(\)|\(\)|\s)*(?:[\p{L}\p{N}_.]+(?:\[\])?)?(?:\{\})?\s*$/u;
+/** Rust's `match a {`, `unsafe {` and `|x| -> T {`, whose brace is a block already. */
+const RUST_BLOCK = /(?:\b(?:match|if|while|for)\s|->)[^{}]*$|\b(?:unsafe|async|move|loop|else)\s*$/;
+
+/** Whether a literal of a named type (`T{1}`, `a == P { x: 1 }`) stands outside brackets. */
+function hasBareLiteral(expr: string, language: string): boolean {
+  // The text so far, with the brackets emptied.
+  let before = "";
+  let depth = 0;
+  for (let i = 0; i < expr.length; i++) {
+    const quoted = /^(?:"(?:\\.|[^"\\])*"|`[^`]*`|'(?:\\[^']+|\\'|[^'\\])')/su.exec(expr.slice(i))?.[0];
+    if (quoted) {
+      i += quoted.length - 1;
+      if (!depth) before += '""';
+      continue;
+    }
+    const c = expr[i]!;
+    if (
+      c === "{" &&
+      !depth &&
+      /[\p{L}\p{N}_\]>]\s*$/u.test(before) &&
+      !(language === "go" ? GO_TYPE : RUST_BLOCK).test(before)
+    )
+      return true;
+    if (")]}".includes(c)) depth--;
+    if (!depth) before += c;
+    if ("([{".includes(c)) depth++;
+  }
+  return false;
+}
+
+/** Whether the body has `$EXPR$` in the header of a block: `if !$EXPR$ {`. */
+function inBlockHeader(body: string): boolean {
+  return /\b(?:if|for|switch|match|while)\b[^({\n]*\$EXPR\$.*\{/.test(body.replace(/\([^()\n]*\)/g, ""));
+}
+
 /** Whether `expr` goes into the template's body in parentheses. */
 export function needsParentheses(t: PostfixTemplate, expr: string, language = ""): boolean {
+  if (BRACED_HEADER_LANGS.has(language) && inBlockHeader(t.body) && hasBareLiteral(expr, language)) return true;
   return t.wrapCompound === "loose" ? bindsLooserThanComparison(expr) : !!t.wrapCompound && isCompound(expr, language);
 }
 

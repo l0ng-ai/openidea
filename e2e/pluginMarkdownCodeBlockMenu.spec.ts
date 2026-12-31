@@ -54,7 +54,7 @@ async function publishMermaidMenuPlugin(page: Page, primary = false) {
       hasCode: true,
       status: "active",
       activation: [],
-      capabilities: [],
+      capabilities: [{ id: "editor.read", description: "Read", risk: "low", optional: false, granted: true }],
     };
     const ui = [
       {
@@ -117,9 +117,10 @@ test("contributes markdown.codeBlock actions in Live Preview and Preview Only an
     startLine: 6,
     endLine: 9,
     contentRange: {
-      start: { line: 7, col: 0 },
-      end: { line: 9, col: 0 },
+      start: { line: 7, character: 0 },
+      end: { line: 9, character: 0 },
     },
+    linePrefix: "",
     readOnly: false,
     viewMode: "live",
   });
@@ -135,8 +136,8 @@ test("contributes markdown.codeBlock actions in Live Preview and Preview Only an
       const { editorsFor } = await import(/* @vite-ignore */ apiModule);
       const ed = editorsFor(path)[0]!;
       const doc = ed.view.state.doc;
-      const from = doc.line(range.start.line + 1).from + range.start.col;
-      const to = doc.line(range.end.line + 1).from + range.end.col;
+      const from = doc.line(range.start.line + 1).from + range.start.character;
+      const to = doc.line(range.end.line + 1).from + range.end.character;
       ed.view.dispatch({
         changes: { from, to, insert: "flowchart TD\n  Client[Client] --> Cache[Cache]\n" },
       });
@@ -167,14 +168,15 @@ test("contributes markdown.codeBlock actions in Live Preview and Preview Only an
     startLine: 6,
     endLine: 9,
     contentRange: {
-      start: { line: 7, col: 0 },
-      end: { line: 9, col: 0 },
+      start: { line: 7, character: 0 },
+      end: { line: 9, character: 0 },
     },
+    linePrefix: "",
     readOnly: false,
     viewMode: "preview",
   });
 
-  // Upgrade the plugin contribution to `primary = true`: Edit source hides in Live Preview,
+  // Upgrade the plugin contribution to `primary = true`: Edit source stays in Live Preview,
   // and double-clicking the rendered diagram invokes the plugin in both Live Preview and Preview Only.
   await publishMermaidMenuPlugin(page, true);
   await page.locator("[data-mermaid] .mermaid-output").dblclick();
@@ -182,7 +184,7 @@ test("contributes markdown.codeBlock actions in Live Preview and Preview Only an
 
   await page.getByRole("button", { name: "Live Preview" }).click();
   await expect(page.locator('[data-md-code-action="plugin.dengliu.mermaid.edit-diagram"]')).toHaveCount(1);
-  await expect(page.getByRole("button", { name: "Edit source" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Edit source" })).toBeVisible();
 
   await page.locator("[data-md-mermaid-preview]").dblclick();
   await expect.poll(async () => (await ipcCalls(page, "plugin_run_command")).length).toBe(4);

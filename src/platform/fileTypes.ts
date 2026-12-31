@@ -6,6 +6,7 @@
  * model and mirrors the name matching for the UI (file icons).
  */
 import type { LanguageInfo_Serialize as LanguageInfo } from "./ipc";
+import { isAbsolutePath } from "./paths";
 import { useProject } from "./project";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp", "avif"]);
@@ -30,6 +31,11 @@ export interface FileTypeAssociation {
 }
 
 export type FileTypeAssociations = Record<string, FileTypeAssociation>;
+
+export interface FileTypeSettings {
+  fileTypes?: unknown;
+  fileTypeOverrides?: unknown;
+}
 
 const strings = (v: unknown): string[] =>
   Array.isArray(v)
@@ -118,6 +124,10 @@ export function addPattern(
     if (l.id === id || !effectivePatterns(l, next).some((e) => e.pattern === p)) continue;
     next = removePattern(next, l, p);
   }
+  // Also from a type that is gone (an uninstalled plugin's language), whose patterns are still stored.
+  for (const other of Object.keys(next))
+    if (other !== id && !langs.some((l) => l.id === other) && next[other]!.patterns.includes(p))
+      next = withAssoc(next, other, (a) => ({ ...a, patterns: a.patterns.filter((q) => q !== p) }));
   const lang = langs.find((l) => l.id === id);
   return withAssoc(next, id, (a) => {
     // Re-adding a removed built-in pattern restores it.
@@ -143,6 +153,14 @@ export function removePattern(
 
 export function setHashbangs(assoc: FileTypeAssociations, id: string, hashbangs: string[]): FileTypeAssociations {
   return withAssoc(assoc, id, (a) => ({ ...a, hashbangs: strings(hashbangs) }));
+}
+
+/** File name patterns to offer for `name`, the most likely first: its extensions, shortest first, then the name. */
+export function suggestPatterns(name: string): string[] {
+  const out: string[] = [];
+  for (let i = name.indexOf(".", 1); i > 0 && !name.startsWith("."); i = name.indexOf(".", i + 1))
+    if (i < name.length - 1) out.unshift(`*${name.slice(i)}`);
+  return [...out, name];
 }
 
 /** `*` matches any run of characters, `?` one (as `ide-language`'s file name patterns). */
@@ -200,6 +218,49 @@ export function hasFileType(
     extensions.has(pattern.slice(2)) &&
     !languages.some((l) => assoc[l]?.removedPatterns.some((p) => p.toLowerCase() === pattern))
   );
+}
+
+/**
+ * Language id by file name (null when unknown), decided like the backend's `LanguageRegistry::detect`:
+ * Override File Type, exact file name, file name pattern (longest first), then extension (longest
+ * first). The user's File Types win over the definitions'. Hashbangs and first lines need the content.
+ */
+export function fileTypeDetector(
+  languages: readonly Pick<LanguageInfo, "id" | "extensions" | "filenames">[],
+  files: FileTypeSettings | undefined,
+  root: string | null,
+): (path: string) => string | null {
+  const assoc = validateFileTypes(files?.fileTypes);
+  const known = new Set<string>(languages.map((l) => l.id));
+  const overrides = new Map(
+    Object.entries(validateFileTypeOverrides(files?.fileTypeOverrides))
+      .filter(([, id]) => known.has(id))
+      .map(([key, id]) => [root && !isAbsolutePath(key) ? `${root}/${key}` : key, id]),
+  );
+  const byName = new Map<string, string>();
+  const byExt = new Map<string, string>();
+  const globs: { pattern: string; id: string; builtin: boolean }[] = [];
+  const all = languages.flatMap((l) => effectivePatterns(l, assoc).map((p) => ({ ...p, id: l.id })));
+  // Definitions first: the user's patterns replace their entries.
+  for (const p of [...all.filter((p) => p.builtin), ...all.filter((p) => !p.builtin)]) {
+    if (/^\*\.[^*?]+$/.test(p.pattern)) byExt.set(p.pattern.slice(2).toLowerCase(), p.id);
+    else if (/[*?]/.test(p.pattern)) globs.push(p);
+    else byName.set(p.pattern, p.id);
+  }
+  globs.sort((a, b) => Number(a.builtin) - Number(b.builtin) || b.pattern.length - a.pattern.length);
+
+  return (path) => {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    const id = overrides.get(path) ?? byName.get(name) ?? globs.find((g) => wildcardMatch(g.pattern, name))?.id;
+    if (id) return id;
+    const lower = name.toLowerCase();
+    // Longest suffix first: `d.ts` before `ts`.
+    for (let i = lower.indexOf("."); i >= 0; i = lower.indexOf(".", i + 1)) {
+      const ext = byExt.get(lower.slice(i + 1));
+      if (ext) return ext;
+    }
+    return null;
+  };
 }
 
 const fileTypesKey = ({ settings }: ReturnType<typeof useProject.getState>) =>

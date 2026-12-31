@@ -253,11 +253,12 @@
   min-height: 0;
   padding: 4px;
 }
-/* Rows as tall as a horizontal tab, packed with the scroller's own gap. */
+/* Rows as tall as a horizontal tab and as far apart as the tab strip is high. */
 .vertical .scroller {
   flex: 0 1 auto;
   flex-direction: column;
   align-items: stretch;
+  gap: calc(var(--h-header) - var(--h-tab));
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
@@ -282,6 +283,29 @@
   flex: none;
   justify-content: flex-end;
   padding-bottom: 4px;
+}
+/* Editor Tabs › Group tabs by module: the module's name above its tabs, as a list section reads. */
+.groupHeader {
+  flex: none;
+  padding: var(--space-2) var(--tab-inline-padding, 8px) var(--space-0-5);
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.groupHeader:first-child {
+  padding-top: var(--space-0-5);
+}
+/* The group's colour at the tab's start edge. */
+.stripe {
+  position: absolute;
+  inset-block: var(--space-1-5);
+  inset-inline-start: var(--space-0-5);
+  width: 3px;
+  border-radius: 2px;
+  background: var(--tab-stripe);
+  pointer-events: none;
 }
 .vertical .dropBefore::before,
 .vertical .dropAfter::after {

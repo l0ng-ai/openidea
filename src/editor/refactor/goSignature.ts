@@ -13,6 +13,8 @@ export interface GoDeclarationHeader {
   parameters: SignatureParameter[];
   /** Results as written after the parameter list: `(Result, error)`, `error`, or empty. */
   returnType: string;
+  /** Whether the parameter list has comments; gopls keeps only some of those inside struct types. */
+  hasComments: boolean;
 }
 
 const CLOSERS: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
@@ -169,6 +171,31 @@ function splitTopLevel(text: string, separator: string): string[] {
   return items;
 }
 
+/** `text` with every comment replaced by the space or line break Go reads it as. */
+function withoutComments(text: string): string {
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    let end = i + 1;
+    if (ch === '"' || ch === "'" || ch === "`") end = skipString(text, i);
+    else if (text.startsWith("//", i)) {
+      const nl = text.indexOf("\n", i + 2);
+      i = nl === -1 ? text.length : nl;
+      continue;
+    } else if (text.startsWith("/*", i)) {
+      const close = text.indexOf("*/", i + 2);
+      end = close === -1 ? text.length : close + 2;
+      out += text.slice(i, end).includes("\n") ? "\n" : " ";
+      i = end;
+      continue;
+    }
+    out += text.slice(i, end);
+    i = end;
+  }
+  return out;
+}
+
 /** End index of one Go type starting at `start`, or -1. */
 function scanType(text: string, start: number): number {
   let i = skipTrivia(text, start);
@@ -262,8 +289,7 @@ function paramPart(item: string): ParamPart | null {
 
 /** Parameter rows of a Go parameter list, with blank names numbered like gopls does. */
 export function parseGoParameters(paramsText: string): SignatureParameter[] | null {
-  if (!paramsText.trim()) return [];
-  const items = splitTopLevel(paramsText, ",").map((item) => item.trim());
+  const items = splitTopLevel(withoutComments(paramsText), ",").map((item) => item.trim());
   while (items.length && items[items.length - 1] === "") items.pop();
   if (!items.length) return [];
   if (items.some((item) => !item)) return null;
@@ -322,11 +348,12 @@ export function parseGoDeclarationHeader(text: string, funcOffset: number): GoDe
   if (text[i] !== "(") return null;
   const paramsEnd = scanBalanced(text, i);
   if (paramsEnd < 0) return null;
-  const parameters = parseGoParameters(text.slice(i + 1, paramsEnd - 1));
+  const paramsText = text.slice(i + 1, paramsEnd - 1);
+  const parameters = parseGoParameters(paramsText);
   if (!parameters) return null;
   i = skipInlineTrivia(text, paramsEnd);
   let returnType = "";
-  if (i < text.length && text[i] !== "{" && text[i] !== "\n" && text[i] !== "\r" && text[i] !== ";") {
+  if (i < text.length && !/[{;\r\n]/.test(text[i]!) && !text.startsWith("//", i)) {
     if (text[i] === "(") {
       const resultsEnd = scanBalanced(text, i);
       if (resultsEnd < 0) return null;
@@ -337,7 +364,7 @@ export function parseGoDeclarationHeader(text: string, funcOffset: number): GoDe
       returnType = text.slice(i, resultEnd).trim();
     }
   }
-  return { name, parameters, returnType };
+  return { name, parameters, returnType, hasComments: withoutComments(paramsText) !== paramsText };
 }
 
 /** Offset of the `func` keyword before a declared function name, or null. */

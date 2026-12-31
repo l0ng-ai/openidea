@@ -17,10 +17,12 @@ import {
   type DecorationSet,
 } from "@codemirror/view";
 import type { LineHunk } from "@/bindings";
-import { scrollbarMarks, type ScrollbarMark } from "@/editor/api";
+import { isExternalChange, scrollbarMarks, type ScrollbarMark } from "@/editor/api";
 import { tx } from "@/platform/i18n";
+import { reviewContext } from "./context";
 import { HunkButtons } from "./hunkButtons";
 import { RemovedLines } from "./removedLines";
+import { queuedElsewhere } from "./store";
 
 export interface ReviewHunk extends LineHunk {
   /** Offsets in the current document; equal for a pure deletion. */
@@ -38,20 +40,18 @@ interface ReviewState {
   hunks: ReviewHunk[];
   /** Edits since the answer, to place what was computed for its texts. */
   since: ChangeDesc | null;
+  /** Whether the document has been replaced from outside this editor since the answer. */
+  external: boolean;
   current: number;
-  controls: Controls;
+  /** A change of this file still waits to learn who made it. */
+  pending: boolean;
+  /** Another file of the queue has changes to go to. */
+  elsewhere: boolean;
   blocks: DecorationSet;
 }
 
-/** What the queue and the agents allow right now. */
-export interface Controls {
-  /** An agent is at work in the checkout. */
-  working: boolean;
-  /** A change of this file still waits to learn who made it. */
-  pending: boolean;
-}
-
-export const setControls = StateEffect.define<Controls>();
+export const setPending = StateEffect.define<boolean>();
+export const setElsewhere = StateEffect.define<boolean>();
 
 export const setReview = StateEffect.define<{ revision: number; hunks: readonly LineHunk[] }>();
 
@@ -59,8 +59,10 @@ const EMPTY: ReviewState = {
   revision: 0,
   hunks: [],
   since: null,
+  external: false,
   current: -1,
-  controls: { working: false, pending: false },
+  pending: false,
+  elsewhere: false,
   blocks: Decoration.none,
 };
 
@@ -79,12 +81,7 @@ function currentIndex(hunks: readonly ReviewHunk[], state: EditorState): number 
   return Math.max(at, 0);
 }
 
-function blocks(
-  hunks: readonly ReviewHunk[],
-  current: number,
-  { working, pending }: Controls,
-  doc: Text,
-): DecorationSet {
+function blocks(hunks: readonly ReviewHunk[], current: number, pending: boolean, doc: Text): DecorationSet {
   const out: Range<Decoration>[] = [];
   hunks.forEach((h, i) => {
     if (h.oldText) {
@@ -93,7 +90,7 @@ function blocks(
     }
     if (pending) return;
     // Right under the hunk: its last line, or the removed lines of a deletion.
-    const buttons = new HunkButtons(i, working);
+    const buttons = new HunkButtons(i);
     const at = h.to > h.from ? doc.lineAt(h.to - 1).to : h.from;
     const side = h.to > h.from ? 1 : h.below ? 2 : -1;
     out.push(Decoration.widget({ widget: buttons, block: true, side }).range(at));
@@ -136,21 +133,37 @@ function lineBars({ hunks, current }: ReviewState, doc: Text): RangeSet<GutterMa
 }
 
 export const reviewField = StateField.define<ReviewState>({
-  create: () => EMPTY,
+  // Known from the start: a bar that came a moment after the text would push it down.
+  create: (state) => {
+    const path = state.facet(reviewContext)?.path;
+    return path && queuedElsewhere(path) ? { ...EMPTY, elsewhere: true } : EMPTY;
+  },
   update(value, tr) {
-    let { controls } = value;
-    for (const effect of tr.effects) if (effect.is(setControls)) controls = effect.value;
+    let { pending, elsewhere } = value;
+    for (const effect of tr.effects) {
+      if (effect.is(setPending)) pending = effect.value;
+      else if (effect.is(setElsewhere)) elsewhere = effect.value;
+    }
     for (const effect of tr.effects) {
       if (!effect.is(setReview)) continue;
       const hunks = effect.value.hunks.map((h) => place(h, tr.state.doc));
       const current = currentIndex(hunks, tr.state);
-      const next = { revision: effect.value.revision, hunks, since: null, current, controls };
-      return { ...next, blocks: blocks(hunks, current, controls, tr.state.doc) };
+      const next = {
+        revision: effect.value.revision,
+        hunks,
+        since: null,
+        external: false,
+        current,
+        pending,
+        elsewhere,
+      };
+      return { ...next, blocks: blocks(hunks, current, pending, tr.state.doc) };
     }
-    const reconfigured = controls !== value.controls;
+    const reconfigured = pending !== value.pending || elsewhere !== value.elsewhere;
     if (!reconfigured && (!value.hunks.length || (!tr.docChanged && !tr.selection))) return value;
-    let { hunks, since } = value;
+    let { hunks, since, external } = value;
     if (tr.docChanged) {
+      external ||= isExternalChange(tr);
       since = since ? since.composeDesc(tr.changes.desc) : tr.changes.desc;
       const { length } = tr.startState.doc;
       hunks = hunks.map((h) => {
@@ -164,7 +177,16 @@ export const reviewField = StateField.define<ReviewState>({
     }
     const current = currentIndex(hunks, tr.state);
     if (!reconfigured && !tr.docChanged && current === value.current) return value;
-    return { ...value, hunks, since, current, controls, blocks: blocks(hunks, current, controls, tr.state.doc) };
+    return {
+      ...value,
+      hunks,
+      since,
+      external,
+      current,
+      pending,
+      elsewhere,
+      blocks: blocks(hunks, current, pending, tr.state.doc),
+    };
   },
   provide: (f) => [
     EditorView.decorations.from(f, (v) => v.blocks),
@@ -178,14 +200,24 @@ export const reviewField = StateField.define<ReviewState>({
 
 /**
  * Dispatches a change of the review with the caret's line, the one being worked on, staying
- * where it is on screen: rows above it come and go. Off screen, the view keeps its own place.
+ * where it is on screen: rows above it come and go. With the caret off screen the text the user
+ * reads stays instead, but for a file shown from its top, whose first line no bar may cover.
  */
 export function holdingCaretLine(view: EditorView, dispatch: () => void) {
   const screenTop = () => view.coordsAtPos(view.state.selection.main.head)?.top;
   const pane = view.scrollDOM.getBoundingClientRect();
   const before = screenTop();
   dispatch();
-  if (before === undefined || before < pane.top || before >= pane.bottom) return;
+  if (before === undefined || before < pane.top || before >= pane.bottom) {
+    if (view.scrollDOM.scrollTop > 0)
+      view.requestMeasure({
+        read: () => view.scrollDOM.getBoundingClientRect().top - pane.top,
+        write: (moved) => {
+          if (moved) view.scrollDOM.scrollTop += moved;
+        },
+      });
+    return;
+  }
   view.requestMeasure({
     read: () => ({ after: screenTop(), top: view.scrollDOM.getBoundingClientRect().top }),
     // The panel takes from the pane's top: a line it would cover moves down with the pane instead.

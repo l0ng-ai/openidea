@@ -17,14 +17,7 @@ import type { MenuItem } from "@/ui";
 import { useTasks } from "@/workbench/tasks";
 import { loadJson, saveJson } from "../common/open";
 import { useTracking } from "../common/tracking";
-import {
-  inheritedMembers,
-  javaRecordComponents,
-  typeKey,
-  typesIn,
-  type InheritedDeps,
-  type InheritedMember,
-} from "./inherited";
+import { inheritedMembers, typeKey, typesIn, type InheritedDeps, type InheritedMember } from "./inherited";
 import {
   allKeys,
   applyViewFilter,
@@ -245,7 +238,9 @@ async function loadInherited(doc: number, path: string, items: readonly OutlineI
   };
   const active = useEditorRegistry.getState().active;
   if (language === "java" && active?.ctx.doc === doc) {
+    const { javaRecordComponents } = await import("./javaRecords");
     deps.recordComponents = javaRecordComponents(active.view.state.doc);
+    if (my !== seq) return;
   }
   const entries = await Promise.all(
     types.map(

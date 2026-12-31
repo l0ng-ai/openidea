@@ -43,7 +43,18 @@ import {
 } from "@/workbench/contributions";
 import { springBootStartupEvent, startedServer, type StartedServer, type StartupState } from "@/platform/serverPort";
 import { expireAspireDashboard, watchAspireDashboard } from "@/workbench/aspireDashboard";
-import { breakpointsOf, consumeTemporary, flushBreakpoints, refreshStates, resetStatuses } from "./breakpoints/store";
+import {
+  breakpointsOf,
+  consumeTemporary,
+  flushBreakpoints,
+  breakpointsSent,
+  forgetReached,
+  hasDependents,
+  reachBreakpoint,
+  refreshStates,
+  resetStatuses,
+  setMuted,
+} from "./breakpoints/store";
 import { interpolateLog, logParts, suspends } from "./breakpoints/model";
 import {
   flushSpecialBreakpoints,
@@ -162,6 +173,10 @@ export interface ConsoleLine {
   spans: Span[];
   /** A carriage return ended the output so far: the next text replaces the line. */
   cr?: boolean;
+  /** The next line belongs to the same result of an expression. */
+  continues?: boolean;
+  /** Continues a line whose start has left the buffer. */
+  startDropped?: boolean;
 }
 
 interface DebugState {
@@ -245,6 +260,8 @@ export const useExecutionPoint = create<ExecutionPoint>(() => ({
 const MAX_CONSOLE_LINES = 50_000;
 /** Longer lines are broken up, as in the Run console, so one blob can't stall rendering. */
 export const MAX_LINE_LENGTH = 8_000;
+/** A full row without a line break was cut at MAX_LINE_LENGTH: the next row continues its line. */
+export const isCut = (line: ConsoleLine) => line.text.length >= MAX_LINE_LENGTH && !line.text.endsWith("\n");
 /**
  * Output of one session waiting for the next frame, in characters. A program printing faster
  * than the console parses keeps only the newest output (the rest would be trimmed anyway), so
@@ -480,11 +497,14 @@ function ownSession(id: DebugSessionId, event: DebugEvent): DebugSession | null 
  */
 function settleStart(id: DebugSessionId | null, discard = false) {
   pendingStarts = Math.max(0, pendingStarts - 1);
-  if (id != null) provisional.delete(id);
+  // A short program can end before its start returns.
+  if (id != null && provisional.delete(id) && useDebug.getState().sessions[id]?.status === "terminated")
+    unmuteDue = true;
+  unmuteWhenFinished();
   if (pendingStarts > 0) return;
   const leftovers = [...provisional];
-  provisional.clear();
   if (discard) {
+    provisional.clear();
     useDebug.setState((st) => {
       const sessions = { ...st.sessions };
       const console = { ...st.console };
@@ -495,10 +515,12 @@ function settleStart(id: DebugSessionId | null, discard = false) {
       }
       return { sessions, console, active: st.active != null && sessions[st.active] ? st.active : null };
     });
+    unmuteWhenFinished();
     publishContext();
     return;
   }
   for (const s of leftovers) if (isLive(useDebug.getState().sessions[s])) markTerminated(s);
+  provisional.clear();
 }
 
 /** The session being rerun: its tab is the one the new session takes, pinned or not. */
@@ -610,11 +632,7 @@ export function publishContext() {
           rerunInPlace:
             session.runConfig || session.launch ? () => void rerunSession(session.id, { show: false }) : null,
           stop: (options?: { stopProcess?: boolean }) => stopSession(session.id, options),
-          show: () => {
-            if (!useDebug.getState().sessions[session.id]) return;
-            selectSession(session.id);
-            toolWindowService().show("debug", true);
-          },
+          show: () => showSession(session),
         },
       ];
     }),
@@ -638,6 +656,7 @@ export function publishContext() {
             selectSession(paused?.id ?? session.id);
             void executeAction("debug.resume");
           },
+          show: () => showSession(session),
         };
       }),
   });
@@ -758,6 +777,7 @@ export function appendConsole(session: DebugSessionId, category: string, raw: st
     const prev = s.console[session] ?? [];
     const next = [...prev];
     const weight = consoleWeight(prev) + appendConsoleLines(next, category, spans);
+    if (category === "result") for (const line of next.slice(prev.length, -1)) line.continues = true;
     const { dropped, total } = trimConsole(next, weight);
     consoleChars.set(next, total);
     return {
@@ -1069,7 +1089,8 @@ function trimConsole(lines: ConsoleLine[], total: number): { dropped: number; to
   if (dropped === 0) return { dropped: 0, total };
   let removed = 0;
   for (let i = 0; i < dropped; i++) removed += lines[i]!.text.length + 1;
-  lines.splice(0, dropped);
+  const last = lines.splice(0, dropped).at(-1)!;
+  if ((last.continues || isCut(last)) && lines[0]) lines[0] = { ...lines[0], startDropped: true };
   return { dropped, total: total - removed };
 }
 
@@ -1206,6 +1227,7 @@ export async function startSession(
   const startedAt = Date.now();
   pendingStarts++;
   try {
+    forgetReachedWhenFinished();
     await Promise.all([flushBreakpoints(), flushSpecialBreakpoints()]);
     options.preparation?.signal.throwIfAborted();
     const adapterStarted = performance.now();
@@ -1226,8 +1248,10 @@ export async function startSession(
     if (afterDetach && !options.preparation) replaced = replaceFinished(launch.name, options.runConfig?.id);
     if (options.preparation?.signal.aborted) {
       await call(commands.debugStop(id)).catch(() => undefined);
-      settleStart(id);
+      // Cancelled before it was debugged: it ends while still provisional.
       if (useDebug.getState().sessions[id]) markTerminated(id);
+      provisional.delete(id);
+      settleStart(id);
       return null;
     }
     flushConsoleOutput();
@@ -1446,6 +1470,10 @@ export function removeSession(id: DebugSessionId) {
     active: st.active != null && sessions[st.active] ? st.active : neighbour,
     console,
   });
+  // Closed before its terminated event came.
+  unmuteDue ||= [...gone].some((goneId) => hasBegun(st.sessions[goneId]));
+  unmuteWhenFinished();
+  forgetReachedWhenFinished();
   for (const goneId of gone) {
     owned.delete(goneId);
     ansiStreams.delete(goneId);
@@ -1534,15 +1562,43 @@ export function markInstructionStep(id: DebugSessionId, on: boolean) {
   else instructionSteps.delete(id);
 }
 
+/** A session that got to debug something, unlike one being prepared, waiting for its program or not yet confirmed. */
+function hasBegun(s: DebugSession | undefined): boolean {
+  return isLive(s) && s!.status !== "starting" && !provisional.has(s!.id);
+}
+
+/** A session has ended since breakpoints were last unmuted for that. */
+let unmuteDue = false;
+/** Python Debug Servers starting to listen for their next program. */
+let relistening = 0;
+
+/** Dependent breakpoints wait again once no program is being debugged. */
+function forgetReachedWhenFinished() {
+  if (!Object.values(useDebug.getState().sessions).some((s) => isLive(s) && s.status !== "starting")) forgetReached();
+}
+
+/** "Unmute breakpoints on session finish": once no program is being debugged. */
+function unmuteWhenFinished() {
+  if (!unmuteDue || relistening) return;
+  if (Object.values(useDebug.getState().sessions).some((s) => isLive(s) && s.status !== "starting")) return;
+  unmuteDue = false;
+  if (workflowSettings().debugger.unmuteOnFinish) setMuted(false);
+}
+
 function markTerminated(id: DebugSessionId) {
+  unmuteDue ||= hasBegun(useDebug.getState().sessions[id]);
   stopTaskbarFlash();
   instructionSteps.delete(id);
+  hitsHandled.delete(id);
+  missedHits.delete(id);
   forgetImports(id);
   clearObjectMarks(id);
   if (aspireDashboards.delete(id)) expireAspireDashboard(`aspire:debug:${id}`);
   const page = serverPages.get(id)?.page;
   if (serverPages.delete(id) && page != null) void stopSession(page);
   patch(id, { status: "terminated", endedAt: Date.now(), frames: [], selectedFrame: null, stoppedThread: null });
+  unmuteWhenFinished();
+  forgetReachedWhenFinished();
   const st = useDebug.getState();
   if (st.active === id && !rerunning.has(id)) {
     // A finished child hands selection back to its live parent. A stopped root
@@ -1584,10 +1640,25 @@ export function selectSession(id: DebugSessionId) {
   syncActiveExecutionPoint();
 }
 
+/**
+ * Brings a root session to the front in the Debug tool window: its paused child, else a browser
+ * launch's page, else itself. The caller may hold a preparing session whose tab a started one has
+ * taken over since, under another id.
+ */
+function showSession({ id, startedAt, tabOrder }: DebugSession) {
+  const all = useDebug.getState().sessions;
+  const list = Object.values(all);
+  const root = all[id] ?? list.find((s) => s.parent == null && s.startedAt === startedAt && s.tabOrder === tabOrder);
+  if (!root) return;
+  selectSession(list.find((s) => s.status === "paused" && rootOf(s).id === root.id)?.id ?? root.id);
+  selectBrowserPage(root.id);
+  toolWindowService().show("debug", true);
+}
+
 export async function selectThread(id: DebugSessionId, threadId: number) {
   patch(id, { selectedThread: threadId, frames: [], selectedFrame: null });
   updateExecutionPoint();
-  await loadFrames(id, threadId, true);
+  await loadFrames(id, threadId, true, false);
 }
 
 export function selectFrame(id: DebugSessionId, frameId: number, reveal = true) {
@@ -1645,6 +1716,13 @@ async function openFrameSource(
   await openCodeLocation(path, selection, { focus, scroll });
 }
 
+/** Settled once the breakpoints that depend on the one a session stopped at are enabled in the debugger. */
+const hitsHandled = new Map<DebugSessionId, Promise<void>>();
+/** Sessions whose current stop's frames didn't load or weren't shown, so its breakpoint hit is still to be handled. */
+const missedHits = new Set<DebugSessionId>();
+
+const isBreakpointStop = (s: DebugSession) => s.stopReason === "breakpoint" || s.stopReason === "function breakpoint";
+
 /**
  * `newStop`: false when returning to an earlier stop, whose breakpoint hit was handled when it happened.
  * `exact`: select the innermost frame even without source (after an instruction step into a library).
@@ -1652,19 +1730,33 @@ async function openFrameSource(
 async function loadFrames(id: DebugSessionId, threadId: number, reveal: boolean, newStop = true, exact = false) {
   if (useDebug.getState().sessions[id]?.framesError) patch(id, { framesError: null });
   const before = useDebug.getState().sessions[id];
-  let frames: StackFrame[] = [];
-  let framesError: string | null = null;
-  try {
-    frames = await call(commands.debugStackTrace(id, threadId));
-  } catch (e) {
-    logError("Debugger stack trace", e);
-    framesError = e instanceof Error ? e.message : String(e);
-  }
+  // Retry after a failed load, or coming back to the thread, handles what the stop itself couldn't.
+  const unhandled = newStop || (missedHits.has(id) && before?.stoppedThread === threadId);
+  const breakpointHit = unhandled && before != null && isBreakpointStop(before);
+  if (unhandled) missedHits.delete(id);
+  const load = async () => {
+    let frames: StackFrame[] = [];
+    let framesError: string | null = null;
+    try {
+      frames = await call(commands.debugStackTrace(id, threadId));
+    } catch (e) {
+      logError("Debugger stack trace", e);
+      framesError = e instanceof Error ? e.message : String(e);
+    }
+    // Also when the program has been resumed or another thread has stopped meanwhile.
+    const at = breakpointHit ? stopFrame({ ...before, frames }) : null;
+    return { frames, framesError, counted: !at?.path || reachBreakpoint(at.path, at.line) };
+  };
+  const loaded = load();
+  if (breakpointHit && hasDependents()) hitsHandled.set(id, loaded.then(breakpointsSent));
+  const { frames, framesError, counted } = await loaded;
   const s = useDebug.getState().sessions[id];
-  if (!s || s.status !== "paused" || s.selectedThread !== threadId || s.frames !== before?.frames) return;
+  const stale = !s || s.status !== "paused" || s.selectedThread !== threadId || s.frames !== before?.frames;
+  if (breakpointHit && (framesError != null || stale) && s?.stops === before.stops) missedHits.add(id);
+  if (stale) return;
   patch(id, { frames, framesError });
   const top = exact ? (frames[0] ?? null) : stopFrame({ ...s, frames });
-  if (newStop && top?.path && (s.stopReason === "breakpoint" || s.stopReason === "function breakpoint")) {
+  if (unhandled && counted && top?.path && isBreakpointStop(s)) {
     void logSuspendingHit(id, top);
     consumeTemporary(top.path, top.line);
   }
@@ -1787,7 +1879,7 @@ export async function showExecutionPoint(id: DebugSessionId) {
   if (s.selectedThread !== s.stoppedThread) {
     patch(id, { selectedThread: s.stoppedThread, frames: [], selectedFrame: null });
     updateExecutionPoint();
-    await loadFrames(id, s.stoppedThread, false);
+    await loadFrames(id, s.stoppedThread, false, false);
   }
   const cur = useDebug.getState().sessions[id];
   const top = cur && stopFrame(cur);
@@ -1823,6 +1915,14 @@ export async function resumeExecution(id: DebugSessionId, request: () => Promise
   const frames: StackFrame[] = [];
   patch(id, { status: "running", frames, selectedFrame: null, stoppedThread: null });
   updateExecutionPoint();
+  // Resumed earlier, the program could pass a breakpoint that this stop enables.
+  const handled = hitsHandled.get(id);
+  if (handled) {
+    hitsHandled.delete(id);
+    await handled;
+    // Stopped or closed meanwhile.
+    if (useDebug.getState().sessions[id]?.frames !== frames) return;
+  }
   try {
     await request();
   } catch (e) {
@@ -2126,8 +2226,13 @@ export function handleDebugEvent(id: DebugSessionId, event: DebugEvent) {
       // a Python Debug Server waits for the next one.
       const connected = s.status === "running" || s.status === "paused";
       const again = s.parent == null && connected && listensAgain(s.runConfig) && !rerunning.has(id);
+      if (again) relistening++;
       markTerminated(id);
-      if (again) void rerunSession(id);
+      if (again)
+        void rerunSession(id).finally(() => {
+          relistening--;
+          unmuteWhenFinished();
+        });
       break;
     }
     case "capabilities":
@@ -2162,9 +2267,13 @@ export function handleDebugEvent(id: DebugSessionId, event: DebugEvent) {
   }
 }
 
-/** The window switched projects: stops its sessions and forgets them (late events stay ignored via `owned`). */
-export function resetSessions() {
+/**
+ * The window switched projects: stops its sessions and forgets them (late events stay ignored via
+ * `owned`). `settings` are those of the project it leaves.
+ */
+export function resetSessions(settings = workflowSettings()) {
   const { sessions } = useDebug.getState();
+  unmuteDue ||= Object.values(sessions).some(hasBegun);
   for (const s of Object.values(sessions)) if (s.parent == null && isLive(s)) void stopSession(s.id);
   for (const id of [...processOutput.keys()]) unfollowProcessOutput(id);
   pendingOutput.length = 0;
@@ -2176,6 +2285,9 @@ export function resetSessions() {
   pendingDropped.clear();
   clearObjectMarks();
   useDebug.setState({ sessions: {}, active: null, console: {}, consoleDropped: {}, stopSeq: 0, variablesEpoch: 0 });
+  // Not later: a server still starting to listen would unmute the next project.
+  if (unmuteDue && settings.debugger.unmuteOnFinish) setMuted(false);
+  unmuteDue = false;
   useExecutionPoint.setState({ sessionId: null, path: null, line: 0, top: true, values: {}, variables: {} });
   publishContext();
 }

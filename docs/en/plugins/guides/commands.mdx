@@ -291,20 +291,27 @@ when = "buildNodeKind == 'project'"
 **Markdown code-block actions** (API 1.28). `markdown.codeBlock` adds action buttons to
 fenced code blocks rendered in Markdown Live Preview (in the block header next to **Edit
 source**) and Preview Only (on the block's hover action strip next to **Copy Code**).
-`submenu` and `view` are not allowed. Setting `primary = true` marks the command as the
-block's primary editor: while `when` holds, Live Preview hides the built-in **Edit source**
-button and double-clicking the rendered block (or an unzoomed Mermaid diagram in Preview
-Only) invokes the command instead.
+The menu needs `editor.read` under `[capabilities]`, as its command gets the block's text,
+and its buttons are hidden while the user revokes it. `submenu` and `view` are not allowed.
+With `primary = true`, double-clicking the rendered block
+(in Preview Only, an unzoomed Mermaid diagram) runs the command while `when` holds.
+**Edit source** stays available next to it.
 
 The `when` clause sees `markdownCodeBlockLang` (lowercased primary info-string token,
 such as `"mermaid"` or `""`), `markdownCodeBlockReadOnly` (boolean) and
 `markdownViewMode` (`"live"` or `"preview"`). The command's argument is JSON text:
-`{"path", "language", "info", "text", "startLine", "endLine", "contentRange", "readOnly", "viewMode"}`.
+`{"path", "language", "info", "text", "startLine", "endLine", "contentRange", "linePrefix", "readOnly", "viewMode"}`.
 `startLine` and `endLine` are 0-based inclusive fence lines in the Markdown document, and
-`contentRange` (`{"start": {"line", "col"}, "end": {"line", "col"}}`) spans from column 0
+`contentRange` (`{"start": {"line", "character"}, "end": {"line", "character"}}`) spans from column 0
 of the first body line to column 0 of the closing fence line (empty when the block has no
-body lines), so replacing it with `newText + "\n"` (or `""` to clear it) via
-`editor.apply_edits` updates the block as a normal undoable edit.
+body lines). `linePrefix` is what each body line starts with in the document: `""` for a
+top-level block, or the indentation and `>` markers of the list or quote around it. `text`
+doesn't include it. To update the block as a normal undoable edit, start every line of the
+new text with `linePrefix`, end it with `"\n"`, and replace `contentRange` with it via
+`editor.apply_edits` (or with `""` to clear the block).
+
+`startLine`, `endLine`, `contentRange` and `linePrefix` are `null` when the IDE can't tell
+for certain which lines the block comes from. Don't write to the document then.
 
 ```toml
 [[contributes.menus]]

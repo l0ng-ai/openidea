@@ -34,7 +34,7 @@ type Entry =
 const ACTIONS: { id: string; label: string; icon: IconName }[] = [
   { id: "phone.projectsAndConnections", label: "Switch Project…", icon: "remote" },
   { id: "file.newProject", label: "New Project…", icon: "plus" },
-  { id: "file.openProject", label: "Open…", icon: "folder" },
+  { id: "file.openProject", label: "Open…", icon: "open" },
   { id: "vcs.clone", label: "Clone Repository…", icon: "branch" },
   { id: "remote.connect", label: "Remote Development…", icon: "remote" },
   { id: "phone.closeProject", label: "Close Project", icon: "close" },

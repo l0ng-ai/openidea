@@ -250,6 +250,16 @@
   background-color: var(--bg-identifier-under-caret, color-mix(in srgb, var(--fg) 9%, transparent));
 }
 
+.scroll ::highlight(markdown-preview-find) {
+  background-color: var(--bg-search-match, color-mix(in srgb, var(--warning) 30%, transparent));
+  color: var(--fg-search-match, inherit);
+}
+
+.scroll ::highlight(markdown-preview-find-current) {
+  background-color: var(--bg-search-match-current, color-mix(in srgb, var(--warning) 48%, transparent));
+  color: var(--fg-search-match, inherit);
+}
+
 .canvas {
   width: 100%;
   min-width: 0;
@@ -361,7 +371,9 @@
 }
 
 .codeLangInput {
+  flex-shrink: 100;
   width: 130px;
+  min-width: 64px;
   padding: 1px 4px;
   border: 1px solid transparent;
   border-radius: var(--radius-small);
@@ -382,6 +394,15 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
+  min-width: 0;
+}
+.codeHeaderActions > .nodeActionBtn {
+  min-width: 0;
+}
+.codeHeaderActions > .nodeActionBtn > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .nodeActionBtn {

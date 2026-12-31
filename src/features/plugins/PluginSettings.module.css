@@ -61,10 +61,35 @@
   min-width: 100px;
 }
 
+.actionRow,
 .buttons {
   display: flex;
   gap: var(--space-1-5);
   flex-wrap: wrap;
+}
+
+.actionRow {
+  align-items: flex-start;
+}
+
+.actionInput {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.pageAction {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.pageAction > button {
+  max-width: 100%;
+  min-height: var(--h-button);
+  height: auto;
+  white-space: normal;
+  padding-block: var(--space-1);
 }
 
 .error {

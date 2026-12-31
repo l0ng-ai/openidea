@@ -250,6 +250,21 @@
 .gap[aria-orientation="horizontal"]::before {
   inset: -2px 0;
 }
+/* The same tracks intersect in both the standard and widescreen layouts. */
+.corner {
+  position: absolute;
+  grid-row: gap-bottom;
+  inset: calc(-1 * var(--space-1));
+  z-index: calc(var(--z-panel) + 1);
+  cursor: move;
+  touch-action: none;
+}
+.corner[data-corner="left"] {
+  grid-column: gap-left;
+}
+.corner[data-corner="right"] {
+  grid-column: gap-right;
+}
 /* Keyboard focus only: a mouse drag never focuses the handle. */
 .gap:focus-visible::after {
   content: "";

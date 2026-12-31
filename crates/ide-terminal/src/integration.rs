@@ -295,6 +295,18 @@ fn powershell_switches(args: &[String]) -> bool {
     true
 }
 
+/// cmd has no startup script, but expands `$e` (ESC) and `$P` (the folder) in its `PROMPT` variable:
+/// marks around the user's own prompt say that cmd waits, where, and where the typed command starts.
+fn mark_cmd_prompt(env: &mut BTreeMap<String, String>) {
+    let own = env.iter().find(|(name, _)| name.eq_ignore_ascii_case("PROMPT")).map(|(k, v)| (k.clone(), v.clone()));
+    let (name, prompt) = own
+        .or_else(|| std::env::var("PROMPT").ok().map(|prompt| ("PROMPT".into(), prompt)))
+        .filter(|(_, prompt)| !prompt.is_empty())
+        .unwrap_or_else(|| ("PROMPT".into(), "$P$G".into()));
+    let marked = format!(r"$e]133;OpenIDEA;History;cmd;$e\$e]133;OpenIDEA;Cwd;$P$e\{prompt}$e]133;B$e\");
+    env.insert(name, marked);
+}
+
 /// Install shell integration and any trusted activation command before the first prompt.
 /// On failure leave the arguments untouched so activation can fall back to PTY input.
 pub(crate) fn apply(
@@ -324,6 +336,11 @@ pub(crate) fn apply(
             None => POWERSHELL_INIT.into(),
         });
         return true;
+    }
+    if cfg!(windows) && shell_name.eq_ignore_ascii_case("cmd") {
+        mark_cmd_prompt(env);
+        // The activation command is typed into cmd.
+        return false;
     }
     // Windows: Git Bash and MSYS2's bash read the same script. Its process tree can't tell
     // whether a command runs (MSYS breaks the Windows parent chain): its marks do.
@@ -414,6 +431,15 @@ mod tests {
             BASHRC.contains(r"\e]133;D;%s\a") && BASHRC.contains("__openidea_osc7() { local __openidea_status=$?;")
         );
         assert!(FISH_INIT.contains(r"\e]133;D;%s\a") && FISH_INIT.contains("\"$status\""));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cmd_marks_go_around_the_users_prompt() {
+        let mut env = BTreeMap::from([("Prompt".to_owned(), "$T$G".to_owned())]);
+        assert!(!apply("CMD", &mut Vec::new(), &mut env, Some("activate.bat")));
+        assert_eq!(env.len(), 1);
+        assert!(env["Prompt"].ends_with(r"$P$e\$T$G$e]133;B$e\"), "{env:?}");
     }
 
     #[test]

@@ -1808,11 +1808,16 @@ impl DebugManager {
             && JVM_MEMORY_ADAPTERS.contains(&s.adapter.as_str())
             && let Some(port) = jvm_memory::local_jdwp_port(&arguments)
         {
-            if jdwp::is_listen_relay(port) {
-                s.listen_relay.store(true, Ordering::Release);
-            } else {
-                let finder = self.jvm_finder.lock().clone();
-                jvm_memory::find_attached_jvm(s, port, finder).await;
+            match jdwp::relayed_jvm(port) {
+                Some(jdwp::RelayedJvm::Remote) => s.listen_relay.store(true, Ordering::Release),
+                Some(jdwp::RelayedJvm::Local { port, pid }) => {
+                    let _ = s.jdwp_port.set(port);
+                    s.jvm_pid.store(pid.map_or(0, i64::from), Ordering::Release);
+                }
+                None => {
+                    let finder = self.jvm_finder.lock().clone();
+                    jvm_memory::find_attached_jvm(s, port, finder).await;
+                }
             }
         }
         if kotlin::is_kotlin(&s.adapter) {
@@ -3187,6 +3192,12 @@ impl DebugManager {
         }
         let reason = unsupported.then_some(FIELDS_UNSUPPORTED);
         Ok(result.unwrap_or_else(|| unverified(list.iter().map(|b| b.enabled), reason)))
+    }
+
+    /// See [`jdwp::wait_for_jvm`].
+    pub async fn wait_for_jvm(&self, port: u16, cancel: ide_core::CancellationToken) -> IdeResult<Option<u16>> {
+        let finder = self.jvm_finder.lock().clone();
+        jdwp::wait_for_jvm(port, finder, cancel).await
     }
 
     /// Whether (and how) `name` in the variables container `container` can be watched.

@@ -25,6 +25,7 @@ import { editorService, registerOverlay } from "@/workbench/contributions";
 import { installDownloadedUpdatesAtStart } from "./autoUpdate";
 import { providePluginThemePreviews, startPluginBridge } from "./bridge";
 import { provideConsentDialog, usePending } from "./consentQueue";
+import { usePluginIssueReport } from "./reportIssueStore";
 import { pluginLineMarkerGutter } from "./lineMarkerGutter";
 import { reviewActions } from "./views/reviewActions";
 import { startViewUi } from "./uiPoints";
@@ -58,10 +59,16 @@ const ConsentDialogHost = lazyWhen(
   () => import("./consent").then((m) => m.ConsentDialogHost),
 );
 
+const ReportPluginIssueDialogHost = lazyWhen(
+  () => usePluginIssueReport((s) => s.draft !== null),
+  () => import("./ReportPluginIssueDialog").then((m) => m.ReportPluginIssueDialogHost),
+);
+
 export function activate(): () => void {
   const disposers = [
     registerPluginsPage(),
     registerOverlay({ id: "plugins.consent", component: ConsentDialogHost }),
+    registerOverlay({ id: "plugins.reportIssue", component: ReportPluginIssueDialogHost }),
     registerOverlay({ id: "plugins.intellijThemes", component: IntellijThemesDialogHost }),
     provideConsentDialog(),
     providePluginThemePreviews(),

@@ -565,6 +565,9 @@ are always available. Calling a gated function without its capability returns
 
 ### API 1.28
 
+Plugins can add [settings actions](#settings-actions-api-128) to a single schema
+and place buttons beside individual fields on any settings page.
+
 Use `engines.openidea = "^1.28"` for `host::fs::begin_write`. A write session
 can copy unchanged byte ranges from the source and append replacement bytes
 without sending the whole file through the plugin.
@@ -577,14 +580,16 @@ The `markdown.codeBlock` menu (API 1.28) adds action buttons to fenced code bloc
 rendered in Markdown Live Preview and Preview Only. The `when` clause sees
 `markdownCodeBlockLang` (lowercased primary info-string token), `markdownCodeBlockReadOnly`
 and `markdownViewMode` (`"live"` or `"preview"`). The command's argument is JSON text:
-`{"path", "language", "info", "text", "startLine", "endLine", "contentRange", "readOnly", "viewMode"}`.
-`startLine` and `endLine` are 0-based inclusive fence lines (`null` when unresolved), and
-`contentRange` (`{"start": {"line", "col"}, "end": {"line", "col"}}`) spans from column 0 of
-the first body line to column 0 of the closing fence line so it can be passed directly to
-`editor.apply_edits` as an undoable edit. Setting `primary = true` marks the command as
-the block's primary editor: while `when` holds, Live Preview hides its built-in **Edit
-source** button and double-clicking the rendered diagram (or unzoomed Mermaid diagram in
-Preview Only) invokes this command instead. No capability is needed for the menu itself.
+`{"path", "language", "info", "text", "startLine", "endLine", "contentRange", "linePrefix", "readOnly", "viewMode"}`.
+`startLine` and `endLine` are 0-based inclusive fence lines, and
+`contentRange` (`{"start": {"line", "character"}, "end": {"line", "character"}}`) spans from column 0 of
+the first body line to column 0 of the closing fence line. Start every line written there
+with `linePrefix`, the indentation and `>` markers of the list or quote around the block
+(`""` at the top level; `text` doesn't include it), and pass the result to
+`editor.apply_edits`. All four are `null` when the block's lines aren't certain. With
+`primary = true`, double-clicking the rendered block (in Preview Only, an unzoomed Mermaid
+diagram) runs the command; **Edit source** stays available. The menu needs
+`editor.read`, as its command gets the block's text.
 
 Set `dismissOnOutsideClick = true` on `[[contributes.dialogs]]` (API 1.28) to let a modal
 dialog close when the user clicks outside it in the IDE window without closing when the
@@ -963,7 +968,9 @@ matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
   `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`,
   `lsp_references` (capped by `limit`), `lsp_hover_info` and
   `lsp_document_symbols` ask the running language servers, also for read-only
-  `jdt://` documents. Results outside the project's roots are dropped.
+  library classes: jdtls names them by a `jdt://` URI, java-analyzer by a file in
+  its cache. Pass that path back as it is. Other results outside the project's
+  roots are dropped.
 - **Console links and run output.** `host::set_console_links` makes regex
   matches in Run and Debug console output clickable; a click runs one of the
   plugin's declared commands. With the `run.output` capability, plugins
@@ -3353,15 +3360,16 @@ A setting-derived grant, `net:setting:<key>` (API 1.18), names a `string` settin
 the plugin's own schema instead of a host; `net.http:setting:<key>` is the same
 over plain HTTP. The key is checked at install like the other manifest checks, and
 the manifest declares `engines.openidea = "^1.18"`. When the user applies the
-setting's value in Settings, a dialog names the plugin, the setting and the host —
-which may be a bare host or a URL — and states plainly that a `net.http:` connection
+setting's value in Settings, separate bare hosts or HTTP(S) URLs with whitespace
+(spaces or newlines). An invalid item rejects the whole value. Each transport's
+dialog lists the distinct pending hosts and states plainly that a `net.http:` connection
 is unencrypted. **Deny is the default**: only an explicit approval materializes the
 host, which then behaves exactly like a `net:<host>` (or `net.http:<host>`) grant —
 all ports, no subdomains, `*` refused, redirects unchanged. A value that reaches the
 plugin any other way (a hand-edited settings file, a project settings file, a value
 written by the plugin itself) is not approved: the plugin's permissions show the host
-as pending with an **Approve** action. Changing the setting replaces the approval only
-after the user confirms it; clearing the setting removes it. The approved hosts are
+as pending with an **Approve** action. Reordering addresses or editing paths retains approvals.
+Removing a host drops its approval; adding it back requires new consent. The approved hosts are
 listed next to the `net:ask` ones and revocable. Unattended calls to a pending or
 revoked host return `denied` without a dialog, like `net:ask`; on remote hosts the
 approval is kept for the session only.
@@ -3892,6 +3900,17 @@ values (the body already uses the text colour, UI font and size):
 | `--openidea-change-added`, `--openidea-change-modified`, `--openidea-change-deleted`                              | API 1.10: the editor's VCS change markers                        |
 | `--openidea-font-ui`, `--openidea-font-mono`, `--openidea-font-size`                                              | Fonts (web fonts the IDE bundles are not available in the frame) |
 
+Every page of a web view, custom editor, web tab, overlay or dialog also gets
+`openidea.view`:
+
+| `openidea.view`  | What it does                                                                                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `geometry()`     | `{ view, window, devicePixelRatio }`: the frame's rectangle relative to the IDE window's content area and the window's screen rectangle, in CSS pixels |
+| `onGeometry(fn)` | Called with `geometry()` when the frame moves or resizes (dock/tab switches, splits, window resize, scrolling layout), at most once a frame            |
+
+The values are read-only and need no capability. Check `if (openidea.view)`
+when the page also runs in older hosts.
+
 Scripts get the same as `openidea.theme` (`{ dark, vars }`) and
 `openidea.onThemeChange(fn)`, for drawing on a canvas, say. Variables are only
 ever added.
@@ -4216,10 +4235,15 @@ plugin was disabled meanwhile), the overlay shows nothing.
 The page gets `openidea.overlay` (only an overlay's page has it), besides
 `postMessage` / `onMessage` to the plugin's code and the theme:
 
-| `openidea.overlay`                    | What it does                                                                                                                                        |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `get()`                               | `{ anchor, width, height }`: where the overlay is and its size, the declaration's until the page changes them                                       |
-| `place({ anchor?, width?, height? })` | Moves the overlay to another anchor and/or resizes it (sizes clamped to 40–800 and to the window); resolves with `get()`, rejects an unknown anchor |
+| `openidea.overlay`                            | What it does                                                                                                                                                                       |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `get()`                                       | `{ anchor, width, height }`, plus `x` and `y` for a `custom` anchor: where the overlay is and its size, the declaration's until the page changes them                              |
+| `place({ anchor?, x?, y?, width?, height? })` | Moves the overlay to another anchor or `custom` window coordinates and/or resizes it (sizes clamped to 40–800 and to the window); resolves with `get()`, rejects an unknown anchor |
+
+`anchor = "custom"` places the overlay with its top-left corner at `(x, y)` in
+window CSS pixels, so a page can open a panel beside a control instead of at
+one of the nine anchors. `place({ x, y })` also switches to a custom position;
+`place({ anchor })` with a named anchor clears `x` and `y`.
 
 The placement lasts while the overlay is shown; the next time `when` holds it
 starts again from the declaration. To fit a picture, the page measures it and
@@ -5089,9 +5113,29 @@ With `engines.openidea = "^1.26"`, `[contributes.settings]` also accepts
 **Settings › Tools** while keeping its child `pages`, stored values, project
 scope, search keywords and `host::open_settings` working as before.
 
+#### Settings actions (API 1.28)
+
+With `engines.openidea = "^1.28"`, add actions directly to the single-schema
+page under the plugin node. Each command must appear in `[[contributes.commands]]`.
+
+```toml
+[[contributes.settings.actions]]
+title = "Check context"
+command = "check-context"
+key = "context"
+```
+
+The optional `key` names a top-level property of this page's schema. The
+button sits beside that field and follows its visibility. Omit `key` to
+place the button below the fields. Both placements use the same
+[apply and command behavior](#multiple-pages-groups-lists-and-tables-api-13)
+and count toward the limit of 32 actions per page. API 1.28 also supports
+`key` on `[[contributes.settings.pages.actions]]`. See the
+[working example](../crates/ide-plugin/tests/fixtures/mcp-visibility/plugin.toml).
+
 #### Multiple pages, groups, lists and tables (API 1.3)
 
-Require `engines.openidea = "^1.3"` when using pages, groups, arrays or actions.
+Require `engines.openidea = "^1.3"` when using pages, groups, arrays or page footer actions.
 The single `schema` form above remains supported; do not combine it with `pages`.
 
 ```toml

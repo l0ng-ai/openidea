@@ -339,6 +339,62 @@ describe("static closures", () => {
     expect(rewrites("$f = static function () {}; $g = static fn() => 1;")).toEqual([]);
   });
 
+  const inClass = (code: string, method = "function run()") =>
+    rewrites(
+      `class A extends \\App\\Base { ${method} { return ${code}; } function own() {} static function make() {} }`,
+    );
+
+  it.each([
+    "fn() => parent::run()",
+    "function () { return parent::run(...); }",
+    "fn() => PARENT::run()",
+    "fn() => Base::run()",
+    "fn() => \\App\\Base::run()",
+    "fn() => self::own()",
+    "fn() => static::own()",
+    "fn() => A::Own()",
+    "fn() => self::inherited()",
+    "fn() => self::$name()",
+    "fn() => [self::make(), self::own()]",
+    "fn() => fn() => parent::run()",
+  ])("leaves %s in a method alone: the call passes $this on", (code) => {
+    expect(inClass(code)).toEqual([]);
+  });
+
+  it.each([
+    "fn() => self::make()",
+    "fn() => static::MAKE()",
+    "fn() => A::make(...)",
+    "fn() => self::LIMIT + parent::LIMIT",
+    "fn() => self::$items",
+    "fn() => Other::run()",
+    "fn() => new class extends Other { function f() { return parent::f(); } }",
+  ])("reports %s in a method", (code) => {
+    expect(inClass(code).map(([, r]) => r)).toEqual([expect.stringContaining(`return static ${code};`)]);
+  });
+
+  it("reports calls on the class where there is no $this to pass on", () => {
+    expect(inClass("fn() => parent::run()", "static function run()")).toHaveLength(1);
+    expect(rewrites("$f = fn() => A::run();")).toHaveLength(1);
+  });
+
+  it.each([
+    ["trait T { function f() { return fn() => self::g(); } function g() {} }", 0],
+    ["trait T { function f() { return fn() => self::g(); } static function g() {} }", 1],
+    ["enum E { function f() { return fn() => self::g(); } function g() {} }", 0],
+    ["enum E { function f() { return fn() => self::g(); } static function g() {} }", 1],
+    ["enum E: string { function f() { return fn($v) => self::tryFrom($v) ?? self::cases()[0]; } }", 1],
+    ["class A { function f() { return fn($v) => self::from($v); } }", 0],
+    ["class A extends B { public $p { get => fn() => parent::run(); } }", 0],
+    ["class A { public $p { get { return fn() => self::g(); } } static function g() {} }", 1],
+    [
+      "class A { static function f() { return new class extends B { public $p { get => fn() => parent::g(); } }; } }",
+      0,
+    ],
+  ])("looks up methods in the class around: %s", (body, count) => {
+    expect(rewrites(body)).toHaveLength(count);
+  });
+
   it("reports only the outer closure when the inner one uses $this", () => {
     expect(rewrites("$f = function () { return fn() => $this; };")).toEqual([]);
     expect(rewrites("$f = function () { return fn() => 1; };").map(([t]) => t)).toEqual(["function", "fn"]);
@@ -421,6 +477,84 @@ describe("implode argument order", () => {
 
   it("leaves the PHP 8 order alone", () => {
     expect(rewrites("$s = implode(', ', $parts); $t = implode($a, $b); $u = implode('a', 'b');")).toEqual([]);
+  });
+});
+
+describe("functions of the file's own", () => {
+  const USES = [
+    "$r = strpos($h, $n) !== false;",
+    "$d = dirname(__FILE__);",
+    "$r = is_null($x);",
+    "$c = get_class($x);",
+    "$i = intval($x);",
+    "$n = sizeof($x);",
+    "$s = join($parts, ',');",
+  ];
+  const NAMES = ["strpos", "dirname", "is_null", "get_class", "intval", "sizeof", "join"];
+
+  it.each(USES.map((use, i) => [use, NAMES[i]!]))("leaves %s alone when '%s' is imported or declared", (use, name) => {
+    for (const head of [
+      `namespace App; use function App\\Str\\${name};`,
+      `use function App\\Str\\${name};`,
+      `use function App\\Str\\other, \\App\\Str\\${name.toUpperCase()};`,
+      `use function App\\Str\\find as ${name};`,
+      `use function App\\{other, Str\\${name}};`,
+      `use App\\{Str, function Str\\find as ${name}};`,
+      `namespace App; function ${name}() {}`,
+      `namespace App; if (true) { function &${name}() {} }`,
+      `namespace App { function ${name}() {} } namespace App {`,
+    ])
+      expect(rewrites(`${head} ${use}${head.endsWith("{") ? " }" : ""}`), head).toEqual([]);
+  });
+
+  it.each(USES)("still rewrites %s in a namespace", (use) => {
+    const [[, plain]] = rewrites(use) as [[string, string]];
+    const name = NAMES[USES.indexOf(use)]!;
+    for (const head of [
+      "namespace App; use App\\Str; use const App\\strpos;",
+      `namespace App; use function ${name}; use function \\count, str_contains;`,
+      `namespace App; use App\\${name}; use App\\{Str, ${name} as A};`,
+      `namespace App; use function App\\${name} as other;`,
+      `namespace App; class A { function ${name}() {} }`,
+      `namespace Lib; use function Str\\${name}; function ${name}2() {} namespace App;`,
+      `namespace Lib; function ${name}() {} namespace App;`,
+      `if (!function_exists('${name}')) { function ${name}() {} }`,
+    ])
+      expect(
+        rewrites(`${head} ${use}`).map(([, r]) => r),
+        head,
+      ).toEqual([`${head} ${plain}`]);
+  });
+
+  it("rewrites a call with a leading '\\' whatever the file declares", () => {
+    const head = "namespace App; use function Str\\join; function strpos() {} ";
+    expect(rewrites(`${head}$s = \\join($parts, ',');`).map(([, r]) => r)).toContain(
+      `${head}$s = \\join(',', $parts);`,
+    );
+    expect(rewrites(`${head}$r = \\strpos($h, $n) === 0;`)).toHaveLength(1);
+  });
+
+  it.each([
+    ["the new name", "namespace App; function str_contains() {} $r = strpos($h, $n) !== false;"],
+    ["the alias's original", "namespace App; use function App\\count; $n = sizeof($x);"],
+    ["strlen", "namespace App; function strlen() {} $r = \\substr($h, 0, strlen($n)) === $n;"],
+  ])("does not rewrite when %s is the file's own", (_, body) => {
+    expect(rewrites(body)).toEqual([]);
+  });
+});
+
+describe("spacing around the rewrite", () => {
+  it.each([
+    ["return(int) 5;", "return 5;"],
+    ["return(bool)true;", "return true;"],
+    ["return'abc' === substr($h, 0, 3);", "return str_starts_with($h, 'abc');"],
+    ["$ok = is_null($x)and $y;", "$ok = $x === null and $y;"],
+    ["$s = 'a'.(int)5 .'b';", "$s = 'a'. 5 .'b';"],
+    ["$s = strval(5).'b';", "$s = (string) 5 .'b';"],
+    ["$s = strval($x1).'b';", "$s = (string) $x1.'b';"],
+    ["return(int)(int) $x;", "return(int) $x;"],
+  ])("%s", (body, result) => {
+    expect(rewrites(body).map(([, r]) => r)).toEqual([result]);
   });
 });
 

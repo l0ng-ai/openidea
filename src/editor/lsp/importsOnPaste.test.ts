@@ -166,6 +166,7 @@ describe("paste import selection", () => {
     "using static System.Math;",
     "Import lombok.extern.slf4j.Slf4j",
     "导入 lombok.extern.slf4j.Slf4j",
+    "匯入 lombok.extern.slf4j.Slf4j",
   ])("recognizes the import quick fix %s", (title) => {
     expect(pastedImports([action({ title }), action({ title: "Create class ArrayList" })]).map((a) => a.title)).toEqual(
       [title],

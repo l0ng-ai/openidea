@@ -120,4 +120,79 @@ describe("Python create from usage", () => {
     );
     expect(createForAttribute(tree, doc, at(source, "missing"), "    ")).toEqual([]);
   });
+
+  it.each([
+    ["__new__", "    def __new__(cls):\n"],
+    ["a decorated __new__", "    @staticmethod\n    def __new__(cls):\n"],
+    ["__init_subclass__", "    def __init_subclass__(cls, **kwargs):\n"],
+    ["__class_getitem__", "    def __class_getitem__(cls, key):\n"],
+  ])("creates a class method from %s", async (_, header) => {
+    const source = `class A:\n${header}        cls.register(1)\n`;
+    const { doc, tree } = await parse(source);
+    expect(createForAttribute(tree, doc, at(source, "register"), "    ").map((f) => f.insert.text)).toEqual([
+      "\n\n    @classmethod\n    def register(cls, param1):\n        pass",
+    ]);
+  });
+
+  it.each(["__init_subclass__", "__class_getitem__"])(
+    "offers no method for the argument of a static %s",
+    async (name) => {
+      const source = `class A:\n    @staticmethod\n    def ${name}(item):\n        item.missing()\n`;
+      const { doc, tree } = await parse(source);
+      expect(createForAttribute(tree, doc, at(source, "missing"), "    ")).toEqual([]);
+    },
+  );
+
+  it("creates an ordinary method from a method of a metaclass", async () => {
+    const source = "class Meta(type):\n    def make(cls):\n        cls.register(1)\n";
+    const { doc, tree } = await parse(source);
+    expect(createForAttribute(tree, doc, at(source, "register"), "    ")[0]!.insert.text).toBe(
+      "\n\n    def register(cls, param1):\n        pass",
+    );
+  });
+
+  it.each([
+    ["x for a, x in xs", "param1"],
+    ["x async for a, x in xs", "param1"],
+    ["(a, x) for a, x in xs for b, c in x if b", "param1"],
+    ["(x for a, x in xs), 2", "param1, param2"],
+    ["y := 1, 2", "y, param1"],
+    ["y := 1, y=2", "y1, y"],
+  ])("creates the parameters of a call with (%s)", async (args, params) => {
+    const source = `work(${args})\n`;
+    const { doc, tree } = await parse(source);
+    expect(createForName(tree, doc, 0, "    ")[0]!.insert.text).toBe(`def work(${params}):\n    pass\n\n\n`);
+  });
+
+  it.each([
+    ["above the statement's comments", "import os\n\n", "# Runs it.\n# Twice.\ndef main():\n    work()\n"],
+    ["below a comment apart from the statement", "import os\n# about os\n\n", "work()\n"],
+    ["below the comments of the previous body", "def a():\n    pass\n    # still a\n", "# Runs it.\nwork()\n"],
+    ["below a string that looks like a comment", 'text = """\n# title"""\n', "work()\n"],
+    ["below the head of the file", "#!/usr/bin/env python\n# -*- coding: utf-8 -*-\n", "work()\n"],
+    ["below a cell marker", "x = 1\n# %%\n", "# Runs it.\nwork()\n"],
+    ["below the end of a region", "x = 1\n# endregion\n", "work()\n"],
+    ["below the end of a region in another case", "x = 1\n#EndRegion\n", "work()\n"],
+    ["below the end of an editor fold", "x = 1\n# </editor-fold>\n", "work()\n"],
+    ["below a formatter switch", "x = 1\n# fmt: on\n", "work()\n"],
+  ])("creates a function %s", async (_, before, after) => {
+    const source = before + after;
+    const { doc, tree } = await parse(source);
+    expect(applied(source, createForName(tree, doc, at(source, "work"), "    ")[0]!)).toBe(
+      `${before}def work():\n    pass\n\n\n${after}`,
+    );
+  });
+
+  it.each([
+    ["comments that end the class", "\n        # done\n\n    # endregion", "\n\n# Next.\nb = 1\n"],
+    ["a comment on the last line", "  # why", "\n# Next.\nb = 1\n"],
+    ["a comment that ends the file", "\n    # last", ""],
+  ])("creates a method below %s", async (_, comments, after) => {
+    const before = `class A:\n    def a(self):\n        self.work()${comments}`;
+    const source = before + after;
+    const { doc, tree } = await parse(source);
+    expect(applied(source, createForAttribute(tree, doc, at(source, "work"), "    ")[0]!)).toBe(
+      `${before}\n\n    def work(self):\n        pass${after}`,
+    );
+  });
 });

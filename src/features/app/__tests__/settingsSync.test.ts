@@ -236,6 +236,17 @@ describe("overwriting settings", () => {
     expect(ask).toHaveBeenCalledTimes(1);
     expect(settingsSyncNow).not.toHaveBeenCalled();
   });
+
+  it("skips the prompt when the caller already confirmed in its own window", async () => {
+    await action("file.syncSettingsReplaceLocal").run({ ctx: {}, arg: true } as never);
+    expect(ask).not.toHaveBeenCalled();
+    expect(settingsSyncNow).toHaveBeenCalledTimes(1);
+    expect(settingsSyncNow.mock.calls[0]?.[1]).toEqual({ mode: "replaceLocal", target: "" });
+
+    await action("file.syncSettingsReplaceRemote").run({ ctx: {}, arg: true } as never);
+    expect(ask).not.toHaveBeenCalled();
+    expect(settingsSyncNow.mock.calls[1]?.[1]).toEqual({ mode: "replaceRemote", target: "" });
+  });
 });
 
 describe("plugins from other computers", () => {

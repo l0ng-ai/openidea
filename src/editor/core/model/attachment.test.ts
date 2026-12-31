@@ -453,7 +453,7 @@ describe("a file open under two path spellings (a symlink)", () => {
     // Saved and released: the other spelling opens a new model holding one reference.
     const fresh = new EditorSlot(await manager.acquire(canonical), "fresh", host);
     expect(fresh.model).not.toBe(kept);
-    expect(fresh.state.doc.toString()).toBe("new\n");
+    expect(fresh.state.doc.toString()).toBe("new");
     expect(backend.docs.get(fresh.model.doc)?.refs).toBe(1);
     fresh.dispose();
     manager.stop();

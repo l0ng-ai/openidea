@@ -60,4 +60,12 @@ Each profiled run becomes a snapshot. The last five snapshots stay available as 
 
 Double-click a frame or a row to open its source location. Type in **Search frames** in the header to highlight matching frames in the flame graph and filter the method list.
 
+### Compare two snapshots
+
+To see what a change did to the program's speed or memory use, profile it before and after, open the later snapshot's **Method List** and pick the earlier one in **Compare with…**. **Self Diff** and **Total Diff** show what each method takes more (`+`) or less (`−`) than in the snapshot you picked; click a header to list the largest increases first, click it again for the largest decreases. Methods only the other snapshot has are listed too, marked **not in this snapshot**.
+
+- The list offers the open snapshots of the same profiler that measure the same thing: CPU time is not compared with allocations. A snapshot limited to one thread is compared as its tab shows it.
+- Methods are matched by file and name. Anonymous functions, and several functions of one name in a file, are matched by line. `—` means that they cannot be told apart, for example because the code above them changed; those the other snapshot has are then not listed.
+- The changes are absolute, so compare runs that did the same work.
+
 Snapshots are kept only for the current session; they are cleared when you switch projects or close the window.

@@ -10,6 +10,8 @@ mod starters;
 pub use starters::SpringStarters;
 pub(crate) use starters::StarterSession;
 pub(crate) mod workspace;
+pub(super) mod workspace_links;
+mod workspace_maven;
 
 use super::dependencies::{
     GoogleMavenArtifacts, GoogleMavenGroups, MavenCentralArtifacts, MavenCentralArtifactsByName, MavenCentralGroups,
@@ -22,7 +24,7 @@ use ide_command::command;
 
 use crate::sync_output::SyncOutput;
 use ide_build::compile::{self, BuildEvent, BuildKind, BuildResult};
-use ide_build::jbuild::Target;
+use ide_build::jbuild::{self, Target};
 use ide_build::maven::completion::{
     PomCompletion, PomCompletionKind, PomCompletionOption, PomCompletionTarget, completion_target,
     completion_target_with_properties, local_options, managed_options,
@@ -116,9 +118,13 @@ fn scope_maven_modules(scope: &workspace::Scope) -> Vec<ide_build::maven::Module
 /// The build model with the launch settings applied: the JDK (`JAVA_HOME`), and
 /// the Maven home and options from Settings › Maven.
 pub(crate) fn load(scope: &workspace::Scope) -> BuildModel {
+    apply_build_settings(scope, load_synced(scope))
+}
+
+/// Finalize a model already read in this request, with no second POM scan.
+fn apply_build_settings(scope: &workspace::Scope, mut model: BuildModel) -> BuildModel {
     let (root, settings) = (&*scope.root, &scope.settings);
     let jdk = ide_sdk::apply::project_jdk(root, settings);
-    let mut model = load_synced(scope);
     if let Some(m) = &mut model.maven {
         let mvn = ide_sdk::apply::maven_command(root, settings);
         let options = ide_sdk::apply::maven_options(root, settings);
@@ -2540,7 +2546,9 @@ pub async fn maven_dependency_completion(
             // lookup finishes in the background and fills the cache for the next request.
             // Offline, behind a proxy or rate-limited, a failed fetch never fails completion.
             // Only the configured package registries: the local repository alone.
-            let remote = if !central {
+            let remote = if !central
+                || !super::dependencies::maven_public_lookup_allowed(&project, snap.path.as_ref(), &snap.text)
+            {
                 Vec::new()
             } else {
                 let (cache, target) = (cache.clone(), target.clone());
@@ -2924,6 +2932,9 @@ pub(crate) async fn run_menu_build(
             let builds = ide_build::reported_gradle_builds(&root, &cache, &settings.languages.java.gradle);
             clear_stale_android_problems(&launch_project, &root, &builds, &sink);
         }
+        // The IDE's Java build takes the Maven projects of a build it can't do alone, and says itself
+        // whether they changed.
+        let mut maven_beside = false;
         // A Maven or Gradle project builds with the IDE's Java build (#4078), unless its
         // settings ask for the build tool, or it can't.
         if single {
@@ -2932,6 +2943,12 @@ pub(crate) async fn run_menu_build(
                 Some(module) => super::java::served_by_service(&root, &model, &settings, module),
                 None => super::java::project_served_by_service(&model, &settings),
             };
+            maven_beside = file.is_none()
+                && !served
+                && !settings.languages.java.maven.delegate_build
+                && compile::plan(&root, &model, BuildKind::Build, None, None, None, &token).is_ok_and(|plan| {
+                    plan.steps.iter().any(|s| matches!(s.java_build(), Some((compile::BuildSystem::Maven, _))))
+                });
             if served {
                 let service = super::java::ServiceBuild {
                     service: &service,
@@ -2946,7 +2963,7 @@ pub(crate) async fn run_menu_build(
                     None => Target::Project,
                 };
                 if let Some(result) =
-                    service_build_result(&service, target, kind, &clear_all, &sink, &token, &on_event)?
+                    service_build_result(&service, target, kind, &clear_all, reported, &sink, &token, &on_event)?
                 {
                     return Ok(result);
                 }
@@ -2957,7 +2974,7 @@ pub(crate) async fn run_menu_build(
         // are still accurate. They also stay when Maven runs only for the projects outside the
         // root: it says nothing about a file it doesn't compile again.
         let mut unchanged = false;
-        if single && kind == BuildKind::Build {
+        if single && !maven_beside && kind == BuildKind::Build {
             let model = with_maven_sync_options(load(&alone()), &cache);
             unchanged = compile::menu_up_to_date(&cache, &root, &model, file.as_deref(), &token);
             if unchanged && !compile::builds_outside(&root, &model, file.as_deref()) {
@@ -3001,6 +3018,8 @@ pub(crate) async fn run_menu_build(
         // The files whose problems stay.
         let mut kept = Vec::new();
         let mut outside = false;
+        // The builds that the IDE's Java build takes from the plan.
+        let mut beside = None;
         let _ = on_event.send(BuildEvent::Progress { message: "Preparing build…".into(), fraction: None });
         let plan = if let Some(id) = cmake {
             launch_caches.push(cache.clone());
@@ -3015,8 +3034,6 @@ pub(crate) async fn run_menu_build(
             }
         } else if let Some(workspace) = ide_workspace::workspace::Workspace::load(&root)? {
             let mut combined: Option<compile::BuildPlan> = None;
-            let mut reader = ide_workspace::ProjectSettingsReader::new(&config_dir);
-            let others = workspace::open_parents(&root, &cache, ide_workspace::ProjectSettingsReader::new(&config_dir));
             // An attached project's folder stands for that whole project, and for no other.
             let whole = file.as_ref().filter(|f| **f != root && workspace.projects.contains(f));
             let module = file.as_deref().filter(|_| whole.is_none());
@@ -3024,14 +3041,23 @@ pub(crate) async fn run_menu_build(
                 Some(whole) => p == whole,
                 None => module.is_none_or(|f| f.starts_with(p)),
             };
-            for member in workspace.projects.iter().filter(|p| built(p)) {
-                let scope = workspace::Scope {
-                    root: member.clone(),
-                    cache: workspace::cache_at(&root, &cache, member),
-                    settings: reader.effective(member),
-                    others: others.clone(),
-                };
-                let model = with_maven_sync_options(load(&scope), &scope.cache);
+            let members = workspace_links::menu_members(&launch_project, &workspace.projects, kind, built);
+            if let Some(result) = workspace_maven::try_build(
+                &workspace.name,
+                &members,
+                module,
+                kind,
+                &service,
+                &data_dir,
+                &docker_dir,
+                &launch_project,
+                &token,
+                &on_event,
+            )? {
+                return Ok(result);
+            }
+            for (scope, model) in members {
+                let member = &scope.root;
                 let workspace::Scope { cache: member_cache, settings, .. } = scope;
                 launch_caches.push(member_cache);
                 let plan = prepare_plan(
@@ -3054,7 +3080,8 @@ pub(crate) async fn run_menu_build(
             let model = with_maven_sync_options(load(&alone()), &cache);
             launch_caches.push(cache.clone());
             outside = compile::builds_outside(&root, &model, file.as_deref());
-            let mut narrowing = compile::Narrowing { cache: &cache, unchanged: HashSet::new() };
+            let mut narrowing =
+                compile::Narrowing { cache: &cache, left_only: maven_beside, unchanged: HashSet::new() };
             let plan = compile::plan(
                 &root,
                 &model,
@@ -3064,8 +3091,27 @@ pub(crate) async fn run_menu_build(
                 Some(&mut narrowing),
                 &token,
             );
-            let files = if unchanged { reported.paths() } else { clear_except(&narrowing.unchanged) };
-            kept = files.into_iter().map(|f| (modified(&f), f)).collect();
+            let mut stay = narrowing.unchanged.clone();
+            if let Ok(plan) = &plan
+                && file.is_none()
+                && kind != BuildKind::Artifacts
+                && !super::java::project_served_by_service(&model, &settings)
+            {
+                let steps = plan.steps.iter().filter(|s| super::java::step_served_by_service(s, &settings));
+                let keys: HashSet<String> = steps.filter_map(|s| Some(s.java_build()?.1.to_owned())).collect();
+                if !keys.is_empty() {
+                    if kind == BuildKind::Build {
+                        // It says itself what it compiles again.
+                        let taken =
+                            |f: &PathBuf| jbuild::build_key(&root, &model, f).is_some_and(|k| keys.contains(&k));
+                        stay.extend(reported.paths().into_iter().filter(taken));
+                    }
+                    beside = Some((model, keys, narrowing.unchanged.clone()));
+                }
+            }
+            let files = if unchanged { reported.paths() } else { clear_except(&stay) };
+            let inputs = files.into_iter().filter(|f| unchanged || narrowing.unchanged.contains(f));
+            kept = inputs.map(|f| (modified(&f), f)).collect();
             match plan {
                 Ok(plan) => with_android(
                     prepare_plan(plan, &root, &settings, &docker_dir)?,
@@ -3117,6 +3163,11 @@ pub(crate) async fn run_menu_build(
                                     }
                                 }
                                 for (path, items) in compile::diagnostics(&res.messages) {
+                                    let holds = res.success
+                                        && file.is_none()
+                                        && kind == BuildKind::Build
+                                        && items.iter().all(|item| item.severity != ide_core::Severity::Error);
+                                    reported.insert(path.clone(), holds);
                                     sink.emit(IdeEvent::Diagnostics {
                                         path: path.into(),
                                         source: compile::DIAGNOSTICS_SOURCE.into(),
@@ -3160,9 +3211,29 @@ pub(crate) async fn run_menu_build(
         // Replaces what a Gradle run of these modules reported, too.
         let android = plan.is_android().then(|| problems.begin(GRADLE_PROBLEMS, compile::DIAGNOSTICS_SOURCE, &sink));
         let started = std::time::SystemTime::now();
-        let result = compile::run(&root, &plan, &token, &|e| {
-            let _ = on_event.send(e);
-        });
+        let (mut left, mut compiled, mut stopped) = (HashSet::new(), Default::default(), None);
+        let result = if let Some((model, keys, unchanged)) = beside {
+            let service = super::java::ServiceBuild {
+                service: &service,
+                data_dir: &data_dir,
+                root: &root,
+                cache: &cache,
+                settings: &settings,
+                model: &model,
+            };
+            let clear = |stale: &StaleFile| {
+                if clears {
+                    reported.clear_where(stale, compile::DIAGNOSTICS_SOURCE, &sink);
+                }
+            };
+            let done = run_beside_service(&service, plan, keys, &unchanged, kind, &clear, &token, &on_event);
+            (left, compiled, stopped) = (done.left, done.compiled, done.stopped);
+            Ok(done.result)
+        } else {
+            compile::run(&root, &plan, &token, &|e| {
+                let _ = on_event.send(e);
+            })
+        };
         if kind == BuildKind::Rebuild {
             // The clean removed outputs that earlier launch snapshots still hold.
             for cache in launch_caches {
@@ -3177,7 +3248,14 @@ pub(crate) async fn run_menu_build(
         }
         // One of them edited meanwhile must not be recorded as built.
         let recordable = kept.iter().all(|(before, file)| modified(file) == *before);
-        if result.success && single && kind == BuildKind::Build && recordable {
+        if result.success && single && maven_beside && kind != BuildKind::Artifacts && recordable {
+            // The IDE's Java build keeps state of its own for the others.
+            let mut model = with_maven_sync_options(load(&alone()), &cache);
+            if let Some(maven) = &mut model.maven {
+                maven.projects.retain(|p| p.aggregated || left.contains(&p.reactor_cache_key()));
+            }
+            compile::record_left_builds(&cache, &root, &model, started, &token);
+        } else if result.success && single && kind == BuildKind::Build && recordable {
             let model = with_maven_sync_options(load(&alone()), &cache);
             compile::record_menu_build(&cache, &root, &model, file.as_deref(), started, &token);
             // Only a project build covers every changed module; after Build Module the
@@ -3195,15 +3273,16 @@ pub(crate) async fn run_menu_build(
             for (path, items) in compile::diagnostics(&messages) {
                 problems.publish(GRADLE_PROBLEMS, generation, compile::DIAGNOSTICS_SOURCE, &sink, &path, items);
             }
-            return Ok(result);
+            return stopped.map_or(Ok(result), Err);
         }
         for (path, items) in compile::diagnostics(&result.messages) {
             // Only Build Project records the inputs these came from.
-            let holds = result.success && file.is_none() && kind == BuildKind::Build;
+            let holds = result.success && file.is_none() && kind == BuildKind::Build
+                || compiled.contains(&path) && items.iter().all(|item| item.severity != ide_core::Severity::Error);
             reported.insert(path.clone(), holds);
             sink.emit(IdeEvent::Diagnostics { path: path.into(), source: compile::DIAGNOSTICS_SOURCE.into(), items });
         }
-        Ok::<_, IdeError>(result)
+        stopped.map_or(Ok(result), Err)
     })
     .await;
     host.end_request(request);
@@ -3219,14 +3298,126 @@ pub(crate) async fn run_menu_build(
     Ok(outcome)
 }
 
+type StaleFile<'a> = dyn Fn(&Path) -> bool + 'a;
+
+/// What [`run_beside_service`] did.
+struct BesideService {
+    result: BuildResult,
+    /// The keys of the builds left to their build tool.
+    left: HashSet<String>,
+    /// What the IDE's Java build says about these holds until it compiles them again.
+    compiled: std::collections::BTreeSet<PathBuf>,
+    /// Why it ended early: the result has what was done until then.
+    stopped: Option<IdeError>,
+}
+
+/// Runs `plan` with the IDE's Java build in place of the steps of the builds `keys`, whose place in
+/// the order it keeps. The ones it can't build run their own steps. `clear` clears the problems of
+/// the files it is given a test for, once a build reports on them again; those of the `unchanged`
+/// files stay.
+#[allow(clippy::too_many_arguments)]
+fn run_beside_service(
+    service: &super::java::ServiceBuild,
+    plan: compile::BuildPlan,
+    keys: HashSet<String>,
+    unchanged: &HashSet<PathBuf>,
+    kind: BuildKind,
+    clear: &dyn Fn(&StaleFile),
+    token: &CancellationToken,
+    on_event: &Channel<BuildEvent>,
+) -> BesideService {
+    let (root, model) = (service.root, service.model);
+    let began = Instant::now();
+    let compile::BuildPlan { system, title, steps: mut before } = plan;
+    let _ = on_event.send(BuildEvent::Started { system, title: title.clone() });
+    let forward = |event: BuildEvent| {
+        if !matches!(event, BuildEvent::Started { .. }) {
+            let _ = on_event.send(event);
+        }
+    };
+    let taken = |s: &compile::BuildStep| s.java_build().is_some_and(|(_, key)| keys.contains(key));
+    let mut own = before.split_off(before.iter().position(taken).unwrap_or(before.len()));
+    let after = own.split_off(own.iter().rposition(taken).map_or(0, |last| last + 1));
+
+    let result = BuildResult {
+        system,
+        title: title.clone(),
+        success: false,
+        errors: 0,
+        warnings: 0,
+        duration_ms: 0.0,
+        messages: Vec::new(),
+        output_dirs: Vec::new(),
+    };
+    let mut done = BesideService { result, left: HashSet::new(), compiled: Default::default(), stopped: None };
+    let run = |steps: Vec<compile::BuildStep>, messages: &mut Vec<_>| -> IdeResult<bool> {
+        if steps.is_empty() {
+            return Ok(true);
+        }
+        let plan = compile::BuildPlan { system, title: title.clone(), steps };
+        let built = compile::run(root, &plan, token, &forward)?;
+        messages.extend(built.messages);
+        Ok(built.success)
+    };
+    let build = || -> IdeResult<bool> {
+        if !run(before, &mut done.result.messages)? {
+            return Ok(false);
+        }
+        let built = service.build_each(keys.clone(), kind, token, &forward)?;
+        let outputs = built.outputs;
+        clear(&|f| outputs.compiled_sources.contains(f) || !f.is_file());
+        done.compiled = outputs.compiled_sources;
+        done.result.messages.extend(outputs.messages);
+        done.left = built.left;
+        if let Some(e) = built.stopped {
+            return Err(e);
+        }
+        // Without these, HotSwap looks in the build tools' own folders.
+        if outputs.class_paths.iter().any(|dir| dir.starts_with(service.cache)) {
+            let maven = model.maven.iter().flat_map(|m| &m.projects);
+            let maven = maven.flat_map(|p| ["target/classes", "target/test-classes"].map(|out| (&p.dir, out)));
+            let gradle = model.gradle.iter().flat_map(|g| &g.projects).map(|p| (&p.dir, "build/classes"));
+            let tools = maven.chain(gradle).map(|(dir, out)| root.join(dir).join(out));
+            let dirs: std::collections::BTreeSet<PathBuf> = outputs.class_paths.into_iter().chain(tools).collect();
+            done.result.output_dirs = dirs.iter().map(|dir| dir.to_string_lossy().into_owned()).collect();
+        }
+        if outputs.failure.is_some() {
+            return Ok(false);
+        }
+        let left = |key: &str| done.left.contains(key);
+        if !done.left.is_empty() {
+            clear(&|f| !unchanged.contains(f) && jbuild::build_key(root, model, f).is_some_and(|key| left(&key)));
+            own.retain(|s| s.java_build().is_some_and(|(_, key)| left(key)));
+            // The steps were planned from what Maven built before.
+            let broken = |s: &compile::BuildStep| s.java_build().is_some_and(|(_, key)| built.broken.contains(key));
+            let own = own.into_iter().map(|s| if broken(&s) { s.whole() } else { s }).collect();
+            if !run(own, &mut done.result.messages)? {
+                return Ok(false);
+            }
+        }
+        run(after, &mut done.result.messages)
+    };
+    match build() {
+        Ok(success) => done.result.success = success,
+        Err(e) => done.stopped = Some(e),
+    }
+    let count =
+        |severity: ide_core::Severity| done.result.messages.iter().filter(|m| m.severity == severity).count() as u32;
+    (done.result.errors, done.result.warnings) = (count(ide_core::Severity::Error), count(ide_core::Severity::Warning));
+    done.result.duration_ms = began.elapsed().as_secs_f64() * 1000.0;
+    done
+}
+
 /// A menu build by the IDE's Java build, as the Build window shows it; `None` when Maven builds.
-/// `clear` clears earlier diagnostics once the service builds; its messages are published.
+/// `clear` clears earlier diagnostics once the service builds; its messages are published and
+/// recorded in `reported`.
 #[allow(clippy::too_many_arguments)]
 fn service_build_result(
     service: &super::java::ServiceBuild,
     target: Target,
     kind: BuildKind,
     clear: &dyn Fn(),
+    reported: &crate::build_problems::ReportedFiles,
     sink: &ide_core::SharedSink,
     token: &CancellationToken,
     on_event: &Channel<BuildEvent>,
@@ -3243,6 +3434,11 @@ fn service_build_result(
     let Some(outputs) = built else { return Ok(None) };
     clear();
     for (path, items) in compile::diagnostics(&outputs.messages) {
+        let holds = outputs.failure.is_none()
+            && matches!(target, Target::Project)
+            && kind == BuildKind::Build
+            && items.iter().all(|item| item.severity != ide_core::Severity::Error);
+        reported.insert(path.clone(), holds);
         sink.emit(IdeEvent::Diagnostics { path: path.into(), source: compile::DIAGNOSTICS_SOURCE.into(), items });
     }
     let count =
@@ -3313,9 +3509,9 @@ pub async fn build_compile_file(
     host.require_trust(window)?;
     let project = host.project(window)?;
     let file = ide_core::project_roots::resolve(&project.root, &file);
-    let scope = {
+    let (scope, model) = {
         let (project, file) = (project.clone(), file.clone());
-        blocking(move || workspace::scope_for(&project, &file)).await?
+        blocking(move || workspace_links::scope_and_model(&project, &file, false)).await?
     };
     let scope_root = scope.root.clone();
     let detected = if scope.root == project.root {
@@ -3331,17 +3527,12 @@ pub async fn build_compile_file(
     let compiled = project.clone();
     let result = blocking(move || {
         let clear = || {
+            compiled.reported_files.merge(clear.clone());
             compiled.reported_files.insert(file.clone(), false);
-            for path in clear.iter().chain([&file]) {
-                sink.emit(IdeEvent::Diagnostics {
-                    path: path.clone().into(),
-                    source: compile::DIAGNOSTICS_SOURCE.into(),
-                    items: Vec::new(),
-                });
-            }
+            let targets: HashSet<&Path> = clear.iter().map(PathBuf::as_path).chain([file.as_path()]).collect();
+            compiled.reported_files.clear_where(|path| targets.contains(path), compile::DIAGNOSTICS_SOURCE, &sink);
         };
         {
-            let model = with_maven_sync_options(load(&scope), &scope.cache);
             if super::java::served_by_service(&scope.root, &model, &scope.settings, &file) {
                 let service = super::java::ServiceBuild {
                     service: &service,
@@ -3353,7 +3544,16 @@ pub async fn build_compile_file(
                 };
                 let target = Target::File(&file);
                 let kind = BuildKind::Build;
-                if let Some(result) = service_build_result(&service, target, kind, &clear, &sink, &token, &on_event)? {
+                if let Some(result) = service_build_result(
+                    &service,
+                    target,
+                    kind,
+                    &clear,
+                    &compiled.reported_files,
+                    &sink,
+                    &token,
+                    &on_event,
+                )? {
                     return Ok(result);
                 }
             }
@@ -3366,6 +3566,7 @@ pub async fn build_compile_file(
             let _ = on_event.send(e);
         })?;
         for (path, items) in compile::diagnostics(&result.messages) {
+            compiled.reported_files.insert(path.clone(), false);
             sink.emit(IdeEvent::Diagnostics { path: path.into(), source: compile::DIAGNOSTICS_SOURCE.into(), items });
         }
         Ok::<_, IdeError>(result)
@@ -4377,6 +4578,64 @@ mod maven_completion_tests {
     const GROUPS: &str = "maven-central-groups";
     const ARTIFACTS: &str = "maven-central-artifacts-v2";
     const VERSIONS: &str = "maven-central-versions";
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn maven_private_settings_keep_coordinate_completion_local() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (root, repo) = (base.join("project"), base.join("repository"));
+        std::fs::create_dir_all(root.join(".mvn")).unwrap();
+        std::fs::create_dir_all(base.join("config")).unwrap();
+        std::fs::write(
+            base.join("config/settings.toml"),
+            format!("[languages.java.maven]\nlocalRepository = \"{}\"\n", repo.to_string_lossy().replace('\\', "/")),
+        )
+        .unwrap();
+        let local = repo.join("org/synthetic/local/3.0/local-3.0.jar");
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+        std::fs::write(&local, b"").unwrap();
+        std::fs::write(root.join(".mvn/maven.config"), "--settings=.mvn/settings.xml\n").unwrap();
+        std::fs::write(root.join(".mvn/settings.xml"), "<settings><mirrors><mirror><id>corp</id><mirrorOf>*</mirrorOf><url>https://example.invalid/</url></mirror></mirrors></settings>").unwrap();
+        let text = "<project><dependencies><dependency><groupId>org.synthetic</groupId><artifactId>local</artifactId><version></version></dependency><dependency><artifactId>synthetic</artifactId></dependency><dependency><groupId>org.synthetic</groupId><artifactId></artifactId></dependency></dependencies></project>";
+        let path = root.join("pom.xml");
+        std::fs::write(&path, text).unwrap();
+        let host =
+            Host::new(crate::HostConfig { local_data_dir: base.join("local"), ..crate::HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        let token = CancellationToken::new();
+        host.dependency_versions
+            .versions(&FakeSource(GROUPS, vec!["org.synthetic.remote"]), "org.synthetic", &token)
+            .unwrap();
+        host.dependency_versions
+            .versions(&FakeSource(ARTIFACTS, vec!["remote"]), "org.synthetic\u{1}", &token)
+            .unwrap();
+        host.dependency_versions.versions(&FakeSource(VERSIONS, vec!["9.9"]), "org.synthetic:local", &token).unwrap();
+        host.dependency_versions
+            .versions(
+                &FakeSource("maven-central-artifacts-by-name", vec!["org.synthetic\tremote\t9.9"]),
+                "synthetic",
+                &token,
+            )
+            .unwrap();
+        let at = |needle: &str| (text.find(needle).unwrap() + needle.len()) as u32;
+        for (request, needle, forbidden) in [
+            (530, "<groupId>org.synthetic", "org.synthetic.remote"),
+            (531, "<artifactId>", "remote"),
+            (532, "<version>", "9.9"),
+            (533, "<artifactId>synthetic", "remote"),
+        ] {
+            let result = maven_dependency_completion(&host, "main", info.id, at(needle), RequestId(request))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!result.options.iter().any(|option| option.label == forbidden));
+            if request == 532 {
+                assert!(result.options.iter().any(|option| option.label == "3.0"));
+            }
+        }
+        host.close_project("main");
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn completes_dependency_coordinates_from_the_local_repository_then_central() {

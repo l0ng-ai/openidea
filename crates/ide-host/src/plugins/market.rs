@@ -769,6 +769,7 @@ impl PluginHost {
                         let mut meta = plugin.meta.lock();
                         meta.status = PluginStatus::Failed;
                         meta.error = Some(format!("revoked: {reason}"));
+                        meta.last_failure = None;
                     }
                     if was.is_none() {
                         self.emit(

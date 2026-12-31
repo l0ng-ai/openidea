@@ -12,219 +12,144 @@ export interface MarkdownTextLines {
   line(n: number): { readonly text: string };
 }
 
-export interface ResolvedCodeBlockRange {
-  info: string;
-  language: string;
-  startLine: number;
-  endLine: number;
-  contentRange: MarkdownCodeBlockRange;
-}
-
-interface ScannedFence {
-  info: string;
+/** A fenced block as a view shows it: `language` may be a full info string. */
+export interface RenderedCodeBlock {
   language: string;
   text: string;
+}
+
+export interface ResolvedCodeBlockRange {
+  info: string;
   startLine: number;
   endLine: number;
-  contentRange: MarkdownCodeBlockRange;
+  /** Null for an unclosed fence without a body line: there is no line to write to. */
+  contentRange: MarkdownCodeBlockRange | null;
+  /** What each body line starts with in the document: quote markers and indentation. */
+  linePrefix: string;
 }
 
-const OPEN_FENCE_RE = /^((?:[ \t]*>[ \t]?)*[ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)?)([`~]{3,})(.*)$/;
-
-function stripBlockquotePrefix(line: string, count: number): string {
-  let out = line;
-  for (let i = 0; i < count; i++) {
-    const match = /^[ \t]*>[ \t]?/.exec(out);
-    if (!match) break;
-    out = out.slice(match[0].length);
-  }
-  return out;
+interface ScannedFence extends ResolvedCodeBlockRange {
+  language: string;
+  text: string;
 }
 
-function blockquoteDepth(prefix: string): number {
-  let depth = 0;
-  for (let i = 0; i < prefix.length; i++) {
-    if (prefix[i] === ">") depth++;
-  }
-  return depth;
-}
+// Quote and list markers in any nesting, then the fence.
+const OPEN_FENCE_RE = /^((?:[ \t]*(?:>|[-+*](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*)(`{3,}|~{3,})(.*)$/;
 
-function primaryLanguage(info: string): string {
+export function primaryLanguage(info: string): string {
   return info.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
 }
 
-function isClosingFence(line: string, fenceChar: string, fenceLen: number, quoteDepth: number): boolean {
-  const stripped = stripBlockquotePrefix(line, quoteDepth).replace(/^[ \t]*/, "");
-  if (!stripped.startsWith(fenceChar)) return false;
-  let i = 0;
-  while (i < stripped.length && stripped[i] === fenceChar) i++;
-  if (i < fenceLen) return false;
-  return /^[ \t]*$/.test(stripped.slice(i));
-}
-
-function normalizeBody(text: string): string {
+export function normalizeBody(text: string): string {
   return text.replace(/\r\n/g, "\n").replace(/\n+$/, "");
 }
 
-/** Scans CommonMark fenced code blocks inside 0-based inclusive `[fromLine, toLine]`. */
-export function scanFencedCodeBlocks(doc: MarkdownTextLines, fromLine = 0, toLine = doc.lines - 1): ScannedFence[] {
-  if (doc.lines <= 0) return [];
-  const start = Math.max(0, Math.min(fromLine, doc.lines - 1));
-  const end = Math.max(start, Math.min(toLine, doc.lines - 1));
+/** The prefix body lines need: list markers become spaces, and a quote marker keeps its optional space. */
+function bodyPrefix(openPrefix: string): string {
+  const prefix = openPrefix.replace(/[^>\t]/g, " ");
+  return prefix.endsWith(">") ? `${prefix} ` : prefix;
+}
+
+/** `line` without its container's quote markers and indentation, or null when it is outside the quote. */
+function stripLinePrefix(line: string, prefix: string): string | null {
+  let rest = line;
+  const quotes = prefix.split(">");
+  let indent = quotes.pop()!;
+  for (let i = 0; i < quotes.length; i++) {
+    const marker = /^[ \t]*>/.exec(rest);
+    if (!marker) return null;
+    rest = rest.slice(marker[0].length);
+  }
+  if (quotes.length > 0) {
+    rest = rest.replace(/^ /, "");
+    indent = indent.replace(/^ /, "");
+  }
+  const width = columns(indent);
+  let end = 0;
+  while (end < rest.length && (rest[end] === " " || rest[end] === "\t") && columns(rest.slice(0, end + 1)) <= width)
+    end++;
+  return rest.slice(end);
+}
+
+function columns(whitespace: string): number {
+  let width = 0;
+  for (const c of whitespace) width += c === "\t" ? 4 - (width % 4) : 1;
+  return width;
+}
+
+function isClosingFence(line: string, marker: string): boolean {
+  const run = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+  return run !== undefined && run[0] === marker[0] && run.length >= marker.length;
+}
+
+/** Scans the fenced code blocks of `doc`, including those in lists and block quotes. */
+export function scanFencedCodeBlocks(doc: MarkdownTextLines): ScannedFence[] {
   const blocks: ScannedFence[] = [];
-  let lineIdx = start;
-
-  while (lineIdx <= end) {
-    const raw = doc.line(lineIdx + 1).text;
-    const match = OPEN_FENCE_RE.exec(raw);
-    if (!match) {
-      lineIdx++;
-      continue;
-    }
-    const prefix = match[1] ?? "";
-    const marker = match[2] ?? "";
-    const infoRaw = match[3] ?? "";
-    const fenceChar = marker[0]!;
+  let open = 0;
+  while (open < doc.lines) {
+    const match = OPEN_FENCE_RE.exec(doc.line(open + 1).text);
     // CommonMark §4.5: backtick fence info strings cannot contain backticks.
-    if (fenceChar === "`" && infoRaw.includes("`")) {
-      lineIdx++;
+    if (!match || (match[2]!.startsWith("`") && match[3]!.includes("`"))) {
+      open++;
       continue;
     }
-
-    const quoteDepth = blockquoteDepth(prefix);
-    const info = infoRaw.trim();
-    const language = primaryLanguage(info);
-    const bodyLines: string[] = [];
-    let closeLine: number | null = null;
-
-    for (let cursor = lineIdx + 1; cursor <= end; cursor++) {
-      const candidate = doc.line(cursor + 1).text;
-      if (isClosingFence(candidate, fenceChar, marker.length, quoteDepth)) {
-        closeLine = cursor;
+    const linePrefix = bodyPrefix(match[1]!);
+    const info = match[3]!.trim();
+    const body: string[] = [];
+    let closed = false;
+    let cursor = open + 1;
+    for (; cursor < doc.lines; cursor++) {
+      const line = stripLinePrefix(doc.line(cursor + 1).text, linePrefix);
+      if (line === null) break;
+      if (isClosingFence(line, match[2]!)) {
+        closed = true;
         break;
       }
-      bodyLines.push(quoteDepth > 0 ? stripBlockquotePrefix(candidate, quoteDepth) : candidate);
+      body.push(line);
     }
-
-    if (closeLine !== null) {
-      blocks.push({
-        info,
-        language,
-        text: normalizeBody(bodyLines.join("\n")),
-        startLine: lineIdx,
-        endLine: closeLine,
-        contentRange: {
-          start: { line: lineIdx + 1, col: 0 },
-          end: { line: closeLine, col: 0 },
-        },
-      });
-      lineIdx = closeLine + 1;
-    } else {
-      const lastLine = end;
-      const lastCol = doc.line(lastLine + 1).text.length;
-      const bodyStart = Math.min(lineIdx + 1, lastLine);
-      blocks.push({
-        info,
-        language,
-        text: normalizeBody(bodyLines.join("\n")),
-        startLine: lineIdx,
-        endLine: lastLine,
-        contentRange: {
-          start: { line: bodyStart, col: bodyStart === lineIdx ? lastCol : 0 },
-          end: { line: lastLine, col: lastCol },
-        },
-      });
-      break;
-    }
+    const endLine = closed ? cursor : cursor - 1;
+    blocks.push({
+      info,
+      language: primaryLanguage(info),
+      text: normalizeBody(body.join("\n")),
+      startLine: open,
+      endLine,
+      contentRange:
+        closed || body.length > 0
+          ? {
+              start: { line: open + 1, character: 0 },
+              end: { line: endLine, character: closed ? 0 : doc.line(endLine + 1).text.length },
+            }
+          : null,
+      linePrefix,
+    });
+    open = endLine + 1;
   }
-
   return blocks;
 }
 
-function pickBestFence(
-  candidates: readonly ScannedFence[],
-  language: string,
-  normalizedText: string,
-  occurrence: number,
-): ResolvedCodeBlockRange | null {
-  if (candidates.length === 0) return null;
-  if (candidates.length === 1 && occurrence === 0) {
-    const only = candidates[0]!;
-    return {
-      info: only.info,
-      language: only.language,
-      startLine: only.startLine,
-      endLine: only.endLine,
-      contentRange: only.contentRange,
-    };
-  }
-  const exact = candidates.filter((c) => c.language === language && c.text === normalizedText);
-  const pool =
-    exact.length > 0
-      ? exact
-      : candidates.filter((c) => c.text === normalizedText).length > 0
-        ? candidates.filter((c) => c.text === normalizedText)
-        : candidates.filter((c) => c.language === language);
-  const picked = pool[occurrence] ?? pool[0] ?? candidates[occurrence] ?? candidates[0];
-  if (!picked) return null;
-  return {
-    info: picked.info,
-    language: picked.language,
-    startLine: picked.startLine,
-    endLine: picked.endLine,
-    contentRange: picked.contentRange,
-  };
-}
-
 /**
- * Resolves the exact 0-based opening/closing fence lines and `contentRange` of a fenced code block
- * in `doc`, preferring the enclosing block hint `[range.line, range.endLine]` when provided.
+ * Finds the source of `rendered[index]`, where `rendered` lists every fenced block a view shows, in document
+ * order. A plugin writes to this range, so anything short of a certain match is null: the document must have
+ * as many blocks with this language and text as the view does.
  */
 export function resolveCodeBlockRange(
   doc: MarkdownTextLines | null | undefined,
-  options: {
-    range?: { line: number; endLine: number } | null;
-    language?: string;
-    text: string;
-    occurrence?: number;
-  },
+  rendered: readonly RenderedCodeBlock[],
+  index: number,
 ): ResolvedCodeBlockRange | null {
-  if (!doc || doc.lines <= 0) return null;
-  const language = primaryLanguage(options.language ?? "");
-  const normalizedText = normalizeBody(options.text);
-  const occurrence = Math.max(0, options.occurrence ?? 0);
-
-  if (options.range && Number.isFinite(options.range.line) && Number.isFinite(options.range.endLine)) {
-    const scoped = scanFencedCodeBlocks(doc, options.range.line, options.range.endLine);
-    const match = pickBestFence(scoped, language, normalizedText, occurrence);
-    if (match) return match;
-  }
-
-  const all = scanFencedCodeBlocks(doc, 0, doc.lines - 1);
-  // Global fallback requires content/language agreement so we never point at an unrelated fence.
-  const exact = all.filter((c) => c.language === language && c.text === normalizedText);
-  if (exact.length > 0) {
-    const picked = exact[occurrence] ?? exact[0]!;
-    return {
-      info: picked.info,
-      language: picked.language,
-      startLine: picked.startLine,
-      endLine: picked.endLine,
-      contentRange: picked.contentRange,
-    };
-  }
-  const byText = all.filter((c) => c.text === normalizedText);
-  if (byText.length > 0) {
-    const picked = byText[occurrence] ?? byText[0]!;
-    return {
-      info: picked.info,
-      language: picked.language,
-      startLine: picked.startLine,
-      endLine: picked.endLine,
-      contentRange: picked.contentRange,
-    };
-  }
-  return null;
+  const target = rendered[index];
+  if (!doc || !target) return null;
+  const language = primaryLanguage(target.language);
+  const text = normalizeBody(target.text);
+  const same = (block: RenderedCodeBlock) =>
+    primaryLanguage(block.language) === language && normalizeBody(block.text) === text;
+  const sources = scanFencedCodeBlocks(doc).filter(same);
+  if (sources.length !== rendered.filter(same).length) return null;
+  const source = sources[rendered.slice(0, index).filter(same).length];
+  if (!source) return null;
+  const { info, startLine, endLine, contentRange, linePrefix } = source;
+  return { info, startLine, endLine, contentRange, linePrefix };
 }
 
 interface SingleCodeBlockChange {

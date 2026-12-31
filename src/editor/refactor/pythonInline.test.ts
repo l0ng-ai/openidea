@@ -84,6 +84,66 @@ function inlinedSelection(doc: string, selected: string) {
 }
 
 describe("Python Inline Variable planner", () => {
+  it.each([
+    ["keeps the generator's own names", "|x = 1\nprint(x, sum(x for x in y))\n", "print(1, sum(x for x in y))\n"],
+    [
+      "tells the element and a later clause from the first iterable",
+      "|x = [1]\nprint(sum(x for x in x if x), x)\n",
+      "print(sum(x for x in [1] if x), [1])\n",
+    ],
+    ["keeps tuple targets", "|k = 1\nprint(k, dict((k, v) for k, v in y))\n", "print(1, dict((k, v) for k, v in y))\n"],
+    [
+      "replaces a use in the element and condition",
+      "|x = 1\nany(a > x for a in y if x)\n",
+      "any(a > 1 for a in y if 1)\n",
+    ],
+    ["replaces a use in the first iterable", "|x = b\nsum(a for a in x)\n", "sum(a for a in b)\n"],
+    ["wraps a conditional iterable", "|x = p if q else r\nsum(a for a in x)\n", "sum(a for a in (p if q else r))\n"],
+    [
+      "wraps a conditional condition",
+      "|x = p if q else r\nsum(a for a in b if x)\n",
+      "sum(a for a in b if (p if q else r))\n",
+    ],
+    ["reads the first iterable outside", "|x = a + b\nprint(sum(a for a in x))\n", "print(sum(a for a in a + b))\n"],
+    [
+      "tells the initializer's own names from the generator's",
+      "|x = sum(a for a in b)\nany(a > x for a in y)\n",
+      "any(a > sum(a for a in b) for a in y)\n",
+    ],
+  ])("generator argument: %s", (_name, marked, text) => {
+    expect(inlined(marked).text).toBe(text);
+  });
+
+  it.each([
+    ["element", "|x = a + 1\nany(x > a for a in y)\n"],
+    ["second iterable", "|x = a.items\nlist(b for a in y for b in x)\n"],
+    ["lambda body", "|x = lambda: a\nany(x() for a in y)\n"],
+    ["yield", "def f():\n    |x = yield\n    any(x > a for a in y)\n"],
+    ["await", "async def f():\n    |x = await g()\n    any(x > a for a in y)\n"],
+  ])("refuses when a generator argument would take over a name of the initializer: %s", (_name, marked) => {
+    expect(pythonInlinePlan(caretState(marked))).toBeNull();
+  });
+
+  it("replaces a use in the first iterable of a list comprehension, which is evaluated outside of it", () => {
+    expect(inlined("|x = a + b\ny = [a for a in x]\n").text).toBe("y = [a for a in a + b]\n");
+    expect(pythonInlinePlan(caretState("|x = b\ny = [a for c in d for a in x]\n"))).toBeNull();
+  });
+
+  it.each(["sum(a for a in x)", "[a for a in x]", "[a for a in f(x)]", "f(a > x for a in y)"])(
+    "refuses to put a := into a comprehension: %s",
+    (use) => {
+      expect(pythonInlinePlan(caretState(`|x = (n := g())\n${use}\n`))).toBeNull();
+      expect(pythonInlinePlan(caretState(`|x = g(n := 1)\n${use}\n`))).toBeNull();
+    },
+  );
+
+  it("wraps an unpacked value in a yield", () => {
+    expect(inlined("def f():\n    |x = a or b\n    yield *x, c\n").text).toBe("def f():\n    yield *(a or b), c\n");
+    expect(inlined("def f():\n    |x = a or b\n    y = yield *x, c\n").text).toBe(
+      "def f():\n    y = yield *(a or b), c\n",
+    );
+  });
+
   it("inlines a local variable and replaces every later reference", () => {
     const result = inlined("def f():\n    |x = price + 2\n    total = x * 3\n    print(x)\n");
     expect(result.plan).toMatchObject({ name: "x", scope: "function", uses: 2 });
@@ -163,6 +223,37 @@ describe("Python Inline Variable planner", () => {
     expect(inlined(marked).text).toBe(expected);
   });
 
+  it.each([
+    ["in the statement that uses it", "|x = a * 2\na = x + 1\n", "a = a * 2 + 1\n"],
+    ["in an augmented assignment that uses it", "|x = a * 2\na += x\n", "a += a * 2\n"],
+    ["in the attribute it was read from", "|x = p.n + 1\np.n = x\n", "p.n = p.n + 1\n"],
+    ["after the last use", "|x = a\nprint(x)\na = 1\n", "print(a)\na = 1\n"],
+    ["after the loop that uses it", "|x = a\nfor i in x:\n    i()\na = 1\n", "for i in a:\n    i()\na = 1\n"],
+    ["by the loop over it", "|x = i\nfor i in x:\n    print(i)\n", "for i in i:\n    print(i)\n"],
+    ["in another branch", "|x = a\nif b:\n    a = 1\nelse:\n    print(x)\n", "if b:\n    a = 1\nelse:\n    print(a)\n"],
+    ["in a nested scope", "|x = a\ndef g():\n    a = 1\nprint(x)\n", "def g():\n    a = 1\nprint(a)\n"],
+    ["to an attribute of another object", "|x = p.a\nq.a = 1\nprint(x)\n", "q.a = 1\nprint(p.a)\n"],
+    ["to another attribute", "|x = p.a\np.b = 1\nprint(x)\n", "p.b = 1\nprint(p.a)\n"],
+    ["to another element", "|x = p[0]\np[1] = 1\nprint(x)\n", "p[1] = 1\nprint(p[0])\n"],
+    ["to an element of the same object", "|x = a\na[0] = 1\nprint(x)\n", "a[0] = 1\nprint(a)\n"],
+    ["where a lambda reads it late", "|x = lambda: a\na = 1\nx()\n", "a = 1\n(lambda: a)()\n"],
+    ["to a comprehension's own name", "|x = [i for i in a]\ni = 1\nprint(x)\n", "i = 1\nprint([i for i in a])\n"],
+    ["to a generator's own name", "|x = sum(i for i in a)\ni = 1\nprint(x)\n", "i = 1\nprint(sum(i for i in a))\n"],
+    ["by the function it is a default of", "|x = a\ndef a(f=x):\n    f()\n", "def a(f=a):\n    f()\n"],
+    ["by the argument that uses it", "|x = a * 2\nf(a := x)\n", "f(a := a * 2)\n"],
+    ["to an attribute after a method call", "|x = p.load()\np.done = 1\nprint(x)\n", "p.done = 1\nprint(p.load())\n"],
+    [
+      "in another case",
+      "|x = a\nmatch b:\n    case 1:\n        a = 1\n    case 2:\n        print(x)\n",
+      "match b:\n    case 1:\n        a = 1\n    case 2:\n        print(a)\n",
+    ],
+    ["to an attribute of an object in a list", "|x = [p, (q)]\nq.n = 1\nprint(x)\n", "q.n = 1\nprint([p, (q)])\n"],
+    ["to an attribute after an identity check", "|x = p is None\np.n = 1\nprint(x)\n", "p.n = 1\nprint(p is None)\n"],
+    ["to a keyword argument's name", "|x = f(k=1)\nk = 2\nprint(x)\n", "k = 2\nprint(f(k=1))\n"],
+  ])("inlines when a name in the initializer is assigned %s", (_name, marked, expected) => {
+    expect(inlined(marked).text).toBe(expected);
+  });
+
   it("inlines into simple f-string expressions when the initializer is safe", () => {
     expect(inlined('|x = 1\ns = f"{x}"\n').text).toBe('s = f"{1}"\n');
     expect(inlined('|x = a + b\ns = f"{x}"\n').text).toBe('s = f"{a + b}"\n');
@@ -237,6 +328,52 @@ describe("Python Inline Variable refusals", () => {
     ],
     ["decorator use", "|x = f\n@x\ndef g():\n    pass\n", "Variable is used in an unsupported context"],
     ["type alias use", "|x = int\ntype A = x\n", "Variable is used in an unsupported context"],
+    ...(
+      [
+        ["swap", "|tmp = a\na = b\nb = tmp\n"],
+        ["parameter", "def f(n):\n    |old = n\n    n += 1\n    return old\n"],
+        ["global", "def f():\n    global n\n    |old = n\n    n += 1\n    return old\n"],
+        ["attribute", "def f(self):\n    |old = self.count\n    self.count += 1\n    return old\n"],
+        ["attribute of the receiver", "def f(self):\n    |x = self.a.b\n    self.a = None\n    return x\n"],
+        ["element swap", "def f(a, i, j):\n    |t = a[i]\n    a[i] = a[j]\n    a[j] = t\n"],
+        ["element with another index", "|x = a[0]\na[i] = 1\nprint(x)\n"],
+        ["element of a copied list", "|x = list(a)\na[0] = 1\nprint(x)\n"],
+        ["element read by a method", "|x = p.d.copy()\np.d[k] = 1\nprint(x)\n"],
+        ["element with its key in other quotes", "|x = d['k']\nd[\"k\"] = 1\nprint(x)\n"],
+        ["index of a later target", "|j = a[i]\na[i], a[j] = a[j], a[i]\n"],
+        ["index of a for target", "|x = i\nfor a[x] in y:\n    i += 1\n"],
+        ["element after a deleted one", "|x = a[1]\ndel a[0]\nprint(x)\n"],
+        ["copied object", "|x = copy(p)\np.n += 1\nprint(x)\n"],
+        ["dump of a nested element", "|x = dumps(c)\nc['a']['b'] = 1\nprint(x)\n"],
+        ["unpacked list", "|x = *a, 0\na[0] = 1\nprint(x)\n"],
+        ["default value of a lambda", "|x = lambda v=p.n: v\np.n = 2\nx()\n"],
+        ["class body", "|x = d[k]\nclass C:\n    d[k] = 2\nprint(x)\n"],
+        ["with target in parentheses", "|x = a\nwith g() as (a, b):\n    print(x)\n"],
+        ["with target in parentheses on one line", "|x = a\nwith g() as (a, b): print(x)\n"],
+        ["attribute as a with target in parentheses", "|x = p.a\nwith g() as (p.a, b):\n    print(x)\n"],
+        ["unfinished annotation", "|x = a\na: list[x\nprint(x)\n"],
+        ["copy method", "|x = p.copy()\np.n += 1\nprint(x)\n"],
+        ["receiver with another index", "|x = m[0][0]\nm[i][0] = 5\nprint(x)\n"],
+        ["receiver with its key in other quotes", "|x = d['k'].n\nd[\"k\"].n = 1\nprint(x)\n"],
+        ["deleted element", "|x = d[k]\ndel d[k]\nprint(x)\n"],
+        ["part of a tuple target", "|x = p.a\n(q, [p.a]) = r\nprint(x)\n"],
+        ["for target", "|x = i + 1\nfor i in x, 2:\n    print(x)\n"],
+        ["attribute as a for target", "|x = p.a\nfor p.a in y:\n    print(x)\n"],
+        ["with target", "|x = f\nwith g() as f:\n    print(x)\n"],
+        ["attribute as a with target", "|x = p.a\nwith g() as p.a:\n    print(x)\n"],
+        ["except target", "|x = e\ntry:\n    f()\nexcept OSError as e:\n    print(x)\n"],
+        ["walrus", "|x = a\nif (a := f()):\n    print(x)\n"],
+        ["next pass of a while loop", "|x = a\nwhile x < 9:\n    a += 1\n"],
+        ["next pass of a for loop", "|x = a\nfor i in y:\n    print(x)\n    a = i\n"],
+        ["other branch in a loop", "|x = a\nfor i in y:\n    if i:\n        a = i\n    else:\n        print(x)\n"],
+        ["import", "|x = path\nfrom os import path\nprint(x)\n"],
+        ["iterable of a comprehension", "|x = [i for i in a]\na = 1\nprint(x)\n"],
+      ] as const
+    ).map(([name, marked]): [string, string, string] => [
+      `an updated initializer (${name})`,
+      marked,
+      "Variables used in the initializer are updated",
+    ]),
   ];
   it.each(refusals)("refuses %s with an IDEA-style hint", async (_name, marked, reason) => {
     const view = mount(marked);
@@ -323,6 +460,38 @@ describe("Python Inline Variable ownership and document checks", () => {
       "Cannot perform refactoring. Other files could not be searched for 'value'",
     );
     expect(unknown.state.doc.toString()).toBe("value = 1\nprint(value)\n");
+  });
+
+  /** A file the parser does not finish in one go, with a use of `x` at its end. */
+  function longFile() {
+    const body = "def f(a, b):\n    return a[b] + 'abc' * 3\n".repeat(20_000);
+    const extensions = [python, lspDoc.of(ctx)];
+    const view = new EditorView({ state: EditorState.create({ doc: `x = 1\n${body}print(x)\n`, extensions }) });
+    views.push(view);
+    return { view, body };
+  }
+
+  it("replaces uses at the end of a long file that is not parsed yet", async () => {
+    const { view, body } = longFile();
+    expect(await inlinePythonVariable(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe(`${body}print(1)\n`);
+  });
+
+  it("leaves a file without a parser to the caller", async () => {
+    const state = EditorState.create({ doc: "x = 1\nprint(x)\n", extensions: [lspDoc.of(ctx)] });
+    const view = new EditorView({ state });
+    views.push(view);
+    expect(await inlinePythonVariable(view)).toBe(false);
+  });
+
+  it("changes nothing when the text changes while a long file is parsed", async () => {
+    const { view } = longFile();
+    const done = inlinePythonVariable(view);
+    view.dispatch({ changes: { from: 0, insert: "\n" } });
+    const text = view.state.doc.toString();
+    expect(await done).toBe(true);
+    expect(view.state.doc.toString()).toBe(text);
+    expect(showHint).toHaveBeenCalledWith(view, expect.stringContaining("The file changed meanwhile"));
   });
 
   it("does not search other files for a local variable", async () => {

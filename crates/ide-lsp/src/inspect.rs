@@ -54,7 +54,7 @@ fn snapshot_file_name_artifact(path: &Path, language: &LanguageId, doc: &DocText
 /// The class java-analyzer reports as declared more than once, in the languages it speaks.
 fn duplicate_class(d: &lsp::Diagnostic) -> Option<&str> {
     let code = matches!(&d.code, Some(lsp::NumberOrString::String(code)) if code == "duplicate-class");
-    ["duplicate class: ", "重复的类："].iter().find_map(|p| d.message.strip_prefix(p)).filter(|_| code)
+    ["duplicate class: ", "重复的类：", "重複的類別："].iter().find_map(|p| d.message.strip_prefix(p)).filter(|_| code)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -694,6 +694,18 @@ mod tests {
             unnecessary: false,
             deprecated: false,
             server: None,
+        }
+    }
+
+    #[test]
+    fn duplicate_class_reads_every_language_of_java_analyzer() {
+        for message in ["duplicate class: p.Dup", "重复的类：p.Dup", "重複的類別：p.Dup"] {
+            let d = lsp::Diagnostic {
+                code: Some(lsp::NumberOrString::String("duplicate-class".into())),
+                message: message.into(),
+                ..Default::default()
+            };
+            assert_eq!(duplicate_class(&d), Some("p.Dup"), "{message}");
         }
     }
 

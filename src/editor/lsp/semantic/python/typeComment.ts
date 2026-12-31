@@ -49,6 +49,27 @@ function parseType(state: EditorState, type: string): SyntaxNode | null {
   return valid ? parens : null;
 }
 
+/** Common built-in classes besides {@link BUILTINS}. */
+const BUILTIN_CLASSES = new Set([
+  "type",
+  "range",
+  "slice",
+  "memoryview",
+  "BaseException",
+  "Exception",
+  "AttributeError",
+  "ImportError",
+  "IndexError",
+  "KeyError",
+  "LookupError",
+  "NotImplementedError",
+  "OSError",
+  "RuntimeError",
+  "TypeError",
+  "ValueError",
+  "Warning",
+]);
+
 /** What a name is bound to: something of `typing`, another possible type, or a value that is no type. */
 type Bindings = Map<string, "typing" | "type" | null>;
 
@@ -108,30 +129,33 @@ function addBindings(state: EditorState, body: SyntaxNode, pos: number, bound: B
 }
 
 /**
- * Whether `type`, as an annotation of `target` in `scope`, may raise an error when Python evaluates it, which it
- * never did with the comment. `minor` is the lowest Python 3 version of the project.
+ * Whether `type`, as an annotation at `pos` in `scope`, may raise an error when Python evaluates it, which it never
+ * did in a comment or docstring. `minor` is the lowest Python 3 version of the project. `assigned` is the variable
+ * the annotation is for, if any.
  */
 function needsQuotes(
   state: EditorState,
   scope: SyntaxNode,
-  target: SyntaxNode,
+  pos: number,
   type: string,
   parsed: SyntaxNode,
   minor: number,
+  assigned?: string,
 ): boolean {
   // Python 3.14 evaluates annotations only on demand.
-  if (scope.name === "FunctionDefinition" || minor >= 14) return false;
+  if (minor >= 14) return false;
   if (minorNeeded(type) > minor) return true;
   const bound: Bindings = new Map();
-  // The locals of a function around the class may hide the module's names.
-  if (!enclosing(scope, "FunctionDefinition")) addBindings(state, syntaxTree(state).topNode, target.from, bound);
-  const body = scope.name === "ClassDefinition" && scope.getChild("Body");
-  if (body) addBindings(state, body, target.from, bound);
+  // The locals of a function around it may hide the module's names.
+  if (!enclosing(scope, "FunctionDefinition")) addBindings(state, syntaxTree(state).topNode, pos, bound);
+  const body = scope.getChild("Body");
+  if (body) addBindings(state, body, pos, bound);
   // The value is assigned first, so `date = None  # type: date` would read None.
-  bound.set(state.sliceDoc(target.from, target.to), null);
+  if (assigned !== undefined) bound.set(assigned, null);
 
   const code = `(${type})`;
-  const kindOf = (name: string) => (bound.has(name) ? bound.get(name) : BUILTINS.has(name) ? "builtin" : null);
+  const kindOf = (name: string) =>
+    bound.has(name) ? bound.get(name) : BUILTINS.has(name) || BUILTIN_CLASSES.has(name) ? "builtin" : null;
   let quotes = false;
   parsed.cursor().iterate(({ name, from, to, node }) => {
     // In a class, `__A` reads `_C__A`.
@@ -145,6 +169,27 @@ function needsQuotes(
       quotes ||= kindOf(/^\w*/.exec(code.slice(from, to))![0]) === "type";
   });
   return quotes;
+}
+
+/**
+ * `type` as Python can evaluate it for an annotation at `pos` in `scope`: in quotes where evaluating it may raise an
+ * error. Null when it isn't one type or can't be quoted. The parameters are those of {@link needsQuotes}.
+ */
+export function evaluatedAnnotation(
+  state: EditorState,
+  scope: SyntaxNode,
+  pos: number,
+  type: string,
+  minor: number,
+  assigned?: string,
+): string | null {
+  const parsed = parseType(state, type);
+  if (!parsed) return null;
+  // In quotes already.
+  if (parsed.firstChild!.nextSibling!.name === "String") return type;
+  if (!needsQuotes(state, scope, pos, type, parsed, minor, assigned)) return type;
+  const quote = type.includes('"') ? "'" : '"';
+  return type.includes(quote) || type.includes("\\") ? null : quote + type + quote;
 }
 
 /** Whether annotating a name of class `scope` makes it a field, as in a dataclass. */
@@ -207,21 +252,25 @@ function convertAt(state: EditorState, pos: number, minor: number): ChangeSpec[]
   const match = TYPE_COMMENT.exec(state.sliceDoc(comment.from, comment.to));
   const type = match?.[1]!.trim();
   if (!match || !type || /^ignore\b/.test(type)) return null;
-  const parsed = parseType(state, type);
   const scope = scopeOf(statement);
-  if (!parsed || !scope) return null;
+  if (!scope) return null;
   if (isName) {
     // `global x` and `x: int = 1` in one scope is a syntax error.
     if (declaredGlobal(scope, state.doc, state.sliceDoc(target.from, target.to))) return null;
     if (becomesField(state, scope, value)) return null;
   }
 
-  let annotation = type;
-  if (needsQuotes(state, scope, target, type, parsed, minor)) {
-    const quote = type.includes('"') ? "'" : '"';
-    if (type.includes(quote) || type.includes("\\")) return null;
-    annotation = quote + type + quote;
-  }
+  // The annotations of a function's variables never run.
+  const lowest = scope.name === "FunctionDefinition" ? 99 : minor;
+  const annotation = evaluatedAnnotation(
+    state,
+    scope,
+    target.from,
+    type,
+    lowest,
+    state.sliceDoc(target.from, target.to),
+  );
+  if (annotation === null) return null;
   const spaceBefore = assign.from === target.to ? " " : "";
   const spaceAfter = assign.to === value.from ? " " : "";
   const rest = match[2];

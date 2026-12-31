@@ -200,6 +200,18 @@ describe("plugin dialogs", () => {
     dispose();
   });
 
+  it("takes the page's focus again when the frame finishes loading", async () => {
+    const { frame, dispose } = await opened();
+    await waitFor(() => expect(document.activeElement).toBe(frame));
+    // WebView2 drops the focus to the host document when the frame's navigation commits.
+    const dialog = screen.getByRole("dialog");
+    dialog.focus();
+    expect(document.activeElement).toBe(dialog);
+    fireEvent.load(frame);
+    expect(document.activeElement).toBe(frame);
+    dispose();
+  });
+
   it("opens on views.reveal with its title and page, and tells the plugin when it closes", async () => {
     const { events, frame, dispose } = await opened();
     expect(screen.getByRole("dialog", { name: "SQL Preview" })).toBeInTheDocument();

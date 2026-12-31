@@ -374,6 +374,25 @@ pub fn remove(ep: &DockerEndpoint, object: DockerObject, ids: &[String], force: 
     run(ep, &args, LIFECYCLE).map(drop)
 }
 
+/// `docker <object> create` of a network or volume with Docker's default driver.
+pub fn create(ep: &DockerEndpoint, object: DockerObject, name: &str) -> IdeResult<()> {
+    if !matches!(object, DockerObject::Network | DockerObject::Volume) {
+        return Err(IdeError::invalid(format!("cannot create a Docker {} by name", object.noun())));
+    }
+    let name = check_id(name)?;
+    // Docker reports success for the name of an existing volume.
+    if object == DockerObject::Volume && inspect(ep, object, name).is_ok() {
+        return Err(IdeError::invalid(format!("volume with name {name} already exists")));
+    }
+    let ep = &resolve(ep);
+    if ep.cli.is_none()
+        && let Some(created) = engine::create(ep, object, name, LIFECYCLE)
+    {
+        return created;
+    }
+    run(ep, &[object.noun(), "create", name], LIFECYCLE).map(drop)
+}
+
 /// `docker inspect` of one object, pretty-printed.
 pub fn inspect(ep: &DockerEndpoint, object: DockerObject, id: &str) -> IdeResult<String> {
     let ep = &resolve(ep);

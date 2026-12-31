@@ -311,7 +311,7 @@ function UsageBlock({
         )}
         {pom != null && (
           <IconButton
-            icon="autoscroll-to-source"
+            icon="edit-source"
             size="small"
             title="Jump to Source"
             onClick={() => void jumpToDependencyDeclaration(pom, direct)}
@@ -527,7 +527,7 @@ export function DependencyAnalyzer(_props: { input: EditorInput }) {
     if (pom) {
       items.push({
         label: "Jump to Source",
-        icon: "autoscroll-to-source",
+        icon: "edit-source",
         run: () => void jumpToDependencyDeclaration(pom, usage.path[0]!),
       });
       if (exclusionFor(usage)) items.push({ label: "Exclude", run: () => void exclude(pom, usage) });

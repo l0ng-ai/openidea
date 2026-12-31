@@ -19,6 +19,8 @@ import type { SyntaxNode } from "@lezer/common";
 import type { ContributedIntention } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
+import { closedCode, codeEnd, continuesAfterTag, holdsCloseTag } from "./closeTag";
+import { elseFollows, endsInOpenIf } from "./danglingElse";
 
 interface Rewrite {
   from: number;
@@ -32,12 +34,13 @@ function childrenOf(node: SyntaxNode): SyntaxNode[] {
   return out;
 }
 
-/** Errors, comments, or strings over several lines, which reindenting would change. */
+/** Errors, comments, or what reindenting would change: strings over several lines and `?>⏎<?php else`. */
 function unsafe(node: SyntaxNode, state: EditorState): boolean {
   let found = false;
-  node.cursor().iterate(({ name, type, from, to }) => {
+  node.cursor().iterate(({ name, type, from, to, node: inner }) => {
     if (found) return false;
     if (type.isError || name === "LineComment" || name === "BlockComment") found = true;
+    else if (name === "TextInterpolation") found = continuesAfterTag(inner);
     else if (name === "String" || name === "HeredocString") {
       if (state.sliceDoc(from, to).includes("\n")) found = true;
       return false;
@@ -134,22 +137,14 @@ function addBraces(state: EditorState, pos: number): (Rewrite & { name: string }
   // `else if` is Split 'else-if'; `:` bodies are alternative syntax; `while ($a);` has no statement.
   if (body.name === "ColonBlock" || body.name === "EmptyStatement") return null;
   if (keyword.name === "else" && body.name === "IfStatement") return null;
-  if (!body.name.endsWith("Statement") || unsafe(body, state)) return null;
+  if (!body.name.endsWith("Statement") || unsafe(body, state) || continuesAfterTag(body)) return null;
   if (state.sliceDoc(headerEnd, body.from).trim()) return null;
   const indent = lineIndent(state, keyword.from);
   const unit = indentString(state, getIndentUnit(state));
-  const text = reindent(state.sliceDoc(body.from, body.to), lineIndent(state, body.from), indent + unit);
+  const text = reindent(closedCode(state, body), lineIndent(state, body.from), indent + unit);
   const insert = ` {\n${indent}${unit}${text}\n${indent}}`;
   if (branch.next && state.sliceDoc(body.to, branch.next.from).trim()) return null;
-  return { from: headerEnd, to: body.to, insert, name: keyword.name };
-}
-
-/** An `if`, also as the body of loops without braces, which would take an `else` that follows. */
-function endsWithIf(statement: SyntaxNode): boolean {
-  if (statement.name === "IfStatement") return true;
-  if (statement.name === "DoStatement") return false;
-  const body = branchesOf(statement).at(-1)?.body;
-  return !!body && endsWithIf(body);
+  return { from: headerEnd, to: codeEnd(body), insert, name: keyword.name };
 }
 
 /** `if ($a) {\n    foo();\n}` → `if ($a)\n    foo();`. */
@@ -161,8 +156,10 @@ function removeBraces(state: EditorState, pos: number): (Rewrite & { name: strin
   const statement = inside[0];
   if (inside.length !== 1 || !statement!.name.endsWith("Statement") || statement!.name === "DeclareStatement")
     return null;
+  // `{ if ($b) x(); ?>…<?php }`: without the braces the HTML would no longer depend on this statement.
+  if (holdsCloseTag(statement!)) return null;
   // `if ($a) { if ($b) x(); } else y();`: without the braces the `else` would belong to the inner `if`.
-  if (next && next.name !== "while" && endsWithIf(statement!)) return null;
+  if (endsInOpenIf(statement!) && elseFollows(body)) return null;
   if (unsafe(body, state) || state.sliceDoc(headerEnd, body.from).trim()) return null;
   const indent = lineIndent(state, keyword.from);
   const unit = indentString(state, getIndentUnit(state));

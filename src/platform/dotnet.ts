@@ -1,5 +1,6 @@
 import { Channel } from "@tauri-apps/api/core";
 import { parseArgs, parseWindowsArgs } from "./commandLine";
+import { helperRun } from "./helperRun";
 import { call, commands, ideEventsReady, onIdeEvent, type OutputChunk, type RunConfig, type RunId } from "./ipc";
 import { dirname, useProject } from "./project";
 import { tx } from "./i18n";
@@ -106,7 +107,7 @@ export async function dotnet(args: string[], cwd: string, signal?: AbortSignal):
   };
   signal?.addEventListener("abort", stop);
   try {
-    const info = await call(commands.runStart(dotnetConfig(args, cwd), channel, null));
+    const info = await call(commands.runStart(helperRun(dotnetConfig(args, cwd)), channel, null));
     id = info.id;
     if (signal?.aborted || overflow) stop();
     if (exits.has(id)) finish(exits.get(id)!);

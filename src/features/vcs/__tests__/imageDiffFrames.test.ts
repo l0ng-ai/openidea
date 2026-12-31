@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadImageFrames, svgAtViewport, svgIntrinsicSize } from "../imageDiffFrames";
+import { svgAtViewport, svgIntrinsicSize } from "@/ui/svgSize";
+import { loadImageFrames } from "../imageDiffFrames";
 import { readImageSide } from "../imageDiffInput";
 import { imageBounds } from "../imagePixels";
 
