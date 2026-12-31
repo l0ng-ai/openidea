@@ -61,10 +61,15 @@ async function openReply(
   await page.evaluate(
     async ({ task, text, imageData, theme }) => {
       if (theme) document.documentElement.dataset.theme = theme;
-      if (imageData) {
+      if (imageData || text.includes("87a608d25")) {
         const routePath = "/src/platform/tauriCore.ts";
         const { setInvokeRoute } = await import(routePath);
-        setInvokeRoute((cmd: string) => (cmd === "fs_read_image" ? Promise.resolve(imageData) : null));
+        setInvokeRoute((cmd: string, args: unknown) => {
+          if (cmd === "vcs_log" && (args as { query: { branch: string } }).query.branch === "87a608d25") {
+            return Promise.resolve([{ id: "87a608d25".padEnd(40, "0") }]);
+          }
+          return cmd === "fs_read_image" ? Promise.resolve(imageData) : null;
+        });
       }
       // Paths go through variables: knip can't resolve these browser-absolute URLs.
       const storePath = "/src/features/agents/store.ts";

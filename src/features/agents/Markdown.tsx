@@ -672,7 +672,7 @@ function paintGithubPill(anchor: HTMLAnchorElement, item: ParsedGithubItemUrl, m
 }
 
 /** Highlighting, Copy buttons and file links over freshly rendered `root`. */
-function enhance(root: HTMLElement, cwd: string, home: string | null, images: MessageImages): () => void {
+function enhance(root: HTMLElement, repo: string, cwd: string, home: string | null, images: MessageImages): () => void {
   let alive = true;
   const disposeImages = loadImages(root, cwd, images);
   root.querySelectorAll<HTMLElement>("code").forEach((code) => {
@@ -750,13 +750,24 @@ function enhance(root: HTMLElement, cwd: string, home: string | null, images: Me
       });
       return;
     }
-    if (isCommitSha(text.trim())) {
-      const sha = text.trim();
-      code.classList.add(styles.commitChip!);
-      code.dataset.commitSha = sha;
-      code.title = tx("Show Commit in Git Log");
-      setLeadingIcon(code, "commit", 12);
-    }
+    const sha = text.trim();
+    if (!repo || !isCommitSha(sha)) return;
+    // The worktree may be gone. Resolve from the owning project, not the active editor.
+    void call(commands.vcsLog(repo, { branch: sha, path: null, author: null, text: null, skip: 0, limit: 1 }))
+      .then(([commit]) => {
+        if (!alive || !commit?.id.startsWith(sha)) return;
+        code.classList.add(styles.commitChip!);
+        code.dataset.commitSha = commit.id;
+        code.dataset.commitRepo = repo;
+        code.title = tx("Show Commit in Git Log");
+        code.tabIndex = 0;
+        code.setAttribute("role", "link");
+        code.onkeydown = (event) => {
+          if (event.key === "Enter") code.click();
+        };
+        setLeadingIcon(code, "commit", 12);
+      })
+      .catch(() => {}); // Missing or ambiguous revisions stay ordinary inline code.
   });
   return () => {
     alive = false;
@@ -820,6 +831,7 @@ function paintBlocks(
   home: string | null,
   images: MessageImages,
   boardSeq: number,
+  repo: string,
 ) {
   let same = 0;
   while (same < painted.length && same < sources.length && painted[same]!.source === sources[same]) same++;
@@ -829,7 +841,7 @@ function paintBlocks(
     // A streaming reply changes its last block on every frame: kept, those would push
     // the finished blocks of other messages out of the cache.
     holder.innerHTML = i === rest.length - 1 && !rendered.has(source) ? renderHtml(source) : markdownHtml(source);
-    const dispose = enhance(holder, cwd, home, images);
+    const dispose = enhance(holder, repo, cwd, home, images);
     if (boardSeq) linkPostNumbers(holder, boardSeq);
     const nodes = [...holder.childNodes];
     root.append(...nodes);
@@ -872,7 +884,9 @@ export function Markdown({
   /** The blocks on screen, so a streamed chunk repaints only the blocks it changed. */
   const painted = useRef<PaintedBlock[]>([]);
   const boardSeq = boardPost?.seq ?? 0;
-  const paintedScope = useRef(`${cwd}\0${home ?? ""}\0${boardSeq}\0${projectRoot ?? ""}\0${isolation ?? ""}`);
+  const project = useProject((s) => s.project);
+  const repo = projectRoot ?? attachedProjectOf(cwd)?.root ?? project?.root ?? cwd;
+  const paintedScope = useRef(`${repo}\0${cwd}\0${home ?? ""}\0${boardSeq}\0${projectRoot ?? ""}\0${isolation ?? ""}`);
   /** The last drawing of each mermaid block, stood in while a changed one renders. */
   const diagrams = useRef<Node[]>([]);
   // Only diagrams need redrawing on theme changes. Reading computed styles while
@@ -889,7 +903,7 @@ export function Markdown({
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root) return;
-    const scope = `${cwd}\0${home ?? ""}\0${boardSeq}\0${projectRoot ?? ""}\0${isolation ?? ""}`;
+    const scope = `${repo}\0${cwd}\0${home ?? ""}\0${boardSeq}\0${projectRoot ?? ""}\0${isolation ?? ""}`;
     if (paintedScope.current !== scope) {
       clearBlocks(painted.current, 0);
       paintedScope.current = scope;
@@ -898,8 +912,8 @@ export function Markdown({
       text,
       painted.current.map((b) => b.source),
     );
-    paintBlocks(root, painted.current, sources, cwd, home, images.current, boardSeq);
-  }, [text, cwd, home, boardSeq, projectRoot, isolation]);
+    paintBlocks(root, painted.current, sources, cwd, home, images.current, boardSeq, repo);
+  }, [text, cwd, home, boardSeq, projectRoot, isolation, repo]);
   useLayoutEffect(() => {
     const blocks = painted.current;
     return () => clearBlocks(blocks, 0);
@@ -925,7 +939,6 @@ export function Markdown({
   useEffect(() => (ref.current ? referenceHover(ref.current) : undefined), []);
   /** Symbol spans resolved using the last set of reply and session hints. */
   const looked = useRef(new WeakSet<Element>());
-  const project = useProject((s) => s.project);
   const projectStructure = useProject((s) => s.settings?.projectStructure);
   const detectedRoots = useProjectRoots((s) => s.detected);
   const attachedRoots = useProjectRoots((s) => s.attached);
@@ -1033,7 +1046,7 @@ export function Markdown({
         }
         const commitEl = target.closest<HTMLElement>("code[data-commit-sha]");
         if (commitEl && !window.getSelection()?.toString()) {
-          void executeAction("vcs.showCommit", commitEl.dataset.commitSha!);
+          void executeAction("vcs.showCommit", { id: commitEl.dataset.commitSha, repo: commitEl.dataset.commitRepo });
           return;
         }
         const a = target.closest("a");
