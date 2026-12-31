@@ -3114,4 +3114,15 @@ fn spelling_ignores_string_content_left_by_error_recovery() {
         .map(|r| &healthy[r.start..r.end])
         .collect();
     assert!(parts.contains("mesage") && parts.contains("wrng"), "{parts}");
+
+    // So does the text of a literal that isn't called a string.
+    let heredoc = "<?php\n$x = <<<EOT\nmesage wrng\nEOT;\n";
+    let parts: String = syntax()
+        .spelling_regions(&lang("php"), heredoc)
+        .unwrap()
+        .iter()
+        .filter(|r| r.kind == SpellingKind::String)
+        .map(|r| &heredoc[r.start..r.end])
+        .collect();
+    assert!(parts.contains("mesage") && parts.contains("wrng"), "{parts}");
 }
