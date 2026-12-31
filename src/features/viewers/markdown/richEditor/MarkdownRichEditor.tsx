@@ -29,7 +29,13 @@ import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { setContext, useContextKeys } from "@/platform/context";
 import { tx } from "@/platform/i18n";
-import { hostBinding, keyboardDispatchSuspended, registerKeyClaim, strokeOf } from "@/platform/keymap";
+import {
+  bindingsFor,
+  keyboardDispatchSuspended,
+  normalizeBinding,
+  registerKeyClaim,
+  strokeOf,
+} from "@/platform/keymap";
 import { wheelZoomStep } from "@/platform/wheelZoom";
 import { maybeEditorService, notifications, registerFontZoomSurface, usePaneShown } from "@/workbench/contributions";
 import { Scrollbar, hideNativeScrollbar, selectableText } from "@/ui";
@@ -615,21 +621,23 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
 
   useEffect(() => {
     if (!shown || !editor || readOnly) return;
-    const linkStroke = hostBinding("Meta+K");
+    // The source editor's Create Link: the same keys do the same thing in both views.
+    const isLinkStroke = (stroke: string | null) =>
+      bindingsFor("markdown.createLink").some((binding) => normalizeBinding(binding) === stroke);
     const isOwnEvent = (event: KeyboardEvent) => {
       if (editorPaneRef.current?.closest("[inert]") || useContextKeys.getState().popupOpen) return false;
       const target = event.target;
       return target instanceof Node && editor.view.dom.contains(target);
     };
     const releaseClaim = registerKeyClaim((event, stroke) => {
-      if (stroke === linkStroke && isOwnEvent(event)) return true;
+      if (isLinkStroke(stroke) && isOwnEvent(event)) return true;
       if (event.key === "Escape" && linkPopoverRef.current?.mode === "preview" && isOwnEvent(event)) return true;
       return false;
     });
     const onKeyDown = (event: KeyboardEvent) => {
       if (keyboardDispatchSuspended() || event.defaultPrevented || event.isComposing) return;
       if (!isOwnEvent(event)) return;
-      if (strokeOf(event) === linkStroke) {
+      if (isLinkStroke(strokeOf(event))) {
         event.preventDefault();
         event.stopPropagation();
         openLinkEditor();

@@ -129,7 +129,7 @@ export function getLinkRangeForAnchor(view: EditorView, anchor: HTMLAnchorElemen
 
 /**
  * Resolves the edit target when opening the Dual-Field Link Editor via toolbar
- * click, `Cmd/Ctrl+K`, or the Preview Pill's Edit button.
+ * click, the Create Link shortcut, or the Preview Pill's Edit button.
  */
 export function resolveLinkEditTarget(state: EditorState): ActiveLinkRange {
   const { from, to, empty } = state.selection;

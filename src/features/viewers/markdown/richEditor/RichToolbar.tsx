@@ -11,7 +11,7 @@ import { useEffect, useRef, useState, type MouseEvent } from "react";
 import type { Editor } from "@tiptap/react";
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
-import { formatBinding, hostBinding } from "@/platform/keymap";
+import { shortcutLabel } from "@/platform/keymap";
 import { Icon, type IconName } from "@/ui";
 import { activeTableColumnInfo, setGfmColumnAlignment } from "./schema";
 import styles from "./MarkdownRichEditor.module.css";
@@ -75,6 +75,7 @@ export function RichToolbar({ editor, readOnly, linkEditorOpen, onOpenLinkEditor
   const activeHeading = HEADING_LEVELS.find((lvl) => editor.isActive("heading", { level: lvl })) ?? null;
   const tableInfo = activeTableColumnInfo(editor);
 
+  const linkShortcut = shortcutLabel("markdown.createLink");
   const openLinkPopover = () => {
     if (skipNextLinkClickRef.current) {
       skipNextLinkClickRef.current = false;
@@ -208,7 +209,7 @@ export function RichToolbar({ editor, readOnly, linkEditorOpen, onOpenLinkEditor
           className={clsx(styles.toolBtn, (editor.isActive("link") || linkEditorOpen) && styles.toolBtnActive)}
           aria-label={tx("Link")}
           aria-pressed={editor.isActive("link") || linkEditorOpen}
-          title={`${tx("Link")} (${formatBinding(hostBinding("Meta+K"))})`}
+          title={linkShortcut ? `${tx("Link")} (${linkShortcut})` : tx("Link")}
           disabled={readOnly}
           onPointerDown={() => {
             skipNextLinkClickRef.current = linkEditorOpen;

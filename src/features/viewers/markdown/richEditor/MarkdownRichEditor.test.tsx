@@ -936,7 +936,7 @@ describe("untouched blocks in Live Preview", () => {
     expect(view.state.doc.toString()).toBe("See [`dash-99`](https://new.example.com/d/99) now.\n");
   });
 
-  it("inserts a new link from a collapsed caret via Cmd/Ctrl+K and falls back to URL when text is empty", () => {
+  it("inserts a new link from a collapsed caret via the Create Link shortcut and falls back to URL when text is empty", () => {
     const os = usePlatform.getState().os;
     usePlatform.setState({ os: "macos" });
     try {
@@ -947,8 +947,12 @@ describe("untouched blocks in Live Preview", () => {
       });
       const prose = rendered.container.querySelector<HTMLElement>("[contenteditable='true']")!;
 
-      // Cmd+K opens Insert link and focuses the Text input on a collapsed caret.
+      // Commit keeps its shortcut here.
       fireEvent.keyDown(prose, { key: "k", code: "KeyK", metaKey: true });
+      expect(screen.queryByLabelText("Link text")).toBeNull();
+
+      // Create Link opens Insert link and focuses the Text input on a collapsed caret.
+      fireEvent.keyDown(prose, { key: "U", code: "KeyU", metaKey: true, shiftKey: true });
       const textInput = screen.getByLabelText<HTMLInputElement>("Link text");
       const urlInput = screen.getByLabelText<HTMLInputElement>("Link URL");
       expect(textInput).toHaveFocus();
@@ -966,7 +970,7 @@ describe("untouched blocks in Live Preview", () => {
       act(() => {
         editor.commands.insertContent(" ");
       });
-      fireEvent.keyDown(prose, { key: "k", code: "KeyK", metaKey: true });
+      fireEvent.keyDown(prose, { key: "U", code: "KeyU", metaKey: true, shiftKey: true });
       const urlInput2 = screen.getByLabelText<HTMLInputElement>("Link URL");
       fireEvent.change(urlInput2, { target: { value: "https://example.com" } });
       fireEvent.keyDown(urlInput2, { key: "Enter" });

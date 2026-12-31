@@ -14,6 +14,7 @@ import { createPortal } from "react-dom";
 import { autoUpdate, flip, offset, shift, useFloating } from "@floating-ui/react-dom";
 import type { Editor } from "@tiptap/react";
 import clsx from "clsx";
+import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
 import { Icon, Popup } from "@/ui";
 import {
@@ -94,7 +95,7 @@ function LinkPreviewPill({
 
   const copyHref = () => {
     if (!target.href) return;
-    void navigator.clipboard?.writeText(target.href).catch(() => {});
+    void writeClipboardText(target.href).catch(() => {});
     setCopiedHref(target.href);
     clearTimeout(copiedTimerRef.current);
     copiedTimerRef.current = setTimeout(() => setCopiedHref(null), 1500);
