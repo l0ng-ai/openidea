@@ -4,7 +4,7 @@
 //!
 //! The protocol has no public specification; the names and answers below are the ones the CLI uses.
 
-use super::reports::FocusedEditor;
+use super::reports::{FocusedEditor, Reports};
 use super::requests::Answer;
 use super::tool::Call;
 use crate::Host;
@@ -50,6 +50,8 @@ struct Server {
     stop: CancellationToken,
     clients: Mutex<HashMap<u64, mpsc::UnboundedSender<Message>>>,
     next_client: AtomicU64,
+    /// The file whose selection the clients hold.
+    selected: Mutex<Option<PathBuf>>,
 }
 
 impl Drop for Server {
@@ -112,14 +114,25 @@ impl ClaudeIde {
         })
     }
 
-    pub(crate) fn selection_changed(&self, window: &str, editor: Option<&FocusedEditor>) {
+    /// Tells Claude the selection of `window`'s current editor.
+    pub(crate) fn selection_changed(&self, window: &str, reports: &Reports) {
         let Some(server) = self.windows.lock().get(window).cloned() else { return };
-        let clients: Vec<_> = server.clients.lock().values().cloned().collect();
-        if let (false, Some(editor)) = (clients.is_empty(), editor) {
-            let message = selection_message(editor);
-            for client in clients {
-                let _ = client.send(message.clone());
-            }
+        if let Some(editor) = reports.current(window) {
+            server.send_selection(&editor);
+        }
+    }
+
+    /// Claude keeps a selection until the next one and adds it to the user's message. One whose file
+    /// was closed is taken back, unless another editor is current and sends its own.
+    pub(crate) fn drop_closed_selection(&self, window: &str, reports: &Reports) {
+        let Some(server) = self.windows.lock().get(window).cloned() else { return };
+        if reports.current(window).is_some() {
+            return;
+        }
+        let open = reports.editors(&[window.to_owned()]);
+        let mut selected = server.selected.lock();
+        if selected.take_if(|path| !open.contains(path)).is_some() {
+            server.send_to_clients(&no_selection_message());
         }
     }
 }
@@ -150,6 +163,7 @@ impl Server {
             stop: CancellationToken::new(),
             clients: Mutex::default(),
             next_client: AtomicU64::new(0),
+            selected: Mutex::default(),
         });
         let (stop, weak, host_weak) = (server.stop.clone(), Arc::downgrade(&server), Arc::downgrade(host));
         host.runtime.spawn(async move {
@@ -178,6 +192,18 @@ impl Server {
             }
         });
         Ok(server)
+    }
+
+    fn send_selection(&self, editor: &FocusedEditor) {
+        let mut selected = self.selected.lock();
+        *selected = Some(editor.path.clone().into());
+        self.send_to_clients(&selection_message(editor));
+    }
+
+    fn send_to_clients(&self, message: &Message) {
+        for client in self.clients.lock().values() {
+            let _ = client.send(message.clone());
+        }
     }
 }
 
@@ -282,11 +308,14 @@ fn receive(message: Value, client: &Arc<Client>, server: &std::sync::Weak<Server
         match method.as_str() {
             // The CLI starts to listen for the selection a moment after it sent this.
             "ide_connected" => {
-                let (client, window) = (client.clone(), server.window.clone());
+                let (client, server) = (client.clone(), Arc::downgrade(&server));
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(500)).await;
-                    if let Some(editor) = host.mcp_reports.current(&window) {
+                    let Some(server) = server.upgrade() else { return };
+                    let mut selected = server.selected.lock();
+                    if let Some(editor) = host.mcp_reports.current(&server.window) {
                         let _ = client.out.send(selection_message(&editor));
+                        *selected = Some(editor.path.into());
                     }
                 });
             }
@@ -612,6 +641,13 @@ fn selection_params(editor: &FocusedEditor) -> Value {
     })
 }
 
+/// Without a path Claude forgets the last selection; with one it takes the file for the open one.
+fn no_selection_message() -> Message {
+    let start = json!({ "line": 0, "character": 0 });
+    let params = json!({ "text": "", "filePath": "", "selection": { "start": start, "end": start, "isEmpty": true } });
+    Message::text(json!({ "jsonrpc": "2.0", "method": "selection_changed", "params": params }).to_string())
+}
+
 fn selection_message(editor: &FocusedEditor) -> Message {
     let params = selection_params(editor);
     Message::text(json!({ "jsonrpc": "2.0", "method": "selection_changed", "params": params }).to_string())
@@ -817,6 +853,52 @@ mod tests {
         let mut later = f.connect(None).await.unwrap();
         send(&mut later, json!({ "jsonrpc": "2.0", "method": "ide_connected", "params": { "pid": 1 } })).await;
         assert_eq!(next(&mut later).await, sent);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_closed_file_takes_its_selection_along() {
+        let f = Fixture::new().await;
+        let mut socket = f.connect(None).await.unwrap();
+        send(&mut socket, json!({ "jsonrpc": "2.0", "id": 0, "method": "ping" })).await;
+        next(&mut socket).await;
+        let path = f.root.join("a.txt");
+        let editor = FocusedEditor {
+            path: path.clone().into(),
+            selection: Range { start: Pos { line: 0, col: 0 }, end: Pos { line: 0, col: 3 } },
+            selected_text: "one".into(),
+            agent_fallback: false,
+        };
+        let open = |paths: Vec<PathBuf>| {
+            let paths = paths.into_iter().map(Into::into).collect();
+            super::super::mcp_set_open_editors(&f.host, "main", paths).unwrap();
+        };
+        let focus = |editor| super::super::mcp_set_focused_editor(&f.host, "main", editor, true).unwrap();
+
+        let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+
+        // The two reports of a closed file arrive in either order.
+        for focus_first in [true, false] {
+            open(vec![path.clone()]);
+            focus(Some(editor.clone()));
+            assert_eq!(next(&mut socket).await["params"]["text"], "one");
+            if focus_first {
+                // Another kind of tab is in front at first, such as the diff of Claude's own edit.
+                focus(None);
+                send(&mut socket, ping.clone()).await;
+                assert_eq!(next(&mut socket).await["id"], 1, "the file is still open");
+                open(vec![]);
+            } else {
+                open(vec![]);
+                focus(None);
+            }
+            let sent = next(&mut socket).await;
+            assert_eq!(sent["method"], "selection_changed");
+            assert_eq!((&sent["params"]["text"], &sent["params"]["filePath"]), (&json!(""), &json!("")));
+            assert_eq!(sent["params"]["selection"]["isEmpty"], true);
+        }
+        focus(None);
+        send(&mut socket, ping).await;
+        assert_eq!(next(&mut socket).await["id"], 1, "it is told once");
     }
 
     #[tokio::test(flavor = "multi_thread")]
