@@ -5263,6 +5263,7 @@
   "go to declaration": "轉到宣告",
   "go to type definition": "轉到型別宣告",
   "go to implementation": "轉到實作",
+  "go to source definition": "轉到來源定義",
   "find references": "查詢用法",
   "flutter --version did not answer in {root}.": "{root} 中的 flutter --version 沒有回應。",
   "flutter on PATH": "PATH 中的 flutter",

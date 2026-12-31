@@ -2226,6 +2226,80 @@ async fn tsserver_parameter_hints_keep_literals_and_callbacks_at_utf16_positions
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn web_ls_parameter_hints_are_those_of_the_tsserver_servers() {
+    let h = harness(&[("web-ls", incremental_caps())]);
+    let (doc, _) = h.open("a.mk", "run(\"a\", count);");
+    h.wait_status("web-ls", ServerStatus::Ready).await;
+    h.launcher.state("web-ls").respond(
+        "textDocument/inlayHint",
+        json!([
+            {"position": {"line": 0, "character": 4}, "kind": 2, "label": "label:"},
+            {"position": {"line": 0, "character": 9}, "kind": 2, "label": "value:"},
+        ]),
+    );
+    let hints = h.mgr.inlay_hints(doc, rng(0, 0, 0, 16)).await.unwrap();
+    assert_eq!(hints.iter().map(|hint| hint.label.as_str()).collect::<Vec<_>>(), ["label:"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn source_definition_asks_a_server_that_announces_the_request() {
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({ "customSourceDefinitionProvider": true });
+    // As with the default settings and no vtsls installed: web-ls takes over from it.
+    let h = harness_with_fallbacks(&[("vtsls", json!({})), ("web-ls", caps)], &["web-ls"]);
+    h.launcher.state("vtsls").missing.store(true, Ordering::SeqCst);
+    let (doc, path) = h.open("a.mk", "shout();");
+    h.wait_status("web-ls", ServerStatus::Ready).await;
+    let s = h.launcher.state("web-ls");
+    let at = |l: u32| json!({"start":{"line":l,"character":0},"end":{"line":l,"character":5}});
+    s.respond(
+        "custom/textDocument/sourceDefinition",
+        json!([{ "targetUri": uri_of(&path.with_file_name("lib.js")), "targetRange": at(3), "targetSelectionRange": at(3) }]),
+    );
+    let found = h.mgr.source_definition(doc, Pos::new(0, 2), Default::default()).await.unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(*found[0].path, *path.with_file_name("lib.js"));
+    assert_eq!(found[0].range.start, Pos::new(3, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn source_definition_runs_the_command_of_vtsls_on_the_working_copy() {
+    let mut caps = incremental_caps();
+    caps["executeCommandProvider"] = json!({ "commands": ["typescript.goToSourceDefinition"] });
+    let h = harness(&[("vtsls", caps)]);
+    let (doc, path) = h.open("a.mk", "shout();");
+    h.wait_status("vtsls", ServerStatus::Ready).await;
+    let s = h.launcher.state("vtsls");
+    s.respond("textDocument/definition", Value::Null);
+    let _ = h.mgr.revision_definition(doc, "old();", Pos::new(0, 1)).await;
+    assert!(h.mgr.is_swapped(&path));
+    let at = json!({"start":{"line":3,"character":0},"end":{"line":3,"character":5}});
+    s.respond("workspace/executeCommand", json!([{ "uri": uri_of(&path.with_file_name("lib.js")), "range": at }]));
+    let found = h.mgr.source_definition(doc, Pos::new(0, 2), Default::default()).await.unwrap();
+    assert!(!h.mgr.is_swapped(&path));
+    assert_eq!(*found[0].path, *path.with_file_name("lib.js"));
+    let sent = s.requested("workspace/executeCommand");
+    assert_eq!(sent[0]["command"], "typescript.goToSourceDefinition");
+    assert_eq!(sent[0]["arguments"], json!([uri_of(&path), {"line": 0, "character": 2}]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn source_definition_is_unavailable_without_a_server_that_has_it() {
+    let unavailable = async |h: Harness| {
+        let (doc, _) = h.open("a.mk", "shout();");
+        h.wait_status("mock", ServerStatus::Ready).await;
+        let err = h.mgr.source_definition(doc, Pos::new(0, 2), Default::default()).await.unwrap_err();
+        assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
+    };
+    unavailable(harness(&[("mock", incremental_caps())])).await;
+    // One that has it, used for diagnostics only.
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({ "customSourceDefinitionProvider": true });
+    let only = |cfg: &mut LanguageServerConfig| cfg.features = vec!["diagnostics".into()];
+    unavailable(harness_configured("mock", "mk", &[("mock", caps)], only)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn closing_labels_join_the_inlay_hints_until_the_next_edit() {
     let h = harness(&[("mock", incremental_caps())]);
     let (doc, path) = h.open("a.mk", "Center(\n  child: Text('x'))\n");

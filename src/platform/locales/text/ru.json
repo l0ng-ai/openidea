@@ -4184,6 +4184,7 @@
   "go to declaration": "переход к объявлению",
   "go to type definition": "переход к определению типа",
   "go to implementation": "переход к реализации",
+  "go to source definition": "переход к исходному определению",
   "find references": "поиск ссылок",
   "document highlights": "подсветка в документе",
   "code actions": "действия с кодом",
