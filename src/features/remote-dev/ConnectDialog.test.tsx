@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { emitLocalIdeEvent, type IdeEvent, type RemoteEntry, type Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -6,18 +6,31 @@ import { useRemoteProgress } from "@/platform/remote";
 import { ConnectDialog, ConnectHost } from "./ConnectDialog";
 import { closeConnectDialog, openConnectDialog, useConnectDialog } from "./model";
 
-const { list, distros, globalSettings, openRemote, executeAction, readDir, pickFolder, wslResolve, setSetting } =
-  vi.hoisted(() => ({
-    list: vi.fn(),
-    distros: vi.fn(),
-    globalSettings: vi.fn(),
-    openRemote: vi.fn(),
-    executeAction: vi.fn(),
-    readDir: vi.fn(),
-    pickFolder: vi.fn(),
-    wslResolve: vi.fn(),
-    setSetting: vi.fn(),
-  }));
+const {
+  list,
+  listFolders,
+  irohHosts,
+  distros,
+  globalSettings,
+  openRemote,
+  executeAction,
+  readDir,
+  pickFolder,
+  wslResolve,
+  setSetting,
+} = vi.hoisted(() => ({
+  list: vi.fn(),
+  listFolders: vi.fn(),
+  irohHosts: vi.fn(),
+  distros: vi.fn(),
+  globalSettings: vi.fn(),
+  openRemote: vi.fn(),
+  executeAction: vi.fn(),
+  readDir: vi.fn(),
+  pickFolder: vi.fn(),
+  wslResolve: vi.fn(),
+  setSetting: vi.fn(),
+}));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -26,6 +39,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...real.commands,
       remoteBootstrapList: list,
+      remoteBootstrapFolders: listFolders,
+      irohHosts,
       wslDistros: distros,
       wslResolve,
       settingsGetGlobal: globalSettings,
@@ -59,6 +74,8 @@ const entry = (path: string, isDir = true): RemoteEntry => ({
 beforeEach(() => {
   vi.resetAllMocks();
   distros.mockResolvedValue({ status: "ok", data: [] });
+  listFolders.mockResolvedValue({ status: "ok", data: null });
+  irohHosts.mockResolvedValue([]);
   // A remote project's window: its settings are the remote host's, without this machine's SSH configurations.
   useProject.setState({ project: null, opening: false, settings: { ssh: { configs: [] } } as unknown as Settings });
   globalSettings.mockResolvedValue({
@@ -422,4 +439,383 @@ it("in its own window, hands the connection to its project window and shows its 
   await waitFor(() => expect(close).toHaveBeenCalled());
   expect(connect).toHaveBeenLastCalledWith({ kind: "ssh", config: "first" }, "~");
   expect(openRemote).not.toHaveBeenCalled();
+});
+
+describe("completing the project directory", () => {
+  const field = () => screen.getByLabelText("Project directory:");
+  const type = (text: string) => fireEvent.change(field(), { target: { value: text } });
+  const press = (key: string) => fireEvent.keyDown(field(), { key });
+  const names = () => screen.queryAllByRole("option").map((row) => row.textContent);
+  const status = () => screen.getByRole("status").textContent;
+  const asked = () => listFolders.mock.calls.map(([target, directory]) => [Object.values(target).at(-1), directory]);
+  const folders = (names: string[], complete = true) => ({ status: "ok", data: { names, complete } });
+  const failure = (kind: string, message: string) => ({ status: "error", error: { kind, message, data: null } });
+  /** Lets the pause after typing pass, and what was asked then answer. */
+  const pause = (ms = 150) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    // The list is virtualised: jsdom lays nothing out.
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(220);
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(400);
+    listFolders.mockResolvedValue(folders(["demo", "design", "Dev", "web", ".config"]));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+  const show = async () => {
+    render(<ConnectHost />);
+    await pause();
+  };
+
+  it("lists a directory once and narrows it to what is typed", async () => {
+    await show();
+    type("/home/robin/");
+    await pause();
+    expect(names()).toEqual(["demo", "design", "Dev", "web"]);
+    type("/home/robin/.");
+    expect(names()).toEqual([".config"]);
+    type("/home/robin/d");
+    type("/home/robin/de");
+    await pause();
+    expect(names()).toEqual(["demo", "design", "Dev"]);
+    expect(status()).toBe("Matching directories: 3");
+    type("/home/robin/dex");
+    expect(names()).toEqual([]);
+    expect(status()).toBe("No matching directories");
+    expect(asked()).toEqual([["first", "/home/robin/"]]);
+    // What Browse lists and shows is left as it was.
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("completes with the arrows and Tab or Enter, or a click, and goes on in that directory", async () => {
+    await show();
+    type("~/de");
+    await pause();
+    press("ArrowDown");
+    press("ArrowDown");
+    const row = screen.getByRole("option", { name: "design" });
+    expect(field()).toHaveAttribute("aria-activedescendant", row.id);
+    expect(field()).toHaveAttribute("aria-expanded", "true");
+    press("Enter");
+    expect(field()).toHaveValue("~/design/");
+    expect(openRemote).not.toHaveBeenCalled();
+    await pause();
+    expect(asked()).toEqual([
+      ["first", "~/"],
+      ["first", "~/design/"],
+    ]);
+    type("~/design/w");
+    press("Tab");
+    expect(field()).toHaveValue("~/design/web/");
+    await pause();
+    fireEvent.click(screen.getByRole("option", { name: "demo" }));
+    expect(field()).toHaveValue("~/design/web/demo/");
+    await pause();
+    // Nothing typed and no row chosen: Tab moves on as in any field.
+    expect(press("Tab")).toBe(true);
+    expect(field()).toHaveValue("~/design/web/demo/");
+  });
+
+  it("closes the list with Escape first, and Enter opens the path as typed", async () => {
+    openRemote.mockResolvedValue(true);
+    await show();
+    type("/srv/de");
+    await pause();
+    press("Escape");
+    expect(names()).toEqual([]);
+    expect(useConnectDialog.getState().open).toBe(true);
+    press("ArrowDown");
+    await pause();
+    expect(names()).toEqual(["demo", "design", "Dev"]);
+    type("/srv/dev/");
+    await pause();
+    // The form takes this Enter.
+    expect(press("Enter")).toBe(true);
+    expect(names()).toEqual([]);
+    fireEvent.submit(field().closest("form")!);
+    await pause();
+    expect(openRemote).toHaveBeenCalledWith({ kind: "ssh", config: "first" }, "/srv/dev");
+  });
+
+  it("asks nothing without a host, and shows nothing until it is connected", async () => {
+    listFolders.mockResolvedValue({ status: "ok", data: null });
+    await show();
+    type("/srv/");
+    await pause(1000);
+    expect(names()).toEqual([]);
+    expect(status()).toBe("");
+    expect(screen.queryByRole("alert")).toBeNull();
+    // A path that Browse fills in opens no list.
+    listFolders.mockClear();
+    list.mockResolvedValueOnce({ status: "ok", data: [entry("/srv/app")] });
+    fireEvent.blur(field());
+    fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+    await pause(1000);
+    expect(listFolders).not.toHaveBeenCalled();
+  });
+
+  it("shows only the answer for the directory in the field, whatever order they come in", async () => {
+    const answers = new Map<string, (names: string[]) => void>();
+    listFolders.mockImplementation(
+      (_target, directory: string) =>
+        new Promise((resolve) => answers.set(directory, (names) => resolve(folders(names)))),
+    );
+    await show();
+    type("/a/");
+    await pause();
+    type("/a/b/");
+    await pause();
+    await act(async () => answers.get("/a/b/")!(["new"]));
+    expect(names()).toEqual(["new"]);
+    await act(async () => answers.get("/a/")!(["old"]));
+    expect(names()).toEqual(["new"]);
+
+    // Back in the first directory, now on another host.
+    type("/a/");
+    await pause();
+    const late = answers.get("/a/")!;
+    globalSettings.mockResolvedValue({ ssh: { configs: [{ id: "other", name: "Other", host: "other.example" }] } });
+    act(() => emitLocalIdeEvent({ type: "settingsChanged", key: "ssh.configs" } as IdeEvent));
+    await pause();
+    await pause();
+    expect(asked().at(-1)).toEqual(["other", "/a/"]);
+    await act(async () => late(["first-host"]));
+    expect(names()).toEqual([]);
+    act(() => closeConnectDialog());
+    await act(async () => answers.get("/a/")!(["closed"]));
+    expect(names()).toEqual([]);
+  });
+
+  it("says that it is loading when the host takes a moment", async () => {
+    listFolders.mockReturnValueOnce(new Promise(() => {}));
+    await show();
+    type("/slow/");
+    await pause(300);
+    expect(status()).toBe("");
+    await pause(200);
+    expect(status()).toBe("Loading /slow/…");
+  });
+
+  it.each([
+    ["notFound", "/hoem/: No such file", "No such directory: /hoem/"],
+    ["permissionDenied", "/hoem/: denied", "No permission to read /hoem/"],
+    ["timedOut", "/hoem/: Timeout", "The host did not answer in time"],
+    ["io", "SSH studio: channel closed", "SSH studio: channel closed"],
+  ])("says why a directory can't be listed (%s) without stopping the typing", async (kind, message, shown) => {
+    listFolders.mockResolvedValueOnce(failure(kind, message));
+    await show();
+    type("/hoem/x");
+    await pause();
+    expect(status()).toBe(shown);
+    expect(screen.getByRole("button", { name: "Open" })).toBeEnabled();
+    type("/home/");
+    await pause();
+    expect(names()).toHaveLength(4);
+  });
+
+  it("completes home and parent paths with Tab and the mouse", async () => {
+    await show();
+    expect(listFolders).not.toHaveBeenCalled();
+    const listings: Record<string, string[]> = { "~/": ["api", "apps"], "~/../shared/": ["cache", "config"] };
+    listFolders.mockImplementation(async (_target, directory: string) => folders(listings[directory] ?? []));
+    type("~/a");
+    await pause();
+    press("Tab");
+    expect(field()).toHaveValue("~/api/");
+    type("../shared/c");
+    await pause();
+    const config = screen.getByRole("option", { name: "config" });
+    // The field keeps the focus: losing it would close the list before the click.
+    expect(fireEvent.mouseDown(config)).toBe(false);
+    fireEvent.click(config);
+    expect(field()).toHaveValue("~/../shared/config/");
+  });
+
+  it("completes directories of a paired P2P host", async () => {
+    irohHosts.mockResolvedValue([{ id: "peer-1", name: "Build box", pairedAt: 1, sshConfig: null }]);
+    listFolders.mockResolvedValue(folders(["cache", "code"]));
+    await show();
+    fireEvent.click(screen.getByRole("button", { name: "Connect through" }));
+    fireEvent.click(screen.getByRole("option", { name: "P2P (iroh)" }));
+    type("/srv/c");
+    await pause();
+    expect(names()).toEqual(["cache", "code"]);
+    expect(asked()).toEqual([["peer-1", "/srv/"]]);
+  });
+
+  it("clears the last failure when the path is changed", async () => {
+    await show();
+    list.mockRejectedValueOnce(new Error("Connection refused"));
+    fireEvent.click(screen.getByRole("button", { name: "Browse" }));
+    await pause();
+    expect(screen.getByRole("alert")).toHaveTextContent("Connection refused");
+    type("/srv");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("takes a name as it is typed before one that differs in case", async () => {
+    listFolders.mockResolvedValue(folders(["App", "app", "app-old", "APPS", "dev", "Dev"]));
+    await show();
+    type("/srv/app");
+    await pause();
+    expect(names()).toEqual(["app", "app-old", "App", "APPS"]);
+    press("Tab");
+    expect(field()).toHaveValue("/srv/app/");
+    type("/srv/Dev");
+    await pause();
+    press("Tab");
+    expect(field()).toHaveValue("/srv/Dev/");
+  });
+
+  it("keeps the chosen directory when the list changes under it, or none", async () => {
+    await show();
+    const choose = async (before: string[], after: string[]) => {
+      listFolders.mockResolvedValueOnce(folders(before));
+      type("/srv/");
+      await pause();
+      press("Escape");
+      listFolders.mockResolvedValueOnce(folders(after));
+      press("ArrowDown");
+      press("ArrowDown");
+      await pause();
+      return document.getElementById(field().getAttribute("aria-activedescendant") ?? "")?.textContent;
+    };
+    expect(await choose(["app", "web"], ["aaa", "app", "web"])).toBe("app");
+    press("Enter");
+    expect(field()).toHaveValue("/srv/app/");
+    type("/other/");
+    expect(await choose(["app", "web"], ["aaa", "web"])).toBeUndefined();
+    expect(press("Enter")).toBe(true);
+    expect(field()).toHaveValue("/srv/");
+  });
+
+  it.each([
+    ["not connected yet", { status: "ok", data: null }],
+    ["no answer", failure("timedOut", "/srv/: Timeout")],
+    ["half an answer", folders([], false)],
+  ])("asks again on the next key after %s, and not after a full answer", async (_name, unknown) => {
+    listFolders.mockResolvedValueOnce(unknown);
+    await show();
+    type("/srv/");
+    await pause();
+    expect(names()).toEqual([]);
+    expect(status()).not.toBe("No matching directories");
+    type("/srv/d");
+    await pause();
+    expect(names()).toEqual(["demo", "design", "Dev"]);
+    type("/srv/de");
+    await pause();
+    expect(asked()).toEqual([
+      ["first", "/srv/"],
+      ["first", "/srv/"],
+    ]);
+  });
+
+  it("asks one thing at a time", async () => {
+    let answer!: (value: unknown) => void;
+    listFolders.mockResolvedValueOnce(failure("timedOut", "/srv/: Timeout"));
+    listFolders.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    await show();
+    type("/srv/d");
+    await pause();
+    for (const text of ["/srv/de", "/srv/dem", "/srv/de"]) type(text);
+    await pause(1000);
+    type("/srv/d");
+    await pause(1000);
+    expect(asked()).toHaveLength(2);
+    await act(async () => answer(folders(["demo", "dev"])));
+    expect(names()).toEqual(["demo", "dev"]);
+  });
+
+  it("leaves half an answer in the list while it is used", async () => {
+    listFolders.mockResolvedValueOnce(folders(["api", "apps", "web"], false));
+    listFolders.mockResolvedValue(failure("timedOut", "~/: Timeout"));
+    await show();
+    type("~/");
+    await pause();
+    type("~/a");
+    press("ArrowDown");
+    await pause(1000);
+    expect(names()).toEqual(["api", "apps"]);
+    expect(asked()).toHaveLength(1);
+    press("Enter");
+    expect(field()).toHaveValue("~/api/");
+    expect(openRemote).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["no answer", failure("timedOut", "/srv/: Timeout"), ["api", "web"]],
+    ["a failure", failure("io", "channel closed"), ["api", "web"]],
+    ["a lost connection", { status: "ok", data: null }, ["api", "web"]],
+    ["less than before", folders(["web"], false), ["api", "web"]],
+    ["other names", folders(["lib"], false), ["api", "web", "lib"]],
+    ["a full answer", folders(["web"]), ["web"]],
+  ])("keeps the names shown when the list is opened again and brings %s", async (_name, later, shown) => {
+    listFolders.mockResolvedValueOnce(folders(["api", "web"]));
+    listFolders.mockResolvedValueOnce(later);
+    await show();
+    type("/srv/");
+    await pause();
+    press("Escape");
+    press("ArrowDown");
+    press("ArrowUp");
+    await pause(1000);
+    expect(asked()).toHaveLength(2);
+    expect(names()).toEqual(shown);
+    expect(field()).toHaveAttribute("aria-activedescendant", screen.getByRole("option", { name: "web" }).id);
+    // Another directory starts empty.
+    listFolders.mockResolvedValueOnce(failure("timedOut", "/other/: Timeout"));
+    type("/other/");
+    await pause();
+    expect(names()).toEqual([]);
+  });
+
+  it("stays open for a click on the scrollbar or on a message", async () => {
+    await show();
+    field().focus();
+    type("/srv/");
+    await pause();
+    expect(fireEvent.mouseDown(screen.getByRole("listbox"))).toBe(false);
+    listFolders.mockResolvedValueOnce(failure("io", "channel closed"));
+    type("/other/");
+    await pause();
+    const message = screen.getAllByText("channel closed").find((e) => !e.matches("[role=status]"))!;
+    fireEvent.blur(field(), { relatedTarget: message.closest("[data-popup]") });
+    expect(message).toBeInTheDocument();
+    fireEvent.blur(field());
+    expect(message).not.toBeInTheDocument();
+  });
+
+  it("lists nothing for WSL, which would start the distribution", async () => {
+    distros.mockResolvedValue({ status: "ok", data: ["Ubuntu"] });
+    await show();
+    fireEvent.click(screen.getByRole("button", { name: "Connect through" }));
+    fireEvent.click(screen.getByRole("option", { name: "WSL" }));
+    type("/home/");
+    await pause(1000);
+    expect(listFolders).not.toHaveBeenCalled();
+  });
+
+  it("completes the local folder of a dev container", async () => {
+    await show();
+    fireEvent.click(screen.getByRole("button", { name: "Connect through" }));
+    fireEvent.click(screen.getByRole("option", { name: "Dev Container" }));
+    type("de");
+    await pause();
+    expect(listFolders).not.toHaveBeenCalled();
+    readDir.mockResolvedValue({ status: "ok", data: [] });
+    type("C:\\work\\de");
+    await pause();
+    expect(listFolders).toHaveBeenLastCalledWith(
+      { kind: "devContainer", folder: "", config: "" },
+      "C:\\work\\",
+      expect.any(Number),
+    );
+    press("Tab");
+    expect(field()).toHaveValue("C:\\work\\demo\\");
+    await pause();
+    expect(readDir).toHaveBeenLastCalledWith("C:/work/demo");
+  });
 });

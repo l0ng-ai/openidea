@@ -23,6 +23,10 @@ const MAX_FILE_BYTES: u64 = 4 << 20;
 #[serde(rename_all = "camelCase")]
 pub struct RouteSource {
     pub path: ide_core::IpcPath,
+    /// The content root outside the project folder it was found in.
+    #[serde(default)]
+    #[specta(optional)]
+    pub root: Option<ide_core::IpcPath>,
     pub text: String,
 }
 
@@ -268,7 +272,7 @@ impl Found {
             return;
         }
         self.bytes.fetch_add(text.len(), Ordering::Relaxed);
-        files.push(RouteSource { path: path.to_path_buf().into(), text });
+        files.push(RouteSource { path: path.to_path_buf().into(), root: None, text });
     }
 }
 
@@ -333,6 +337,27 @@ fn scan_roots(root: &Path, content_roots: Vec<PathBuf>) -> Vec<PathBuf> {
     roots
 }
 
+/// The sources of the project folder and of its content roots outside it, which are named in `root`.
+fn project_sources(
+    root: &Path,
+    content_roots: Vec<PathBuf>,
+    excludes: impl Fn(&Path) -> Vec<String>,
+    kind: RouteFiles,
+) -> Vec<RouteSource> {
+    let mut out = Vec::new();
+    for folder in scan_roots(root, content_roots) {
+        let mut found = sources_in(&folder, &excludes(&folder), kind);
+        if folder != root {
+            found.iter_mut().for_each(|source| source.root = Some(folder.clone().into()));
+        }
+        out.extend(found);
+    }
+    // Stable: of a file two roots reach, the first one's entry stays.
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out.dedup_by(|a, b| a.path == b.path);
+    out
+}
+
 /// Every Spring / JAX-RS mapping source of the project, for the request-path index. Walks the
 /// whole tree, so it runs on the blocking pool.
 #[command(trust = trusted)]
@@ -387,12 +412,8 @@ async fn route_sources(
 ) -> IdeResult<Vec<RouteSource>> {
     let project = host.project(window)?;
     host.blocking(move || {
-        let mut out = Vec::new();
-        for root in scan_roots(&project.root, project.content_roots()) {
-            out.extend(sources_in(&root, &project.search_excludes_in(&root), kind));
-        }
-        out.sort_by(|a, b| a.path.cmp(&b.path));
-        out.dedup_by(|a, b| a.path == b.path);
+        let out =
+            project_sources(&project.root, project.content_roots(), |root| project.search_excludes_in(root), kind);
         match out.len() {
             0 => tracing::debug!("{label} routes: no route source under {:?}", project.root),
             n => tracing::info!("{label} routes: {n} route sources under {:?}", project.root),
@@ -414,6 +435,19 @@ mod tests {
             scan_roots(root, vec![PathBuf::from("/p/elsewhere")]),
             [PathBuf::from("/p/demo"), PathBuf::from("/p/elsewhere")]
         );
+    }
+
+    #[test]
+    fn sources_outside_the_project_folder_name_their_content_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (project, module) = (tmp.path().join("demo"), tmp.path().join("shop"));
+        for dir in [&project, &module] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("Api.java"), "@RestController class Api {}").unwrap();
+        }
+        let files = project_sources(&project, vec![module.clone()], |_| Vec::new(), SPRING);
+        let found: Vec<_> = files.into_iter().map(|f| (f.path.0, f.root.map(|r| r.0))).collect();
+        assert_eq!(found, [(project.join("Api.java"), None), (module.join("Api.java"), Some(module))]);
     }
 
     #[test]

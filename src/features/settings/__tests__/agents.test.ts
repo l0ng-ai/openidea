@@ -16,7 +16,7 @@ describe("agent chat settings", () => {
       showCost: false,
       showClaudeStatusLine: false,
       smoothText: true,
-      fitWindowWidth: false,
+      conversationWidth: "normal",
       optimizePromptButton: true,
       dictationButton: true,
       readAloudVoice: "",
@@ -72,7 +72,7 @@ describe("agent chat settings", () => {
       },
     });
     const stored = validateSettings({
-      agents: { showUsageLimits: false, showCost: true, showWorkTime: "no", fitWindowWidth: true },
+      agents: { showUsageLimits: false, showCost: true, showWorkTime: "no", conversationWidth: "wide" },
     }).agents;
     expect(stored).toMatchObject({
       showContextUsage: true,
@@ -80,9 +80,9 @@ describe("agent chat settings", () => {
       showUsageLimits: false,
       showCost: true,
       showClaudeStatusLine: false,
-      fitWindowWidth: true,
+      conversationWidth: "wide",
     });
-    expect(validateSettings({ agents: { fitWindowWidth: "yes" } }).agents.fitWindowWidth).toBe(false);
+    expect(validateSettings({ agents: { conversationWidth: "huge" } }).agents.conversationWidth).toBe("normal");
     const fonts = validateSettings({
       agents: { chatUseUiFont: false, chatFontFamily: "Maple Mono NF CN", chatFontSize: 16, codeFontSize: 999 },
     }).agents;

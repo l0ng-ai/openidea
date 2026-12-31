@@ -32,8 +32,8 @@ export function isNumericColumn(type: string, sample: readonly Cell[]): boolean 
 export function toTsv(header: readonly string[] | null, rows: ReadonlyArray<readonly Cell[]>): string {
   const clean = (v: Cell) => {
     const text = (v ?? "").replace(/[\t\r\n]+/g, " ");
-    // Paste treats a quote at the start of a field as the opening delimiter.
-    return text.startsWith('"') ? `"${text.replace(/"/g, '""')}"` : text;
+    // Paste reads a leading quote as a delimiter and a leading U+FEFF as a byte-order mark.
+    return /^["\uFEFF]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
   };
   // A final empty record would look like a trailing newline to the paste reader.
   const lines = rows.map((r, i) => (i === rows.length - 1 && r.length === 1 && !r[0] ? '""' : r.map(clean).join("\t")));
@@ -54,7 +54,7 @@ export function toOneRow(rows: ReadonlyArray<readonly Cell[]>, literal: (v: Cell
 export function toCsv(header: readonly string[] | null, rows: ReadonlyArray<readonly Cell[]>): string {
   const field = (v: Cell) => {
     const s = v ?? "";
-    return /[",\t\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    return /^\uFEFF|[",\t\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const record = (row: readonly Cell[]) => (row.length === 1 && !row[0] ? '""' : row.map(field).join(","));
   const lines = rows.map(record);
@@ -110,7 +110,7 @@ function readDelimited(text: string, sep: string, clipboardCsv: boolean, skipBla
   return rows;
 }
 
-/** Infer CSV for a selected rectangle. Tabs outside CSV quotes indicate TSV. */
+/** Only an explicit multi-column target disambiguates CSV from lines of comma-containing prose. */
 export function parseGridPaste(text: string, selectedColumns: number): string[][] {
   if (selectedColumns > 1 && text.includes(",")) {
     const csv = readDelimited(text, ",", true);
@@ -188,6 +188,39 @@ export interface PendingEdits {
 }
 
 export const emptyEdits = (): PendingEdits => ({ updates: new Map(), deletes: new Set(), inserts: [] });
+
+/** One displayed row of a rectangular edit, mapped to its loaded or pending row index. */
+export type GridEditRow = { row: number; values: Cell[] };
+
+/** Stage the whole block together. Missing fields on appended rows keep their database defaults. */
+export function stageGridEdits(
+  edits: PendingEdits,
+  loaded: number,
+  left: number,
+  rows: GridEditRow[],
+  columnName: (col: number) => string | null,
+  original: (row: number, col: number) => Cell,
+): PendingEdits {
+  const updates = new Map(edits.updates);
+  const inserts = [...edits.inserts];
+  for (const { row, values } of rows) {
+    const inserted = row >= loaded;
+    const fields = new Map(inserted ? inserts[row - loaded] : updates.get(row));
+    values.forEach((value, offset) => {
+      const col = left + offset;
+      const name = columnName(col);
+      if (name === null) return; // Computed columns still occupy their clipboard position.
+      if (!inserted && original(row, col) === value) fields.delete(name);
+      else fields.set(name, value);
+    });
+    if (inserted) {
+      if (row - loaded < inserts.length) inserts[row - loaded] = fields;
+      else if (fields.size) inserts.push(fields);
+    } else if (fields.size) updates.set(row, fields);
+    else updates.delete(row);
+  }
+  return { ...edits, updates, inserts };
+}
 
 export function hasEdits(e: PendingEdits): boolean {
   return e.updates.size > 0 || e.deletes.size > 0 || e.inserts.length > 0;

@@ -32,9 +32,13 @@ OpenIDEA works with Docker Desktop, OrbStack, Colima, Rancher Desktop, Docker En
 For Podman, choose **Docker CLI default** when you add a connection. Start your Podman machine first if you use one.
 Compose needs a provider such as Docker Compose. That provider requires a running Podman socket.
 
-OpenIDEA looks for `docker` first, then `podman`, on `PATH` and in the usual installation folders.
-If `docker` is missing, saved connections, `DOCKER_HOST`, `DOCKER_CONTEXT` and a listening Docker socket still take precedence over `podman`.
-To choose a specific executable, set `OPENIDEA_DOCKER` to its full path before starting OpenIDEA.
+In **Settings › Build, Execution, Deployment › Docker**, choose a **Container engine** for this host. A remote window saves its choice on the remote host.
+
+- **Auto** shows the executable OpenIDEA found. It looks for `docker` first, then `podman`, on `PATH` and in the usual installation folders.
+  If `docker` is missing, saved connections, `DOCKER_HOST`, `DOCKER_CONTEXT` and a listening Docker socket still take precedence over `podman`.
+- Choose **Docker** or **Podman** to use that engine for the **Docker CLI default** connection. Leave **Executable** empty to find it automatically, or enter a full path or a command on `PATH`. **Test** runs it without saving the change. A valid `OPENIDEA_DOCKER` path overrides this setting.
+
+A change applies after OpenIDEA restarts, or in a remote window after the backend on that host restarts. Saved sockets, hosts and contexts ignore this setting and use Docker, unless `OPENIDEA_DOCKER` names another executable. Containers stay in the engine that created them: after a change, **Reopen in Container** builds a new dev container in the new engine.
 
 ### Connections
 
@@ -95,6 +99,8 @@ Selecting an item shows tabs in the detail pane:
 ## Dockerfiles and Compose files
 
 OpenIDEA recognizes `Dockerfile`, `Containerfile`, `Dockerfile.<name>`, `*.dockerfile` and `*.containerfile`, and Compose files (YAML whose name contains `compose`, or whose content looks like a Compose file). For a file detected by content, a banner lets you choose **Not a Compose file** or **Keep as Docker Compose**.
+
+Docker's language server provides BuildKit diagnostics and quick fixes for Dockerfiles. Two optional features are off by default because they send the image names in `FROM` instructions to Docker's services: **Docker Hub tag inlay hints** and **Docker Scout vulnerability information** (hover and diagnostics). To turn them on, add `"inlay-hint"` to `features` under `[languageServers.docker-language-server]` and set `vulnerabilityScanning = true` under `[languageServers.docker-language-server.initializationOptions.docker.lsp.experimental]` in `settings.toml`; the same initialization options are under **Startup** in **Settings › Languages & Frameworks › Language Servers**.
 
 The gutter shows run icons:
 
@@ -168,6 +174,16 @@ The **Options** page under Deployment has:
 | **Delete remote files when local are deleted**               | off                                                         |
 | **Preserve files timestamps**                                | on                                                          |
 
+To leave out files by path, add `.openidea/deployignore` to the project. It uses the syntax of `.gitignore`, with paths relative to the project root, and can be shared in version control:
+
+```text
+/storage/logs/
+*.map
+!public/app.map
+```
+
+Uploads, downloads, synchronization and remote deletion leave the matching files alone, and a remote folder that holds one is not deleted. The rules apply in addition to **Exclude items by name** and **Excluded Paths**. `.gitignore` itself is not read for them.
+
 **Always** also uploads files that other programs change in the project, such as a Git checkout; excluded and Git-ignored files are left out. Automatic upload runs only in trusted projects. Failed automatic transfers are reported; successful ones are silent.
 
 ### Transfer files
@@ -175,6 +191,7 @@ The **Options** page under Deployment has:
 The actions work on the selection in the Project view, or on the file in the active editor:
 
 - **Upload to Default Server**, **Upload to…**, **Download from Default Server**, **Download from…**
+- **Deploy Commit to…** in the Git log and File History commit context menu uploads the files changed by that commit, using their contents at that commit rather than the working tree, to a chosen server or group. Mappings and exclusions apply; deleted files and symbolic links are skipped.
 - **Sync with Deployed to…**: opens a comparison window listing files that are only local, only remote, newer on one side, different or identical. Compare by **Size and Timestamp** or **Binary Content**, pick an operation per file (upload, download, delete, skip; `Space` cycles it), preview and edit the diff, then **Synchronize Selected** or **Synchronize All**.
 - **Delete from Server**
 - **Automatic Upload**: turns automatic upload on (Always) or off.

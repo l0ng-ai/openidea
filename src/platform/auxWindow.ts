@@ -1,6 +1,6 @@
 /**
  * Auxiliary windows: Settings, comparison, deployment and dialog windows (New Project, Get from VCS,
- * Remote Development) that belong
+ * Remote Development, Run/Debug Configurations) that belong
  * to a project window (their parent) and share its project. Labels name the
  * kind and the parent (`settings-main`, `comparison-project-2-3`), mirroring
  * `windows::auxiliary` in src-tauri/src/windows.rs.
@@ -18,7 +18,8 @@ export type AuxKind =
   | "deployment"
   | "new-project"
   | "clone"
-  | "connect";
+  | "connect"
+  | "run-configs";
 
 /** Kinds with several windows per parent (`<kind>-<parent>-<n>`); the others have one (`<kind>-<parent>`). */
 const MULTIPLE: ReadonlySet<AuxKind> = new Set(["comparison", "diff", "editor", "toolwindow"]);
@@ -32,11 +33,20 @@ const KINDS: readonly AuxKind[] = [
   "new-project",
   "clone",
   "connect",
+  "run-configs",
 ];
 /** Kinds that show none of the parent's documents (`AuxKind::shares_documents` in windows.rs). */
-const WITHOUT_DOCUMENTS: ReadonlySet<AuxKind> = new Set(["settings", "new-project", "clone", "connect", "toolwindow"]);
+const WITHOUT_DOCUMENTS: ReadonlySet<AuxKind> = new Set([
+  "settings",
+  "new-project",
+  "clone",
+  "connect",
+  "toolwindow",
+  "run-configs",
+]);
 
-/** An auxiliary window reports to its parent whether it closed, and which documents it released. */
+/** Non-document dialog kinds that still settle unsaved changes before their parent closes. */
+const PROMPTS_BEFORE_PARENT_CLOSE: ReadonlySet<AuxKind> = new Set(["run-configs"]);
 export const AUX_CLOSED = "openidea://auxiliary/closed";
 
 /** Lightweight editor window reports that it opened (or failed to open) the moved file or tab. */
@@ -82,15 +92,20 @@ export function auxiliaryWindow(label = windowLabel()): { kind: AuxKind; parent:
 }
 
 /**
- * Closes this project window's auxiliary windows that show documents, one at a time: each settles
- * its own unsaved changes first. False when one stays open (the user cancelled).
+ * Closes this project window's auxiliary windows that must settle unsaved changes before
+ * the parent closes (document windows plus Run/Debug Configurations), one at a time.
+ * False when one stays open (the user cancelled).
  */
 export async function closeDocumentWindows(): Promise<boolean> {
   if (!isTauri()) return true;
   const parent = getCurrentWindow();
   const children = (await getAllWindows()).filter((window) => {
     const aux = auxiliaryWindow(window.label);
-    return aux !== null && !WITHOUT_DOCUMENTS.has(aux.kind) && aux.parent === parent.label;
+    return (
+      aux !== null &&
+      (!WITHOUT_DOCUMENTS.has(aux.kind) || PROMPTS_BEFORE_PARENT_CLOSE.has(aux.kind)) &&
+      aux.parent === parent.label
+    );
   });
   for (const child of children) {
     let finish!: (closed: boolean) => void;

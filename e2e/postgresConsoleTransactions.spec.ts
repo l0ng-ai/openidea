@@ -1,13 +1,14 @@
+import type { Page } from "@playwright/test";
 import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
 
-test("PostgreSQL console toolbar commits only the console with pending changes", async ({ workbench: page }) => {
+async function openConsoles(page: Page, outcome: "committed" | "rolledBack") {
   const id = "pg-console-scope";
   const name = "PostgreSQL console fixture";
   const a = `/app-data/consoles/db/${id}/console.sql`;
   const b = `/app-data/consoles/db/${id}/console_1.sql`;
   await stubDesktop(page);
   await page.evaluate(
-    async ({ id, name, a, b }) => {
+    async ({ id, name, a, b, outcome }) => {
       const storePath = "/src/features/database/store.ts";
       const contributionsPath = "/src/workbench/contributions.ts";
       const { bindConsole, useDatabase } = await import(storePath);
@@ -36,7 +37,7 @@ test("PostgreSQL console toolbar commits only the console with pending changes",
             result: { columns: [], rows: [], affected: 1, elapsedMs: 1, executionMs: 1, truncated: [] },
             error: null,
           })),
-        db_finish_console_transaction: () => null,
+        db_finish_console_transaction: () => outcome,
         db_release_result: () => null,
         db_release_console: () => null,
       });
@@ -46,12 +47,13 @@ test("PostgreSQL console toolbar commits only the console with pending changes",
       await editorService().openFile(b, { focus: true });
       await editorService().openFile(a, { focus: true });
     },
-    { id, name, a, b },
+    { id, name, a, b, outcome },
   );
 
   const toolbar = page.getByRole("toolbar", { name: "Query Console", exact: true });
   const mode = toolbar.getByRole("button", { name: "Transaction mode" });
   const commit = toolbar.getByRole("button", { name: "Commit", exact: true });
+  const rollback = toolbar.getByRole("button", { name: "Roll Back", exact: true });
   const run = (path: string) =>
     page.evaluate(async (path) => {
       const storePath = "/src/features/database/store.ts";
@@ -63,7 +65,11 @@ test("PostgreSQL console toolbar commits only the console with pending changes",
   await expect(mode).toHaveText("Tx: Manual");
   await run(a);
   await expect(commit).toBeEnabled();
+  return { id, name, a, b, mode, commit, rollback, run };
+}
 
+test("PostgreSQL console toolbar commits only the console with pending changes", async ({ workbench: page }) => {
+  const { id, name, a, b, mode, commit, run } = await openConsoles(page, "committed");
   await page.getByRole("tab", { name: `console_1 [${name}]`, exact: true }).click();
   await expect(commit).toBeDisabled();
   await mode.click();
@@ -84,4 +90,13 @@ test("PostgreSQL console toolbar commits only the console with pending changes",
   await commit.click();
   await expect(commit).toBeDisabled();
   await expect.poll(() => ipcCalls(page, "db_finish_console_transaction")).toEqual([{ id, console: a, commit: true }]);
+});
+
+test("Commit reports a rolled-back PostgreSQL transaction and disables both buttons", async ({ workbench: page }) => {
+  const { commit, rollback } = await openConsoles(page, "rolledBack");
+  await expect(rollback).toBeEnabled();
+  await commit.click();
+  await expect(page.getByRole("alert").filter({ hasText: "Cannot commit" })).toBeVisible();
+  await expect(commit).toBeDisabled();
+  await expect(rollback).toBeDisabled();
 });

@@ -18,6 +18,24 @@ impl Default for RemoteDevelopmentSettings {
     }
 }
 
+/// Build, Execution, Deployment › Docker. Read when OpenIDEA or its server on this host starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DockerCliSettings {
+    pub engine: ContainerEngine,
+    /// Empty: the one found. Not used by `Auto`.
+    pub executable: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ContainerEngine {
+    #[default]
+    Auto,
+    Docker,
+    Podman,
+}
+
 /// How an SSH connection authenticates.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

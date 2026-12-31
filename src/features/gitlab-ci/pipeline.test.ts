@@ -1,6 +1,7 @@
 import type { Language } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { beforeAll, describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 import { nameCompletion, pipelineOf, referenceAt, targetAt, yamlScalar } from "./pipeline";
 
 let yaml: Language;
@@ -189,8 +190,15 @@ describe("nameCompletion", () => {
   ])("offers nothing in %s", (_, text) => expect(complete(text)).toBeNull());
 });
 
+it.each([".inf", ".NaN", "+.INF", "0b101", "0b10_01", "0x1_A", "+0xFF"])(
+  "keeps %s a string when completing a GitLab CI reference",
+  (name) => {
+    expect(parseYaml(`extends: ${yamlScalar(name)}`, { version: "1.1" })).toEqual({ extends: name });
+  },
+);
+
 it("quotes names YAML would read as something else", () => {
-  for (const name of ["build", ".base", "build:linux", "test 1/3", "a#b", "it's", "v1.2-rc"])
+  for (const name of ["build", ".base", ".info", "0build", "build:linux", "test 1/3", "a#b", "it's", "v1.2-rc"])
     expect(yamlScalar(name)).toBe(name);
   for (const name of ["a, b", "a: b", "a #b", "[a]", "- a", "&a", "*a", "true", "1.10", "a:"])
     expect(yamlScalar(name)).toBe(`'${name}'`);

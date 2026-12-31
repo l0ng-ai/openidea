@@ -86,6 +86,34 @@ fn properties_diff_recursive_cleanup_update_options_and_url() {
 }
 
 #[test]
+fn cleanup_only_removes_files_in_externals_when_requested() {
+    let Some(r) = common::repo() else { return };
+    let wc = r.checkout("wc");
+    let cancel = CancellationToken::new();
+    wc.set_property(wc.root(), "svn:externals", Some("^/branches ext\n")).unwrap();
+    common::commit(&wc, &[wc.root().to_path_buf()], "external");
+    wc.update(&[], None, &cancel).unwrap();
+    let ext = wc.root().join("ext");
+    r.svn(&ext, &["propset", "svn:ignore", "*.tmp", "."]);
+    let untracked = ext.join("notes.txt");
+    let ignored = ext.join("scratch.tmp");
+    let local = wc.root().join("local.txt");
+    for path in [&untracked, &ignored, &local] {
+        std::fs::write(path, "data").unwrap();
+    }
+    let mut opts = CleanupOptions { remove_unversioned: true, remove_ignored: true, ..Default::default() };
+    wc.cleanup_with_options(&opts, &cancel).unwrap();
+    assert!(!local.exists());
+    assert!(untracked.exists());
+    assert!(ignored.exists());
+
+    opts.include_externals = true;
+    wc.cleanup_with_options(&opts, &cancel).unwrap();
+    assert!(!untracked.exists());
+    assert!(!ignored.exists());
+}
+
+#[test]
 fn cleanup_scopes_deletion_to_project_preserves_nested_vcs_and_escapes_ignore_literals() {
     let Some(r) = common::repo() else { return };
     let trunk_url = format!("{}/trunk", r.url);

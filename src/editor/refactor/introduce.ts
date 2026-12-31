@@ -41,6 +41,7 @@ import {
 } from "./templates";
 import { tx } from "@/platform/i18n";
 import { showExpressionChooser } from "./expressionChooser";
+import { implicitReturn } from "./swiftImplicitReturn";
 import { pythonFieldPlan } from "./pythonField";
 import { wholeTree } from "./wholeTree";
 
@@ -536,6 +537,33 @@ async function hasNoOwnType(p: Prepared, expr: SyntaxNode): Promise<boolean> {
   return node.kind === "lambda_literal" && readsImplicitParameter(p, node);
 }
 
+/** What Swift needs before `statement` once a declaration precedes it. */
+function swiftReturn(p: Prepared, chain: SyntaxNode[], statement: SyntaxNode) {
+  const { doc, ctx } = p;
+  return implicitReturn(chain, statement, {
+    text(node, until) {
+      const { from, to } = rangeToOffsets(doc, node.range);
+      return codeOnly(doc.sliceString(from, until ? rangeToOffsets(doc, until.range).from : to));
+    },
+    async returns(node) {
+      const { from, to } = rangeToOffsets(doc, node.range);
+      const found = await Promise.all(
+        [...doc.sliceString(from, to).matchAll(/\breturn\b/g)].map((m) =>
+          structure.nodeAt(ctx.doc, offsetsToRange(doc, from + m.index, from + m.index + m[0].length)),
+        ),
+      );
+      return found.some((at) => {
+        if (at?.node.kind !== "control_transfer_statement") return false;
+        const inner = at.ancestors.slice(
+          0,
+          at.ancestors.findIndex((n) => sameRange(n.range, node.range)),
+        );
+        return !inner.some((n) => /^(lambda_literal|function_body|computed_property)$/.test(n.kind));
+      });
+    },
+  });
+}
+
 async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNode[], self: number) {
   const { doc, ctx, at } = p;
   const statement = at.statement;
@@ -566,6 +594,11 @@ async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNod
     (/^\s*;?\s*$/.test(rest) || (statement.hasError && /^[ \t]*;?[ \t]*(\n|$)/.test(rest)));
   const bareTo = /^\s*;?\s*$/.test(rest) ? stmtTo : exprTo + /^[ \t]*;?/.exec(rest)![0].length;
 
+  const returns = ctx.language === "swift" ? await swiftReturn(p, chain.slice(self), statement) : null;
+  if (returns === "refuse") {
+    return void refuse(p, "a branch of an `if` or `switch` used as a value can't contain a declaration");
+  }
+
   const declCx = await variableContext(p, expr, exprText, statement);
   const probe = variableDeclaration(ctx.language, "x", exprText, declCx);
   if (!probe.ok) return void refuse(p, probe.reason);
@@ -593,7 +626,7 @@ async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNod
     if (bare) specs.push({ from: stmtFrom, to: bareTo, insert: decl.text });
     else {
       const sep = firstOnLine ? `\n${indentOf(doc, stmtFrom)}` : decl.terminated ? " " : "; ";
-      specs.push({ from: stmtFrom, insert: decl.text + sep });
+      specs.push({ from: stmtFrom, insert: decl.text + sep + (returns ? "return " : "") });
       specs.push({ from: exprFrom, to: exprTo, insert: decl.reference });
       refs.push(exprFrom);
     }

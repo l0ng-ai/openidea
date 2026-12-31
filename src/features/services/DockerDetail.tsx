@@ -56,10 +56,20 @@ function endpointText(ep: DockerEndpoint): string {
 
 /** Status instead of the tree when docker cannot be used. */
 function Unavailable({ availability, conn }: { availability: DockerAvailability; conn: string }) {
+  const txTemplate = useTxTemplate();
   if (availability.kind === "notInstalled")
     return (
       <EmptyState title="Docker or Podman not found">
         <T>Install Docker or Podman and make sure its command is on PATH.</T>
+      </EmptyState>
+    );
+  if (availability.kind === "unusable")
+    return (
+      <EmptyState
+        title="The container engine cannot be used"
+        actions={<IconButton icon="refresh" title="Retry" onClick={() => void refresh(conn)} />}
+      >
+        {txTemplate(availability.message)}
       </EmptyState>
     );
   if (availability.kind === "daemonDown")

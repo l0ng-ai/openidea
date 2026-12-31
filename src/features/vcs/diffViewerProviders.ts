@@ -56,7 +56,7 @@ export interface DiffViewerContribution {
   extensions?(pane: DiffPaneInfo): Extension;
   /** The panes were built; the returned function runs before they are destroyed. */
   attach?(host: DiffViewerHost): (() => void) | void;
-  /** Rendered at the end of the diff toolbar (before the settings button). */
+  /** Rendered after the viewer controls and before external tools and Help. */
   Toolbar?: ComponentType<{ host: DiffViewerHost | null }>;
   /** Items appended to the viewer settings popup (⇧⌘D, the gear). */
   settingsItems?(): MenuItem[];

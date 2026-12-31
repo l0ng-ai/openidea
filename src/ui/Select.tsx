@@ -327,7 +327,8 @@ export function SelectListbox<V extends string = string>({
       const n = filtered.length;
       for (let s = prefix.length > 1 ? 0 : 1; s <= n; s++) {
         const i = (activeIndex + s) % n;
-        if (!unavailable(filtered[i]!) && labelOf(filtered[i]!).toLowerCase().startsWith(prefix)) {
+        const typed = [labelOf(filtered[i]!), filtered[i]!.keywords ?? ""];
+        if (!unavailable(filtered[i]!) && typed.some((text) => text.toLowerCase().startsWith(prefix))) {
           setActive(i);
           break;
         }
