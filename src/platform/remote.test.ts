@@ -114,6 +114,34 @@ describe("remote invoke", () => {
     }
   });
 
+  it("routes SSH dev container files and terminals through the container peer and keeps forwarding local", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      transformCallback: () => 1,
+      async invoke(command: string, args?: { cmd: string }) {
+        calls.push(command === "remote_invoke" ? command + ":" + args?.cmd : command);
+        if (command === "remote_forwarded_ports") return [];
+        return JSON.stringify(args?.cmd === "fs_read_text" ? "container" : []);
+      },
+    });
+    try {
+      enableRemote({
+        target: { kind: "sshDevContainer", ssh: "box", folder: "/srv/app", config: "" },
+        root: "/workspaces/app",
+        host: "box",
+        os: "linux",
+        commands: ["fs_read_text", "term_list"],
+      });
+      await expect(call(commands.fsReadText("/workspaces/app/note.txt"))).resolves.toBe("container");
+      await commands.termList();
+      await commands.remoteForwardedPorts();
+      expect(calls).toEqual(["remote_invoke:fs_read_text", "remote_invoke:term_list", "remote_forwarded_ports"]);
+    } finally {
+      disableRemote();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("routes a scratch folder lookup made as soon as the remote session is published", async () => {
     const invoke = vi.fn(async (command: string, args: { cmd: string }) => {
       expect(command).toBe("remote_invoke");
