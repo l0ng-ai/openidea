@@ -1689,6 +1689,8 @@ describe("Vim operators and the text they cover", () => {
     ['ci"Z<Esc>j.', '|"a"\ntwo', '"Z"\ntwo'],
     // A macro stops at the failure, and so do its remaining repeats.
     ['qaci"Z<Esc>AZ<Esc>q0j@a', '|"a"\ntwo', '"Z"Z\ntwo'],
+    // Failed while recording: the replayed change types nothing, and A types its own text.
+    ["qacfbAZ<Esc>qj0@a", "|a\nxby", "aZ\nyZ"],
     ["qadfa~jq0k2@a", "|xab\nxac\nxxx", "B\nxac\nxxx"],
   ])("%s types and runs nothing after the failure", (keys, doc, expected) => {
     run(doc, keys, (view) => {
@@ -1702,6 +1704,12 @@ describe("Vim operators and the text they cover", () => {
     try {
       run("a|bc def", "Q", (view) => expect(view.state.doc.toString()).toBe("abc def"));
       run('a "|b" d', "Q", (view) => expect(view.state.doc.toString()).toBe('a "xD" d'));
+      Vim.noremap("Q", "d/foo<CR>x", "normal");
+      run("|abc def", "Q", (view) => expect(view.state.doc.toString()).toBe("abc def"));
+      run("|abc foo", "Q", (view) => expect(view.state.doc.toString()).toBe("oo"));
+      // A failure in :normal ends only its own keys.
+      Vim.noremap("Q", ":normal dfqx<CR>x", "normal");
+      run("|abc def", "Q", (view) => expect(view.state.doc.toString()).toBe("bc def"));
     } finally {
       Vim.unmap("Q", "normal");
     }
@@ -1717,6 +1725,15 @@ describe("Vim operators and the text they cover", () => {
       for (const key of 'ci"') Vim.multiSelectHandleKey(getCM(view) as never, key, "user");
       expect(view.state.doc.toString()).toBe(expected);
       expect(getCM(view)!.state.vim!.insertMode).toBe(true);
+    });
+  });
+
+  it(". repeats the change that worked at one of two cursors", () => {
+    run("|one\nxtwo xb", "", (view) => {
+      const second = EditorSelection.cursor(view.state.doc.line(2).from);
+      view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(0), second]) });
+      for (const key of "dfx.") Vim.multiSelectHandleKey(getCM(view) as never, key, "user");
+      expect(view.state.doc.toString()).toBe("one\nb");
     });
   });
 

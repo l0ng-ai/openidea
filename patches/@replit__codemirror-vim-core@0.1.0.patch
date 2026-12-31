@@ -1,5 +1,5 @@
 diff --git a/vim.js b/vim.js
-index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a33f95a65b 100644
+index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..eac703a591f0aed2b011f2d061409534b0980e38 100644
 --- a/vim.js
 +++ b/vim.js
 @@ -99,7 +99,7 @@ export function initVim(CM) {
@@ -62,7 +62,12 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
        var keyRe = /<(?:[CSMA]-)*\w+>|./gi;
  
        var match;
-@@ -1164,6 +1174,7 @@ export function initVim(CM) {
+@@ -1160,10 +1170,12 @@ export function initVim(CM) {
+         var wasInsert = vim.insertMode;
+         if (virtualPrompt) {
+           sendKeyToPrompt(key);
++          if (failedOperators != failuresBefore) break;
+           continue;
          }
  
          var result = vimApi.handleKey(cm, key, 'mapping');
@@ -70,7 +75,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
  
          if (!result && wasInsert && vim.insertMode) {
            if (key[0] == "<") {
-@@ -1974,6 +1985,8 @@ export function initVim(CM) {
+@@ -1974,6 +1986,8 @@ export function initVim(CM) {
        if (command.type == 'keyToEx') {
          // Handle user defined Ex to Ex mappings
          exCommandDispatcher.processCommand(cm, command.exArgs.input);
@@ -79,7 +84,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
        } else {
          /**@type{import("./types").PromptOptions} */
          var promptOptions = {
-@@ -2015,9 +2028,6 @@ export function initVim(CM) {
+@@ -2015,9 +2029,6 @@ export function initVim(CM) {
        var oldAnchor = copyCursor(origAnchor);
        var newHead, newAnchor;
        var repeat;
@@ -89,15 +94,23 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
        if (inputState.repeatOverride !== undefined) {
          // If repeatOverride is specified, that takes precedence over the
          // input state's repeat. Used by Ex mode and can be user defined.
-@@ -2043,6 +2053,7 @@ export function initVim(CM) {
+@@ -2043,6 +2054,15 @@ export function initVim(CM) {
          var motionResult = motions[motion](cm, origHead, motionArgs, vim, inputState);
          vim.lastMotion = motions[motion];
          if (!motionResult) {
 +          if (operator) failedOperators++;
++          // The keys go to the macro, so its list of inserted texts needs an entry for this change.
++          var macroModeState = vimGlobalState.macroModeState;
++          if (operator == 'change' && macroModeState.isRecording && !macroModeState.isPlaying && !keyToKeyStack.length) {
++            logInsertModeChange({
++              latestRegister: macroModeState.latestRegister,
++              lastInsertModeChanges: createInsertModeChanges(),
++            });
++          }
            return;
          }
          if (motionArgs.toJumplist) {
-@@ -2091,6 +2102,8 @@ export function initVim(CM) {
+@@ -2091,6 +2111,8 @@ export function initVim(CM) {
          }
        }
        if (operator) {
@@ -106,7 +119,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
          if (operatorArgs.lastSel) {
            // Replaying a visual mode operation
            newAnchor = oldAnchor;
-@@ -2396,7 +2409,7 @@ export function initVim(CM) {
+@@ -2396,7 +2418,7 @@ export function initVim(CM) {
        var ch = motionArgs.forward ? cur.ch + repeat : cur.ch - repeat;
        return new Pos(cur.line, ch);
      },
@@ -115,7 +128,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
        var cur = head;
        var endCh = cur.ch;
        // Depending what our last motion was, we may want to do different
-@@ -2416,14 +2429,25 @@ export function initVim(CM) {
+@@ -2416,14 +2438,25 @@ export function initVim(CM) {
            vim.lastHPos = endCh;
        }
        var repeat = motionArgs.repeat+(motionArgs.repeatOffset||0);
@@ -147,7 +160,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
        }
        // Vim go to line begin or line end when cursor at first/last line and
        // move to previous/next line is triggered.
-@@ -2512,7 +2536,7 @@ export function initVim(CM) {
+@@ -2512,7 +2545,7 @@ export function initVim(CM) {
        var repeat = motionArgs.repeat;
        recordLastCharacterSearch(0, motionArgs);
        return moveToCharacter(cm, repeat, motionArgs.forward,
@@ -156,7 +169,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
      },
      moveToSymbol: function(cm, head, motionArgs) {
        var repeat = motionArgs.repeat;
-@@ -2558,7 +2582,8 @@ export function initVim(CM) {
+@@ -2558,7 +2591,8 @@ export function initVim(CM) {
          var matched = cm.findMatchingBracket(new Pos(line, ch), {bracketRegex: re});
          return matched.to;
        } else {
@@ -166,7 +179,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
        }
      },
      moveToStartOfLine: function(_cm, head) {
-@@ -2582,6 +2607,8 @@ export function initVim(CM) {
+@@ -2582,6 +2616,8 @@ export function initVim(CM) {
        if (head.sticky == "before") head.ch--;
        return head;
      },
@@ -175,7 +188,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
      textObjectManipulation: function(cm, head, motionArgs, vim) {
        // TODO: lots of possible exceptions that can be thrown here. Try da(
        //     outside of a () block.
-@@ -2685,9 +2712,8 @@ export function initVim(CM) {
+@@ -2685,9 +2721,8 @@ export function initVim(CM) {
        var increment = (lastSearch.increment ? 1 : 0) * (forward ? -1 : 1);
        motionArgs.inclusive = forward ? true : false;
        var curEnd = moveToCharacter(cm, repeat, forward, lastSearch.selectedCharacter, offsetCursor(head, 0, -increment));
@@ -187,7 +200,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
        curEnd.ch += increment;
        return curEnd;
      }
-@@ -2737,13 +2763,13 @@ export function initVim(CM) {
+@@ -2737,13 +2772,13 @@ export function initVim(CM) {
          }
          cm.replaceRange('', anchor, head);
          finalHead = anchor;
@@ -206,7 +219,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
        } else {
          text = cm.getSelection();
          var replacement = fillArray('', ranges.length);
-@@ -2955,6 +2981,9 @@ export function initVim(CM) {
+@@ -2955,6 +2990,9 @@ export function initVim(CM) {
        }
        var repeat = actionArgs.repeat || 1;
        var forward = actionArgs.forward;
@@ -216,7 +229,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
        var jumpList = vimGlobalState.jumpList;
  
        var mark = jumpList.move(cm, forward ? repeat : -repeat);
-@@ -3025,7 +3054,8 @@ export function initVim(CM) {
+@@ -3025,7 +3063,8 @@ export function initVim(CM) {
        } else {
          macroModeState.latestRegister = registerName;
        }
@@ -226,7 +239,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
          executeMacroRegister(cm, vim, macroModeState, registerName);
        }
      },
-@@ -3423,6 +3453,8 @@ export function initVim(CM) {
+@@ -3423,6 +3462,8 @@ export function initVim(CM) {
          cm.replaceSelection(text);
        }
      },
@@ -235,7 +248,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
      oneNormalCommand: function(cm, actionArgs, vim) {
        exitInsertMode(cm, true);
        vim.insertModeReturn = true;
-@@ -4138,6 +4170,7 @@ export function initVim(CM) {
+@@ -4138,6 +4179,7 @@ export function initVim(CM) {
    function recordJumpPosition(cm, oldCur, newCur) {
      if (!cursorEqual(oldCur, newCur)) {
        vimGlobalState.jumpList.add(cm, oldCur, newCur);
@@ -243,7 +256,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
      }
    }
  
-@@ -5006,10 +5039,8 @@ export function initVim(CM) {
+@@ -5006,10 +5048,8 @@ export function initVim(CM) {
        }
      }
  
@@ -256,7 +269,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
  
      // include the symbols
      if (inclusive) {
-@@ -5024,6 +5055,11 @@ export function initVim(CM) {
+@@ -5024,6 +5064,11 @@ export function initVim(CM) {
  
    // Search functions
    defineOption('pcre', true, 'boolean');
@@ -268,7 +281,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
    
    /**@type {SearchStateInterface} */
    class SearchState {
-@@ -5243,7 +5279,7 @@ export function initVim(CM) {
+@@ -5243,7 +5288,7 @@ export function initVim(CM) {
      // the regex string in the form /regex/flags
      var slashes = findUnescapedSlashes(query);
      var regexPart;
@@ -277,7 +290,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
      if (!slashes.length) {
        // Query looks like 'regexp'
        regexPart = query;
-@@ -5251,19 +5287,45 @@ export function initVim(CM) {
+@@ -5251,19 +5296,45 @@ export function initVim(CM) {
        // Query looks like 'regexp/...'
        regexPart = query.substring(0, slashes[0]);
        var flagsPart = query.substring(slashes[0]);
@@ -327,7 +340,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
      return regexp;
    }
  
-@@ -5870,6 +5932,15 @@ export function initVim(CM) {
+@@ -5870,6 +5941,15 @@ export function initVim(CM) {
            };
          }
        } else {
@@ -343,7 +356,24 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
          // Key to key or ex mapping
          /**@type {vimKey} */
          var mapping = {
-@@ -6777,9 +6848,10 @@ export function initVim(CM) {
+@@ -6215,6 +6295,7 @@ export function initVim(CM) {
+         return;
+       }
+       var line = params.line;
++      var failuresBefore = failedOperators;
+       if (typeof line == 'number') {
+         var lineEnd = isNaN(params.lineEnd) ? line : params.lineEnd;
+         for (var i = line; i <= lineEnd; i++) {
+@@ -6230,6 +6311,8 @@ export function initVim(CM) {
+           exitInsertMode(cm, true);
+         }
+       }
++      // OpenIDEA: a failure ends only these keys, not the mapping or macro that ran :normal.
++      failedOperators = failuresBefore;
+     },
+     /** @arg {CodeMirrorV} cm @arg {ExParams} params*/
+     global: function(cm, params) {
+@@ -6777,9 +6860,10 @@ export function initVim(CM) {
      }
      var keyBuffer = register.keyBuffer;
      var imc = 0;
@@ -355,19 +385,15 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
        var text = keyBuffer[i];
        var match, key;
        var keyRe = /<(?:[CSMA]-)*\w+>|./gi;
-@@ -6788,8 +6860,10 @@ export function initVim(CM) {
+@@ -6788,6 +6872,7 @@ export function initVim(CM) {
          // or a special sequence wrapped in '<' and '>', e.g. '<Space>'.
          key = match[0];
          vimApi.handleKey(cm, key, 'macro');
 +        if (failedOperators != failuresBefore) break;
          if (vim.insertMode) {
--          var changes = register.insertModeChanges[imc++].changes;
-+          // OpenIDEA: a change that failed while recording left no entry.
-+          var changes = register.insertModeChanges[imc++]?.changes || [];
+           var changes = register.insertModeChanges[imc++].changes;
            vimGlobalState.macroModeState.lastInsertModeChanges.changes = changes;
-           repeatInsertModeChanges(cm, changes, 1);
-           exitInsertMode(cm);
-@@ -7005,9 +7079,11 @@ export function initVim(CM) {
+@@ -7005,9 +7090,11 @@ export function initVim(CM) {
          // Hack to get the cursor to end up at the right place. If I is
          // repeated in insert mode repeat, cursor will be 1 insert
          // change set left of where it should be.
@@ -380,12 +406,25 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..368b79a84bb0726997f6866a4a8b53a3
      }
      vim.inputState = cachedInputState;
      if (vim.insertMode && !repeatForInsert) {
-@@ -7141,6 +7217,8 @@ export function initVim(CM) {
+@@ -7127,6 +7214,7 @@ export function initVim(CM) {
+         if (cm.curOp)
+           cm.curOp.isVimOp = true;
+         var index = 0;
++        var keptState = false;
+         cm.forEachSelection(function() {
+           cm.state.vim.inputState.changeQueue = changeQueueList[index];
+           var head = cm.getCursor("head");
+@@ -7138,7 +7226,13 @@ export function initVim(CM) {
+           cm.state.vim.sel.head = head;
+           cm.state.vim.sel.anchor = anchor;
+ 
++          var failuresBefore = failedOperators;
            isHandled = vimApi.handleKey(cm, key, origin);
++          // OpenIDEA: keep the state of the first cursor whose operator did not fail.
++          if (!keptState && failedOperators == failuresBefore) {
++            vim = cm.state.vim;
++            keptState = true;
++          }
            if (cm.virtualSelection) {
              changeQueueList[index] = cm.state.vim.inputState.changeQueue;
-+            // OpenIDEA: a change can fail at the first cursor and start Insert mode at another.
-+            if (cm.state.vim.insertMode && !vim.insertMode) vim = cm.state.vim;
              cm.state.vim = cloneVimState(old);
-           }
-           index++;
