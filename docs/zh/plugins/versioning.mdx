@@ -43,6 +43,8 @@ description: "engines.openidea、插件 API 从 1.0 到 1.28 的各个版本，�
 
 尚未发布的 1.28.0 还新增需要 `events.input` 的 `ui.read-key`（`host::read_key`），等待焦点编辑器中的下一次按键，等待期间在状态栏显示提示，并返回其 DOM `KeyboardEvent.key`。
 
+`net.fetch-with-options`、`net.fetch-stream-with-options` 和 `net.start-with-options`（`host::fetch_with_options` 等）接受 `HttpOptions::default().follow_redirects(false)`：此时原样返回 `3xx` 响应，不会访问重定向目标。
+
 `fs.source-version-of` 和 `fs.begin-write` 支持[流式替换和另存为](/zh/plugins/guides/file-actions)，无需将整个文件传给插件。
 
 每个版本新增内容的完整列表见 [`plugins/README.md`](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md)。
@@ -83,6 +85,7 @@ engines.openidea = "^1.4"
 | `[[exports]]` 与 `[[depends]]` 的 `apis`                                                                                                                                                                                                                                                                                                   | `^1.26` |
 | `plugin-apis` 与 `api-provider` 导出（插件之间的调用）                                                                                                                                                                                                                                                                                     | `^1.27` |
 | `views.reveal-at`（将 `popup = true` 对话框锚定到编辑器选区）                                                                                                                                                                                                                                                                              | `^1.28` |
+| `net.fetch-with-options`、`net.fetch-stream-with-options`、`net.start-with-options`                                                                                                                                                                                                                                                        | `^1.28` |
 | `[[contributes.settings.actions]]` 和设置操作的 `key` 字段                                                                                                                                                                                                                                                                                 | `^1.28` |
 | `markdown.codeBlock` 菜单                                                                                                                                                                                                                                                                                                                  | `^1.28` |
 | `[[contributes.dialogs]]` 的 `dismissOnOutsideClick`                                                                                                                                                                                                                                                                                       | `^1.28` |
