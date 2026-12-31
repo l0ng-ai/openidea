@@ -13,6 +13,7 @@ import { compileOutputFilter } from "@/platform/outputFilters";
 import { choosePath } from "@/platform/choosePath";
 import { commands, isTauri } from "@/platform/ipc";
 import { hostOs, useRemote } from "@/platform/remote";
+import { playTerminalBell } from "@/platform/sound";
 import {
   DEFAULT_EXTERNAL_TOOL,
   EXTERNAL_TOOL_MACROS,
@@ -274,6 +275,41 @@ function TerminalKeybindingsLink() {
   );
 }
 
+function TerminalBell() {
+  const [enabled, setEnabled] = useSetting<boolean>("terminal.audibleBell");
+  const [volume, setVolume] = useSetting<number>("terminal.bellVolume");
+  const bellMatch = useLabelMatch("Audible bell");
+  const volumeMatch = useLabelMatch("Bell volume");
+  const previewMatch = useLabelMatch("Preview bell");
+  const matched = bellMatch || volumeMatch || previewMatch;
+  return (
+    <div className={clsx(styles.inlineRow, matched && styles.matched)} data-search-match={matched || undefined}>
+      <Checkbox checked={enabled} onChange={setEnabled} label={<SearchLabel text="Audible bell" />} />
+      <span className={terminalStyles.bellControls}>
+        <input
+          type="range"
+          aria-label={tx("Bell volume")}
+          aria-valuetext={`${volume}%`}
+          min={L.terminalBellVolume.min}
+          max={L.terminalBellVolume.max}
+          value={volume}
+          disabled={!enabled}
+          onChange={(e) => setVolume(e.currentTarget.valueAsNumber)}
+        />
+        <span aria-hidden="true" className={clsx(terminalStyles.percent, !enabled && styles.disabled)}>
+          {volume}%
+        </span>
+        <IconButton
+          icon="speaker"
+          title="Preview bell"
+          disabled={!enabled || volume === 0}
+          onClick={() => playTerminalBell(volume)}
+        />
+      </span>
+    </div>
+  );
+}
+
 function TerminalOptions() {
   return (
     <>
@@ -282,7 +318,7 @@ function TerminalOptions() {
           left={
             <>
               <BoundToggle k="terminal.keepSshTabName" label="Keep SSH connection name as tab name" />
-              <BoundToggle k="terminal.audibleBell" label="Audible bell" />
+              <TerminalBell />
               <BoundToggle k="terminal.closeOnExit" label="Close session when it ends" />
               <BoundToggle k="terminal.mouseReporting" label="Mouse reporting" />
               <BoundToggle k="terminal.copyOnSelection" label="Copy to clipboard on selection" />
@@ -1029,6 +1065,8 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "custom",
             label: "Audible bell",
             keywords: [
+              "Bell volume",
+              "Preview bell",
               "Keep SSH connection name as tab name",
               "Close session when it ends",
               "Mouse reporting",

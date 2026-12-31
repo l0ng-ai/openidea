@@ -25182,6 +25182,8 @@ export type TerminalSettings = {
 	appTitleAsTabName?: string,
 	keepSshTabName?: boolean,
 	audibleBell?: boolean,
+	/**  Bell volume in percent. 50 preserves the original sound level. */
+	bellVolume?: number,
 	closeOnExit?: boolean,
 	mouseReporting?: boolean,
 	copyOnSelection?: boolean,

@@ -74,6 +74,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "terminal.appTitleAsTabName",
   "terminal.keepSshTabName",
   "terminal.audibleBell",
+  "terminal.bellVolume",
   "terminal.closeOnExit",
   "terminal.mouseReporting",
   "terminal.copyOnSelection",
