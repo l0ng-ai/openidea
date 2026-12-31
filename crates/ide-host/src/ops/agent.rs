@@ -1,8 +1,9 @@
 //! Agents tool window: coding agent tasks of the project (over ACP). In a remote
 //! window they run on the host, next to the project they work on.
-use super::{Channel, blocking, blocking_value};
+use super::{Channel, blocking, blocking_value, fs::KnownText};
 use crate::Host;
 use crate::agent_secrets::{AgentSecrets, Kept};
+use ide_agent::file_version;
 use ide_agent::registry::{AgentRegistry, RegistryPaths};
 use ide_agent::statusline::{input, run};
 use ide_agent::{
@@ -28,7 +29,8 @@ use ide_core::{
     TextEdit, WorkspaceEdit,
 };
 use ide_tools::InstallEvent;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 
 /// Streams the project's agent events to `subscriber`, one of the project's windows (a remote
@@ -1708,18 +1710,23 @@ pub async fn agent_changes(
 ) -> IdeResult<Vec<AgentChange>> {
     host.require_trust(window)?;
     let agents = &host.project(window)?.agents;
-    match view.unwrap_or_default() {
-        AgentChangesView::SinceStart => agents.changes(&task).await,
-        AgentChangesView::Group => Ok(agents.grouped_changes(&task).await?.uncommitted),
-        AgentChangesView::LastTurn => agents.turn_changes(&task).await,
-    }
+    let view = view.unwrap_or_default();
+    let uncommitted = match view {
+        AgentChangesView::SinceStart => agents.changes(&task).await?,
+        AgentChangesView::Group => agents.grouped_changes(&task).await?.uncommitted,
+        AgentChangesView::LastTurn => agents.turn_changes(&task).await?,
+    };
+    let list = AgentChanges { uncommitted, ..Default::default() };
+    Ok(agents.mark_acceptable(&task, list, view).await.uncommitted)
 }
 
 /// The task's uncommitted changes and the commits made since it started.
 #[command(trust = trusted)]
 pub async fn agent_grouped_changes(host: &Host, window: &str, task: String) -> IdeResult<AgentChanges> {
     host.require_trust(window)?;
-    host.project(window)?.agents.grouped_changes(&task).await
+    let agents = &host.project(window)?.agents;
+    let grouped = agents.grouped_changes(&task).await?;
+    Ok(agents.mark_acceptable(&task, grouped, AgentChangesView::Group).await)
 }
 
 /// Content of `path` as `view` compares it (without: when the task started), the left side of its diff.
@@ -1764,15 +1771,35 @@ pub async fn agent_rollback_changes(
 
 /// Accept: copies a worktree task's changed files among `paths` (all without) into the
 /// local checkout, uncommitted; files the checkout changed itself are left alone and reported.
+/// With `versions`, by path, only what the user was shown: of the first one its `text`, if given.
 #[command(trust = trusted)]
 pub async fn agent_accept_changes(
     host: &Host,
     window: &str,
     task: String,
     paths: Option<Vec<String>>,
+    mut versions: Option<BTreeMap<String, String>>,
+    text: Option<KnownText>,
 ) -> IdeResult<AgentAcceptOutcome> {
     host.require_trust(window)?;
-    host.project(window)?.agents.accept_changes(&task, paths).await
+    let project = host.project(window)?;
+    if let (Some(first), Some(versions), Some(shown)) = (paths.iter().flatten().next(), &mut versions, text) {
+        let documents = project.documents.clone();
+        let version = host.blocking(move || {
+            // Read before its text: a write in between is refused.
+            let version = file_version(&shown.path).filter(|version| !version.is_empty());
+            let same = |now: ide_vfs::LoadedText| ide_text::normalize_line_endings(&now.text) == shown.text;
+            Ok(version.filter(|_| documents.load_file_bounded(&shown.path, usize::MAX).is_ok_and(same)))
+        });
+        versions.insert(first.clone(), version.await?.unwrap_or_else(|| "another".to_owned()));
+    }
+    project.agents.accept_changes(&task, paths, versions, unsaved(&project)).await
+}
+
+/// Whether a file is open with edits that are not saved.
+fn unsaved(project: &crate::Project) -> impl Fn(&Path) -> bool + Send + 'static {
+    let documents = project.documents.clone();
+    move |path| documents.by_path(path).is_some_and(|doc| documents.is_dirty(doc).unwrap_or(false))
 }
 
 /// Undo Accept: puts back the bytes `agent_accept_changes` replaced in the local checkout,

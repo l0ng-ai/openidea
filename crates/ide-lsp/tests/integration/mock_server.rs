@@ -2237,6 +2237,80 @@ async fn tsserver_parameter_hints_keep_literals_and_callbacks_at_utf16_positions
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn web_ls_parameter_hints_are_those_of_the_tsserver_servers() {
+    let h = harness(&[("web-ls", incremental_caps())]);
+    let (doc, _) = h.open("a.mk", "run(\"a\", count);");
+    h.wait_status("web-ls", ServerStatus::Ready).await;
+    h.launcher.state("web-ls").respond(
+        "textDocument/inlayHint",
+        json!([
+            {"position": {"line": 0, "character": 4}, "kind": 2, "label": "label:"},
+            {"position": {"line": 0, "character": 9}, "kind": 2, "label": "value:"},
+        ]),
+    );
+    let hints = h.mgr.inlay_hints(doc, rng(0, 0, 0, 16)).await.unwrap();
+    assert_eq!(hints.iter().map(|hint| hint.label.as_str()).collect::<Vec<_>>(), ["label:"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn source_definition_asks_a_server_that_announces_the_request() {
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({ "customSourceDefinitionProvider": true });
+    // As with the default settings and no vtsls installed: web-ls takes over from it.
+    let h = harness_with_fallbacks(&[("vtsls", json!({})), ("web-ls", caps)], &["web-ls"]);
+    h.launcher.state("vtsls").missing.store(true, Ordering::SeqCst);
+    let (doc, path) = h.open("a.mk", "shout();");
+    h.wait_status("web-ls", ServerStatus::Ready).await;
+    let s = h.launcher.state("web-ls");
+    let at = |l: u32| json!({"start":{"line":l,"character":0},"end":{"line":l,"character":5}});
+    s.respond(
+        "custom/textDocument/sourceDefinition",
+        json!([{ "targetUri": uri_of(&path.with_file_name("lib.js")), "targetRange": at(3), "targetSelectionRange": at(3) }]),
+    );
+    let found = h.mgr.source_definition(doc, Pos::new(0, 2), Default::default()).await.unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(*found[0].path, *path.with_file_name("lib.js"));
+    assert_eq!(found[0].range.start, Pos::new(3, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn source_definition_runs_the_command_of_vtsls_on_the_working_copy() {
+    let mut caps = incremental_caps();
+    caps["executeCommandProvider"] = json!({ "commands": ["typescript.goToSourceDefinition"] });
+    let h = harness(&[("vtsls", caps)]);
+    let (doc, path) = h.open("a.mk", "shout();");
+    h.wait_status("vtsls", ServerStatus::Ready).await;
+    let s = h.launcher.state("vtsls");
+    s.respond("textDocument/definition", Value::Null);
+    let _ = h.mgr.revision_definition(doc, "old();", Pos::new(0, 1)).await;
+    assert!(h.mgr.is_swapped(&path));
+    let at = json!({"start":{"line":3,"character":0},"end":{"line":3,"character":5}});
+    s.respond("workspace/executeCommand", json!([{ "uri": uri_of(&path.with_file_name("lib.js")), "range": at }]));
+    let found = h.mgr.source_definition(doc, Pos::new(0, 2), Default::default()).await.unwrap();
+    assert!(!h.mgr.is_swapped(&path));
+    assert_eq!(*found[0].path, *path.with_file_name("lib.js"));
+    let sent = s.requested("workspace/executeCommand");
+    assert_eq!(sent[0]["command"], "typescript.goToSourceDefinition");
+    assert_eq!(sent[0]["arguments"], json!([uri_of(&path), {"line": 0, "character": 2}]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn source_definition_is_unavailable_without_a_server_that_has_it() {
+    let unavailable = async |h: Harness| {
+        let (doc, _) = h.open("a.mk", "shout();");
+        h.wait_status("mock", ServerStatus::Ready).await;
+        let err = h.mgr.source_definition(doc, Pos::new(0, 2), Default::default()).await.unwrap_err();
+        assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
+    };
+    unavailable(harness(&[("mock", incremental_caps())])).await;
+    // One that has it, used for diagnostics only.
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({ "customSourceDefinitionProvider": true });
+    let only = |cfg: &mut LanguageServerConfig| cfg.features = vec!["diagnostics".into()];
+    unavailable(harness_configured("mock", "mk", &[("mock", caps)], only)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn closing_labels_join_the_inlay_hints_until_the_next_edit() {
     let h = harness(&[("mock", incremental_caps())]);
     let (doc, path) = h.open("a.mk", "Center(\n  child: Text('x'))\n");
@@ -17835,6 +17909,326 @@ async fn references_partial_result_token_preserves_first_pass_during_widening() 
     for pair in counts.windows(2) {
         assert!(pair[1] >= pair[0], "partial results shrank during widening: {counts:?}");
     }
+
+    h.mgr.shutdown_all().await;
+}
+
+/// `basedpyright` `reportCallIssue` missing-argument errors for cross-file Pydantic `Field(<default>, ...)`
+/// fields are dropped when every reported parameter has a positional default, and rewritten when a
+/// genuinely required field (`Field(...)`) is also missing. Multiple calls to the same model share
+/// one `textDocument/definition` lookup, and both live `publishDiagnostics` and `Inspect Code` agree.
+#[tokio::test(flavor = "multi_thread")]
+async fn basedpyright_pydantic_positional_field_defaults_sanitized_across_files() {
+    let caps = json!({
+        "textDocumentSync": 2,
+        "definitionProvider": true,
+    });
+    let h = harness_configured("python", "py", &[("basedpyright", caps)], |_| {});
+
+    let registry_path = h.root.join("registry.py");
+    std::fs::write(
+        &registry_path,
+        concat!(
+            "from typing import Any, Optional\n",
+            "from pydantic import BaseModel, Field\n",
+            "\n",
+            "class ToolResult(BaseModel):\n",
+            "    success: bool = Field(..., description=\"required\")\n",
+            "    output: Any = Field(None, description=\"optional\")\n",
+            "    error: Optional[str] = Field(None, description=\"optional\")\n",
+            "    truncated: bool = Field(False, description=\"optional\")\n",
+        ),
+    )
+    .unwrap();
+
+    let handler_src = concat!(
+        "from registry import ToolResult\n",
+        "\n",
+        "def run():\n",
+        "    a = ToolResult(success=False, error=\"bad\")\n",
+        "    b = ToolResult(success=False, error=\"again\")\n",
+        "    c = ToolResult(error=\"missing success\")\n",
+        "    return a, b, c\n",
+    );
+    let (doc, handler_path) = h.open("handler.py", handler_src);
+    h.wait_status("basedpyright", ServerStatus::Ready).await;
+    let s = h.launcher.state("basedpyright");
+    eventually(|| !s.notified("textDocument/didOpen").is_empty()).await;
+
+    let reg_uri = uri_of(&registry_path);
+    *s.responder.lock() = Some(Arc::new(move |_, method, _| {
+        if method == "textDocument/definition" {
+            return Some(json!([{
+                "uri": reg_uri,
+                "range": { "start": { "line": 3, "character": 6 }, "end": { "line": 3, "character": 16 } }
+            }]));
+        }
+        None
+    }));
+
+    s.peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({
+                "uri": uri_of(&handler_path),
+                "diagnostics": [
+                    {
+                        "range": { "start": { "line": 3, "character": 8 }, "end": { "line": 3, "character": 46 } },
+                        "severity": 1,
+                        "code": "reportCallIssue",
+                        "source": "basedpyright",
+                        "message": "Arguments missing for parameters \"output\", \"truncated\""
+                    },
+                    {
+                        "range": { "start": { "line": 4, "character": 8 }, "end": { "line": 4, "character": 48 } },
+                        "severity": 1,
+                        "code": "reportCallIssue",
+                        "source": "basedpyright",
+                        "message": "Arguments missing for parameters \"output\", \"truncated\""
+                    },
+                    {
+                        "range": { "start": { "line": 5, "character": 8 }, "end": { "line": 5, "character": 43 } },
+                        "severity": 1,
+                        "code": "reportCallIssue",
+                        "source": "basedpyright",
+                        "message": "Arguments missing for parameters \"success\", \"output\", \"truncated\""
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+
+    eventually(|| {
+        h.events.lock().iter().any(|e| matches!(e, IdeEvent::Diagnostics { path: p, .. } if **p == *handler_path))
+    })
+    .await;
+
+    let emitted = h
+        .events
+        .lock()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            IdeEvent::Diagnostics { path: p, items, .. } if **p == *handler_path => Some(items.clone()),
+            _ => None,
+        })
+        .expect("diagnostics event");
+    assert_eq!(emitted.len(), 1, "expected the two false positives to be dropped, leaving only missing `success`");
+    assert_eq!(emitted[0].range.start.line, 5);
+    assert_eq!(emitted[0].message, "Argument missing for parameter \"success\"");
+    assert_eq!(
+        s.requested("textDocument/definition").len(),
+        1,
+        "repeated calls to ToolResult in one publish must share a single definition request"
+    );
+
+    let inspected = h
+        .mgr
+        .document_diagnostics(doc, None, inspect_opts(), &CancellationToken::new())
+        .await
+        .unwrap()
+        .expect("inspect result");
+    assert_eq!(inspected.len(), 1);
+    assert_eq!(inspected[0].range.start.line, 5);
+    assert_eq!(inspected[0].message, "Argument missing for parameter \"success\"");
+
+    h.mgr.shutdown_all().await;
+}
+
+/// Cross-file inheritance (`caller.py` -> `sub.py` -> `base.py` -> `pydantic.BaseModel`)
+/// walks base classes via transient definition lookups and respects subclass overrides
+/// that make an inherited field required again.
+#[tokio::test(flavor = "multi_thread")]
+async fn basedpyright_pydantic_positional_defaults_follow_cross_file_inheritance() {
+    let caps = json!({
+        "textDocumentSync": 2,
+        "definitionProvider": true,
+    });
+    let h = harness_configured("python", "py", &[("basedpyright", caps)], |_| {});
+
+    let base_path = h.root.join("base.py");
+    std::fs::write(
+        &base_path,
+        concat!(
+            "from typing import Any, Optional\n",
+            "from pydantic import BaseModel, Field\n",
+            "\n",
+            "class BaseResult(BaseModel):\n",
+            "    output: Any = Field(None)\n",
+            "    title: Optional[str] = Field(None)\n",
+        ),
+    )
+    .unwrap();
+
+    let sub_path = h.root.join("sub.py");
+    std::fs::write(
+        &sub_path,
+        concat!(
+            "from pydantic import Field\n",
+            "from base import BaseResult\n",
+            "\n",
+            "class SubResult(BaseResult):\n",
+            "    title: str = Field(...)\n",
+            "    extra: bool = Field(False)\n",
+        ),
+    )
+    .unwrap();
+
+    let caller_src = "from sub import SubResult\n\ndef run():\n    return SubResult()\n";
+    let (_, caller_path) = h.open("caller.py", caller_src);
+    h.wait_status("basedpyright", ServerStatus::Ready).await;
+    let s = h.launcher.state("basedpyright");
+    eventually(|| !s.notified("textDocument/didOpen").is_empty()).await;
+
+    let caller_uri = uri_of(&caller_path);
+    let sub_uri = uri_of(&sub_path);
+    let base_uri = uri_of(&base_path);
+    *s.responder.lock() = Some(Arc::new(move |_, method, params| {
+        if method != "textDocument/definition" {
+            return None;
+        }
+        let uri = params["textDocument"]["uri"].as_str()?;
+        if uri == caller_uri {
+            return Some(json!([{
+                "uri": sub_uri,
+                "range": { "start": { "line": 3, "character": 6 }, "end": { "line": 3, "character": 15 } }
+            }]));
+        }
+        if uri == sub_uri {
+            return Some(json!([{
+                "uri": base_uri,
+                "range": { "start": { "line": 3, "character": 6 }, "end": { "line": 3, "character": 16 } }
+            }]));
+        }
+        None
+    }));
+
+    s.peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({
+                "uri": uri_of(&caller_path),
+                "diagnostics": [
+                    {
+                        "range": { "start": { "line": 3, "character": 11 }, "end": { "line": 3, "character": 22 } },
+                        "severity": 1,
+                        "code": "reportCallIssue",
+                        "source": "basedpyright",
+                        "message": "Arguments missing for parameters \"output\", \"title\", \"extra\""
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+
+    eventually(|| {
+        h.events.lock().iter().any(|e| matches!(e, IdeEvent::Diagnostics { path: p, .. } if **p == *caller_path))
+    })
+    .await;
+
+    let emitted = h
+        .events
+        .lock()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            IdeEvent::Diagnostics { path: p, items, .. } if **p == *caller_path => Some(items.clone()),
+            _ => None,
+        })
+        .expect("diagnostics event");
+    assert_eq!(emitted.len(), 1);
+    assert_eq!(emitted[0].message, "Argument missing for parameter \"title\"");
+
+    h.mgr.shutdown_all().await;
+}
+
+/// Cross-file models with a custom `def __init__` and plain Python functions are never suppressed.
+#[tokio::test(flavor = "multi_thread")]
+async fn basedpyright_keeps_missing_arguments_for_custom_init_and_functions() {
+    let caps = json!({
+        "textDocumentSync": 2,
+        "definitionProvider": true,
+    });
+    let h = harness_configured("python", "py", &[("basedpyright", caps)], |_| {});
+
+    let defs_path = h.root.join("defs.py");
+    std::fs::write(
+        &defs_path,
+        concat!(
+            "from typing import Optional\n",
+            "from pydantic import BaseModel, Field\n",
+            "\n",
+            "class CustomInit(BaseModel):\n",
+            "    x: Optional[str] = Field(None)\n",
+            "    def __init__(self, x: str):\n",
+            "        super().__init__(x=x)\n",
+            "\n",
+            "def helper(x: int):\n",
+            "    return x\n",
+        ),
+    )
+    .unwrap();
+
+    let caller_src = "from defs import CustomInit, helper\n\ndef run():\n    a = CustomInit()\n    b = helper()\n";
+    let (_, caller_path) = h.open("caller.py", caller_src);
+    h.wait_status("basedpyright", ServerStatus::Ready).await;
+    let s = h.launcher.state("basedpyright");
+    eventually(|| !s.notified("textDocument/didOpen").is_empty()).await;
+
+    let defs_uri = uri_of(&defs_path);
+    *s.responder.lock() = Some(Arc::new(move |_, method, params| {
+        if method != "textDocument/definition" {
+            return None;
+        }
+        let line = params["position"]["line"].as_u64()?;
+        let target_line = if line == 3 { 3 } else { 8 };
+        Some(json!([{
+            "uri": defs_uri,
+            "range": { "start": { "line": target_line, "character": 0 }, "end": { "line": target_line, "character": 1 } }
+        }]))
+    }));
+
+    s.peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({
+                "uri": uri_of(&caller_path),
+                "diagnostics": [
+                    {
+                        "range": { "start": { "line": 3, "character": 8 }, "end": { "line": 3, "character": 20 } },
+                        "severity": 1,
+                        "code": "reportCallIssue",
+                        "source": "basedpyright",
+                        "message": "Argument missing for parameter \"x\""
+                    },
+                    {
+                        "range": { "start": { "line": 4, "character": 8 }, "end": { "line": 4, "character": 16 } },
+                        "severity": 1,
+                        "code": "reportCallIssue",
+                        "source": "basedpyright",
+                        "message": "Argument missing for parameter \"x\""
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+
+    eventually(|| {
+        h.events.lock().iter().any(|e| matches!(e, IdeEvent::Diagnostics { path: p, .. } if **p == *caller_path))
+    })
+    .await;
+
+    let emitted = h
+        .events
+        .lock()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            IdeEvent::Diagnostics { path: p, items, .. } if **p == *caller_path => Some(items.clone()),
+            _ => None,
+        })
+        .expect("diagnostics event");
+    assert_eq!(emitted.len(), 2, "custom __init__ and plain function errors must not be dropped");
 
     h.mgr.shutdown_all().await;
 }

@@ -169,6 +169,7 @@ when = "editorLangId == markdown"   # 可选
 | `git.log.changes.context`         | Git 日志和文件历史中选中提交的文件列表右键菜单                           | 1.26 |
 | `maven.context`、`gradle.context` | Maven、Gradle 工具窗口中节点的右键菜单                                   | 1.26 |
 | `maven.toolbar`、`gradle.toolbar` | Maven、Gradle 工具窗口的工具栏                                           | 1.26 |
+| `markdown.codeBlock`              | Markdown 实时预览和纯预览中围栏代码块的操作按钮                          | 1.28 |
 
 使用 1.0 之后加入的菜单，需要在 `engines.openidea` 中至少声明对应的 API 版本。每个条目都必须指向插件声明过的命令。
 菜单的 `when` 与命令自身的 `when` 同时生效。
@@ -250,6 +251,31 @@ submenu = "Quick Export"
 menu = "gradle.context"
 command = "check"
 when = "buildNodeKind == 'project'"
+```
+
+**Markdown 代码块操作按钮**（API 1.28）。`markdown.codeBlock` 在 Markdown 实时预览（代码块标题栏中 **Edit source** 旁）
+和纯预览（代码块悬停操作条中 **Copy Code** 旁）的围栏代码块上添加操作按钮。不支持 `submenu` 和 `view`。
+命令会收到代码块正文，因此需要在 `[capabilities]` 中声明 `editor.read`；用户撤销该权限后按钮会隐藏。
+设置 `primary = true` 后，当 `when` 成立时，双击渲染结果（纯预览中为未缩放的 Mermaid 图）会运行该命令，
+内置的 **Edit source** 按钮仍然保留。
+
+`when` 可以使用 `markdownCodeBlockLang`（小写的主语言标识，如 `"mermaid"` 或 `""`）、`markdownCodeBlockReadOnly`（布尔值）
+和 `markdownViewMode`（`"live"` 或 `"preview"`）。命令参数是 JSON 文本：
+`{"path", "language", "info", "text", "startLine", "endLine", "contentRange", "linePrefix", "readOnly", "viewMode"}`。
+`startLine` 和 `endLine` 是文档中从 0 起始的围栏起止行号，`contentRange`（`{"start": {"line", "character"}, "end": {"line", "character"}}`）
+从正文首行第 0 列到结束围栏行第 0 列（空代码块为空区间）。
+`linePrefix` 是正文每一行在文档中的前缀：顶层代码块为 `""`，列表或引用中的代码块为外层的缩进和 `>` 标记；`text` 不包含它。
+更新代码块时，给新内容的每一行加上 `linePrefix`，以 `"\n"` 结尾，再通过 `editor.apply_edits` 替换 `contentRange`
+（清空则替换为 `""`），即为一次普通的可撤销编辑。
+
+IDE 无法确定代码块对应哪些行时，`startLine`、`endLine`、`contentRange` 和 `linePrefix` 为 `null`，此时不要写入文档。
+
+```toml
+[[contributes.menus]]
+menu = "markdown.codeBlock"
+command = "edit-diagram"
+primary = true
+when = "markdownCodeBlockLang == 'mermaid' && !markdownCodeBlockReadOnly"
 ```
 
 **Services 菜单**（API 1.18）。`services.context` 和 `services.toolbar` 作用于 IDE 自己放进 Services 的节点：

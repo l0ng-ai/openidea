@@ -2755,6 +2755,7 @@
   "go to declaration": "l'accès à la déclaration",
   "go to type definition": "l'accès à la définition du type",
   "go to implementation": "l'accès à l'implémentation",
+  "go to source definition": "l'accès à la définition source",
   "find references": "la recherche des références",
   "document highlights": "le surlignage dans le document",
   "code actions": "les actions de code",

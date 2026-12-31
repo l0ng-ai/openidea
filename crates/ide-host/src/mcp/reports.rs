@@ -137,6 +137,7 @@ impl Reports {
 pub fn mcp_set_open_editors(host: &crate::Host, window: &str, paths: Vec<IpcPath>) -> ide_core::IdeResult<()> {
     host.project(window)?;
     host.mcp_reports.set_open_editors(window, paths.into_iter().map(PathBuf::from).collect());
+    host.claude_ide.drop_closed_selection(window, &host.mcp_reports);
     Ok(())
 }
 
@@ -148,8 +149,9 @@ pub fn mcp_set_focused_editor(
     focused: bool,
 ) -> ide_core::IdeResult<()> {
     host.project(window)?;
-    host.claude_ide.selection_changed(window, editor.as_ref());
     host.mcp_reports.set_focused_editor(window, editor, focused);
+    host.claude_ide.selection_changed(window, &host.mcp_reports);
+    host.claude_ide.drop_closed_selection(window, &host.mcp_reports);
     Ok(())
 }
 

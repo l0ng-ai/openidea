@@ -112,6 +112,7 @@ import {
   resetTomcatSessions,
 } from "./tomcatSession";
 import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRun";
+import { configuredBrowserFor } from "./browserField";
 import { openUrl, runDirectory } from "./navigate";
 import { tx, txPart } from "@/platform/i18n";
 import { needsSudoPassword, promptSudoPassword } from "@/workbench/elevation";
@@ -1609,11 +1610,23 @@ async function startRunIn(
         patchSession(sessionId, { httpPort: Number(config.params?.httpPort || "8080"), startupState: "ready" });
         if (!check && !browserOpened && config.params?.openBrowser === "true") {
           browserOpened = true;
-          void openUrl(tomcatBrowserUrl(config));
+          const url = tomcatBrowserUrl(config);
+          const browser = configuredBrowserFor(config);
+          void (browser ? openUrl(url, { browser }) : openUrl(url));
         }
       }
     }
     noteStartedServer(sessionId, generation, line);
+    if (!check && !browserOpened && config.kind !== "tomcat" && config.params?.openBrowser === "true") {
+      const liveSession = getSession(sessionId);
+      if (liveSession?.httpPort) {
+        browserOpened = true;
+        const path = liveSession.httpPath ? `${liveSession.httpPath}/` : "";
+        const url = `http://localhost:${liveSession.httpPort}${path}`;
+        const browser = configuredBrowserFor(config);
+        void (browser ? openUrl(url, { browser }) : openUrl(url));
+      }
+    }
     if (config.kind === "spring-boot") noteSpringBootStartup(sessionId, generation, line);
   });
   rt.onExit = options.onExit;

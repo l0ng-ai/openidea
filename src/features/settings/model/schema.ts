@@ -15,6 +15,7 @@ import { DEFAULT_IGNORED_NAMES } from "@/platform/ignoredNames";
 import { validateCustomFileTypes, type CustomFileTypes } from "@/platform/customFileTypes";
 import { validateFileTypeOverrides, validateFileTypes, type FileTypeAssociations } from "@/platform/fileTypes";
 import type {
+  ContainerEngine,
   AgentSettings,
   JsonSchemaMapping,
   LanguageServerSettings,
@@ -178,6 +179,7 @@ export interface ValidSettings extends WorkflowSettings {
   notifications: NotificationsValid;
   /** System Settings › HTTP Proxy (global). */
   proxy: ProxySettingsValid;
+  docker: { engine: ContainerEngine; executable: string };
   remoteDevelopment: { idleTimeoutMinutes: number };
   /** Tools › Web Server (global). Empty username: `user`; no port/host: 8080 on 127.0.0.1. */
   webServer: {
@@ -352,6 +354,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   actionAbbreviations: {},
   notifications: DEFAULT_NOTIFICATIONS,
   proxy: DEFAULT_PROXY,
+  docker: { engine: "auto", executable: "" },
   remoteDevelopment: { idleTimeoutMinutes: DEFAULT_REMOTE_IDLE_MINUTES },
   toolDownloads: {
     githubMirror: "",
@@ -679,6 +682,10 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
     actionAbbreviations: validateActionAbbreviations(root.actionAbbreviations),
     notifications: validateNotifications(root.notifications),
     proxy: validateProxy(root.proxy),
+    docker: {
+      engine: oneOf(obj(root.docker).engine, ["auto", "docker", "podman"] as const, "auto"),
+      executable: str(obj(root.docker).executable, ""),
+    },
     remoteDevelopment: {
       idleTimeoutMinutes: validRemoteIdleMinutes(obj(root.remoteDevelopment).idleTimeoutMinutes),
     },
