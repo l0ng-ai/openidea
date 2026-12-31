@@ -479,7 +479,7 @@ export function moveTab(
   const tab = src.tabs.find((t) => t.id === tabId);
   if (!tab) return s;
   const place = (tabs: Tab[], at: number): Tab[] => {
-    // 目标栏已有预览时，保留原预览，将移入的标签转为普通标签。
+    // The destination keeps its own preview; the tab moved in becomes a regular one.
     const pinned = pin ?? tab.pinned;
     const preview = tab.preview && !pinned && !tabs.some((t) => t.preview);
     const moved = pin === undefined && preview === tab.preview ? tab : { ...tab, pinned, preview };
