@@ -619,7 +619,7 @@ test("edits hyperlinks in place via the anchored Preview Pill and Dual-Field Edi
   await heading.click();
   await page.keyboard.press(LINE_END_KEY);
   await page.keyboard.type(" ");
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+Shift+u" : "Control+Shift+u");
+  await page.keyboard.press("Meta+Shift+u");
   const insertDialog = page.getByRole("dialog", { name: "Insert link" });
   await expect(insertDialog).toBeVisible();
   const insertText = insertDialog.getByLabel("Link text");
@@ -664,7 +664,7 @@ test("autocompletes #headings and relative ./ files inside the Live Preview Link
   const para = rich.locator("p", { hasText: "See" });
   await para.click();
   await page.keyboard.press(LINE_END_KEY);
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+Shift+u" : "Control+Shift+u");
+  await page.keyboard.press("Meta+Shift+u");
 
   const dialog = page.getByRole("dialog", { name: "Insert link" });
   await expect(dialog).toBeVisible();
