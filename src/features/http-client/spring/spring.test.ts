@@ -185,6 +185,20 @@ class SearchController {
     );
   });
 
+  it("skips fully qualified Spring map collectors but keeps named parameters", () => {
+    const [controller] = springControllers(`@RestController
+class SearchController {
+    @GetMapping("/search")
+    String search(@RequestParam org.springframework.util.MultiValueMap<String, String> params,
+                  @RequestHeader org.springframework.http.HttpHeaders headers,
+                  @RequestHeader org.springframework.util.LinkedMultiValueMap<String, String> values,
+                  @RequestParam("filter") org.springframework.util.MultiValueMap<String, String> filter) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost:8080" })).toBe(
+      "### SearchController.search\nGET http://localhost:8080/search?filter={{filter}}\n",
+    );
+  });
+
   it("encodes literal query parameters without escaping request variables", () => {
     const [controller] = springControllers(`@RestController
 class SearchController {
