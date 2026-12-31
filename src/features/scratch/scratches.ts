@@ -110,6 +110,19 @@ export async function createScratchFromSelection(
   }
 }
 
+/** Opens an existing scratch file. */
+export async function openScratch(path: string): Promise<void> {
+  try {
+    await backend.open(path, null);
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot open scratch file",
+      body: e instanceof Error ? e.message : String(e),
+    });
+  }
+}
+
 export async function newScratchBuffer(): Promise<string | null> {
   // Advance synchronously so even overlapping invocations choose different buffers.
   currentBuffer = (currentBuffer % SCRATCH_BUFFERS) + 1;

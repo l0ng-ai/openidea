@@ -2,14 +2,15 @@
 //! `compounds`. Python (`debugpy`, the older `python`) and Node.js (`node`, `pwa-node`,
 //! `node-terminal`) launches become run configurations of the matching kind, their attach
 //! requests Python Remote Debug / Attach to Node.js configurations. A browser launch
-//! (`chrome`, `msedge` and their `pwa-` names) becomes a JavaScript Debug configuration. Variables with a fixed
+//! (`chrome`, `msedge` and their `pwa-` names) becomes a JavaScript Debug configuration. Go launches
+//! become Go Build / Go Test configurations, `remote` attach requests Go Remote. Variables with a fixed
 //! meaning (`${workspaceFolder}`, `${userHome}`, `${env:NAME}`…) are replaced when importing;
 //! an entry using one that depends on the moment VS Code launches it (`${file}`,
 //! `${input:…}`, `${command:…}`) is skipped.
 
 use super::{
-    Entry, Found, SkipReason, command_name, config, dart_package, env_var, flutter_run, normalize, path_from,
-    project_python, split_args, working_dir,
+    Entry, Found, Origin, SkipReason, command_name, config, dart_package, env_var, flutter_run, join_args, normalize,
+    path_from, project_python, relative_to, split_args, working_dir,
 };
 use crate::RunConfig;
 use ide_core::{IdeError, IdeResult};
@@ -49,6 +50,9 @@ const NODE_ATTACH: &[&str] = &["address", "port", "localRoot", "remoteRoot", "re
 const NODE_TERMINAL: &[&str] = &["command"];
 const BROWSER_LAUNCH: &[&str] = &["url", "webRoot", "runtimeExecutable"];
 const DART_LAUNCH: &[&str] = &["program", "args", "toolArgs", "deviceId", "flutterMode"];
+const GO_LAUNCH: &[&str] = &["mode", "program", "args", "buildFlags"];
+/// `cwd` is where the old adapter looked for the sources: the local side of `remotePath`.
+const GO_ATTACH: &[&str] = &["mode", "host", "port", "cwd", "substitutePath", "remotePath"];
 const COMPOUND: &[&str] = &["configurations"];
 
 const PACKAGE_MANAGERS: &[&str] = &["npm", "pnpm", "yarn", "bun"];
@@ -101,6 +105,16 @@ fn scalar(v: &Value) -> Option<String> {
         Value::Bool(b) => Some(b.to_string()),
         _ => None,
     }
+}
+
+/// Whether vscode-go reads `program` as an import path (`example.com/app/cmd`) when no such file exists.
+fn is_go_import_path(program: &str) -> bool {
+    let Some((host, _)) = program.split_once('/') else { return false };
+    let Some((domain, tld)) = host.rsplit_once('.') else { return false };
+    domain.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && domain.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+        && tld.len() >= 2
+        && tld.chars().all(|c| c.is_ascii_alphabetic())
 }
 
 /// `npm run dev`-style words: an npm configuration's `(command, args)`, `run-script` read as `run`.
@@ -176,9 +190,13 @@ impl Cx<'_> {
 
     /// The working directory (absolute) and the configuration's `cwd` (relative to the root).
     fn cwd(&self, obj: &Map<String, Value>) -> Res<(PathBuf, Option<PathBuf>)> {
-        let Some(cwd) = self.string(obj, "cwd")? else {
+        let Some(mut cwd) = self.string(obj, "cwd")? else {
             return Ok((self.root.to_path_buf(), None));
         };
+        // vscode-go expands a leading `~`.
+        if cwd == "~" || cwd.starts_with("~/") {
+            cwd.replace_range(..1, &self.expand("${userHome}")?);
+        }
         Ok(working_dir(self.root, &cwd))
     }
 
@@ -194,8 +212,13 @@ impl Cx<'_> {
                 c.env.insert(k.clone(), self.expand(&v)?);
             }
         }
-        if let Some(file) = self.string(obj, "envFile")? {
-            c.extras.env_files.push(self.path_from(file, self.root));
+        // One file, or a list of them (Go).
+        let files = match obj.get("envFile") {
+            Some(Value::Array(files)) => files.iter().filter_map(scalar).collect(),
+            other => other.and_then(scalar).into_iter().collect::<Vec<_>>(),
+        };
+        for file in files.iter().filter(|f| !f.trim().is_empty()) {
+            c.extras.env_files.push(self.path_from(self.expand(file)?, self.root));
         }
         Ok(())
     }
@@ -217,7 +240,11 @@ impl Cx<'_> {
 
     fn convert(&self, name: &str, obj: &Map<String, Value>) -> Res<Found> {
         let ty = obj.get("type").and_then(Value::as_str).unwrap_or_default();
-        let request = obj.get("request").and_then(Value::as_str).unwrap_or("launch");
+        let request = match obj.get("request").and_then(Value::as_str).unwrap_or("launch") {
+            // The older spelling of a Go remote attach.
+            "launch" if ty == "go" && obj.get("mode").is_some_and(|m| m == "remote") => "attach",
+            request => request,
+        };
         let (mut config, handled) = match (ty, request) {
             ("debugpy" | "python", "launch") => (self.python_launch(name, obj)?, PYTHON_LAUNCH),
             ("debugpy" | "python", "attach") => (self.python_attach(name, obj)?, PYTHON_ATTACH),
@@ -228,9 +255,11 @@ impl Cx<'_> {
                 (self.browser_launch(name, obj, ty)?, BROWSER_LAUNCH)
             }
             ("dart", "launch") => (self.dart_launch(name, obj)?, DART_LAUNCH),
+            ("go", "launch") => (self.go_launch(name, obj)?, GO_LAUNCH),
+            ("go", "attach") => (self.go_attach(name, obj)?, GO_ATTACH),
             (
                 "debugpy" | "python" | "node" | "pwa-node" | "node-terminal" | "chrome" | "pwa-chrome" | "msedge"
-                | "pwa-msedge" | "dart",
+                | "pwa-msedge" | "dart" | "go",
                 other,
             ) => {
                 return Err(SkipReason::UnsupportedRequest { request: other.to_owned() });
@@ -254,12 +283,31 @@ impl Cx<'_> {
         if obj.get("pathMappings").and_then(Value::as_array).is_some_and(|m| m.len() > 1) {
             ignored.push("pathMappings".into());
         }
+        if config.kind == "go-remote" {
+            let mappings = obj.get("substitutePath").and_then(Value::as_array).map_or(0, Vec::len);
+            let mapped = config.extras.params.contains_key("remoteRoot");
+            if mappings > 1 || (mappings == 1 && !mapped) {
+                ignored.push("substitutePath".into());
+            }
+            if mappings > 0 && obj.get("remotePath").and_then(Value::as_str).is_some_and(|p| !p.is_empty()) {
+                ignored.push("remotePath".into());
+            }
+        }
+        // Run starts Go tests in the package folder whatever `cwd` says; only the debugger uses it.
+        if config.kind == "go" && config.is_test && self.string(obj, "cwd")?.is_some() {
+            let p = &config.extras.params;
+            let param = |key: &str| p.get(key).map_or("", String::as_str);
+            let folder = normalize(&self.root.join(param("module")).join(param("target")));
+            if self.cwd(obj)?.0 != folder {
+                ignored.push("cwd".into());
+            }
+        }
         // A restart policy's delays and attempts: the option reconnects with js-debug's defaults.
         if handled.contains(&"restart") && obj.get("restart").is_some_and(Value::is_object) {
             ignored.push("restart".into());
         }
         ignored.sort();
-        Ok(Found { config, members: Vec::new(), ignored })
+        Ok(Found { config, members: Vec::new(), ignored, origin: Origin::default(), run_steps: Vec::new() })
     }
 
     fn python_launch(&self, name: &str, obj: &Map<String, Value>) -> Res<RunConfig> {
@@ -491,6 +539,103 @@ impl Cx<'_> {
         }
     }
 
+    /// vscode-go's launch: `program` is a package folder, a `.go` file or an import path. Without
+    /// `cwd` the program runs in its own folder.
+    fn go_launch(&self, name: &str, obj: &Map<String, Value>) -> Res<RunConfig> {
+        let mode = obj.get("mode").and_then(Value::as_str).filter(|m| !m.is_empty()).unwrap_or("auto");
+        let Some(program) = self.string(obj, "program")? else {
+            return Err(SkipReason::NothingToRun);
+        };
+        let test = match mode {
+            "test" => true,
+            "debug" => false,
+            "auto" => program.ends_with("_test.go"),
+            // `exec`, `core` and `replay` debug a binary or a recording there already is.
+            other => return Err(SkipReason::UnsupportedRequest { request: other.to_owned() }),
+        };
+        let path = normalize(&self.root.join(&program));
+        let mut folder = self.root;
+        let mut module = None;
+        let (scope, target) = if is_go_import_path(&program) && !path.exists() {
+            ("package", program)
+        } else {
+            let file = path.extension().is_some_and(|e| e == "go") && !path.is_dir();
+            folder = if file { path.parent().unwrap_or(&path) } else { &path };
+            // The build runs in the folder's module, which may be nested in the project.
+            let inside = folder.starts_with(self.root);
+            let build_dir = folder
+                .ancestors()
+                .take_while(|d| !inside || d.starts_with(self.root))
+                .find(|d| d.join("go.mod").is_file())
+                .unwrap_or(if inside { self.root } else { folder });
+            module = working_dir(self.root, &build_dir.to_string_lossy()).1;
+            // Tests run by package, also when the launch names one of its files.
+            let (scope, target) = if file && !test { ("file", path.as_path()) } else { ("directory", folder) };
+            let target = relative_to(target, build_dir).unwrap_or(program);
+            // `./` as `go` wants a folder; the bare name could also be the value of a build flag.
+            (scope, if scope == "directory" && target != "." { format!("./{target}") } else { target })
+        };
+        let tool_args = self.words(obj, "buildFlags")?;
+        let folder = working_dir(self.root, &folder.to_string_lossy());
+        let own_cwd = self.string(obj, "cwd")?.is_some();
+        let (dir, cwd) = if own_cwd { self.cwd(obj)? } else { folder.clone() };
+        let mut program_args = self.words(obj, "args")?;
+        // `go test` runs in the package folder whatever `cwd` says: paths stay absolute there.
+        if !test || dir == folder.0 {
+            program_args = program_args.into_iter().map(|a| self.path_from(a, &dir)).collect();
+        }
+        let mut args = vec![if test { "test" } else { "build" }.to_owned()];
+        args.extend(tool_args.iter().cloned());
+        args.push(target.clone());
+        if test && !program_args.is_empty() {
+            args.push("-args".to_owned());
+            args.extend(program_args.iter().cloned());
+        }
+        let mut c = config(name, "go", "go".into(), args, Some("delve"));
+        c.is_test = test;
+        c.cwd = cwd.map(Into::into);
+        let mut params = BTreeMap::from([
+            ("goKind".to_owned(), if test { "test" } else { "build" }.to_owned()),
+            ("scope".to_owned(), scope.to_owned()),
+            ("target".to_owned(), target),
+            ("toolArgs".to_owned(), join_args(&tool_args)),
+            ("programArgs".to_owned(), join_args(&program_args)),
+            ("module".to_owned(), module.map(|m| m.to_string_lossy().into_owned()).unwrap_or_default()),
+            ("useTags".to_owned(), "true".to_owned()),
+        ]);
+        if !test {
+            params.insert("runAfterBuild".to_owned(), "true".to_owned());
+        }
+        if !program_args.is_empty() {
+            params.insert("programArgv".to_owned(), serde_json::to_string(&program_args).unwrap_or_default());
+        }
+        // Without `module` its readers take `cwd` for it: empty, for the project root, stays.
+        params.retain(|key, value| key == "module" || !value.is_empty());
+        c.extras.params = params;
+        Ok(c)
+    }
+
+    /// `mode: remote` connects to a headless Delve server; the default, `local`, to a process id.
+    fn go_attach(&self, name: &str, obj: &Map<String, Value>) -> Res<RunConfig> {
+        if obj.get("mode").is_none_or(|m| m != "remote") {
+            return Err(SkipReason::UnsupportedAttach);
+        }
+        let host = self.string(obj, "host")?.unwrap_or_else(|| "127.0.0.1".into());
+        let port = self.string(obj, "port")?.unwrap_or_else(|| "2345".into());
+        let mut c = config(name, "go-remote", String::new(), Vec::new(), Some("delve"));
+        c.extras.params = BTreeMap::from([("host".into(), host), ("port".into(), port)]);
+        let (local, remote) = match obj.get("substitutePath").and_then(|m| m.get(0)) {
+            Some(first) => (first.get("from"), first.get("to")),
+            None => (obj.get("cwd"), obj.get("remotePath")),
+        };
+        if let Some(remote) = remote.filter(|r| r.as_str().is_some_and(|r| !r.trim().is_empty())) {
+            let mut roots = Map::from_iter([("remoteRoot".to_owned(), remote.clone())]);
+            roots.extend(local.map(|l| ("localRoot".to_owned(), l.clone())));
+            self.roots(&roots, &mut c)?;
+        }
+        Ok(c)
+    }
+
     /// `localRoot` (relative to the project root, empty for the root itself) and `remoteRoot`.
     fn roots(&self, obj: &Map<String, Value>, c: &mut RunConfig) -> Res<()> {
         if let Some(local) = self.string(obj, "localRoot")? {
@@ -541,7 +686,13 @@ impl Cx<'_> {
                     .cloned()
                     .collect();
                 ignored.sort();
-                Ok(Found { config: config(&name, "compound", String::new(), Vec::new(), None), members, ignored })
+                Ok(Found {
+                    config: config(&name, "compound", String::new(), Vec::new(), None),
+                    members,
+                    ignored,
+                    origin: Origin::default(),
+                    run_steps: Vec::new(),
+                })
             }
             _ => Err(SkipReason::Invalid),
         };
@@ -591,6 +742,22 @@ mod tests {
     fn an_unclosed_variable_is_kept_as_written() {
         assert_eq!(cx_expand(&[], "abc${foo"), "abc${foo");
         assert_eq!(cx_expand(&[], "${workspaceFolder}/x ${y"), "/p/x ${y");
+    }
+
+    #[test]
+    fn joined_words_split_back() {
+        let words = ["-ldflags=-X main.v=1", "", "it's", r"C:\src", "$HOME", "a\"b", "plain"].map(str::to_owned);
+        assert_eq!(split_args(&join_args(&words)), words);
+    }
+
+    #[test]
+    fn go_import_paths_start_with_a_domain() {
+        for path in ["github.com/a/b", "example.com/cmd", "go.my-corp.io/x"] {
+            assert!(is_go_import_path(path), "{path}");
+        }
+        for path in ["cmd/server", "./cmd", "../x", "main.go", "v1.2/cmd", ".hidden/x", "/abs/x", "github.com"] {
+            assert!(!is_go_import_path(path), "{path}");
+        }
     }
 
     #[test]

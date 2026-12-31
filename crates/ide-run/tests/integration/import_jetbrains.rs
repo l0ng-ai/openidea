@@ -1,8 +1,8 @@
 //! JetBrains run configuration import. The fixtures are synthetic: they follow the structure
 //! PyCharm and WebStorm write (`.run/*.run.xml`, `.idea/workspace.xml`), with invented names and values.
 
-use ide_run::RunConfig;
 use ide_run::import::{RunImport, RunImportSource, SkipReason, available, import};
+use ide_run::{BeforeLaunchTask, BuildPolicy, RunConfig};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -805,7 +805,8 @@ fn workspace_run_manager_skips_templates_and_imports_temporary_configurations() 
     assert_eq!(app.extras.env_files, s(&[".env", ".env.local"]));
     assert!(!app.extras.include_system_env && app.extras.emulate_terminal && app.allow_parallel);
     assert_eq!(app.extras.folder.as_deref(), Some("Tools"));
-    assert_eq!(ignored(&r, "App"), ["before launch"]);
+    // "Migrate" isn't among the configurations.
+    assert_eq!(ignored(&r, "App"), ["before launch ('Migrate')"]);
 
     let unit = get(&r, "Unit");
     assert_eq!(unit.kind, "pytest");
@@ -1386,7 +1387,7 @@ fn java_applications_and_spring_boot_keep_their_module() {
     assert_eq!(cwd(boot), Some(PathBuf::from("example-service")));
     assert_eq!(boot.env.get("TZ").map(String::as_str), Some("UTC"));
     assert_eq!(boot.debug_adapter.as_deref(), Some("java-debug"));
-    assert_eq!(ignored(&r, "ExampleApplication"), ["before launch", "hide banner"]);
+    assert_eq!(ignored(&r, "ExampleApplication"), ["hide banner"]);
 
     let api = get(&r, "Api");
     assert_eq!(api.kind, "application");
@@ -1961,4 +1962,279 @@ fn maven_configurations_are_converted() {
     assert_eq!(api.env["MAVEN_OPTS"], "-Xmx2g");
     assert_eq!(ignored(&r, "api"), ["JRE"]);
     assert!(r.imported.iter().all(|c| c.config.name != "empty"));
+}
+
+fn step(kind: &str, target: &str, project_dir: Option<&str>) -> BeforeLaunchTask {
+    BeforeLaunchTask { kind: kind.into(), target: target.into(), project_dir: project_dir.map(Into::into) }
+}
+
+/// Imports the Application "App" of module `api` with `method`, next to the shell script
+/// "Migrate" and the compound "All".
+fn with_method(method: &str) -> RunImport {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    write(&root, "api/pom.xml", "<project><artifactId>api</artifactId></project>");
+    write(
+        &root,
+        ".idea/workspace.xml",
+        &workspace(&format!(
+            r#"    <configuration name="App" type="Application" factoryName="Application">
+      <option name="MAIN_CLASS_NAME" value="shop.Main" />
+      <module name="api" />
+      {method}
+    </configuration>
+    <configuration name="Migrate" type="ShConfigurationType">
+      <option name="SCRIPT_TEXT" value="./migrate.sh" />
+      <option name="EXECUTE_SCRIPT_FILE" value="false" />
+      <method v="2" />
+    </configuration>
+    <configuration name="All" type="CompoundRunConfigurationType">
+      <toRun name="Migrate" type="ShConfigurationType" />
+      <method v="2" />
+    </configuration>"#
+        )),
+    );
+    import_from(&root, &[])
+}
+
+#[test]
+fn before_launch_steps_are_imported_in_order() {
+    let r = with_method(
+        r#"<method v="2">
+        <option name="Gradle.BeforeRunTask" enabled="true" tasks="generate :api:classes" externalProjectPath="$PROJECT_DIR$/tools" vmOptions="" scriptParameters="--offline -Pname=&quot;a b&quot;" />
+        <option name="Maven.BeforeRunTask" enabled="true" file="$PROJECT_DIR$/pom.xml" goal="clean install -s $PROJECT_DIR$/settings.xml" />
+        <option name="Maven.BeforeRunTask" enabled="true" file="$PROJECT_DIR$/api/pom-ci.xml" goal="verify" />
+        <option name="RunConfigurationTask" enabled="true" run_configuration_name="Migrate" run_configuration_type="ShConfigurationType" />
+        <option name="MakeProject" enabled="true" />
+        <option name="Make" enabled="true" />
+      </method>"#,
+    );
+    let app = get(&r, "App");
+    assert_eq!(
+        app.extras.before_launch,
+        [
+            step("gradle", "generate :api:classes --offline '-Pname=a b'", Some("tools")),
+            step("maven", "clean install -s settings.xml", Some(".")),
+            step("maven", "verify -f pom-ci.xml", Some("api")),
+            step("run", &get(&r, "Migrate").id, None),
+            step("build", "", None),
+        ]
+    );
+    assert!(!app.extras.local);
+    // The launch itself does the last one.
+    assert_eq!(app.extras.build_policy, None);
+    assert!(ignored(&r, "App").is_empty());
+}
+
+#[test]
+fn the_build_of_a_java_application_follows_its_make_step() {
+    let migrate = r#"<option name="RunConfigurationTask" enabled="true" run_configuration_name="Migrate" />"#;
+    let gone = r#"<option name="RunConfigurationTask" enabled="true" run_configuration_name="Gone" />"#;
+    let make = r#"<option name="Make" enabled="true" />"#;
+    let off = r#"<option name="Make" enabled="false" />"#;
+    let lenient = r#"<option name="MakeNoErrorCheck" enabled="true" />"#;
+    let no_build = Some(BuildPolicy::NoBuild);
+    for (method, policy, steps) in [
+        (String::new(), None, &[][..]),
+        (r#"<method v="2" />"#.to_owned(), no_build, &[]),
+        (format!(r#"<method v="2">{migrate}</method>"#), no_build, &["run"]),
+        (format!(r#"<method v="2">{off}</method>"#), no_build, &[]),
+        (format!(r#"<method v="2">{make}</method>"#), None, &[]),
+        (format!(r#"<method v="2">{lenient}</method>"#), Some(BuildPolicy::MakeAndContinueOnErrors), &[]),
+        // The script may need the classes: they are built before it as well.
+        (format!(r#"<method v="2">{make}{migrate}</method>"#), None, &["build", "run"]),
+        // Another build before the script would stop the launch on errors.
+        (format!(r#"<method v="2">{lenient}{migrate}</method>"#), Some(BuildPolicy::MakeAndContinueOnErrors), &["run"]),
+        // The one that is switched off says nothing about the other.
+        (format!(r#"<method v="2">{lenient}{off}</method>"#), Some(BuildPolicy::MakeAndContinueOnErrors), &[]),
+        (format!(r#"<method v="2">{off}{make}</method>"#), None, &[]),
+        // Before version 2, a default step that isn't listed still runs.
+        ("<method />".to_owned(), None, &[]),
+        (r#"<method><option name="MakeNoErrorCheck" enabled="false" /></method>"#.to_owned(), None, &[]),
+        // The step that needed the classes earlier isn't there.
+        (format!(r#"<method v="2">{make}{gone}</method>"#), None, &[]),
+        (format!("<method>{migrate}</method>"), None, &["run"]),
+        (format!("<method>{off}</method>"), no_build, &[]),
+    ] {
+        let r = with_method(&method);
+        let app = get(&r, "App");
+        assert_eq!(app.extras.build_policy, policy, "{method}");
+        let kinds: Vec<_> = app.extras.before_launch.iter().map(|t| t.kind.as_str()).collect();
+        assert_eq!(kinds, steps, "{method}");
+        let reordered = policy == Some(BuildPolicy::MakeAndContinueOnErrors) && !steps.is_empty();
+        assert_eq!(!ignored(&r, "App").is_empty(), reordered || method.contains("Gone"), "{method}");
+    }
+}
+
+#[test]
+fn before_launch_steps_without_an_equivalent_are_named() {
+    let r = with_method(
+        r#"<method v="2">
+        <option name="ToolBeforeRunTask" enabled="true" actionId="Tool_External Tools_lint" />
+        <option name="BuildArtifacts" enabled="false" />
+        <option name="RunConfigurationTask" enabled="true" run_configuration_name="Gone" />
+        <option name="RunConfigurationTask" enabled="true" run_configuration_name="All" />
+        <option name="Maven.BeforeRunTask" enabled="true" file="$OTHER_DIR$/pom.xml" goal="install" />
+        <option name="Maven.BeforeRunTask" enabled="true" file="$USER_HOME$/other/pom.xml" goal="install" />
+        <option name="Gradle.BeforeRunTask" enabled="true" tasks="build" externalProjectPath="$PROJECT_DIR$" vmOptions="-Xmx2g" />
+        <option name="Gradle.BeforeRunTask" enabled="true" tasks="publish" externalProjectPath="$PROJECT_DIR$" scriptParameters="-Prepo=$OTHER_DIR$ --dry-run" />
+        <option name="Gradle.BeforeRunTask" enabled="true" tasks="" externalProjectPath="$PROJECT_DIR$" />
+      </method>"#,
+    );
+    // The configuration itself is imported, whatever its steps use.
+    assert!(get(&r, "App").extras.before_launch.is_empty());
+    // The home folder was in a step that is gone.
+    assert!(!get(&r, "App").extras.local);
+    assert_eq!(
+        ignored(&r, "App"),
+        [
+            "before launch ('All')",
+            "before launch ('Gone')",
+            "before launch (Gradle.BeforeRunTask)",
+            "before launch (Maven.BeforeRunTask)",
+            "before launch (ToolBeforeRunTask)",
+        ]
+    );
+}
+
+#[test]
+fn an_npm_script_before_launch_is_a_command_in_the_same_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    write(&root, "package.json", r#"{"scripts":{"build":"tsc","start":"node ."}}"#);
+    write(&root, "web/package.json", r#"{"scripts":{"build":"vite build"}}"#);
+    let npm = |package: &str, arguments: &str, envs: &str| {
+        format!(
+            r#"<option name="NpmBeforeRunTask" enabled="true">
+          <package-json value="$PROJECT_DIR$/{package}" />
+          <command value="run" />
+          <scripts><script value="build" /></scripts>
+          <arguments value="{arguments}" />
+          <node-interpreter value="project" />
+          <envs>{envs}</envs>
+        </option>"#
+        )
+    };
+    let config = |name: &str, step: &str| {
+        run_file(
+            name,
+            &format!(
+                r#"<configuration name="NAME" type="js.build_tools.npm" factoryName="npm">
+      <package-json value="$PROJECT_DIR$/package.json" />
+      <command value="run" />
+      <scripts><script value="start" /></scripts>
+      <node-interpreter value="project" />
+      <envs />
+      <method v="2">{step}</method>
+    </configuration>"#
+            ),
+        )
+    };
+    write(&root, ".run/a.run.xml", &config("Same", &npm("package.json", "--mode ci", "")));
+    write(&root, ".run/b.run.xml", &config("Folder", &npm("web/package.json", "", "")));
+    write(&root, ".run/c.run.xml", &config("Variables", &npm("package.json", "", r#"<env name="CI" value="1" />"#)));
+    write(&root, ".run/d.run.xml", &config("Plain", ""));
+    // Each shell quotes in its own way.
+    write(&root, ".run/g.run.xml", &config("Path", &npm("package.json", "--config $PROJECT_DIR$/ci.json", "")));
+    write(&root, ".run/e.run.xml", &config("Pipe", &npm("package.json", "--grep=unit|api", "")));
+
+    let r = import_from(&root, &[]);
+    assert_eq!(ignored(&r, "Folder"), ["before launch (NpmBeforeRunTask)"]);
+    assert_eq!(ignored(&r, "Variables"), ["before launch (NpmBeforeRunTask)"]);
+    assert_eq!(ignored(&r, "Pipe"), ["before launch (NpmBeforeRunTask)"]);
+    assert_eq!(ignored(&r, "Path"), ["before launch (NpmBeforeRunTask)"]);
+
+    let mut start = get(&r, "Plain").clone();
+    start.name = "start".into();
+    // The detected `start` runs the same command, but not the step before it.
+    let r = import_from(&root, &[start]);
+    assert!(matches!(reason(&r, "Plain"), SkipReason::SameAs { .. }));
+    let same = get(&r, "Same");
+    assert_eq!(same.extras.before_launch, [step("command", "npm run build --mode ci", None)]);
+    // Only a Java application builds itself.
+    assert_eq!(same.extras.build_policy, None);
+}
+
+#[test]
+fn a_step_starts_the_configuration_of_its_type_and_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    let script = |name: &str, text: &str, method: &str| {
+        run_file(
+            name,
+            &format!(
+                r#"<configuration name="NAME" type="ShConfigurationType">
+      <option name="SCRIPT_TEXT" value="{text}" />
+      <option name="EXECUTE_SCRIPT_FILE" value="false" />
+      <method v="2">{method}</method>
+    </configuration>"#
+            ),
+        )
+    };
+    let run = |name: &str, ty: &str| {
+        format!(
+            r#"<option name="RunConfigurationTask" enabled="true" run_configuration_name="{name}" run_configuration_type="{ty}" />"#
+        )
+    };
+    let sh = "ShConfigurationType";
+    // An npm configuration named "web" lost its name to this one: it must not start itself.
+    write(&root, ".run/a.run.xml", &script("web", "./web.sh", &run("web", "js.build_tools.npm")));
+    write(&root, ".run/b.run.xml", &script("build", "./build.sh", ""));
+    write(&root, ".run/c.run.xml", &script("api", "./api.sh", &run("build", sh)));
+    write(&root, "other/.run/a.run.xml", &script("build", "./other.sh", ""));
+    write(&root, "other/.run/b.run.xml", &script("other", "./serve.sh", &run("build", sh)));
+    // "home" stays on this machine, and so does what starts it, at any distance.
+    write(&root, ".run/d.run.xml", &script("second", "./2.sh", &run("first", sh)));
+    write(&root, ".run/e.run.xml", &script("first", "./1.sh", &run("home", sh)));
+    write(&root, ".run/f.run.xml", &script("home", "$USER_HOME$/db.sh", ""));
+    let all =
+        r#"<configuration name="NAME" type="CompoundRunConfigurationType"><toRun name="first" /></configuration>"#;
+    write(&root, ".run/g.run.xml", &run_file("all", all));
+
+    let r = import_from(&root, &[]);
+    assert_eq!(ignored(&r, "web"), ["before launch ('web')"]);
+    assert_eq!(get(&r, "api").extras.before_launch, [step("run", &get(&r, "build").id, None)]);
+    assert_eq!(ignored(&r, "other"), ["before launch ('build')"]);
+    assert_eq!(get(&r, "second").extras.before_launch, [step("run", &get(&r, "first").id, None)]);
+    let local = |name: &str| get(&r, name).extras.local;
+    assert!(local("home") && local("first") && local("second") && local("all"));
+    assert!(!local("api") && !local("web"));
+
+    // The project's own "build" is something else than the script of that name.
+    let mut build = get(&r, "build").clone();
+    assert_eq!(ignored(&import_from(&root, &[build.clone()]), "api"), <[String; 0]>::default());
+    build.kind = "npm".into();
+    assert_eq!(ignored(&import_from(&root, &[build]), "api"), ["before launch ('build')"]);
+}
+
+#[test]
+fn paths_in_build_steps_are_relative_to_where_the_tool_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap().join("my shop");
+    write(&root, "settings.gradle.kts", "include(\"api\")");
+    let import_step = |step: &str| {
+        let config = format!(
+            r#"<configuration name="NAME" type="Application" factoryName="Application">
+      <option name="MAIN_CLASS_NAME" value="shop.Main" />
+      <method v="2">{step}</method>
+    </configuration>"#
+        );
+        write(&root, ".run/App.run.xml", &run_file("App", &config));
+        get(&import_from(&root, &[]), "App").extras.clone()
+    };
+
+    // Gradle runs a subproject's task in the folder of the build.
+    let app = import_step(
+        r#"<option name="Gradle.BeforeRunTask" enabled="true" tasks="test --tests 'shop.Money'" externalProjectPath="$PROJECT_DIR$/api" scriptParameters="-I $PROJECT_DIR$/init.gradle" />"#,
+    );
+    assert_eq!(app.before_launch, [step("gradle", "test --tests shop.Money -I init.gradle", Some("api"))]);
+    assert!(!app.local);
+
+    // A path inside a word stays this machine's.
+    let app = import_step(
+        r#"<option name="Maven.BeforeRunTask" enabled="true" file="$PROJECT_DIR$/pom.xml" goal="verify -Dconfig=$PROJECT_DIR$/ci.xml" />"#,
+    );
+    let goal = format!("verify '-Dconfig={}/ci.xml'", root.to_string_lossy());
+    assert_eq!(app.before_launch, [step("maven", &goal, Some("."))]);
+    assert!(app.local);
 }

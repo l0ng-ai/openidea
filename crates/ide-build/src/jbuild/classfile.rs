@@ -426,6 +426,197 @@ pub fn constant_fields(data: &[u8]) -> Option<Vec<(String, ConstantValue)>> {
     )
 }
 
+/// A value of an annotation element, as the class file stores it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ElementValue {
+    String(String),
+    Integer(i64),
+    Float(f64),
+    Boolean(bool),
+    Char(char),
+    Enum { ty: String, name: String },
+    Class(String),
+    Annotation(AnnotationUse),
+    Array(Vec<ElementValue>),
+}
+
+/// An annotation applied in a class or member attribute.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnnotationUse {
+    /// Dot-separated type name (`org.springframework.web.bind.annotation.RequestMapping`).
+    pub ty: String,
+    pub values: Vec<(String, ElementValue)>,
+}
+
+/// One element (method) of an annotation declaration.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnnotationMember {
+    pub name: String,
+    /// Java type name (`java.lang.String[]`, `org.springframework...RequestMethod[]`).
+    pub ty: String,
+    pub default: Option<ElementValue>,
+    pub annotations: Vec<AnnotationUse>,
+}
+
+/// An annotation declaration (`@interface`) with its meta-annotations and elements.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnnotationDecl {
+    pub name: String,
+    pub annotations: Vec<AnnotationUse>,
+    pub members: Vec<AnnotationMember>,
+}
+
+const ACC_ANNOTATION: u16 = 0x2000;
+
+/// Java type name of a method descriptor's return type (`()[Ljava/lang/String;` → `java.lang.String[]`).
+fn method_return_type(desc: &str) -> String {
+    desc.rfind(')').map_or_else(|| descriptor_type(desc), |at| descriptor_type(&desc[at + 1..]))
+}
+
+/// Java type name of a field descriptor (`Ljava/lang/String;` → `java.lang.String`,
+/// `[Lfoo/Bar;` → `foo.Bar[]`).
+fn descriptor_type(desc: &str) -> String {
+    let mut rest = desc;
+    let mut dims = 0;
+    while let Some(after) = rest.strip_prefix('[') {
+        dims += 1;
+        rest = after;
+    }
+    let base = match rest {
+        "B" => "byte".to_owned(),
+        "C" => "char".to_owned(),
+        "D" => "double".to_owned(),
+        "F" => "float".to_owned(),
+        "I" => "int".to_owned(),
+        "J" => "long".to_owned(),
+        "S" => "short".to_owned(),
+        "Z" => "boolean".to_owned(),
+        "V" => "void".to_owned(),
+        other => other.strip_prefix('L').and_then(|s| s.strip_suffix(';')).unwrap_or(other).replace('/', "."),
+    };
+    format!("{base}{}", "[]".repeat(dims))
+}
+
+/// The value of a constant-pool numeric entry, decoded by the element value tag.
+fn numeric_value(pool: &Pool, index: u16, tag: u8) -> Option<ElementValue> {
+    let bytes = pool.constant(index)?;
+    let i32v = || -> Option<i64> { Some(i64::from(i32::from_be_bytes(bytes.as_slice().try_into().ok()?))) };
+    let i64v = || -> Option<i64> { Some(i64::from_be_bytes(bytes.as_slice().try_into().ok()?)) };
+    let f32v = || -> Option<f64> { Some(f64::from(f32::from_be_bytes(bytes.as_slice().try_into().ok()?))) };
+    let f64v = || -> Option<f64> { Some(f64::from_be_bytes(bytes.as_slice().try_into().ok()?)) };
+    Some(match tag {
+        b'B' | b'I' | b'S' => ElementValue::Integer(i32v()?),
+        b'J' => ElementValue::Integer(i64v()?),
+        b'F' => ElementValue::Float(f32v()?),
+        b'D' => ElementValue::Float(f64v()?),
+        b'Z' => ElementValue::Boolean(i32v()? != 0),
+        b'C' => ElementValue::Char(char::from_u32(u32::try_from(i32v()?).ok()?)?),
+        _ => return None,
+    })
+}
+
+fn read_element_value(r: &mut Bytes, pool: &Pool) -> Option<ElementValue> {
+    let tag = r.u1()?;
+    match tag {
+        b'B' | b'C' | b'D' | b'F' | b'I' | b'J' | b'S' | b'Z' => numeric_value(pool, r.u2()?, tag),
+        b's' => Some(ElementValue::String(pool.utf8(r.u2()?)?.to_owned())),
+        b'e' => {
+            let ty = descriptor_type(pool.utf8(r.u2()?)?);
+            let name = pool.utf8(r.u2()?)?.to_owned();
+            Some(ElementValue::Enum { ty, name })
+        }
+        b'c' => Some(ElementValue::Class(descriptor_type(pool.utf8(r.u2()?)?))),
+        b'@' => Some(ElementValue::Annotation(read_annotation_use(r, pool)?)),
+        b'[' => {
+            let count = r.u2()? as usize;
+            let mut items = Vec::with_capacity(count.min(1024));
+            for _ in 0..count {
+                items.push(read_element_value(r, pool)?);
+            }
+            Some(ElementValue::Array(items))
+        }
+        _ => None,
+    }
+}
+
+fn read_annotation_use(r: &mut Bytes, pool: &Pool) -> Option<AnnotationUse> {
+    let ty = descriptor_type(pool.utf8(r.u2()?)?);
+    let count = r.u2()? as usize;
+    let mut values = Vec::with_capacity(count.min(256));
+    for _ in 0..count {
+        let name = pool.utf8(r.u2()?)?.to_owned();
+        values.push((name, read_element_value(r, pool)?));
+    }
+    Some(AnnotationUse { ty, values })
+}
+
+fn read_annotations(body: &[u8], pool: &Pool) -> Option<Vec<AnnotationUse>> {
+    let mut r = Bytes { data: body, pos: 0 };
+    let count = r.u2()? as usize;
+    let mut out = Vec::with_capacity(count.min(256));
+    for _ in 0..count {
+        out.push(read_annotation_use(&mut r, pool)?);
+    }
+    Some(out)
+}
+
+/// The declaration of annotation class `data`, or `None` when it isn't an annotation
+/// class (or not a well-formed class file).
+pub fn annotation_decl(data: &[u8]) -> Option<AnnotationDecl> {
+    let mut r = Bytes { data, pos: 0 };
+    let pool = read_pool(&mut r)?;
+    let access = r.u2()?;
+    if access & ACC_ANNOTATION == 0 {
+        return None;
+    }
+    let name = pool.class(r.u2()?)?.replace('/', ".");
+    r.u2()?; // super_class
+    for _ in 0..r.u2()? {
+        r.u2()?; // interfaces
+    }
+    let mut refs = BTreeSet::new();
+    let _fields = members(&mut r, &pool, &mut refs)?;
+    let method_count = r.u2()? as usize;
+    let mut members_out = Vec::with_capacity(method_count.min(256));
+    for _ in 0..method_count {
+        let _access = r.u2()?;
+        let member_name = pool.utf8(r.u2()?)?.to_owned();
+        let descriptor = pool.utf8(r.u2()?)?.to_owned();
+        let mut annotations = Vec::new();
+        let mut default = None;
+        for _ in 0..r.u2()? {
+            let attr = pool.utf8(r.u2()?)?.to_owned();
+            let len = r.u4()? as usize;
+            let body = r.take(len)?;
+            match attr.as_str() {
+                "RuntimeVisibleAnnotations" | "RuntimeInvisibleAnnotations" => {
+                    annotations = read_annotations(body, &pool)?;
+                }
+                "AnnotationDefault" => {
+                    default = Some(read_element_value(&mut Bytes { data: body, pos: 0 }, &pool)?);
+                }
+                _ => {}
+            }
+        }
+        members_out.push(AnnotationMember {
+            name: member_name,
+            ty: method_return_type(&descriptor),
+            default,
+            annotations,
+        });
+    }
+    let mut annotations = Vec::new();
+    for _ in 0..r.u2()? {
+        let attr = pool.utf8(r.u2()?)?.to_owned();
+        let len = r.u4()? as usize;
+        let body = r.take(len)?;
+        if attr == "RuntimeVisibleAnnotations" || attr == "RuntimeInvisibleAnnotations" {
+            annotations = read_annotations(body, &pool)?;
+        }
+    }
+    Some(AnnotationDecl { name, annotations, members: members_out })
+}
+
 /// Parses a class file; `None` when it isn't a well-formed one.
 pub fn parse(data: &[u8]) -> Option<ClassFile> {
     let mut r = Bytes { data, pos: 0 };

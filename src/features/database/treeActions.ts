@@ -28,6 +28,7 @@ import {
   canDrop,
   canModifyTable,
   canRename,
+  hasComparableSchemas,
   quoteIdent,
   reference,
   runsSql,
@@ -44,10 +45,13 @@ import {
   detailsKey,
   disconnect,
   duplicateSource,
+  inGeneratedTable,
+  isGenerated,
   loadDetails,
   loadSchemas,
   loadServerObjects,
   loadSources,
+  loadTableElements,
   loadTables,
   consoleFiles,
   consoleSource,
@@ -77,6 +81,7 @@ import {
   withConnection,
   removeSources,
   type DbViewOption,
+  type SchemaSide,
 } from "./store";
 import { revealColumnWhenOpen, tableInput, type TableRef } from "./tableInput";
 import { DIAGRAM_TABLE_LIMIT, diagramInput, type DiagramData, type DiagramTable } from "./erDiagram";
@@ -85,6 +90,7 @@ import type { ContextKeys } from "@/platform/context";
 import { tx, txTemplate } from "@/platform/i18n";
 import { chooseItem, pickItems } from "@/workbench/inputDialogs";
 import { loadQueryFiles } from "./queryFiles";
+import { canListKind } from "./viewOptions";
 import { databaseRequest, projectRequest } from "./requests";
 import { activeCellGrid, type CopyReferenceTarget } from "./cellActions";
 
@@ -191,6 +197,32 @@ function sourcesFrom(arg: unknown): Extract<DbNode, { kind: "source" }>[] {
     seen.add(id);
     return [node];
   });
+}
+
+/** Where a comparison starts for `n`: the schema stays empty on a data source, which can have several. */
+function schemaSide(n: DbNode): SchemaSide | null {
+  const id = nodeTarget(n);
+  return id ? { id, schema: nodeSchema(n) ?? (driverOf(id) === "sqlite" ? "main" : "") } : null;
+}
+
+/** The schemas Compare Structure starts with: of two selected rows, the one selected last is the target. */
+function comparedSides(arg: unknown): { source: SchemaSide | null; target: SchemaSide | null } {
+  const nodes = nodesFrom(arg);
+  const { selectedNode } = useDatabase.getState();
+  // A row that was just deselected is still the tree's lead node, but not one of `nodes`.
+  const lead =
+    nodes.length > 2 && isNode(arg) ? arg : (nodes.find((n) => n.key === selectedNode?.key) ?? nodes.at(-1) ?? null);
+  const last = lead && schemaSide(lead);
+  const other = nodes.length === 2 ? nodes.find((n) => n.key !== lead?.key) : undefined;
+  const first = other ? schemaSide(other) : null;
+  if (!first || !last || (first.id === last.id && first.schema === last.schema)) return { source: last, target: null };
+  return { source: first, target: last };
+}
+
+/** Whether Compare Structure can read the data sources it would start with. */
+export function canCompareStructure(arg?: unknown): boolean {
+  const { source, target } = comparedSides(arg);
+  return [source, target].every((side) => !side || hasComparableSchemas(driverOf(side.id)));
 }
 
 /** A node a SQL script may run on: a data source, database, schema or table folder. */
@@ -533,6 +565,7 @@ function refreshNode(n: DbNode | null) {
   if (n.kind === "queryFiles" || n.kind === "queryFile") return void loadQueryFiles(splitTarget(id).id);
   if (n.kind === "serverObjects" || n.kind === "serverFolder" || n.kind === "serverObject")
     return void loadServerObjects(id);
+  if (n.kind === "elementFolder" || ("underSchema" in n && n.underSchema)) return void loadTableElements(id, n.schema);
   if (n.kind === "schema" || n.kind === "folder" || n.kind === "prefixGroup") void loadTables(id, n.schema, n.catalog);
   else if (tableOf(n)) {
     const t = tableOf(n)!;
@@ -546,7 +579,6 @@ const SQL_ACTIONS = new Set([
   "db.quickDoc",
   "db.truncate",
   "db.newTable",
-  "db.compareSchemas",
   "db.importData",
   "db.ddlToClipboard",
   "db.ddlToConsole",
@@ -575,10 +607,15 @@ const KIND_LABELS: Record<ObjectKind, string> = {
   database: "Database Objects",
 };
 
-/** The kinds of objects the tree lists. The menu stays open while they are picked. */
-function filterMenu(hidden: readonly ObjectKind[]): MenuItem[] {
+/**
+ * The kinds of objects the tree lists: those the data sources can have, and the hidden ones, so
+ * that each can be shown again. The menu stays open while they are picked.
+ */
+function filterMenu(sources: readonly DataSource[], hidden: readonly ObjectKind[]): MenuItem[] {
+  const listed = (kind: ObjectKind) =>
+    !sources.length || hidden.includes(kind) || sources.some((s) => canListKind(s.driver ?? "sqlite", kind));
   return [
-    ...OBJECT_KINDS.map((kind): MenuItem => {
+    ...OBJECT_KINDS.filter(listed).map((kind): MenuItem => {
       const checked = !hidden.includes(kind);
       return {
         label: KIND_LABELS[kind],
@@ -595,10 +632,13 @@ function filterMenu(hidden: readonly ObjectKind[]): MenuItem[] {
 /** IDEA's View Options of the Database view: the menu of the toolbar's eye button. */
 export function useViewOptionsMenu(): MenuItem[] {
   const hidden = useDatabase((s) => s.hiddenKinds);
+  const sources = useDatabase((s) => s.sources);
+  // Only Oracle says which tables it made itself.
+  const oracle = sources.some((source) => source.driver === "oracle");
   const option = (id: DbViewOption, label?: string): MenuItem => ({ kind: "action", action: `db.${id}`, label });
   return [
     // The check mark says that something is filtered out.
-    { label: "Filter", icon: "filter", checked: hidden.length > 0 || undefined, submenu: filterMenu(hidden) },
+    { label: "Filter", icon: "filter", checked: hidden.length > 0 || undefined, submenu: filterMenu(sources, hidden) },
     { kind: "separator" },
     { kind: "header", label: "View in Groups" },
     option("groupNamespaces", "Databases and Schemas"),
@@ -608,6 +648,7 @@ export function useViewOptionsMenu(): MenuItem[] {
     option("groupByPrefix", "Schema Objects by Prefix"),
     { kind: "separator" },
     option("separateProceduresAndFunctions"),
+    option("elementsUnderSchema"),
     option("naturalOrder", "Use Natural Order When Sorting"),
     option("sortSources", "Sort Folders and Data Sources"),
     { kind: "separator" },
@@ -615,6 +656,7 @@ export function useViewOptionsMenu(): MenuItem[] {
     option("showAllNamespaces", "All Namespaces"),
     option("showEmptyGroups", "Empty Groups"),
     option("showSingleLevels", "Single-Object Levels"),
+    ...(oracle ? [option("showGenerated", "Generated Objects")] : []),
     option("showVirtualObjects", "Virtual Objects"),
     option("showQueryFiles", "Query Files"),
     { kind: "separator" },
@@ -773,7 +815,8 @@ export function registerDatabaseTreeActions(): () => void {
         if (n.kind === "database" && !n.current && !source?.readOnly && createsDatabases(source))
           return openDialog({ kind: "renameDatabase", id: splitTarget(n.id).id, database: n.name });
         const o = objectOf(n);
-        if (id && o && canRename(driverOf(id), o, source?.user)) openDialog({ kind: "rename", id, object: o });
+        if (id && o && !isGenerated(n) && canRename(driverOf(id), o, source?.user))
+          openDialog({ kind: "rename", id, object: o });
       },
     }),
     tree({
@@ -806,6 +849,7 @@ export function registerDatabaseTreeActions(): () => void {
         const id = nodeTarget(n);
         if (n.kind === "source") return void removeSources([n.source]);
         if (n.kind === "database" || n.kind === "table") return; // A deselected lead is not a drop target.
+        if (isGenerated(n)) return;
         const o = objectOf(n);
         if (id && o && canDrop(driverOf(id), o) && !sourceById(id)?.readOnly)
           openDialog({ kind: "drop", id, objects: [o] });
@@ -829,7 +873,7 @@ export function registerDatabaseTreeActions(): () => void {
       run: ({ arg }) => {
         const n = nodeFrom(arg);
         const t = n && tableOf(n);
-        if (!t || t.view || !canModifyTable(driverOf(t.id))) return;
+        if (!t || t.view || !canModifyTable(driverOf(t.id)) || inGeneratedTable(n)) return;
         openDialog({
           kind: "modifyTable",
           id: t.id,
@@ -881,16 +925,8 @@ export function registerDatabaseTreeActions(): () => void {
       description: "Compare the tables of two schemas and write the migration SQL from one to the other",
       icon: "diff-side-by-side",
       keywords: ["schema compare", "diff", "migration", "compare schemas", "structure"],
-      run: ({ arg }) => {
-        const n = nodeFrom(arg);
-        const id = n && nodeTarget(n);
-        const schema = n && "schema" in n && typeof n.schema === "string" ? n.schema : null;
-        if (id && driverOf(id) === "jdbc") return;
-        openDialog({
-          kind: "compareSchemas",
-          source: id ? { id, schema: schema ?? (driverOf(id) === "sqlite" ? "main" : "") } : null,
-        });
-      },
+      enabled: ({ arg }) => canCompareStructure(arg),
+      run: ({ arg }) => openDialog({ kind: "compareSchemas", ...comparedSides(arg) }),
     }),
     tree({
       id: "db.newColumn",
@@ -900,7 +936,7 @@ export function registerDatabaseTreeActions(): () => void {
       run: ({ arg }) => {
         const n = nodeFrom(arg);
         const t = n && tableOf(n);
-        if (t && !t.view && canModifyTable(driverOf(t.id)))
+        if (t && !t.view && canModifyTable(driverOf(t.id)) && !inGeneratedTable(n))
           openDialog({ kind: "modifyTable", id: t.id, schema: t.schema, table: t.table, addColumn: true });
       },
     }),
@@ -1012,6 +1048,9 @@ export function registerDatabaseTreeActions(): () => void {
       title: "Duplicate",
       icon: "copy",
       keywords: ["copy data source"],
+      // Its shortcut is also Compare Structure's, which has it unless one data source is selected.
+      enabled: ({ arg }) =>
+        isNode(arg) || !canCompareStructure() || (nodesFrom(arg).length === 1 && nodeFrom(arg)?.kind === "source"),
       run: ({ arg }) => {
         const src = sourceOf(nodeFrom(arg));
         if (src?.id) void duplicateSource(src.id);
@@ -1167,11 +1206,13 @@ export function registerDatabaseTreeActions(): () => void {
     viewOption("groupObjectElements", "Group Object Elements"),
     viewOption("groupByPrefix", "Group Schema Objects by Prefix"),
     viewOption("separateProceduresAndFunctions", "Separate Procedures and Functions"),
+    viewOption("elementsUnderSchema", "Place Table Elements Under Schema"),
     viewOption("naturalOrder", "Sort Database Objects in Natural Order"),
     viewOption("sortSources", "Sort Data Source Folders and Data Sources"),
     viewOption("showAllNamespaces", "Show All Databases and Schemas"),
     viewOption("showEmptyGroups", "Show Empty Database Groups"),
     viewOption("showSingleLevels", "Show Single-Object Database Levels"),
+    viewOption("showGenerated", "Show Generated Oracle Tables"),
     viewOption("showVirtualObjects", "Show Virtual Foreign Keys"),
     viewOption("showQueryFiles", "Show Query Files"),
     viewOption("showTableComments", "Show Table Comments"),

@@ -41,17 +41,19 @@ import {
   appendConsole,
   clearConsole,
   evaluate,
+  isCut,
   isLive,
   isProcessStopping,
-  MAX_LINE_LENGTH,
   readsProgramInput,
   sendProgramInput,
   useDebug,
   type ConsoleLine,
   type DebugSession,
 } from "../state";
+import { findResultJson } from "../consoleJson";
 import { pushHistory, readHistory, setConsoleHistoryBrowser } from "./expressionHistory";
 import { useExpressionCompletion } from "./ExpressionCompletion";
+import { findConsoleJson, wholeLine } from "@/features/run/consoleJson";
 import { findOutputLinks } from "@/features/run/links";
 import { debugConsoleUrl, openTarget, openUrl, runDirectory } from "@/features/run/navigate";
 import { containerTarget } from "@/features/run/remote";
@@ -65,8 +67,6 @@ import { textColumns, WidestColumns } from "@/platform/consoleColumns";
 const EMPTY_LINE: ConsoleLine = { id: -1, category: "", text: "", spans: [] };
 const EMPTY_FIND: FindResult = { matches: [], overflow: false, invalid: false };
 const NO_LINES: readonly ConsoleLine[] = [];
-/** A full row without a line break was cut at MAX_LINE_LENGTH: the next row continues its line. */
-const cut = (line: ConsoleLine) => line.text.length >= MAX_LINE_LENGTH && !line.text.endsWith("\n");
 /** `line` without its line break, so a button can follow its text on the same row. */
 function withoutLineBreak(line: ConsoleLine): ConsoleLine {
   if (!line.text.endsWith("\n")) return line;
@@ -219,7 +219,10 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
   const columns = useMemo(() => widest.measure(lines ?? []), [widest, lines]);
   // IDEA's command line folding: a long launch command line shows as its program and ` ...`.
   const [foldTracker] = useState(() => new CommandLineFoldTracker<ConsoleLine>());
-  const commandFolds = useMemo(() => foldTracker.foldsFor(lines ?? NO_LINES, printedByIde, cut), [foldTracker, lines]);
+  const commandFolds = useMemo(
+    () => foldTracker.foldsFor(lines ?? NO_LINES, printedByIde, isCut),
+    [foldTracker, lines],
+  );
   const [expandedCommands, setExpandedCommands] = useState<ReadonlySet<number>>(() => new Set());
   const collapsed = useMemo(() => {
     const starts = new Set<number>();
@@ -346,7 +349,7 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
 
   // Find (⌘F): search the whole buffer, not just the rendered rows, from the line the search started at.
   // Streamed output is searched only from the last line on.
-  const [appendedFind] = useState(() => new AppendedFind(cut));
+  const [appendedFind] = useState(() => new AppendedFind(isCut));
   const found = useMemo(
     () => (findOpen ? appendedFind.find(lines ?? NO_LINES, query, findOptions, findAnchor.current) : EMPTY_FIND),
     [appendedFind, findOpen, lines, query, findOptions],
@@ -354,7 +357,7 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
   const activeIndex = found.matches.length ? Math.min(Math.max(activeMatchIndex, 0), found.matches.length - 1) : -1;
   const current = activeIndex >= 0 ? found.matches[activeIndex] : undefined;
   const marksByLine = useMemo(
-    () => marksByRow(found.matches, activeIndex, lines ?? [], cut),
+    () => marksByRow(found.matches, activeIndex, lines ?? [], isCut),
     [found, activeIndex, lines],
   );
 
@@ -590,9 +593,21 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
     }
   };
 
+  const lineJson = (line: ConsoleLine) => {
+    if (line.category === "system") return null;
+    const text = wholeLine(lines ?? NO_LINES, line, (l) => !!l.continues || isCut(l)) ?? "";
+    if (line.category === "result") return findResultJson(text);
+    // WebKit selects the word under the pointer before the menu opens: without JSON in it, take the line.
+    const selection = selectedText();
+    return (line.text.includes(selection) && findConsoleJson(selection)) || findConsoleJson(text);
+  };
+
   const onContextMenu = (e: MouseEvent) => {
     e.preventDefault();
     const selection = selectedOutput();
+    const row = (e.target as Element).closest?.("[data-index]")?.getAttribute("data-index");
+    const clicked = row == null ? undefined : lines?.[lineAt(Number(row))];
+    const json = clicked && lineJson(clicked);
     showContextMenu(e, [
       {
         label: "Copy",
@@ -604,6 +619,15 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
       { label: "Select All", shortcut: formatBinding(hostBinding("Meta+A")), run: selectAll },
       { label: "Copy All", run: () => void copyText(bufferText(), scroller.current?.ownerDocument) },
       { label: "Find…", icon: "search", shortcut: formatBinding(hostBinding("Meta+F")), run: openFind },
+      ...(json
+        ? [
+            {
+              label: "Show as JSON",
+              icon: "file-json",
+              run: () => void executeAction("viewer.showJson", { json: json.json, name: json.prefix }),
+            },
+          ]
+        : []),
       { kind: "separator" },
       {
         label: "Clear All",

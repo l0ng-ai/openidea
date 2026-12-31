@@ -96,13 +96,84 @@ describe("sections with the same pattern", () => {
   it.each([
     ["case", "[*.ts]\n[*.TS]"],
     ["fewer alternatives", "[*.{js,ts}]\n[*.{js}]"],
-    ["a space in the pattern", "[*.{js,ts}]\n[*.{js, ts}]"],
+    ["a space in a name", "[a b.ts]\n[ab.ts]"],
     ["escaped braces", "[\\{b,a}]\n[\\{a,b}]"],
     ["a character class", "[[{b,-a}]]\n[[{-a,b}]]"],
     ["headers the IDE can't read", "[*.ts\n[*.ts\n[*.py] # a\n[*.py] # a\n[\n["],
     ["a commented-out header", "[*.ts]\n# [*.ts]"],
   ])("tells apart patterns that differ: %s", (_, text) => {
     expect(problems(text)).toEqual([]);
+  });
+});
+
+describe("spaces in a pattern", () => {
+  const SPACES = "The spaces between the alternatives are read as part of the file names";
+
+  it.each(["[*.{js, ts}]", "[{ *.go,go.mod }]", "[{a,{b ,c}}/*.md]", "[{a,\tb}]", "[[ab]\\{{a\\ , b}]"])(
+    "around the alternatives of %s",
+    (header) => {
+      expect(problems(`[*]\n  ${header}  \nindent_size = 2`)).toEqual([`2: ${header} — ${SPACES}`]);
+    },
+  );
+
+  it.each([
+    ["inside a name", "[My File.txt]\n[{My File.txt,b}]"],
+    ["that are escaped", "[{a,\\ b}]"],
+    ["in a character class", "[{a,[, ]}]\n[{a,[!], ]b}]"],
+    ["in braces that are not a list", "[{ a }]\n[\\{a, b\\}]\n[a, b]"],
+    ["where an alternative is still being typed", "[*.{js, }]\n[{ ,js}]\n[{js, ,ts}]"],
+    ["in a pattern the IDE can't read", "[*.{js, ts]\n[{a, b}[c]\n[{a, b}\\]\n[{a, b}] # c\n[{a, b}\n[{a, b}}]"],
+    ["in a pattern with an empty character class", "[{a, b}[]]\n[{a,[!], b}]\n[{a, b}[^]]"],
+    ["around the pattern", "[ *.ts ]"],
+    ["in a comment or a value", "# [{a, b}]\n[*]\nx = [{a, b}]"],
+  ])("are fine %s", (_, text) => {
+    expect(problems(text)).toEqual([]);
+  });
+});
+
+describe("properties of other sections", () => {
+  const overridden = (name: string, line: number) =>
+    `${name} — '${name}' has no effect: the section with line ${line} sets it again for the same files`;
+  const redundant = (name: string, line: number) =>
+    `${name} — '${name}' already has this value for these files from line ${line}`;
+
+  it("reports a value that a later section for the same files or more overrides", () => {
+    expect(problems("[*.md]\nTrim = false\nx = 1\n[*]\ntrim = true")).toEqual([`2: ${overridden("Trim", 5)}`]);
+    expect(problems("[a.{js,ts}]\nx = 1\n[*.ts]\nx = 2\n[*.{ts,js}]\nx = 3\n[*]\nx = 3")).toEqual([
+      `2: ${overridden("x", 6)}`,
+      `4: ${overridden("x", 6)}`,
+      `6: ${overridden("x", 8)}`,
+    ]);
+  });
+
+  it("reports a value the same files have from an earlier section", () => {
+    expect(problems("[*]\nindent_size = 4\n[*.py]\nindent_size = 4\nx = 1")).toEqual([
+      `4: ${redundant("indent_size", 2)}`,
+    ]);
+    // The section for other files in between doesn't matter, nor does one with the same value.
+    expect(problems("[*]\nx = 4\n[*.md]\nx = 2\n[a.*]\nx = 4\n[*.py]\nx = 4")).toEqual([`8: ${redundant("x", 2)}`]);
+  });
+
+  it("reports the earlier one of two sections with the same files", () => {
+    expect(problems("[{*.js,*.ts}]\nx = 1\n[*.{js,ts}]\nx = 1")).toEqual([`2: ${overridden("x", 4)}`]);
+  });
+
+  it("compares the last value a section sets", () => {
+    expect(problems("[*]\nx = 1\nx = 2\n[*.py]\nx = 1").slice(1)).toEqual([]);
+    expect(problems("[*]\nx = 1\nx = 2\n[*.py]\nx = 2").slice(1)).toEqual([`5: ${redundant("x", 3)}`]);
+  });
+
+  it.each([
+    ["overrides some of the files", "[*]\nx = 1\n[*.md]\nx = 2"],
+    ["may have changed the value before", "[*]\nx = 1\n[a.*]\nx = 2\n[*.py]\nx = 1"],
+    ["unsets it in between", "[*]\nx = 1\n[*.py]\nx = unset\n[a.py]\nx = 1"],
+    ["has the property without a value yet", "[*.py]\nx = 1\n[*]\nx ="],
+    ["is the one being typed", "[*]\nx = 1\n[*.py]\nx ="],
+    ["has the value of the last of two lines", "[*]\nx = 1\n[*.py]\nx = 2\nx = 1"],
+    ["sets another property", "[*]\nx = 1\n[*.py]\ny = 1"],
+    ["is below a header the IDE can't read", "[*.py]\nx = 1\n[*] # all\nx = 1"],
+  ])("leaves a property alone when another section %s", (_, text) => {
+    expect(problems(text).filter((p) => !p.includes("is set again"))).toEqual([]);
   });
 });
 
@@ -247,8 +318,27 @@ describe("in the editor", () => {
     ["the IDE can't read a header", "[*.ts]\na = 1\n[*.py] # Python\nb = 1\n[*.ts]\nc = 1"],
   ])("does not merge sections when %s", (_, text) => {
     const view = mount(text);
-    expect(messages()).toHaveLength(2);
-    expect(contributedIntentions(view)).toEqual([]);
+    expect(messages().filter((m) => m.includes("the same file pattern"))).toHaveLength(2);
+    expect(contributedIntentions(view).map((i) => i.label)).not.toContain("Merge duplicate sections");
+  });
+
+  it("removes a property another section overrides or already sets", () => {
+    expect(fix("[*.md]\nx = |1\ny = 2\n[*]\nx = 3", "Remove property")).toBe("[*.md]\ny = 2\n[*]\nx = 3");
+    expect(fix("[*]\nx = 1\n[*.md]\n|x = 1", "Remove property")).toBe("[*]\nx = 1\n[*.md]");
+  });
+
+  it("removes the spaces between alternatives, and only those", () => {
+    expect(fix("root = true\n  |[{ My File.txt,\tb , {c, d}}/*.{js,  ts}]\na = 1", "Remove spaces")).toBe(
+      "root = true\n  [{My File.txt,b,{c,d}}/*.{js,ts}]\na = 1",
+    );
+  });
+
+  it("removes the spaces first when another section has the same pattern", () => {
+    const view = mount("[{a, b}]\nc = 1\n[{a, b}]\nd = 1");
+    expect(contributedQuickFixes(view, 0, 8).map((f) => f.label)).toEqual([
+      "Remove spaces",
+      "Merge duplicate sections",
+    ]);
   });
 
   it("offers the fix on the problem's range, not in a read-only file", () => {

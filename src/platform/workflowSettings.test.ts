@@ -116,6 +116,15 @@ describe("validateWorkflow", () => {
     expect(details("yes")).toBe(false);
   });
 
+  it("counts untracked files in the Project view unless switched off", () => {
+    const include = (includeUntrackedInProjectView: unknown) =>
+      validateWorkflow({ vcs: { git: { includeUntrackedInProjectView } } }).vcs.git.includeUntrackedInProjectView;
+    expect(DEFAULT_WORKFLOW.vcs.git.includeUntrackedInProjectView).toBe(true);
+    expect(include(undefined)).toBe(true);
+    expect(include(false)).toBe(false);
+    expect(include("off")).toBe(true);
+  });
+
   it("records the cherry-pick origin unless explicitly turned off", () => {
     const origin = (addCherryPickOrigin: unknown) =>
       validateWorkflow({ vcs: { git: { addCherryPickOrigin } } }).vcs.git.addCherryPickOrigin;

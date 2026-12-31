@@ -9,6 +9,7 @@ const ipc = vi.hoisted(() => {
     ok,
     runStop: vi.fn(() => ok(null)),
     runList: vi.fn(async () => []),
+    runConfigs: vi.fn(() => ok([])),
     debugStep: vi.fn(() => ok(null)),
     debugStepInstruction: vi.fn(() => ok(null)),
     debugResume: vi.fn(() => ok(null)),
@@ -209,6 +210,24 @@ beforeEach(() => {
 });
 
 describe("debugger actions (IDEA parity)", () => {
+  it("uses Run's filtered chooser for Debug without an explicit configuration", async () => {
+    const previous = useProject.getState();
+    const choose = vi.fn();
+    const off = registerActions([{ id: "run.chooseDebugConfig", title: "Debug…", run: choose }]);
+    useProject.setState({
+      project: { root: "/p" } as never,
+      settings: { run: { autoDetectConfigurations: false } } as never,
+    });
+    try {
+      await executeActionOrThrow("debug.startConfig");
+      expect(choose).toHaveBeenCalledOnce();
+      expect(ipc.runConfigs).not.toHaveBeenCalled();
+    } finally {
+      off();
+      useProject.setState(previous);
+    }
+  });
+
   it("registers stable ids with IDEA's macOS shortcuts", () => {
     const expected: Record<string, string[] | undefined> = {
       "debug.attachToProcess": ["Alt+Shift+F5"],

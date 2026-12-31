@@ -45,6 +45,7 @@ import { rememberSetting } from "./confirmations";
 import { displayPath } from "./compareData";
 import { openDialog } from "./dialogs";
 import { KIND_COLOR, baseName, dirName, stripSlash } from "./model";
+import { localHistoryPatch, type LocalHistoryChange } from "./localHistoryPatch";
 import { errorMessage, logConsole, runOp, saveAll } from "./ops";
 import { ChangeChecklist, FileChecklist, defaultChangeFiles, reportApply } from "./shelf";
 import {
@@ -73,7 +74,8 @@ export type PatchOrigin =
   | { kind: "commits"; commits: Commit[] }
   | { kind: "comparison"; file: ComparisonFile; to: string | null; swapped: boolean }
   | { kind: "logChanges"; changes: LogChange[]; commits: Commit[] }
-  | { kind: "shelf"; entry: ShelvedChangeList; path?: string };
+  | { kind: "shelf"; entry: ShelvedChangeList; path?: string }
+  | { kind: "localHistory"; change: LocalHistoryChange };
 
 /** File name IDEA suggests: the change list or commit subject, sanitised. */
 export function suggestedPatchName(origin: PatchOrigin, listName: string): string {
@@ -88,9 +90,11 @@ export function suggestedPatchName(origin: PatchOrigin, listName: string): strin
             : "0 commits"
       : origin.kind === "comparison"
         ? baseName(origin.file.path)
-        : origin.kind === "shelf"
-          ? origin.entry.name
-          : listName;
+        : origin.kind === "localHistory"
+          ? baseName(origin.change.path)
+          : origin.kind === "shelf"
+            ? origin.entry.name
+            : listName;
   const clean = base
     .replace(/[^\p{L}\p{N}._-]+/gu, "_")
     .replace(/^_+|_+$/g, "")
@@ -212,6 +216,34 @@ export function showCreatePatchForShelf(entry: ShelvedChangeList, path?: string)
   openDialog((close) => <CreatePatchDialog origin={{ kind: "shelf", entry, path }} onClose={close} />);
 }
 
+export function showCreatePatchForLocalHistory(change: LocalHistoryChange) {
+  openDialog((close) => <CreatePatchDialog origin={{ kind: "localHistory", change }} onClose={close} />);
+}
+
+/** The directory the paths of a Local History patch start from: the file's repository, else the project. */
+function localHistoryPatchBase(path: string): string {
+  const { root, roots } = useVcs.getState();
+  return repoOf(path, roots) ?? useProject.getState().project?.root ?? root ?? dirName(path);
+}
+
+/** Copy the change of a Local History revision as a patch directly, without the Create Patch dialog. */
+export async function copyLocalHistoryAsPatch(change: LocalHistoryChange) {
+  await runOp(
+    tx("Create patch"),
+    async () => {
+      await saveAll();
+      const patch = await localHistoryPatch(change, localHistoryPatchBase(change.path));
+      if (!patch) {
+        noPatchChanges();
+        return false;
+      }
+      await writeClipboardText(patch);
+      return true;
+    },
+    { success: (copied) => (copied ? "Patch copied to the clipboard" : ""), refresh: false },
+  );
+}
+
 async function browseSave(current: string): Promise<string | null> {
   try {
     return await chooseSavePath({ defaultPath: current, filters: [{ name: "Patch", extensions: ["patch", "diff"] }] });
@@ -277,7 +309,8 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
   const t = useTx();
   const baseId = useId();
   const encodingId = useId();
-  const root = useVcs((s) => s.root) ?? "";
+  const projectRoot = useProject((s) => s.project?.root);
+  const root = useVcs((s) => s.root) ?? projectRoot ?? "";
   const roots = useVcs((s) => s.roots);
   const [repo] = useState(() =>
     origin.kind === "comparison"
@@ -313,9 +346,11 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
   const defaultBase =
     origin.kind === "shelf"
       ? (origin.entry.repo ?? repo ?? root)
-      : selectedRoots.length
-        ? commonPatchBase(selectedRoots, root)
-        : (repo ?? root);
+      : origin.kind === "localHistory"
+        ? localHistoryPatchBase(origin.change.path)
+        : selectedRoots.length
+          ? commonPatchBase(selectedRoots, root)
+          : (repo ?? root);
   const base = baseInput ?? defaultBase;
   const disabled = pending || (origin.kind === "changes" && !selected.size) || !base.trim() || (toFile && !file.trim());
   const run = async () => {
@@ -323,7 +358,7 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
     setPending(true);
     setError("");
     const source: PatchSource | null =
-      origin.kind === "shelf" || origin.kind === "logChanges"
+      origin.kind === "shelf" || origin.kind === "logChanges" || origin.kind === "localHistory"
         ? null
         : origin.kind === "changes"
           ? localPatchSource(origin, selected, reverse)
@@ -351,7 +386,9 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
               )
             : origin.kind === "logChanges"
               ? await createLogChangesPatch(origin.changes, reverse, directory)
-              : await call(commands.vcsCreatePatch(origin.kind === "changes" ? null : repo, source!, directory));
+              : origin.kind === "localHistory"
+                ? await localHistoryPatch(origin.change, directory, reverse)
+                : await call(commands.vcsCreatePatch(origin.kind === "changes" ? null : repo, source!, directory));
         if (!patch) {
           noPatchChanges();
           return false;
@@ -399,6 +436,8 @@ function CreatePatchDialog({ origin, onClose }: { origin: PatchOrigin; onClose: 
         <div className={styles.section}>{origin.file.path}</div>
       ) : origin.kind === "shelf" ? (
         <div className={styles.section}>{origin.path ?? origin.entry.name}</div>
+      ) : origin.kind === "localHistory" ? (
+        <div className={styles.section}>{displayPath(origin.change.path)}</div>
       ) : (
         <div className={styles.section}>
           {origin.commits.length === 1

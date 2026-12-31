@@ -763,6 +763,11 @@ export const commands = {
 	features: CargoPackageFeature[],
 } | null, IdeError>(__TAURI_INVOKE("cargo_dependency_features", { doc, offset, request })),
 	clearCaches: () => typedError<ClearCachesResult, IdeError>(__TAURI_INVOKE("clear_caches")),
+	/**
+	 *  A number that changes whenever the clipboard does, without requesting its contents: an owner
+	 *  that does not answer blocks a read on macOS (#10098). None on Linux, which has no such number.
+	 */
+	clipboardChangeCount: () => typedError<number | null, IdeError>(__TAURI_INVOKE("clipboard_change_count")),
 	/**  Absolute paths on the clipboard, empty when it holds no file list. */
 	clipboardFileList: () => typedError<string[], IdeError>(__TAURI_INVOKE("clipboard_file_list")),
 	/**  Whether the clipboard holds files: cheap, for the Paste item's enabled state. */
@@ -832,6 +837,8 @@ export const commands = {
 	cucumberSources: () => typedError<StepSource[], IdeError>(__TAURI_INVOKE("cucumber_sources")),
 	/**  The Cucumber sources among `paths`, without walking the project. */
 	cucumberSourcesFor: (paths: string[]) => typedError<StepSource[], IdeError>(__TAURI_INVOKE("cucumber_sources_for", { paths })),
+	/**  Whether agents may query `source` though the IDE can't verify that its session is read-only. */
+	dbAgentQueries: (source: DataSource_Deserialize) => typedError<boolean, IdeError>(__TAURI_INVOKE("db_agent_queries", { source })),
 	dbApplyEdits: (id: string, schema: string, table: string, edits: DbRowEdit[]) => typedError<number | null, IdeError>(__TAURI_INVOKE("db_apply_edits", { id, schema, table, edits })),
 	dbApproveDucklakeSource: (source: DataSource_Deserialize) => typedError<null, IdeError>(__TAURI_INVOKE("db_approve_ducklake_source", { source })),
 	/**  Records the exact helper and destination reviewed in the local data-source dialog. */
@@ -858,6 +865,7 @@ export const commands = {
 	dbDropDatabase: (id: string, database: string, statement: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_drop_database", { id, database, statement })),
 	/**  What made the dump at `path` and whether it creates its own database (from its first bytes). */
 	dbDumpInfo: (path: string) => typedError<DbDumpInfo, IdeError>(__TAURI_INVOKE("db_dump_info", { path })),
+	dbEditStatements: (id: string, schema: string, table: string, edits: DbRowEdit[]) => typedError<string[], IdeError>(__TAURI_INVOKE("db_edit_statements", { id, schema, table, edits })),
 	dbExecute: (request: RequestId, id: string, statements: SqlStatement[], skip: number, maxRows: number, schema: string | null, cellLimit: number | null, console: string | null, consoleManual: boolean | null) => typedError<DbStatementOutcome[], IdeError>(__TAURI_INVOKE("db_execute", { request, id, statements, skip, maxRows, schema, cellLimit, console, consoleManual })),
 	/**  Executes one All-rows chunk, holding its read-only result in a cursor across chunks. */
 	dbExecuteCursor: (input: DbExecuteCursorRequest) => typedError<DbStatementOutcome[], IdeError>(__TAURI_INVOKE("db_execute_cursor", { input })),
@@ -910,6 +918,8 @@ export const commands = {
 	/**  `server_version_num` of the PostgreSQL server of target `id` (connects first). */
 	dbServerVersion: (id: string) => typedError<number, IdeError>(__TAURI_INVOKE("db_server_version", { id })),
 	dbSessionContext: (id: string) => typedError<DbSessionContext, IdeError>(__TAURI_INVOKE("db_session_context", { id })),
+	/**  The user's choice in the data source dialog; kept on this machine, not in the data source. */
+	dbSetAgentQueries: (source: DataSource_Deserialize, allow: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_agent_queries", { source, allow })),
 	dbSetConsoleManualCommit: (id: string, console: string, manual: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("db_set_console_manual_commit", { id, console, manual })),
 	dbSetManualCommit: (id: string, manual: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_manual_commit", { id, manual })),
 	dbSetPassword: (id: string, password: string | null, save: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_password", { id, password, save })),
@@ -919,6 +929,7 @@ export const commands = {
 	dbSources: () => typedError<DataSource_Serialize[], IdeError>(__TAURI_INVOKE("db_sources")),
 	dbStatements: (id: string, text: string, from: number, to: number, request: number | null) => typedError<SqlStatement[], IdeError>(__TAURI_INVOKE("db_statements", { id, text, from, to, request })),
 	dbTableDetails: (id: string, schema: string, table: string) => typedError<DbTableDetails, IdeError>(__TAURI_INVOKE("db_table_details", { id, schema, table })),
+	dbTableElements: (id: string, schema: string) => typedError<DbTableElements[], IdeError>(__TAURI_INVOKE("db_table_elements", { id, schema })),
 	dbTableGrants: (id: string, schema: string, table: string) => typedError<DbTableGrant[], IdeError>(__TAURI_INVOKE("db_table_grants", { id, schema, table })),
 	dbTablePage: (request: RequestId, id: string, schema: string, table: string, filter: string | null, sort: DbSortKey[], offset: number, limit: number, cursor: string | null) => typedError<DbTablePage, IdeError>(__TAURI_INVOKE("db_table_page", { request, id, schema, table, filter, sort, offset, limit, cursor })),
 	dbTableSizes: (id: string, schema: string) => typedError<DbTableSize[], IdeError>(__TAURI_INVOKE("db_table_sizes", { id, schema })),
@@ -937,6 +948,7 @@ export const commands = {
 	/**  The version line of the executable at `path`. */
 	dbToolVersion: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("db_tool_version", { path })),
 	dbTrustSshHost: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_trust_ssh_host", { id })),
+	dbUnencrypted: () => typedError<string[], IdeError>(__TAURI_INVOKE("db_unencrypted")),
 	dbWorkspaceJoin: (request: RequestId, driver: string, plan: DbWorkspaceJoinPlan) => typedError<DbQueryResult, IdeError>(__TAURI_INVOKE("db_workspace_join", { request, driver, plan })),
 	/**  Attach to Process: the user's processes a debugger can attach to. */
 	debugAttachableProcesses: () => typedError<AttachableProcess[], IdeError>(__TAURI_INVOKE("debug_attachable_processes")),
@@ -1224,6 +1236,8 @@ export const commands = {
 	dockerContainerStatsStream: (request: RequestId, endpoint: DockerEndpoint, id: string, onSample: Channel<DockerContainerStatsSample>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_container_stats_stream", { request, endpoint, id, onSample })),
 	/**  Processes running inside a container (`docker top`). */
 	dockerContainerTop: (endpoint: DockerEndpoint, id: string) => typedError<DockerProcessList, IdeError>(__TAURI_INVOKE("docker_container_top", { endpoint, id })),
+	/**  Creates a network or volume. */
+	dockerCreate: (endpoint: DockerEndpoint, object: DockerObject, name: string) => typedError<null, IdeError>(__TAURI_INVOKE("docker_create", { endpoint, object, name })),
 	/**
 	 *  Saves (or clears, when both are `None`) the per-project, per-machine local resource limit
 	 *  override and applies any positive limit changes live via `docker update` without touching
@@ -1908,10 +1922,11 @@ export const commands = {
 	 *  outside the language server's analysis scope; bulk scans over many symbols
 	 *  leave it off. Java, `project_wide`: without `libraries`, the dependencies and the JDK
 	 *  are not searched; with it, those found in the sources arrive on `on_partial` before
-	 *  the slower search for the rest, and the result has them all. Cancel with
-	 *  `cancel_request(request)`.
+	 *  the slower search for the rest, and the result has them all. `count_only` is for a number
+	 *  that is only shown: the server may leave out usages that are expensive to find, so never
+	 *  decide with it whether code can be deleted or changed. Cancel with `cancel_request(request)`.
 	 */
-	lspReferences: (request: RequestId, doc: DocId, pos: Pos, includeDeclaration: boolean, projectWide: boolean, libraries: boolean, onPartial: Channel<References>) => typedError<References, IdeError>(__TAURI_INVOKE("lsp_references", { request, doc, pos, includeDeclaration, projectWide, libraries, onPartial })),
+	lspReferences: (request: RequestId, doc: DocId, pos: Pos, includeDeclaration: boolean, projectWide: boolean, libraries: boolean, countOnly: boolean, onPartial: Channel<References>) => typedError<References, IdeError>(__TAURI_INVOKE("lsp_references", { request, doc, pos, includeDeclaration, projectWide, libraries, countOnly, onPartial })),
 	/**  Computes the rename edit without applying it, so the UI can preview conflicts. */
 	lspRename: (request: RequestId, doc: DocId, pos: Pos, newName: string) => typedError<Renamed, IdeError>(__TAURI_INVOKE("lsp_rename", { request, doc, pos, newName })),
 	/**
@@ -3113,7 +3128,7 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("run_cargo_targets", { file, request })),
 	runCloseStdin: (id: RunId) => typedError<null, IdeError>(__TAURI_INVOKE("run_close_stdin", { id })),
 	/**  Detected configs followed by user-defined ones (user ids win on conflict). */
-	runConfigs: () => typedError<RunConfig_Serialize[], IdeError>(__TAURI_INVOKE("run_configs")),
+	runConfigs: (retainedIds: string[] | null) => typedError<RunConfig_Serialize[], IdeError>(__TAURI_INVOKE("run_configs", { retainedIds })),
 	/**
 	 *  The file here of a path a run in a container of `target` printed (`/app/main.py`, a
 	 *  `site-packages` module in a traceback): in a folder of the project the container mounts,
@@ -7095,6 +7110,51 @@ export type AgentSubagentStatus = "running" |
 /**  One of its requests (a permission) waits for an answer. */
 "needsInput" | "done" | "cancelled" | "failed";
 
+/**  A subagent a task started, for lists that must not load its conversation (the task tree). */
+export type AgentSubagentSummary = AgentSubagentSummary_Serialize | AgentSubagentSummary_Deserialize;
+
+/**  A subagent a task started, for lists that must not load its conversation (the task tree). */
+export type AgentSubagentSummary_Deserialize = {
+	/**  The subagent's session id. */
+	id: string,
+	/**  The session it belongs to: another subagent's id, or `None` for the task's own session. */
+	parent: string | null,
+	title: string | null,
+	description: string | null,
+	status: AgentSubagentStatus,
+	error: string | null,
+	/**  Title of its latest tool call. */
+	activity: string | null,
+	/**  The model it runs on, as its agent reports it. */
+	model?: string | null,
+	startedMs: number | null,
+	/**  When it last stopped working; `None` while it works. */
+	endedMs: number | null,
+	/**  Its turn has not ended: it can still be stopped. */
+	cancellable: boolean,
+};
+
+/**  A subagent a task started, for lists that must not load its conversation (the task tree). */
+export type AgentSubagentSummary_Serialize = {
+	/**  The subagent's session id. */
+	id: string,
+	/**  The session it belongs to: another subagent's id, or `None` for the task's own session. */
+	parent: string | null,
+	title: string | null,
+	description: string | null,
+	status: AgentSubagentStatus,
+	error: string | null,
+	/**  Title of its latest tool call. */
+	activity: string | null,
+	/**  The model it runs on, as its agent reports it. */
+	model?: string | null,
+	startedMs: number | null,
+	/**  When it last stopped working; `None` while it works. */
+	endedMs: number | null,
+	/**  Its turn has not ended: it can still be stopped. */
+	cancellable: boolean,
+};
+
 /**  A swarm's roster and state, without its posts. */
 export type AgentSwarm = AgentSwarm_Serialize | AgentSwarm_Deserialize;
 
@@ -7319,6 +7379,11 @@ export type AgentTask_Deserialize = {
 	retry?: AgentRetry_Deserialize | null,
 	/**  What the agent runs in the background (shells, subagents, monitors), oldest first. */
 	background?: AgentBackgroundTask[],
+	/**
+	 *  The subagents it started, oldest first: a projection of its conversation's subagent cards,
+	 *  so lists show them without loading the conversation.
+	 */
+	subagents?: AgentSubagentSummary_Deserialize[],
 	/**  Per-session MCP server enable/disable overrides (`server_name` -> `enabled`), including `"openidea"`. */
 	mcpOverrides?: { [key in string]: boolean },
 	/**  Per-session skill modes (`skill name` -> mode), on top of the settings' policies. */
@@ -7407,6 +7472,11 @@ export type AgentTask_Serialize = {
 	retry: AgentRetry_Serialize | null,
 	/**  What the agent runs in the background (shells, subagents, monitors), oldest first. */
 	background: AgentBackgroundTask[],
+	/**
+	 *  The subagents it started, oldest first: a projection of its conversation's subagent cards,
+	 *  so lists show them without loading the conversation.
+	 */
+	subagents?: AgentSubagentSummary_Serialize[],
 	/**  Per-session MCP server enable/disable overrides (`server_name` -> `enabled`), including `"openidea"`. */
 	mcpOverrides?: { [key in string]: boolean },
 	/**  Per-session skill modes (`skill name` -> mode), on top of the settings' policies. */
@@ -11218,6 +11288,17 @@ export type DbTableDetails = {
 	persistence?: DbPersistence | null,
 };
 
+/**  The keys, indexes, checks and triggers of one table or view, as in its [`TableDetails`]. */
+export type DbTableElements = {
+	table: string,
+	/**  The primary key's columns, in key order; empty when there is none. */
+	primaryKey: string[],
+	indexes: DbIndexInfo[],
+	foreignKeys: DbForeignKey[],
+	triggers: DbTriggerInfo[],
+	checks: DbCheckInfo[],
+};
+
 /**
  *  One object privilege on a table: `grantee` may run `privilege` (`SELECT`, …), granted
  *  by `grantor` (unknown on MySQL), and may grant it on when `grantable`.
@@ -11239,6 +11320,8 @@ export type DbTableInfo = {
 	 *  `None` for plain tables and views; the parent may live in another schema.
 	 */
 	parent?: string | null,
+	/**  Made by the database itself (Oracle): a materialized view's log or a table of a domain index. */
+	generated?: boolean,
 };
 
 export type DbTableKind = "table" | "foreignTable" | "view" | "materializedView";
@@ -11510,6 +11593,8 @@ export type DebuggerSettings = {
 	showOnBreakpoint?: boolean,
 	focusAppOnBreakpoint?: boolean,
 	hideOnTermination?: boolean,
+	/**  Mute Breakpoints goes off once the last debug session ends. */
+	unmuteOnFinish?: boolean,
 	/**  A breakpoint or exception hit brings the Debug tool window's Threads & Variables tab to the front. */
 	variablesOnBreakpoint?: boolean,
 	breakpointsAnyFile?: boolean,
@@ -11518,6 +11603,8 @@ export type DebuggerSettings = {
 	inlineValues?: boolean,
 	/**  Data Views: list variables by name instead of the adapter's order. */
 	sortValues?: boolean,
+	/**  Data Views: leave null elements out of arrays and collections. */
+	hideNullElements?: boolean,
 	/**  Data Views: evaluate watches while the program runs, where the debugger can (JavaScript). */
 	liveWatches?: boolean,
 	valueTooltip?: boolean,
@@ -13414,6 +13501,8 @@ export type ExternalTool = {
 	workingDirectory?: string,
 	synchronizeAfter?: boolean,
 	openConsole?: boolean,
+	/**  Regular expressions with `$FILE_PATH$`, `$LINE$` and `$COLUMN$`: matching output links to the file. */
+	outputFilters?: string[],
 };
 
 /**  The files of an external an update fetched: another repository, at its own revision. */
@@ -14297,6 +14386,8 @@ export type GitSettings = {
 	showBranchInProjectView?: boolean,
 	/**  Also show incoming/outgoing commit counts and the working-tree marker beside the branch. */
 	showSyncDetailsInProjectView?: boolean,
+	/**  Count untracked files in the Project view's working-tree marker. */
+	includeUntrackedInProjectView?: boolean,
 	/**  Branch operations from the branches popup act on every repository of the project. */
 	syncBranchOperations?: boolean,
 	/**  Path to the git executable; empty = auto-detect. */
@@ -19000,7 +19091,12 @@ export type NotebookCellDoc = {
 	uri: string,
 };
 
-export type NotebookEdit = { type: "setSource"; cell: string; source: string } | { type: "insertCell"; after: string | null; cellType: string } | { type: "deleteCell"; cell: string } | { type: "moveCell"; cell: string; before: string | null } | { type: "setCellType"; cell: string; cellType: string } | 
+export type NotebookEdit = { type: "setSource"; cell: string; source: string } | { type: "insertCell"; after: string | null; cellType: string } | 
+/**
+ *  Adds a copy of a cell, of this notebook or another one, with its outputs. It gets an
+ *  identity of its own: `copy.id` is not used.
+ */
+{ type: "pasteCell"; after: string | null; copy: NotebookCell } | { type: "deleteCell"; cell: string } | { type: "moveCell"; cell: string; before: string | null } | { type: "setCellType"; cell: string; cellType: string } | 
 /**
  *  Moves the start of a cell, `above`, into a new cell above it. The cell keeps `below`, its
  *  identity and its outputs: a code cell shows the result of its last lines.
@@ -22549,6 +22645,10 @@ export type RunOutputEvent = {
 export type RunSettings = {
 	/**  Target for configurations without an explicit target. Empty = local. */
 	defaultTarget?: string,
+	/**  Whether to populate the run configuration list from project files. */
+	autoDetectConfigurations?: boolean,
+	/**  Stable configuration kind ids. Saved configurations are never filtered. */
+	excludedConfigurationTypes?: string[],
 	confirmRerun?: boolean,
 	/**  Ask before closing a Run tab whose process is still running. */
 	confirmTerminate?: boolean,

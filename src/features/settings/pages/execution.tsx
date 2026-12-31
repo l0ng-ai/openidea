@@ -6,14 +6,15 @@
 import { useEffect, useId, useState } from "react";
 import { javacHeapMb, WORKFLOW_LIMITS } from "@/platform/workflowSettings";
 import { useTx } from "@/platform/i18n";
-import { useSettingsPageFocus } from "@/workbench/contributions";
+import { runConfigTypes, useRunConfigTypes, useSettingsPageFocus } from "@/workbench/contributions";
 import { isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { Input, type SelectOption } from "@/ui";
+import { Button, Input, Select, type SelectOption } from "@/ui";
 import { ColorSwatches, FormGroup, GlobListEditor, Row, SettingNumber, Toggle } from "../components/Form";
 import { usePageContext, useSetting } from "../components/context";
 import { PathInput } from "../languages/PathInput";
 import { useSettingsDialog } from "../model/staging";
+import { listenRunConfigTypes, type RunTypeInfo } from "../window/bridge";
 import { lazyPage } from "./lazyPage";
 import type { PageSpec } from "./spec";
 import { ToggleNumber } from "./workflowControls";
@@ -225,6 +226,86 @@ function JavacHeapRow() {
         onBlur={() => setDraft(null)}
       />
     </Row>
+  );
+}
+
+const detectionLabel = "Automatically detect run configurations";
+const exclusionsLabel = "Excluded types";
+
+function RunDetection() {
+  const id = useId();
+  const tx = useTx();
+  const [enabled, setEnabled] = useSetting<boolean>("run.autoDetectConfigurations");
+  const [savedTypes, setExcluded] = useSetting<string[]>("run.excludedConfigurationTypes");
+  const excluded = [...new Set(savedTypes)];
+  const registry = useRunConfigTypes((s) => s.types);
+  const [parentTypes, setParentTypes] = useState<RunTypeInfo[]>();
+  useEffect(() => listenRunConfigTypes(setParentTypes), []);
+  // Detectors use raw kinds. Plugin form ids are not the kind of plugin suggestions.
+  const types = (parentTypes ?? runConfigTypes(registry)).filter((t) => !t.id.startsWith("plugin:"));
+  for (const [id, label] of [
+    ["composer", "Composer"],
+    ["deno", "Deno"],
+    ["gleam", "Gleam"],
+    ["just", "Just"],
+    ["make", "Make"],
+    ["mix", "Mix"],
+    ["php", "PHP"],
+    ["rebar3", "Rebar3"],
+    ["sbt", "sbt"],
+    ["swiftpm", "SwiftPM"],
+    ["xcode-test", "Xcode Test"],
+    ["zig", "Zig"],
+    ["zig-application", "Zig Application"],
+    ["cmake", "CMake"],
+    ["cmake-application", "CMake Application"],
+    ["plugin", "Plugin"],
+  ] as const) {
+    if (!types.some((type) => type.id === id)) types.push({ id, label, icon: "terminal" });
+  }
+  const options = types
+    .filter((type) => !excluded.includes(type.id))
+    .map(({ id, label, icon }) => ({ value: id, label, icon }));
+  return (
+    <>
+      <Toggle label={detectionLabel} checked={enabled} onChange={setEnabled} />
+      <FormGroup indented>
+        <Row label={exclusionsLabel} htmlFor={id} disabled={!enabled}>
+          <Select
+            id={id}
+            aria-label={exclusionsLabel}
+            placeholder="Add type…"
+            searchable
+            value={null}
+            options={options}
+            disabled={!enabled || !options.length}
+            onChange={(value) => setExcluded([...excluded, value])}
+          />
+          {excluded.map((value) => {
+            const type = types.find((type) => type.id === value);
+            const label = type ? tx(type.label) : tx("Unavailable");
+            return (
+              <Button
+                key={value}
+                size="small"
+                icon="close"
+                title={type?.label ?? value}
+                aria-label={tx`Remove ${label}`}
+                disabled={!enabled}
+                onClick={() => setExcluded(excluded.filter((item) => item !== value))}
+              >
+                <span className={styles.excludedType}>{label}</span>
+              </Button>
+            );
+          })}
+          {excluded.length > 1 && (
+            <Button size="small" variant="ghost" disabled={!enabled} onClick={() => setExcluded([])}>
+              Clear
+            </Button>
+          )}
+        </Row>
+      </FormGroup>
+    </>
   );
 }
 
@@ -522,6 +603,11 @@ export const EXECUTION_PAGES: PageSpec[] = [
             key: "debugger.runToCursorInlay",
             label: "Show inlay Run to Cursor popup",
           },
+          {
+            kind: "toggle",
+            key: "debugger.unmuteOnFinish",
+            label: "Unmute breakpoints on session finish",
+          },
         ],
       },
       {
@@ -556,6 +642,7 @@ export const EXECUTION_PAGES: PageSpec[] = [
       {
         options: [
           { kind: "toggle", key: "debugger.sortValues", label: "Sort values alphabetically" },
+          { kind: "toggle", key: "debugger.hideNullElements", label: "Hide null elements in arrays and collections" },
           {
             kind: "toggle",
             key: "debugger.liveWatches",
@@ -642,6 +729,16 @@ export const EXECUTION_PAGES: PageSpec[] = [
     projectScope: true,
     keywords: ["run configuration", "rerun", "stop", "terminate"],
     sections: [
+      {
+        options: [
+          {
+            kind: "custom",
+            label: detectionLabel,
+            keywords: [exclusionsLabel, "automatic detection", "auto-detect", "pytest", "unittest"],
+            component: RunDetection,
+          },
+        ],
+      },
       {
         options: [
           { kind: "toggle", key: "run.confirmRerun", label: "Confirm rerun with process termination" },

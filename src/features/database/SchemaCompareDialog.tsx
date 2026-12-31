@@ -11,6 +11,7 @@ import { Button, Checkbox, Dialog, EmptyState, Icon, Select, Spinner, T, Tree, t
 import { notifications } from "@/workbench/contributions";
 import { CodePreview } from "./CodePreview";
 import { tableIcon } from "./nodes";
+import { hasComparableSchemas } from "./objects";
 import {
   diffSchemas,
   differenceKeys,
@@ -28,13 +29,9 @@ import {
   sourceById,
   targetLabel,
   useDatabase,
+  type SchemaSide,
 } from "./store";
 import styles from "./SchemaCompare.module.css";
-
-interface Side {
-  id: string;
-  schema: string;
-}
 
 /** A row of the differences tree: a table, a group of its items, or an item. */
 type Row =
@@ -49,14 +46,22 @@ const STATE_LABEL: Record<DiffState, string> = {
   same: "Identical",
 };
 
-function SidePicker({ label, side, onChange }: { label: string; side: Side; onChange: (side: Side) => void }) {
+function SidePicker({
+  label,
+  side,
+  onChange,
+}: {
+  label: string;
+  side: SchemaSide;
+  onChange: (side: SchemaSide) => void;
+}) {
   const sources = useDatabase((s) => s.sources);
   const schemas = useDatabase((s) => (side.id ? s.schemas[side.id] : undefined));
   useEffect(() => {
     if (side.id && !useDatabase.getState().schemas[side.id]) void loadSchemas(side.id);
   }, [side.id]);
   const sourceOptions: SelectOption[] = sources
-    .filter((s) => s.driver !== "jdbc")
+    .filter((s) => hasComparableSchemas(s.driver))
     .map((s) => ({
       value: s.id ?? "",
       label: s.name ?? "",
@@ -130,7 +135,7 @@ function itemDetail(row: Extract<Row, { kind: "item" }>): string {
 }
 
 /** The direction of the migration, said in the footer. */
-function migrates(source: Side, target: Side): string {
+function migrates(source: SchemaSide, target: SchemaSide): string {
   const from = `${targetLabel(source.id)}.${source.schema}`;
   const to = `${targetLabel(target.id)}.${target.schema}`;
   return tx`Migrates ${to} to match ${from}`;
@@ -141,9 +146,15 @@ function includeLabel(r: Row): string {
   return tx`Include ${name}`;
 }
 
-export function SchemaCompareDialog({ initial }: { initial: Side | null }) {
-  const [source, setSource] = useState<Side>(initial ?? { id: "", schema: "" });
-  const [target, setTarget] = useState<Side>({ id: "", schema: "" });
+const NO_SIDE: SchemaSide = { id: "", schema: "" };
+
+export function SchemaCompareDialog({
+  initial,
+}: {
+  initial: { source: SchemaSide | null; target: SchemaSide | null };
+}) {
+  const [source, setSource] = useState<SchemaSide>(initial.source ?? NO_SIDE);
+  const [target, setTarget] = useState<SchemaSide>(initial.target ?? NO_SIDE);
   const [diffs, setDiffs] = useState<TableDiff[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -185,6 +196,12 @@ export function SchemaCompareDialog({ initial }: { initial: Side | null }) {
       if (!controller.signal.aborted) setBusy(false);
     }
   };
+
+  // Two selected schemas need no further choice.
+  useEffect(() => {
+    if (ready && !same) void compare();
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- only for the schemas the dialog opens with
+  }, []);
 
   const shown = useMemo(
     () => (diffs ?? []).filter((d) => !onlyDifferences || d.state !== "same"),

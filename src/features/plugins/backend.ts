@@ -89,7 +89,7 @@ export interface PluginsBackend {
   /** Approves `host` for a `net:setting:` grant; refused when the setting no longer holds it. */
   approveNetSetting(id: string, setting: string, http: boolean, host: string): Promise<PluginInfo>;
   /** Drops the approved host of a `net:setting:` grant (revoked, or the setting cleared). */
-  forgetNetSetting(id: string, setting: string, http: boolean): Promise<PluginInfo>;
+  forgetNetSetting(id: string, setting: string, http: boolean, host?: string): Promise<PluginInfo>;
   /** The folder path a `fs.read:setting:` grant derives from `value`; an error refuses it. */
   fsReadSettingPath(id: string, setting: string, value: string): Promise<string>;
   /** Approves `path` for a `fs.read:setting:` grant; refused when the setting no longer holds it. */
@@ -328,7 +328,9 @@ export const tauriPluginsBackend: PluginsBackend = {
   revokeNetHost: (id, host) => call(commands.pluginRevokeNetHost(id, host)),
   netSettingHost: (id, setting, value) => call(commands.pluginNetSettingHost(id, setting, value)),
   approveNetSetting: (id, setting, http, host) => call(commands.pluginApproveNetSetting(id, setting, http, host)),
-  forgetNetSetting: (id, setting, http) => call(commands.pluginForgetNetSetting(id, setting, http)),
+  // The bare key clears all approvals. Neither a key nor an exact host can contain a colon.
+  forgetNetSetting: (id, setting, http, host) =>
+    call(commands.pluginForgetNetSetting(id, host ? `${setting}:${host}` : setting, http)),
   fsReadSettingPath: (id, setting, value) => call(commands.pluginFsReadSettingPath(id, setting, value)),
   approveFsReadSetting: (id, setting, path) => call(commands.pluginApproveFsReadSetting(id, setting, path)),
   forgetFsReadSetting: (id, setting) => call(commands.pluginForgetFsReadSetting(id, setting)),
@@ -849,34 +851,47 @@ export function createMemoryPluginsBackend(
       return { ...p };
     },
     netSettingHost: async (_id, _setting, value) => {
-      let host = value.trim();
-      if (host.includes("://"))
-        host = host
-          .replace(/^[a-z][a-z0-9+.-]*:\/\//i, "")
-          .replace(/[/?#].*$/, "")
-          .replace(/.*@/, "");
-      host = host.replace(/:\d+$/, "").replace(/\.$/, "").toLowerCase();
-      if (
-        !host ||
-        host.includes("*") ||
-        !/^[a-z0-9.-]+$/.test(host) ||
-        host.split(".").some((l) => !l || /[^a-z0-9-]/.test(l))
-      )
-        throw new IpcError({ kind: "invalidInput", message: `${value}: not a host (example.com) or a URL` });
-      return host;
+      const hosts = value
+        .trim()
+        .split(/\s+/)
+        .map((item, index) => {
+          let host = item;
+          if (host.includes("://"))
+            host = host
+              .replace(/^[a-z][a-z0-9+.-]*:\/\//i, "")
+              .replace(/[/?#].*$/, "")
+              .replace(/.*@/, "");
+          host = host.replace(/:\d+$/, "").replace(/\.$/, "").toLowerCase();
+          if (
+            !host ||
+            host.includes("*") ||
+            !/^[a-z0-9.-]+$/.test(host) ||
+            host.split(".").some((l) => !l || /[^a-z0-9-]/.test(l))
+          )
+            throw new IpcError({
+              kind: "invalidInput",
+              message: `item ${index + 1}: not a host (example.com) or a URL`,
+            });
+          return host;
+        });
+      return [...new Set(hosts)].sort().join(" ");
     },
     approveNetSetting: async (id, setting, http, host) => {
       const p = find(id);
       p.netSettings = [
-        ...p.netSettings.filter((n) => n.setting !== setting || n.http !== http),
+        ...p.netSettings.filter((n) => n.setting !== setting || n.http !== http || (n.host ?? n.pending) !== host),
         { setting, http, host, pending: null },
       ];
       emit({ type: "commandsChanged" });
       return { ...p };
     },
-    forgetNetSetting: async (id, setting, http) => {
+    forgetNetSetting: async (id, setting, http, host) => {
       const p = find(id);
-      p.netSettings = p.netSettings.filter((n) => n.setting !== setting || n.http !== http);
+      p.netSettings = host
+        ? p.netSettings.map((n) =>
+            n.setting === setting && n.http === http && n.host === host ? { ...n, host: null, pending: host } : n,
+          )
+        : p.netSettings.filter((n) => n.setting !== setting || n.http !== http);
       emit({ type: "commandsChanged" });
       return { ...p };
     },

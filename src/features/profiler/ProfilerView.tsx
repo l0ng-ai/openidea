@@ -1,12 +1,13 @@
 /**
  * Profiler tool window: one tab per snapshot, and per snapshot a flame graph
  * (click to zoom, search highlights), the call tree (top-down) and the method
- * list (self / total). Double-click opens a frame's source when known.
+ * list (self / total, and their change against another snapshot). Double-click
+ * opens a frame's source when known.
  */
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
-import { call, commands, type Profile } from "@/platform/ipc";
+import { call, commands, type MethodStat, type Profile } from "@/platform/ipc";
 import { Button, EmptyState, Icon, IconButton, Input, Select, Tabs, Tree, T, showContextMenu } from "@/ui";
 import { editorService, notifications } from "@/workbench/contributions";
 import { executeAction } from "@/platform/actions";
@@ -23,9 +24,11 @@ import {
   type CallSite,
   type FlameRect as FlameRectData,
 } from "./model";
+import { comparable, compareMethods, formatChange, sortByChange, type ComparedMethod } from "./compare";
 import {
   activeSnapshot,
   closeSnapshot,
+  compareSnapshot,
   setSnapshotThread,
   useProfiler,
   type ProfilerTab,
@@ -312,33 +315,48 @@ function CallTree({ profile }: { profile: Profile }) {
   );
 }
 
-type MethodSort = "self" | "total" | "name" | "calls";
+type MethodSort = "self" | "total" | "name" | "calls" | "selfDiff" | "totalDiff";
+type MethodRow = MethodStat & Partial<Pick<ComparedMethod, "change" | "gone">>;
 const MAX_METHODS = 2000;
 /** Height of a method row, matching `.table td` in Profiler.module.css. */
 const METHOD_ROW = 22;
 const METHOD_HEADER = 24;
 
-function MethodList({ profile, query }: { profile: Profile; query: string }) {
+const DEFAULT_SORT: { key: MethodSort; desc: boolean } = { key: "self", desc: true };
+const isDiffSort = (key: MethodSort) => key === "selfDiff" || key === "totalDiff";
+
+/** `base`: the profile compared with, or `null`. */
+function MethodList({ profile, base, query }: { profile: Profile; base: Profile | null; query: string }) {
   const tx = useTx();
-  const [sort, setSort] = useState<MethodSort>("self");
+  const [picked, setPicked] = useState(DEFAULT_SORT);
+  // A diff sort outlives the comparison it sorted by: fall back to the default order.
+  const { key: sort, desc } = !base && isDiffSort(picked.key) ? DEFAULT_SORT : picked;
   const [selected, setSelected] = useState<number | null>(null);
   const total = profile.total ?? 0;
   const counted = useMemo(() => profile.methods.some((m) => m.calls !== null), [profile]);
+  const compared = useMemo(() => (base ? compareMethods(profile, base) : null), [profile, base]);
+  /** The profile a row's frame belongs to. */
+  const profileOf = useCallback((m: MethodRow) => (m.gone && base ? base : profile), [profile, base]);
   // Sort the full list once per (profile, sort); typing in Search frames then only filters this order.
-  const sorted = useMemo(() => {
-    if (sort === "self") return profile.methods; // already sorted by self weight in the backend
-    const list = [...profile.methods];
-    const name = (f: number) => profile.frames[f]!.name;
-    if (sort === "name") list.sort((a, b) => name(a.frame).localeCompare(name(b.frame)));
+  const sorted = useMemo((): readonly MethodRow[] => {
+    if (compared && sort === "selfDiff") return sortByChange(compared, "self", desc);
+    if (compared && sort === "totalDiff") return sortByChange(compared, "total", desc);
+    const methods: readonly MethodRow[] = compared ?? profile.methods;
+    if (sort === "self") return methods; // already sorted by self weight in the backend
+    const list = [...methods];
+    const name = (m: MethodRow) => profileOf(m).frames[m.frame]!.name;
+    if (sort === "name") list.sort((a, b) => name(a).localeCompare(name(b)));
     else if (sort === "total") list.sort((a, b) => (b.total ?? 0) - (a.total ?? 0));
     else list.sort((a, b) => (b.calls ?? 0) - (a.calls ?? 0));
     return list;
-  }, [profile, sort]);
+  }, [profile, compared, profileOf, sort, desc]);
   const rows = useMemo(() => {
     const matches = matchingFrames(profile, query);
-    const list = matches ? sorted.filter((m) => matches.has(m.frame)) : sorted;
-    return list.slice(0, MAX_METHODS);
-  }, [profile, query, sorted]);
+    const baseMatches = base && matchingFrames(base, query);
+    const list = matches ? sorted.filter((m) => (m.gone ? baseMatches : matches)?.has(m.frame)) : sorted;
+    // The methods only `base` has come after all others: the cap would hide them.
+    return base ? list : list.slice(0, MAX_METHODS);
+  }, [profile, base, query, sorted]);
   const sites = useMemo(() => (selected === null ? null : callSites(profile, selected)), [profile, selected]);
   const scrollRef = useRef<HTMLDivElement>(null);
   // Rows have a fixed height, so the body is windowed and two spacer rows keep the scrollbar honest.
@@ -355,39 +373,52 @@ function MethodList({ profile, query }: { profile: Profile; query: string }) {
   const last = virtualRows[virtualRows.length - 1];
   const padTop = first ? first.start - METHOD_HEADER : 0;
   const padBottom = last ? virtualizer.getTotalSize() + METHOD_HEADER - last.end : 0;
-  const columns = counted ? 4 : 3;
+  const columns = 3 + (base ? 2 : 0) + (counted ? 1 : 0);
   // Picking a caller or callee selects it in the list, even when the search hides it.
   const pendingReveal = useRef<number | null>(null);
   const select = (frame: number) => {
     pendingReveal.current = frame;
     setSelected(frame);
-    if (!rows.some((m) => m.frame === frame)) useProfiler.setState({ query: "" });
+    if (!rows.some((m) => !m.gone && m.frame === frame)) useProfiler.setState({ query: "" });
   };
   // The selected method may be outside the window: scroll it in once it is in `rows`.
   useEffect(() => {
     const frame = pendingReveal.current;
     if (frame === null) return;
-    const index = rows.findIndex((m) => m.frame === frame);
+    const index = rows.findIndex((m) => !m.gone && m.frame === frame);
     if (index < 0) return;
     pendingReveal.current = null;
     virtualizer.scrollToIndex(index, { align: "auto" });
   }, [rows, selected, virtualizer]);
+  // The changes sort both ways: what got slower first, then what got faster.
+  const sortBy = (key: MethodSort) =>
+    setPicked({ key, desc: key === sort && isDiffSort(key) ? !desc : key !== "name" });
   const header = (key: MethodSort, label: string) => (
-    <th aria-sort={sort === key ? (key === "name" ? "ascending" : "descending") : "none"}>
-      <button type="button" className={styles.headerCell} onClick={() => setSort(key)}>
+    <th aria-sort={sort === key ? (desc ? "descending" : "ascending") : "none"}>
+      <button type="button" className={styles.headerCell} onClick={() => sortBy(key)}>
         {tx(label)}
       </button>
     </th>
   );
+  const diffCell = (value: number | undefined) => {
+    const text = value === undefined ? "—" : formatChange(value, profile.unit);
+    return <td className={clsx(styles.diff, !/^[+−]/.test(text) && styles.muted)}>{text}</td>;
+  };
   return (
     <div className={styles.methodPane}>
       <div className={styles.tableScroll} ref={scrollRef}>
-        <table className={styles.table} aria-label={tx("Method list")} aria-rowcount={rows.length + 1}>
+        <table
+          className={clsx(styles.table, base && styles.withDiff)}
+          aria-label={tx("Method list")}
+          aria-rowcount={rows.length + 1}
+        >
           <thead>
             <tr>
               {header("name", "Method")}
               {header("self", "Self")}
+              {base && header("selfDiff", "Self Diff")}
               {header("total", "Total")}
+              {base && header("totalDiff", "Total Diff")}
               {counted && header("calls", "Calls")}
             </tr>
           </thead>
@@ -399,30 +430,41 @@ function MethodList({ profile, query }: { profile: Profile; query: string }) {
             )}
             {virtualRows.map((v) => {
               const m = rows[v.index]!;
-              const location = frameLocation(profile, m.frame);
+              const owner = profileOf(m);
+              const location = frameLocation(owner, m.frame);
+              const isSelected = !m.gone && m.frame === selected;
+              const id = m.gone ? `gone-${m.frame}` : `${m.frame}`;
               return (
                 <tr
-                  key={m.frame}
-                  id={`method-${m.frame}`}
+                  key={id}
+                  id={`method-${id}`}
                   aria-rowindex={v.index + 2}
-                  aria-selected={m.frame === selected}
-                  className={clsx(m.frame === selected && styles.selectedRow)}
-                  onClick={() => setSelected(m.frame)}
-                  onDoubleClick={() => openFrame(profile, m.frame)}
+                  aria-selected={isSelected}
+                  className={clsx(isSelected && styles.selectedRow)}
+                  // The callers and callees shown below are this snapshot's.
+                  onClick={() => setSelected(m.gone ? null : m.frame)}
+                  onDoubleClick={() => openFrame(owner, m.frame)}
                 >
                   <td className={styles.methodCell}>
-                    <span className={styles.name}>{profile.frames[m.frame]!.name}</span>
-                    <TypeMark profile={profile} frame={m.frame} />
+                    <span className={styles.name}>{owner.frames[m.frame]!.name}</span>
+                    <TypeMark profile={owner} frame={m.frame} />
+                    {m.gone && (
+                      <span className={styles.typeMark}>
+                        <T>not in this snapshot</T>
+                      </span>
+                    )}
                     {location && <span className={styles.muted}>{location}</span>}
                   </td>
                   <td className={styles.num}>
                     {formatWeight(m.selfWeight ?? 0, profile.unit)}{" "}
                     <span className={styles.muted}>{share(m.selfWeight ?? 0, total)}</span>
                   </td>
+                  {base && diffCell(m.change?.self)}
                   <td className={styles.num}>
                     {formatWeight(m.total ?? 0, profile.unit)}{" "}
                     <span className={styles.muted}>{share(m.total ?? 0, total)}</span>
                   </td>
+                  {base && diffCell(m.change?.total)}
                   {counted && (
                     <td className={styles.count}>{m.calls !== null ? formatCalls(m.calls, m.primitiveCalls) : ""}</td>
                   )}
@@ -550,9 +592,38 @@ function ThreadSelect({ snapshot }: { snapshot: Snapshot }) {
   );
 }
 
+const NO_COMPARISON = "";
+
+/** The other open snapshots that measure what `snapshot` does; the pick shows its changes in the method list. */
+function CompareSelect({ snapshot, base }: { snapshot: Snapshot; base: Snapshot | null }) {
+  const snapshots = useProfiler((s) => s.snapshots);
+  const others = snapshots.filter((s) => s !== snapshot && comparable(s.profile, snapshot.profile));
+  if (!others.length) return null;
+  const label = (s: Snapshot) => {
+    const thread = s.thread == null ? undefined : s.profile.threads.find((t) => t.id === s.thread)?.name;
+    // Runs of one configuration share its name: the time tells them apart.
+    return [s.name, thread, new Date(s.createdAt).toLocaleTimeString()].filter(Boolean).join(" · ");
+  };
+  return (
+    <Select
+      aria-label="Compare with…"
+      variant="ghost"
+      className={styles.compare}
+      value={base?.id ?? NO_COMPARISON}
+      options={[
+        { value: NO_COMPARISON, label: "No comparison" },
+        ...others.map((s) => ({ value: s.id, label: label(s), verbatim: true })),
+      ]}
+      onChange={(id) => compareSnapshot(snapshot.id, id === NO_COMPARISON ? null : id)}
+      renderValue={(o) => (o && o.value !== NO_COMPARISON ? <span>{o.label}</span> : <T>Compare with…</T>)}
+    />
+  );
+}
+
 export function ProfilerView() {
   const tx = useTx();
   const snapshot = useProfiler((s) => activeSnapshot(s));
+  const compareWith = useProfiler((s) => s.snapshots.find((x) => x.id === snapshot?.compareWith) ?? null);
   const tab = useProfiler((s) => s.tab);
   const query = useProfiler((s) => s.query);
   if (!snapshot) {
@@ -572,6 +643,7 @@ export function ProfilerView() {
     );
   }
   const profile = snapshot.profile;
+  const base = compareWith && comparable(compareWith.profile, profile) ? compareWith : null;
   return (
     <div className={styles.view}>
       <div className={styles.toolbar}>
@@ -589,6 +661,7 @@ export function ProfilerView() {
         />
         <ThreadSelect snapshot={snapshot} />
         <span className={styles.muted}>{profileSummary(profile, tx)}</span>
+        {tab === "methods" && <CompareSelect snapshot={snapshot} base={base} />}
         {tab !== "tree" && (
           <Input
             className={styles.search}
@@ -608,7 +681,9 @@ export function ProfilerView() {
       <div className={styles.body}>
         {tab === "flame" && <FlameGraph key={snapshot.id} profile={profile} query={query} />}
         {tab === "tree" && <CallTree key={snapshot.id} profile={profile} />}
-        {tab === "methods" && <MethodList key={snapshot.id} profile={profile} query={query} />}
+        {tab === "methods" && (
+          <MethodList key={snapshot.id} profile={profile} base={base?.profile ?? null} query={query} />
+        )}
       </div>
     </div>
   );

@@ -38,6 +38,7 @@ import {
   createGroup,
   groupNameError,
   groupOf,
+  loadRecent,
   moveToGroup,
   openRecent,
   recentRows,
@@ -45,6 +46,7 @@ import {
   removeRecent,
   renameGroup,
   setGroupExpanded,
+  tildify,
   useRecent,
   type RecentMatch,
 } from "./recent";
@@ -64,6 +66,31 @@ export async function askRemoveRecent(project: RecentProject, before?: () => voi
     ok: "Remove",
   });
   if (ok) await removeRecent(project.path);
+}
+
+const MISSING_SHOWN = 10;
+
+/** Removes the local projects whose folder is gone. Their trust and local history stay. */
+export async function askRemoveMissing(before?: () => void) {
+  before?.();
+  // The folders can be back since the list was read, e.g. with a drive that was not mounted.
+  await loadRecent();
+  const missing = useRecent.getState().projects.filter((p) => p.missing);
+  if (!missing.length) return;
+  const n = missing.length - MISSING_SHOWN;
+  const { home } = useRecent.getState();
+  const folders = [
+    ...missing.slice(0, MISSING_SHOWN).map((p) => tildify(p.path, home)),
+    ...(n > 0 ? [tx`and ${n} more`] : []),
+  ].join("\n");
+  const ok = await confirm({
+    title: "Remove Missing Projects",
+    message: tx`The folders of these projects no longer exist:\n\n${folders}\n\nRemove them from the list of recent projects?`,
+    ok: "Remove",
+  });
+  if (!ok) return;
+  // oxlint-disable-next-line no-await-in-loop -- each removal rewrites the same list
+  for (const p of missing) await removeRecent(p.path);
 }
 
 /** Rounded-square project avatar; same colour and initials as the title bar's project widget. */
@@ -275,6 +302,16 @@ export function recentMenu(project: RecentProject, onOpened?: () => void, onRemo
       danger: true,
       run: () => void askRemoveRecent(project, onRemove),
     },
+    ...(useRecent.getState().projects.some((p) => p.missing)
+      ? [
+          {
+            id: "removeMissing",
+            label: "Remove Missing Projects…",
+            danger: true,
+            run: () => void askRemoveMissing(onRemove),
+          } satisfies MenuItem,
+        ]
+      : []),
   ];
 }
 

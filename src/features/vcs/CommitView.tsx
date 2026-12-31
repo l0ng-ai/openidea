@@ -26,6 +26,7 @@ import { EditorSelection } from "@codemirror/state";
 import { TextField, fieldEcho, type TextFieldHandle } from "@/editor/TextField";
 import { useCommitMessageCompletion } from "./CommitMessageCompletion";
 import {
+  findLineBreak,
   reformatActiveCommitMessage,
   registerCommitMessageField,
   setCommitMessageFocus,
@@ -1483,8 +1484,12 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
             await jumpToChangeSources(targets);
           }}
           onContextMenu={(node, sel, e: MouseEvent) => {
-            if (!node) return;
             const owner = (e.target as Element).closest("[data-changes-tree]");
+            if (!node) {
+              // Below the rows; the staging area has no change lists.
+              if (!staging) showContextMenu(e, [{ kind: "action", action: "vcs.changelist.new" }], { owner });
+              return;
+            }
             if (node.type === "group" && node.changelist) {
               showContextMenu(e, listMenu(node.changelist, !!node.active, node.files), { owner });
               return;
@@ -1743,21 +1748,26 @@ export function messageProblems(
   if (c.blankLineAfterSubject && lines.length > 1 && lines[1]!.trim() !== "")
     out.push({ kind: "missingBlankLine", template: MISSING_BLANK_LINE });
   if (c.limitBody) {
-    const long = lines.slice(1).findIndex((l) => l.length > c.bodyLimit);
+    const long = lines.slice(1).findIndex((l) => l.trimEnd().length > c.bodyLimit);
     if (long >= 0)
       out.push({ kind: "bodyLineTooLong", template: `Body line ${long + 2} is longer than ${c.bodyLimit} characters` });
   }
   return out;
 }
 
-/** "Wrap when typing reaches right margin": breaks the caret line at the last space before `limit`. */
+/** The indentation and list or quote marker of a line, which stay with the text after them. */
+const LINE_PREFIX_RE = /^\s*(?:(?:[-*+>]|\d+[.)])\s+)?/;
+
+/** "Wrap when typing reaches right margin": breaks the caret line at the last good space before `limit`. */
 export function wrapAtMargin(text: string, caret: number, limit: number): { text: string; caret: number } | null {
   const start = text.lastIndexOf("\n", caret - 1) + 1;
   const end = text.indexOf("\n", caret);
   const line = text.slice(start, end < 0 ? text.length : end);
-  if (start === 0 || line.length <= limit) return null; // the subject line is never wrapped
-  const cut = line.lastIndexOf(" ", limit);
-  if (cut <= 0) return null;
+  if (start === 0 || line.trimEnd().length <= limit) return null; // the subject line is never wrapped
+  const textStart = LINE_PREFIX_RE.exec(line)![0].length;
+  const breaks = [...line.matchAll(/ (?=\S)/g)].map((m) => m.index).filter((at) => at > textStart);
+  const cut = findLineBreak(line, breaks, limit);
+  if (cut === undefined) return null;
   const at = start + cut;
   return { text: `${text.slice(0, at)}\n${text.slice(at + 1)}`, caret };
 }

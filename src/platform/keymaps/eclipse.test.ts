@@ -64,6 +64,7 @@ const shared = [
   [
     "code.deleteLine",
     "db.duplicateSource",
+    "db.compareSchemas",
     "db.duplicateRows",
     "project.compareWith",
     "vcs.showDiff",

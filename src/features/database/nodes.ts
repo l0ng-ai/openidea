@@ -32,6 +32,9 @@ export type Group =
   | "checks"
   | "triggers";
 
+/** The groups that *Place Table Elements Under Schema* also lists for a whole schema. */
+export type ElementGroup = Exclude<Group, "columns" | "partitions" | "virtualForeignKeys">;
+
 /** Whose objects without a schema: the server's, or those of one of its databases. */
 export type ObjectScope = keyof DbServerObjects;
 
@@ -154,6 +157,18 @@ export type ObjectNode = { key: string; prefix?: string } & (
   | { kind: "object"; id: string; schema: string; object: DbSchemaObject }
 );
 
+/** `underSchema`: in the schema's own folder of these, not under the table. */
+type InTable = TableRef & { underSchema?: boolean };
+
+/** What a table has beside its columns. */
+export type ElementNode = { key: string } & (
+  | ({ kind: "key"; columns: string[] } & InTable)
+  | ({ kind: "foreignKey"; fk: DbForeignKey; virtual?: boolean } & InTable)
+  | ({ kind: "index"; index: DbIndexInfo } & InTable)
+  | ({ kind: "check"; check: DbCheckInfo } & InTable)
+  | ({ kind: "trigger"; trigger: DbTriggerInfo } & InTable)
+);
+
 export type DbNode =
   | { kind: "workspace"; key: string }
   | { kind: "source"; key: string; source: DataSource }
@@ -168,11 +183,15 @@ export type DbNode =
   | ObjectNode
   | ({ kind: "group"; key: string; group: Group; empty?: boolean } & TableRef)
   | ({ kind: "column"; key: string; column: DbColumnInfo; foreignKey: boolean } & TableRef)
-  | ({ kind: "key"; key: string; columns: string[] } & TableRef)
-  | ({ kind: "foreignKey"; key: string; fk: DbForeignKey; virtual?: boolean } & TableRef)
-  | ({ kind: "index"; key: string; index: DbIndexInfo } & TableRef)
-  | ({ kind: "check"; key: string; check: DbCheckInfo } & TableRef)
-  | ({ kind: "trigger"; key: string; trigger: DbTriggerInfo } & TableRef)
+  | ElementNode
+  /** *Place Table Elements Under Schema*: what the tables of a schema have, one kind of it. */
+  | ({
+      kind: "elementFolder";
+      key: string;
+      group: ElementGroup;
+      members: readonly ElementNode[];
+      empty: boolean;
+    } & InSchema)
   /** *Server and Database Objects*: the folders of the objects without a schema that target `id` lists. */
   | { kind: "serverObjects"; key: string; id: string; scope: ObjectScope }
   | {
@@ -189,7 +208,7 @@ export type DbNode =
   | { kind: "queryFiles"; key: string; id: string; files: readonly string[] }
   /** `id`: the connection target the file runs on. */
   | { kind: "queryFile"; key: string; id: string; path: string }
-  | { kind: "message"; key: string; text: string; error?: boolean };
+  | { kind: "message"; key: string; text: string; error?: boolean; loading?: boolean };
 
 export function objectName(n: ObjectNode): string {
   switch (n.kind) {
@@ -245,6 +264,13 @@ export function schemaObjectOf(
   if (n.kind === "sequence") return { id: n.id, schema: n.schema, kind: "sequence", name: n.sequence.name };
   if (n.kind === "trigger") return { id: n.id, schema: n.schema, kind: "trigger", name: n.trigger.name };
   return null;
+}
+
+/** Whether Go to DDL can open something for `n`. It cannot for tables of an attached DuckDB database (`catalog`). */
+export function hasDdl(n: DbNode): boolean {
+  if (schemaObjectOf(n)) return true;
+  const table = tableOf(n);
+  return !!table && table.catalog === undefined;
 }
 
 /** The schema object a node stands for (Rename, Drop, Copy Reference). */

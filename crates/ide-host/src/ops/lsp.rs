@@ -1986,8 +1986,9 @@ async fn read_internal_class_name(path: &Path) -> IdeResult<String> {
 /// outside the language server's analysis scope; bulk scans over many symbols
 /// leave it off. Java, `project_wide`: without `libraries`, the dependencies and the JDK
 /// are not searched; with it, those found in the sources arrive on `on_partial` before
-/// the slower search for the rest, and the result has them all. Cancel with
-/// `cancel_request(request)`.
+/// the slower search for the rest, and the result has them all. `count_only` is for a number
+/// that is only shown: the server may leave out usages that are expensive to find, so never
+/// decide with it whether code can be deleted or changed. Cancel with `cancel_request(request)`.
 #[allow(clippy::too_many_arguments)]
 #[command(trust = trusted_file)]
 pub async fn lsp_references(
@@ -1999,6 +2000,7 @@ pub async fn lsp_references(
     include_declaration: bool,
     project_wide: bool,
     libraries: bool,
+    #[default] count_only: bool,
     on_partial: super::Channel<References>,
 ) -> IdeResult<References> {
     // The revision pane's document: its `git-revision:` URI never reaches the
@@ -2041,12 +2043,13 @@ pub async fn lsp_references(
             let _ = on_partial.send(merge_indexed_references(References::default(), symbol, include_declaration));
         }
         let result = lsp
-            .references_streaming(
+            .references_or_count(
                 target,
                 pos,
                 include_declaration,
                 project_wide,
                 libraries,
+                count_only,
                 cancel.clone(),
                 Some(&|refs| {
                     let refs = symbol.as_ref().map_or_else(

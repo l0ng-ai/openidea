@@ -204,6 +204,42 @@ describe("unnecessaryElseBranches", () => {
     expect(findingsOf(body)).toHaveLength(1);
   });
 
+  // PHP may declare these before it runs the file, so without the `else` the condition would find them.
+  it.each([
+    "if (function_exists('f')) { return 1; } else { function f() {} }",
+    "if ($a) { return 1; } elseif ($b) { throw $e; } else { work(); function f() {} }",
+    "if ($a) { return 1; } else { #[A] function f() {} }",
+    "if ($a) { return 1; } else { function f() {} // note\n}",
+    "if (class_exists('C')) { return 1; } else { class C {} }",
+    "if ($a) { return 1; } else { abstract class C extends D {} }",
+    "if ($a) { return 1; } else { interface I {} }",
+    "if ($a) { return 1; } else { trait T {} }",
+    "if ($a) { return 1; } else { { function f() {} } }",
+    "{ if ($a) { return 1; } else { function f() {} } }",
+    "namespace N; if ($a) { return 1; } else { function f() {} }",
+    "namespace N { if ($a) { return 1; } else { function f() {} } }",
+  ])("leaves alone an else that declares something outside of any function: %s", (body) => {
+    expect(findingsOf(body)).toEqual([]);
+  });
+
+  it.each([
+    // PHP declares an enum only when it reaches it.
+    "if (enum_exists('E')) { return 1; } else { enum E {} }",
+    "function g() { if ($a) { return 1; } else { function f() {} } }",
+    "class C { function g() { if ($a) { return 1; } else { class D {} } } }",
+    "$g = function () { if ($a) { return 1; } else { { function f() {} } } };",
+    "if ($b) { if ($a) { return 1; } else { function f() {} } }",
+    "if ($b): if ($a) { return 1; } else { function f() {} } endif;",
+    "switch ($b) { case 1: if ($a) { return 1; } else { function f() {} } }",
+    "try { if ($a) { return 1; } else { function f() {} } } finally {}",
+    "declare(ticks=1) { if ($a) { return 1; } else { function f() {} } }",
+    "if ($a) { return 1; } else { if ($b) { function f() {} } }",
+    "if ($a) { function f() {} return 1; } else { work(); }",
+    "if ($a) { return 1; } else { $c = new class {}; $f = function () {}; }",
+  ])("reports an else whose declarations still wait for the code around them: %s", (body) => {
+    expect(findingsOf(body)[0]?.change).toBeDefined();
+  });
+
   it("reports the final else of an elseif chain once and never an elseif keyword", () => {
     const body = "if ($a) { return 1; } elseif ($b) { return 2; } else { return 3; }";
     const state = stateOf(body);
@@ -259,6 +295,27 @@ describe("unnecessaryElseBranches", () => {
       expect(all[0]!.change, body).toBeUndefined();
       expect(all[0]!.caret, body).toBeUndefined();
     }
+  });
+
+  it("offers no fix when the else of an outer if would move to an inner one", () => {
+    for (const body of [
+      "if ($a): if ($b) { return 1; } else { if ($c) f(); } else: g(); endif;",
+      "if ($a): if ($b) { return 1; } else { foreach ($c as $d) if ($d) f(); } /* c */ elseif ($e): g(); endif;",
+      "if ($a): if ($b) { return 1; } else {} else: g(); endif;",
+    ]) {
+      const all = findingsOf(body);
+      expect(all, body).toHaveLength(1);
+      expect(all[0]!.change, body).toBeUndefined();
+    }
+    expect(removed("if ($a): if ($b) { return 1; } else { if ($c) f(); else h(); } else: g(); endif;")).toBe(
+      "if ($a): if ($b) { return 1; } if ($c) f(); else h(); else: g(); endif;",
+    );
+    expect(removed("if ($a): if ($b) { return 1; } else { if ($c) f(); } ?><b>t</b><?php else: g(); endif;")).toBe(
+      "if ($a): if ($b) { return 1; } if ($c) f(); ?><b>t</b><?php else: g(); endif;",
+    );
+    expect(removed("if ($a): if ($b) { return 1; } else { if ($c) f(); } endif;")).toBe(
+      "if ($a): if ($b) { return 1; } if ($c) f(); endif;",
+    );
   });
 });
 
@@ -330,6 +387,82 @@ describe("the Remove else fix edit", () => {
 
   it.each(FIXED)("removes %s", (_, body, expected) => {
     expect(removed(body)).toBe(expected);
+  });
+
+  /** `else` of a function, where the body moves one level to the left. */
+  const inFunction = (body: string) =>
+    `function f() {\n    if ($a) {\n        return 1;\n    } else {\n${body}\n    }\n}\n`;
+  const unwrapped = (body: string) => `function f() {\n    if ($a) {\n        return 1;\n    }\n${body}\n}\n`;
+
+  it.each([
+    [
+      "a string with lines at the margin",
+      '        $q = "SELECT *\nFROM t\n  WHERE x";\n        run($q);',
+      '    $q = "SELECT *\nFROM t\n  WHERE x";\n    run($q);',
+    ],
+    [
+      "a string with deeper lines",
+      "        $q = 'a\n            b\n        c';\n        run($q);",
+      "    $q = 'a\n            b\n        c';\n    run($q);",
+    ],
+    [
+      "blanks at the ends of a string's lines and blank lines in it",
+      '        $q = "a  \n   \n\nb\t\nc";  \n        run($q);',
+      '    $q = "a  \n   \n\nb\t\nc";\n    run($q);',
+    ],
+    [
+      "a string with an interpolated expression over several lines",
+      "        $q = \"a {$b[\n        'c'\n        ]}\n        d\";",
+      "    $q = \"a {$b[\n        'c'\n        ]}\n        d\";",
+    ],
+    [
+      "a heredoc closed at the margin",
+      "        $q = <<<SQL\n  a $b\n    c  \nSQL;\n        run($q);",
+      "    $q = <<<SQL\n  a $b\n    c  \nSQL;\n    run($q);",
+    ],
+    [
+      "a nowdoc with an indented end",
+      "        $q = <<<'SQL'\n          a\n\n        SQL;\n        run($q);",
+      "    $q = <<<'SQL'\n          a\n\n        SQL;\n    run($q);",
+    ],
+    ["a shell command", "        $q = `ls \\\n  -l`;\n        run($q);", "    $q = `ls \\\n  -l`;\n    run($q);"],
+    [
+      "HTML",
+      "        run(); ?>\n  <pre>\n a  \n\n        </pre>\n        <?php\n        run();",
+      "    run(); ?>\n  <pre>\n a  \n\n        </pre>\n        <?php\n    run();",
+    ],
+  ])("keeps the text of %s", (_, body, expected) => {
+    expect(removed(inFunction(body))).toBe(unwrapped(expected));
+  });
+
+  it.each([
+    ["function f($a) { if ($a) { return 1; } else { ?>x<?php }}", "function f($a) { if ($a) { return 1; } ?>x<?php }"],
+    [
+      "if ($a) {\n  return 1;\n} else {\n  ?>\n<p>\n  <?php }?>\nx",
+      "if ($a) {\n  return 1;\n}\n?>\n<p>\n  <?php ?>\nx",
+    ],
+    ["if ($a) { return 1; } else { ?>x<?php } ?>y", "if ($a) { return 1; } ?>x<?php ?>y"],
+  ])("keeps a blank after `<?php` at the end of the else block: %s", (body, expected) => {
+    expect(removed(body)).toBe(expected);
+  });
+
+  it("keeps the text of a string that starts on the line of the brace", () => {
+    expect(removed('if ($a) {\n  return 1;\n} else { $q = "a  \n\n  b";\n  run($q);\n}\n')).toBe(
+      'if ($a) {\n  return 1;\n}\n$q = "a  \n\n  b";\nrun($q);\n',
+    );
+  });
+
+  it("keeps the text of a string in a single statement on its own line", () => {
+    expect(removed('if ($a)\n    return 1;\nelse\n    return g("a\n      b\n    c",\n        2,\n    );\n')).toBe(
+      'if ($a)\n    return 1;\nreturn g("a\n      b\n    c",\n    2,\n);\n',
+    );
+  });
+
+  it("keeps the text of a string with CRLF line endings", () => {
+    const body = '  $q = "a  \r\n    b";\r\n  run($q);\r\n';
+    expect(removed(`if ($a) {\r\n  return 1;\r\n} else {\r\n${body}}\r\n`, { eol: "\r\n" })).toBe(
+      'if ($a) {\r\n  return 1;\r\n}\r\n$q = "a  \r\n    b";\r\nrun($q);\r\n',
+    );
   });
 
   it("keeps CRLF line endings when unwrapping", () => {

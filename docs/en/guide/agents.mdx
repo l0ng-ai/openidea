@@ -75,7 +75,7 @@ Codex keeps its own project trust decision. If it disables the current project's
 
   </Step>
   <Step title="Send">
-    The task opens as an editor tab and starts.
+    The task starts and opens in the editor or the **Agents** tool window, depending on your preference.
   </Step>
 </Steps>
 
@@ -111,6 +111,14 @@ Right-click a link and choose **Copy Link Address** to copy its URL; **Copy** co
 
 To continue with another installed agent, use **Choose Agent for Next Message** in the composer. Choose the incoming agent’s model, effort, and other supported settings before sending your message. If a turn is running, your message waits for it to finish. The new agent works in the same directory and receives the first request, recent messages, and tool names and outcomes within a size limit. Reattach any files or images the new agent needs.
 
+### Subagents
+
+An agent can start subagents of its own while it works; Claude Code, Codex and OpenCode do. OpenIDEA lists the ones still working under the task that started it in the Agents tool window, indented behind a guide line, with a status of its own and the same icons and colours as a task. A row goes away when its subagent ends; a finished subagent stays as the parent row while a subagent it started still works.
+
+A subagent is not a task of its own. It cannot be pinned, put in a group, dragged, archived, found as its own row in **Search Everywhere**, or deleted alone; it goes when its task goes. The button left of the context-window meter in the message box opens the task's subagents above the input, finished ones included; clicking one opens it in a tab when conversations open in the editor, and in place in the tool window.
+
+A subagent's page shows the conversation it had, read-only, and takes no messages: a back button at its foot returns to the conversation it came from, and out of a subagent's own tab to its task. A card in a parent's conversation opens it the same way, read-only too. Agents that keep a subagent's session inside the task's own record and those that keep it in a file of its own are both listed.
+
 ### Permissions
 
 When an agent wants to run a command or call a tool that needs approval, the task shows the request and is listed as **Needs Input**. Choose one of the options the agent offers, such as **Allow Once**, **Allow for This Session**, **Always Allow**, **Decline**, **Always Decline** or **Decline and Stop**. Many agents also have a mode picker that approves edits or everything automatically; use it with care. Codex's **Auto review** mode keeps the workspace sandbox of **Workspace access**, but Codex's reviewer agent answers its requests to go beyond it instead of asking you.
@@ -136,6 +144,8 @@ The editor highlights each pending change against the text before the agent, not
 
 A bar at the top of the file counts its pending changes and the files of the queue. The arrows move between changes (`⌥⇧PageDown` and `⌥⇧PageUp`, or `Alt+Shift+PageDown` and `Alt+Shift+PageUp`), going on into the next file after the last one, or straight to the next or previous file. A move opens a folded block and scrolls to the first changed word, even deep inside a long wrapped paragraph. After Keep or Undo the editor goes to the change after the one you answered, wherever your caret was. The bar also has **Undo File**, **Keep File**, **Undo All** and **Keep All**; in a narrow editor the ones that don't fit are in its menu.
 
+While other files wait, a file with nothing to answer has a shorter bar with **Next File** and the number of files left. The status bar shows that number too, also with an agent chat or an image open: click it to go to the next change. You can hide it in the status bar's context menu; **Next Agent Change** and **Next File with Agent Changes** in **Find Action** open the queue either way. Both go away once nothing waits.
+
 You can undo edits while the agent or a background command keeps running. The agent can edit the same lines again. If those edits qualify for review, they appear as new changes. If a file changes before you undo, review the updated changes and try again. Undo writes nothing if the original text is uncertain or the encoding, BOM or line endings have changed.
 
 Pending changes stay across turns, tasks and restarts, and turning the setting off keeps the ones already there while adding no new ones. A commit of yours accepts what it put into `HEAD`: any commit made in the IDE, and one made elsewhere while no agent is working. A commit the agent made, or one made outside the IDE while a turn or its background command was running, leaves its changes pending. A process an agent leaves running after its turn counts as yours. `git stash` removes the changes it stashes; popping it brings them back until the IDE restarts. Binary files, files over 8 MiB, ignored files that are not open in an editor, and projects without Git are not reviewed.
@@ -153,9 +163,15 @@ The queue holds up to 64 MiB of text, counting each file both before and after t
 
 The **Agents** tool window lists the project's tasks by what they need from you: **Needs Input**, **Failed**, usage limit reached, **Running**, **Ready to Review** and **Archived**. Its badge counts tasks that need input or have unread replies. The Dock icon on macOS, the taskbar buttons on Windows, and the launcher icon on Linux desktops that support it, show the same count over all open projects; turn it off under **Settings › Appearance & Behavior › Notifications**.
 
-Tasks open in editor tabs by default. **Chat in Tool Window** and **Chat in Editor** switch where conversations open; you can also drag a task into the editor area. A task's context menu has **Open**, **Rename…**, **Open in Terminal**, **Copy to a New Task**, **Pin** / **Unpin**, **Move to Group**, **Archive** / **Unarchive** and **Delete…**. Deleting a worktree task also removes its worktree.
+Tasks open in editor tabs by default. To keep your code in view, choose **Chat in Tool Window** from the **Agents** options menu (⋯). Each conversation gets a tab inside the tool window. Click a tab to switch chats, or use the arrow keys with a tab focused.
+
+At the right end of the tabs, **+** starts a new draft and the clock (**Agent Session History**) lets you find and reopen conversations. Closing a tab leaves the task running and keeps its history. Closing the last tab brings back the task list. To return to editor tabs, choose **Chat in Editor** or drag a conversation into the editor.
+
+A task's context menu has **Open**, **Rename…**, **Open in Terminal**, **Copy to a New Task**, **Pin** / **Unpin**, **Move to Group**, **Archive** / **Unarchive** and **Delete…**. Deleting a worktree task also removes its worktree.
 
 Pinned tasks sit above every group. **Move to Group** puts a task in a group of your own, and so does dropping it on a group header; **New Group…** in the tool window's options menu (⋯) creates an empty one, and a group's own menu renames or removes it. Groups and pins are kept per project.
+
+A task that started subagents lists the ones still working under it, indented behind a guide line, so dozens of finished ones never push the other tasks out of view. They are not tasks of their own: no pin, group, drag, archive, own search result or own **Delete…**, and New Task never starts one. A chevron on the task's row hides or shows them, and clicking one opens its page.
 
 Tasks are saved per project and survive restarts. When the agent supports resuming sessions, the conversation continues where it left off on the next message; such an agent is also stopped after five idle minutes by default and started again when you send the next message. Adjust **Settings › Agents › General › Stop idle resumable agents after** (`agents.idleReleaseMinutes` in global `settings.toml`, 0 to 1440; `0` disables idle release) to keep idle agents running longer.
 

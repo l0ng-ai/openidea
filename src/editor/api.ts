@@ -781,6 +781,8 @@ export interface ContributedIntention {
   quickFix?: boolean;
   /** The preferred fix: bold, and first among the fixes. */
   emphasis?: boolean;
+  /** Acts on the line's gutter mark: listed after the other actions, as in IDEA. */
+  gutter?: boolean;
   run: () => void | Promise<void>;
   /** A fallback for what the language server may offer itself: left out of ⌥↵ when one of its actions matches. */
   supersededBy?: (action: CodeAction) => boolean;

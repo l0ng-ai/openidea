@@ -79,6 +79,7 @@ import {
   useSignatureDialog,
 } from "@/editor/refactor/dialogStores";
 import { usePythonCreateTestDialog } from "@/editor/navigation/pythonTestDialogStore";
+import { JAVA_CREATE_CLASS_DIALOG_ID, useJavaCreateClassDialog } from "./javaCreateClassStore";
 import { lazyFunction } from "@/platform/lazyFunction";
 import { lazyExtension } from "./lazyExtension";
 import { useMemberChooser } from "./memberChooser";
@@ -130,6 +131,10 @@ const MemberChooserDialog = lazyWhen(
 const PythonCreateTestDialog = lazyWhen(
   () => usePythonCreateTestDialog((s) => s.request !== null),
   () => import("@/editor/navigation/PythonCreateTestDialog").then((m) => m.PythonCreateTestDialog),
+);
+const JavaCreateClassDialog = lazyWhen(
+  () => useJavaCreateClassDialog((s) => s.request !== null),
+  () => import("./JavaCreateClassDialog").then((m) => m.JavaCreateClassDialog),
 );
 
 const useTypeFromJsonOpen = () => useTypeFromJson((s) => s.request !== null);
@@ -297,6 +302,7 @@ export function activate(): () => void {
     registerOverlay({ id: "editor-lsp.pythonMoveDialog", component: PythonMoveDialog }),
     registerOverlay({ id: "editor-lsp.memberChooser", component: MemberChooserDialog }),
     registerOverlay({ id: PYTHON_CREATE_TEST_DIALOG_ID, component: PythonCreateTestDialog }),
+    registerOverlay({ id: JAVA_CREATE_CLASS_DIALOG_ID, component: JavaCreateClassDialog }),
     registerOverlay({
       id: "editor-lsp.goTypeFromJson",
       component: lazyWhen(useTypeFromJsonOpen, () =>

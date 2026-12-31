@@ -1,6 +1,14 @@
 /** What the tree's view options list: the folders and groups a database can have, and its levels. */
 import type { DbDriver, DbServerObjectKind, DbTableKind } from "@/platform/ipc";
-import { OTHER_FOLDERS, type DbNode, type Folder, type Group, type NamespaceNode, type ObjectScope } from "./nodes";
+import {
+  OTHER_FOLDERS,
+  type DbNode,
+  type Folder,
+  type Group,
+  type NamespaceNode,
+  type ObjectKind,
+  type ObjectScope,
+} from "./nodes";
 
 /** The kinds of objects that belong to no schema: the label of their folder, and the icon of each. */
 export const SERVER_OBJECT_KINDS: Record<DbServerObjectKind, { label: string; icon: string }> = {
@@ -45,9 +53,10 @@ const POSSIBLE: Record<DbDriver, { folders: readonly Folder[] } & Partial<Record
   },
   clickhouse: { folders: ["materializedViews"], table: ["keys", "indexes"] },
   oracle: {
-    folders: [...ROUTINES, "packages", "sequences"],
+    folders: ["materializedViews", ...ROUTINES, "packages", "sequences"],
     table: ["keys", "foreignKeys", "indexes", "checks", "triggers"],
     view: ["triggers"],
+    materializedView: ["keys", "foreignKeys", "indexes", "checks", "triggers"],
   },
   snowflake: {
     folders: ["materializedViews", ...ROUTINES, "sequences", ...Object.values(OTHER_FOLDERS)],
@@ -89,6 +98,10 @@ export const serverObjectKinds = (driver: DbDriver, scope: ObjectScope): readonl
 export const objectScopes = (driver: DbDriver): readonly ObjectScope[] =>
   (["database", "server"] as const).filter((scope) => serverObjectKinds(driver, scope).length);
 
+/** The drivers whose tables' elements can be read for a whole schema (`table_elements` in `ide-db`). */
+const READS_ELEMENTS: readonly DbDriver[] = ["sqlite", "postgres", "mysql", "sqlServer", "oracle"];
+export const readsTableElements = (driver: DbDriver): boolean => READS_ELEMENTS.includes(driver);
+
 /**
  * Whether the members of `group` are listed right under their table while *Object Elements* is off.
  * As in IDEA those are the columns; a partition is a table with no other place in the tree.
@@ -112,3 +125,10 @@ export const onlyNamespace = (level: readonly DbNode[] | undefined): NamespaceNo
   const listed = level?.filter(isNamespace) ?? [];
   return listed.length === 1 ? listed[0]! : null;
 };
+
+/** Whether the tree can list objects of `kind` for a data source of `driver`. */
+export function canListKind(driver: DbDriver, kind: ObjectKind): boolean {
+  if (kind === "server" || kind === "database") return serverObjectKinds(driver, kind).length > 0;
+  // Some JDBC drivers report foreign tables. *Empty Groups* leaves the folder out, as most have none.
+  return canHaveFolder(driver, kind) || (driver === "jdbc" && kind === "foreignTables");
+}

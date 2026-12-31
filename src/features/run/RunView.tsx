@@ -23,6 +23,8 @@ import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
 import { CONSOLE_LEVELS, ConsoleModel } from "./console";
 import { ConsoleView } from "./ConsoleView";
 import { TerminalConsole } from "./TerminalConsole";
+import { compileOutputFilters } from "@/platform/outputFilters";
+import { toolOutputFilters } from "./externalTools";
 import { runDirectory } from "./navigate";
 import { containerTarget, remoteLabel } from "./remote";
 import {
@@ -198,6 +200,8 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
   const testsRunning = testsRun(session, rt?.tests) === "running";
   const cwd = runDirectory(session.config.cwd);
   const container = containerTarget(session.config);
+  const filterPatterns = useWorkflowSettings((s) => toolOutputFilters(session.config, s.externalTools));
+  const filters = useMemo(() => filterPatterns && compileOutputFilters(filterPatterns), [filterPatterns]);
   const baseConfig = useRun(() => baseConfigOf(session));
   // IDEA's test tree offers the configuration's other executors (Run with Coverage, Profile…).
   const executorMap = useRunExecutors((s) => s.executors);
@@ -350,6 +354,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
               // A test run's Previous / Next Occurrence go through its failed tests.
               occurrences={rt.tests ? undefined : showLifecycle ? "run" : SERVICES_WINDOW}
               levels={levels}
+              filters={filters}
               input={
                 !testModel && acceptsInput(session)
                   ? {

@@ -470,6 +470,7 @@ function SettingControl({
   highlighted?: boolean;
 }) {
   const [invalid, setInvalid] = useState(false);
+  const [invalidItem, setInvalidItem] = useState("");
   const [hostInvalid, setHostInvalid] = useState(false);
   const [folderInvalid, setFolderInvalid] = useState(false);
   const form = useSettingsForm();
@@ -556,8 +557,9 @@ function SettingControl({
             form.setMapEntry("plugins", [pluginId, s.key], v);
             applied.set(v);
           },
-          () => {
+          (error: unknown) => {
             if (check !== hostCheck.current) return;
+            setInvalidItem(/item (\d+)/.exec(String(error))?.[1] ?? "");
             cancelHostError();
             hostError.current = { check, kind: "host", timer: setTimeout(showHostError, HOST_ERROR_DELAY_MS) };
           },
@@ -640,6 +642,7 @@ function SettingControl({
       )}
       {hostInvalid && (
         <p role="alert" className={styles.error}>
+          {invalidItem && `#${invalidItem}: `}
           <T>Enter a host (example.com) or a URL (https://example.com/).</T>
         </p>
       )}
@@ -694,14 +697,19 @@ async function applyNetSettingValue(
     for (const http of transports) await backend.forgetNetSetting(pluginId, key, http);
     return value;
   }
-  const host = await backend.netSettingHost(pluginId, key, value);
-  const name = usePlugins.getState().plugins.find((p) => p.id === pluginId)?.name ?? pluginId;
+  const hosts = (await backend.netSettingHost(pluginId, key, value)).split(" ");
+  const plugin = usePlugins.getState().plugins.find((p) => p.id === pluginId);
+  const name = plugin?.name ?? pluginId;
   for (const http of transports) {
-    const entry = usePlugins
-      .getState()
-      .plugins.find((p) => p.id === pluginId)
-      ?.netSettings.find((n) => n.setting === key && n.http === http);
-    if (entry?.host === host) continue; // the host is already the approved one
+    const approved = new Set(
+      plugin?.netSettings.filter((n) => n.setting === key && n.http === http).map((n) => n.host),
+    );
+    for (const previous of approved) {
+      if (previous && !hosts.includes(previous)) await backend.forgetNetSetting(pluginId, key, http, previous);
+    }
+    const pending = hosts.filter((host) => !approved.has(host));
+    if (!pending.length) continue;
+    const host = pending.join(", ");
     const answer = await ask({
       title: tx`Allow ${name} to connect to ${host}?`,
       body: [
@@ -720,9 +728,12 @@ async function applyNetSettingValue(
       cancel: false,
       icon: "question",
     });
-    if (answer.button === "allow") await backend.approveNetSetting(pluginId, key, http, host);
-    // A running plugin keeps the host approved before until its approval is dropped.
-    else await backend.forgetNetSetting(pluginId, key, http);
+    if (answer.button === "allow") {
+      for (const item of pending) await backend.approveNetSetting(pluginId, key, http, item);
+    } else if (!approved.size) {
+      // No retained approvals: drop any old host still held by the running actor.
+      await backend.forgetNetSetting(pluginId, key, http);
+    }
   }
   return value;
 }

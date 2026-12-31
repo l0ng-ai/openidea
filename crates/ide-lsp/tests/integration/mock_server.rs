@@ -24,6 +24,7 @@ struct MockState {
     caps: Mutex<Value>,
     missing: std::sync::atomic::AtomicBool,
     omit_server_info: std::sync::atomic::AtomicBool,
+    version: Mutex<Option<&'static str>>,
     binary: Mutex<Option<PathBuf>>,
     launches: AtomicUsize,
     notifications: Mutex<Vec<(String, Value)>>,
@@ -163,7 +164,7 @@ impl Handler for MockHandler {
                 }
                 let mut result = json!({ "capabilities": s.caps.lock().clone() });
                 if !s.omit_server_info.load(Ordering::SeqCst) {
-                    result["serverInfo"] = json!({ "name": "mock" });
+                    result["serverInfo"] = json!({ "name": "mock", "version": *s.version.lock() });
                 }
                 Ok(result)
             }
@@ -9832,6 +9833,70 @@ async fn java_library_scope_requires_server_support_and_an_explicit_request() {
         let malformed = search(true).await.unwrap();
         assert_eq!(malformed.locations, first.locations);
         assert_eq!(malformed.incomplete, Some(ReferencesIncomplete::FilesSkipped));
+    }
+}
+
+/// Only a number that is shown may leave usages out. A java-analyzer that can't leave them out gets
+/// the standard request, which waits behind what the user asks for.
+#[tokio::test(flavor = "multi_thread")]
+async fn java_usage_counts_skip_unrelated_modules_only_when_asked_and_supported() {
+    const METHOD: &str = "java-analyzer/findUsages";
+    for (version, announced, skips) in [
+        (Some("0.3.40"), true, true),
+        (Some("0.3.40+local.1"), true, true),
+        (Some("0.10.0"), true, true),
+        (Some("0.3.40-rc.1"), true, false),
+        (Some("1"), true, false),
+        (Some("0.3.40"), false, false),
+        (Some("0.3.39"), true, false),
+        (Some("unknown"), true, false),
+        (None, true, false),
+    ] {
+        let mut caps = incremental_caps();
+        caps["experimental"] = json!({ METHOD: announced });
+        let h = harness_for("java", "java", &[("java-analyzer", caps)], &[]);
+        let s = h.launcher.state("java-analyzer");
+        *s.version.lock() = version;
+        let (doc, path) = h.open("App.java", "target();");
+        h.wait_status("java-analyzer", ServerStatus::Ready).await;
+        let at = |line: u32| json!({"uri": uri_of(&path), "range": {"start": {"line": line, "character": 0}, "end": {"line": line, "character": 6}}});
+        s.respond("textDocument/references", json!([at(0), at(1)]));
+        s.respond(METHOD, json!({"usages": [{"location": at(0)}], "complete": true}));
+        let search = |count_only| {
+            h.mgr.references_or_count(doc, Pos::new(0, 1), false, false, false, count_only, Default::default(), None)
+        };
+
+        assert_eq!(search(false).await.unwrap().locations.len(), 2);
+        assert!(s.requested(METHOD).is_empty(), "{version:?}");
+        let counted = search(true).await.unwrap();
+        assert_eq!(counted.incomplete, None);
+        let standard = s.requested("textDocument/references");
+        if skips {
+            assert_eq!(counted.locations.len(), 1, "{version:?}");
+            assert_eq!(standard.len(), 1);
+            let mut params = standard[0].clone();
+            params.as_object_mut().unwrap().remove("context");
+            params["scope"] = "sources".into();
+            params["includeDeclaration"] = false.into();
+            params["skipUnrelatedModules"] = true.into();
+            assert_eq!(s.requested(METHOD), [params]);
+            // What the server registers later doesn't change its version.
+            s.peer()
+                .request::<_, Value>(
+                    "client/registerCapability",
+                    json!({ "registrations": [{ "id": "t", "method": "textDocument/semanticTokens", "registerOptions": { "full": true } }] }),
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(search(true).await.unwrap().locations.len(), 1);
+            assert_eq!(s.requested(METHOD).len(), 2);
+        } else {
+            assert_eq!(counted.locations.len(), 2, "{version:?}");
+            assert!(s.requested(METHOD).is_empty(), "{version:?}");
+            assert_eq!(standard.len(), 2);
+            assert_eq!(standard[0], standard[1]);
+        }
     }
 }
 
