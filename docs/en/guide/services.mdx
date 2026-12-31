@@ -32,9 +32,13 @@ OpenIDEA works with Docker Desktop, OrbStack, Colima, Rancher Desktop, Docker En
 For Podman, choose **Docker CLI default** when you add a connection. Start your Podman machine first if you use one.
 Compose needs a provider such as Docker Compose. That provider requires a running Podman socket.
 
-OpenIDEA looks for `docker` first, then `podman`, on `PATH` and in the usual installation folders.
-If `docker` is missing, saved connections, `DOCKER_HOST`, `DOCKER_CONTEXT` and a listening Docker socket still take precedence over `podman`.
-To choose a specific executable, set `OPENIDEA_DOCKER` to its full path before starting OpenIDEA.
+In **Settings › Build, Execution, Deployment › Docker**, choose a **Container engine** for this host. A remote window saves its choice on the remote host.
+
+- **Auto** shows the executable OpenIDEA found. It looks for `docker` first, then `podman`, on `PATH` and in the usual installation folders.
+  If `docker` is missing, saved connections, `DOCKER_HOST`, `DOCKER_CONTEXT` and a listening Docker socket still take precedence over `podman`.
+- Choose **Docker** or **Podman** to use that engine for the **Docker CLI default** connection. Leave **Executable** empty to find it automatically, or enter a full path or a command on `PATH`. **Test** runs it without saving the change. A valid `OPENIDEA_DOCKER` path overrides this setting.
+
+A change applies after OpenIDEA restarts, or in a remote window after the backend on that host restarts. Saved sockets, hosts and contexts ignore this setting and use Docker, unless `OPENIDEA_DOCKER` names another executable. Containers stay in the engine that created them: after a change, **Reopen in Container** builds a new dev container in the new engine.
 
 ### Connections
 

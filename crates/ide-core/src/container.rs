@@ -6,11 +6,20 @@
 //! ones this machine reads, and code insight needs no second mapping.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+
+/// The CLI chosen in Settings › Docker, and whether it is Podman, whatever its name.
+pub static CHOSEN: RwLock<Option<(PathBuf, bool)>> = RwLock::new(None);
+
+/// Whether `cli` is the chosen one, and then whether it is Podman.
+pub fn chosen(cli: &Path) -> Option<bool> {
+    CHOSEN.read().unwrap().as_ref().filter(|(chosen, _)| chosen == cli).map(|(_, podman)| *podman)
+}
 
 /// The Podman CLI, including `podman.exe` on Windows.
 pub fn is_podman(cli: &Path) -> bool {
-    cli.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("podman"))
+    chosen(cli).unwrap_or_else(|| cli.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("podman")))
 }
 
 /// Docker provides its own init. Podman on Linux runs the separate `catatonit`, which may be

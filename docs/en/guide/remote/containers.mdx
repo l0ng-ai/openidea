@@ -14,7 +14,7 @@ To list, start, stop and inspect containers, images and Compose services, use th
 tool window.
 
 With Podman alone, you can use dev containers, Docker run targets and container interpreters.
-When both engines are installed, Docker takes precedence unless you [set `OPENIDEA_DOCKER`](/en/guide/services).
+With both installed, Docker is the default. To use Podman or test an executable path, open [Settings › Build, Execution, Deployment › Docker](/en/guide/services). A valid `OPENIDEA_DOCKER` path takes precedence.
 Use a full image name such as `docker.io/library/python:3.12-alpine` if Podman cannot resolve a short name.
 
 ## Dev containers

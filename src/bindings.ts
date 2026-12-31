@@ -1230,6 +1230,8 @@ export const commands = {
 	dockerContainerTop: (endpoint: DockerEndpoint, id: string) => typedError<DockerProcessList, IdeError>(__TAURI_INVOKE("docker_container_top", { endpoint, id })),
 	/**  Creates a network or volume. */
 	dockerCreate: (endpoint: DockerEndpoint, object: DockerObject, name: string) => typedError<null, IdeError>(__TAURI_INVOKE("docker_create", { endpoint, object, name })),
+	/**  Settings › Docker, on this host. Starts no program. */
+	dockerDetect: (engine: ContainerEngine) => typedError<DockerDetection, IdeError>(__TAURI_INVOKE("docker_detect", { engine })),
 	/**
 	 *  Saves (or clears, when both are `None`) the per-project, per-machine local resource limit
 	 *  override and applies any positive limit changes live via `docker update` without touching
@@ -1279,6 +1281,8 @@ export const commands = {
 	dockerSettings: () => typedError<DockerSettings, IdeError>(__TAURI_INVOKE("docker_settings")),
 	/**  Availability plus containers, images, volumes and networks. */
 	dockerSnapshot: (endpoint: DockerEndpoint) => typedError<DockerSnapshot, IdeError>(__TAURI_INVOKE("docker_snapshot", { endpoint })),
+	/**  Settings › Docker › Test, on a choice that is not saved yet. */
+	dockerTest: (settings: DockerCliSettings) => typedError<string, IdeError>(__TAURI_INVOKE("docker_test", { settings })),
 	/**  Disk usage per volume name (`docker system df -v`). */
 	dockerVolumeSizes: (endpoint: DockerEndpoint) => typedError<{ [key in string]: string }, IdeError>(__TAURI_INVOKE("docker_volume_sizes", { endpoint })),
 	/**
@@ -10079,6 +10083,8 @@ export type ConsoleSettings = {
 	logColors?: LogLevelColors,
 };
 
+export type ContainerEngine = "auto" | "docker" | "podman";
+
 export type ContainerOp = "start" | "stop" | "restart" | "pause" | "unpause" | "kill";
 
 /**  What a run target's PHP is. */
@@ -12255,8 +12261,17 @@ export type DockerAvailability = { kind: "ready"; clientVersion: string; serverV
 context: string | null } | 
 /**  No `docker` executable was found. */
 { kind: "notInstalled" } | 
+/**  The program chosen in Settings, and why it cannot be used. */
+{ kind: "unusable"; message: string } | 
 /**  The CLI is there but cannot reach a daemon (not started, wrong context…). */
 { kind: "daemonDown"; message: string; context: string | null };
+
+/**  Build, Execution, Deployment › Docker. Read when OpenIDEA or its server on this host starts. */
+export type DockerCliSettings = {
+	engine?: ContainerEngine,
+	/**  Empty: the one found. Not used by `Auto`. */
+	executable?: string,
+};
 
 export type DockerConnection = {
 	id: string,
@@ -12344,6 +12359,13 @@ export type DockerContainerStatsSample = {
 	pids: number,
 	/**  True when I/O or memory counters came from rounded CLI strings rather than raw Engine API bytes. */
 	approximateIo: boolean,
+};
+
+export type DockerDetection = {
+	path: string | null,
+	overridden: boolean,
+	/**  The saved choice is not the one in use. */
+	restart: boolean,
 };
 
 /**  Which daemon a docker command talks to. */
@@ -23423,6 +23445,7 @@ export type Settings_Deserialize = {
 	/**  Tools › SSH Configurations. */
 	ssh?: SshSettings,
 	remoteDevelopment?: RemoteDevelopmentSettings,
+	docker?: DockerCliSettings,
 	/**  Build, Execution, Deployment › Deployment. */
 	deployment?: DeploymentSettings_Deserialize,
 	/**  Build, Execution, Deployment › Run Targets. */
@@ -23518,6 +23541,7 @@ export type Settings_Serialize = {
 	/**  Tools › SSH Configurations. */
 	ssh: SshSettings,
 	remoteDevelopment: RemoteDevelopmentSettings,
+	docker: DockerCliSettings,
 	/**  Build, Execution, Deployment › Deployment. */
 	deployment: DeploymentSettings_Serialize,
 	/**  Build, Execution, Deployment › Run Targets. */
