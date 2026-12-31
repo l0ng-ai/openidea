@@ -10,6 +10,7 @@ account_sign_in                              always             desktop      bin
 account_sign_out                             always             desktop      bindings async
 active_tasks                                 always             project_host bindings sync
 agent_accept_changes                         trusted            project_host bindings async
+agent_account                                trusted            project_host bindings async
 agent_answer_question                        trusted            project_host bindings async
 agent_archive                                always             project_host bindings sync
 agent_automation_delete                      trusted            project_host bindings async
@@ -112,6 +113,7 @@ agent_review_keep                            trusted            project_host bin
 agent_review_undo_files                      trusted            project_host bindings async
 agent_rollback                               trusted            project_host bindings async
 agent_rollback_changes                       trusted            project_host bindings async
+agent_search_history                         always             project_host bindings async
 agent_send_queued_now                        trusted            project_host bindings async
 agent_session_id                             always             project_host bindings sync
 agent_session_observability                  always             project_host bindings async
@@ -246,6 +248,7 @@ coverage_prepare                             trusted            project_host bin
 coverage_write_report                        always             project_host bindings async
 cucumber_sources                             trusted            project_host bindings async
 cucumber_sources_for                         trusted            project_host bindings async
+db_agent_queries                             trusted            project_host bindings sync
 db_apply_edits                               trusted            project_host bindings async
 db_approve_ducklake_source                   trusted            project_host bindings sync
 db_approve_external_tunnel                   trusted            desktop      bindings async
@@ -262,6 +265,7 @@ db_consoles_dir                              always             project_host bin
 db_create_database                           trusted            project_host bindings async
 db_create_ducklake                           trusted            project_host bindings async
 db_database_catalog                          trusted            project_host bindings async
+db_database_names                            trusted            project_host bindings async
 db_databases                                 trusted            project_host bindings async
 db_ddl                                       trusted            project_host bindings async
 db_disconnect                                trusted            project_host bindings async
@@ -300,6 +304,7 @@ db_schemas                                   trusted            project_host bin
 db_server_objects                            trusted            project_host bindings async
 db_server_version                            trusted            desktop      bindings async
 db_session_context                           trusted            project_host bindings async
+db_set_agent_queries                         trusted            project_host bindings sync
 db_set_console_manual_commit                 trusted            project_host bindings async
 db_set_manual_commit                         trusted            project_host bindings async
 db_set_password                              trusted            project_host bindings async
@@ -322,6 +327,7 @@ db_tool_options                              trusted            desktop      bin
 db_tool_preview                              trusted            desktop      bindings sync
 db_tool_version                              trusted            desktop      bindings async
 db_trust_ssh_host                            trusted            project_host bindings async
+db_unencrypted                               trusted            project_host bindings sync
 db_workspace_join                            trusted            project_host bindings async
 debug_attachable_processes                   always             project_host bindings async
 debug_breakpoint_states                      trusted            project_host bindings sync
@@ -436,6 +442,7 @@ docker_container_stats                       trusted            project_host bin
 docker_container_stats_stream                trusted            project_host bindings async
 docker_container_top                         trusted            project_host bindings async
 docker_create                                trusted            project_host bindings async
+docker_detect                                always             project_host bindings async
 docker_devcontainer_set_limits               trusted            project_host bindings async
 docker_devcontainer_status                   trusted            project_host bindings async
 docker_disconnect                            always             project_host bindings async
@@ -453,6 +460,7 @@ docker_save_settings                         always             project_host bin
 docker_set_registry_password                 always             project_host bindings async
 docker_settings                              always             project_host bindings async
 docker_snapshot                              trusted            project_host bindings async
+docker_test                                  outside_restricted project_host bindings async
 docker_volume_sizes                          trusted            project_host bindings async
 dotnet_counters                              trusted            desktop      bindings async
 dotnet_gcdump                                trusted            desktop      bindings async
@@ -485,6 +493,7 @@ fs_delete_many                               always             project_host bin
 fs_delete_with_undo                          always             project_host bindings async
 fs_diff_texts                                always             project_host bindings async
 fs_entry_kind                                always             project_host bindings async
+fs_find_by_extension                         always             project_host bindings async
 fs_find_package_dir                          always             project_host bindings async
 fs_has_trash                                 always             project_host bindings sync
 fs_image_size                                always             project_host bindings async
@@ -648,6 +657,8 @@ lsp_open_typescript_file                     trusted_file       project_host bin
 lsp_prepare_rename                           trusted_file       project_host bindings async
 lsp_references                               trusted_file       project_host bindings async
 lsp_rename                                   trusted_file       project_host bindings async
+lsp_rename_baseline                          trusted_file       project_host bindings async
+lsp_rename_check                             trusted_file       project_host bindings async
 lsp_rename_policy                            trusted_file       project_host bindings async
 lsp_resend_diagnostics                       always             project_host bindings sync
 lsp_resolve_class_file                       trusted            project_host bindings async
@@ -892,7 +903,8 @@ profiler_gc_before_stop                      trusted            desktop      bin
 profiler_jfr_dump_before_stop                trusted            desktop      bindings async
 profiler_prepare                             trusted            desktop      bindings async
 project_current                              always             project_host bindings sync
-project_rename                               always             desktop      bindings sync
+project_detect_icon                          always             project_host bindings async
+project_rename                               always             project_host bindings async
 project_roots                                always             project_host bindings spawn
 project_shared                               always             project_host bindings sync
 project_trust_add_location                   always             desktop      bindings async
@@ -919,6 +931,7 @@ refactor_move_files                          always             project_host bin
 refactor_python_mention_edits                always             project_host bindings async
 refactor_python_notebook_rename              always             project_host bindings async
 refactor_undo_file_move                      always             project_host bindings async
+remote_bootstrap_folders                     always             desktop      bindings async
 remote_bootstrap_list                        always             desktop      bindings async
 remote_cancel_connect                        always             desktop      bindings sync
 remote_connect                               always             desktop      bindings async
@@ -1267,6 +1280,7 @@ vcs_remove_worktree                          trusted            project_host bin
 vcs_rename_branch                            trusted            project_host bindings async
 vcs_restore_branch                           trusted            project_host bindings async
 vcs_restore_head                             trusted            project_host bindings async
+vcs_restore_revision                         trusted            project_host bindings async
 vcs_restore_tag                              trusted            project_host bindings async
 vcs_restore_unstaged                         trusted            project_host bindings async
 vcs_revert_resolved                          trusted            project_host bindings async
@@ -1318,6 +1332,7 @@ web_file_api_confirm                         always             desktop      bin
 web_goto                                     always             project_host bindings async
 web_open                                     always             desktop      bindings async
 web_open_html                                trusted            desktop      bindings async
+web_open_in                                  always             desktop      bindings async
 web_sass_members                             always             project_host bindings async
 web_server_open                              outside_restricted desktop      bindings async
 web_server_start                             outside_restricted desktop      bindings async
@@ -1361,6 +1376,7 @@ window_open_new_project                      always             desktop      bin
 window_open_project                          always             desktop      bindings async
 window_open_projects                         always             desktop      bindings sync
 window_open_remote                           always             desktop      bindings async
+window_open_run_configs                      always             desktop      bindings async
 window_open_settings                         always             desktop      bindings async
 window_pointer_over_other                    always             desktop      bindings sync
 window_ready_to_close                        always             desktop      bindings async

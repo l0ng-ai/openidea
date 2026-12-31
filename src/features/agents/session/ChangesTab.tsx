@@ -4,7 +4,8 @@
  */
 import { firstTurn } from "../historyPage";
 import { useFileAnswers } from "./fileAnswers";
-import type { AgentChange, AgentCommit, AgentRecordedChange, AgentTask } from "@/bindings";
+import type { AgentAcceptOutcome, AgentChange, AgentCommit, AgentRecordedChange, AgentTask } from "@/bindings";
+import { onEditorEvent } from "@/editor/api";
 import { CombinedDiffView, type CombinedDiffHandle, type CombinedDiffItem } from "@/features/vcs/CombinedDiff";
 import { commitFileDiffData, diffInput, openDiff, withChain, type DiffData } from "@/features/vcs/diffInput";
 import { useDiffSource } from "@/features/vcs/diffSource";
@@ -42,6 +43,7 @@ import { formatSentAt } from "../conversation";
 import { branchLabel, CHANGES_KIND, changesKey, isBusy, turnNumbers } from "../model";
 import { deriveRecordedChangesFromEntries, recordedPathKey } from "../recordedChanges";
 import {
+  type AcceptedFile,
   acceptChanges,
   refreshChanges,
   refreshSinceStartChanges,
@@ -150,6 +152,14 @@ export function useChangesRefresh(id: string) {
       scheduleChanges(id);
     });
   }, [id, connected, refreshRoot]);
+  const worktree = isWorktree ? task.cwd : null;
+  useEffect(() => {
+    if (!worktree) return;
+    // Nor is a file saved there reported.
+    return onEditorEvent((e) => {
+      if (e.type === "docSaved" && isSameOrInside(e.path, worktree)) scheduleChanges(id);
+    });
+  }, [id, worktree]);
 }
 
 /** Shows the task's Changes tab: a new tab the first time, where it already is after that. */
@@ -473,15 +483,18 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     [taskId, base, isolation, branch, cwd, projectRoot],
   );
   // Only non-read-only working files roll back; commits, recorded history, and read-only rows don't.
-  const rollbackable = useMemo(() => {
-    const out = new Map<string, AgentChange>();
+  // The files of a commit only say so when the local checkout has them as they are now.
+  const [rollbackable, answered] = useMemo(() => {
+    const [own, all] = [new Map<string, AgentChange>(), new Map<string, AgentChange>()];
     const walk = (row: ChangeRow) => {
       if (row.type === "file") {
-        if (!row.commit && !isReadOnlyChange(diffTask, row.change, project?.root)) out.set(row.key, row.change);
-      } else if (row.type !== "commit" && row.type !== "recorded") row.children.forEach(walk);
+        const working = !row.commit && !isReadOnlyChange(diffTask, row.change, project?.root);
+        if (working) own.set(row.key, row.change);
+        if (working || (row.commit && row.change.accept?.accepted)) all.set(row.key, row.change);
+      } else if (row.type !== "recorded") row.children.forEach(walk);
     };
     rows.forEach(walk);
-    return out;
+    return [own, all];
   }, [rows, diffTask, project?.root]);
   const hasReadOnlyChanges = Boolean(changes?.some((c) => isReadOnlyChange(task, c, project?.root)));
   const showRollback = !hasReadOnlyChanges || rollbackable.size > 0;
@@ -552,54 +565,12 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
   const accept = async (explicit?: readonly AgentChange[]) => {
     // Accepting brings over the task's whole work, committed or not: grouping and the last turn
     // only change the listing.
-    const all =
-      !explicit && (grouped || scope === "turn") && !picked.length
-        ? await call(commands.agentChanges(task.id, null)).catch(() => changes ?? [])
-        : (changes ?? []);
-    const targets = explicit ?? (picked.length ? picked : all);
-    const count = targets.length;
-    if (!count) return;
-    const name = basename(targets[0]!.path);
-    const ok = await confirm({
-      title: "Accept Changes",
-      message: (
-        <>
-          <p>
-            {count === 1
-              ? tx`Copy the changes to ${name} into the local checkout?`
-              : tx`Copy the changes to ${count} files into the local checkout?`}
-          </p>
-          <p>{tx("They land uncommitted. Files you changed yourself since the task started are left alone.")}</p>
-        </>
-      ),
-      ok: "Accept",
-      icon: "warning",
-    });
-    if (!ok) return;
-    try {
-      const relPaths = explicit ? explicit.map((c) => c.relPath) : picked.length ? picked.map((c) => c.relPath) : null;
-      const outcome = await acceptChanges(task.id, relPaths);
-      setSelected(new Set());
-      if (outcome.skipped.length) {
-        const skippedNames = outcome.skipped.map((s) => s.path).join(", ");
-        notifications().notify({
-          level: "warning",
-          title: tx("Changes accepted, some files kept"),
-          body: tx`You changed them yourself, accept them by hand: ${skippedNames}.`,
-        });
-      } else {
-        notifications().notify({
-          level: "info",
-          title: tx("Changes accepted"),
-        });
-      }
-    } catch (e) {
-      notifications().notify({
-        level: "error",
-        title: tx("Cannot accept the changes"),
-        body: e instanceof Error ? e.message : String(e),
-      });
-    }
+    const files = explicit ?? (picked.length ? picked : null);
+    const done =
+      grouped || scope === "turn"
+        ? await acceptTaskFile(task, files && files.map((c) => c.relPath))
+        : await acceptFiles(task, files ?? changes ?? []);
+    if (done) setSelected(new Set());
   };
   const taskComments = useAgentDiffComments((s) => s.comments.get(taskId) ?? NO_COMMENTS);
   const workingBaseScope: AgentDiffBaseScope = scope === "turn" ? "lastTurn" : grouped ? "head" : "sinceStart";
@@ -608,20 +579,26 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
       taskComments.filter((c) => matchesDiffScope(c, path, commit, baseScope)).length,
     [taskComments],
   );
+  const accepts = task.isolation === "worktree";
   const items = useDiffItems(diffTask, rows, grouped, scope, fromStart);
   const diff = useRef<CombinedDiffHandle>(null);
   const treeWrapRef = useRef<HTMLDivElement>(null);
-  const busy = task.status === "starting" || task.status === "running";
+  const copies = useAgents((s) => s.copies);
+  const copying = useMemo(() => copies.filter((copy) => copy.task === taskId), [copies, taskId]);
+  const busy = task.status === "starting" || task.status === "running" || copying.length > 0;
   const section = useRef<HTMLElement>(null);
   const { kept, folded, fileActions, mark } = useFileAnswers({
     task: taskId,
-    on: !isWorktree,
-    changes: rollbackable,
+    on: !isWorktree || accepts,
+    changes: answered,
     items,
     diff,
     scroll: () => section.current?.querySelector<HTMLElement>("[data-combined-scroll]"),
     rollback: (change) => rollback([change]),
     rollbackDisabled: rollbackExpired || busy,
+    accept: accepts ? (change, text) => acceptFiles(task, [change], text) : undefined,
+    acceptDisabled: busy,
+    copying,
   });
   const treeCtxRef = useRef({ rollback, accept, busy, rollbackExpired, scope, changes, grouped, fromStart });
   useLayoutEffect(() => {
@@ -986,8 +963,8 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                       {commentsOnFile}
                     </span>
                   )}
-                  {!n.commit && kept.has(n.change.path) && (
-                    <Icon name="check" size={12} label="Kept" className={styles.muted} />
+                  {kept.has(n.change.path) && (!n.commit || n.change.accept?.accepted) && (
+                    <Icon name="check" size={12} label={accepts ? "Accepted" : "Kept"} className={styles.muted} />
                   )}
                   <span className={styles.changeStat}>
                     {n.change.added > 0 && <span className={styles.added}>+{n.change.added}</span>}{" "}
@@ -1012,6 +989,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
       countComments,
       workingBaseScope,
       project?.root,
+      accepts,
       kept,
     ],
   );
@@ -1452,51 +1430,73 @@ export async function rollbackTaskFile(
   }
 }
 
-/** Confirms and copies changed files from a worktree task into the local checkout. */
-export async function acceptTaskFile(
-  task: Pick<AgentTask, "id">,
-  relPaths: string | readonly string[],
-): Promise<boolean> {
-  const paths = typeof relPaths === "string" ? [relPaths] : [...relPaths];
-  if (!paths.length) return false;
-  const ok = await confirm({
-    title: "Accept Changes",
-    message: (
-      <>
-        <p>
-          {paths.length === 1
-            ? tx`Copy the changes to ${basename(paths[0]!)} into the local checkout?`
-            : tx`Copy the changes to ${paths.length} files into the local checkout?`}
-        </p>
-        <p>{tx("They land uncommitted. Files you changed yourself since the task started are left alone.")}</p>
-      </>
-    ),
-    ok: "Accept",
-    icon: "warning",
+/** What came of an accept: of the files left alone, the first few by the host's reason. */
+export function acceptNotice({ accepted, skipped }: AgentAcceptOutcome) {
+  if (!skipped.length) return { level: "info" as const, title: tx("Changes accepted") };
+  const left = [...new Set(skipped.map((s) => s.reason))].map((reason) => {
+    const paths = skipped.flatMap((s) => (s.reason === reason ? [s.path] : []));
+    const more = paths.length > 5 ? ` … (+${paths.length - 5})` : "";
+    return `${paths.slice(0, 5).join(", ")}${more}: ${tx(reason)}`;
   });
-  if (!ok) return false;
+  const title = tx(accepted.length ? "Changes accepted, some files kept" : "Cannot accept the changes");
+  return { level: "warning" as const, title, body: left.join("\n") };
+}
+
+/**
+ * Accepts the files named, or all, with everything the task changed in them as it is at the click:
+ * the lists kept for the page may be older, or of another comparison.
+ */
+export const acceptTaskFile = (task: Pick<AgentTask, "id">, relPaths: string | readonly string[] | null) =>
+  acceptFiles(task, async () => {
+    const listed = new Map((await call(commands.agentChanges(task.id, null))).map((c) => [c.relPath, c]));
+    return [relPaths ?? [...listed.keys()]].flat().map((relPath) => listed.get(relPath) ?? { relPath });
+  });
+
+/**
+ * Confirms and copies files from a worktree task into the local checkout as their `rows` show them;
+ * whether all were. `text`: what the diff shows of the only one, `null` for none.
+ */
+async function acceptFiles(
+  task: Pick<AgentTask, "id">,
+  rows: readonly AcceptedFile[] | (() => Promise<readonly AcceptedFile[]>),
+  text?: string | null,
+): Promise<boolean> {
   try {
-    const outcome = await acceptChanges(task.id, paths);
-    if (outcome.skipped.length) {
-      const skippedNames = outcome.skipped.map((s) => s.path).join(", ");
-      notifications().notify({
-        level: "warning",
-        title: tx("Changes accepted, some files kept"),
-        body: tx`You changed them yourself, accept them by hand: ${skippedNames}.`,
-      });
-    } else {
-      notifications().notify({
-        level: "info",
-        title: tx("Changes accepted"),
-      });
+    const files = typeof rows === "function" ? await rows() : rows;
+    if (!files.length) {
+      notifications().notify({ level: "info", title: tx("Nothing to apply") });
+      return false;
     }
-    return true;
+    const { relPath, path = relPath, kind } = files[0]!;
+    const ok = await confirm({
+      title: "Accept Changes",
+      message: (
+        <>
+          <p>
+            {files.length === 1
+              ? tx`Copy the changes to ${basename(path)} into the local checkout?`
+              : tx`Copy the changes to ${files.length} files into the local checkout?`}
+          </p>
+          <p>{tx("They land uncommitted. Files you changed yourself since the task started are left alone.")}</p>
+        </>
+      ),
+      ok: "Accept",
+      icon: "warning",
+    });
+    if (!ok) return false;
+    // A deleted or a binary file has no text to show; of any other, the diff couldn't be read.
+    const none = text === null && (kind === "deleted" || (await call(commands.fsProbe(path))).binary);
+    const shown = text === undefined || none || kind === "deleted" ? null : { path, text: text ?? "" };
+    const outcome = await acceptChanges(task.id, files, shown);
+    if (text === undefined || outcome.skipped.length) notifications().notify(acceptNotice(outcome));
+    return !outcome.skipped.length;
   } catch (e) {
     notifications().notify({
       level: "error",
       title: tx("Cannot accept the changes"),
       body: e instanceof Error ? e.message : String(e),
     });
+    void refreshChanges(task.id);
     return false;
   }
 }

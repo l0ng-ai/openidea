@@ -14,7 +14,7 @@ import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState 
 import { findLanguageDescription, loadSupport } from "@/editor/core/cm/languages";
 import { baseExtensions, compartments } from "@/editor/core/cm/setup";
 import { executeAction } from "@/platform/actions";
-import { tx, useTx } from "@/platform/i18n";
+import { tx, txNumber, useTx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import {
   call,
@@ -29,6 +29,7 @@ import { useProject } from "@/platform/project";
 import { Button, Dialog, Icon, IconButton, Input, Select, Spinner, T, Tabs, Toolbar } from "@/ui";
 import type { EditorInput } from "@/workbench/contributions";
 import { executionMarks, trackExecution } from "./executionMarks";
+import { useFloatingPager } from "./floatingPager";
 import { Grid } from "./Grid";
 import { jdbcProfileOption, JdbcDriverProfiles, useJdbcDrivers } from "./JdbcDriverProfiles";
 import { sourceLabel, targetOf } from "./model";
@@ -311,6 +312,7 @@ function readDraft(key: string) {
 
 export function WorkspaceEditor({ input }: { input: EditorInput }) {
   const t = useTx();
+  const [pagerRef, pagerRoom] = useFloatingPager();
   const storageKey = "openidea." + input.key;
   const [draft] = useState(() => readDraft(storageKey));
   const sources = useDatabase((state) => state.sources);
@@ -712,9 +714,10 @@ export function WorkspaceEditor({ input }: { input: EditorInput }) {
                     rowCount={Math.min(PAGE_SIZE, result.data.rows.length - start)}
                     firstRowNumber={first}
                     value={(row, col) => result.data.rows[start + row]?.[col] ?? null}
+                    endRoom={pagerRoom}
                   />
                 </div>
-                <div className={dbStyles.pagerDock}>
+                <div ref={pagerRef} className={dbStyles.pagerFloat}>
                   <Toolbar className={dbStyles.resultPager} aria-label={t("Result pages")}>
                     {result.data.rows.length > PAGE_SIZE ? (
                       <>
@@ -725,7 +728,9 @@ export function WorkspaceEditor({ input }: { input: EditorInput }) {
                           disabled={result.page === 0}
                           onClick={() => setPage(result.page - 1)}
                         />
-                        <span className={dbStyles.resultPagerRange}>{t`${first}-${last} of ${total}`}</span>
+                        <span
+                          className={dbStyles.resultPagerRange}
+                        >{t`${txNumber(first)}-${txNumber(last)} of ${txNumber(total)}`}</span>
                         <IconButton
                           size="small"
                           icon="chevron-right"
@@ -735,7 +740,7 @@ export function WorkspaceEditor({ input }: { input: EditorInput }) {
                         />
                       </>
                     ) : (
-                      <span className={dbStyles.resultPagerRange}>{t`${result.data.rows.length} rows`}</span>
+                      <span className={dbStyles.resultPagerRange}>{t`${txNumber(result.data.rows.length)} rows`}</span>
                     )}
                   </Toolbar>
                 </div>
@@ -748,7 +753,7 @@ export function WorkspaceEditor({ input }: { input: EditorInput }) {
                     key={index}
                     className={dbStyles.outputLine}
                   >
-                    {resultLabel(index + 1)} · {t`${data.rows.length} rows`}
+                    {resultLabel(index + 1)} · {t`${txNumber(data.rows.length)} rows`}
                     {data.elapsedMs !== null && ` · ${formatElapsed(data.elapsedMs)}`}
                   </div>
                 ))}

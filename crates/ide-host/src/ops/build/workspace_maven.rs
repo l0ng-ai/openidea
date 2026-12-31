@@ -188,7 +188,7 @@ pub(super) fn try_build(
             let workspace::Scope { root, cache, settings, .. } = scope;
             let java = java::ServiceBuild { service, data_dir, root, cache, settings, model };
             let target = module.map_or(Target::Project, Target::Module);
-            service_build_result(&java, target, kind, &|| {}, sink, token, &events)
+            service_build_result(&java, target, kind, &|| {}, reported, sink, token, &events)
         };
         // A project rebuild already cleans linked reactors in dependency order.
         // Running each member separately would clean and compile those outputs again.

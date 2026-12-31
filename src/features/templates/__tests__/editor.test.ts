@@ -24,6 +24,7 @@ import { languages } from "@codemirror/language-data";
 import { loadSupport, ownModes } from "@/editor/core/cm/languages";
 import {
   CompletionContext,
+  acceptCompletion,
   autocompletion,
   completionStatus,
   currentCompletions,
@@ -2297,6 +2298,38 @@ describe("completion source", () => {
     option.apply(v, option, r!.from, 5);
     expect(v.state.doc.toString()).toBe("console.log();\nconsole.log();");
     expect(v.state.selection.ranges).toHaveLength(2);
+  });
+
+  it("replaces the whole committed word when accepting fori after an IME preedit separator (#15738)", async () => {
+    const prefix = "class Main {\n  void f() {\n    ";
+    const v = await editor("java", `${prefix}\n  }\n}`, prefix.length, [completionExtension()]);
+    const compose = (type: string, data: string) =>
+      v.contentDOM.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+
+    // WeChat IME composes `fori` with an apostrophe syllable separator (`fo'ri`).
+    compose("compositionstart", "");
+    v.dispatch({
+      changes: { from: prefix.length, insert: "fo'ri" },
+      selection: EditorSelection.cursor(prefix.length + 5),
+      userEvent: "input.type.compose",
+    });
+    // Wait past CodeMirror's default activateOnTypingDelay (100ms) while still composing.
+    await new Promise((r) => setTimeout(r, 150));
+    expect(completionStatus(v.state)).not.toBe("active");
+
+    // First Enter commits `fori`: CodeMirror diffs `fo'ri` -> `fori` as deleting only the `'`.
+    compose("compositionend", "fori");
+    v.dispatch({
+      changes: { from: prefix.length + 2, to: prefix.length + 3, insert: "" },
+      selection: EditorSelection.cursor(prefix.length + 4),
+      userEvent: "input.type.compose",
+    });
+    await vi.waitFor(() => expect(currentCompletions(v.state).map((c) => c.label)).toContain("fori"));
+    expect(currentCompletions(v.state)[0]?.label).toBe("fori");
+
+    // Second Enter accepts `fori`: the whole `fori` must be replaced, leaving no `fo` prefix.
+    await vi.waitFor(() => expect(acceptCompletion(v)).toBe(true));
+    expect(v.state.doc.line(3).text).toBe("    for (int i = 0; i < ; i++) {");
   });
 });
 

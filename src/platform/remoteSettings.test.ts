@@ -179,6 +179,16 @@ describe("remote client settings", () => {
       expect(remoteRouting("settings_set", { scope: "global", key }, served)).toBe("remote");
     },
   );
+  it("keeps a remote window's Docker choice on the host", async () => {
+    const value = JSON.stringify({ engine: "podman", executable: "/opt/podman" });
+    await call(commands.settingsSet("global", "docker", value));
+    expect(invoke).not.toHaveBeenCalledWith("settings_set", expect.anything(), undefined);
+    expect(invoke).toHaveBeenCalledWith(
+      "remote_invoke",
+      expect.objectContaining({ cmd: "settings_set", args: JSON.stringify({ scope: "global", key: "docker", value }) }),
+      undefined,
+    );
+  });
   it("writes the backend idle timeout only on the remote host, regardless of MCP support", async () => {
     const args = { scope: "global", key: "remoteDevelopment.idleTimeoutMinutes", value: "45" };
     await call(commands.settingsSet("global", args.key, args.value));

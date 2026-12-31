@@ -124,6 +124,7 @@ const BUILTIN: &[(&str, &str, Driver, &[&str], &str)] = &[
         &["dsh", "--profile", "acp"],
         "Run `dsh --profile web` in a terminal and sign in.",
     ),
+    ("deepcode", "Deep Code", Driver::Acp, &["deepcode", "acp"], "Run `deepcode --plus` in a terminal and sign in."),
     ("gemini", "Gemini CLI", Driver::Acp, &["gemini", "--experimental-acp"], "Run `gemini` in a terminal and sign in."),
     (
         "copilot",

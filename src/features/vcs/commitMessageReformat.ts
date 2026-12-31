@@ -5,6 +5,7 @@ import { fieldEcho } from "@/editor/TextField";
 import { setContext } from "@/platform/context";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { useCommit } from "./commitStore";
+import { AUTHOR_TRAILER_RE } from "./commitTrailers";
 
 const LIST_ITEM_RE = /^(?:[-*+]\s|\d+[.)]\s)/;
 const QUOTE_OR_COMMENT_RE = /^[>#]/;
@@ -16,7 +17,7 @@ const CHERRY_PICK_RE = /^\(cherry picked from commit [0-9a-f]+\)$/;
 const TABLE_ROW_RE = /^\|.*\|\s*$/;
 /** A link in a reference list, alone on its line: `[1] https://…`, `[docs]: https://… "title"`. */
 const LINK_REFERENCE_RE =
-  /^\[(?:\^?\d+\]|[^\]]+\]:)\s+<?[a-z][a-z0-9+.-]*:\/\/\S+(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*$/i;
+  /^\[(?:\^?\d+\]\s+<?[a-z][a-z0-9+.-]*:\/\/\S+|[^\]]+\]:\s+(?:<[^<>]+>|[^\s<>]+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*$/i;
 /** A numbered note: `[1] text`, `[^1]: text`. */
 const NOTE_RE = /^\[\^?\d+\]:?(?:\s|$)/;
 /** A Markdown code fence: three or more backticks or tildes; backticks take no info string with a backtick. */
@@ -27,7 +28,7 @@ function isPreservedBodyLine(line: string): boolean {
   if (/^\s/.test(line)) return true;
   if (LIST_ITEM_RE.test(line)) return true;
   if (QUOTE_OR_COMMENT_RE.test(line)) return true;
-  if (TRAILER_RE.test(line) || CHERRY_PICK_RE.test(line)) return true;
+  if (TRAILER_RE.test(line) || AUTHOR_TRAILER_RE.test(line) || CHERRY_PICK_RE.test(line)) return true;
   return false;
 }
 

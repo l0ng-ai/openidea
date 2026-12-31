@@ -49,7 +49,7 @@ use app::{
 };
 use doc::doc_edit;
 use plugin::plugin_event_kinds;
-use workspace::{workspace_attach, workspace_update};
+use workspace::{project_rename, workspace_attach, workspace_update};
 
 /// A Tauri channel as the shared implementation's streaming argument.
 pub(crate) fn sender<T: tauri::ipc::IpcResponse + Send + Sync + 'static>(

@@ -6,7 +6,7 @@
 //! (`window_take_launch`), and re-taken whenever [`LAUNCH_EVENT`] fires (a
 //! second app instance asking an already-loaded window to open a path).
 //!
-//! Auxiliary windows ([`AuxKind`]: Settings, Compare with Local, Diff, Sync with Deployed, New Project, Get from VCS, Remote Development) belong to a project window and share its project (see
+//! Auxiliary windows ([`AuxKind`]: Settings, Compare with Local, Diff, Sync with Deployed, New Project, Get from VCS, Remote Development, Run/Debug Configurations) belong to a project window and share its project (see
 //! [`AppState::project`]). Their labels name the kind and the parent
 //! (`settings-main`, `comparison-project-2-3`, `diff-main-0`); their [`Launch`] says what to show.
 
@@ -53,6 +53,8 @@ const CLONE_SIZE: (f64, f64) = (920.0, 620.0);
 const CLONE_MIN_SIZE: (f64, f64) = (640.0, 420.0);
 const CONNECT_SIZE: (f64, f64) = (600.0, 460.0);
 const CONNECT_MIN_SIZE: (f64, f64) = (520.0, 380.0);
+const RUN_CONFIGS_SIZE: (f64, f64) = (900.0, 640.0);
+const RUN_CONFIGS_MIN_SIZE: (f64, f64) = (640.0, 460.0);
 
 /// What a freshly opened window should do once its frontend is up.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -93,6 +95,22 @@ pub struct Launch {
     /// Get from VCS windows: the repository URL to fill in.
     #[serde(default)]
     pub clone_url: Option<String>,
+    /// Run/Debug Configurations windows: initial selection, pending dirty flag, or import request.
+    #[serde(default)]
+    pub run_configs: Option<RunConfigsLaunch>,
+}
+
+/// Run/Debug Configurations window: which configuration to select, whether it has unsaved
+/// pending changes ("Modify Run Configuration…"), and any pending import source.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RunConfigsLaunch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub dirty: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import: Option<String>,
 }
 
 /// What a lightweight editor window shows: a file, with optional caret / selection (0-based), or
@@ -830,10 +848,11 @@ pub enum AuxKind {
     NewProject,
     Clone,
     Connect,
+    RunConfigs,
 }
 
 impl AuxKind {
-    const ALL: [AuxKind; 9] = [
+    const ALL: [AuxKind; 10] = [
         AuxKind::Settings,
         AuxKind::Comparison,
         AuxKind::Diff,
@@ -843,6 +862,7 @@ impl AuxKind {
         AuxKind::NewProject,
         AuxKind::Clone,
         AuxKind::Connect,
+        AuxKind::RunConfigs,
     ];
 
     /// Label prefix, and the key of the one remembered geometry shared by every window of the kind.
@@ -857,6 +877,7 @@ impl AuxKind {
             AuxKind::NewProject => "new-project",
             AuxKind::Clone => "clone",
             AuxKind::Connect => "connect",
+            AuxKind::RunConfigs => "run-configs",
         }
     }
 
@@ -871,20 +892,29 @@ impl AuxKind {
         !self.dialog() && self != Self::ToolWindow
     }
 
+    /// Asks about its own unsaved changes before its parent project window closes or the app quits.
+    pub fn prompts_before_parent_close(self) -> bool {
+        self.shares_documents() || matches!(self, AuxKind::RunConfigs)
+    }
+
     /// Has no actions of its own: menu items run in its project window, which owns the menu.
     pub fn runs_menu_in_parent(self) -> bool {
         self.dialog() || self == Self::ToolWindow
     }
 
-    /// Needs its parent to have a project open.
+    /// Non-dialog auxiliary windows always need a project; `RunConfigs` is a [`Self::dialog`]
+    /// window that edits a project's run configurations, so its parent also needs an open project.
     fn needs_project(self) -> bool {
-        !self.dialog()
+        !self.dialog() || matches!(self, AuxKind::RunConfigs)
     }
 
-    /// A dialog in its own window (Settings, New Project, Get from VCS, Remote Development):
-    /// works without the parent's project or documents, and leaves the menu to the parent.
+    /// A dialog in its own window (Settings, New Project, Get from VCS, Remote Development,
+    /// Run/Debug Configurations): shares no editor documents, and leaves the menu to the parent.
     fn dialog(self) -> bool {
-        matches!(self, AuxKind::Settings | AuxKind::NewProject | AuxKind::Clone | AuxKind::Connect)
+        matches!(
+            self,
+            AuxKind::Settings | AuxKind::NewProject | AuxKind::Clone | AuxKind::Connect | AuxKind::RunConfigs
+        )
     }
 
     pub fn min_size(self) -> (f64, f64) {
@@ -898,6 +928,7 @@ impl AuxKind {
             AuxKind::NewProject => NEW_PROJECT_MIN_SIZE,
             AuxKind::Clone => CLONE_MIN_SIZE,
             AuxKind::Connect => CONNECT_MIN_SIZE,
+            AuxKind::RunConfigs => RUN_CONFIGS_MIN_SIZE,
         }
     }
 
@@ -912,6 +943,7 @@ impl AuxKind {
             AuxKind::NewProject => NEW_PROJECT_SIZE,
             AuxKind::Clone => CLONE_SIZE,
             AuxKind::Connect => CONNECT_SIZE,
+            AuxKind::RunConfigs => RUN_CONFIGS_SIZE,
         }
     }
 }
@@ -1103,13 +1135,21 @@ pub fn document_windows(app: &AppHandle, parent: &str) -> Vec<String> {
         .collect()
 }
 
+/// `parent`'s auxiliary windows whose close guard settles unsaved changes before `parent` closes.
+pub fn guarded_auxiliary_windows(app: &AppHandle, parent: &str) -> Vec<String> {
+    app.webview_windows()
+        .into_keys()
+        .filter(|label| auxiliary(label).is_some_and(|(kind, p)| kind.prompts_before_parent_close() && p == parent))
+        .collect()
+}
+
 /// Closes `parent`'s auxiliary windows: they show (and would apply to) the project it is leaving.
-/// Windows with documents are destroyed: the parent's leave guard has already settled their
-/// unsaved changes (`closeAuxiliaryWindows` in the UI).
+/// Guarded windows are destroyed: the parent's leave guard has already settled their
+/// unsaved changes (`closeDocumentWindows` in the UI).
 pub fn close_auxiliary_windows(app: &AppHandle, parent: &str) {
     for (label, window) in app.webview_windows() {
         match auxiliary(&label) {
-            Some((kind, p)) if p == parent && kind.shares_documents() => {
+            Some((kind, p)) if p == parent && kind.prompts_before_parent_close() => {
                 tracing::debug!(label, parent, kind = kind.name(), "destroying auxiliary window");
                 drop(window.destroy());
             }
@@ -3107,6 +3147,27 @@ pub fn open_connect_window(app: &AppHandle, parent: &WebviewWindow, background: 
     )
 }
 
+/// Opens (or focuses) the Run/Debug Configurations window of `parent`'s project window.
+pub fn open_run_configs_window(
+    app: &AppHandle,
+    parent: &WebviewWindow,
+    launch: RunConfigsLaunch,
+    background: Option<String>,
+) -> IdeResult<()> {
+    open_auxiliary_window(
+        app,
+        parent,
+        AuxWindow {
+            kind: AuxKind::RunConfigs,
+            title: "Run/Debug Configurations",
+            size: AuxKind::RunConfigs.default_size(),
+            min_size: AuxKind::RunConfigs.min_size(),
+            launch: Launch { run_configs: Some(launch), ..Default::default() },
+            background,
+        },
+    )
+}
+
 #[cfg(any(not(target_os = "linux"), test))]
 fn resolve_aux_geometry(saved: Option<AuxGeometry>, default_size: (f64, f64), min_size: (f64, f64)) -> AuxGeometry {
     match saved.filter(|g| g.width.is_finite() && g.height.is_finite() && g.width > 0.0 && g.height > 0.0) {
@@ -5099,6 +5160,14 @@ mod tests {
         assert_eq!(auxiliary("new-project-main"), Some((AuxKind::NewProject, "main")));
         assert_eq!(auxiliary("clone-project-2"), Some((AuxKind::Clone, "project-2")));
         assert_eq!(auxiliary("connect-main"), Some((AuxKind::Connect, "main")));
+        assert_eq!(auxiliary("run-configs-main"), Some((AuxKind::RunConfigs, "main")));
+        assert_eq!(auxiliary("run-configs-project-2"), Some((AuxKind::RunConfigs, "project-2")));
+        assert!(AuxKind::RunConfigs.needs_project());
+        assert!(!AuxKind::RunConfigs.multiple());
+        assert!(!AuxKind::RunConfigs.shares_documents());
+        assert!(AuxKind::RunConfigs.prompts_before_parent_close());
+        assert!(!AuxKind::Settings.prompts_before_parent_close());
+        assert!(AuxKind::RunConfigs.runs_menu_in_parent());
         for label in ["main", "project-1", "comparison-main", "comparison-main-x", "settings-", "settingsmain"] {
             assert_eq!(auxiliary(label), None, "{label}");
         }
@@ -5132,6 +5201,8 @@ mod tests {
             ("clone-main", "vcs.clone", Parent { label: "main", raise: true }),
             ("clone-main", "vcs.cloneProject", Parent { label: "main", raise: true }),
             ("new-project-project-2", "editor.closeTab", Parent { label: "project-2", raise: true }),
+            ("run-configs-main", "file.newFile", Parent { label: "main", raise: true }),
+            ("run-configs-project-2", "editor.closeTab", Parent { label: "project-2", raise: true }),
             ("settings-main", "file.settings", Parent { label: "main", raise: false }),
             ("settings-main", "app.quit", Parent { label: "main", raise: false }),
             ("comparison-main-0", "app.quit", Parent { label: "main", raise: false }),
@@ -5224,6 +5295,8 @@ mod tests {
             "new-project-main",
             "clone-main",
             "connect-main",
+            "run-configs-main",
+            "run-configs",
         ] {
             assert!(!keeps_window_state(label), "{label} must not use physical window-state");
         }

@@ -192,6 +192,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
   boldFontWeight: 700,
   /** Editor › Font › Line height multiplier of the font's own height; 0 keeps the pixel value. */
   lineSpacing: 0,
+  /** Editor › Font › Round character width to whole pixels (IDEA's integer font metrics). */
+  wholePixelWidth: false,
   general: {
     wheelZoom: false,
     wheelZoomScope: "active" as "active" | "all",
@@ -205,6 +207,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     wordMoveStops: "current" as WordMoveStops,
     softWrapFiles: "*.md; *.txt; *.rst; *.adoc",
     softWrapIndent: true,
+    softWrapAtMargin: false,
     scrollPastEnd: false,
     stripTrailingScope: "modified",
     keepTrailingOnCaretLine: true,
@@ -273,6 +276,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
   },
   tabs: {
     placement: "top",
+    groupByModule: false,
     multipleRows: false,
     oneRowOverflow: "scroll",
     pinnedSeparateRow: false,

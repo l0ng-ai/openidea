@@ -20,6 +20,7 @@ import type {
   PruneTarget,
   RequestId,
 } from "@/platform/ipc";
+import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -389,6 +390,22 @@ useProject.subscribe((state, previous) => {
     void loadSettings().then(() => refresh());
   }
 });
+
+/** After the engine was saved in Settings: offers the restart that applies it, unless it is the one in use. */
+export async function offerRestart() {
+  const key = "docker.restart";
+  const { restart } = await call(commands.dockerDetect("auto"));
+  // A remote host's backend restarts on its own terms: the page says so.
+  if (!restart || useRemote.getState().session) return notifications().expire?.(key);
+  notifications().notify({
+    level: "info",
+    title: "Container engine saved",
+    body: "Restart to apply the new container engine.",
+    key,
+    sticky: true,
+    actions: [{ label: "Restart", run: () => void executeAction("app.restart") }],
+  });
+}
 
 /**
  * Keeps the snapshots live while the tree is shown: events while a daemon runs,

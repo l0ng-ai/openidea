@@ -4,11 +4,11 @@
  */
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { ipcPath, isSameOrInside } from "@/platform/paths";
-import { projectFolder, relativePath, useProject } from "@/platform/project";
+import { relativePath, useProject } from "@/platform/project";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
 import { fileChanges, type FileChange } from "../fileChanges";
 import { mentionsRoutes, parsePhpRoutes, type PhpRoute } from "./routes";
-import { readRouteSources } from "../routeSources";
+import { readRouteSources, routeFolder } from "../routeSources";
 
 export const PHP_ENDPOINTS = "http.php";
 
@@ -116,7 +116,7 @@ function readChangedSource(index: Index, files: Map<string, PhpRoute[]>, path: s
 function sourcePath(root: string, path: string): string | null {
   if (!/\.(php|ya?ml)$/i.test(path)) return null;
   const project = projectOf(root);
-  const folder = project ? projectFolder(project, path)?.root : root;
+  const folder = project ? routeFolder(project, path)?.root : root;
   if (!folder) return null;
   const base = ipcPath(folder).replace(/\/$/, "");
   if (!isSameOrInside(path, base)) return null;

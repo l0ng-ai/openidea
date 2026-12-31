@@ -1140,3 +1140,182 @@ async fn a_delegated_maven_project_beside_a_gradle_build_of_the_ides_java_build(
     assert_eq!(p.build(Build).await.ok(), ["gradlew"]);
     p.host.shutdown().await;
 }
+
+/// Stale `"build"` diagnostics emitted by the IDE's Java build must be cleared when a subsequent
+/// `java_resolve_launch` compiles the fixed file cleanly (issue #15708) or when the Maven project
+/// is reloaded, while untouched source sets (such as `src/test` during a main launch) keep theirs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn launch_build_clears_stale_build_diagnostics_and_tracks_service_reports() {
+    use ide_build::compile::BuildKind;
+    let has_jdk = std::env::var_os("JAVA_HOME").is_some_and(|h| Path::new(&h).join("bin").is_dir());
+    if !has_jdk || ide_core::process::find_executable("mvn", &ide_core::tool_path::search_path()).is_none() {
+        eprintln!("skipped: needs JAVA_HOME and mvn");
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    write(
+        &root,
+        "pom.xml",
+        "<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>app</artifactId><version>1</version>
+        <properties><maven.compiler.release>11</maven.compiler.release></properties></project>",
+    );
+    let broken_main = "package a;\nimport java.util.List;\npublic class App {\n    public static void main(String[] args) {\n        String id = null;\n        if (args.length > 0) {\n            id = args[0];\n        }\n        List.of(\"x\").stream().map(s -> {\n            if (id != null && id.equals(s)) { return s; }\n            return s;\n        }).count();\n    }\n}\n";
+    let fixed_main = "package a;\nimport java.util.List;\npublic class App {\n    public static void main(String[] args) {\n        String id = args.length > 0 ? args[0] : null;\n        List.of(\"x\").stream().map(s -> {\n            if (id != null && id.equals(s)) { return s; }\n            return s;\n        }).count();\n        // comment shifted into the old error line\n    }\n}\n";
+    let broken_test = "package a;\npublic class AppTest { int x = \"bad\"; }\n";
+    let fixed_test = "package a;\npublic class AppTest { int x = 1; }\n";
+    write(&root, "src/main/java/a/App.java", broken_main);
+    write(&root, "src/test/java/a/AppTest.java", fixed_test);
+
+    let global = SettingsStore::load(&base.join("config"), None);
+    for server in ["jdtls", "java-analyzer", "kmp-lsp"] {
+        global
+            .set(SettingsScope::Global, &format!("languageServers.{server}.enabled"), serde_json::json!(false))
+            .unwrap();
+    }
+    let main_file = root.join("src/main/java/a/App.java");
+    let test_file = root.join("src/test/java/a/AppTest.java");
+    let shown: Arc<Mutex<std::collections::HashMap<std::path::PathBuf, usize>>> = Arc::default();
+    let seen = shown.clone();
+    let sink = Arc::new(move |event: ide_core::IdeEvent| {
+        if let ide_core::IdeEvent::Diagnostics { path, source, items } = event
+            && source == "build"
+        {
+            seen.lock().unwrap().insert(path.to_path_buf(), items.len());
+        }
+    });
+    let host =
+        Host::new(ide_host::HostConfig { sink_for: Box::new(move |_| sink.clone()), ..common::host_config(&base) });
+    host.trust.decide(&root, true, false).unwrap();
+    host.open_project("main", &root).unwrap();
+    let count = |path: &Path| shown.lock().unwrap().get(path).copied().unwrap_or_default();
+
+    // 1. Build Project fails on App.java and publishes "build" diagnostics.
+    let built = ops::build::build_run(
+        &host,
+        "main",
+        BuildKind::Build,
+        None,
+        None,
+        RequestId::next(),
+        vec![],
+        ops::Channel::new(|_: BuildEvent| {}),
+    )
+    .await
+    .unwrap();
+    assert!(!built.success);
+    assert!(count(&main_file) > 0, "expected build diagnostics on App.java");
+
+    // 2. External edit fixes App.java and shifts lines; running the app compiles cleanly and clears them.
+    write(&root, "src/main/java/a/App.java", fixed_main);
+    let info = ops::java::java_resolve_launch(
+        &host,
+        "main",
+        root.clone(),
+        false,
+        BuildPolicy::Automatic,
+        RequestId::next(),
+        false,
+        false,
+        ops::Channel::new(|_: BuildEvent| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(info.build, Some(ide_lsp::jdtls::JavaBuildStatus::Succeeded));
+    assert_eq!(count(&main_file), 0, "launch build must clear stale build diagnostics on compiled files");
+
+    // 3. A test-source error survives NoBuild and main-only launch, then clears on a test launch.
+    write(&root, "src/test/java/a/AppTest.java", broken_test);
+    let built = ops::build::build_run(
+        &host,
+        "main",
+        BuildKind::Build,
+        None,
+        None,
+        RequestId::next(),
+        vec![],
+        ops::Channel::new(|_: BuildEvent| {}),
+    )
+    .await
+    .unwrap();
+    assert!(!built.success);
+    assert!(count(&test_file) > 0);
+    ops::java::java_resolve_launch(
+        &host,
+        "main",
+        root.clone(),
+        false,
+        BuildPolicy::NoBuild,
+        RequestId::next(),
+        false,
+        false,
+        ops::Channel::new(|_: BuildEvent| {}),
+    )
+    .await
+    .unwrap();
+    assert!(count(&test_file) > 0, "NoBuild must not clear build diagnostics");
+    ops::java::java_resolve_launch(
+        &host,
+        "main",
+        root.clone(),
+        false,
+        BuildPolicy::Automatic,
+        RequestId::next(),
+        false,
+        false,
+        ops::Channel::new(|_: BuildEvent| {}),
+    )
+    .await
+    .unwrap();
+    assert!(count(&test_file) > 0, "main-only launch must not clear test-source errors");
+    write(&root, "src/test/java/a/AppTest.java", fixed_test);
+    ops::java::java_resolve_launch(
+        &host,
+        "main",
+        root.clone(),
+        true,
+        BuildPolicy::Automatic,
+        RequestId::next(),
+        false,
+        false,
+        ops::Channel::new(|_: BuildEvent| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(count(&test_file), 0, "test launch must clear stale test-source build diagnostics");
+
+    // 4. Reloading Maven clears diagnostics reported by the IDE's Java build service.
+    write(&root, "src/main/java/a/App.java", broken_main);
+    let built = ops::build::build_run(
+        &host,
+        "main",
+        BuildKind::Build,
+        None,
+        None,
+        RequestId::next(),
+        vec![],
+        ops::Channel::new(|_: BuildEvent| {}),
+    )
+    .await
+    .unwrap();
+    assert!(!built.success);
+    assert!(count(&main_file) > 0);
+    ops::build::build_sync(
+        &host,
+        "main",
+        ide_build::BuildTool::Maven,
+        RequestId::next(),
+        true,
+        vec![],
+        None,
+        ops::Channel::new(|_| {}),
+        false,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(count(&main_file), 0, "Maven reload must clear diagnostics reported by service_build_result");
+
+    host.shutdown().await;
+}

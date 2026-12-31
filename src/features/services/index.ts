@@ -61,6 +61,7 @@ import {
   connectConnection,
   connectionState,
   connections,
+  offerRestart,
   disconnectConnection,
   loadSettings,
   pullImage,
@@ -137,6 +138,7 @@ export function activate(): () => void {
     registerDockerRunTypes(),
     () => provideServicesActionService(undefined),
     registerActions([
+      { id: "docker.offerRestart", title: "Restart to Apply the Container Engine", hidden: true, run: offerRestart },
       {
         id: "docker.setComposeFileOverride",
         title: "Set Docker Compose File Detection",
