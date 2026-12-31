@@ -274,6 +274,10 @@ export const JAVA_MISSORTED_MODIFIERS_INSPECTION = "builtin:java-missorted-modif
 export const JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_PRODUCER = "java-text-label-in-switch-statement";
 export const JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_INSPECTION = "builtin:java-text-label-in-switch-statement";
 
+/** Producer key of the C-style array declaration inspection's diagnostics. */
+export const JAVA_C_STYLE_ARRAY_DECLARATION_PRODUCER = "java-c-style-array-declaration";
+export const JAVA_C_STYLE_ARRAY_DECLARATION_INSPECTION = "builtin:java-c-style-array-declaration";
+
 /** Producer key of the Typo inspection's diagnostics. */
 export const SPELLING_PRODUCER = "spelling";
 export const SPELLING_INSPECTION = "builtin:spelling";
@@ -340,6 +344,8 @@ export const EDITORCONFIG_DUPLICATE_SECTION_PRODUCER = "editorconfig-duplicate-s
 export const EDITORCONFIG_SPACE_IN_PATTERN_PRODUCER = "editorconfig-space-in-pattern";
 export const EDITORCONFIG_OVERRIDDEN_PROPERTY_PRODUCER = "editorconfig-overridden-property";
 export const EDITORCONFIG_REDUNDANT_PROPERTY_PRODUCER = "editorconfig-redundant-property";
+export const EDITORCONFIG_UNNECESSARY_BRACES_PRODUCER = "editorconfig-unnecessary-braces";
+export const EDITORCONFIG_REDUNDANT_ALTERNATIVE_PRODUCER = "editorconfig-redundant-alternative";
 
 /** Markdown tables of contents that differ from the headings (`features/viewers/markdown/outdatedTable.ts`). */
 export const MARKDOWN_OUTDATED_TOC_PRODUCER = "markdown-outdated-toc";
@@ -1144,6 +1150,24 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports properties in .editorconfig that repeat the value the same files already have from an earlier section. Alt+Enter removes them.",
     defaultLevel: "weakWarning",
+  },
+  {
+    id: "builtin:editorconfig-unnecessary-braces",
+    producer: EDITORCONFIG_UNNECESSARY_BRACES_PRODUCER,
+    name: "Unnecessary braces",
+    group: "EditorConfig",
+    description:
+      "Reports braces around a single name in a file pattern of .editorconfig: in other tools [*.{js}] can match only files that end with .{js}. Alt+Enter removes the braces.",
+    defaultLevel: "warning",
+  },
+  {
+    id: "builtin:editorconfig-redundant-alternative",
+    producer: EDITORCONFIG_REDUNDANT_ALTERNATIVE_PRODUCER,
+    name: "Duplicate or redundant pattern",
+    group: "EditorConfig",
+    description:
+      "Reports alternatives in a file pattern of .editorconfig that are listed twice, as in [*.{js,ts,js}], or that another one covers, as in [{*.js,*}]. Alt+Enter removes them.",
+    defaultLevel: "warning",
   },
   {
     id: MARKDOWN_OUTDATED_TOC_INSPECTION,
@@ -1965,6 +1989,17 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: JAVA_C_STYLE_ARRAY_DECLARATION_INSPECTION,
+    suppressId: "CStyleArrayDeclaration",
+    producer: JAVA_C_STYLE_ARRAY_DECLARATION_PRODUCER,
+    name: "C-style array declaration",
+    group: "Java",
+    description:
+      "Reports array brackets written after a variable name or a method's parameter list, such as 'String args[]' or 'int sizes()[]'. Alt+Enter offers 'Replace with Java-style array declaration' to write them after the type: 'String[] args', 'int[] sizes()'. Variables declared together with different brackets, such as 'int a[], b;', are split into separate declarations. Record components and varargs parameters, where such brackets don't compile, and incomplete code are left alone. The check reads only the syntax tree.",
+    defaultLevel: "warning",
+    options: [{ key: "ignoreVariables", label: "Ignore C-style declarations in variables", default: false }],
+  },
+  {
     id: HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION,
     suppressId: "CheckEmptyScriptTag",
     producer: HTML_EMPTY_SELF_CLOSING_TAG_PRODUCER,
@@ -2079,6 +2114,27 @@ export function enabledByDefault(id: string): boolean {
   return BUILTIN_BY_ID.get(id)?.defaultEnabled ?? true;
 }
 
+/** Language-server codes a built-in inspection reports too, in the files open in the editor, by its id. */
+const REPLACED_SERVER_CODES: Readonly<Record<string, string>> = {
+  "lsp:java-analyzer:c-style-array": JAVA_C_STYLE_ARRAY_DECLARATION_INSPECTION,
+};
+
+/** Whether server code `id` is left to its built-in inspection, which `profile` has on. */
+function isReplaced(profile: ProfileOverrides, id: string): boolean {
+  const builtin = REPLACED_SERVER_CODES[id];
+  return !!builtin && (profile[builtin]?.enabled ?? enabledByDefault(builtin));
+}
+
+/** Whether `diagnostics` are all left to a built-in inspection, which has fixes of its own. */
+export function areReplaced(profile: ProfileOverrides, diagnostics: readonly Diagnostic[]): boolean {
+  return (
+    diagnostics.length > 0 &&
+    diagnostics.every(
+      (d) => !!d.code && isReplaced(profile, codeInspectionId(producerInspectionId(producerOf(d)), d.code)),
+    )
+  );
+}
+
 /** Option `key` of inspection `id` under `profile` (its default when unset). */
 export function inspectionOption(profile: ProfileOverrides, id: string, key: string): boolean {
   const value = profile[id]?.options?.[key];
@@ -2138,6 +2194,7 @@ export function applyProfile<D extends Diagnostic>(
   profile: ProfileOverrides,
   producer: string,
   items: readonly D[],
+  keepReplaced = false,
 ): readonly D[] {
   const base = producerInspectionId(producer);
   const own = profile[base];
@@ -2148,7 +2205,7 @@ export function applyProfile<D extends Diagnostic>(
   for (const d of items) {
     const codeId = d.code ? codeInspectionId(base, d.code) : undefined;
     const code = codeId ? profile[codeId] : undefined;
-    if (code?.enabled === false) {
+    if (code?.enabled === false || (!keepReplaced && codeId && isReplaced(profile, codeId))) {
       changed = true;
       continue;
     }
@@ -2167,7 +2224,10 @@ export function applyProfile<D extends Diagnostic>(
   return changed ? out : items;
 }
 
-/** Applies `profile` to diagnostics of mixed producers (Inspect Code results). */
+/**
+ * Applies `profile` to diagnostics of mixed producers (Inspect Code results). They come from the
+ * servers alone, so a code that a built-in inspection replaces in the editor stays.
+ */
 export function applyProfileMixed<D extends Diagnostic>(profile: ProfileOverrides, items: readonly D[]): D[] {
   const byProducer = new Map<string, D[]>();
   for (const d of items) {
@@ -2176,7 +2236,7 @@ export function applyProfileMixed<D extends Diagnostic>(profile: ProfileOverride
     if (!list) byProducer.set(p, (list = []));
     list.push(d);
   }
-  return [...byProducer].flatMap(([p, list]) => applyProfile(profile, p, list));
+  return [...byProducer].flatMap(([p, list]) => applyProfile(profile, p, list, true));
 }
 
 /**

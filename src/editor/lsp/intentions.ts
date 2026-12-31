@@ -55,7 +55,7 @@ import { iconNode } from "@/ui/iconNode";
 import { editorPrefs } from "@/platform/editorSettings";
 import { spellingIntentions } from "./spelling";
 import { inspectionsAt, type EditorDiagnostic } from "./diagnostics";
-import { SPELLING_INSPECTION, type InspectionRef } from "@/platform/inspections";
+import { SPELLING_INSPECTION, inspectionProfile, areReplaced, type InspectionRef } from "@/platform/inspections";
 import { editInspectionSettings, intentionControls } from "@/platform/inspectionControls";
 import { runInteractiveCodeAction } from "./interactiveCommand";
 import { applyCreateTypeQuickFix } from "./javaCreateClass";
@@ -190,7 +190,9 @@ async function queryCodeActions(
       () => !signal?.aborted,
     );
     if (signal?.aborted) throw cancelled();
-    return result.actions;
+    const profile = inspectionProfile();
+    // The built-in inspection offers its own fix.
+    return result.actions.filter((a) => !areReplaced(profile, a.diagnostics ?? []));
   } finally {
     signal?.removeEventListener("abort", cancel);
   }
