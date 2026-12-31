@@ -565,18 +565,18 @@ fn snippet(text: String, words: &[Vec<char>]) -> (String, Vec<AgentSearchHighlig
     }
     let mut highlights: Vec<AgentSearchHighlight> = Vec::new();
     let mut lit_until = 0;
-    for i in start..end {
+    for (i, &c) in chars.iter().enumerate().take(end).skip(start) {
         if let Some(len) = matched(i) {
             lit_until = lit_until.max(i + len);
         }
-        let width = chars[i].len_utf16() as u32;
+        let width = c.len_utf16() as u32;
         if i < lit_until {
             match highlights.last_mut() {
                 Some(last) if last.end == units => last.end += width,
                 _ => highlights.push(AgentSearchHighlight { start: units, end: units + width }),
             }
         }
-        out.push(chars[i]);
+        out.push(c);
         units += width;
     }
     if end < chars.len() {
