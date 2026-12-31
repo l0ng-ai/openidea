@@ -389,7 +389,10 @@ function revisionUri(side: DiffSide, path: string): string | null {
 
 /** Joins the open document of a side: a file's for the working file / Compare Files, a revision's own for a revision. */
 async function attachSide(side: DiffSide, path: string): Promise<DocumentAttachment | null> {
-  const file = sideFile(side, path) ?? revisionUri(side, path);
+  const working = sideFile(side, path);
+  // A class file on disk has no text document of its own: its side is read as decompiled Java.
+  if (working && isClassFile(working)) return null;
+  const file = working ?? revisionUri(side, path);
   if (!file) return null;
   try {
     return await attachDocument(file);
@@ -662,7 +665,9 @@ function TwoPaneDiff({
   const sidesKey = JSON.stringify([path, leftKey, rightKey]);
   const indexSide = gitlink || metadataLoading ? null : isIndex(left) ? "a" : isIndex(right) ? "b" : null;
   const indexRev = indexSide === "a" ? left : right;
-  const indexPath = isIndex(indexRev) ? (indexRev.path ?? path) : null;
+  const stagedPath = isIndex(indexRev) ? (indexRev.path ?? path) : null;
+  // Decompiled Java is never written back, neither to the index nor as a part of a commit.
+  const indexPath = stagedPath && isClassFile(stagedPath) ? null : stagedPath;
   const transient = !!data.embedded || auxiliaryWindow()?.kind === "diff";
   const documentId = useId();
   const indexDoc = useStagedDiffDocument(
@@ -833,7 +838,8 @@ function TwoPaneDiff({
     }
     const ticket = ++reloadTicket.current;
     try {
-      const paths = [sideFile(left, path), sideFile(right, path)].filter((p): p is string => !!p);
+      // A class file is compared as decompiled Java, so its bytes on disk don't make the diff binary.
+      const paths = [sideFile(left, path), sideFile(right, path)].filter((p): p is string => !!p && !isClassFile(p));
       let dir = false;
       const [a, b, modeA, modeB, probes] = await Promise.all([
         attached.a ? null : loadSide(path, left),
@@ -1052,6 +1058,7 @@ function TwoPaneDiff({
       return hasIndex(path, s) && !!fs && groupOf(fs) === "changes" && effectiveKind(fs) === "modified";
     }) &&
     !staging &&
+    !isClassFile(path) &&
     left.type === "rev" &&
     left.rev === "HEAD" &&
     !left.path &&

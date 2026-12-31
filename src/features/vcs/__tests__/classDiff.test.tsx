@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   virtualDocument: vi.fn(),
   lspVirtualDocument: vi.fn(),
   vcsFileAt: vi.fn(),
+  attachDocument: vi.fn(),
 }));
 
 vi.mock("@/platform/virtualDocs", async (original) => ({
@@ -19,13 +20,22 @@ vi.mock("@/platform/ipc", async (original) => {
     ...real,
     commands: {
       ...real.commands,
-      fsProbe: () => Promise.resolve({ status: "ok", data: { size: 0, binary: false, tooLarge: false } }),
+      // What the host answers for a class file on disk.
+      fsProbe: () => Promise.resolve({ status: "ok", data: { size: 9, binary: true, tooLarge: false } }),
       lspVirtualDocument: mocks.lspVirtualDocument,
       vcsFileAt: mocks.vcsFileAt,
       vcsFileMode: () => Promise.resolve({ status: "ok", data: "100644" }),
     },
   };
 });
+
+vi.mock("@/editor/api", async (original) => ({
+  ...(await original<typeof import("@/editor/api")>()),
+  attachDocument: (path: string) => {
+    mocks.attachDocument(path);
+    return Promise.reject(new Error("no document"));
+  },
+}));
 
 import { DiffEditor } from "../DiffEditor";
 import { readDiffSide } from "../diffInput";
@@ -57,6 +67,7 @@ beforeEach(() => {
   mocks.virtualDocument.mockReset();
   mocks.lspVirtualDocument.mockReset();
   mocks.vcsFileAt.mockReset();
+  mocks.attachDocument.mockReset();
   useVcs.setState({ root: "/p", roots: ["/p"] });
   localStorage.clear();
 });
@@ -203,6 +214,10 @@ describe("diffing decompiled classes", () => {
         "HEAD",
         "WT",
       ]);
+      expect(mounted.queryByText("Binary files cannot be shown as text")).toBeNull();
+      // The class on disk opens no document of its own, so its side can't be typed into.
+      expect(mocks.attachDocument.mock.calls.map(([path]) => path)).not.toContain("/p/out/A.class");
+      expect(mounted.container.querySelector('.cm-content[contenteditable="true"]')).toBeNull();
     } finally {
       mounted.unmount();
     }
