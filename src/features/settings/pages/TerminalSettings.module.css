@@ -52,17 +52,9 @@
   min-width: 0;
 }
 
-.bellControls > input {
+.bellControls > :first-child {
   flex: 1;
   min-width: 0;
-  margin: 0;
-  accent-color: var(--accent);
-}
-
-.percent {
-  min-width: 5ch;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
 }
 
 @container settings-content (max-width: 440px) {

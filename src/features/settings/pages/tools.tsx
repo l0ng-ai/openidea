@@ -20,7 +20,7 @@ import {
   WORKFLOW_LIMITS,
   type ExternalToolValid,
 } from "@/platform/workflowSettings";
-import { Button, Checkbox, IconButton, Input, Menu, type SelectOption, T } from "@/ui";
+import { Button, Checkbox, IconButton, Input, Menu, type SelectOption, Slider, T } from "@/ui";
 import {
   FormGroup,
   GlobListEditor,
@@ -286,19 +286,15 @@ function TerminalBell() {
     <div className={clsx(styles.inlineRow, matched && styles.matched)} data-search-match={matched || undefined}>
       <Checkbox checked={enabled} onChange={setEnabled} label={<SearchLabel text="Audible bell" />} />
       <span className={terminalStyles.bellControls}>
-        <input
-          type="range"
-          aria-label={tx("Bell volume")}
-          aria-valuetext={`${volume}%`}
+        <Slider
+          aria-label="Bell volume"
           min={L.terminalBellVolume.min}
           max={L.terminalBellVolume.max}
           value={volume}
+          unit="%"
           disabled={!enabled}
-          onChange={(e) => setVolume(e.currentTarget.valueAsNumber)}
+          onChange={setVolume}
         />
-        <span aria-hidden="true" className={clsx(terminalStyles.percent, !enabled && styles.disabled)}>
-          {volume}%
-        </span>
         <IconButton
           icon="speaker"
           title="Preview bell"
