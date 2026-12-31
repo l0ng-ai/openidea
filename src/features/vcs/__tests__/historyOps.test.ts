@@ -1,9 +1,11 @@
 import type { Commit } from "@/bindings";
 import { getAction, isActionEnabled } from "@/platform/actions";
-import { describe, expect, it } from "vitest";
+import { useFormFactor } from "@/platform/formFactor";
+import { commands } from "@/platform/ipc";
+import { describe, expect, it, vi } from "vitest";
 import { operationActions } from "../BranchesPopup";
 import { registerHistoryActions } from "../historyActions";
-import { commitMenu } from "../log/commitMenu";
+import { commitMenu, loadMenuBranches } from "../log/commitMenu";
 import { extendCommitSelection, selectCommit, selectedCommits, toggleCommitSelection, useGitLog } from "../logStore";
 import { commitKey } from "../multiRoot";
 import { controlLabel, inProgress, operationControls, operationTitle, validateTagName } from "../operations";
@@ -62,6 +64,30 @@ describe("operations in progress", () => {
 });
 
 describe("Git Log commit actions", () => {
+  it("reads the branches at a commit before its menu opens on a phone, and only there", async () => {
+    const c = { ...commit("Tip"), refs: ["feature"], repo: "/phone-menu" };
+    const branch = { name: "feature", remote: false, current: false, upstream: null, ahead: 0, behind: 0 };
+    const read = vi
+      .spyOn(commands, "vcsBranches")
+      .mockResolvedValue({ status: "ok", data: [{ ...branch, lastCommitMs: 0, commit: c.id }] });
+    const before = useVcs.getState();
+    useVcs.setState({ roots: ["/phone-menu"], repo: "/phone-menu", kinds: { "/phone-menu": "git" } });
+    try {
+      expect(loadMenuBranches(c)).toBeNull();
+      useFormFactor.setState({ formFactor: "phone", touch: true });
+      expect(loadMenuBranches({ ...c, refs: [] } as Commit)).toBeNull();
+      expect(menuOrder(commitMenu(c))).not.toContain("Branch 'feature'");
+      await loadMenuBranches(c);
+      expect(menuOrder(commitMenu(c))).toContain("Branch 'feature'");
+      expect(loadMenuBranches(c)).toBeNull();
+      expect(read).toHaveBeenCalledOnce();
+    } finally {
+      useFormFactor.setState({ formFactor: "desktop", touch: false });
+      useVcs.setState(before, true);
+      read.mockRestore();
+    }
+  });
+
   it("lists single-commit actions in the IDE's Git Log menu order, all bound to the commit", () => {
     const c = commit("Fix it");
     const items = commitMenu(c);
