@@ -79,8 +79,15 @@
   min-height: 0;
   min-width: 0;
 }
+.previewViewport {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
 .previewPane:has(> [data-markdown-toc="rail"]) .preview {
-  padding-inline-start: 16px;
+  padding-inline-end: 44px;
 }
 .preview {
   composes: surface from "../../../styles/BackgroundImage.module.css";

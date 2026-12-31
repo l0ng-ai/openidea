@@ -79,32 +79,45 @@ test("provides floating and pinnable TOC sidebar in Preview Only and Live Previe
   await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
   await expect(page.locator("[data-markdown-toc]")).toHaveCount(0);
 
-  // Preview Only: collapsed tick rail appears on the left edge without overlapping text.
+  // Preview Only: collapsed tick rail sits vertically centered along the right edge, clear of the scrollbar.
   await page.getByRole("button", { name: "Preview Only", exact: true }).click();
   const preview = page.getByRole("document", { name: "Markdown preview" });
   await expect(preview).toBeVisible();
 
   const rail = page.locator('[data-markdown-toc="rail"]');
-  await expect(rail).toBeVisible();
+  const railTrigger = rail.getByRole("button", { name: "Table of Contents", exact: true });
+  await expect(railTrigger).toBeVisible();
   await expect(rail.locator("[data-toc-tick]")).toHaveCount(6);
   await expect(rail.locator('[data-toc-tick][data-state="active"]')).toHaveCount(1);
 
-  const [railBox, h1Box] = await Promise.all([
-    rail.boundingBox(),
+  const [previewBox, triggerBox, h1Box] = await Promise.all([
+    preview.boundingBox(),
+    railTrigger.boundingBox(),
     preview.getByRole("heading", { name: "Acme Platform Guide" }).boundingBox(),
   ]);
-  expect(railBox).not.toBeNull();
+  expect(previewBox).not.toBeNull();
+  expect(triggerBox).not.toBeNull();
   expect(h1Box).not.toBeNull();
-  expect(railBox!.x + railBox!.width).toBeLessThan(h1Box!.x);
+  // Positioned near the right edge, inset past the 10px overlay scrollbar, and vertically centered.
+  expect(triggerBox!.x).toBeGreaterThan(previewBox!.x + previewBox!.width * 0.85);
+  expect(triggerBox!.x + triggerBox!.width).toBeLessThanOrEqual(previewBox!.x + previewBox!.width - 10);
+  const previewMidY = previewBox!.y + previewBox!.height / 2;
+  const triggerMidY = triggerBox!.y + triggerBox!.height / 2;
+  expect(Math.abs(triggerMidY - previewMidY)).toBeLessThan(20);
 
-  // Hovering the tick rail opens the floating TOC popover after intent delay without shifting content.
-  await rail.hover();
+  // Hovering the centered tick rail opens the inward floating TOC popover without shifting content.
+  await railTrigger.hover();
   const popover = page.locator("[data-markdown-toc-popover]");
   await expect(popover).toBeVisible();
   await expect(popover.getByRole("button", { name: "Service Endpoints", exact: true })).toBeVisible();
 
-  const h1BoxWithPopover = await preview.getByRole("heading", { name: "Acme Platform Guide" }).boundingBox();
+  const [h1BoxWithPopover, popoverBox] = await Promise.all([
+    preview.getByRole("heading", { name: "Acme Platform Guide" }).boundingBox(),
+    popover.boundingBox(),
+  ]);
   expect(h1BoxWithPopover!.x).toBeCloseTo(h1Box!.x, 0);
+  expect(popoverBox!.x + popoverBox!.width).toBeLessThanOrEqual(previewBox!.x + previewBox!.width - 10);
+  expect(Math.abs(popoverBox!.y + popoverBox!.height / 2 - previewMidY)).toBeLessThan(20);
 
   if (EVIDENCE) {
     await page.screenshot({ path: `${EVIDENCE}/01-preview-popover-light.png`, animations: "disabled" });
@@ -121,8 +134,7 @@ test("provides floating and pinnable TOC sidebar in Preview Only and Live Previe
     await page.screenshot({ path: `${EVIDENCE}/02-preview-rail-light.png`, animations: "disabled" });
   }
 
-  // Pinning docks the TOC sidebar to the left without overlapping preview content.
-  const railTrigger = rail.getByRole("button", { name: "Table of Contents", exact: true });
+  // Pinning docks the TOC sidebar to the right without overlapping preview content or its scrollbar.
   await railTrigger.click();
   await expect(popover).toBeVisible();
   await popover.getByRole("button", { name: "Pin Table of Contents", exact: true }).click();
@@ -131,11 +143,8 @@ test("provides floating and pinnable TOC sidebar in Preview Only and Live Previe
   await expect(pinned).toBeVisible();
   await expect(rail).toHaveCount(0);
 
-  const [pinnedBox, endpointsBox] = await Promise.all([
-    pinned.boundingBox(),
-    preview.getByRole("heading", { name: "Service Endpoints" }).boundingBox(),
-  ]);
-  expect(pinnedBox!.x + pinnedBox!.width).toBeLessThanOrEqual(endpointsBox!.x);
+  const [pinnedBox, dockedPreviewBox] = await Promise.all([pinned.boundingBox(), preview.boundingBox()]);
+  expect(pinnedBox!.x).toBeGreaterThanOrEqual(dockedPreviewBox!.x + dockedPreviewBox!.width - 1);
 
   // Clicking a heading while pinned scrolls while keeping the docked sidebar open.
   await pinned.getByRole("button", { name: "Troubleshooting", exact: true }).click();
@@ -152,7 +161,7 @@ test("provides floating and pinnable TOC sidebar in Preview Only and Live Previe
 
   // Unpinning returns to the compact tick rail.
   await pinned.getByRole("button", { name: "Unpin Table of Contents", exact: true }).click();
-  await expect(rail).toBeVisible();
+  await expect(railTrigger).toBeVisible();
 
   // Keyboard navigation opens, moves focus, and Escape returns focus to the trigger.
   await railTrigger.focus();
@@ -164,16 +173,17 @@ test("provides floating and pinnable TOC sidebar in Preview Only and Live Previe
   await expect(popover).toBeHidden();
   await expect(railTrigger).toBeFocused();
 
-  // Live Preview: TOC appears, tracks active heading, jumps cleanly, and updates live as headings are edited.
+  // Live Preview: TOC appears on the right edge, tracks active heading, jumps cleanly, and updates live as headings are edited.
   await page.getByRole("button", { name: "Live Preview", exact: true }).click();
   const rich = page.locator("[data-markdown-rich-editor]");
   await expect(rich).toBeVisible();
 
   const liveRail = rich.locator('[data-markdown-toc="rail"]');
-  await expect(liveRail).toBeVisible();
+  const liveRailTrigger = liveRail.getByRole("button", { name: "Table of Contents", exact: true });
+  await expect(liveRailTrigger).toBeVisible();
   await expect(liveRail.locator("[data-toc-tick]")).toHaveCount(6);
 
-  await liveRail.getByRole("button", { name: "Table of Contents", exact: true }).click();
+  await liveRailTrigger.click();
   const livePopover = rich.locator("[data-markdown-toc-popover]");
   await expect(livePopover).toBeVisible();
   await livePopover.getByRole("button", { name: "Getting Started", exact: true }).click();
@@ -187,7 +197,7 @@ test("provides floating and pinnable TOC sidebar in Preview Only and Live Previe
   await page.keyboard.type(" Now");
   await expect(gettingStartedHeading).toHaveText("Getting Started Now");
 
-  await liveRail.hover();
+  await liveRailTrigger.hover();
   await expect(livePopover).toBeVisible();
   await expect(livePopover.getByRole("button", { name: "Getting Started Now", exact: true })).toBeVisible();
 

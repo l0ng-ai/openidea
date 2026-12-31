@@ -783,6 +783,45 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
         )}
         <PreviewFind root={scrollRef} shown={shown} previewOnly onCloseFocus={focusEditorSurface} />
         <div ref={editorPaneRef} className={styles.editorPane}>
+          <div className={styles.viewport}>
+            <div
+              ref={scrollRef}
+              className={clsx(styles.scroll, hideNativeScrollbar)}
+              tabIndex={-1}
+              onClick={handleLinkClick}
+              onFocus={() => setContext("markdownPreviewFocus", true)}
+              onBlur={(e) => {
+                const related = e.relatedTarget as Element | null;
+                if (!e.currentTarget.contains(related)) {
+                  setContext("markdownPreviewFocus", false);
+                  if (!related?.closest?.("[data-link-preview-pill]")) {
+                    setLinkPopover((cur) => (cur?.mode === "preview" ? null : cur));
+                  }
+                }
+              }}
+            >
+              <div ref={proseHostRef} className={styles.canvas}>
+                <EditorContent editor={editor} />
+              </div>
+            </div>
+            {editor && (
+              <LinkPopover
+                editor={editor}
+                filePath={filePath}
+                readOnly={readOnly}
+                scrollRef={scrollRef}
+                mode={activeLinkPopover?.mode ?? "closed"}
+                target={activeLinkPopover?.target ?? null}
+                anchorEl={activeLinkPopover?.anchorEl ?? null}
+                onOpenEdit={openLinkEditor}
+                onClose={closeLinkPopover}
+                onOpenLink={openLinkTarget}
+              />
+            )}
+            <Scrollbar target={scrollRef} />
+            <MarkdownFontZoomIndicator indicator={zoomIndicator} />
+          </div>
+          <div ref={tableColHandleRef} {...tableColHandleProps} />
           <MarkdownToc
             paneRef={editorPaneRef}
             scrollRef={scrollRef}
@@ -791,43 +830,6 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
             revision={liveText ?? editor}
             onSelectHeading={handleTocSelect}
           />
-          <div
-            ref={scrollRef}
-            className={clsx(styles.scroll, hideNativeScrollbar)}
-            tabIndex={-1}
-            onClick={handleLinkClick}
-            onFocus={() => setContext("markdownPreviewFocus", true)}
-            onBlur={(e) => {
-              const related = e.relatedTarget as Element | null;
-              if (!e.currentTarget.contains(related)) {
-                setContext("markdownPreviewFocus", false);
-                if (!related?.closest?.("[data-link-preview-pill]")) {
-                  setLinkPopover((cur) => (cur?.mode === "preview" ? null : cur));
-                }
-              }
-            }}
-          >
-            <div ref={proseHostRef} className={styles.canvas}>
-              <EditorContent editor={editor} />
-            </div>
-          </div>
-          {editor && (
-            <LinkPopover
-              editor={editor}
-              filePath={filePath}
-              readOnly={readOnly}
-              scrollRef={scrollRef}
-              mode={activeLinkPopover?.mode ?? "closed"}
-              target={activeLinkPopover?.target ?? null}
-              anchorEl={activeLinkPopover?.anchorEl ?? null}
-              onOpenEdit={openLinkEditor}
-              onClose={closeLinkPopover}
-              onOpenLink={openLinkTarget}
-            />
-          )}
-          <div ref={tableColHandleRef} {...tableColHandleProps} />
-          <Scrollbar target={scrollRef} />
-          <MarkdownFontZoomIndicator indicator={zoomIndicator} />
         </div>
       </div>
     </RichEditorHostContext.Provider>

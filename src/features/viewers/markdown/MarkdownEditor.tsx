@@ -2101,6 +2101,80 @@ function MarkdownPreview({
     >
       <PreviewFind root={ref} shown={shown} previewOnly={!sync} />
       <div ref={previewPaneRef} className={styles.previewPane}>
+        <div className={styles.previewViewport}>
+          <div
+            ref={ref}
+            className={clsx(styles.preview, hideNativeScrollbar, shown && selectableText)}
+            style={
+              {
+                "--markdown-preview-font-size": `${fontSize}px`,
+                "--markdown-font-zoom": `${fontZoom}px`,
+                "--markdown-zoom-scale": String(zoomScale),
+              } as CSSProperties
+            }
+            tabIndex={draftView ? 0 : -1}
+            role="document"
+            aria-label={tx("Markdown preview")}
+            aria-busy={!renderError && (!rendered.ready || nextSource !== renderedSource)}
+            onFocus={() => setContext("markdownPreviewFocus", true)}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("markdownPreviewFocus", false);
+            }}
+            onMouseDown={(e) => {
+              pointerDown.current = {
+                x: e.clientX,
+                y: e.clientY,
+                selection: selectionEnds(document.getSelection()),
+                dragged: false,
+              };
+            }}
+            onMouseMove={(e) => {
+              // Same threshold as the editor's own drag detection (caretGlide in prefs.ts).
+              const down = pointerDown.current;
+              if (down && e.buttons & 1 && Math.hypot(e.clientX - down.x, e.clientY - down.y) > POINTER_DRAG_SLOP)
+                down.dragged = true;
+            }}
+            onClick={onClick}
+            onDoubleClickCapture={(e) => {
+              const target =
+                e.target instanceof Element ? e.target : e.target instanceof Node ? e.target.parentElement : null;
+              if (!target || target.closest("button, [data-mermaid-tools]")) return;
+              const mermaid = target.closest<HTMLElement>(MERMAID_SELECTOR);
+              if (!mermaid || mermaid.querySelector('.mermaid-output[data-zoomed="true"]')) return;
+              const primaryBtn = mermaid.querySelector<HTMLButtonElement>(
+                ':scope > [data-md-code-actions] > button[data-md-code-primary="true"]',
+              );
+              if (!primaryBtn) return;
+              e.preventDefault();
+              e.stopPropagation();
+              primaryBtn.click();
+            }}
+            onScroll={onScroll}
+          />
+          {!renderError && (!rendered.ready || (renderedSource.length === 0 && nextSource.length > 0)) && (
+            <div className={styles.previewStatus} role="status">
+              <Spinner label={tx("Loading")} />
+            </div>
+          )}
+          {renderError && (
+            <div className={styles.previewStatus} role="alert">
+              <T>Markdown preview could not be loaded.</T>
+              <Button
+                size="small"
+                onClick={() => {
+                  setRenderError(false);
+                  if (worker.current) worker.current.retry();
+                  else setRetryPreparation((n) => n + 1);
+                }}
+              >
+                <T>Retry</T>
+              </Button>
+            </div>
+          )}
+          <Scrollbar target={ref} contentHeight={contentHeight} />
+          <MarkdownFontZoomIndicator indicator={zoomIndicator} />
+        </div>
+        <div ref={tableColHandleRef} {...tableColHandleProps} />
         {!sync && (
           <MarkdownToc
             paneRef={previewPaneRef}
@@ -2110,78 +2184,6 @@ function MarkdownPreview({
             onSelectHeading={handleTocSelect}
           />
         )}
-        <div
-          ref={ref}
-          className={clsx(styles.preview, hideNativeScrollbar, shown && selectableText)}
-          style={
-            {
-              "--markdown-preview-font-size": `${fontSize}px`,
-              "--markdown-font-zoom": `${fontZoom}px`,
-              "--markdown-zoom-scale": String(zoomScale),
-            } as CSSProperties
-          }
-          tabIndex={draftView ? 0 : -1}
-          role="document"
-          aria-label={tx("Markdown preview")}
-          aria-busy={!renderError && (!rendered.ready || nextSource !== renderedSource)}
-          onFocus={() => setContext("markdownPreviewFocus", true)}
-          onBlur={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("markdownPreviewFocus", false);
-          }}
-          onMouseDown={(e) => {
-            pointerDown.current = {
-              x: e.clientX,
-              y: e.clientY,
-              selection: selectionEnds(document.getSelection()),
-              dragged: false,
-            };
-          }}
-          onMouseMove={(e) => {
-            // Same threshold as the editor's own drag detection (caretGlide in prefs.ts).
-            const down = pointerDown.current;
-            if (down && e.buttons & 1 && Math.hypot(e.clientX - down.x, e.clientY - down.y) > POINTER_DRAG_SLOP)
-              down.dragged = true;
-          }}
-          onClick={onClick}
-          onDoubleClickCapture={(e) => {
-            const target =
-              e.target instanceof Element ? e.target : e.target instanceof Node ? e.target.parentElement : null;
-            if (!target || target.closest("button, [data-mermaid-tools]")) return;
-            const mermaid = target.closest<HTMLElement>(MERMAID_SELECTOR);
-            if (!mermaid || mermaid.querySelector('.mermaid-output[data-zoomed="true"]')) return;
-            const primaryBtn = mermaid.querySelector<HTMLButtonElement>(
-              ':scope > [data-md-code-actions] > button[data-md-code-primary="true"]',
-            );
-            if (!primaryBtn) return;
-            e.preventDefault();
-            e.stopPropagation();
-            primaryBtn.click();
-          }}
-          onScroll={onScroll}
-        />
-        {!renderError && (!rendered.ready || (renderedSource.length === 0 && nextSource.length > 0)) && (
-          <div className={styles.previewStatus} role="status">
-            <Spinner label={tx("Loading")} />
-          </div>
-        )}
-        {renderError && (
-          <div className={styles.previewStatus} role="alert">
-            <T>Markdown preview could not be loaded.</T>
-            <Button
-              size="small"
-              onClick={() => {
-                setRenderError(false);
-                if (worker.current) worker.current.retry();
-                else setRetryPreparation((n) => n + 1);
-              }}
-            >
-              <T>Retry</T>
-            </Button>
-          </div>
-        )}
-        <div ref={tableColHandleRef} {...tableColHandleProps} />
-        <Scrollbar target={ref} contentHeight={contentHeight} />
-        <MarkdownFontZoomIndicator indicator={zoomIndicator} />
       </div>
     </div>
   );

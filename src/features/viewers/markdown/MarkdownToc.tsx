@@ -1,11 +1,11 @@
 /**
  * Floating and pinnable Table of Contents sidebar for Markdown Preview Only
  * and Live Preview:
- * - Unpinned (default): a compact vertical tick-mark rail along the left edge
+ * - Unpinned (default): a compact, vertically centered right-edge tick-mark rail
  *   showing heading hierarchy and reading progress; hovering (with a short intent
- *   delay), clicking, or pressing Enter/Space/ArrowDown opens a floating outline
- *   popover without shifting document layout.
- * - Pinned: docks as a left sidebar panel alongside the document when the pane
+ *   delay), clicking, or pressing Enter/Space/ArrowDown opens an inward floating
+ *   outline popover without shifting document layout.
+ * - Pinned: docks as a right sidebar panel alongside the document when the pane
  *   is wide enough, falling back to the floating rail on narrower panes.
  */
 import {
@@ -361,7 +361,7 @@ export function MarkdownToc({ paneRef, scrollRef, contentRef, shown, revision, o
         suppressTimerRef.current = window.setTimeout(() => {
           suppressTimerRef.current = 0;
           suppressHoverRef.current = false;
-        }, 350);
+        }, 50);
       }
       setPopoverOpen(false);
       if (fromKeyboard) triggerRef.current?.focus({ preventScroll: true });
@@ -435,13 +435,7 @@ export function MarkdownToc({ paneRef, scrollRef, contentRef, shown, revision, o
   }
 
   return (
-    <div
-      ref={hostRef}
-      className={styles.railHost}
-      data-markdown-toc="rail"
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
-    >
+    <div ref={hostRef} className={styles.railHost} data-markdown-toc="rail">
       <button
         ref={triggerRef}
         type="button"
@@ -450,6 +444,8 @@ export function MarkdownToc({ paneRef, scrollRef, contentRef, shown, revision, o
         aria-label={tx("Table of Contents")}
         aria-expanded={effectivePopoverOpen}
         aria-controls={effectivePopoverOpen ? listId : undefined}
+        onMouseEnter={handleMouseEnter}
+        onMouseLeave={handleMouseLeave}
         onClick={handleTriggerClick}
         onKeyDown={handleTriggerKeyDown}
       >
@@ -468,9 +464,17 @@ export function MarkdownToc({ paneRef, scrollRef, contentRef, shown, revision, o
         })}
       </button>
       {effectivePopoverOpen && (
-        <nav className={styles.popover} aria-label={tx("Table of Contents")} data-markdown-toc-popover="">
-          {panelBody}
-        </nav>
+        <div className={styles.popoverWrap}>
+          <nav
+            className={styles.popover}
+            aria-label={tx("Table of Contents")}
+            data-markdown-toc-popover=""
+            onMouseEnter={handleMouseEnter}
+            onMouseLeave={handleMouseLeave}
+          >
+            {panelBody}
+          </nav>
+        </div>
       )}
     </div>
   );

@@ -470,8 +470,16 @@
   min-width: 0;
 }
 
+.viewport {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
 .editorPane:has(> [data-markdown-toc="rail"]) .scroll {
-  padding-inline-start: 16px;
+  padding-inline-end: 44px;
 }
 
 .scroll {

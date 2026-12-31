@@ -1,24 +1,27 @@
-/* Floating minimap rail, hover popover, and pinned docked sidebar for Markdown TOC. */
+/* Right-edge vertically centered minimap rail, inward hover popover, and right-docked sidebar. */
 
 .railHost {
-  position: relative;
-  flex: 0 0 28px;
-  min-height: 0;
+  position: absolute;
+  inset-block: var(--space-2);
+  inset-inline-end: 14px;
   display: flex;
   flex-direction: column;
-  background-color: var(--bg-editor, var(--bg-app));
+  justify-content: center;
+  align-items: flex-end;
+  pointer-events: none;
   z-index: 6;
 }
 
 .railTrigger {
+  pointer-events: auto;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: flex-end;
   gap: var(--space-1-5);
-  width: 100%;
   max-height: 100%;
-  padding: 18px 6px 16px 8px;
+  padding: var(--space-2) var(--space-1) var(--space-2) var(--space-2);
   border: none;
+  border-radius: var(--radius-control);
   background: transparent;
   overflow-y: auto;
   scrollbar-width: none;
@@ -54,15 +57,15 @@
 }
 
 .tick[data-depth="0"] {
-  width: 14px;
+  width: 16px;
 }
 
 .tick[data-depth="1"] {
-  width: 10px;
+  width: 12px;
 }
 
 .tick[data-depth="2"] {
-  width: 7px;
+  width: 8px;
 }
 
 .tick[data-depth="3"] {
@@ -82,17 +85,24 @@
   background-color: var(--accent);
 }
 
-/* Floating popover anchored near the top-left of the rail */
-.popover {
+/* Vertically centered floating popover anchored to the right rail (never clips on short panes) */
+.popoverWrap {
   position: absolute;
-  inset-block-start: var(--space-2);
-  inset-inline-start: var(--space-2);
+  inset-block: 0;
+  inset-inline-end: 0;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
   z-index: 20;
+}
+
+.popover {
+  pointer-events: auto;
   display: flex;
   flex-direction: column;
   width: 248px;
   max-width: min(260px, calc(100vw - 48px));
-  max-height: min(480px, calc(100% - 16px));
+  max-height: min(480px, 100%);
   border: 1px solid var(--border-popup);
   border-radius: var(--radius-popup);
   background-color: var(--bg-popup);
@@ -100,7 +110,7 @@
   overflow: hidden;
 }
 
-/* Docked pinned sidebar */
+/* Right-docked pinned sidebar (top-aligned like other IDE side panels) */
 .pinned {
   flex: 0 0 220px;
   min-width: 0;
@@ -108,7 +118,7 @@
   display: flex;
   flex-direction: column;
   background-color: var(--bg-editor, var(--bg-app));
-  border-inline-end: 1px solid var(--border);
+  border-inline-start: 1px solid var(--border);
   overflow: hidden;
 }
 

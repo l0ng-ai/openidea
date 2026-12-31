@@ -185,22 +185,22 @@ describe("MarkdownToc integration (Preview Only and Live Preview)", () => {
   it("opens on hover after a short intent delay and cancels on quick pass-through", () => {
     vi.useFakeTimers();
     const { container } = mountPreview(MULTI_HEADING_DOC, "preview");
-    const rail = container.querySelector('[data-markdown-toc="rail"]')!;
+    const trigger = screen.getByRole("button", { name: "Table of Contents" });
 
     // Quick pass-through (< 140ms) does not flash the popover open.
-    fireEvent.mouseEnter(rail);
+    fireEvent.mouseEnter(trigger);
     act(() => {
       vi.advanceTimersByTime(80);
     });
     expect(container.querySelector("[data-markdown-toc-popover]")).toBeNull();
-    fireEvent.mouseLeave(rail);
+    fireEvent.mouseLeave(trigger);
     act(() => {
       vi.advanceTimersByTime(200);
     });
     expect(container.querySelector("[data-markdown-toc-popover]")).toBeNull();
 
     // Resting on the rail opens the popover; leaving closes it after grace delay.
-    fireEvent.mouseEnter(rail);
+    fireEvent.mouseEnter(trigger);
     act(() => {
       vi.advanceTimersByTime(150);
     });
@@ -208,7 +208,7 @@ describe("MarkdownToc integration (Preview Only and Live Preview)", () => {
     expect(screen.getByRole("button", { name: "Acme API Guide" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Rate Limits" })).toBeInTheDocument();
 
-    fireEvent.mouseLeave(rail);
+    fireEvent.mouseLeave(container.querySelector("[data-markdown-toc-popover]")!);
     act(() => {
       vi.advanceTimersByTime(100);
     });
