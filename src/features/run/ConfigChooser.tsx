@@ -20,7 +20,7 @@ import {
 import { useRowHeight } from "@/ui/density";
 import type { RunConfig } from "@/platform/ipc";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
-import { useDebugRunSessions } from "@/workbench/contributions";
+import { notifications, useDebugRunSessions } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
 import { commandLine, configIcon, groupConfigs, moduleSuffixes } from "./configs";
 import { configFolder } from "./configRoot";
@@ -190,7 +190,15 @@ function chooserWidth(names: readonly string[], anchor: ReturnType<typeof anchor
   );
 }
 
-/** Run/Debug configuration chooser popup (⌃⌥R), anchored to the title bar widget. */
+function reportSaveFailure(e: unknown) {
+  notifications().notify({
+    group: "run",
+    level: "error",
+    title: "Cannot save run configurations",
+    body: e instanceof Error ? e.message : String(e),
+  });
+}
+
 /** Deletes a configuration from the chooser once the user confirms, as IDEA's popup asks first. */
 async function askDeleteConfig(config: RunConfig) {
   const ok = await confirm({
@@ -198,9 +206,10 @@ async function askDeleteConfig(config: RunConfig) {
     message: tx`Are you sure you want to delete ${config.name}?`,
     ok: "Delete",
   });
-  if (ok) await deleteConfig(config.id);
+  if (ok) await deleteConfig(config.id).catch(reportSaveFailure);
 }
 
+/** Run/Debug configuration chooser popup (⌃⌥R), anchored to the title bar widget. */
 export function ConfigChooserOverlay() {
   const open = useRun((s) => s.chooserOpen);
   if (!open) return null;
@@ -310,7 +319,7 @@ function ConfigChooser() {
       return;
     }
     if (row.type === "save") {
-      void saveTemporary(row.config.id);
+      void saveTemporary(row.config.id).catch(reportSaveFailure);
       return;
     }
     if (row.type === "current") {

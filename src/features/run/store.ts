@@ -830,10 +830,9 @@ export async function saveTemporary(id: string): Promise<void> {
   const config = configs.find((c) => c.id === id);
   if (!config || !temporary.includes(id)) return;
   const user = configs.filter((c) => !c.detected && !temporary.includes(c.id));
-  useRun.setState({ temporary: temporary.filter((t) => t !== id) });
-  persistTemporary();
-  await saveUserConfigs([...user, { ...config, detected: false }]);
-  selectConfig(id);
+  const root = useProject.getState().project?.root;
+  await saveUserConfigs([...user, { ...config, detected: false }], [], [id]);
+  if (root === useProject.getState().project?.root) selectConfig(id);
 }
 
 /** Whether the chooser's Delete may remove `id`. */
@@ -868,21 +867,20 @@ export async function saveEditedConfigs(draft: readonly RunConfig[], removedDete
     return !!before && JSON.stringify(before) === JSON.stringify(c);
   };
   const kept = temporary.filter((id) => draft.some((c) => c.id === id && unchanged(c)));
-  if (kept.length !== temporary.length) {
-    useRun.setState({
-      configs: configs.filter((c) => !temporary.includes(c.id) || kept.includes(c.id)),
-      temporary: kept,
-    });
-    persistTemporary();
-  }
   await saveUserConfigs(
     draft.filter((c) => !c.detected && !kept.includes(c.id)),
     removedDetectedIds,
+    temporary.filter((id) => !kept.includes(id)),
   );
 }
 
 /** Persists user configurations and reloads the merged list. */
-export async function saveUserConfigs(user: RunConfig[], removedDetectedIds: string[] = []): Promise<void> {
+export async function saveUserConfigs(
+  user: RunConfig[],
+  removedDetectedIds: string[] = [],
+  forgetTemporary: string[] = [],
+): Promise<void> {
+  const root = useProject.getState().project?.root;
   user = await Promise.all(
     user.map(async (config) =>
       isJvmApplication(config) && config.module == null ? { ...config, module: await findJavaModule(config) } : config,
@@ -894,6 +892,12 @@ export async function saveUserConfigs(user: RunConfig[], removedDetectedIds: str
       removedDetectedIds,
     ),
   );
+  if (root !== useProject.getState().project?.root) return;
+  // Keep the temporary copies available for retry until the write succeeds.
+  if (forgetTemporary.length) {
+    useRun.setState((s) => ({ temporary: s.temporary.filter((id) => !forgetTemporary.includes(id)) }));
+    persistTemporary();
+  }
   await loadConfigs();
 }
 
