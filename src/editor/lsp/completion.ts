@@ -1502,49 +1502,30 @@ function matchTier(label: string, typed: string, ranges: readonly number[]): num
   return 6;
 }
 
-function validForMatches(
-  validFor: NonNullable<CompletionResult["validFor"]>,
-  text: string,
-  from: number,
-  to: number,
-  state: EditorState,
-): boolean {
-  return typeof validFor === "function"
-    ? validFor(text, from, to, state)
-    : new RegExp(`^(?:${validFor.source})$`, validFor.flags).test(text);
+/**
+ * Ranges to highlight in the label CodeMirror renders. Filtering still uses the
+ * label (the server's `filterText` when it has one); when a different display
+ * label is shown, the typed text has to be matched against that text instead,
+ * or its offsets would point at the wrong characters. No match leaves it plain.
+ */
+function displayMatch(completion: Completion, typed: string, labelMatches: readonly number[]): readonly number[] {
+  if (!completion.displayLabel) return labelMatches;
+  return matchRanges(completion.displayLabel, typed) ?? [];
 }
 
-/** True when `from` begins a token (the preceding character does not continue it). */
-function startsAtBoundary(
-  validFor: NonNullable<CompletionResult["validFor"]>,
-  text: string,
-  from: number,
-  to: number,
-  state: EditorState,
-): boolean {
-  if (from <= 0) return true;
-  const before = state.sliceDoc(from - 1, from);
-  if (before === "\n" || before === "\r") return true;
-  return !validForMatches(validFor, before + text, from - 1, to, state);
-}
-
-export function sortByNearest(result: CompletionResult, typed: string, state?: EditorState): CompletionResult {
+export function sortByNearest(result: CompletionResult, typed: string): CompletionResult {
   if (result.filter === false) return result;
   const matched = new Map<Completion, readonly number[]>();
   const tiers = new Map<Completion, number>();
   for (const o of result.options) {
     const m = matchRanges(o.label, typed);
     if (m) {
-      matched.set(o, o.displayLabel ? [] : m);
+      matched.set(o, displayMatch(o, typed, m));
       tiers.set(o, matchTier(o.label, typed, m));
     }
   }
   const options = [...matched.keys()].sort((a, b) => tiers.get(a)! - tiers.get(b)! || compareNearest(a, b));
   const { validFor } = result;
-  const wasAtBoundary =
-    !!validFor &&
-    !!state &&
-    startsAtBoundary(validFor, typed, result.from, result.to ?? result.from + typed.length, state);
   return {
     from: result.from,
     to: result.to,
@@ -1554,23 +1535,25 @@ export function sortByNearest(result: CompletionResult, typed: string, state?: E
     update: validFor
       ? (_cur, from, to, ctx) => {
           const text = ctx.state.sliceDoc(from, to);
-          if (!validForMatches(validFor, text, from, to, ctx.state)) return null;
-          if (wasAtBoundary && !startsAtBoundary(validFor, text, from, to, ctx.state)) return null;
-          return sortByNearest({ ...result, from }, text, ctx.state);
+          const ok =
+            typeof validFor === "function"
+              ? validFor(text, from, to, ctx.state)
+              : new RegExp(`^(?:${validFor.source})$`, validFor.flags).test(text);
+          return ok ? sortByNearest({ ...result, from }, text) : null;
         }
       : undefined,
   };
 }
 
 /** IDEA sorts start matches and other matches separately by their displayed names. */
-export function sortAlphabetically(result: CompletionResult, typed: string, state?: EditorState): CompletionResult {
+export function sortAlphabetically(result: CompletionResult, typed: string): CompletionResult {
   if (result.filter === false) return result;
   const matched = new Map<Completion, readonly number[]>();
   const starts = new Set<Completion>();
   for (const o of result.options) {
     const m = matchRanges(o.label, typed);
     if (!m) continue;
-    matched.set(o, o.displayLabel ? [] : m);
+    matched.set(o, displayMatch(o, typed, m));
     // A CamelHumps start counts (gv → getValue), a loose subsequence doesn't (bu → blockquote).
     const start = m.length > 2 ? wordMatch(o.label, typed)?.[0] : m[0];
     if (start === 0 || (start !== undefined && /^_+$/.test(o.label.slice(0, start)))) starts.add(o);
@@ -1583,10 +1566,6 @@ export function sortAlphabetically(result: CompletionResult, typed: string, stat
       name(a).localeCompare(name(b)),
   );
   const { validFor } = result;
-  const wasAtBoundary =
-    !!validFor &&
-    !!state &&
-    startsAtBoundary(validFor, typed, result.from, result.to ?? result.from + typed.length, state);
   return {
     from: result.from,
     to: result.to,
@@ -1596,9 +1575,11 @@ export function sortAlphabetically(result: CompletionResult, typed: string, stat
     update: validFor
       ? (_cur, from, to, ctx) => {
           const text = ctx.state.sliceDoc(from, to);
-          if (!validForMatches(validFor, text, from, to, ctx.state)) return null;
-          if (wasAtBoundary && !startsAtBoundary(validFor, text, from, to, ctx.state)) return null;
-          return sortAlphabetically({ ...result, from }, text, ctx.state);
+          const ok =
+            typeof validFor === "function"
+              ? validFor(text, from, to, ctx.state)
+              : new RegExp(`^(?:${validFor.source})$`, validFor.flags).test(text);
+          return ok ? sortAlphabetically({ ...result, from }, text) : null;
         }
       : undefined,
   };
@@ -1751,7 +1732,7 @@ async function contributedItems(ctx: CompletionContext, exact: boolean, sort: ty
   }
 
   const typed = ctx.state.sliceDoc(result.from, result.to ?? ctx.pos);
-  return split(sort({ ...result, options }, typed, ctx.state), typed);
+  return split(sort({ ...result, options }, typed), typed);
 }
 
 /**
@@ -1775,19 +1756,12 @@ function gated(source: CompletionSource, exact = false): CompletionSource {
     // At a Java declaration's name only names fit: IDEA lists no live templates there, and
     // jdtls' own name proposals repeat the type (`orderBookOrderBook`).
     if (source !== variableNameSource && javaDeclarationAt(ctx)) return null;
-    if (
-      !ctx.explicit &&
-      (ctx.view?.composing ||
-        ctx.view?.compositionStarted ||
-        !editorPrefs().completion.autoPopup ||
-        inplaceRenameActive(ctx.state))
-    )
-      return null;
+    if (!ctx.explicit && (!editorPrefs().completion.autoPopup || inplaceRenameActive(ctx.state))) return null;
     const sort = editorPrefs().completion.sortAlphabetically ? sortAlphabetically : sortByNearest;
     if (source === contributedSource) return contributedItems(ctx, exact, sort);
     return Promise.resolve(source(ctx)).then((r) => {
       if (!r) return r;
-      const sorted = sort(r, ctx.state.sliceDoc(r.from, r.to ?? ctx.pos), ctx.state);
+      const sorted = sort(r, ctx.state.sliceDoc(r.from, r.to ?? ctx.pos));
       const { view } = ctx;
       if (view && earlyResults.has(r)) {
         // Nothing the plugins sent matches what is typed: there is no list to add to, so wait.
@@ -1900,15 +1874,10 @@ export const lookupTabClaim = (e: KeyboardEvent, stroke: string): boolean =>
 /** IDEA inserts a sole candidate right away on explicit invocation (Code Completion › Automatically insert single suggestions). */
 const AUTO_INSERT_DELAY = 80; // past CodeMirror's interactionDelay
 
-/** Ends in an ASCII identifier or trigger character that may open auto-popup after IME commit. */
-const IME_AUTO_POPUP_TAIL = /[A-Za-z0-9_$!#@.-]$/;
-
 const lookupTracker = ViewPlugin.fromClass(
   class {
     private prev: ReturnType<typeof completionStatus> = null;
-    composed = false;
-    compositionTimer: ReturnType<typeof setTimeout> | undefined;
-    constructor(readonly view: EditorView) {}
+    constructor(private view: EditorView) {}
     update(u: ViewUpdate) {
       const status = completionStatus(u.state);
       const prev = this.prev;
@@ -1950,46 +1919,8 @@ const lookupTracker = ViewPlugin.fromClass(
       }
     }
     destroy() {
-      clearTimeout(this.compositionTimer);
       if (this.prev === "active") setContext(LOOKUP_VISIBLE, false);
     }
-  },
-  {
-    eventHandlers: {
-      compositionstart() {
-        this.composed = true;
-        clearTimeout(this.compositionTimer);
-        if (completionStatus(this.view.state) !== null) {
-          queueMicrotask(() => {
-            if (this.view.dom.isConnected && (this.view.composing || this.view.compositionStarted))
-              closeCompletion(this.view);
-          });
-        }
-      },
-      compositionend(e) {
-        if (!this.composed) return;
-        this.composed = false;
-        if (typeof e.data !== "string" || !IME_AUTO_POPUP_TAIL.test(e.data)) return;
-        clearTimeout(this.compositionTimer);
-        // Run after CodeMirror flushes any DOM commit (microtask) and imeCommit cleans separators (0ms).
-        this.compositionTimer = setTimeout(() => {
-          const { view } = this;
-          if (
-            !view.dom.isConnected ||
-            view.state.readOnly ||
-            view.composing ||
-            view.compositionStarted ||
-            !editorPrefs().completion.autoPopup ||
-            inplaceRenameActive(view.state) ||
-            completionStatus(view.state) !== null
-          )
-            return;
-          view.dispatch({
-            annotations: [Transaction.userEvent.of("input.type"), Transaction.addToHistory.of(false)],
-          });
-        }, 0);
-      },
-    },
   },
 );
 
