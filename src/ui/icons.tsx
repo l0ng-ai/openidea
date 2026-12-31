@@ -362,6 +362,7 @@ const ICONS = {
   "agent-omp": "openidea/agents/omp",
   "agent-hermes": "openidea/agents/hermes",
   "agent-deepseek-harness": "brands/deepseek",
+  "agent-deepcode": "openidea/agents/deepcode",
   "agent-agoragentic-acp": "openidea/agents/agoragentic-acp",
   "agent-amp-acp": "openidea/agents/amp-acp",
   "agent-antigravity-acp": "openidea/agents/antigravity-acp",

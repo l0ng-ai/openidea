@@ -760,6 +760,11 @@ impl Handler for ServerHandler {
         let internal = |e: serde_json::Error| (codes::INTERNAL_ERROR, e.to_string());
         match method {
             "initialize" => {
+                if params.get("acceptEncoding").and_then(Value::as_str) == Some("gzip")
+                    && let Some(peer) = self.peer.current()
+                {
+                    peer.compress_output();
+                }
                 if let Some((daemon, generation)) = daemon {
                     daemon.initialize(&self.host, &params, generation).map_err(error_reply)?;
                 }

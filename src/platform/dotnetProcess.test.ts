@@ -18,6 +18,7 @@ vi.mock("./ipc", () => ({
     return () => host.listeners.delete(fn);
   },
 }));
+vi.mock("./hostCommands", () => ({ hostSupports: () => true }));
 vi.mock("./project", () => ({
   dirname: (p: string) => p.slice(0, p.lastIndexOf("/")),
   useProject: { getState: () => ({ project: null }) },

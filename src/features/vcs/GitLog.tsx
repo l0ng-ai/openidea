@@ -2,6 +2,7 @@ import { tx } from "@/platform/i18n";
 import { isOpenable } from "@/platform/openUrl";
 import { findOutputLinks } from "@/platform/outputLinks";
 import { executeAction } from "@/platform/actions";
+import { useFormFactor } from "@/platform/formFactor";
 import { call, commands } from "@/platform/ipc";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import {
@@ -47,6 +48,7 @@ import { LogScope } from "./LogScope";
 import {
   closeLogTab,
   initLogBranchFilter,
+  logBranchFilterPending,
   isLogTab,
   logState,
   refsSignature,
@@ -360,7 +362,9 @@ export function LogView() {
     const state = logState(scope ?? undefined);
     if (mounted.current || !state.loading) void reloadLog({ preserve: state.commits.length > 0 }, scope ?? undefined);
     mounted.current = true;
-    if (!readOnly) void loadBranches(false).catch(() => undefined);
+    // On a phone only a remembered branch needs the list, to confirm it exists; the Branches panel reads its own.
+    const needed = useFormFactor.getState().formFactor !== "phone" || logBranchFilterPending();
+    if (!readOnly && needed) void loadBranches(false).catch(() => undefined);
   }, [root, repo, readOnly, scope]);
 
   // Once the repository's branches are known, settle the branch filter (the
@@ -425,7 +429,7 @@ export function LogView() {
         {historyDiff && (
           <>
             <SplitHandle aria-label={tx("Diff")} />
-            <SplitPanel id="diff" style={PANE_STYLE} defaultSize="30%" minSize="15%">
+            <SplitPanel id="diff" lazy style={PANE_STYLE} defaultSize="30%" minSize="15%">
               <FileHistoryDiffPreview commits={commits} target={historyPath} />
             </SplitPanel>
           </>
@@ -445,13 +449,13 @@ export function LogView() {
     >
       {showBranches && (
         <>
-          <SplitPanel id="branches" style={PANE_STYLE} defaultSize="18%" minSize="120px">
+          <SplitPanel id="branches" lazy style={PANE_STYLE} defaultSize="18%" minSize="120px">
             <BranchesPanel />
           </SplitPanel>
           <SplitHandle />
         </>
       )}
-      <SplitPanel id="commits" style={PANE_STYLE} defaultSize="54%" minSize="25%">
+      <SplitPanel id="commits" first style={PANE_STYLE} defaultSize="54%" minSize="25%">
         <div className={styles.log}>
           <FilterBar />
           {!readOnly && repo.length > 0 && <UnavailableReposBanner />}
