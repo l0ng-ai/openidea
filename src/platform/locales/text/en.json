@@ -7462,6 +7462,7 @@
   "The data source is read-only": "The data source is read-only",
   "The data source is read-only.": "The data source is read-only.",
   "The debugger cannot list instances: {detail}": "The debugger cannot list instances: {detail}",
+  "The debugger did not provide the source: {error}": "The debugger did not provide the source: {error}",
   "The debugger doesn't report hits of a breakpoint that doesn't suspend or has lost its line.": "The debugger doesn't report hits of a breakpoint that doesn't suspend or has lost its line.",
   "The debugger gives no instruction address for this frame.": "The debugger gives no instruction address for this frame.",
   "The debugger link stopped reading the JVM. Debugging continues.": "The debugger link stopped reading the JVM. Debugging continues.",

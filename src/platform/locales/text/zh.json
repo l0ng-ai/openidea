@@ -13077,6 +13077,7 @@
   "The data source is read-only": "该数据源为只读",
   "The data source is read-only.": "该数据源为只读。",
   "The debugger cannot list instances: {detail}": "调试器无法列出实例：{detail}",
+  "The debugger did not provide the source: {error}": "调试器未提供源代码：{error}",
   "The debugger doesn't report hits of a breakpoint that doesn't suspend or has lost its line.": "对于不挂起或已失去所在行的断点，调试器不会报告其命中。",
   "The debugger gives no instruction address for this frame.": "调试器没有提供此帧的指令地址。",
   "The debugger link stopped reading the JVM. Debugging continues.": "调试器链接已停止读取 JVM。调试仍在继续。",
