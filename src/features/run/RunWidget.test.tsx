@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { executeAction, executeActionFrom, getAction, isActionEnabled, registerAction } from "@/platform/actions";
+import {
+  executeAction,
+  executeActionFrom,
+  getAction,
+  isActionEnabled,
+  onActionExecuted,
+  registerAction,
+} from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import type { ProjectInfo, RunConfig } from "@/platform/ipc";
 import {
@@ -537,4 +544,34 @@ it("allows another configuration to launch while the first launch is pending", a
     await act(async () => finish.forEach((resolve) => resolve()));
     registerAction(original);
   }
+});
+
+async function actionsReportedByClicking(buttonName: string, actionId: string) {
+  const original = getAction(actionId)!;
+  const listener = vi.fn();
+  registerAction({ ...original, run: () => {} });
+  const unsubscribe = onActionExecuted(listener);
+  try {
+    render(<RunWidget />);
+    await act(async () => void fireEvent.click(screen.getByRole("button", { name: buttonName })));
+    return listener.mock.calls;
+  } finally {
+    unsubscribe();
+    registerAction(original);
+  }
+}
+
+it.each([
+  { button: `Run '${app.name}'`, id: "run.run", arg: "widget" },
+  { button: `Debug '${app.name}'`, id: "run.debug", arg: "widget" },
+  { button: `Stop '${npm.name}'`, id: "run.stop", arg: "widget" },
+  { button: app.name, id: "run.chooseConfig", arg: "select" },
+])("reports Run, Debug, Stop and the configuration chooser as toolbar clicks ($id)", async ({ button, id, arg }) => {
+  useRun.setState({ sessions: [run(npm)] });
+  expect(await actionsReportedByClicking(button, id)).toEqual([[id, arg, "toolbar"]]);
+});
+
+it("reports Kill process as a toolbar click", async () => {
+  useRun.setState({ sessions: [{ ...run(app), status: "stopping" }] });
+  expect(await actionsReportedByClicking("Kill process", "run.stop")).toEqual([["run.stop", "widget", "toolbar"]]);
 });
