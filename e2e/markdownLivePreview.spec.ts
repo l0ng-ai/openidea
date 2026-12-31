@@ -619,7 +619,7 @@ test("edits hyperlinks in place via the anchored Preview Pill and Dual-Field Edi
   await heading.click();
   await page.keyboard.press(LINE_END_KEY);
   await page.keyboard.type(" ");
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+Shift+u" : "Control+Shift+u");
   const insertDialog = page.getByRole("dialog", { name: "Insert link" });
   await expect(insertDialog).toBeVisible();
   const insertText = insertDialog.getByLabel("Link text");
