@@ -494,11 +494,14 @@ fn read_message(path: &Path, config: &MessageConfig, prepared: bool) -> Option<S
     // A prepared message also contains Git's own conflict notes. Only a user template
     // can opt into keeping lines that start with the comment prefix.
     let cleanup = if prepared { None } else { config.cleanup.as_deref() };
+    if cleanup == Some("verbatim") {
+        return (!text.trim().is_empty()).then(|| text.into_owned());
+    }
     let scissors = match (cleanup, comment) {
         (Some("scissors"), Some(prefix)) => Some(format!("{prefix} {}", crate::rebase_editor::SCISSORS)),
         _ => None,
     };
-    let strip_comments = !matches!(cleanup, Some("whitespace" | "verbatim" | "scissors"));
+    let strip_comments = !matches!(cleanup, Some("whitespace" | "scissors"));
     let message = text
         .lines()
         .take_while(|line| Some(*line) != scissors.as_deref())
@@ -529,6 +532,19 @@ mod tests {
         let output = Command::new("git").current_dir(root).args(args).output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
         assert!(String::from_utf8_lossy(&output.stdout).contains("CONFLICT"), "{args:?} did not conflict");
+    }
+
+    #[test]
+    fn verbatim_template_keeps_indentation_and_blank_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("template");
+        let text = "\n  Subject\n\n# details\n\n";
+        fs::write(&path, text).unwrap();
+        let config = MessageConfig { cleanup: Some("verbatim".into()), ..Default::default() };
+        assert_eq!(read_message(&path, &config, false).as_deref(), Some(text));
+        assert_eq!(read_message(&path, &config, true).as_deref(), Some("Subject"));
+        fs::write(&path, "\n  \n").unwrap();
+        assert_eq!(read_message(&path, &config, false), None);
     }
 
     #[test]
