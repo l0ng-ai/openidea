@@ -1,7 +1,29 @@
 diff --git a/vim.js b/vim.js
-index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..5a63a2e5d2ff475c881093df50a0c95c091fc1df 100644
+index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..28af039c7b60ef9048cdb289b2c087fce594acd0 100644
 --- a/vim.js
 +++ b/vim.js
+@@ -99,7 +99,7 @@ export function initVim(CM) {
+     { keys: 's', type: 'keyToKey', toKeys: 'cl', context: 'normal' },
+     { keys: 's', type: 'keyToKey', toKeys: 'c', context: 'visual'},
+     { keys: 'S', type: 'keyToKey', toKeys: 'cc', context: 'normal' },
+-    { keys: 'S', type: 'keyToKey', toKeys: 'VdO', context: 'visual' },
++    { keys: 'S', type: 'operator', operator: 'change', operatorArgs: { linewise: true, fullLine: true }, context: 'visual', exitVisualBlock: true },
+     { keys: '<Home>', type: 'keyToKey', toKeys: '0' },
+     { keys: '<End>', type: 'keyToKey', toKeys: '$' },
+     { keys: '<PageUp>', type: 'keyToKey', toKeys: '<C-b>' },
+@@ -140,9 +140,9 @@ export function initVim(CM) {
+     { keys: "g0", type: "motion", motion: "moveToStartOfDisplayLine" },
+     { keys: '0', type: 'motion', motion: 'moveToStartOfLine' },
+     { keys: '^', type: 'motion', motion: 'moveToFirstNonWhiteSpaceCharacter' },
+-    { keys: '+', type: 'motion', motion: 'moveByLines', motionArgs: { forward: true, toFirstChar:true }},
+-    { keys: '-', type: 'motion', motion: 'moveByLines', motionArgs: { forward: false, toFirstChar:true }},
+-    { keys: '_', type: 'motion', motion: 'moveByLines', motionArgs: { forward: true, toFirstChar:true, repeatOffset:-1 }},
++    { keys: '+', type: 'motion', motion: 'moveByLines', motionArgs: { forward: true, linewise: true, toFirstChar:true }},
++    { keys: '-', type: 'motion', motion: 'moveByLines', motionArgs: { forward: false, linewise: true, toFirstChar:true }},
++    { keys: '_', type: 'motion', motion: 'moveByLines', motionArgs: { forward: true, linewise: true, toFirstChar:true, repeatOffset:-1 }},
+     { keys: '$', type: 'motion', motion: 'moveToEol', motionArgs: { inclusive: true }},
+     { keys: '%', type: 'motion', motion: 'moveToMatchedSymbol', motionArgs: { inclusive: true, toJumplist: true }},
+     { keys: 'f<character>', type: 'motion', motion: 'moveToCharacter', motionArgs: { forward: true , inclusive: true }},
 @@ -236,6 +236,8 @@ export function initVim(CM) {
      { keys: '"<register>', type: 'action', action: 'setRegister' },
      { keys: '<C-r><register>', type: 'action', action: 'insertRegister', context: 'insert', isEdit: true },
@@ -32,7 +54,35 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..5a63a2e5d2ff475c881093df50a0c95c
        } else {
          /**@type{import("./types").PromptOptions} */
          var promptOptions = {
-@@ -2416,14 +2425,21 @@ export function initVim(CM) {
+@@ -2015,9 +2024,6 @@ export function initVim(CM) {
+       var oldAnchor = copyCursor(origAnchor);
+       var newHead, newAnchor;
+       var repeat;
+-      if (operator) {
+-        this.recordLastEdit(vim, inputState);
+-      }
+       if (inputState.repeatOverride !== undefined) {
+         // If repeatOverride is specified, that takes precedence over the
+         // input state's repeat. Used by Ex mode and can be user defined.
+@@ -2091,6 +2097,8 @@ export function initVim(CM) {
+         }
+       }
+       if (operator) {
++        // OpenIDEA: recorded only now, so `.` skips a command whose motion failed.
++        this.recordLastEdit(vim, inputState);
+         if (operatorArgs.lastSel) {
+           // Replaying a visual mode operation
+           newAnchor = oldAnchor;
+@@ -2396,7 +2404,7 @@ export function initVim(CM) {
+       var ch = motionArgs.forward ? cur.ch + repeat : cur.ch - repeat;
+       return new Pos(cur.line, ch);
+     },
+-    moveByLines: function(cm, head, motionArgs, vim) {
++    moveByLines: function(cm, head, motionArgs, vim, inputState) {
+       var cur = head;
+       var endCh = cur.ch;
+       // Depending what our last motion was, we may want to do different
+@@ -2416,14 +2424,25 @@ export function initVim(CM) {
            vim.lastHPos = endCh;
        }
        var repeat = motionArgs.repeat+(motionArgs.repeatOffset||0);
@@ -57,10 +107,33 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..5a63a2e5d2ff475c881093df50a0c95c
 +        }
 +        block = view.lineBlockAt(next);
 +        line = view.state.doc.lineAt(block.from).number - 1;
++      }
++      // OpenIDEA: with no line to move to the motion fails, and an operator does nothing.
++      if (inputState?.operator && (line < first && cur.line == first || line > last && cur.line == last)) {
++        return null;
        }
        // Vim go to line begin or line end when cursor at first/last line and
        // move to previous/next line is triggered.
-@@ -2582,6 +2598,8 @@ export function initVim(CM) {
+@@ -2512,7 +2531,7 @@ export function initVim(CM) {
+       var repeat = motionArgs.repeat;
+       recordLastCharacterSearch(0, motionArgs);
+       return moveToCharacter(cm, repeat, motionArgs.forward,
+-          motionArgs.selectedCharacter, head) || head;
++          motionArgs.selectedCharacter, head) || null; // OpenIDEA: not found, so an operator does nothing
+     },
+     moveToSymbol: function(cm, head, motionArgs) {
+       var repeat = motionArgs.repeat;
+@@ -2558,7 +2577,8 @@ export function initVim(CM) {
+         var matched = cm.findMatchingBracket(new Pos(line, ch), {bracketRegex: re});
+         return matched.to;
+       } else {
+-        return cursor;
++        // OpenIDEA: no bracket on the line, so an operator does nothing.
++        return null;
+       }
+     },
+     moveToStartOfLine: function(_cm, head) {
+@@ -2582,6 +2602,8 @@ export function initVim(CM) {
        if (head.sticky == "before") head.ch--;
        return head;
      },
@@ -69,7 +142,38 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..5a63a2e5d2ff475c881093df50a0c95c
      textObjectManipulation: function(cm, head, motionArgs, vim) {
        // TODO: lots of possible exceptions that can be thrown here. Try da(
        //     outside of a () block.
-@@ -2955,6 +2973,9 @@ export function initVim(CM) {
+@@ -2685,9 +2707,8 @@ export function initVim(CM) {
+       var increment = (lastSearch.increment ? 1 : 0) * (forward ? -1 : 1);
+       motionArgs.inclusive = forward ? true : false;
+       var curEnd = moveToCharacter(cm, repeat, forward, lastSearch.selectedCharacter, offsetCursor(head, 0, -increment));
+-      if (!curEnd) {
+-        return head;
+-      }
++      // OpenIDEA: not found, so an operator does nothing.
++      if (!curEnd) return null;
+       curEnd.ch += increment;
+       return curEnd;
+     }
+@@ -2737,13 +2758,13 @@ export function initVim(CM) {
+         }
+         cm.replaceRange('', anchor, head);
+         finalHead = anchor;
+-      } else if (args.fullLine) {
++      } else if (args.fullLine || (args.linewise && !vim.visualBlock)) {
++          // OpenIDEA: every linewise change keeps the last line's break and, as cc does, the indent.
+           head.ch = Number.MAX_VALUE;
+           head.line--;
+-          cm.setSelection(anchor, head)
+-          text = cm.getSelection();
+-          cm.replaceSelection("");
+-          finalHead = anchor;
++          text = cm.getRange(anchor, head);
++          finalHead = new Pos(anchor.line, findFirstNonWhiteSpaceCharacter(cm.getLine(anchor.line)));
++          cm.replaceRange('', finalHead, head);
+       } else {
+         text = cm.getSelection();
+         var replacement = fillArray('', ranges.length);
+@@ -2955,6 +2976,9 @@ export function initVim(CM) {
        }
        var repeat = actionArgs.repeat || 1;
        var forward = actionArgs.forward;
@@ -79,7 +183,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..5a63a2e5d2ff475c881093df50a0c95c
        var jumpList = vimGlobalState.jumpList;
  
        var mark = jumpList.move(cm, forward ? repeat : -repeat);
-@@ -3423,6 +3444,8 @@ export function initVim(CM) {
+@@ -3423,6 +3447,8 @@ export function initVim(CM) {
          cm.replaceSelection(text);
        }
      },
@@ -88,7 +192,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..5a63a2e5d2ff475c881093df50a0c95c
      oneNormalCommand: function(cm, actionArgs, vim) {
        exitInsertMode(cm, true);
        vim.insertModeReturn = true;
-@@ -4138,6 +4161,7 @@ export function initVim(CM) {
+@@ -4138,6 +4164,7 @@ export function initVim(CM) {
    function recordJumpPosition(cm, oldCur, newCur) {
      if (!cursorEqual(oldCur, newCur)) {
        vimGlobalState.jumpList.add(cm, oldCur, newCur);
@@ -96,7 +200,20 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..5a63a2e5d2ff475c881093df50a0c95c
      }
    }
  
-@@ -5024,6 +5048,11 @@ export function initVim(CM) {
+@@ -5006,10 +5033,8 @@ export function initVim(CM) {
+       }
+     }
+ 
+-    // nothing found
+-    if (!start || !end) {
+-      return { start: cur, end: cur };
+-    }
++    // OpenIDEA: no quotes to select, so an operator does nothing.
++    if (!start || !end) return null;
+ 
+     // include the symbols
+     if (inclusive) {
+@@ -5024,6 +5049,11 @@ export function initVim(CM) {
  
    // Search functions
    defineOption('pcre', true, 'boolean');
@@ -108,7 +225,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..5a63a2e5d2ff475c881093df50a0c95c
    
    /**@type {SearchStateInterface} */
    class SearchState {
-@@ -5243,7 +5272,7 @@ export function initVim(CM) {
+@@ -5243,7 +5273,7 @@ export function initVim(CM) {
      // the regex string in the form /regex/flags
      var slashes = findUnescapedSlashes(query);
      var regexPart;
@@ -117,7 +234,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..5a63a2e5d2ff475c881093df50a0c95c
      if (!slashes.length) {
        // Query looks like 'regexp'
        regexPart = query;
-@@ -5251,19 +5280,45 @@ export function initVim(CM) {
+@@ -5251,19 +5281,45 @@ export function initVim(CM) {
        // Query looks like 'regexp/...'
        regexPart = query.substring(0, slashes[0]);
        var flagsPart = query.substring(slashes[0]);
@@ -125,10 +242,10 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..5a63a2e5d2ff475c881093df50a0c95c
 +      // :s flags: i ignores case, I matches it.
 +      var caseFlag = /[iI](?=[^iI]*$)/.exec(flagsPart.replace(/^\/[^\/]*\//, '/'));
 +      if (caseFlag) forceCase = caseFlag[0] == 'I' ? 'match' : 'ignore';
-     }
-     if (!regexPart) {
-       return null;
-     }
++    }
++    if (!regexPart) {
++      return null;
++    }
 +    // \c / \C anywhere in the pattern (not escaped itself) ignore or match case.
 +    var stripped = '';
 +    for (var i = 0; i < regexPart.length; i++) {
@@ -144,11 +261,11 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..5a63a2e5d2ff475c881093df50a0c95c
 +      } else {
 +        stripped += ch;
 +      }
-+    }
+     }
 +    regexPart = stripped;
-+    if (!regexPart) {
-+      return null;
-+    }
+     if (!regexPart) {
+       return null;
+     }
      if (!getOption('pcre')) {
        regexPart = translateRegex(regexPart);
      }
@@ -167,7 +284,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..5a63a2e5d2ff475c881093df50a0c95c
      return regexp;
    }
  
-@@ -5870,6 +5925,15 @@ export function initVim(CM) {
+@@ -5870,6 +5926,15 @@ export function initVim(CM) {
            };
          }
        } else {
