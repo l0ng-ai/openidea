@@ -624,6 +624,13 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
       ["rust.formatSpecifier", "Format specifier", "rust-format-specifier", "escape"],
     ] as const
   ).map(([id, name, token, inherit]) => ({ ...syn(id, name, ["Rust"], token, { inherit }), language: "Rust" })),
+  {
+    id: "sqlStatementToExecute",
+    name: "Statement to execute",
+    path: ["SQL"],
+    effect: "--border-sql-statement",
+    bg: "--bg-sql-statement",
+  },
   // DataGrip's SQL names.
   ...(
     [
@@ -1208,7 +1215,8 @@ const LANGUAGE_DEFAULTS: Partial<Record<string, LanguageAttributes>> = {
 
 /**
  * Rider's SQL colours in the built-in schemes. Rider shows them on SQL injected into a C# string, so they
- * apply to that fragment only (see `EMBEDDED_SQL`): SQL files and consoles keep the Language Defaults.
+ * apply to such a fragment only, in C# and Go (see `EMBEDDED_SQL`): SQL files and consoles keep the
+ * Language Defaults.
  */
 const EMBEDDED_SQL_DEFAULTS: Partial<Record<string, LanguageAttributes>> = {
   dark: riderSql({
@@ -1586,6 +1594,12 @@ export function resolvedAttribute(
     const effectColor = hexIn(effectCss);
     if (effectColor) out.effectColor = effectColor;
   }
+  // The preview uses the accent for both its outline and its translucent fill by default.
+  if (attr.id === "sqlStatementToExecute") {
+    const accent = hexIn(vars.get("--accent"));
+    out.effectColor ??= accent;
+    out.background ??= accent;
+  }
   if (token) {
     if (!attr.italicOnly) out.bold = own?.bold ?? boldFromCss(syn("-bold")) ?? attr.defaultBold ?? false;
     const italicCss = syn("-italic") ?? (token === "comment" ? vars.get("--syn-comment-style") : undefined);
@@ -1612,7 +1626,7 @@ const SAFE = /^[^;{}<>]*$/;
 /**
  * Stylesheet text for the chosen scheme and its overrides: a `:root` block unless the theme's own colours are
  * used unchanged, then a block per language with anything to set — the built-in scheme's language defaults
- * (Rider's C#, RustRover's Rust, and Rider's SQL on the SQL fragment of a C# string only), the imported
+ * (Rider's C#, RustRover's Rust, and Rider's SQL on the SQL fragment of a C# or Go string only), the imported
  * scheme's own and the user's language overrides. "" only when none of these applies.
  */
 export function schemeCss(

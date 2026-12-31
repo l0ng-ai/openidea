@@ -229,12 +229,17 @@ pub fn container_config(config: &RunConfig, run: &ContainerRun) -> IdeResult<Run
             if target.image.trim().is_empty() {
                 return Err(IdeError::invalid(format!("Run target '{}' has no image", target.name)));
             }
-            args.extend(["run", "--rm", "--interactive", "--init"].map(String::from));
+            args.extend(["run", "--rm", "--interactive"].map(String::from));
+            ide_core::container::add_init(&mut args, Path::new(run.docker));
             if pty {
                 args.push("--tty".into());
             }
             let root = run.root.to_string_lossy();
-            args.extend(["--volume".into(), format!("{root}:{}", run.container_root)]);
+            ide_core::container::mount_project(
+                &mut args,
+                Path::new(run.docker),
+                format!("{root}:{}", run.container_root),
+            );
             if run.xdebug.is_some() {
                 args.extend(["--add-host".into(), format!("{XDEBUG_HOST}:host-gateway")]);
             }
@@ -282,9 +287,8 @@ pub fn container_config(config: &RunConfig, run: &ContainerRun) -> IdeResult<Run
         let here = run.service_ports.iter().find(|(_, inside)| *inside == port).map_or(port, |(here, _)| *here);
         args.extend(["--publish".into(), format!("127.0.0.1:{here}:{port}")]);
     }
-    if let Some((uid, gid)) = run.user {
-        args.extend(["--user".into(), format!("{uid}:{gid}")]);
-    }
+    let options = ide_run::import::split_args(options.trim());
+    ide_core::container::add_user(&mut args, Path::new(run.docker), run.user, &options);
     let node = node_debug(config);
     let go = crate::delve::go_debug(config);
     if let Some(debug) = &run.debug {
@@ -297,10 +301,7 @@ pub fn container_config(config: &RunConfig, run: &ContainerRun) -> IdeResult<Run
             args.extend(["--volume".into(), format!("{}:{DEBUGPY_DIR}:ro", lib.to_string_lossy())]);
         }
     }
-    let options = options.trim();
-    if !options.is_empty() {
-        args.extend(ide_run::import::split_args(options));
-    }
+    args.extend(options);
     args.push(match target.kind {
         RunTargetKind::Compose => target.service.trim().to_owned(),
         _ => target.image.trim().to_owned(),
@@ -621,6 +622,7 @@ pub fn container_file(file: &Path, mounts: &[(std::path::PathBuf, String)]) -> O
 
 /// A tool of the project that PHP runs (PHPStan, PHP-CS-Fixer, Laravel Pint), in a new container.
 pub struct PhpTool<'a> {
+    pub docker: &'a Path,
     pub target: &'a RunTarget,
     /// The project folder here, mounted at `container_root` (a Docker target; a Compose
     /// service has its own mounts).
@@ -648,8 +650,10 @@ pub fn php_tool_args(tool: &PhpTool, args: &[String]) -> IdeResult<Vec<String>> 
             if target.image.trim().is_empty() {
                 return Err(IdeError::invalid(format!("Run target '{}' has no image", target.name)));
             }
-            out.extend(["run", "--rm", "--init"].map(String::from));
-            out.extend(["--volume".into(), format!("{}:{}", tool.root.to_string_lossy(), tool.container_root)]);
+            out.extend(["run", "--rm"].map(String::from));
+            ide_core::container::add_init(&mut out, tool.docker);
+            let bind = format!("{}:{}", tool.root.to_string_lossy(), tool.container_root);
+            ide_core::container::mount_project(&mut out, tool.docker, bind);
         }
         RunTargetKind::Compose => {
             if target.service.trim().is_empty() {
@@ -670,13 +674,9 @@ pub fn php_tool_args(tool: &PhpTool, args: &[String]) -> IdeResult<Vec<String>> 
         out.extend(["--volume".into(), format!("{}:{inside}", here.to_string_lossy())]);
     }
     out.extend(["--workdir".into(), tool.cwd.to_owned(), "--env".into(), "XDEBUG_MODE=off".into()]);
-    if let Some((uid, gid)) = tool.user {
-        out.extend(["--user".into(), format!("{uid}:{gid}")]);
-    }
-    let options = target.run_options.trim();
-    if !options.is_empty() {
-        out.extend(ide_run::import::split_args(options));
-    }
+    let options = ide_run::import::split_args(target.run_options.trim());
+    ide_core::container::add_user(&mut out, tool.docker, tool.user, &options);
+    out.extend(options);
     let php = match target.php.trim() {
         "" => "php",
         php => php,
@@ -702,6 +702,7 @@ mod tests {
         let volumes = [(copies.clone(), "/copy".to_owned())];
         let tool = |target: &RunTarget, user| {
             let tool = PhpTool {
+                docker: Path::new("docker"),
                 target,
                 root: &root,
                 container_root: "/app",
@@ -941,6 +942,11 @@ mod tests {
              --name openidea-app-1 --label openidea.run=app --workdir /app/backend \
              --env DATA --env PYCHARM_HOSTED --env PYTHONUNBUFFERED --user 501:20 web python3 manage.py test"
         );
+        let docker = r.docker;
+        r.docker = "podman";
+        let podman = container_config(&c, &r).unwrap();
+        assert_eq!(podman.args.iter().any(|a| a.starts_with("--user")), !cfg!(target_os = "linux"));
+        r.docker = docker;
         assert_eq!(out.env["DATA"], "/app/data");
 
         // A development server: on all interfaces, its port published on the loopback

@@ -43,7 +43,7 @@ pub fn resolve_mise_program(
     Some(program)
 }
 
-/// Only bypass a recognised shim when mise would hand down an oversized PATH.
+/// Only bypass a recognised shim when its inherited or mise-expanded PATH is oversized.
 /// Call on a blocking thread, after setting the working directory and environment.
 pub fn resolve_mise_shim(cmd: &Command, cancel: Option<&CancellationToken>) -> Option<(MiseProgram, Environment)> {
     let program = Path::new(cmd.get_program());
@@ -58,7 +58,23 @@ pub fn resolve_mise_shim(cmd: &Command, cancel: Option<&CancellationToken>) -> O
         program.to_owned()
     };
     let parent = binary.parent()?;
-    if !parent.file_name()?.eq_ignore_ascii_case("shims") || !binary.is_file() {
+    if !parent.file_name()?.eq_ignore_ascii_case("shims") {
+        // The IDE also installs Node tools without mise. Preserve the complete PATH
+        // for both lookup and the child, even when node.exe is in its last directory.
+        if !binary.is_absolute() || !binary.extension()?.eq_ignore_ascii_case("cmd") {
+            return None;
+        }
+        let path = var("PATH")?;
+        if !exceeds_windows_cmd_limit(&path) || !managed_node_wrapper(&binary) {
+            return None;
+        }
+        #[cfg(windows)]
+        if super::MANAGED_BINS.get().is_some_and(|bins| !bins.contains(parent)) {
+            return None;
+        }
+        return Some((npm_program(&binary, None, &path)?, Environment::new()));
+    }
+    if !binary.is_file() {
         return None;
     }
     let home = var("HOME").or_else(|| var("USERPROFILE")).map(PathBuf::from);
@@ -134,27 +150,91 @@ fn mise_launch_target(
     let program = if native(&target) {
         MiseProgram { executable: target, prefix_args: Vec::new() }
     } else {
-        npm_program(&target, shims, path)?
+        npm_program(&target, Some(shims), OsStr::new(path))?
     };
     Some((program, expanded))
 }
 
+fn managed_node_wrapper(wrapper: &Path) -> bool {
+    let Some(tools) = wrapper.ancestors().nth(3) else { return false };
+    if !tools.file_name().is_some_and(|name| name.eq_ignore_ascii_case("tools")) {
+        return false;
+    }
+    let Ok(relative) = wrapper.strip_prefix(tools) else { return false };
+    matches!(
+        relative.to_string_lossy().replace('\\', "/").to_ascii_lowercase().as_str(),
+        "js-debug/bin/js-debug-adapter.cmd"
+            | "node_modules/.bin/vtsls.cmd"
+            | "node_modules/.bin/typescript-language-server.cmd"
+    ) && std::fs::symlink_metadata(wrapper).is_ok_and(|m| m.is_file() && m.len() <= 16 * 1024)
+}
+
+// A launch line alone is insufficient: a custom batch file can also set
+// variables, run other commands or branch before passing control to Node.
+fn managed_node_entry(wrapper: &Path, text: &str, entry: &Path) -> Option<()> {
+    let tools = crate::canonicalize(wrapper.ancestors().nth(3)?).ok()?;
+    let relative = entry.strip_prefix(tools).ok()?.to_str()?.replace('\\', "/").to_ascii_lowercase();
+    let lower = text.to_ascii_lowercase();
+    let mut lines = lower.lines().map(str::trim).filter(|line| !line.is_empty());
+    let launch = lines.next_back()?;
+    match wrapper.file_stem()?.to_str()?.to_ascii_lowercase().as_str() {
+        "js-debug-adapter" if relative.starts_with("js-debug/") && relative.ends_with("/dapdebugserver.js") => {
+            return (lines.eq(["@echo off"]) && launch.starts_with("node \"%~dp0..\\")).then_some(());
+        }
+        "vtsls" if relative == "node_modules/@vtsls/language-server/bin/vtsls.js" => {}
+        "typescript-language-server"
+            if matches!(
+                relative.as_str(),
+                "node_modules/typescript-language-server/lib/cli.mjs"
+                    | "node_modules/typescript-language-server/lib/cli.js"
+            ) => {}
+        _ => return None,
+    }
+    // npm's cmd-shim selects an adjacent Node when present, just as npm_program does.
+    (launch.starts_with(r#"endlocal & goto #_undefined_# 2>nul || title %comspec% & "%_prog%" "#)
+        && lines.eq([
+            "@echo off",
+            "goto start",
+            ":find_dp0",
+            "set dp0=%~dp0",
+            "exit /b",
+            ":start",
+            "setlocal",
+            "call :find_dp0",
+            r#"if exist "%dp0%\node.exe" ("#,
+            r#"set "_prog=%dp0%\node.exe""#,
+            ") else (",
+            r#"set "_prog=node""#,
+            "set pathext=%pathext:;.js;=;%",
+            ")",
+        ]))
+    .then_some(())
+}
+
 // npm's extensionless wrapper is a POSIX script. Its .cmd sibling would lose
 // the oversized PATH again, so read the invocation and start Node directly.
-fn npm_program(wrapper: &Path, shims: &Path, path: &str) -> Option<MiseProgram> {
+fn npm_program(wrapper: &Path, shims: Option<&Path>, path: &OsStr) -> Option<MiseProgram> {
     let mut text = String::new();
     std::fs::File::open(wrapper).ok()?.take(16 * 1024).read_to_string(&mut text).ok()?;
     let (entry, mut prefix_args) = npm_cmd_shim(&text)?;
     let dir = wrapper.parent()?;
     let entry = resolve_npm_entry(&dir.join(entry))?;
-    if entry.starts_with(shims) {
-        return None;
+    if let Some(shims) = shims {
+        if entry.starts_with(shims) {
+            return None;
+        }
+    } else {
+        managed_node_entry(wrapper, &text, &entry)?;
     }
-    let executable = std::iter::once(dir.to_owned())
-        .chain(std::env::split_paths(OsStr::new(path)))
+    // npm prefers a sibling node.exe. The js-debug wrapper invokes node on PATH.
+    let prefer_sibling = shims.is_some() || dir.file_name()?.eq_ignore_ascii_case(".bin");
+    let executable = prefer_sibling
+        .then(|| dir.to_owned())
+        .into_iter()
+        .chain(std::env::split_paths(path))
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join("node.exe"))
-        .find(|p| p.is_file() && crate::canonicalize(p).is_ok_and(|p| !p.starts_with(shims)))?;
+        .find(|p| p.is_file() && shims.is_none_or(|dir| crate::canonicalize(p).is_ok_and(|p| !p.starts_with(dir))))?;
     prefix_args.push(entry.to_str()?.to_owned());
     Some(MiseProgram { executable, prefix_args })
 }
@@ -175,6 +255,128 @@ fn resolve_npm_entry(entry: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn managed_node_path(root: &Path) -> std::ffi::OsString {
+        let padding = "x".repeat(crate::process::CMD_ENV_LIMIT);
+        let node_dir = root.join("Node runtime");
+        std::fs::create_dir_all(&node_dir).unwrap();
+        std::fs::write(node_dir.join("node.exe"), "").unwrap();
+        std::env::join_paths([Path::new(&padding), &node_dir]).unwrap()
+    }
+
+    #[test]
+    fn managed_node_debug_adapter_keeps_the_port_address_cwd_and_full_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = crate::canonicalize(tmp.path()).unwrap();
+        let tool = root.join("OpenIDEA data/tools/js-debug");
+        let wrapper = tool.join("bin/js-debug-adapter.cmd");
+        let script = tool.join("js-debug/src/dapDebugServer.js");
+        std::fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, "").unwrap();
+        std::fs::write(&wrapper, "@echo off\r\nnode \"%~dp0..\\js-debug\\src\\dapDebugServer.js\" %*\r\n").unwrap();
+        let path = managed_node_path(&root);
+        let mut cmd = Command::new(&wrapper);
+        std::fs::write(wrapper.with_file_name("node.exe"), "").unwrap();
+        cmd.current_dir(&root).args(["51842", "127.0.0.1"]).env("PATH", &path).env("KEEP", "yes");
+        let (program, expanded) = resolve_mise_shim(&cmd, None).unwrap();
+        assert!(expanded.is_empty());
+        apply(&mut cmd, &program, expanded);
+        assert_eq!(Path::new(cmd.get_program()), root.join("Node runtime/node.exe"));
+        assert_eq!(cmd.get_current_dir(), Some(root.as_path()));
+        let script = crate::canonicalize(&script).unwrap();
+        assert!(cmd.get_args().eq([script.as_os_str(), OsStr::new("51842"), OsStr::new("127.0.0.1")]));
+        assert!(cmd.get_envs().any(|(key, value)| key.eq_ignore_ascii_case("PATH") && value == Some(path.as_os_str())));
+        assert!(cmd.get_envs().any(|(key, value)| key == "KEEP" && value == Some(OsStr::new("yes"))));
+    }
+
+    #[test]
+    fn managed_node_language_servers_preserve_stdio_and_environment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = crate::canonicalize(tmp.path()).unwrap();
+        let modules = root.join("tools/node_modules");
+        std::fs::create_dir_all(modules.join(".bin")).unwrap();
+        let path = managed_node_path(&root);
+        for (name, target) in [
+            ("vtsls", "@vtsls/language-server/bin/vtsls.js"),
+            ("typescript-language-server", "typescript-language-server/lib/cli.mjs"),
+        ] {
+            let wrapper = modules.join(".bin").join(format!("{name}.cmd"));
+            let script = modules.join(target);
+            std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+            std::fs::write(&script, "").unwrap();
+            let batch = format!(
+                r#"@ECHO off
+GOTO start
+:find_dp0
+SET dp0=%~dp0
+EXIT /b
+:start
+SETLOCAL
+CALL :find_dp0
+
+IF EXIST "%dp0%\node.exe" (
+  SET "_prog=%dp0%\node.exe"
+) ELSE (
+  SET "_prog=node"
+  SET PATHEXT=%PATHEXT:;.JS;=;%
+)
+
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\..\{}" %*
+"#,
+                target.replace('/', "\\")
+            );
+            std::fs::write(&wrapper, &batch).unwrap();
+            let mut env = vec![("PATH".into(), path.to_str().unwrap().to_owned()), ("KEEP".into(), "yes".into())];
+            let before = env.clone();
+            let mut args = vec!["--stdio".into()];
+            let program = resolve_mise_program(&wrapper, &root, &mut env, None).unwrap();
+            assert_eq!(program.prepend_to(&mut args), root.join("Node runtime/node.exe"));
+            let script = crate::canonicalize(&script).unwrap();
+            assert_eq!(args, [script.to_str().unwrap(), "--stdio"]);
+            assert_eq!(env, before);
+            let sibling = wrapper.with_file_name("node.exe");
+            std::fs::write(&sibling, "").unwrap();
+            assert_eq!(resolve_mise_program(&wrapper, &root, &mut env, None).unwrap().executable, sibling);
+            std::fs::remove_file(sibling).unwrap();
+            std::fs::write(&wrapper, batch.replace("SETLOCAL", "SETLOCAL\nSET CUSTOM=required")).unwrap();
+            assert!(resolve_mise_program(&wrapper, &root, &mut env, None).is_none());
+        }
+    }
+
+    #[test]
+    fn managed_node_leaves_short_paths_custom_commands_and_missing_tools_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = crate::canonicalize(tmp.path()).unwrap();
+        let wrapper = root.join("tools/js-debug/bin/js-debug-adapter.cmd");
+        let script = root.join("tools/js-debug/dapDebugServer.js");
+        std::fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
+        std::fs::write(&script, "").unwrap();
+        let batch = "@echo off\r\nnode \"%~dp0..\\dapDebugServer.js\" %*\r\n";
+        std::fs::write(&wrapper, batch).unwrap();
+        let path = managed_node_path(&root);
+        let mut cmd = Command::new(&wrapper);
+        cmd.env("PATH", root.join("Node runtime"));
+        assert!(resolve_mise_shim(&cmd, None).is_none());
+        cmd.env("PATH", &path);
+        assert!(resolve_mise_shim(&cmd, None).is_some());
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert!(resolve_mise_shim(&cmd, Some(&cancelled)).is_none());
+        let custom = root.join("custom/js-debug/bin/js-debug-adapter.cmd");
+        std::fs::create_dir_all(custom.parent().unwrap()).unwrap();
+        std::fs::write(&custom, batch).unwrap();
+        std::fs::write(root.join("custom/js-debug/dapDebugServer.js"), "").unwrap();
+        assert!(resolve_mise_shim(Command::new(custom).env("PATH", &path), None).is_none());
+        std::fs::write(&wrapper, format!("set CUSTOM=required\r\n{batch}")).unwrap();
+        assert!(resolve_mise_shim(&cmd, None).is_none());
+        std::fs::write(&wrapper, batch).unwrap();
+        cmd.env("PATH", "x".repeat(crate::process::CMD_ENV_LIMIT + 1));
+        assert!(resolve_mise_shim(&cmd, None).is_none());
+        std::fs::remove_file(script).unwrap();
+        cmd.env("PATH", path);
+        assert!(resolve_mise_shim(&cmd, None).is_none());
+    }
 
     #[test]
     fn oversized_mise_path_runs_the_npm_entry_with_node() {
@@ -218,9 +420,9 @@ mod tests {
 
         let adjacent = bin.join("node.exe");
         std::fs::write(&adjacent, "").unwrap();
-        assert_eq!(npm_program(&wrapper, &shims, path.to_str().unwrap()).unwrap().executable, adjacent);
+        assert_eq!(npm_program(&wrapper, Some(&shims), &path).unwrap().executable, adjacent);
         std::fs::remove_file(entry).unwrap();
-        assert!(npm_program(&wrapper, &shims, path.to_str().unwrap()).is_none());
+        assert!(npm_program(&wrapper, Some(&shims), &path).is_none());
     }
 
     #[test]

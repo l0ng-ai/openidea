@@ -216,12 +216,12 @@ describe("t / locales", () => {
   });
 
   it("keeps known text a locale lacks in English rather than matching it with a template", async () => {
-    await setLocale("zh-TW");
+    await setLocale("ko");
     const rearrange = "Nothing to rearrange: members are in order, or moving them could change the class";
     expect(txTemplate(rearrange)).toBe(rearrange);
     expect(txTemplate("Nothing to put in a gist")).toBe("Nothing to put in a gist");
     // Also when a `tx` tag has built the same text.
-    expect(tx`${txPart("Amend commit")} failed`).toBe("Amend commit失敗");
+    expect(tx`${txPart("Amend commit")} failed`).toBe("Amend commit 실패");
     expect(txTemplate("Amend commit failed")).toBe("Amend commit failed");
     expect(tx("Amend commit failed")).toBe("Amend commit failed");
     // Text built at runtime still matches templates.
@@ -390,8 +390,9 @@ describe("catalogs", () => {
     "svn:ignore",
     "Flutter DevTools",
     "openidea-pair:…",
-    // The framework's name, as a live template group.
+    // The frameworks' names, as live template groups.
     "Django",
+    "Flask",
     // The package index's name, as a project link in the Python Packages tool window.
     "PyPI",
     // Pub / Flutter command names on the pubspec.yaml banner.
@@ -407,6 +408,7 @@ describe("catalogs", () => {
     "12288 MB",
     "16384 MB",
     "Docker",
+    "Podman",
     // The OpenPGP signing format, in Configure GPG Signature.
     "OpenPGP",
     "URL",
@@ -433,6 +435,14 @@ describe("catalogs", () => {
     "FastAPI",
     // The FastAPI configuration's Application placeholder.
     "main:app",
+    // The Sphinx task's directory and builder placeholders.
+    "docs",
+    "docs/_build",
+    "html",
+    // The Django server configuration's host, port and manage script placeholders.
+    "127.0.0.1",
+    "8000",
+    "manage.py",
     "Flutter {framework}",
     "Dart {dart}",
     "C/C++",

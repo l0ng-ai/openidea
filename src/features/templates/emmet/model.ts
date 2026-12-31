@@ -6,6 +6,7 @@
  */
 import type { UserConfig } from "emmet";
 import { razorContextAt } from "@/editor/core/cm/razor/scan";
+import { escapeSnippetText } from "@/editor/core/cm/snippetBraces";
 import { scanExpressions } from "@/editor/core/cm/svelte/scan";
 import { useEmmetSettings } from "./store";
 
@@ -209,7 +210,7 @@ export function wrapWithAbbreviation(abbreviation: string, text: string, syntax:
       text: wrapped,
       options: {
         ...base.options,
-        "output.text": (t: string) => t.replace(/[{}]/g, "\\$&"),
+        "output.text": escapeSnippetText,
         // Otherwise `a` gets an empty `href` without a tab stop.
         "markup.href": LINK_RE.test(text),
       },

@@ -11,9 +11,10 @@ import { executeAction, type Action } from "@/platform/actions";
 import { t, tx } from "@/platform/i18n";
 import { call, commands, isCancelled, isTauri } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
-import { isWebMode } from "@/platform/webBridge";
+import { isWebMode, webTab } from "@/platform/webBridge";
 import {
   basename,
+  closeProject,
   confirmLeaveProject,
   dirname,
   markStartupLaunchedProject,
@@ -30,9 +31,15 @@ import { holdSplash } from "@/platform/splash";
 import { featuresReady } from "@/platform/startupReadiness";
 import { releaseStartupSplash, startupLaunchHandlingInstalled } from "@/platform/startupSplash";
 import { editorService, maybeEditorService, notifications } from "@/workbench/contributions";
-import { chooseProjectWindow, openRemoteProject, type ProjectWindowOverride } from "@/workbench/projectWindow";
+import {
+  chooseProjectWindow,
+  openRemoteProject,
+  requestProjectWindow,
+  type ProjectWindowOverride,
+} from "@/workbench/projectWindow";
 import { openTabColorPicker } from "@/workbench/TabColorPicker";
 import { cycleWindowTab, useWindowGroup } from "@/platform/windowGroups";
+import { hasUnsavedChanges } from "./closeGuard";
 import { showWorkspaceDialog } from "./workspaceDialogState";
 import { sharedWindowActions } from "./sharedWindowActions";
 
@@ -157,7 +164,7 @@ export async function openPaths(
  */
 async function openProjectWindow(path: string, newWindow: boolean, files: readonly string[] = [], inTab = false) {
   if (newWindow && !(await commands.wslResolve(path).catch(() => null))) await confirmProjectTrust(path, "local");
-  return call(commands.windowOpenProject(path, newWindow, [...files], inTab));
+  return requestProjectWindow(path, newWindow, files, inTab);
 }
 
 /** The phone has one window: a project opens in it, as a recent project does there. */
@@ -197,11 +204,12 @@ export async function openProjectInWindow(
   const s = useProject.getState();
   const inNew = newWindow || s.project !== null || s.lightEdit;
   if (inNew && isWebMode()) {
-    const url = new URL(window.location.href);
+    const url = webTab() ? new URL("./", document.baseURI) : new URL(window.location.href);
     url.searchParams.set("project", path);
     url.searchParams.set("newWindow", "1");
     const opened = window.open(url.toString(), "_blank", "noopener");
-    if (opened) return;
+    // With noopener a successful browser open can also return null. Keep this tab intact.
+    if (opened || webTab()) return;
   }
   try {
     const outcome = await openProjectWindow(path, inNew, files);
@@ -244,7 +252,7 @@ export async function openProjectWithPolicy(
   }
   try {
     // A window that already has the project is focused instead.
-    const outcome = await call(commands.windowOpenProject(path, false, [...files], false));
+    const outcome = await requestProjectWindow(path, false, files);
     if (outcome.kind === "current" && (await openHere(path, failed))) await openInEditor(files);
   } catch {
     if (await openHere(path, failed)) await openInEditor(files);
@@ -385,7 +393,8 @@ async function consumePendingLaunch(): Promise<void> {
         });
       });
     }
-    const files = launch.files ?? [];
+    const pendingFiles = webTab()?.files.splice(0);
+    const files = pendingFiles?.length ? pendingFiles : (launch.files ?? []);
     const positions = launch.positions ?? [];
     if (launch.project && !(await openHere(launch.project))) return;
     if (launch.diff && launch.diffBeforeFiles) {
@@ -562,6 +571,7 @@ export function windowActions(): Action[] {
     },
     {
       id: "window.detachTab",
+      hidden: !!webTab(),
       title: "Move Tab to New Window",
       category: t("app.category.window"),
       when: "windowGrouped",
@@ -799,6 +809,35 @@ export function windowActions(): Action[] {
 export function installLaunchHandling(): () => void {
   if (!isTauri()) return () => {};
   startupLaunchHandlingInstalled();
+  const tab = webTab();
+  if (tab) {
+    tab.dirty = hasUnsavedChanges;
+    tab.openFiles = openInEditor;
+    tab.close = async () => {
+      const session = useProject.getState();
+      if (session.opening) return false;
+      if (!session.project && !session.lightEdit) return true;
+      if (!(await confirmLeaveProject(false))) return false;
+      const now = useProject.getState();
+      if (now.opening || session.project?.root !== now.project?.root || session.lightEdit !== now.lightEdit) {
+        maybeEditorService()?.cancelClose?.();
+        return false;
+      }
+      try {
+        await closeProject();
+        return true;
+      } catch (error) {
+        maybeEditorService()?.cancelClose?.();
+        throw error;
+      }
+    };
+  }
+  const offTab =
+    tab &&
+    useProject.subscribe(({ project }, prev) => {
+      if (project !== prev.project)
+        tab.projectChanged(project?.root ?? null, project?.displayName || project?.name || "OpenIDEA");
+    });
   let disposed = false;
   let unlisten: (() => void) | undefined;
   const launch = import("@tauri-apps/api/webviewWindow").then(async ({ getCurrentWebviewWindow }) => {
@@ -830,6 +869,7 @@ export function installLaunchHandling(): () => void {
   holdSplash(shown);
   return () => {
     disposed = true;
+    offTab?.();
     releaseStartupSplash();
     unlisten?.();
   };

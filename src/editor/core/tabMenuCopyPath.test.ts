@@ -35,7 +35,11 @@ function runCopyPath(active: string, clicked: Tab) {
     closed: [],
   } as unknown as TabsState;
   useProject.setState({ project: { root: "/p" } as never });
-  const host = { tabsState: () => state, tabText: () => undefined } as unknown as TabMenuHost;
+  const host = {
+    tabsState: () => state,
+    tabText: () => undefined,
+    canReturnTab: () => false,
+  } as unknown as TabMenuHost;
   const copy = buildTabContextMenu(host, "p1", clicked).find(
     (item): item is MenuItem & { run: () => void } => "label" in item && item.label === "Copy Path/Reference…",
   );
@@ -52,7 +56,7 @@ beforeEach(() => {
 describe("the tab menu's Copy Path/Reference… (#10423)", () => {
   it("opens the active editor's chooser, with its line-number rows and reference", () => {
     runCopyPath("a", tab("a", "/p/A.java"));
-    expect(executeAction).toHaveBeenCalledWith("editor.copyPathReference");
+    expect(executeAction).toHaveBeenCalledWith("editor.copyPathReference", "center");
     expect(openCopyPathChooser).not.toHaveBeenCalled();
   });
 

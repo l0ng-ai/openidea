@@ -2,10 +2,12 @@
 import { useState } from "react";
 import { fontWeightOf } from "@/platform/editorSettings";
 import { resolveMonoFont } from "@/platform/fonts";
+import { hasDesktopClipboard } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
-import { Dialog, T } from "@/ui";
+import { Checkbox, Dialog, T } from "@/ui";
 import { toolWindowService } from "@/workbench/contributions";
+import { detectsCopiedTraces, setDetectsCopiedTraces } from "./clipboardTraces";
 import { ConsoleView } from "./ConsoleView";
 import { addStackTrace, useStackTraces, type TraceTab } from "./stackTrace";
 import styles from "./StackTrace.module.css";
@@ -18,6 +20,7 @@ export function StackTraceDialogOverlay() {
 
 function StackTraceDialog({ initial }: { initial: string }) {
   const [text, setText] = useState(initial);
+  const [detect, setDetect] = useState(detectsCopiedTraces);
   const editor = useProject((s) => s.settings?.editor);
   const { family, size } = resolveMonoFont(undefined, editor);
   const close = () => useStackTraces.setState({ dialog: null });
@@ -60,6 +63,17 @@ function StackTraceDialog({ initial }: { initial: string }) {
           onChange={(e) => setText(e.target.value)}
           data-autofocus=""
         />
+        {hasDesktopClipboard() && (
+          <Checkbox
+            className={styles.option}
+            checked={detect}
+            onChange={(on) => {
+              setDetect(on);
+              setDetectsCopiedTraces(on);
+            }}
+            label="Automatically detect and analyze thread dumps copied to the clipboard outside of OpenIDEA"
+          />
+        )}
       </div>
     </Dialog>
   );

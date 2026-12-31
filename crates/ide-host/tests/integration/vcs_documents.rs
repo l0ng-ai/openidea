@@ -234,7 +234,7 @@ async fn applying_patch_reloads_clean_open_documents_before_returning() {
     std::fs::write(&f.path, OTHER).unwrap();
     let patch = git(&f.project.root, &["diff"]);
     git(&f.project.root, &["restore", "."]);
-    vcs::vcs_apply_patch(&f.host, "main", None, patch, None).await.unwrap();
+    vcs::vcs_apply_patch(&f.host, "main", None, patch, None, false).await.unwrap();
     f.assert_clean(OTHER);
 }
 
@@ -394,6 +394,7 @@ async fn commit_hook_reloads_clean_open_documents() {
         "commit with hook".into(),
         ide_vcs::CommitOptions { run_hooks: true, ..Default::default() },
         ide_core::RequestId::next(),
+        ide_host::ops::Channel::new(|_| {}),
     )
     .await
     .unwrap();

@@ -545,6 +545,19 @@ pub fn java_analyzer_options(vm_args: &str) -> String {
     STD_PROPERTIES.iter().filter(|p| !own(p)).map(|p| format!("-D{p}=UTF-8")).collect::<Vec<_>>().join(" ")
 }
 
+/// The `-Dfile.encoding` option a JVM debugged by java-analyzer needs besides those of
+/// [`java_analyzer_options`], as [`fix`] adds it for Run: on Windows the console appenders of
+/// logging frameworks write in the ANSI code page without it on a JDK before 18.
+pub fn java_analyzer_file_encoding(
+    vm_args: &str,
+    vars: &BTreeMap<String, String>,
+    inherited: impl Fn(&str) -> Option<String>,
+    windows: bool,
+) -> Option<String> {
+    let added = fix_kind(Kind::Java, Some(&[vm_args.to_owned()]), vars, inherited, "UTF-8", windows).java_args;
+    added.into_iter().find(|option| sets(option, &[FILE_ENCODING]))
+}
+
 /// `python`, `python3`, `python3.12`, `py`, and the runners that start one.
 fn is_python(name: &str) -> bool {
     name == "python"

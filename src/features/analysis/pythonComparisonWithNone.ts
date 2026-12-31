@@ -7,8 +7,8 @@
  */
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension, Text } from "@codemirror/state";
-import { ViewPlugin, type EditorView } from "@codemirror/view";
-import type { SyntaxNode } from "@lezer/common";
+import type { EditorView } from "@codemirror/view";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import {
   inspectionControlProviders,
   intentionProviders,
@@ -17,22 +17,25 @@ import {
   type ContributedIntention,
   type EditorDocContext,
 } from "@/editor/api";
-import { holdFileDiagnostics, inspectionsAt, setFileDiagnostics } from "@/editor/lsp/diagnostics";
+import { inspectionsAt } from "@/editor/lsp/diagnostics";
 import { tx } from "@/platform/i18n";
 import {
-  applyProfile,
   enabledByDefault,
   inspectionProfile,
   PYTHON_COMPARISON_WITH_NONE_INSPECTION,
   PYTHON_COMPARISON_WITH_NONE_PRODUCER,
-  subscribeInspectionProfile,
   type ProfileOverrides,
 } from "@/platform/inspections";
-import { isCancelled, isTauri, type Diagnostic } from "@/platform/ipc";
-import { pythonFactsOf } from "./pythonFacts";
-import { isSuppressed, suppressControls, type FactsOf } from "./pythonSuppression";
+import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { nodesNamed } from "./pythonNodes";
+import { isSuppressed, suppressControls } from "./pythonSuppression";
+import {
+  latestSyntaxFacts,
+  latestSyntaxFindings,
+  pythonSyntaxInspection,
+  pythonSyntaxExtensions,
+} from "./pythonSyntaxRunner";
 
-const DEBOUNCE_MS = 400;
 const PYTHON_SOURCE = "Python";
 
 export interface ComparisonWithNoneFinding {
@@ -80,28 +83,24 @@ function replacementFor(operator: ComparisonWithNoneFinding["operator"]): string
 }
 
 /** `expr == None` and `expr != None` in `state`, in source order. */
-export function comparisonWithNoneFindings(state: EditorState): ComparisonWithNoneFinding[] {
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+export function comparisonWithNoneFindings(state: EditorState, tree?: Tree): ComparisonWithNoneFinding[] {
+  tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const out: ComparisonWithNoneFinding[] = [];
-  tree.iterate({
-    enter: (ref) => {
-      if (ref.name !== "BinaryExpression") return;
-      const node = ref.node;
-      const left = node.firstChild;
-      const op = left?.nextSibling;
-      const right = op?.nextSibling;
-      if (!left || !op || !right || right.nextSibling) return;
-      if (op.name !== "CompareOp") return;
-      const operator = state.sliceDoc(op.from, op.to);
-      if (operator !== "==" && operator !== "!=") return;
-      if (right.name !== "None") return;
-      if (hasErrorOrComment(node) || mayBeOverloaded(node, left, state.sliceDoc(left.from, left.to))) return;
-      // A line break or backslash between the operands would make the rewrite risky.
-      const gap = state.sliceDoc(left.to, right.from);
-      if (gap.includes("\n") || gap.includes("\r") || gap.includes("\\")) return;
-      out.push({ from: node.from, to: node.to, operator, leftEnd: left.to, rightFrom: right.from });
-    },
-  });
+  for (const node of nodesNamed(tree, "BinaryExpression")) {
+    const left = node.firstChild;
+    const op = left?.nextSibling;
+    const right = op?.nextSibling;
+    if (!left || !op || !right || right.nextSibling) continue;
+    if (op.name !== "CompareOp") continue;
+    const operator = state.sliceDoc(op.from, op.to);
+    if (operator !== "==" && operator !== "!=") continue;
+    if (right.name !== "None") continue;
+    if (hasErrorOrComment(node) || mayBeOverloaded(node, left, state.sliceDoc(left.from, left.to))) continue;
+    // A line break or backslash between the operands would make the rewrite risky.
+    const gap = state.sliceDoc(left.to, right.from);
+    if (gap.includes("\n") || gap.includes("\r") || gap.includes("\\")) continue;
+    out.push({ from: node.from, to: node.to, operator, leftEnd: left.to, rightFrom: right.from });
+  }
   return out.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 
@@ -110,145 +109,80 @@ export function comparisonWithNoneFindings(state: EditorState): ComparisonWithNo
 const isOn = (profile: ProfileOverrides): boolean =>
   profile[PYTHON_COMPARISON_WITH_NONE_INSPECTION]?.enabled ?? enabledByDefault(PYTHON_COMPARISON_WITH_NONE_INSPECTION);
 
-interface LatestFindings {
-  doc: Text;
-  findings: ComparisonWithNoneFinding[];
-}
-
-const latestFindings = new WeakMap<EditorView, LatestFindings>();
-const latestFacts = new WeakMap<EditorView, FactsOf>();
-
 /** Reports `== None` and `!= None` in Python documents and replaces the operator from `Alt+Enter`. */
 export function pythonComparisonWithNoneExtension(ctx: EditorDocContext): Extension {
-  if (ctx.language !== "python" || ctx.virtual || ctx.readOnly || ctx.doc < 0) return [];
-  const plugin = ViewPlugin.define((view: EditorView) => {
-    if (!isTauri()) return {};
-    const release = holdFileDiagnostics(ctx.path, PYTHON_COMPARISON_WITH_NONE_PRODUCER);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let generation = 0;
-    let destroyed = false;
-
-    const clear = () => {
-      latestFindings.delete(view);
-      latestFacts.delete(view);
-      setFileDiagnostics(ctx.path, PYTHON_COMPARISON_WITH_NONE_PRODUCER, []);
-    };
-
-    const run = async () => {
-      const current = ++generation;
-      const doc = view.state.doc;
-      const profile = inspectionProfile();
-      if (!isOn(profile)) {
-        clear();
-        return;
-      }
-      const findings = comparisonWithNoneFindings(view.state);
-      if (!findings.length) {
-        clear();
-        return;
-      }
-      try {
-        const facts = await pythonFactsOf(ctx.doc, doc);
-        if (destroyed || current !== generation || view.state.doc !== doc) return;
-        const now = inspectionProfile();
-        if (!isOn(now)) {
-          clear();
-          return;
-        }
-        const diagnostics: Diagnostic[] = [];
-        const visible: ComparisonWithNoneFinding[] = [];
-        for (const finding of findings) {
-          const diagnostic: Diagnostic = {
-            range: offsetsToRange(doc, finding.from, finding.to),
-            severity: "info",
-            message: tx`Comparison with None performed with equality operators`,
-            source: PYTHON_SOURCE,
-            code: PYTHON_COMPARISON_WITH_NONE_INSPECTION,
-          };
-          if (isSuppressed(diagnostic, facts.suppressions)) continue;
-          diagnostics.push(diagnostic);
-          visible.push(finding);
-        }
-        latestFindings.set(view, { doc, findings: visible });
-        latestFacts.set(view, { facts, doc });
-        setFileDiagnostics(ctx.path, PYTHON_COMPARISON_WITH_NONE_PRODUCER, [
-          ...applyProfile(now, PYTHON_COMPARISON_WITH_NONE_PRODUCER, diagnostics),
-        ]);
-      } catch (e) {
-        if (!destroyed && current === generation && !isCancelled(e)) console.debug("[pythonComparisonWithNone]", e);
-      }
-    };
-
-    const schedule = (delay = DEBOUNCE_MS) => {
-      clearTimeout(timer);
-      generation++;
-      latestFindings.delete(view);
-      latestFacts.delete(view);
-      timer = setTimeout(() => void run(), delay);
-    };
-
-    const offProfile = subscribeInspectionProfile(() => schedule(0));
-    void run();
-    return {
-      update: (update) => {
-        if (update.docChanged) schedule();
-      },
-      destroy: () => {
-        destroyed = true;
-        generation++;
-        clearTimeout(timer);
-        offProfile();
-        latestFindings.delete(view);
-        latestFacts.delete(view);
-        release();
-      },
-    };
-  });
-
-  const reports = (doc: Text, pos: number) =>
-    inspectionsAt(ctx.path, doc, pos).some((i) => i.id === PYTHON_COMPARISON_WITH_NONE_INSPECTION);
-
-  const fixes = (view: EditorView, from: number, to: number): ContributedIntention[] => {
-    if (view.state.readOnly) return [];
-    const current = latestFindings.get(view);
-    if (!current || current.doc !== view.state.doc || !isOn(inspectionProfile())) return [];
-    const { doc } = current;
-    const out: ContributedIntention[] = [];
-    for (const finding of current.findings) {
-      if (from > finding.to || to < finding.from) continue;
-      const pos = Math.max(finding.from, Math.min(finding.to, from));
-      if (!reports(doc, pos)) continue;
-      out.push({
-        id: `python.comparisonWithNone:${finding.from}:${finding.to}`,
-        label: tx`Replace equality`,
-        quickFix: true,
-        run: () => {
-          // The document or profile may have changed while the popup was open.
-          if (view.state.readOnly || view.state.doc !== doc) return;
-          const now = inspectionProfile();
-          if (!isOn(now)) return;
-          const still = comparisonWithNoneFindings(view.state).find(
-            (f) => f.from === finding.from && f.to === finding.to && f.operator === finding.operator,
-          );
-          if (!still || !reports(view.state.doc, still.from)) return;
-          view.dispatch({
-            changes: { from: still.leftEnd, to: still.rightFrom, insert: replacementFor(still.operator) },
-            selection: { anchor: still.leftEnd + 1 },
-            userEvent: "input",
-          });
-        },
-      });
-    }
-    return out;
-  };
-
-  return [
-    plugin,
-    inspectionControlProviders.of((view, id) => suppressControls(view, id, latestFacts.get(view))),
-    quickFixProviders.of((view, from, to) => fixes(view, from, to)),
-    intentionProviders.of((view) => {
-      const { head } = view.state.selection.main;
-      return fixes(view, head, head);
-    }),
-  ];
+  return pythonSyntaxExtensions(ctx, [pythonComparisonWithNoneInspection]);
 }
+
+export const pythonComparisonWithNoneInspection = pythonSyntaxInspection<ComparisonWithNoneFinding>({
+  producer: PYTHON_COMPARISON_WITH_NONE_PRODUCER,
+  debugName: "pythonComparisonWithNone",
+  isOn,
+  find: (state, tree) => comparisonWithNoneFindings(state, tree),
+  report: (doc: Text, findings: readonly ComparisonWithNoneFinding[], facts: PythonFacts) => {
+    const diagnostics: Diagnostic[] = [];
+    const visible: ComparisonWithNoneFinding[] = [];
+    for (const finding of findings) {
+      const diagnostic: Diagnostic = {
+        range: offsetsToRange(doc, finding.from, finding.to),
+        severity: "info",
+        message: tx`Comparison with None performed with equality operators`,
+        source: PYTHON_SOURCE,
+        code: PYTHON_COMPARISON_WITH_NONE_INSPECTION,
+      };
+      if (isSuppressed(diagnostic, facts.suppressions)) continue;
+      diagnostics.push(diagnostic);
+      visible.push(finding);
+    }
+    return { diagnostics, findings: visible };
+  },
+  controls: (ctx) => {
+    const reports = (doc: Text, pos: number) =>
+      inspectionsAt(ctx.path, doc, pos).some((i) => i.id === PYTHON_COMPARISON_WITH_NONE_INSPECTION);
+
+    const fixes = (view: EditorView, from: number, to: number): ContributedIntention[] => {
+      if (view.state.readOnly) return [];
+      const current = latestSyntaxFindings<ComparisonWithNoneFinding>(view, PYTHON_COMPARISON_WITH_NONE_PRODUCER);
+      if (!current || current.doc !== view.state.doc || !isOn(inspectionProfile())) return [];
+      const { doc } = current;
+      const out: ContributedIntention[] = [];
+      for (const finding of current.findings) {
+        if (from > finding.to || to < finding.from) continue;
+        const pos = Math.max(finding.from, Math.min(finding.to, from));
+        if (!reports(doc, pos)) continue;
+        out.push({
+          id: `python.comparisonWithNone:${finding.from}:${finding.to}`,
+          label: tx`Replace equality`,
+          quickFix: true,
+          run: () => {
+            // The document or profile may have changed while the popup was open.
+            if (view.state.readOnly || view.state.doc !== doc) return;
+            const now = inspectionProfile();
+            if (!isOn(now)) return;
+            const still = comparisonWithNoneFindings(view.state).find(
+              (f) => f.from === finding.from && f.to === finding.to && f.operator === finding.operator,
+            );
+            if (!still || !reports(view.state.doc, still.from)) return;
+            view.dispatch({
+              changes: { from: still.leftEnd, to: still.rightFrom, insert: replacementFor(still.operator) },
+              selection: { anchor: still.leftEnd + 1 },
+              userEvent: "input",
+            });
+          },
+        });
+      }
+      return out;
+    };
+
+    return [
+      inspectionControlProviders.of((view, id) =>
+        suppressControls(view, id, latestSyntaxFacts(view, PYTHON_COMPARISON_WITH_NONE_PRODUCER)),
+      ),
+      quickFixProviders.of((view, from, to) => fixes(view, from, to)),
+      intentionProviders.of((view) => {
+        const { head } = view.state.selection.main;
+        return fixes(view, head, head);
+      }),
+    ];
+  },
+});

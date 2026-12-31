@@ -34,12 +34,14 @@ import {
   MenuList,
   Popup,
   RadioGroup,
+  Select,
   SplitGroup,
   SplitHandle,
   SplitPanel,
   Toggle,
   T,
   showContextMenu,
+  type MenuItem,
 } from "@/ui";
 import { useRowHeight } from "@/ui/density";
 import { Transaction } from "@codemirror/state";
@@ -47,6 +49,8 @@ import { useFormFactor } from "@/platform/formFactor";
 import { isConditional, sortByLine, suspends, type BreakpointEntry } from "../breakpoints/model";
 import { suspendsThreadAlone } from "../java";
 import {
+  findBreakpoint,
+  isWaiting,
   removeAllBreakpoints,
   removeBreakpoint,
   setMuted,
@@ -471,6 +475,79 @@ function BreakpointFields({
   );
 }
 
+const AFTER_HIT = [
+  { value: "disable", label: "Disable again" },
+  { value: "leave", label: "Leave enabled" },
+] as const;
+
+/** IDEA's "Disable until hitting the following breakpoint" and what happens after the hit. */
+function DependencyFields({ path, bp }: { path: string; bp: BreakpointEntry }) {
+  const byFile = useBreakpoints((s) => s.byFile);
+  const lost = useBreakpoints((s) => s.lost);
+  const root = useProject((s) => s.project?.root ?? "");
+  const master = bp.dependsOn ? findBreakpoint(bp.dependsOn, { byFile, lost }) : null;
+  // Only a stop tells that a breakpoint was hit.
+  const reported = (b: BreakpointEntry) => suspends(b) && !b.lost;
+  const dependsOnThis = (b: BreakpointEntry) => {
+    const seen = new Set<string>();
+    for (let at: BreakpointEntry | undefined = b; at && !seen.has(at.id);) {
+      if (at.id === bp.id) return true;
+      seen.add(at.id);
+      at = at.dependsOn ? findBreakpoint(at.dependsOn, { byFile, lost })?.bp : undefined;
+    }
+    return false;
+  };
+  const options = Object.entries(byFile)
+    .flatMap(([file, list]) => sortByLine(list).map((b) => ({ path: file, bp: b })))
+    .filter((c) => reported(c.bp) && !dependsOnThis(c.bp))
+    // Those of this file first.
+    .sort((a, b) => Number(b.path === path) - Number(a.path === path) || a.path.localeCompare(b.path));
+  if (master && !options.some((c) => c.bp.id === master.bp.id)) options.unshift(master);
+  return (
+    <div className={styles.field}>
+      <span className={styles.label}>
+        <T>Disable until hitting the following breakpoint:</T>
+      </span>
+      <Select
+        value={master?.bp.id ?? ""}
+        options={[
+          { value: "", label: "None" },
+          ...options.map((c) => ({
+            value: c.bp.id,
+            label: `${basename(c.path)}:${c.bp.line + 1}`,
+            verbatim: true,
+            detail: c.bp.description ?? relativePath(root, c.path),
+            verbatimDetail: true,
+          })),
+        ]}
+        onChange={(id) => updateBreakpoint(path, bp.id, { dependsOn: id || undefined })}
+        aria-label="Disable until hitting the following breakpoint:"
+      />
+      {master && !reported(master.bp) && (
+        <div className={styles.statusLine}>
+          <T>The debugger doesn't report hits of a breakpoint that doesn't suspend or has lost its line.</T>
+        </div>
+      )}
+      {master && (
+        <div className={styles.suspendRow}>
+          <span className={styles.label}>
+            <T>After hit:</T>
+          </span>
+          <RadioGroup
+            inline
+            aria-label="After hit:"
+            value={bp.leaveEnabled || !suspends(bp) ? "leave" : "disable"}
+            options={AFTER_HIT}
+            // Its own hits aren't reported then.
+            disabled={!suspends(bp)}
+            onChange={(value) => updateBreakpoint(path, bp.id, { leaveEnabled: value === "leave" || undefined })}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function specialTitle(b: SpecialBreakpoint): string {
   return b.kind === "method" ? b.name || "(no method)" : b.label;
 }
@@ -536,6 +613,7 @@ interface BpRow {
 
 type DialogRow =
   | { type: "section"; key: string; label: string }
+  | { type: "group"; key: string; name: string; members: DescribedRow[] }
   | ({ type: "line"; key: string } & BpRow)
   | { type: "special"; key: string; bp: SpecialBreakpoint }
   | { type: "anyException"; key: string }
@@ -558,10 +636,35 @@ async function editDescription(r: DescribedRow) {
     validate: () => null,
   });
   if (text === null) return;
-  const description = text || undefined;
-  if (r.type === "line") updateBreakpoint(r.path, r.bp.id, { description });
-  else if (r.type === "special") updateSpecial(r.bp.id, { description });
-  else updateExceptionClass(r.bp.id, { description });
+  updateRow(r, { description: text || undefined });
+}
+
+function updateRow(r: DescribedRow, patch: Partial<Pick<BreakpointEntry, "enabled" | "description" | "group">>) {
+  if (r.type === "line") updateBreakpoint(r.path, r.bp.id, patch);
+  else if (r.type === "special") updateSpecial(r.bp.id, patch);
+  else updateExceptionClass(r.bp.id, patch);
+}
+
+const groupKey = (name: string) => `group:${name}`;
+
+/** Move to Group: the other groups, out of the current one, or a new one. */
+function moveToGroupMenu(
+  current: string | undefined,
+  names: readonly string[],
+  move: (group: string | undefined) => void,
+): MenuItem {
+  const others = names.filter((name) => name !== current);
+  const submenu: MenuItem[] = others.map((name) => ({ label: name, verbatim: true, run: () => move(name) }));
+  if (current !== undefined) submenu.push({ label: "No Group", run: () => move(undefined) });
+  if (submenu.length) submenu.push({ kind: "separator" });
+  submenu.push({
+    label: "New Group…",
+    run: () =>
+      void promptInput({ title: tx("New Group"), label: tx("Group name:") }).then((name) => {
+        if (name) move(name);
+      }),
+  });
+  return { label: "Move to Group", submenu };
 }
 
 /** The end of a row: the breakpoint's description, or where it is when it has none. */
@@ -595,6 +698,7 @@ function BreakpointsDialog() {
   const lost = useBreakpoints((s) => s.lost);
   const status = useBreakpoints((s) => s.status);
   const muted = useBreakpoints((s) => s.muted);
+  const reached = useBreakpoints((s) => s.reached);
   const methods = useSpecialBreakpoints((s) => s.methods);
   const fields = useSpecialBreakpoints((s) => s.fields);
   const specialStatus = useSpecialBreakpoints((s) => s.status);
@@ -604,7 +708,7 @@ function BreakpointsDialog() {
   const any = anyException(knownFilters, filterChoices);
   const root = useProject((s) => s.project?.root ?? "");
   const rows = useMemo<DialogRow[]>(() => {
-    const lines: DialogRow[] = Object.keys({ ...byFile, ...lost })
+    const lines: DescribedRow[] = Object.keys({ ...byFile, ...lost })
       .sort()
       .flatMap((path) =>
         sortByLine([...(byFile[path] ?? []), ...(lost[path] ?? [])]).map((bp) => ({
@@ -615,22 +719,22 @@ function BreakpointsDialog() {
         })),
       );
     const out: DialogRow[] = [];
-    const section = (label: string, list: DialogRow[]) => {
+    const special = (bp: SpecialBreakpoint) => ({ type: "special" as const, key: bp.id, bp });
+    const classes = exceptionClasses.map((bp) => ({ type: "exceptionClass" as const, key: bp.id, bp }));
+    const groups = new Map<string, DescribedRow[]>();
+    for (const r of [...lines, ...methods.map(special), ...fields.map(special), ...classes]) {
+      if (r.bp.group) groups.set(r.bp.group, [...(groups.get(r.bp.group) ?? []), r]);
+    }
+    for (const [name, members] of [...groups].sort(([a], [b]) => a.localeCompare(b)))
+      out.push({ type: "group", key: groupKey(name), name, members }, ...members);
+    const section = (label: string, all: DialogRow[]) => {
+      const list = all.filter((r) => !hasDescription(r) || !r.bp.group);
       if (list.length) out.push({ type: "section", key: `section:${label}`, label }, ...list);
     };
     section("Line Breakpoints", lines);
-    section(
-      "Method Breakpoints",
-      methods.map((bp) => ({ type: "special" as const, key: bp.id, bp })),
-    );
-    section(
-      "Field Watchpoints",
-      fields.map((bp) => ({ type: "special" as const, key: bp.id, bp })),
-    );
-    section("Java Exception Breakpoints", [
-      { type: "anyException", key: ANY_EXCEPTION_KEY },
-      ...exceptionClasses.map((bp) => ({ type: "exceptionClass" as const, key: bp.id, bp })),
-    ]);
+    section("Method Breakpoints", methods.map(special));
+    section("Field Watchpoints", fields.map(special));
+    section("Java Exception Breakpoints", [{ type: "anyException", key: ANY_EXCEPTION_KEY }, ...classes]);
     return out;
   }, [byFile, lost, methods, fields, exceptionClasses]);
   const items = rows.filter((r) => r.type !== "section");
@@ -651,7 +755,8 @@ function BreakpointsDialog() {
     observer.observe(el);
     return () => observer.disconnect();
   }, [open]);
-  const current = items.find((r) => r.key === (selected ?? state?.id)) ?? items[0];
+  const current = items.find((r) => r.key === (selected ?? state?.id)) ?? items.find((r) => r.type !== "group");
+  const groupNames = rows.flatMap((r) => (r.type === "group" ? [r.name] : []));
   const select = (key: string | null) => {
     commitRef.current?.();
     setSelected(key);
@@ -741,10 +846,20 @@ function BreakpointsDialog() {
             activeIndex={current ? rows.indexOf(current) : -1}
             onActiveChange={(i) => select(rows[i]?.key ?? null)}
             onContextMenu={(r, _i, e) => {
+              if (r.type === "group") {
+                select(r.key);
+                const move = (group: string | undefined) => {
+                  for (const member of r.members) updateRow(member, { group });
+                  setSelected(group ? groupKey(group) : r.members[0]!.key);
+                };
+                showContextMenu(e, [moveToGroupMenu(r.name, groupNames, move)]);
+                return;
+              }
               if (!hasDescription(r)) return;
               select(r.key);
               showContextMenu(e, [
                 { label: "Edit Description…", icon: "edit", shortcut: "F2", run: () => void editDescription(r) },
+                moveToGroupMenu(r.bp.group, groupNames, (group) => updateRow(r, { group })),
               ]);
             }}
             // A click selects; double-click or Enter goes to the source.
@@ -760,6 +875,26 @@ function BreakpointsDialog() {
             }
             renderItem={(r) => {
               if (r.type === "section") return null;
+              if (r.type === "group") {
+                const on = r.members.filter((member) => member.bp.enabled).length;
+                return (
+                  <div className={styles.bpRow}>
+                    <Checkbox
+                      checked={on === r.members.length}
+                      indeterminate={on > 0 && on < r.members.length}
+                      onChange={(enabled) => {
+                        // Sent again, one that is already so could restart its hit count.
+                        for (const member of r.members)
+                          if (member.bp.enabled !== enabled) updateRow(member, { enabled });
+                      }}
+                      aria-label={tx`Enable group ${r.name}`}
+                    />
+                    <span className={styles.bpName} title={r.name}>
+                      {r.name}
+                    </span>
+                  </div>
+                );
+              }
               if (r.type === "anyException") {
                 return (
                   <div className={styles.bpRow}>
@@ -781,7 +916,7 @@ function BreakpointsDialog() {
               if (r.type === "exceptionClass") {
                 const name = r.bp.className || tx("No class chosen");
                 return (
-                  <div className={styles.bpRow}>
+                  <div className={clsx(styles.bpRow, r.bp.group && styles.bpGrouped)}>
                     <Checkbox
                       checked={r.bp.enabled}
                       onChange={(enabled) => updateExceptionClass(r.bp.id, { enabled })}
@@ -798,7 +933,7 @@ function BreakpointsDialog() {
               if (r.type === "special") {
                 const st = specialStatus[r.bp.id];
                 return (
-                  <div className={styles.bpRow}>
+                  <div className={clsx(styles.bpRow, r.bp.group && styles.bpGrouped)}>
                     <Checkbox
                       checked={r.bp.enabled}
                       onChange={(enabled) => updateSpecial(r.bp.id, { enabled })}
@@ -823,8 +958,9 @@ function BreakpointsDialog() {
                 );
               }
               const st = r.bp.lost ? undefined : status[r.bp.id];
+              const waiting = isWaiting(r.bp, { byFile, lost, reached });
               return (
-                <div className={clsx(styles.bpRow, r.bp.lost && styles.bpMissing)}>
+                <div className={clsx(styles.bpRow, r.bp.group && styles.bpGrouped, r.bp.lost && styles.bpMissing)}>
                   <Checkbox
                     checked={r.bp.enabled}
                     onChange={(enabled) => updateBreakpoint(r.path, r.bp.id, { enabled })}
@@ -835,15 +971,22 @@ function BreakpointsDialog() {
                     data-look={
                       !r.bp.enabled || muted
                         ? "off"
-                        : st && !st.verified && isLive(activeSession())
-                          ? "unverified"
-                          : "on"
+                        : waiting
+                          ? "waiting"
+                          : st && !st.verified && isLive(activeSession())
+                            ? "unverified"
+                            : "on"
                     }
                     aria-hidden
                   />
                   <BreakpointLocation path={r.path} line={r.bp.line} lost={r.bp.lost} />
                   <RowNote description={r.bp.description} location={relativePath(root, r.path)} />
                   {isConditional(r.bp) && <span className={styles.bpCond}>{suspends(r.bp) ? "if" : "log"}</span>}
+                  {waiting && (
+                    <span className={styles.bpCond}>
+                      <T>waits</T>
+                    </span>
+                  )}
                   {r.bp.temporary && (
                     <span className={styles.bpCond}>
                       <T>temp</T>
@@ -981,7 +1124,7 @@ function BreakpointDetail({
   commitRef: MutableRefObject<(() => void) | null>;
 }) {
   const { path, bp } = row;
-  const st = useBreakpoints((s) => s.status[bp.id]);
+  const st = useBreakpoints((s) => (isWaiting(bp, s) ? undefined : s.status[bp.id]));
   return (
     <div className={styles.detail}>
       <div className={styles.bpTitle}>
@@ -997,6 +1140,7 @@ function BreakpointDetail({
         <div className={styles.statusLine}>{st.verified ? tx("Verified") : tx(st.message ?? "Not verified")}</div>
       )}
       <BreakpointFields path={path} bp={bp} commitRef={commitRef} showRemoveOnceHit />
+      <DependencyFields path={path} bp={bp} />
     </div>
   );
 }

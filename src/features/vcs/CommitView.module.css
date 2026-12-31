@@ -12,6 +12,11 @@
   flex: 1;
   min-height: 0;
 }
+.commitSplit {
+  flex: 1;
+  /* Let the enclosing panel scroll when the two minimum heights and the divider don't fit. */
+  min-height: calc(120px + 1px + 120px);
+}
 .changesPanel {
   /* Override the splitter's inline overflow: auto. Only the tree scrolls (#7433). */
   overflow: hidden !important;

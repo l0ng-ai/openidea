@@ -42,7 +42,8 @@ import {
   useWebPreview,
 } from "./browsers";
 import { tx } from "@/platform/i18n";
-import { syncWebSettingsFromStorage } from "./settings";
+import { configuredDefaultBrowserName } from "@/platform/webBrowsers";
+import { syncWebSettingsFromStorage, useWebSettings } from "./settings";
 
 interface OpenArg {
   path?: string;
@@ -87,14 +88,26 @@ function previewTarget(arg: unknown): { tabId: string; path?: string } | undefin
 
 function browserMenu(path: string): MenuItem {
   const html = isHtmlPath(path);
+  const installed = useBrowsers.getState().list;
+  const defaultBrowser = useWebSettings.getState().defaultBrowser;
+  const defaultName = configuredDefaultBrowserName(defaultBrowser, installed);
+  const defaultIcon =
+    defaultBrowser.mode === "detected" && defaultBrowser.browserId ? browserIcon(defaultBrowser.browserId) : "web";
   return {
     label: "Browser",
     icon: "web",
     submenu: [
-      { kind: "action", action: "web.openInBrowser", arg: { path }, label: "Default Browser" },
+      {
+        kind: "action",
+        action: "web.openInBrowser",
+        arg: { path },
+        label: defaultName ? tx`Default Browser (${defaultName})` : "Default Browser",
+        ...(defaultName ? { verbatim: true } : {}),
+        icon: defaultIcon,
+      },
       { kind: "separator" },
       ...(html ? [{ label: "Built-in Preview", icon: "eye", run: () => void showPreview(path) }] : []),
-      ...useBrowsers.getState().list.map((b): MenuItem => ({
+      ...installed.map((b): MenuItem => ({
         label: b.name,
         verbatim: true,
         icon: browserIcon(b.id),

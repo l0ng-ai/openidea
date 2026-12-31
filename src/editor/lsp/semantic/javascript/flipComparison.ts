@@ -53,6 +53,57 @@ function comparisonAround(node: SyntaxNode | null): SyntaxNode | null {
   return null;
 }
 
+/** What no code has next to `<` or `>`: the parser has read type arguments or a JSX tag as a comparison. */
+const NOT_ORDERED = new Set(["ArrowFunction", "AssignmentExpression", "ObjectExpression", "RegExp"]);
+
+/** `typeof import("a")` is a type: as a value it is always `"object"`. */
+const IMPORT_TYPE = /\btypeof\s+import\s*\(/;
+
+/** Whether the character at `pos` of `code` is inside, or one of, angle brackets that hold an import type. */
+function inImportTypeArguments(code: string, pos: number): boolean {
+  if (!IMPORT_TYPE.test(code)) return false;
+  // Brackets in strings and comments don't count.
+  const masked = code.replace(/\/\*[^]*?\*\/|\/\/.*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g, (text) =>
+    " ".repeat(text.length),
+  );
+  for (let start = masked.indexOf("<"); start >= 0 && start <= pos; start = masked.indexOf("<", start + 1)) {
+    let angles = 0;
+    let brackets = 0;
+    for (const { 0: token, index } of masked.slice(start).matchAll(/=>|&&|\|\||[<>()[\]{};]/g)) {
+      if (/^[([{]$/.test(token)) brackets++;
+      else if (/^[)\]}]$/.test(token)) {
+        if (--brackets < 0) break;
+      } else if (brackets || token === "=>") continue;
+      else if (token === "<") angles++;
+      else if (token !== ">") break;
+      else if (!--angles) {
+        if (start + index >= pos && IMPORT_TYPE.test(masked.slice(start, start + index))) return true;
+        break;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether the `<` or `>` of `node` encloses type arguments: the parser reads `async <T>(a) => b` as
+ * `(async < T) > ((a) => b)`, and `f<typeof import("a")>(b)` as `(f < typeof import("a")) > (b)`.
+ */
+function isAngleBracket(node: SyntaxNode, source: Source): boolean {
+  const { from, to } = node.getChild("CompareOp")!;
+  if (!/^[<>]$/.test(source(from, to))) return false;
+  const [left, right] = [node.firstChild!, node.lastChild!];
+  if (NOT_ORDERED.has(left.name) || NOT_ORDERED.has(right.name)) return true;
+  if (left.name === "VariableName" && source(left.from, left.to) === "async") return true;
+  // `g(f<A, typeof import("a")>(b))` has the angle brackets in two arguments, `a = f<…>(b)` in two variables.
+  let outer = node;
+  while (OPERATIONS.has(outer.parent!.name)) outer = outer.parent!;
+  if (["ArgList", "ArrayExpression", "VariableDeclaration"].includes(outer.parent!.name)) outer = outer.parent!;
+  // The parser may end the statement before the closing `>`.
+  const { from: start, to: end } = outer;
+  return inImportTypeArguments(source(start, end + 500), from - start);
+}
+
 const VARIABLES = new Set(["VariableName", "VariableDefinition", "PropertyDefinition", "this", "super"]);
 
 /** The variables in `node`, with the names in `{ a }` and `[a] = b`. */
@@ -94,6 +145,7 @@ function needsParentheses(left: SyntaxNode, operator: string, source: Source): b
 
 /** Whether the parser may have grouped `node` or read what is next to it differently than the language does. */
 function misread(node: SyntaxNode, source: Source): boolean {
+  if (isAngleBracket(node, source)) return true;
   if (unclear(node, node, source) || node.nextSibling?.type.isError || node.prevSibling?.type.isError) return true;
   // `<T>a ? b : c` is read as `<T>(a ? b : c)`.
   for (const operand of [node.firstChild!, node.lastChild!])

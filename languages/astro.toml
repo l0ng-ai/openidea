@@ -13,6 +13,14 @@ root-markers = ["astro.config.mjs", "astro.config.js", "astro.config.ts", "astro
 install-hint = "npm i -g @astrojs/language-server typescript@6"
 
 [[language-servers]]
+name = "web-ls"
+fallback = true
+command = "web-ls"
+args = ["--stdio"]
+install-hint = "Install web-ls in Settings › Languages & Frameworks › Language Servers (https://github.com/l0ng-ai/web-ls)"
+settings = { "js/ts" = { preferences = { useAliasesForRenames = false } } }
+
+[[language-servers]]
 name = "oxlint"
 command = "oxlint"
 args = ["--lsp"]

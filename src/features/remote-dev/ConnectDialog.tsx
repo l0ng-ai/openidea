@@ -6,24 +6,25 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { executeAction } from "@/platform/actions";
 import { open } from "@/platform/dialog";
 import { useTx } from "@/platform/i18n";
-import {
-  call,
-  commands,
-  isCancelled,
-  onIdeEvent,
-  type IrohHostInfo,
-  type RemoteEntry,
-  type RemoteTarget,
-} from "@/platform/ipc";
+import { call, commands, isCancelled, type IrohHostInfo, type RemoteEntry, type RemoteTarget } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
-import { isRemoteWindow, localGlobalSettings, useRemoteProgress } from "@/platform/remote";
-import { sshLabel, type SshConfigValid, validateRemote } from "@/platform/remoteSettings";
+import { isRemoteWindow, useRemoteProgress } from "@/platform/remote";
+import { sshLabel } from "@/platform/remoteSettings";
+import { useLocalSshConfigs } from "@/platform/sshSessions";
+import {
+  existingSshConfig,
+  loadSshConfigHosts,
+  sshConfigFromHost,
+  sshConfigHostDetail,
+  type SshConfigHost,
+} from "@/platform/sshConfigHosts";
 import { isWebMode } from "@/platform/webBridge";
 import { Button, Dialog, Icon, Input, ProgressBar, Select, Spinner, type DialogButton } from "@/ui";
 import { openRemoteProject } from "@/workbench/projectWindow";
 import { windowBackgroundHex } from "@/workbench/theme";
 import { WindowDialogFrame } from "@/workbench/WindowDialogFrame";
 import { devContainerTargetConfig, findDevContainerConfigs, openDevContainer } from "./container";
+import { DirectoryInput } from "./DirectoryInput";
 import {
   browsableFolders,
   closeConnectDialog,
@@ -31,6 +32,7 @@ import {
   remoteParent,
   stageLabel,
   useConnectDialog,
+  withoutTrailingSlash,
   wslSharePath,
 } from "./model";
 import styles from "./RemoteDev.module.css";
@@ -41,30 +43,9 @@ export function ConnectHost() {
 }
 
 const SSH_SETTINGS_PAGE = "tools.sshConfigurations";
+const LOCAL_SSH_PREFIX = "ssh-config:";
+const localSshValue = (alias: string) => `${LOCAL_SSH_PREFIX}${alias}`;
 const absolutePath = (path: string) => path.startsWith("/") || /^[A-Za-z]:\//.test(path);
-
-/**
- * This machine's SSH configurations: the connection is made from here. A remote project's
- * window has the remote host's settings, which don't list them.
- */
-function useLocalSshConfigs(): SshConfigValid[] {
-  const [configs, setConfigs] = useState<SshConfigValid[]>([]);
-  useEffect(() => {
-    let live = true;
-    const load = () =>
-      void localGlobalSettings().then(
-        (s) => live && setConfigs(validateRemote(s).ssh.configs),
-        () => {},
-      );
-    load();
-    const off = onIdeEvent("settingsChanged", load);
-    return () => {
-      live = false;
-      off();
-    };
-  }, []);
-  return configs;
-}
 
 function Frame({
   standalone,
@@ -107,7 +88,39 @@ export function ConnectDialog({
   const tx = useTx();
   const configs = useLocalSshConfigs();
   const [picked, setSsh] = useState("");
-  const ssh = configs.some((c) => c.id === picked) ? picked : (configs[0]?.id ?? "");
+  const [localHosts, setLocalHosts] = useState<SshConfigHost[]>([]);
+  const importedConfigs = useRef(new Map<string, string>());
+  const localPicked = localHosts.find((host) => localSshValue(host.alias) === picked);
+  const ssh = configs.some((c) => c.id === picked)
+    ? picked
+    : localPicked
+      ? picked
+      : (configs[0]?.id ?? (localHosts[0] ? localSshValue(localHosts[0].alias) : ""));
+  useEffect(() => {
+    if (isWebMode()) return;
+    let live = true;
+    void loadSshConfigHosts().then(
+      (hosts) => live && setLocalHosts(hosts),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  const ensureSshConfig = async (): Promise<string> => {
+    if (!ssh.startsWith(LOCAL_SSH_PREFIX)) return ssh;
+    const alias = ssh.slice(LOCAL_SSH_PREFIX.length);
+    const host = localHosts.find((candidate) => candidate.alias === alias);
+    if (!host) throw new Error(tx`SSH host ${alias} is no longer available.`);
+    const existing = existingSshConfig(configs, host.alias);
+    if (existing) return existing.id;
+    const known = importedConfigs.current.get(alias);
+    if (known) return known;
+    const config = sshConfigFromHost(host);
+    await call(commands.settingsSet("global", "ssh.configs", JSON.stringify([...configs, config])));
+    importedConfigs.current.set(alias, config.id);
+    return config.id;
+  };
   const [kind, setKind] = useState<RemoteTarget["kind"]>("ssh");
   // Installed WSL distributions; none (or no WSL at all) hides the WSL choice.
   const [distros, setDistros] = useState<string[]>([]);
@@ -164,7 +177,7 @@ export function ConnectDialog({
   const iroh = kind === "iroh";
   const canUseContainer = !isRemoteWindow() && !isWebMode();
   const canUseIroh = !isWebMode();
-  const folder = container ? ipcPath(localPath.trim()) : "";
+  const folder = container ? withoutTrailingSlash(ipcPath(localPath.trim())) : "";
   const scanned = containerFolder?.path === folder ? containerFolder : null;
   const containerConfigs = scanned?.configs ?? [];
   const config = containerConfigs.includes(pickedConfig) ? pickedConfig : containerConfigs[0];
@@ -186,6 +199,17 @@ export function ConnectDialog({
     : iroh
       ? { kind: "iroh", host: irohHost }
       : { kind: "ssh", config: ssh };
+  const sshTarget = target;
+
+  // Whose folders complete the project directory: a dev container's is on this machine. Not WSL's:
+  // reading them would start a distribution that isn't running.
+  const directoryTarget: RemoteTarget | null = container
+    ? absolutePath(folder)
+      ? { kind: "devContainer", folder: "", config: "" }
+      : null
+    : name && !wsl
+      ? target
+      : null;
 
   useEffect(() => {
     if (!absolutePath(folder)) return;
@@ -201,6 +225,11 @@ export function ConnectDialog({
       live = false;
     };
   }, [folder]);
+
+  const changePath = (value: string) => {
+    setPath(value);
+    setError(null);
+  };
 
   const changeFolder = (value: string) => {
     setLocalPath(value);
@@ -326,11 +355,13 @@ export function ConnectDialog({
     setError(null);
     setBusy(true);
     try {
-      const dir = container ? folder : path.trim() || "~";
+      const dir = container ? folder : withoutTrailingSlash(path.trim()) || "~";
       const destination: RemoteTarget =
         container && config
           ? { kind: "devContainer", folder, config: devContainerTargetConfig(containerConfigs, config) }
-          : target;
+          : sshTarget.kind === "ssh" && sshTarget.config.startsWith(LOCAL_SSH_PREFIX)
+            ? { kind: "ssh", config: await ensureSshConfig() }
+            : sshTarget;
       const opened = onConnect
         ? await onConnect(destination, dir)
         : destination.kind === "devContainer"
@@ -344,13 +375,24 @@ export function ConnectDialog({
     }
   };
 
-  const options = configs.map((c) => ({
-    value: c.id,
-    verbatim: true,
-    verbatimDetail: true,
-    label: c.name.trim() || sshLabel(c),
-    detail: sshLabel(c),
-  }));
+  const options = [
+    ...configs.map((c) => ({
+      value: c.id,
+      verbatim: true,
+      verbatimDetail: true,
+      label: c.name.trim() || sshLabel(c),
+      detail: sshLabel(c),
+    })),
+    ...localHosts
+      .filter((host) => !existingSshConfig(configs, host.alias))
+      .map((host) => ({
+        value: localSshValue(host.alias),
+        verbatim: true,
+        verbatimDetail: true,
+        label: host.alias,
+        detail: sshConfigHostDetail(host),
+      })),
+  ];
   const irohOptions = irohHosts.map((h) => ({
     value: h.id,
     verbatim: true,
@@ -498,18 +540,20 @@ export function ConnectDialog({
           {tx("Project directory:")}
         </label>
         <div className={styles.row}>
-          <Input
+          <DirectoryInput
             id="remote-dev-path"
             className={styles.grow}
-            data-autofocus
             value={container ? localPath : path}
-            spellCheck={false}
+            onChange={container ? changeFolder : changePath}
+            target={directoryTarget}
             disabled={container && busy}
-            onChange={(e) => (container ? changeFolder(e.target.value) : setPath(e.target.value))}
           />
           {/* SSH and P2P list over RPC; local and WSL folders open the desktop folder dialog. */}
           <Button
-            disabled={busy || (!container && !name)}
+            disabled={busy || (!container && !name) || (!iroh && ssh.startsWith(LOCAL_SSH_PREFIX))}
+            title={
+              !iroh && ssh.startsWith(LOCAL_SSH_PREFIX) ? tx("Open the project once to import this host.") : undefined
+            }
             onClick={() => void (container ? browseLocal() : wsl ? browseWsl() : list(path.trim() || "~"))}
           >
             {tx("Browse")}

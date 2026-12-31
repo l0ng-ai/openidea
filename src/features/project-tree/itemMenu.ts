@@ -8,7 +8,7 @@ import { prepareMenuGroups } from "@/workbench/contributions";
 import { prepareLibraryTargets } from "./addLibrary";
 import { contextMenuItems, projectViewMenuGroupContext } from "./contextMenu";
 import type { ProjectNode } from "./model";
-import { selectModel, useProjectTree } from "./store";
+import { isReadOnlyPath, selectModel, useProjectTree } from "./store";
 
 /** The tree's node for `path` when it is loaded, else one built from the path alone. */
 export function nodeForPath(path: string, dir: boolean): ProjectNode {
@@ -28,6 +28,7 @@ export function nodeForPath(path: string, dir: boolean): ProjectNode {
     ignored: false,
     excluded: false,
     symlink: false,
+    ...(isReadOnlyPath(path) && { readOnly: true }),
   };
 }
 

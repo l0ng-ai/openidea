@@ -75,6 +75,28 @@ fn on_main<R: Send + 'static>(window: &WebviewWindow, f: impl FnOnce() -> R + Se
     rx.recv().map_err(|_| tauri::Error::FailedToReceiveMessage)
 }
 
+/// Holds an `NSProcessInfo` activity for the app's lifetime so macOS App Nap does not
+/// suppress background threads (language servers, indexing, plugin runtimes) to
+/// Background QoS / throttled I/O while still allowing idle display and system sleep.
+pub fn disable_app_nap(_mtm: MainThreadMarker) {
+    use objc2::runtime::ProtocolObject;
+    use objc2_foundation::{NSActivityOptions, NSProcessInfo, ns_string};
+
+    thread_local! {
+        static ACTIVITY: RefCell<Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>> = const { RefCell::new(None) };
+    }
+    ACTIVITY.with(|slot| {
+        if slot.borrow().is_some() {
+            return;
+        }
+        let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+            NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+            ns_string!("Keep OpenIDEA language servers, indexing, and plugin runtimes responsive"),
+        );
+        *slot.borrow_mut() = Some(activity);
+    });
+}
+
 /// Starts macOS Dictation in `window`'s focused text field: the Edit menu's Start Dictation,
 /// sent to the key window's first responder (the web view, which hands the text to the page).
 pub fn start_dictation(window: &WebviewWindow) -> IdeResult<()> {

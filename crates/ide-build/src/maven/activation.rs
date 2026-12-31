@@ -182,10 +182,19 @@ impl Env<'_> {
     /// Values for `${…}` in activation conditions: the declaring POM's own properties, then the
     /// `-D` ones, then the JVM's; `${basedir}` is the project's.
     fn interpolation(&self, properties: &[(String, String)]) -> HashMap<String, String> {
-        let mut props: HashMap<String, String> = ["os.name", "os.arch", "user.home"]
-            .into_iter()
-            .filter_map(|k| Some((k.to_owned(), system_property(k)?)))
-            .collect();
+        let mut props: HashMap<String, String> = [
+            "os.name",
+            "os.arch",
+            "user.home",
+            "java.specification.version",
+            "java.class.version",
+            "file.separator",
+            "path.separator",
+        ]
+        .into_iter()
+        .filter_map(|k| Some((k.to_owned(), system_property(k, self.activation.jdk)?)))
+        .collect();
+        props.insert("packaging".into(), self.packaging.to_owned());
         self.config.apply_properties(&mut props);
         props.extend(properties.iter().cloned());
         let basedir = self.basedir.to_string_lossy().into_owned();
@@ -194,11 +203,24 @@ impl Env<'_> {
         props
     }
 
+    /// Record resolved ranges for sync with the same properties used before profiles are active.
+    pub(super) fn matching_jdks(&self, pom: &super::RawPom) -> impl Iterator<Item = String> {
+        let mut props = None;
+        pom.profiles.iter().filter_map(move |profile| {
+            let spec = profile.activation.jdk.as_deref()?;
+            let spec = interpolate(spec, props.get_or_insert_with(|| self.interpolation(&pom.properties)));
+            jdk_matches(&spec, self.activation.jdk).then_some(spec)
+        })
+    }
+
     /// Since Maven 3.2.2 every condition present has to hold, and one at least has to be present.
     fn holds(&self, a: &Activation, props: &HashMap<String, String>, files: &mut Vec<PathBuf>) -> bool {
         let jdk = self.activation.jdk;
         let results = [
-            a.jdk.as_ref().map(|spec| jdk.is_some() && (spec.is_empty() || jdk_matches(spec, jdk))),
+            a.jdk.as_ref().map(|spec| {
+                let spec = interpolate(spec, props);
+                jdk.is_some() && (spec.is_empty() || jdk_matches(&spec, jdk))
+            }),
             a.os.as_ref().map(|os| os_matches(os, props)),
             a.property.as_ref().map(|p| self.property_matches(p, props)),
             a.file.as_ref().map(|f| self.file_matches(f, props, files)),
@@ -219,7 +241,7 @@ impl Env<'_> {
             .get(name)
             .cloned()
             .or_else(|| (name == "packaging").then(|| self.packaging.to_owned()))
-            .or_else(|| system_property(name));
+            .or_else(|| system_property(name, self.activation.jdk));
         match p.value.as_deref().map(|v| interpolate(v, props)) {
             Some(value) => {
                 let (negated, value) = negation(&value);
@@ -235,7 +257,15 @@ impl Env<'_> {
             (None, Some(path)) => (path, true),
             (None, None) => return false,
         };
-        let path = crate::gradle::normalize(&self.basedir.join(interpolate(path, props)));
+        let mut path = interpolate(path, props);
+        // The launcher finds the build root by walking up to .mvn, just as it does for maven.config.
+        const ROOT: &str = "${maven.multiModuleProjectDirectory}";
+        if path.contains(ROOT)
+            && let Some(root) = MavenConfig::file(self.basedir).parent().and_then(Path::parent)
+        {
+            path = path.replace(ROOT, &root.to_string_lossy());
+        }
+        let path = crate::gradle::normalize(&self.basedir.join(path));
         let exists = path.exists();
         files.push(path);
         exists != missing
@@ -315,14 +345,22 @@ fn os_arch() -> &'static str {
 
 /// The system properties of Maven's JVM that conditions use: the environment as `env.*`, and
 /// those of the JVM's own that are known here.
-fn system_property(name: &str) -> Option<String> {
+fn system_property(name: &str, jdk: Option<u32>) -> Option<String> {
     if let Some(var) = name.strip_prefix("env.") {
         return std::env::var(var).ok();
     }
     match name {
         "os.name" => Some(os_name().to_owned()),
         "os.arch" => Some(os_arch().to_owned()),
+        "file.separator" => Some(std::path::MAIN_SEPARATOR_STR.to_owned()),
+        "path.separator" => Some(if cfg!(windows) { ";" } else { ":" }.to_owned()),
         "user.home" => dirs::home_dir().map(|home| home.to_string_lossy().into_owned()),
+        // Java 8 reports 52.0, and each feature release increments the class file major version.
+        "java.class.version" => Some(format!("{}.0", jdk?.checked_add(44)?)),
+        "java.specification.version" => {
+            let version = jdk?;
+            Some(if version <= 8 { format!("1.{version}") } else { version.to_string() })
+        }
         _ => None,
     }
 }
@@ -350,6 +388,42 @@ mod tests {
             [("flavor", "x"), ("quick", "true"), ("mode", "a=b")].map(|(k, v)| (k.to_owned(), v.to_owned())),
         );
         assert_eq!(config.properties, properties);
+    }
+
+    #[test]
+    fn profile_activation_uses_jvm_separators_unless_overridden() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("marker"), "").unwrap();
+        let activation = ProfileActivation::default();
+        let config = MavenConfig::default();
+        let env = Env { activation: &activation, config: &config, basedir: dir.path(), packaging: "jar" };
+        let (file, path) = if cfg!(windows) { ("\\", ";") } else { ("/", ":") };
+        let path_condition = format!("<property><name>path.separator</name><value>{path}</value></property>");
+        assert!(holds(&env, &format!("<property><name>file.separator</name><value>{file}</value></property>")));
+        assert!(holds(&env, &path_condition));
+        assert!(holds(&env, "<file><exists>${basedir}${file.separator}marker</exists></file>"));
+
+        let override_config = MavenConfig::parse("-Dpath.separator=override");
+        assert!(!holds(&Env { config: &override_config, ..env }, &path_condition));
+    }
+
+    #[test]
+    fn class_version_activates_profiles_for_the_maven_jdk() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("marker-69.0"), "").unwrap();
+        let active = |jdk, options, condition| {
+            let activation = ProfileActivation { jdk, ..Default::default() };
+            let config = MavenConfig::parse(options);
+            holds(&Env { activation: &activation, config: &config, basedir: dir.path(), packaging: "pom" }, condition)
+        };
+        let legacy = "<property><name>java.class.version</name><value>52.0</value></property>";
+        let file = "<file><exists>${basedir}/marker-${java.class.version}</exists></file>";
+        assert!(active(Some(8), "", legacy));
+        assert!(!active(Some(25), "", legacy));
+        assert!(!active(None, "", legacy));
+        assert!(active(Some(25), "", file));
+        assert!(active(Some(25), "-Djava.class.version=52.0", legacy));
+        assert!(!active(Some(25), "-Djava.class.version=52.0", file));
     }
 
     #[test]

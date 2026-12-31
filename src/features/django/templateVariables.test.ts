@@ -1,10 +1,11 @@
 import { CompletionContext, type CompletionSource } from "@codemirror/autocomplete";
-import { EditorState } from "@codemirror/state";
-import { describe, expect, it } from "vitest";
+import { EditorState, Text } from "@codemirror/state";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EditorDocContext } from "@/editor/api";
 import {
   djangoTemplateVariableCompletionExtension,
   parseTemplateVariables,
+  parsedTemplateVariables,
   templateVariableCompletion,
   templateVariableNavigation,
 } from "./templateVariables";
@@ -391,6 +392,50 @@ describe("parseTemplateVariables", () => {
     const href = parsed.scopes.flatMap((scope) => scope.bindings).find((binding) => binding.name === "href");
     expect(href?.from).toBe(text.indexOf("href"));
     expect(href?.to).toBe(text.indexOf("href") + "href".length);
+  });
+});
+
+describe("parsedTemplateVariables", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("returns the same parse for the same document snapshot", () => {
+    const state = EditorState.create({ doc: "{% for item in items %}{{ item }}{% endfor %}" });
+    expect(parsedTemplateVariables(state.doc)).toBe(parsedTemplateVariables(state.doc));
+  });
+
+  it("recomputes the parse after a document edit", () => {
+    const state = EditorState.create({ doc: "{% with a=1 %}{{ a }}{% endwith %}" });
+    const before = parsedTemplateVariables(state.doc);
+    expect(before.scopes.flatMap((scope) => scope.bindings.map((binding) => binding.name))).toEqual(["a"]);
+    const next = state.update({
+      changes: { from: state.doc.length, insert: "{% for item in items %}{{ item }}{% endfor %}" },
+    }).state;
+    const after = parsedTemplateVariables(next.doc);
+    expect(after).not.toBe(before);
+    expect(after.scopes.flatMap((scope) => scope.bindings.map((binding) => `${binding.kind}:${binding.name}`))).toEqual(
+      ["with:a", "for:item"],
+    );
+  });
+
+  it("scans the document once across cache hits", () => {
+    const doc = EditorState.create({ doc: "{% for item in items %}{{ item }}{% endfor %}" }).doc;
+    const spy = vi.spyOn(Text.prototype, "toString");
+    const first = parsedTemplateVariables(doc);
+    const second = parsedTemplateVariables(doc);
+    expect(second).toBe(first);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it("shares one scan between completion calls on the same state", () => {
+    const text = "{% for item in items %}{{ it }}";
+    const state = EditorState.create({ doc: text });
+    const pos = text.indexOf("it");
+    const spy = vi.spyOn(Text.prototype, "toString");
+    templateVariableCompletion(new CompletionContext(state, pos, true));
+    templateVariableCompletion(new CompletionContext(state, pos, true));
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 });
 

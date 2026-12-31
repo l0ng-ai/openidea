@@ -72,6 +72,13 @@ pub fn has_text() -> bool {
     imp::has_text()
 }
 
+/// A number that changes whenever the clipboard does, read without asking the clipboard's
+/// owner for anything. Call on the main thread on macOS.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn change_count() -> u32 {
+    imp::change_count()
+}
+
 /// The clipboard's image as PNG bytes, None when it holds none. Call on the main
 /// thread on macOS.
 #[cfg(any(windows, target_os = "macos"))]
@@ -369,6 +376,7 @@ mod imp {
         fn GetClipboardData(format: u32) -> Handle;
         fn SetClipboardData(format: u32, memory: Handle) -> Handle;
         fn IsClipboardFormatAvailable(format: u32) -> i32;
+        fn GetClipboardSequenceNumber() -> u32;
         fn RegisterClipboardFormatW(name: *const u16) -> u32;
     }
 
@@ -428,6 +436,10 @@ mod imp {
 
     pub fn has_text() -> bool {
         unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) != 0 }
+    }
+
+    pub fn change_count() -> u32 {
+        unsafe { GetClipboardSequenceNumber() }
     }
 
     pub fn text() -> Option<String> {
@@ -774,6 +786,12 @@ mod imp {
             let types = NSArray::from_slice(&[unsafe { NSPasteboardTypeString }]);
             NSPasteboard::generalPasteboard().availableTypeFromArray(&types).is_some()
         })
+    }
+
+    pub fn change_count() -> u32 {
+        debug_assert!(MainThreadMarker::new().is_some(), "NSPasteboard access requires the main thread");
+        // Only equality matters, so losing the high bits does no harm.
+        autoreleasepool(|_| NSPasteboard::generalPasteboard().changeCount() as u32)
     }
 
     pub fn text() -> Option<String> {

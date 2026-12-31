@@ -54,7 +54,7 @@ fn snapshot_file_name_artifact(path: &Path, language: &LanguageId, doc: &DocText
 /// The class java-analyzer reports as declared more than once, in the languages it speaks.
 fn duplicate_class(d: &lsp::Diagnostic) -> Option<&str> {
     let code = matches!(&d.code, Some(lsp::NumberOrString::String(code)) if code == "duplicate-class");
-    ["duplicate class: ", "重复的类："].iter().find_map(|p| d.message.strip_prefix(p)).filter(|_| code)
+    ["duplicate class: ", "重复的类：", "重複的類別："].iter().find_map(|p| d.message.strip_prefix(p)).filter(|_| code)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -289,11 +289,23 @@ impl LspManager {
                     let versions = self.versions_of(path);
                     let mut opened = scope::TransientFiles::empty(self, t);
                     let copy = if pulls {
-                        opened.hold(&snapshot, language, text);
+                        if t.server.name == "eslint" {
+                            opened.hold_as(path, &snapshot, language, text);
+                        } else {
+                            opened.hold(&snapshot, language, text);
+                        }
                         self.pull_diagnostics(t, &opened.files[0].1, cancel, opts.timeout).await
                     } else {
                         let receiver = opened.hold_for_diagnostics(&snapshot, language, text);
-                        wait_for_snapshot_publish(receiver, opts, cancel).await
+                        let mut res = wait_for_snapshot_publish(receiver, opts, cancel).await;
+                        if let Ok(ref mut items) = res
+                            && crate::pydantic_field::has_candidates(&t.server.name, items)
+                            && let Some((_, snapshot_uri)) = opened.files.first()
+                        {
+                            crate::pydantic_field::sanitize_async(self, t, &snapshot, snapshot_uri, doc.clone(), items)
+                                .await;
+                        }
+                        res
                     };
                     if java_analyzer {
                         self.java_diagnostics(t, path, own, copy, versions, opts.timeout, cancel).await
@@ -690,6 +702,18 @@ mod tests {
             unnecessary: false,
             deprecated: false,
             server: None,
+        }
+    }
+
+    #[test]
+    fn duplicate_class_reads_every_language_of_java_analyzer() {
+        for message in ["duplicate class: p.Dup", "重复的类：p.Dup", "重複的類別：p.Dup"] {
+            let d = lsp::Diagnostic {
+                code: Some(lsp::NumberOrString::String("duplicate-class".into())),
+                message: message.into(),
+                ..Default::default()
+            };
+            assert_eq!(duplicate_class(&d), Some("p.Dup"), "{message}");
         }
     }
 

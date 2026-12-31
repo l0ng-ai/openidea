@@ -435,6 +435,38 @@ describe("detectRunTargets", () => {
     expect(detectRunTargets(src, "test_script.py")).toEqual([]);
   });
 
+  it("python: keeps declarations, main guards and doctests", () => {
+    expect(pick(detectRunTargets("def test_add():\n    assert 1 + 1 == 2\n", "test_calc.py"))).toEqual([
+      [0, "test", "test_add"],
+    ]);
+    const cls = ["class TestMath:", "    def test_sum(self):", "        pass"].join("\n");
+    expect(pick(detectRunTargets(cls, "test_math.py"))).toEqual([
+      [0, "suite", "TestMath"],
+      [1, "test", "TestMath/test_sum"],
+    ]);
+    expect(pick(detectRunTargets('if __name__ == "__main__":\n    main()\n', "app.py"))).toEqual([[0, "main", ""]]);
+    expect(
+      detectRunTargets('"""\n>>> 1 + 1\n2\n"""\n', "calc.py").map((t) => [t.line, t.kind, t.name, t.doctest]),
+    ).toEqual([[0, "suite", "calc", true]]);
+    const fnDoc = [
+      "def add(a, b):",
+      '    """Return the sum.',
+      "",
+      "    >>> add(1, 2)",
+      "    3",
+      '    """',
+      "    return a + b",
+    ].join("\n");
+    expect(detectRunTargets(fnDoc, "calc.py").map((t) => [t.line, t.kind, t.name, t.doctest])).toEqual([
+      [0, "test", "add", true],
+    ]);
+  });
+
+  it("python: a declaration in a string alone is not a target", () => {
+    const src = ['"""', "def test_in_string(): pass", '"""', "x = 1"].join("\n");
+    expect(detectRunTargets(src, "app.py")).toEqual([]);
+  });
+
   it("go and jvm", () => {
     expect(
       pick(detectRunTargets("package x\n\nfunc TestAdd(t *testing.T) {}\nfunc helper() {}", "pkg/add_test.go")),

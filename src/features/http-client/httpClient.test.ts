@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { ensureSyntaxTree } from "@codemirror/language";
-import { bodyKind, formatMs, formatSize, prettyBody, prettyMarkup } from "./format";
+import { bodyKind, formatMs, formatResponseSize, formatSize, prettyBody, prettyMarkup } from "./format";
 import { httpLanguage } from "./language";
 
 describe("response bodies", () => {
@@ -20,6 +20,12 @@ describe("response bodies", () => {
   it("pretty-prints JSON and leaves invalid JSON alone", () => {
     expect(prettyBody("json", '{"a":[1,2],"b":null}')).toBe('{\n  "a": [\n    1,\n    2\n  ],\n  "b": null\n}');
     expect(prettyBody("json", "{oops")).toBe("{oops");
+  });
+
+  it("shows every occurrence of a repeated key in a JSON response", () => {
+    expect(prettyBody("json", '{"id":9007199254740993,"status":"ok","id":2}')).toBe(
+      '{\n  "id": 9007199254740993,\n  "status": "ok",\n  "id": 2\n}',
+    );
   });
 
   it("keeps numeric values exact while formatting (defaults over raw)", () => {
@@ -66,6 +72,19 @@ describe("response bodies", () => {
         "</a>",
       ].join("\n"),
     );
+  });
+
+  it("does not end a verbatim HTML element at a longer tag name", () => {
+    for (const element of [
+      '<script>const tag = "</scripture>";</script>',
+      '<style>p::after { content: "</style-guide>"; }</STYLE>',
+      "<textarea>  </textarea2>  more  </textarea >",
+      "<pre><prefix>one</prefix>  two  </pre>",
+    ]) {
+      expect(prettyMarkup(`<div>${element}<p>next</p></div>`, true)).toBe(
+        ["<div>", `  ${element}`, "  <p>next</p>", "</div>"].join("\n"),
+      );
+    }
   });
 
   it("keeps textarea values verbatim when formatting HTML", () => {
@@ -287,6 +306,8 @@ describe("response bodies", () => {
     expect(formatSize(512)).toBe("512 B");
     expect(formatSize(2048)).toBe("2.0 KB");
     expect(formatSize(null)).toBe("0 B");
+    expect(formatResponseSize({ size: 300 * 1024 * 1024, sizeAtLeast: false })).toBe("300.0 MB");
+    expect(formatResponseSize({ size: 256 * 1024 * 1024 + 1, sizeAtLeast: true })).toBe("more than 256 MB");
     expect(formatMs(12.4)).toBe("12 ms");
     expect(formatMs(1500)).toBe("1.50 s");
   });

@@ -32,6 +32,8 @@ export interface ListPopupItem {
   /** Symbol badge kind (`ui/icons` `SymbolBadge`) shown instead of an icon. */
   symbol?: string;
   emphasis?: boolean;
+  /** Acts on the line's gutter mark (`ContributedIntention.gutter`). */
+  gutter?: boolean;
   /** Disabled reason; disabled rows are shown but not activatable. */
   disabled?: string | null;
   shortcut?: string;

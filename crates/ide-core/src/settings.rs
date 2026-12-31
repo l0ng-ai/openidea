@@ -70,6 +70,7 @@ pub struct Settings {
     /// Tools › SSH Configurations.
     pub ssh: SshSettings,
     pub remote_development: RemoteDevelopmentSettings,
+    pub docker: DockerCliSettings,
     /// Build, Execution, Deployment › Deployment.
     pub deployment: DeploymentSettings,
     /// Build, Execution, Deployment › Run Targets.
@@ -168,8 +169,8 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = NewTaskApprovals)]
     pub new_task_approvals: NewTaskApprovals,
-    /// Highlight an agent's edits in the editor, to undo them piece by piece, in the modes
-    /// that edit files without asking but ask before commands. User settings only.
+    /// Highlight an agent's edits in the editor, to undo them piece by piece, in the modes that
+    /// approve everything or edit files without asking but ask before commands. User settings only.
     #[serde(deserialize_with = "or_default")]
     #[specta(type = bool)]
     pub review_edits: bool,
@@ -809,6 +810,9 @@ pub enum McpBackgroundProjects {
 pub struct McpServerSettings {
     /// Serve the tools on [`Self::address`] while the IDE runs.
     pub enabled: bool,
+    /// Let `claude` in a terminal connect to the project's window: its edits open in the diff viewer
+    /// and it sees the selection. Independent of [`Self::enabled`].
+    pub claude_code_ide: bool,
     /// Run the tools that change the project or start processes without asking first
     /// (IDEA's brave mode). Read from the IDE's own settings only, never a project's.
     pub run_without_confirmation: bool,
@@ -867,6 +871,7 @@ impl Default for McpServerSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            claude_code_ide: true,
             run_without_confirmation: false,
             agent_tab_limit: 1,
             agent_archive_limit: 999,
@@ -906,6 +911,8 @@ pub struct ToolDownloadSettings {
     /// Maven Central, dependency version completion from Maven Central, npm, PyPI and
     /// crates.io). Off by default.
     pub configured_registries_only: bool,
+    /// Use the IDE's Node.js for its npm tools even when the system version is suitable.
+    pub prefer_managed_node: bool,
     /// The managed Vue Language Server release. Empty selects it from the project's Vue dependency.
     pub vue_language_server_version: String,
     /// System Settings › Updates: look for newer versions of the language servers and debuggers
@@ -920,6 +927,7 @@ impl Default for ToolDownloadSettings {
         Self {
             github_mirror: String::new(),
             configured_registries_only: false,
+            prefer_managed_node: false,
             vue_language_server_version: String::new(),
             auto_check_updates: true,
             auto_download_updates: false,
@@ -1307,6 +1315,7 @@ impl Default for Settings {
             inspections: InspectionSettings::default(),
             spelling: SpellingSettings::default(),
             ssh: SshSettings::default(),
+            docker: DockerCliSettings::default(),
             remote_development: RemoteDevelopmentSettings::default(),
             deployment: DeploymentSettings::default(),
             run_targets: Vec::new(),
@@ -1459,6 +1468,9 @@ pub struct GeneralSettings {
     /// Hibernate background project tabs that have not been focused for `hibernate_inactive_tabs_minutes`.
     pub hibernate_inactive_tabs: bool,
     pub hibernate_inactive_tabs_minutes: u32,
+    /// Stop the language servers of web projects that had no open file for `stop_idle_language_servers_minutes`.
+    pub stop_idle_language_servers: bool,
+    pub stop_idle_language_servers_minutes: u32,
     pub date_format: DateFormatSettings,
     /// File › Power Save Mode: no automatic popups (completion, parameter info,
     /// quick documentation) or background highlighting (usages, code vision).
@@ -1501,6 +1513,8 @@ impl Default for GeneralSettings {
             idle_seconds: 15,
             hibernate_inactive_tabs: false,
             hibernate_inactive_tabs_minutes: 30,
+            stop_idle_language_servers: true,
+            stop_idle_language_servers_minutes: 30,
             date_format: DateFormatSettings::default(),
             power_save_mode: false,
             project_name: String::new(),
@@ -1810,11 +1824,19 @@ pub struct BackgroundImageSettings {
     /// Where the image is anchored: `center`, `top-left`, `top`, `top-right`, `left`, `right`,
     /// `bottom-left`, `bottom`, `bottom-right`.
     pub anchor: String,
+    /// `surfaces` (the editor and tool windows) | `window` (the whole window).
+    pub scope: String,
 }
 
 impl Default for BackgroundImageSettings {
     fn default() -> Self {
-        Self { path: String::new(), opacity: 15, fill: "scale".into(), anchor: "center".into() }
+        Self {
+            path: String::new(),
+            opacity: 15,
+            fill: "scale".into(),
+            anchor: "center".into(),
+            scope: "surfaces".into(),
+        }
     }
 }
 
@@ -1963,6 +1985,10 @@ pub struct EditorSettings {
     /// Docstring markup format whose tags and keywords the Python editor highlights
     /// (`plain`, `rest`, `epytext`, `google`, `numpy`).
     pub docstring_format: String,
+    /// Settings › Python › Docstrings › Insert type placeholders in the documentation comment
+    /// stub: write the signature's parameter and return annotations into the docstring stub.
+    /// Off by default: the annotation in the signature already says the type.
+    pub docstring_type_placeholders: bool,
     /// Color Scheme › Language Defaults › Rainbow brackets: `()`, `[]`, `{}` coloured by depth.
     pub rainbow_brackets: bool,
     /// The bracket kinds rainbow brackets colour.
@@ -1978,6 +2004,8 @@ pub struct EditorSettings {
     pub font_weight: u16,
     /// Typography Settings › Bold font weight: wherever the editor renders bold.
     pub bold_font_weight: u16,
+    /// Editor › Font › Round character width to whole pixels (IDEA's integer font metrics).
+    pub whole_pixel_width: bool,
     pub general: EditorGeneralSettings,
     pub appearance: EditorAppearanceSettings,
     pub breadcrumbs: BreadcrumbsSettings,
@@ -2030,6 +2058,7 @@ impl Default for EditorSettings {
             semantic_highlighting: false,
             dim_inactive_code: true,
             docstring_format: "rest".into(),
+            docstring_type_placeholders: false,
             rainbow_brackets: false,
             rainbow_bracket_kinds: RainbowBracketKinds::default(),
             rainbow_bracket_colors: 3,
@@ -2038,6 +2067,7 @@ impl Default for EditorSettings {
             fallback_font: String::new(),
             font_weight: 400,
             bold_font_weight: 700,
+            whole_pixel_width: false,
             general: EditorGeneralSettings::default(),
             appearance: EditorAppearanceSettings::default(),
             breadcrumbs: BreadcrumbsSettings::default(),
@@ -2145,7 +2175,7 @@ impl Default for FileSettings {
             exclude: vec!["**/.git".into(), "**/node_modules".into(), "**/target".into()],
             ignored_names: crate::ignored::DEFAULT_IGNORED_NAMES.iter().map(|s| (*s).into()).collect(),
             trim_trailing_whitespace: true,
-            ensure_final_newline: true,
+            ensure_final_newline: false,
             local_history_days: 5,
             local_history_max_mb: 512,
             file_types: BTreeMap::new(),
@@ -2457,6 +2487,8 @@ pub struct PythonSettings {
     /// Show matplotlib figures of Python runs in the Plots tool window (the IDE sets `MPLBACKEND`
     /// unless the run sets it); off: matplotlib's own window.
     pub show_plots_in_tool_window: bool,
+    /// Run the Python Console in IPython when the interpreter has it installed; off: a plain interpreter.
+    pub use_ipython: bool,
 }
 
 impl Default for PythonSettings {
@@ -2472,6 +2504,7 @@ impl Default for PythonSettings {
             test_runner: "auto".into(),
             profiler: "auto".into(),
             show_plots_in_tool_window: true,
+            use_ipython: true,
         }
     }
 }
@@ -2710,6 +2743,7 @@ pub struct JavaSettings {
     /// (VS Code's `java.jdt.ls.vmargs`).
     pub jdtls_vm_args: String,
     /// Share one JDT LS across builds in an ordinary project window; other windows remain separate.
+    /// Maven builds that depend on each other share one either way.
     pub jdtls_shared: bool,
     /// JDK homes added by hand (Platform Settings › SDKs › Add JDK from Disk…), listed with the
     /// detected ones.
@@ -2776,6 +2810,9 @@ pub struct MavenSettings {
     pub auto_discover: bool,
     /// JDK home used to run Maven; empty = Project JDK, else the POM's Java version.
     pub runner_jre: String,
+    /// JVM options for Maven itself (`MAVEN_OPTS`, or `MVND_OPTS` under the Maven Daemon):
+    /// heap limits (`-Xmx2g`), `-D…` properties; empty = the environment's own options.
+    pub vm_options: String,
     /// Project-relative root POMs removed from the Maven project model.
     pub unlinked_projects: Vec<String>,
     /// POMs added as independent top-level projects. Inside the opened project the path is
@@ -2821,6 +2858,7 @@ impl Default for MavenSettings {
         Self {
             auto_discover: true,
             runner_jre: String::new(),
+            vm_options: String::new(),
             unlinked_projects: Vec::new(),
             linked_projects: Vec::new(),
             home: String::new(),
@@ -2874,7 +2912,11 @@ impl MavenSettings {
     /// Anything else is dropped: a bad `-T` would make every Maven run fail.
     pub fn thread_count(&self) -> Option<&str> {
         let value = self.threads.trim();
-        let number = value.strip_suffix('C').unwrap_or(value);
+        let Some(number) = value.strip_suffix('C') else {
+            // Maven parses a fixed thread count with Integer.parseInt.
+            let valid = value.bytes().all(|b| b.is_ascii_digit()) && value.parse::<i32>().is_ok_and(|n| n > 0);
+            return valid.then_some(value);
+        };
         let mut decimal = number.split('.');
         let well_formed = number.parse::<f64>().is_ok_and(|n| n > 0.0)
             && decimal.clone().count() <= 2
@@ -3057,6 +3099,9 @@ pub struct ArtifactConfig {
     pub main_class: String,
     /// Project library names included in the packaged artifact (`WEB-INF/lib` or JAR manifest).
     pub include_libraries: Vec<String>,
+    /// Extract included libraries into the target JAR instead of copying them next to it and linking via `Class-Path`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extract_libraries: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -3278,6 +3323,19 @@ mod tests {
         for local in ["", "target:", "/usr/bin/python3", ".venv/bin/python", "targets/python"] {
             assert_eq!(python(local).run_target(), None, "{local}");
         }
+    }
+
+    #[test]
+    fn python_console_uses_ipython_by_default_and_keeps_an_explicit_opt_out() {
+        assert!(PythonSettings::default().use_ipython);
+        let old: Settings = serde_json::from_str(r#"{"languages":{"python":{"testRunner":"pytest"}}}"#).unwrap();
+        assert!(old.languages.python.use_ipython);
+        let off: Settings = serde_json::from_str(r#"{"languages":{"python":{"useIpython":false}}}"#).unwrap();
+        assert!(!off.languages.python.use_ipython);
+        assert_eq!(serde_json::to_value(&off).unwrap()["languages"]["python"]["useIpython"], false);
+        let round: PythonSettings =
+            serde_json::from_value(serde_json::to_value(&off.languages.python).unwrap()).unwrap();
+        assert!(!round.use_ipython);
     }
 
     #[test]
@@ -3573,6 +3631,19 @@ mod tests {
     }
 
     #[test]
+    fn docstring_type_placeholders_default_off_and_round_trip() {
+        let old: Settings = serde_json::from_str(r#"{"editor":{"docstringFormat":"google"}}"#).unwrap();
+        assert!(!old.editor.docstring_type_placeholders);
+        assert!(!Settings::default().editor.docstring_type_placeholders);
+        let mut settings = Settings::default();
+        settings.editor.docstring_type_placeholders = true;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["editor"]["docstringTypePlaceholders"], true);
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert!(restored.editor.docstring_type_placeholders);
+    }
+
+    #[test]
     fn dim_inactive_code_defaults_on_and_round_trips() {
         let mut settings = Settings::default();
         assert!(settings.editor.dim_inactive_code);
@@ -3784,6 +3855,15 @@ mod tests {
     }
 
     #[test]
+    fn whole_pixel_character_width_defaults_off_and_round_trips() {
+        let json = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(json["editor"]["wholePixelWidth"], false);
+        let s: Settings = serde_json::from_str(r#"{"editor":{"wholePixelWidth":true}}"#).unwrap();
+        assert!(s.editor.whole_pixel_width);
+        assert_eq!(serde_json::to_value(s).unwrap()["editor"]["wholePixelWidth"], true);
+    }
+
+    #[test]
     fn keymap_per_os_table_resolves_to_the_host_os_entry() {
         let table = serde_json::json!({ "keymap": { HOST_KEYMAP_OS: "custom.x", "other": "custom.y" } });
         assert_eq!(serde_json::from_value::<Settings>(table).unwrap().keymap, "custom.x");
@@ -3886,14 +3966,25 @@ mod tests {
             output_directory: "out/artifacts/backend_war_exploded".into(),
             main_class: String::new(),
             include_libraries: vec!["custom-lib".into()],
+            extract_libraries: false,
         });
 
         let value = serde_json::to_value(&settings).unwrap();
         assert_eq!(value["languages"]["java"]["languageLevel"], "21");
         assert_eq!(value["projectStructure"]["compilerOutput"], "out/production");
         assert_eq!(value["projectStructure"]["artifacts"][0]["kind"], "warExploded");
+        assert!(value["projectStructure"]["artifacts"][0].get("extractLibraries").is_none());
         let restored: Settings = serde_json::from_value(value).unwrap();
         assert_eq!(restored, settings);
+
+        // Old artifact JSON without `extractLibraries` defaults to false; true round-trips.
+        let legacy: ArtifactConfig =
+            serde_json::from_str(r#"{"name":"app","kind":"jar","module":".","includeLibraries":["deps"]}"#).unwrap();
+        assert!(!legacy.extract_libraries);
+        let fat = ArtifactConfig { extract_libraries: true, ..legacy };
+        let fat_val = serde_json::to_value(&fat).unwrap();
+        assert_eq!(fat_val["extractLibraries"], true);
+        assert_eq!(serde_json::from_value::<ArtifactConfig>(fat_val).unwrap(), fat);
     }
 
     #[test]
@@ -4026,12 +4117,19 @@ mod maven_linkage_tests {
     fn maven_runner_jre_defaults_and_round_trips() {
         let old: MavenSettings = serde_json::from_str(r#"{"home":"/opt/maven"}"#).unwrap();
         assert!(old.runner_jre.is_empty());
+        assert!(old.vm_options.is_empty());
         assert!(!old.delegate_build);
         assert_eq!(old.run_tests_using, MavenRunTestsUsing::Ide);
         assert!(MavenSettings::default().runner_jre.is_empty());
-        let settings = MavenSettings { runner_jre: "/opt/jdk-21".into(), delegate_build: true, ..old };
+        let settings = MavenSettings {
+            runner_jre: "/opt/jdk-21".into(),
+            vm_options: "-Xmx2g -Dfile.encoding=UTF-8".into(),
+            delegate_build: true,
+            ..old
+        };
         let encoded = serde_json::to_string(&settings).unwrap();
         assert!(encoded.contains(r#""runnerJre":"/opt/jdk-21""#));
+        assert!(encoded.contains(r#""vmOptions":"-Xmx2g -Dfile.encoding=UTF-8""#));
         assert!(encoded.contains(r#""delegateBuild":true"#));
         assert_eq!(serde_json::from_str::<MavenSettings>(&encoded).unwrap(), settings);
     }
@@ -4070,12 +4168,16 @@ mod maven_linkage_tests {
         // A thread count, and a core multiplier whose fraction may be decimal.
         assert_eq!(threads("4").as_deref(), Some("4"));
         assert_eq!(threads(" 2 ").as_deref(), Some("2"));
+        assert_eq!(threads("2147483647").as_deref(), Some("2147483647"));
         assert_eq!(threads("1C").as_deref(), Some("1C"));
         assert_eq!(threads("2.0C").as_deref(), Some("2.0C"));
         assert_eq!(threads("0.5C").as_deref(), Some("0.5C"));
         // Everything else a `-T` would make every Maven run reject is dropped.
         assert_eq!(threads("abc").as_deref(), None);
         assert_eq!(threads("4x").as_deref(), None);
+        assert_eq!(threads("2.5").as_deref(), None);
+        assert_eq!(threads("2.0").as_deref(), None);
+        assert_eq!(threads("2147483648").as_deref(), None);
         assert_eq!(threads("0").as_deref(), None);
         assert_eq!(threads("-4").as_deref(), None);
         assert_eq!(threads("1e3").as_deref(), None);

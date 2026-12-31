@@ -7,9 +7,9 @@ export const parentOf = (t: DbTableInfo): string | undefined => t.parent || unde
 /** The qualified `schema.name` of a table listed in `schema`. */
 const qualified = (schema: string, name: string): string => `${schema}.${name}`;
 
-/** The tables listed directly under a schema's `tables` folder: a partition whose parent
- * partitioned table appears in the same list moves into that parent's `partitions` group
- * instead, so it is not counted or listed twice. A partition whose parent is not shown
+/** The tables and views listed directly under a schema's folders: a partition (which may be a
+ * foreign table) whose parent partitioned table appears in the same list moves into that parent's
+ * `partitions` group instead, so it is not counted or listed twice. A partition whose parent is not shown
  * (another schema, hidden by the object filter, or a plain `INHERITS` child) stays in the
  * flat list. */
 export function topLevelTables(schema: string, tables: readonly DbTableInfo[]): DbTableInfo[] {

@@ -65,16 +65,20 @@ export function literal(t: Tok | undefined): string | null {
   return t?.kind === "str" && /^"[^"\\\r\n]*"$/.test(t.text) && !t.value?.includes("$") ? (t.value ?? "") : null;
 }
 
-function strings(expr: Expr | undefined): { values: string[]; links: { from: number; to: number }[] } | null {
-  if (!expr) return { values: [""], links: [] };
-  let tokens = expr;
+function arrayContents(tokens: Expr): Expr {
   if (
     (tokens[0]?.text === "{" && tokens.at(-1)?.text === "}") ||
     (tokens[0]?.text === "[" && tokens.at(-1)?.text === "]")
   )
-    tokens = tokens.slice(1, -1);
-  else if (tokens[0]?.text === "arrayOf" && tokens[1]?.text === "(" && tokens.at(-1)?.text === ")")
-    tokens = tokens.slice(2, -1);
+    return tokens.slice(1, -1);
+  if (tokens[0]?.text === "arrayOf" && tokens[1]?.text === "(" && tokens.at(-1)?.text === ")")
+    return tokens.slice(2, -1);
+  return tokens;
+}
+
+function strings(expr: Expr | undefined): { values: string[]; links: { from: number; to: number }[] } | null {
+  if (!expr) return { values: [""], links: [] };
+  const tokens = arrayContents(expr);
   const values: string[] = [];
   const links: { from: number; to: number }[] = [];
   for (let i = 0; i < tokens.length; i++) {
@@ -127,10 +131,9 @@ function methods(a: Annotation | null, file: SourceFile): string[] | null {
   if (SHORTCUTS[a.name]) return [SHORTCUTS[a.name]!];
   const expr = a.args.get("method");
   if (!expr) return ["*"];
-  const written = expr
+  const written = arrayContents(expr)
     .map((t) => t.text)
-    .join("")
-    .replace(/^(?:\{|\[)|(?:\}|\])$/g, "");
+    .join("");
   if (!written) return ["*"];
   const names = written
     .split(",")

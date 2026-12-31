@@ -9,17 +9,31 @@ import { useSettingFocus } from "../components/settingFocus";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { quotePath } from "@/platform/commandLine";
+import { compileOutputFilter } from "@/platform/outputFilters";
 import { choosePath } from "@/platform/choosePath";
+import { open } from "@/platform/dialog";
 import { commands, isTauri } from "@/platform/ipc";
+import { usePlatform } from "@/platform/platformInfo";
 import { hostOs, useRemote } from "@/platform/remote";
+import { playTerminalBell } from "@/platform/sound";
 import {
   DEFAULT_EXTERNAL_TOOL,
   EXTERNAL_TOOL_MACROS,
   WORKFLOW_LIMITS,
   type ExternalToolValid,
 } from "@/platform/workflowSettings";
-import { Button, Checkbox, IconButton, Input, Menu, type SelectOption, T } from "@/ui";
-import { FormGroup, NumberInput, Row, SearchLabel, Section, Select, SettingSelect, Toggle } from "../components/Form";
+import { Button, Checkbox, hasIcon, IconButton, Input, Menu, type SelectOption, Slider, T } from "@/ui";
+import {
+  FormGroup,
+  GlobListEditor,
+  NumberInput,
+  Row,
+  SearchLabel,
+  Section,
+  Select,
+  SettingSelect,
+  Toggle,
+} from "../components/Form";
 import { useLabelMatch, usePageContext, useSetting, useSettingsFormFor } from "../components/context";
 import { selectPage, setQuery } from "../model/staging";
 import { MirrorPrefixRow } from "./DownloadSources";
@@ -32,7 +46,8 @@ import { tx } from "@/platform/i18n";
 import { DEFAULT_WORKFLOW, TERMINAL_MAX_FPS_OPTIONS } from "@/platform/workflowSettings";
 import { AGENT_IDLE_RELEASE_LIMITS } from "@/platform/agentSettings";
 import { DEFAULT_SETTINGS } from "../model/schema";
-import { updateWebSettings, useWebSettings } from "@/features/web/settings";
+import { updateWebSettings, useWebSettings, type DefaultBrowserSetting } from "@/platform/webSettings";
+import { browserDisplayName, loadInstalledBrowsers, useInstalledBrowsers } from "@/platform/webBrowsers";
 
 export const TOOLS_GROUP = "Tools";
 
@@ -263,6 +278,37 @@ function TerminalKeybindingsLink() {
   );
 }
 
+function TerminalBell() {
+  const [enabled, setEnabled] = useSetting<boolean>("terminal.audibleBell");
+  const [volume, setVolume] = useSetting<number>("terminal.bellVolume");
+  const bellMatch = useLabelMatch("Audible bell");
+  const volumeMatch = useLabelMatch("Bell volume");
+  const previewMatch = useLabelMatch("Preview bell");
+  const matched = bellMatch || volumeMatch || previewMatch;
+  return (
+    <div className={clsx(styles.inlineRow, matched && styles.matched)} data-search-match={matched || undefined}>
+      <Checkbox checked={enabled} onChange={setEnabled} label={<SearchLabel text="Audible bell" />} />
+      <span className={terminalStyles.bellControls}>
+        <Slider
+          aria-label="Bell volume"
+          min={L.terminalBellVolume.min}
+          max={L.terminalBellVolume.max}
+          value={volume}
+          unit="%"
+          disabled={!enabled}
+          onChange={setVolume}
+        />
+        <IconButton
+          icon="speaker"
+          title="Preview bell"
+          disabled={!enabled || volume === 0}
+          onClick={() => playTerminalBell(volume)}
+        />
+      </span>
+    </div>
+  );
+}
+
 function TerminalOptions() {
   return (
     <>
@@ -271,7 +317,7 @@ function TerminalOptions() {
           left={
             <>
               <BoundToggle k="terminal.keepSshTabName" label="Keep SSH connection name as tab name" />
-              <BoundToggle k="terminal.audibleBell" label="Audible bell" />
+              <TerminalBell />
               <BoundToggle k="terminal.closeOnExit" label="Close session when it ends" />
               <BoundToggle k="terminal.mouseReporting" label="Mouse reporting" />
               <BoundToggle k="terminal.copyOnSelection" label="Copy to clipboard on selection" />
@@ -738,6 +784,8 @@ function ExternalToolsEditor() {
   const advancedMatch = useLabelMatch("Advanced options");
   const synchronizeMatch = useLabelMatch("Synchronize files after execution");
   const consoleMatch = useLabelMatch("Open console for tool output");
+  const filtersMatch = useLabelMatch("Output filters");
+  const invalidFilters = current?.outputFilters.filter((f) => !compileOutputFilter(f)) ?? [];
 
   const update = (patch: Partial<ExternalToolValid>) => {
     if (!current) return;
@@ -798,7 +846,11 @@ function ExternalToolsEditor() {
               role="option"
               aria-selected={t.id === selected}
               className={clsx(styles.toolRow, t.id === selected && styles.toolRowSelected)}
-              onMouseDown={() => setSelected(t.id)}
+              onMouseDown={() => {
+                // Save an output filter still being typed: its field goes away with the tool.
+                if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+                setSelected(t.id);
+              }}
             >
               <Checkbox
                 aria-label={tx`Enable ${t.name}`}
@@ -854,7 +906,10 @@ function ExternalToolsEditor() {
               placeholder="$ProjectFileDir$"
             />
           </Section>
-          <details className={styles.toolOptions} open={advancedMatch || synchronizeMatch || consoleMatch || undefined}>
+          <details
+            className={styles.toolOptions}
+            open={advancedMatch || synchronizeMatch || consoleMatch || filtersMatch || undefined}
+          >
             <summary>
               <SearchLabel text="Advanced options" />
             </summary>
@@ -869,6 +924,29 @@ function ExternalToolsEditor() {
                 onChange={(openConsole) => update({ openConsole })}
                 label="Open console for tool output"
               />
+              <Row
+                label="Output filters"
+                stacked
+                hint={
+                  <>
+                    {tx(
+                      "Regular expressions with $FILE_PATH$, $LINE$ and $COLUMN$. Matching output becomes a link to the file.",
+                    )}
+                    {invalidFilters.length > 0 && (
+                      <span className={styles.error}> {tx`Invalid pattern: ${invalidFilters.join(", ")}`}</span>
+                    )}
+                  </>
+                }
+              >
+                <GlobListEditor
+                  key={current.id}
+                  value={current.outputFilters}
+                  onChange={(outputFilters) => update({ outputFilters })}
+                  placeholder="$FILE_PATH$:$LINE$:$COLUMN$.*"
+                  aria-label="Output filters"
+                  fullWidth
+                />
+              </Row>
             </FormGroup>
           </details>
         </>
@@ -894,6 +972,121 @@ const dictationOptions: OptionSpec[] = import.meta.env.VITE_OPENIDEA_PHONE
         hint: "Starts the system's dictation on macOS and Windows. Its language and shortcut are set in the system's keyboard settings.",
       },
     ];
+
+function browserOptionIcon(id: string): string {
+  return hasIcon(`browser-${id}`) ? `browser-${id}` : "web";
+}
+
+function DefaultBrowserOption() {
+  const page = usePageContext();
+  const form = useSettingsFormFor(page.pageId, page.scope);
+  const saved = useWebSettings((s) => s.defaultBrowser);
+  const installed = useInstalledBrowsers((s) => s.list);
+  const pathId = useId();
+  useEffect(() => {
+    void loadInstalledBrowsers();
+  }, []);
+  const browser = form.useExternal<DefaultBrowserSetting>("defaultBrowser", saved, async (value) => {
+    updateWebSettings({ defaultBrowser: value });
+    return value;
+  });
+
+  const selectedValue =
+    browser.value.mode === "detected" && browser.value.browserId
+      ? `detected:${browser.value.browserId}`
+      : browser.value.mode === "custom"
+        ? "custom"
+        : "system";
+
+  const options: SelectOption<string>[] = [
+    { value: "system", label: "System default", icon: "web" },
+    ...installed.map((b) => ({
+      value: `detected:${b.id}`,
+      label: b.name,
+      verbatim: true,
+      icon: browserOptionIcon(b.id),
+      ...(b.executable ? { detail: b.executable, verbatimDetail: true } : {}),
+    })),
+  ];
+  if (
+    browser.value.mode === "detected" &&
+    browser.value.browserId &&
+    !installed.some((b) => b.id === browser.value.browserId)
+  ) {
+    const id = browser.value.browserId;
+    options.push({
+      value: `detected:${id}`,
+      label: `${browserDisplayName(id)} (${tx("not installed")})`,
+      verbatim: true,
+      icon: browserOptionIcon(id),
+    });
+  }
+  options.push({ value: "custom", label: "Custom path", icon: "folder-open" });
+
+  const browse = async () => {
+    // The browser starts on this desktop, also from a remote window.
+    const picked = await open({ directory: false, title: tx("Select Browser Executable") });
+    if (picked) browser.set({ mode: "custom", customPath: picked });
+  };
+
+  const { os } = usePlatform.getState();
+  const placeholder =
+    os === "macos"
+      ? "/Applications/Google Chrome.app"
+      : os === "windows"
+        ? "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+        : "/usr/bin/google-chrome";
+
+  return (
+    <>
+      <Row
+        label="Default browser"
+        hint="Used by Open in Browser for running web apps, console links, and HTML files when no specific browser is chosen."
+      >
+        <Select
+          aria-label="Default browser"
+          value={selectedValue}
+          options={options}
+          onChange={(next) => {
+            if (next === "system") {
+              browser.set({ mode: "system" });
+            } else if (next === "custom") {
+              browser.set({ mode: "custom", customPath: browser.value.customPath ?? "" });
+            } else if (next.startsWith("detected:")) {
+              browser.set({ mode: "detected", browserId: next.slice("detected:".length) });
+            }
+          }}
+        />
+      </Row>
+      {browser.value.mode === "custom" && (
+        <Row
+          label="Browser executable"
+          htmlFor={pathId}
+          hint="Path to a browser executable or macOS .app bundle. Falls back to the system default browser if unavailable."
+          className={terminalStyles.textRow}
+        >
+          <div className={terminalStyles.shellControls}>
+            <Input
+              id={pathId}
+              mono
+              value={browser.value.customPath ?? ""}
+              placeholder={placeholder}
+              onChange={(e) => browser.set({ mode: "custom", customPath: e.target.value })}
+            />
+            <IconButton
+              icon="folder-open"
+              size="small"
+              title="Browse…"
+              aria-label="Browse"
+              disabled={!isTauri()}
+              onClick={() => void browse()}
+            />
+          </div>
+        </Row>
+      )}
+    </>
+  );
+}
 
 function BrowserPopupOption() {
   const page = usePageContext();
@@ -986,6 +1179,8 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "custom",
             label: "Audible bell",
             keywords: [
+              "Bell volume",
+              "Preview bell",
               "Keep SSH connection name as tab name",
               "Close session when it ends",
               "Mouse reporting",
@@ -1138,7 +1333,7 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "agents.reviewEdits",
             label: "Review edits in the editor",
-            hint: "Highlights the agent's edits so you can keep or undo each one. Works in modes that edit files without asking but ask before commands: Accept edits in Claude Code, Auto Edit in Gemini CLI. After an agent's first task, new tasks start in a mode that approves everything, where edits are not reviewed. Change that in Settings › Agents › Permissions.",
+            hint: "Highlights the agent's edits so you can keep or undo each one; the agent doesn't wait for you. Works in modes that approve everything, and in Accept edits in Claude Code and Auto Edit in Gemini CLI. Modes that ask before each write are left out: you have already approved the edit.",
           },
         ],
       },
@@ -1293,6 +1488,7 @@ export const TOOLS_PAGES: PageSpec[] = [
               "Advanced options",
               "Synchronize files after execution",
               "Open console for tool output",
+              "Output filters",
             ],
             component: ExternalToolsEditor,
           },
@@ -1373,6 +1569,13 @@ export const TOOLS_PAGES: PageSpec[] = [
     keywords: [
       "browser",
       "browsers",
+      "default browser",
+      "system default",
+      "custom path",
+      "chrome",
+      "firefox",
+      "edge",
+      "safari",
       "popup",
       "floating",
       "preview",
@@ -1384,6 +1587,18 @@ export const TOOLS_PAGES: PageSpec[] = [
     ],
     sections: [
       {
+        title: "Web Browsers",
+        options: [
+          {
+            kind: "custom",
+            label: "Default browser",
+            keywords: ["default browser", "system default", "custom path", "executable", "chrome", "edge", "firefox"],
+            component: DefaultBrowserOption,
+          },
+        ],
+      },
+      {
+        title: "Preview",
         options: [
           {
             kind: "custom",

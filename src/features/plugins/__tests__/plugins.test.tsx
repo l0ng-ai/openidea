@@ -1709,8 +1709,7 @@ describe("PluginsPage", () => {
     });
     render(<PluginsPage />);
     const list = await screen.findByRole("list", { name: "Available plugins" });
-    expect(await within(list).findByText("Index unreachable")).toBeInTheDocument();
-    expect(within(list).queryByText("[object Object]")).not.toBeInTheDocument();
+    expect(await screen.findByText("Update failed: Index unreachable")).toBeInTheDocument();
     expect(within(list).queryByText(new RegExp(NO_REPOSITORY))).not.toBeInTheDocument();
   });
 });
@@ -2545,8 +2544,8 @@ describe("marketplace", () => {
     const approveNetSetting = vi.fn((id: string, setting: string, http: boolean, host: string) =>
       base.approveNetSetting(id, setting, http, host),
     );
-    const forgetNetSetting = vi.fn((id: string, setting: string, http: boolean) =>
-      base.forgetNetSetting(id, setting, http),
+    const forgetNetSetting = vi.fn((id: string, setting: string, http: boolean, host?: string) =>
+      base.forgetNetSetting(id, setting, http, host),
     );
     setPluginsBackend({ ...base, approveNetSetting, forgetNetSetting });
     render(<PluginsPage initialTab="installed" />);
@@ -2559,7 +2558,7 @@ describe("marketplace", () => {
     await waitFor(() => expect(approveNetSetting).toHaveBeenCalledWith("p", "server", true, "intra.example"));
     // Both transports are approved now; the HTTPS row comes first.
     await user.click((await screen.findAllByRole("button", { name: "Remove" }))[0]!);
-    await waitFor(() => expect(forgetNetSetting).toHaveBeenCalledWith("p", "server", false));
+    await waitFor(() => expect(forgetNetSetting).toHaveBeenCalledWith("p", "server", false, "jira.corp.example"));
   });
 
   it("lists the folder of a fs.read:setting grant with approve and remove", async () => {

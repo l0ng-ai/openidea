@@ -1,6 +1,6 @@
 use crate::common;
 use ide_agent::{
-    AgentConfigChoice, AgentPrompt, AgentStatus, NewAgentTask,
+    AgentConfigChoice, AgentPrompt, AgentStatus, Isolation, NewAgentTask,
     review::{AgentReviewFile, AgentReviewKeep, AgentReviewLines, AgentReviewTarget},
 };
 use ide_core::{ChangeSet, FileEdit, Pos, Range, RequestId, TextChange, TextEdit, WorkspaceEdit};
@@ -17,7 +17,10 @@ use ide_host::{
         vcs::vcs_commit,
     },
 };
-use ide_workspace::{FileMove, SettingsScope};
+use ide_workspace::{
+    FileMove, SettingsScope,
+    documents::{DocumentObserver, EditOrigin},
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -77,7 +80,7 @@ while IFS= read -r line; do
         *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{}}' ;;
         *'"method":"session/new"'*)
             while [ -f "$dir/hold" ]; do sleep 0.02; done
-            result='{"sessionId":"review","configOptions":[{"id":"mode","category":"mode","type":"select","name":"Mode","currentValue":"acceptEdits","options":[{"value":"acceptEdits","name":"Accept edits"},{"value":"bypassPermissions","name":"Bypass"}]}]}' ;;
+            result='{"sessionId":"review","configOptions":[{"id":"mode","category":"mode","type":"select","name":"Mode","currentValue":"acceptEdits","options":[{"value":"default","name":"Default"},{"value":"acceptEdits","name":"Accept edits"},{"value":"bypassPermissions","name":"Bypass"}]}]}' ;;
         *'"method":"session/prompt"'*)
             if [ ! -f "$dir/quiet" ]; then
                 echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"review","update":{"sessionUpdate":"tool_call","toolCallId":"command","kind":"execute","title":"Write","status":"in_progress"}}}'
@@ -130,6 +133,17 @@ done
 
     /// Sends a task's first message without waiting for the agent to get it.
     async fn begin_in(&self, folder: Option<&Path>) -> String {
+        self.begin(folder, "acceptEdits").await
+    }
+
+    /// A task of the project in `mode`.
+    async fn start_as(&self, mode: &str) -> String {
+        let id = self.begin(None, mode).await;
+        until(|| self.tmp.path().join("started").exists()).await;
+        id
+    }
+
+    async fn begin(&self, folder: Option<&Path>, mode: &str) -> String {
         let _ = fs::remove_file(self.tmp.path().join("started"));
         let _ = fs::remove_file(self.tmp.path().join("finish"));
         self.host.trust.decide(&self.root, true, false).unwrap();
@@ -143,7 +157,7 @@ done
             NewAgentTask {
                 provider: "claude-acp".into(),
                 project_root: folder.map(|p| p.to_path_buf().into()),
-                config: vec![AgentConfigChoice { id: "mode".into(), value: "acceptEdits".into() }],
+                config: vec![AgentConfigChoice { id: "mode".into(), value: mode.into() }],
                 prompt: AgentPrompt { text: "Edit".into(), ..Default::default() },
                 ..Default::default()
             },
@@ -188,6 +202,7 @@ done
             "selected".into(),
             ide_vcs::CommitOptions { amend, ..Default::default() },
             RequestId(7),
+            ide_host::ops::Channel::new(|_| {}),
         )
         .await
         .unwrap();
@@ -396,6 +411,7 @@ async fn agent_review_commit_lines_partial_hunk_and_full_file() {
         "first".into(),
         ide_vcs::CommitOptions { partial: vec![partial], ..Default::default() },
         RequestId(8),
+        ide_host::ops::Channel::new(|_| {}),
     )
     .await
     .unwrap();
@@ -540,6 +556,7 @@ async fn agent_review_commit_lines_gutter_selection_includes_adjacent_user_line(
         "first".into(),
         ide_vcs::CommitOptions { partial: vec![partial], ..Default::default() },
         RequestId(9),
+        ide_host::ops::Channel::new(|_| {}),
     )
     .await
     .unwrap();
@@ -737,6 +754,93 @@ async fn agent_review_a_refactoring_during_a_turn_is_the_users() {
     }
 }
 
+/// Has these files read again when undo or redo has written them and is about to say so.
+struct ReadMeanwhile(std::sync::Weak<ide_agent::AgentManager>, Vec<PathBuf>);
+
+impl DocumentObserver for ReadMeanwhile {
+    fn moved(&self, _: &Path, _: &Path) {
+        if let Some(agents) = self.0.upgrade() {
+            agents.notify_fs_changes(&self.1, false);
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_a_refactoring_undone_or_redone_during_a_turn_is_the_users() {
+    let f = Fixture::new();
+    let [edited, from] = ["edited", "One"].map(|name| f.write(name, "One\nsame\nold\n"));
+    let to = f.root.join("Two");
+    f.commit();
+    let id = f.start().await;
+    for path in [&edited, &from] {
+        fs::write(path, "One\nsame\nagent\n").unwrap();
+    }
+    f.notify(&[edited.clone(), from.clone()]);
+    f.count(2).await;
+    let project = f.host.project("main").unwrap();
+    let rename = FileEdit::Rename { from: from.clone().into(), to: to.clone().into() };
+    let files = vec![first_line(&edited, "Two"), first_line(&from, "Two"), rename];
+    let edit = WorkspaceEdit { files, ..Default::default() };
+    let step = project.documents.apply_workspace_edit_quietly(&edit).unwrap().unwrap();
+    let reader = ReadMeanwhile(Arc::downgrade(&project.agents), vec![edited.clone(), from.clone(), to.clone()]);
+    project.documents.add_observer(Arc::new(reader));
+    let check = |moved: &Path, text: &str| {
+        for path in [&edited, moved] {
+            let answer = project.agents.review_hunks(path).unwrap();
+            assert_eq!(answer.text, text, "{}", path.display());
+            let old: Vec<_> = answer.hunks.iter().map(|h| h.old_text.as_str()).collect();
+            assert_eq!(old, ["old\n"], "the user's line is among the agent's in {}", path.display());
+        }
+        assert_eq!(project.agents.review_files().len(), 2);
+    };
+    for _ in 0..2 {
+        undo_workspace_edit(&f.host, "main", step).await.unwrap();
+        check(&from, "One\nsame\nagent\n");
+        redo_workspace_edit(&f.host, "main", step).await.unwrap();
+        check(&to, "Two\nsame\nagent\n");
+    }
+    // What the agent writes afterwards is still its own.
+    fs::write(&edited, "Two\nagent\nagent\n").unwrap();
+    f.notify(std::slice::from_ref(&edited));
+    f.finish(&id).await;
+    let answer = project.agents.review_hunks(&edited).unwrap();
+    assert_eq!(answer.hunks.iter().map(|h| h.old_text.as_str()).collect::<Vec<_>>(), ["same\nold\n"]);
+}
+
+/// The agent writes a file the undo has already put back, before the undo is over.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_what_the_agent_writes_during_an_undo_is_its_own() {
+    struct Agent(PathBuf);
+    impl DocumentObserver for Agent {
+        fn observes_text(&self, _: &Path) -> bool {
+            true
+        }
+        fn text_changed(&self, _: &Path, origin: EditOrigin, _: &str, _: &str) {
+            if origin == EditOrigin::Ide {
+                fs::write(&self.0, "One\nsame\nagent\n").unwrap();
+            }
+        }
+    }
+    let f = Fixture::new();
+    let (closed, open) = (f.write("closed", "One\nsame\nold\n"), f.write("open", "One\nsame\nold\n"));
+    f.commit();
+    let id = f.start().await;
+    let project = f.host.project("main").unwrap();
+    project.documents.open(&open).unwrap();
+    let edit =
+        WorkspaceEdit { files: [&closed, &open].map(|path| first_line(path, "Two")).into(), ..Default::default() };
+    let step = project.documents.apply_workspace_edit_quietly(&edit).unwrap().unwrap();
+    project.documents.add_observer(Arc::new(Agent(closed.clone())));
+    undo_workspace_edit(&f.host, "main", step).await.unwrap();
+    f.notify(std::slice::from_ref(&closed));
+    let files = f.finish(&id).await;
+    assert_eq!(files.iter().map(|file| &file.path.0).collect::<Vec<_>>(), [&closed]);
+    let answer = project.agents.review_hunks(&closed).unwrap();
+    assert_eq!(answer.text, "One\nsame\nagent\n");
+    assert_eq!(answer.hunks.iter().map(|h| h.old_text.as_str()).collect::<Vec<_>>(), ["old\n"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_review_commit_source_last_action_without_watcher() {
     let f = Fixture::new();
@@ -861,6 +965,49 @@ async fn agent_review_commit_source_slow_hook_allows_reads_and_defers_head() {
     };
     tokio::join!(f.commit_ide(false), read);
     assert!(f.finish(&id).await.is_empty());
+}
+
+/// The queue is compared with Git after every change on disk: a commit does not wait for that.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_commit_does_not_wait_for_an_update_in_the_background() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let tools = f.tmp.path().join("tools");
+    fs::create_dir(&tools).unwrap();
+    // Keeps the first answer about the ignore rules once `hold` is there.
+    let wrapper = tools.join("git");
+    let script = r#"#!/bin/sh
+dir=${0%/*}
+case " $* " in
+    *' info/exclude '*)
+        if mv "$dir/hold" "$dir/held" 2> /dev/null; then
+            n=0
+            while [ -e "$dir/held" ] && [ $n -lt 3000 ]; do sleep 0.01; n=$((n + 1)); done
+        fi ;;
+esac
+exec git "$@"
+"#;
+    fs::write(&wrapper, script).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    f.host.global_settings.set(SettingsScope::Global, "vcs.git.executable", wrapper.to_str().unwrap().into()).unwrap();
+    let path = f.write("a", "base\n");
+    f.commit();
+    let id = f.start().await;
+    f.write("a", "changed\n");
+    f.notify(std::slice::from_ref(&path));
+    f.count(1).await;
+    git(&f.root, &["add", "a"]);
+    let made = f.write("made", "agent\n");
+    fs::write(tools.join("hold"), "").unwrap();
+    f.notify(std::slice::from_ref(&made));
+    until(|| tools.join("held").exists()).await;
+    let committed = tokio::time::timeout(Duration::from_secs(10), f.commit_ide(false)).await;
+    let held = fs::remove_file(tools.join("held")).is_ok();
+    assert!(committed.is_ok(), "the commit waits for the update");
+    assert!(held);
+    let files = f.finish(&id).await;
+    assert_eq!(files.iter().map(|file| file.path.0.as_path()).collect::<Vec<_>>(), [made]);
 }
 
 fn targets(files: &[AgentReviewFile]) -> Vec<AgentReviewTarget> {
@@ -991,21 +1138,78 @@ async fn agent_review_undo_is_undone_as_one_operation() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn agent_review_busy_refuses_undo_while_any_local_agent_works() {
+async fn agent_review_busy_allows_undo_during_a_turn_or_background_task() {
+    for background in [false, true] {
+        let f = Fixture::new();
+        let path = f.write("a", "old\n");
+        f.commit();
+        if background {
+            fs::write(f.tmp.path().join("background"), "").unwrap();
+        }
+        let id = f.start().await;
+        f.write("a", "new\n");
+        f.notify(std::slice::from_ref(&path));
+        f.count(1).await;
+        if background {
+            f.finish(&id).await;
+            let project = f.host.project("main").unwrap();
+            assert!(!project.agents.task_snapshot(&id).unwrap().background.is_empty());
+        }
+        let files = agent_review_files(&f.host, "main").await.unwrap();
+        agent_review_undo_files(&f.host, "main", targets(&files)).await.unwrap();
+        assert_eq!(read(&path), "old\n");
+        f.notify(std::slice::from_ref(&path));
+        f.count(0).await;
+        if !background {
+            assert!(f.finish(&id).await.is_empty());
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_busy_undo_all_checks_revisions_and_tracks_later_writes() {
     let f = Fixture::new();
-    let path = f.write("a", "old\n");
+    let a = f.write("a", "old\n");
     f.commit();
     let id = f.start().await;
-    f.write("a", "new\n");
-    f.notify(std::slice::from_ref(&path));
-    f.count(1).await;
+    f.write("a", "first\n");
+    let made = f.write("made", "created\n");
+    let paths = [a.clone(), made.clone()];
+    f.notify(&paths);
+    f.count(2).await;
+    let shown = agent_review_files(&f.host, "main").await.unwrap();
+
+    // The agent edits one file while the confirmation is open.
+    f.write("a", "second\n");
+    f.notify(&paths);
+    let error = agent_review_undo_files(&f.host, "main", targets(&shown)).await.unwrap_err();
+    assert_eq!(error.kind, ide_core::error::ErrorKind::OutOfSync);
+    assert!(error.message.contains(a.to_str().unwrap()), "{error}");
+    assert_eq!(read(&a), "second\n");
+    assert_eq!(read(&made), "created\n");
+
+    // The disk check may reject the edit before the watcher updates the queue.
+    let project = f.host.project("main").unwrap();
+    until(|| project.agents.review_hunks(&a).is_ok_and(|h| h.text == "second\n")).await;
     let files = agent_review_files(&f.host, "main").await.unwrap();
-    let error = agent_review_undo_files(&f.host, "main", targets(&files)).await.unwrap_err();
-    assert!(error.message.contains("working"), "{error}");
-    assert_eq!(read(&path), "new\n");
-    let files = f.finish(&id).await;
     agent_review_undo_files(&f.host, "main", targets(&files)).await.unwrap();
-    assert_eq!(read(&path), "old\n");
+    assert_eq!(read(&a), "old\n");
+    assert!(!made.exists());
+    f.notify(&paths);
+    f.count(0).await;
+
+    // The same turn writes both paths again, even repeating the very text we undid.
+    f.write("a", "second\n");
+    f.write("made", "again\n");
+    f.notify(&paths);
+    f.count(2).await;
+    let files = agent_review_files(&f.host, "main").await.unwrap();
+    assert!(files.iter().any(|file| file.path.0 == made && file.new_file));
+    assert_eq!(agent_review_hunks(&f.host, "main", a.clone()).await.unwrap().hunks[0].old_text, "old\n");
+    agent_review_undo_files(&f.host, "main", targets(&files)).await.unwrap();
+    assert!(f.finish(&id).await.is_empty());
+    assert_eq!(read(&a), "old\n");
+    assert!(!made.exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1147,6 +1351,47 @@ async fn agent_review_unconfirmed_marks_new_files_no_edit_names() {
         files.iter().any(|x| x.path.0 == moved && x.unconfirmed)
     })
     .await;
+}
+
+/// The mode of a task as the client sees it.
+fn mode_of(f: &Fixture, id: &str) -> Option<String> {
+    let task = f.host.project("main").unwrap().agents.task_snapshot(id).unwrap();
+    task.config.into_iter().find(|o| o.id == "mode").and_then(|o| o.current)
+}
+
+/// Required by the maintainer, with the one after it. New tasks start in such a mode after an
+/// agent's first one.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_covers_the_mode_that_approves_everything() {
+    let f = Fixture::new();
+    let (a, b) = (f.write("a", "old\n"), f.write("b", "old\n"));
+    f.commit();
+    let id = f.start_as("bypassPermissions").await;
+    assert_eq!(mode_of(&f, &id).as_deref(), Some("bypassPermissions"));
+    f.write("a", "agent\n");
+    f.write("b", "agent\n");
+    f.notify(&[a.clone(), b.clone()]);
+    f.count(2).await;
+    // The turn ends with both still undecided.
+    let files = f.finish(&id).await;
+    assert_eq!(files.iter().map(|x| (&x.path.0, x.hunks)).collect::<Vec<_>>(), [(&a, 1), (&b, 1)]);
+    let keep = AgentReviewKeep { path: files[0].path.clone(), revision: files[0].revision, hunk: None };
+    agent_review_keep(&f.host, "main", vec![keep]).await.unwrap();
+    agent_review_undo_files(&f.host, "main", targets(&files[1..])).await.unwrap();
+    assert_eq!((read(&a).as_str(), read(&b).as_str()), ("agent\n", "old\n"));
+    assert!(agent_review_files(&f.host, "main").await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_leaves_out_a_mode_that_asks_before_each_write() {
+    let f = Fixture::new();
+    let path = f.write("a", "old\n");
+    f.commit();
+    let id = f.start_as("default").await;
+    assert_eq!(mode_of(&f, &id).as_deref(), Some("default"));
+    f.write("a", "approved\n");
+    f.notify(std::slice::from_ref(&path));
+    assert!(f.finish(&id).await.is_empty());
 }
 
 /// Settings › Agents › "Review edits in the editor", while the project is open.
@@ -2102,8 +2347,7 @@ async fn agent_review_gap_before_the_prompt_is_the_users() {
         let id = between_checkpoint_and_prompt(&f, || async {
             let project = f.host.project("main").unwrap();
             let docs = project.documents.clone();
-            // Undo from the queue cannot run here: the task counts as working already.
-            assert!(agent_review_undo_files(&f.host, "main", Vec::new()).await.is_err(), "{case}");
+            assert_eq!(agent_review_undo_files(&f.host, "main", Vec::new()).await.unwrap(), None, "{case}");
             match case {
                 "save" | "autosave" | "closed unsaved" => {
                     let doc = docs.open(&path).unwrap();
@@ -2277,4 +2521,61 @@ async fn agent_review_queue_has_a_total_size() {
     assert_eq!(f.finish(&id).await.len(), 1);
     assert_eq!(hunks(&last).unwrap().hunks[0].old_text, "again\n");
     project.agents.unsubscribe("limit");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accept_copies_the_text_shown_and_leaves_unsaved_files_alone() {
+    let f = Fixture::new();
+    for name in ["a.txt", "b.txt"] {
+        f.write(name, "old\n");
+    }
+    f.commit();
+    f.host.trust.decide(&f.root, true, false).unwrap();
+    f.host.open_project("main", &f.root).unwrap();
+    let new = NewAgentTask {
+        provider: "claude-acp".into(),
+        isolation: Isolation::Worktree,
+        prompt: AgentPrompt { text: "Edit".into(), ..Default::default() },
+        ..Default::default()
+    };
+    let id = agent_create(&f.host, "main", new).await.unwrap().id;
+    until(|| f.tmp.path().join("started").exists()).await;
+    let project = f.host.project("main").unwrap();
+    let worktree = project.agents.task_snapshot(&id).unwrap().cwd.0;
+    // Latin-1 with CRLF: what the diff shows of it are other bytes.
+    fs::write(worktree.join("a.txt"), b"caf\xe9 au lait\r\nnew\r\n").unwrap();
+    fs::write(worktree.join("b.txt"), "new\n").unwrap();
+    f.finish(&id).await;
+
+    let rows = async || agent_changes(&f.host, "main", id.clone(), None).await.unwrap();
+    let accept = async |name: &str, text: Option<&str>| {
+        let row = rows().await.into_iter().find(|row| row.rel_path == name).unwrap();
+        let versions = Some([(name.to_owned(), row.accept.unwrap().version)].into());
+        let text = text.map(|text| KnownText { path: worktree.join(name), text: text.to_owned() });
+        agent_accept_changes(&f.host, "main", id.clone(), Some(vec![name.to_owned()]), versions, text).await.unwrap()
+    };
+    let refused = accept("a.txt", Some("another text\n")).await;
+    assert!(refused.accepted.is_empty() && refused.skipped[0].reason.contains("no longer the same"), "{refused:?}");
+    assert_eq!(fs::read_to_string(f.root.join("a.txt")).unwrap(), "old\n");
+    assert_eq!(accept("a.txt", Some("caf\u{e9} au lait\nnew\n")).await.accepted, ["a.txt"]);
+    assert_eq!(fs::read(f.root.join("a.txt")).unwrap(), fs::read(worktree.join("a.txt")).unwrap());
+
+    // Typing in either file that isn't saved: the disk of both stays as it is.
+    for root in [&f.root, &worktree] {
+        let doc = project.documents.open(&root.join("b.txt")).unwrap();
+        let typed = TextChange { from: 0, to: 0, insert: "typed ".into() };
+        project.documents.edit(doc.id, doc.version, ChangeSet { changes: vec![typed] }).unwrap();
+        let all = agent_accept_changes(&f.host, "main", id.clone(), None, None, None).await.unwrap();
+        for outcome in [all, accept("b.txt", None).await] {
+            assert!(outcome.skipped.len() == 1 && outcome.skipped[0].reason.contains("not saved"), "{outcome:?}");
+        }
+        assert_eq!(fs::read_to_string(f.root.join("b.txt")).unwrap(), "old\n");
+        project.documents.replace_all(doc.id, &fs::read_to_string(root.join("b.txt")).unwrap()).unwrap();
+        project.documents.save(doc.id).unwrap();
+    }
+    assert_eq!(accept("b.txt", None).await.accepted, ["b.txt"]);
+    let rows = [rows().await, agent_grouped_changes(&f.host, "main", id.clone()).await.unwrap().uncommitted];
+    for rows in rows {
+        assert!(rows.len() == 2 && rows.iter().all(|row| row.accept.as_ref().unwrap().accepted), "{rows:?}");
+    }
 }

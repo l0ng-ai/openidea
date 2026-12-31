@@ -7,7 +7,7 @@ import { insertBracket } from "@codemirror/autocomplete";
 import type { EditorState } from "@codemirror/state";
 import { ViewPlugin, type EditorView } from "@codemirror/view";
 import { isOverwrite } from "./overwrite";
-import { stepsOverCloser } from "./smartKeys";
+import { pairsPlaceholder, stepsOverCloser } from "./smartKeys";
 
 /** Edits `view` as typing `text` into `start` would have, when the commit only added `text`. */
 function finishBracket(view: EditorView, start: EditorState, text: string) {
@@ -20,6 +20,8 @@ function finishBracket(view: EditorView, start: EditorState, text: string) {
   const pair = insertBracket(start, text);
   if (stepsOverCloser(start, text) || pair?.newDoc.length === start.doc.length) {
     view.dispatch({ changes: { from: head, to: head + 1 }, userEvent: "input.type.compose" });
+  } else if (text === "{" && pairsPlaceholder(start, main.head)) {
+    view.dispatch({ changes: { from: head, insert: "}" }, userEvent: "input.type.compose" });
   } else if (pair?.newDoc.length === start.doc.length + 2) {
     view.dispatch({
       changes: { from: head, insert: pair.newDoc.sliceString(head, head + 1) },

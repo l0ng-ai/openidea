@@ -25,7 +25,7 @@ function WelcomeFallback() {
       <div className={styles.actions}>
         <Button
           variant="primary"
-          icon="folder-open"
+          icon="open"
           disabled={busy || opening}
           onClick={async () => {
             setBusy(true);

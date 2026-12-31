@@ -46,6 +46,23 @@ export async function openUrl(url: string) {
   await openExternalUrl(url);
 }
 
+/** Open VCS links in the system browser without navigating the workbench. */
+export function VcsLink({ url, text }: { url: string; text: string }) {
+  return (
+    <a
+      href={url}
+      className={styles.issueLink}
+      title={url}
+      onClick={(e) => {
+        e.preventDefault();
+        void openUrl(url).catch(() => undefined);
+      }}
+    >
+      {text}
+    </a>
+  );
+}
+
 /** Commit message text with issue links. */
 export function IssueText({ text }: { text: string }): ReactNode {
   const links = useWorkflowSettings((s) => s.vcs.issueNavigation);
@@ -54,19 +71,8 @@ export function IssueText({ text }: { text: string }): ReactNode {
     typeof seg === "string" ? (
       seg
     ) : (
-      <a
-        // oxlint-disable-next-line react/no-array-index-key -- issue links can repeat; position is the identity
-        key={i}
-        href={seg.url}
-        className={styles.issueLink}
-        title={seg.url}
-        onClick={(e) => {
-          e.preventDefault();
-          void openUrl(seg.url).catch(() => undefined);
-        }}
-      >
-        {seg.text}
-      </a>
+      // oxlint-disable-next-line react/no-array-index-key -- issue links can repeat; position is the identity
+      <VcsLink key={i} {...seg} />
     ),
   );
 }

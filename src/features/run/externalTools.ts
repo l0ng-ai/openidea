@@ -202,6 +202,13 @@ export async function externalToolConfig(
   return toolRunConfig(tool, ctx);
 }
 
+/** The output filters of the external tool `config` runs, on its own or as a before launch task. */
+export function toolOutputFilters(config: RunConfig, tools: readonly ExternalToolValid[]): string[] | undefined {
+  if (config.kind !== "external") return undefined;
+  return tools.find(({ id }) => config.id === `external:${id}` || config.id.startsWith(`external:${id}:before:`))
+    ?.outputFilters;
+}
+
 export async function runExternalTool(tool: ExternalToolValid, target?: ExternalToolTarget) {
   const config = await externalToolConfig(tool, target);
   if (!config) return;

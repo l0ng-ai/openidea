@@ -8,6 +8,15 @@ const h = vi.hoisted(() => ({
   launch: null as RunConfig | null,
   ready: true,
   retry: null as (() => void) | null,
+  waits: [] as {
+    request: number;
+    port: number;
+    done: (relay: number | null) => void;
+    fail: () => void;
+    cancel: () => void;
+    cancelled: boolean;
+  }[],
+  notes: [] as string[],
 }));
 vi.mock("@/platform/ipc", async (orig) => {
   const ipc = await orig<typeof import("@/platform/ipc")>();
@@ -16,9 +25,27 @@ vi.mock("@/platform/ipc", async (orig) => {
     commands: {
       ...ipc.commands,
       debugFreePort: () => Promise.resolve({ status: "ok", data: 50123 }),
+      debugWaitForJvm: (request: number, port: number) =>
+        new Promise((resolve) => {
+          const wait = {
+            request,
+            port,
+            cancelled: false,
+            done: (data: number | null) => resolve({ status: "ok", data }),
+            fail: () => resolve({ status: "error", error: { kind: "unsupported", message: "unknown command" } }),
+            cancel: () => {
+              wait.cancelled = true;
+              resolve({ status: "error", error: { kind: "cancelled", message: "cancelled" } });
+            },
+          };
+          h.waits.push(wait);
+        }),
+      cancelRequest: (request: number) => {
+        h.waits.find((w) => w.request === request)?.cancel();
+        return Promise.resolve({ status: "ok", data: null });
+      },
       runGradleJvmArgsScript: (args: string[]) => Promise.resolve({ status: "ok", data: `/tmp/${args.length}.gradle` }),
     },
-    call: async (p: Promise<{ data: unknown }>) => (await p).data,
   };
 });
 vi.mock("@/platform/actions", async (orig) => ({
@@ -50,10 +77,12 @@ vi.mock("./store", async (orig) => ({
     h.launch = options.launch;
     return useRun.getState().sessions[0];
   },
+  printNote: (_id: string, text: string) => h.notes.push(text),
 }));
 
 import { useBuildModel } from "@/platform/buildModel";
 import { useProject } from "@/platform/project";
+import { provideNotificationService } from "@/workbench/contributions";
 import { debugPluginJava, debugWithAgent, isTestForkBanner } from "./javaDebug";
 import { useRun, type RunSession } from "./store";
 
@@ -79,6 +108,8 @@ const running: RunSession = {
   stdinClosed: false,
 };
 
+const notify = vi.fn();
+
 beforeEach(() => {
   useRun.setState({ sessions: [running] });
   h.attached = [];
@@ -86,6 +117,10 @@ beforeEach(() => {
   h.launch = null;
   h.ready = true;
   h.retry = null;
+  h.waits = [];
+  notify.mockClear();
+  provideNotificationService({ notify });
+  h.notes = [];
 });
 
 describe("Maven test debugging", () => {
@@ -96,17 +131,115 @@ describe("Maven test debugging", () => {
     expect(isTestForkBanner("[INFO] Tests run: 1, Failures: 0")).toBe(false);
   });
 
-  it("attaches to the pinned port when the fork starts, not while Maven still compiles", async () => {
+  const banner = "[INFO]  T E S T S";
+  const listening = "Listening for transport dt_socket at address: 50123";
+
+  it("attaches once the fork listens, not while Maven still compiles", async () => {
     await debugWithAgent(mavenTest);
-    expect(h.attached).toEqual([]);
     h.onLine!("[INFO] --- compiler:3.15.0:testCompile (default-testCompile) @ leetcode-java ---");
-    expect(h.attached).toEqual([]);
+    expect(h.waits).toEqual([]);
     h.onLine!("[INFO] -------------------------------------------------------");
-    h.onLine!("[INFO]  T E S T S");
-    expect(h.attached).toEqual([50123]);
+    h.onLine!(banner);
+    expect(h.waits.map((w) => w.port)).toEqual([50123]);
+    expect(h.attached).toEqual([]);
+    h.waits[0]!.done(60001);
+    await vi.waitFor(() => expect(h.attached).toEqual([60001]));
     // The fork's own line, released once the tests run, doesn't attach twice.
-    h.onLine!("Listening for transport dt_socket at address: 50123");
+    h.onLine!(listening);
+    expect(h.waits).toHaveLength(1);
+    expect(h.attached).toEqual([60001]);
+  });
+
+  it("attaches to the next module's fork, which has the same port", async () => {
+    await debugWithAgent(mavenTest);
+    const module = async (n: number) => {
+      h.onLine!(banner);
+      expect(h.waits).toHaveLength(n);
+      // Relay ports are free ones: the second may get the first one's number.
+      h.waits[n - 1]!.done(60001);
+      await vi.waitFor(() => expect(h.attached).toHaveLength(n));
+      h.onLine!(listening);
+    };
+    await module(1);
+    await module(2);
+    expect(h.waits).toHaveLength(2);
+  });
+
+  it("ignores a test that prints the banner", async () => {
+    await debugWithAgent(mavenTest);
+    h.onLine!(banner);
+    h.onLine!(banner);
+    expect(h.waits).toHaveLength(1);
+    h.waits[0]!.done(60001);
+    await vi.waitFor(() => expect(h.attached).toEqual([60001]));
+    h.onLine!(banner);
+    h.waits[1]!.done(null);
+    await new Promise((resolve) => setTimeout(resolve));
+    useRun.setState({ sessions: [{ ...running, status: "finished", exitCode: 0 }] });
+    expect(h.attached).toEqual([60001]);
+    expect(h.waits.some((w) => w.cancelled)).toBe(false);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("says in the console that it waits, and ends the wait on Stop", async () => {
+    vi.useFakeTimers();
+    try {
+      await debugWithAgent(mavenTest);
+      h.onLine!(banner);
+      expect(h.notes).toEqual([]);
+      vi.advanceTimersByTime(500);
+      expect(h.notes).toEqual(["Waiting for the test JVM to accept the debugger…\n"]);
+      useRun.setState({ sessions: [{ ...running, status: "stopping", stopped: true }] });
+      expect(h.waits[0]!.cancelled).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(notify).not.toHaveBeenCalled();
+      expect(h.attached).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops the note when Stop comes first", async () => {
+    vi.useFakeTimers();
+    try {
+      await debugWithAgent(mavenTest);
+      h.onLine!(banner);
+      vi.advanceTimersByTime(490);
+      useRun.setState({ sessions: [{ ...running, status: "stopping", stopped: true }] });
+      vi.advanceTimersByTime(100);
+      expect(h.notes).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("attaches at once when the server can't wait", async () => {
+    await debugWithAgent(mavenTest);
+    h.onLine!(banner);
+    h.waits[0]!.fail();
+    await vi.waitFor(() => expect(h.attached).toEqual([50123]));
+    // A test prints the banner.
+    h.onLine!(banner);
+    h.waits[1]!.fail();
+    await new Promise((resolve) => setTimeout(resolve));
     expect(h.attached).toEqual([50123]);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("ends the wait with the run and says that nothing was debugged", async () => {
+    await debugWithAgent(mavenTest);
+    h.onLine!(banner);
+    useRun.setState({ sessions: [{ ...running, status: "finished", exitCode: 0 }] });
+    expect(h.waits[0]!.cancelled).toBe(true);
+    await vi.waitFor(() =>
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          level: "warning",
+          title: "The debugger was not attached to 'SolutionTest.test_numSquares'",
+        }),
+      ),
+    );
+    expect(h.attached).toEqual([]);
   });
 
   it("doesn't start the build while the debugger is missing; its install debugs again", async () => {

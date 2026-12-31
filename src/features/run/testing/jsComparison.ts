@@ -26,7 +26,7 @@ const STACK_RE = /^ +at .*[:(]/;
 /** What Vitest prints after a value: the stack, the error's other properties, its cause, the next error. */
 const VITEST_AFTER_RE = /^(?: ❯ |⎯|Serialized Error: |Caused by: |\w*Error: )/;
 /** Stands for the rest of a long output, or of a long diff in Vitest. */
-const OMITTED_RE = /^(?:… .+ …|\.\.\. Diff result is truncated)$/;
+export const OMITTED_RE = /^(?:… .+ …|\.\.\. Diff result is truncated)$/;
 /** Jest's mark for an empty first or last line. */
 const EMPTY_LINE = "↵";
 

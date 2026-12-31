@@ -1,0 +1,19 @@
+/** The Java inspections the editor runs itself; `lsp/index.ts` loads them with the first such file. */
+import type { Extension } from "@codemirror/state";
+import { unnecessaryBlockStatementExtension } from "./unnecessaryBlockStatement";
+import { multipleVariablesInDeclarationExtension } from "./multipleVariablesInDeclaration";
+import { defaultNotLastCaseInSwitchExtension } from "./defaultNotLastCaseInSwitch";
+import { missortedModifiersExtension } from "./missortedModifiers";
+import { textLabelInSwitchStatementExtension } from "./textLabelInSwitchStatement";
+import { unnecessaryLabelOnBreakStatementExtension } from "./unnecessaryLabelOnBreakStatement";
+import { forLoopReplaceableByWhileExtension } from "./forLoopReplaceableByWhile";
+
+export const javaInspections = (): Extension => [
+  unnecessaryBlockStatementExtension(),
+  multipleVariablesInDeclarationExtension(),
+  defaultNotLastCaseInSwitchExtension(),
+  missortedModifiersExtension(),
+  textLabelInSwitchStatementExtension(),
+  unnecessaryLabelOnBreakStatementExtension(),
+  forLoopReplaceableByWhileExtension(),
+];

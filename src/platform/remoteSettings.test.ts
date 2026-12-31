@@ -173,6 +173,22 @@ describe("remote client settings", () => {
     expect(remoteRouting("settings_set", { scope: "project", key }, served)).toBe("remote");
     expect(remoteRouting("settings_set", { scope: "global", key }, served)).toBe("both");
   });
+  it.each(["deployment.servers", "deployment.groups", "deployment.defaultServer", "deployment.defaultScope"])(
+    "keeps the remote host's %s off the client",
+    (key) => {
+      expect(remoteRouting("settings_set", { scope: "global", key }, served)).toBe("remote");
+    },
+  );
+  it("keeps a remote window's Docker choice on the host", async () => {
+    const value = JSON.stringify({ engine: "podman", executable: "/opt/podman" });
+    await call(commands.settingsSet("global", "docker", value));
+    expect(invoke).not.toHaveBeenCalledWith("settings_set", expect.anything(), undefined);
+    expect(invoke).toHaveBeenCalledWith(
+      "remote_invoke",
+      expect.objectContaining({ cmd: "settings_set", args: JSON.stringify({ scope: "global", key: "docker", value }) }),
+      undefined,
+    );
+  });
   it("writes the backend idle timeout only on the remote host, regardless of MCP support", async () => {
     const args = { scope: "global", key: "remoteDevelopment.idleTimeoutMinutes", value: "45" };
     await call(commands.settingsSet("global", args.key, args.value));
@@ -444,9 +460,12 @@ describe("remote client settings", () => {
     expect(useRemote.getState().session).toBeNull();
     expect(invoke.mock.calls.filter(([cmd]) => cmd === "remote_disconnect").length).toBeGreaterThanOrEqual(1);
   });
-  it("runs the New Project window's commands in the distribution and the others here", async () => {
+  it.each([
+    { kind: "wsl", distro: "Debian" },
+    { kind: "ssh", config: "dev" },
+  ] as const)("runs only New Project commands on the selected $kind host", async (target) => {
     invoke.mockImplementation(async (cmd: string) => (cmd === "remote_new_project_invoke" ? "[]" : null));
-    routeNewProject("Debian");
+    routeNewProject(target);
     try {
       await commands.scaffoldCatalog();
       await commands.wslResolve("C:/work");
@@ -460,7 +479,7 @@ describe("remote client settings", () => {
       "wsl_resolve",
       "scaffold_catalog",
     ]);
-    expect(invoke.mock.calls[0]?.[1]).toMatchObject({ distro: "Debian", cmd: "scaffold_catalog" });
+    expect(invoke.mock.calls[0]?.[1]).toMatchObject({ target, cmd: "scaffold_catalog" });
   });
   it("overlays the project snapshot used by the settings window", async () => {
     invoke.mockImplementation(async (cmd: string) =>

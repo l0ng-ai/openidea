@@ -13,6 +13,7 @@ import {
   functions,
   identifierKey,
   isReserved,
+  isTableModifier,
   nameMatcher,
   statementStarters,
   type SqlDriver,
@@ -431,7 +432,11 @@ export class SqlResolver {
       } else if (
         prev?.kind === "word" &&
         prev.upper === "AS" &&
-        !(t.kind === "word" && (isReserved(t.text, this.driver) || this.words.has(t.upper)))
+        // A table modifier after AS (`as of`, Oracle's flashback) names no alias either.
+        !(
+          t.kind === "word" &&
+          (isReserved(t.text, this.driver) || this.words.has(t.upper) || isTableModifier(t.text, this.driver))
+        )
       )
         kind = "alias";
       // An output alias defined without AS, after an expression (`id n`, `count(*) n`, `end grp`),

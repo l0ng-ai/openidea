@@ -43,8 +43,9 @@ default = "{{name|kebab}}"
 id = "package"
 label = "Package:"
 type = "text"
-pattern = '^[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)*$'
-default = "{{group}}.{{artifact|ident}}"
+# No segment is a Kotlin keyword.
+pattern = '^(?!(?:.*\.)?(?:as|break|class|continue|do|else|false|for|fun|if|in|interface|is|null|object|package|return|super|this|throw|true|try|typealias|typeof|val|var|when|while)(?:\.|$))[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)*$'
+default = "{{group|kotlin-package}}.{{artifact|ident|kotlin-package}}"
 
 [[files]]
 path = "settings.gradle.kts"

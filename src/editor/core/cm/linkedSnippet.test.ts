@@ -37,6 +37,23 @@ describe("linked snippets", () => {
     expect(doc()).toBe("name/name label/label");
   });
 
+  it.each([1, 2, 3, 4, 8])("puts the caret after %i pairs of braces", (n) => {
+    expand(`f(${"\\{".repeat(n)}${"\\}".repeat(n)});${"${0}"}`);
+    expect(doc()).toBe(`f(${"{".repeat(n)}${"}".repeat(n)});`);
+    expect(view.state.selection.main.head).toBe(doc().length);
+  });
+
+  it("selects the fields between and after braces", () => {
+    expand("\\{\\{\\}\\} ${1:a\\}} \\{\\{\\}\\} ${2:b}${2:b} \\{\\}\n\\{\\{\\{${0}\\}\\}\\}");
+    expect(doc()).toBe("{{}} a} {{}} bb {}\n{{{}}}");
+    expect(selected()).toEqual(["a}"]);
+    press("Tab");
+    expect(view.state.selection.main.from).toBe("{{}} a} {{}} ".length);
+    expect(selected()).toEqual(["b"]);
+    press("Tab");
+    expect(view.state.selection.main.head).toBe(doc().length - 3);
+  });
+
   it("keeps attributes out of the closing tag", () => {
     expand("<${1:div}>text</${1:div}>${0}");
     type("a");
