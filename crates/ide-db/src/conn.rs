@@ -858,15 +858,56 @@ enum ReadOnly {
 /// Whether re-running `sql` only reads, using the same lexical rules as the client's
 /// `isReadOnlyQuery` (comments, literals and quoted identifiers are skipped).
 pub(crate) fn read_only_query(sql: &str, driver: DbDriver) -> bool {
-    read_only_kind(sql, driver).is_some()
+    read_only_kind(sql, driver, &[]).is_some()
+}
+
+/// T-SQL words that start a statement, which needs no `;` before it, or send SQL to another server.
+const SQLSERVER_STATEMENTS: &[&str] = &[
+    "ALTER",
+    "BACKUP",
+    "BEGIN",
+    "BULK",
+    "CHECKPOINT",
+    "COMMIT",
+    "CREATE",
+    "DBCC",
+    "DECLARE",
+    "DENY",
+    "DROP",
+    "GRANT",
+    "KILL",
+    "OPENDATASOURCE",
+    "OPENQUERY",
+    "OPENROWSET",
+    "RECONFIGURE",
+    "RESTORE",
+    "REVERT",
+    "REVOKE",
+    "ROLLBACK",
+    "SAVE",
+    "SET",
+    "SETUSER",
+    "SHUTDOWN",
+    "TRUNCATE",
+    "UPDATETEXT",
+    "USE",
+    "WAITFOR",
+    "WRITETEXT",
+];
+
+/// [`read_only_query`] for a session that wouldn't refuse a write.
+pub(crate) fn agent_query(sql: &str, driver: DbDriver) -> bool {
+    let words = if driver == DbDriver::SqlServer { SQLSERVER_STATEMENTS } else { &[] };
+    read_only_kind(sql, driver, words) == Some(ReadOnly::Query)
 }
 
 /// Whether `sql` is a SQLite metadata PRAGMA from the read-only whitelist.
 pub(crate) fn sqlite_read_only_pragma(sql: &str) -> bool {
-    read_only_kind(sql, DbDriver::Sqlite) == Some(ReadOnly::SqlitePragma)
+    read_only_kind(sql, DbDriver::Sqlite, &[]) == Some(ReadOnly::SqlitePragma)
 }
 
-fn read_only_kind(sql: &str, driver: DbDriver) -> Option<ReadOnly> {
+/// `also_forbidden`: words refused besides the ones that write everywhere.
+fn read_only_kind(sql: &str, driver: DbDriver, also_forbidden: &[&str]) -> Option<ReadOnly> {
     if driver == DbDriver::Mysql && crate::split::mysql_guard(sql).is_err() {
         return None;
     }
@@ -1001,8 +1042,9 @@ fn read_only_kind(sql: &str, driver: DbDriver) -> Option<ReadOnly> {
                 | "CALL"
                 | "EXEC"
                 | "EXECUTE"
-        ) || (driver == DbDriver::Snowflake
-            && (word.starts_with("SYSTEM$") || word == "LAST_QUERY_ID" || word == "RESULT_SCAN"))
+        ) || also_forbidden.contains(&word.as_str())
+            || (driver == DbDriver::Snowflake
+                && (word.starts_with("SYSTEM$") || word == "LAST_QUERY_ID" || word == "RESULT_SCAN"))
     });
     if first == "PRAGMA" {
         if driver != DbDriver::Sqlite || has_equals || forbidden {

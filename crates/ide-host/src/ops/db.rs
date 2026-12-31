@@ -245,6 +245,18 @@ pub async fn db_trust_ssh_host(host: &Host, window: &str, id: String) -> IdeResu
     db.trust_ssh_host(&id).await
 }
 
+/// Whether agents may query `source` though the IDE can't verify that its session is read-only.
+#[command(trust = trusted)]
+pub fn db_agent_queries(host: &Host, window: &str, source: DataSource) -> IdeResult<bool> {
+    Ok(host.project(window)?.db.agent_queries_allowed(&source))
+}
+
+/// The user's choice in the data source dialog; kept on this machine, not in the data source.
+#[command(trust = trusted)]
+pub fn db_set_agent_queries(host: &Host, window: &str, source: DataSource, allow: bool) -> IdeResult<()> {
+    host.project(window)?.db.allow_agent_queries(&source, allow)
+}
+
 #[command(trust = trusted)]
 pub fn db_connected(host: &Host, window: &str) -> IdeResult<Vec<String>> {
     // The data sources with an open connection.
@@ -1375,6 +1387,8 @@ ide_command::domain!(
     db_workspace_join,
     db_completion,
     db_connect,
+    db_agent_queries,
+    db_set_agent_queries,
     db_connected,
     db_console_path,
     db_consoles_dir,
