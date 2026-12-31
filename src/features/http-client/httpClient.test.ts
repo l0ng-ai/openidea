@@ -529,6 +529,7 @@ describe("http highlighting", () => {
       'POST /items\n\n< ./payload.json\n> {%\nclient.test("status", function () { client.assert(true); });\n%}\n### Next\nPOST /next\n\n{"ok": true}',
     );
     expect(t).toContainEqual(["meta", "< ./payload.json"]);
+    expect(tokens("POST /items\n\n<@ ./payload.json\n")).toContainEqual(["meta", "<@ ./payload.json"]);
     expect(t).toContainEqual(["meta", "> {%"]);
     expect(t).toContainEqual(["string", '"status"']);
     expect(t).toContainEqual(["keyword", "function"]);

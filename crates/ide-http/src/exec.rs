@@ -289,7 +289,7 @@ pub(crate) struct Substitution<'a> {
     pub auth: Option<&'a crate::AuthTokens>,
 }
 
-/// Substitutes variables and reads `< file` includes (relative to the request
+/// Substitutes variables and reads `< file` and `<@ file` includes (relative to the request
 /// file's folder). Fails on unresolved variables.
 pub fn prepare(
     raw: &RawRequest,
@@ -373,7 +373,7 @@ pub(crate) fn templates(raw: &RawRequest) -> impl Iterator<Item = &str> {
 fn infer_json_content_type(raw: &RawRequest, headers: &mut Vec<(String, String)>, body: &RequestBody) {
     if headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
         || raw.block.method.eq_ignore_ascii_case("GRAPHQL")
-        || raw.body.iter().any(|p| matches!(p, BodyPart::File(_)))
+        || raw.body.iter().any(|p| !matches!(p, BodyPart::Text(_)))
     {
         return;
     }
@@ -518,13 +518,24 @@ fn fill_body(
                 resolver.budget.check()?;
                 body.push_text(&text);
             }
-            BodyPart::File(p) => {
+            BodyPart::File(p) | BodyPart::Template(p) => {
                 let written = resolver.substitute(p, missing);
                 let path = match base_dir {
                     Some(d) if Path::new(&written).is_relative() => d.join(&written),
                     _ => PathBuf::from(&written),
                 };
                 let bytes = resolver.budget.read(&path)?;
+                if matches!(part, BodyPart::Template(_)) {
+                    let Some(text) = std::str::from_utf8(&bytes).ok().filter(|text| !text.contains('\0')) else {
+                        return Err(IdeError::invalid(format!(
+                            "body file `{written}` is not UTF-8 text; send it as it is with `< {written}`"
+                        )));
+                    };
+                    let text = resolver.substitute(text, missing);
+                    resolver.budget.check()?;
+                    body.push_template(&written, text);
+                    continue;
+                }
                 if lossy_files {
                     let text = String::from_utf8_lossy(&bytes);
                     resolver.budget.charge(text.len() - bytes.len());

@@ -193,9 +193,9 @@ describe("move HTTP requests", () => {
 
   it("rewrites relative paths for another folder, outside scripts only", () => {
     const source =
-      "### one\n< ./pre.js\nrun ../flows/x.http (@a=1)\nPOST /1\n\n< ./body one.json\n< /abs.json\n< {{file}}\n> {%\n< ./text\n%}\n> check.js\n>>! ../out.json\n<> 2026.json\n";
+      "### one\n< ./pre.js\nrun ../flows/x.http (@a=1)\nPOST /1\n\n< ./body one.json\n<@ ./template.json\n< /abs.json\n< {{file}}\n> {%\n< ./text\n%}\n> check.js\n>>! ../out.json\n<> 2026.json\n";
     expect(move(source, ["one"], "", ["/p/api/a.http", "/p/tests/http/b.http"]).target).toBe(
-      "### one\n< ../../api/pre.js\nrun ../../flows/x.http (@a=1)\nPOST /1\n\n< ../../api/body one.json\n< /abs.json\n< {{file}}\n> {%\n< ./text\n%}\n> ../../api/check.js\n>>! ../../out.json\n<> 2026.json\n",
+      "### one\n< ../../api/pre.js\nrun ../../flows/x.http (@a=1)\nPOST /1\n\n< ../../api/body one.json\n<@ ../../api/template.json\n< /abs.json\n< {{file}}\n> {%\n< ./text\n%}\n> ../../api/check.js\n>>! ../../out.json\n<> 2026.json\n",
     );
     expect(move(source, ["one"]).target).toBe(source);
   });

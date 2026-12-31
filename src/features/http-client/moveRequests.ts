@@ -29,8 +29,8 @@ const SEPARATOR = /^\s*###/;
 const COMMENT = /^\s*(?:#|\/\/)/;
 const FILE_VARIABLE = /^\s*@\s*([\p{L}\p{N}_.-]+)\s*=(.*)$/u;
 const VARIABLE = /\{\{\s*([^{}\s]+)\s*\}\}/g;
-/** `< file`, `> file`, `>> file` and `>>! file`. A `<> file` is not relative to the request file. */
-const FILE_LINE = /^(\s*(?:>>!?|<|>)\s+)(\S(?:.*\S)?)(\s*)$/;
+/** `< file`, `<@ file`, `> file`, `>> file` and `>>! file`. A `<> file` is not relative to the request file. */
+const FILE_LINE = /^(\s*(?:>>!?|<@?|>)\s+)(\S(?:.*\S)?)(\s*)$/;
 
 /** A `###` block with a request or `run` lines: what the dialog lists and moves. */
 export interface MovableRequest {
