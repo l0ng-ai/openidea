@@ -681,9 +681,7 @@ function ActivityBar({
                 <button
                   type="button"
                   className={styles.activityFileMain}
-                  title={[title, sub.model ? modelShortName(sub.model) : null, sub.activity]
-                    .filter(Boolean)
-                    .join("\n")}
+                  title={[title, sub.model ? modelShortName(sub.model) : null, sub.activity].filter(Boolean).join("\n")}
                   onClick={() => onOpenSubagent(sub.id)}
                 >
                   <SubagentStatusIcon status={sub.status} />

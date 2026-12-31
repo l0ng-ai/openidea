@@ -959,9 +959,7 @@ export async function connect(resume?: AbortSignal): Promise<void> {
   useAgents.setState({
     loaded: true,
     error: null,
-    ...(key && !tasks.some((t) => t.id === useAgents.getState().docked)
-      ? { docked: null, dockedSubagent: null }
-      : {}),
+    ...(key && !tasks.some((t) => t.id === useAgents.getState().docked) ? { docked: null, dockedSubagent: null } : {}),
     // Preserve overrides started while a connect(resume) snapshot was in flight.
     tasks: new Map(tasks.map((t) => [t.id, applyPendingOverrides(t)])),
     unread: initialUnread,

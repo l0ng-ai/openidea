@@ -44,6 +44,7 @@ import {
   isInterrupted,
   isWaitingForNetwork,
   sessionKey,
+  listedSubagents,
   subagentSection,
   subagentStatusLabel,
   subagentSummaryTitle,
@@ -158,10 +159,12 @@ function nodeKey(n: Node): string {
 
 /**
  * A task's subagent rows, in the order they started, each under the subagent that started it (or
- * under the task). Secondary: they list here and nowhere else, never as a root of their own.
+ * under the task). Only the ones still working, and the chain that started them, are listed: a
+ * finished subagent would otherwise push the other tasks out of view after every restart.
+ * Secondary: they list here and nowhere else, never as a root of their own.
  */
 function subagentNodes(task: ListedTask): Node[] {
-  const subs = task.subagents ?? [];
+  const subs = listedSubagents(task.subagents ?? []);
   if (!subs.length) return [];
   const ids = new Set(subs.map((s) => s.id));
   // A parent the task no longer lists (rolled back) leaves its child at the top level.
@@ -170,7 +173,9 @@ function subagentNodes(task: ListedTask): Node[] {
 
 /** The subagents `parent` started, under it, so a subagent of a subagent indents one more level. */
 function subagentChildren(task: ListedTask, parent: string): Node[] {
-  return (task.subagents ?? []).filter((sub) => sub.parent === parent).map((sub) => ({ kind: "subagent", task, sub }));
+  return listedSubagents(task.subagents ?? [])
+    .filter((sub) => sub.parent === parent)
+    .map((sub) => ({ kind: "subagent", task, sub }));
 }
 
 function sectionChildren(sectionKey: string, list: readonly ListedTask[]): Node[] {
@@ -460,10 +465,10 @@ function AgentsDesktopView() {
     });
     // A task with subagents starts expanded (task rows are open unless the user collapsed them),
     // and so does a subagent that started subagents of its own.
-    const withSubagents = [...tasks.values()].flatMap((t) => [
-      ...((t.subagents?.length ?? 0) > 0 ? [t.id] : []),
-      ...(t.subagents ?? []).map((sub) => subagentSection(t.id, sub.id)),
-    ]);
+    const withSubagents = [...tasks.values()].flatMap((t) => {
+      const listed = listedSubagents(t.subagents ?? []);
+      return [...(listed.length ? [t.id] : []), ...listed.map((sub) => subagentSection(t.id, sub.id))];
+    });
     const withMembers = [...swarmMembers.byCoordinator.keys()];
     return new Set([...keys, ...withMembers, ...withSubagents].filter((k) => matches || !collapsed.has(k)));
   }, [roots, collapsed, matches, swarmMembers, tasks]);
@@ -883,9 +888,10 @@ function AgentsDesktopView() {
         }
         isExpandable={(n) =>
           n.kind === "task"
-            ? !matches && (swarmMembers.byCoordinator.has(n.task.id) || (n.task.subagents?.length ?? 0) > 0)
+            ? !matches &&
+              (swarmMembers.byCoordinator.has(n.task.id) || listedSubagents(n.task.subagents ?? []).length > 0)
             : n.kind === "subagent"
-              ? (n.task.subagents ?? []).some((sub) => sub.parent === n.sub.id)
+              ? listedSubagents(n.task.subagents ?? []).some((sub) => sub.parent === n.sub.id)
               : true
         }
         expanded={expanded}

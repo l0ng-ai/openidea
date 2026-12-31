@@ -5,6 +5,7 @@ import type {
   AgentIcon,
   AgentStatus,
   AgentSubagentStatus,
+  AgentSubagentSummary,
   AgentTask,
   AutomationRunStatus,
   InterruptionReason,
@@ -86,6 +87,30 @@ export const subagentTitle = (e: SubagentEntry) => e.title ?? e.description ?? "
  */
 export const subagentSummaryTitle = (s: { title?: string | null; description?: string | null }) =>
   s.description ?? s.title ?? "Subagent";
+
+/**
+ * The subagents the task tree lists: the ones still working, plus the chain that started each so a
+ * working subagent keeps its indent. A finished subagent stays while a subagent it started works,
+ * and goes with the last of them. Finished, stopped and failed ones stay reachable from the list
+ * above the input and from their cards in the conversation.
+ */
+export function listedSubagents(subs: AgentSubagentSummary[]): AgentSubagentSummary[] {
+  if (!subs.length) return [];
+  const byId = new Map(subs.map((sub) => [sub.id, sub]));
+  const listed = new Set<string>();
+  for (const sub of subs) {
+    if (!subagentWorking(sub.status)) continue;
+    // Up to the task, stopping on a parent the list no longer has or a cycle it could not have.
+    for (
+      let at: AgentSubagentSummary | undefined = sub;
+      at && !listed.has(at.id);
+      at = at.parent ? byId.get(at.parent) : undefined
+    ) {
+      listed.add(at.id);
+    }
+  }
+  return subs.filter((sub) => listed.has(sub.id));
+}
 
 const CLAUDE_FAMILIES = ["opus", "sonnet", "haiku", "fable"] as const;
 

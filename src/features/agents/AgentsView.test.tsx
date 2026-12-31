@@ -1405,7 +1405,6 @@ describe("subagents in the task list", () => {
                 endedMs: null,
                 cancellable: true,
               }),
-              subagent("c2", { title: "Explore", endedMs: now }),
             ],
           },
         ],
@@ -1420,8 +1419,86 @@ describe("subagents in the task list", () => {
     expect(within(el).queryByText("rg --files")).toBeNull();
     expect(line.getAttribute("title")).toContain("rg --files");
     expect(within(el).getByText("1m")).toBeTruthy();
-    // A finished subagent keeps the same tick a finished task shows.
-    expect(within(rowOf("Explore") as HTMLElement).getByLabelText("Done")).toBeTruthy();
+  });
+
+  it("keeps a finished subagent only as the parent of one still working", () => {
+    // c1 ended, but c2, which it started, works: both rows stay so c2 keeps its indent.
+    withSubagents();
+    setup();
+    const el = rowOf("Explore") as HTMLElement;
+    expect(within(el).getByLabelText("Done")).toBeTruthy();
+    expect(rowOf("Search")).toBeTruthy();
+  });
+
+  it("lists only the subagents still working, a finished one without children gone", () => {
+    const finished = (id: string, status: AgentSubagentSummary["status"]) =>
+      subagent(id, { title: `Sub ${id}`, status, endedMs: 2 });
+    useAgents.setState({
+      tasks: new Map([
+        [
+          "one",
+          {
+            ...task("one"),
+            title: "Parent task",
+            subagents: [
+              finished("done", "done"),
+              finished("stopped", "cancelled"),
+              finished("failed", "failed"),
+              subagent("waiting", { title: "Needs me", status: "needsInput", endedMs: null }),
+            ],
+          },
+        ],
+      ]),
+    });
+    setup();
+    // The one waiting for an answer is the only row; the finished ones are not tasks of their own.
+    expect(within(tree()).queryAllByText(/^Sub /)).toEqual([]);
+    expect(within(rowOf("Needs me") as HTMLElement).getByLabelText("Needs input")).toBeTruthy();
+    expect(rowOf("Parent task")).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("drops the rows of a task whose subagents all ended", () => {
+    useAgents.setState({
+      tasks: new Map([
+        [
+          "one",
+          {
+            ...task("one"),
+            title: "Parent task",
+            subagents: [subagent("c1", { title: "Explore" })],
+          },
+        ],
+      ]),
+    });
+    setup();
+    expect(screen.queryByText("Explore")).toBeNull();
+    // Nothing to open: the task row draws no chevron.
+    expect(rowOf("Parent task").querySelector("[data-tree-toggle] svg")).toBeNull();
+  });
+
+  it("keeps a working subagent of a parent it no longer has at the top level", () => {
+    useAgents.setState({
+      tasks: new Map([
+        [
+          "one",
+          {
+            ...task("one"),
+            title: "Parent task",
+            subagents: [
+              subagent("c2", {
+                title: "Search",
+                parent: "gone",
+                status: "running",
+                endedMs: null,
+                cancellable: true,
+              }),
+            ],
+          },
+        ],
+      ]),
+    });
+    setup();
+    expect(rowOf("Search")).toBeTruthy();
   });
 
   it("offers a subagent only opening, stopping and copying it", () => {

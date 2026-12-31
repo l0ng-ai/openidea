@@ -386,6 +386,8 @@ it("opens a subagent in place when conversations are docked", () => {
   expect(useAgents.getState()).toMatchObject({ docked: "t1", dockedSubagent: "c1", homeOpen: false });
   expect(backend.show).toHaveBeenCalled();
   expect(backend.openInput).not.toHaveBeenCalled();
+});
+
 async function seed(t: AgentTask, n = 1) {
   backend.tasks = [t];
   await connect();
