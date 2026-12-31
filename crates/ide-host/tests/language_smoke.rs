@@ -1938,6 +1938,31 @@ async fn typescript_restart() {
     restart_recovers("typescript", TYPESCRIPT, "vtsls", "typescript_restart").await;
 }
 
+/// A symbol search starts the server the idle timer stopped, with a project loaded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs vtsls"]
+async fn typescript_idle_stop() {
+    let smoke = Smoke::open("typescript", "ts-app", &[], Duration::from_secs(120)).await.named("typescript_idle_stop");
+    let (doc, _) = smoke.doc("src/index.ts").await;
+    let lsp = smoke.host.project(WINDOW).unwrap().lsp.clone();
+    let found = async || {
+        let symbols = lsp.workspace_symbols("formatMoney", Default::default()).await.map_err(|e| e.to_string())?;
+        let names: Vec<_> = symbols.iter().map(|s| s.name.as_str()).collect();
+        names.iter().any(|name| name.starts_with("formatMoney")).then_some(()).ok_or(format!("only {names:?}"))
+    };
+    smoke.retry("symbols", smoke.warm_up, &found).await;
+    lsp.did_close(doc);
+    lsp.stop_idle_servers(Duration::ZERO).await;
+    let running =
+        || lsp.servers().iter().any(|s| s.name == "vtsls" && s.status == ide_core::event::ServerStatus::Ready);
+    assert!(!running());
+    let started = Instant::now();
+    found().await.unwrap_or_else(|e| smoke.fail("symbols after the stop", e));
+    eprintln!("symbols again in {:?}", started.elapsed());
+    assert!(running());
+    smoke.shutdown().await;
+}
+
 /// Renaming a property breaks an assignment from a type that keeps the old name; the error that was
 /// there before is not reported.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

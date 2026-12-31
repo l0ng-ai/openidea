@@ -1462,6 +1462,9 @@ pub struct GeneralSettings {
     /// Hibernate background project tabs that have not been focused for `hibernate_inactive_tabs_minutes`.
     pub hibernate_inactive_tabs: bool,
     pub hibernate_inactive_tabs_minutes: u32,
+    /// Stop the language servers of web projects that had no open file for `stop_idle_language_servers_minutes`.
+    pub stop_idle_language_servers: bool,
+    pub stop_idle_language_servers_minutes: u32,
     pub date_format: DateFormatSettings,
     /// File › Power Save Mode: no automatic popups (completion, parameter info,
     /// quick documentation) or background highlighting (usages, code vision).
@@ -1504,6 +1507,8 @@ impl Default for GeneralSettings {
             idle_seconds: 15,
             hibernate_inactive_tabs: false,
             hibernate_inactive_tabs_minutes: 30,
+            stop_idle_language_servers: true,
+            stop_idle_language_servers_minutes: 30,
             date_format: DateFormatSettings::default(),
             power_save_mode: false,
             project_name: String::new(),
