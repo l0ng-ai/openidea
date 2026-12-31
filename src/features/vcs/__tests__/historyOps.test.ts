@@ -97,7 +97,9 @@ describe("Git Log commit actions", () => {
       "-",
       "vcs.log.openInBrowser",
     ]);
-    expect(items.every((i) => !("arg" in i) || i.arg === c)).toBe(true);
+    const deploy = items.find((i) => "action" in i && i.action === "deployment.deployCommit");
+    expect(deploy).toMatchObject({ arg: { id: c.id } });
+    expect(items.every((i) => !("arg" in i) || i === deploy || i.arg === c)).toBe(true);
     // Only these rows carry an icon; the others are explicitly drawn without one.
     const icons = Object.fromEntries(
       items.flatMap((i) => (i.kind === "action" && i.icon !== undefined ? [[i.action, i.icon]] : [])),
