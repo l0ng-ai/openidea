@@ -317,12 +317,21 @@ describe("Git Log commit actions", () => {
   it("validates tag names like git check-ref-format", () => {
     expect(validateTagName("v1.0")).toBeNull();
     expect(validateTagName("release/2024.1")).toBeNull();
+    expect(validateTagName("release.locked/v2")).toBeNull();
+    expect(validateTagName("release/v.1")).toBeNull();
     expect(validateTagName("")).toMatch(/empty/);
     expect(validateTagName("bad name")).toMatch(/Invalid/);
     expect(validateTagName("a..b")).toMatch(/Invalid/);
     expect(validateTagName("-x")).toMatch(/Invalid/);
     expect(validateTagName("v1", ["v1"])).toMatch(/already exists/);
   });
+
+  it.each(["/release", "release/", "a//b", ".hidden", "release/.hidden", "release.lock/v1", "v1.lock"])(
+    "rejects invalid tag path components in %s",
+    (name) => {
+      expect(validateTagName(name)).toBe("Invalid tag name");
+    },
+  );
 
   it("suggests patch file names from the change list or commit", () => {
     expect(suggestedPatchName({ kind: "changes", files: [] }, "Changes")).toBe("Changes.patch");
