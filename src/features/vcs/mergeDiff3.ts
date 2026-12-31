@@ -188,6 +188,40 @@ export interface TextChange {
   auto: string | null;
 }
 
+/** Lines aligned by their whitespace keys can still carry edits to be applied to Result. */
+function withWhitespaceChanges(
+  changes: readonly Cluster[],
+  [left, base, right]: readonly [string[], string[], string[]],
+): Cluster[] {
+  const result: Cluster[] = [];
+  let l = 0;
+  let b = 0;
+  let r = 0;
+  const alignedUntil = (end: number) => {
+    while (b < end) {
+      const fromLeft = l;
+      const fromBase = b;
+      const fromRight = r;
+      const kind = classify(left[l]!, base[b]!, right[r]!, Object.is);
+      do {
+        l++;
+        b++;
+        r++;
+      } while (b < end && classify(left[l]!, base[b]!, right[r]!, Object.is) === kind);
+      if (kind) result.push({ left: [fromLeft, l], base: [fromBase, b], right: [fromRight, r] });
+    }
+  };
+  for (const change of changes) {
+    alignedUntil(change.base[0]);
+    result.push(change);
+    l = change.left[1];
+    b = change.base[1];
+    r = change.right[1];
+  }
+  alignedUntil(base.length);
+  return result;
+}
+
 /** The changes between the versions line by line; `null` when the files are too different to compare. */
 export function mergeChanges(
   left: string,
@@ -212,16 +246,17 @@ export function mergeChanges(
   const at = [offsets(lines[0]), offsets(lines[1]), offsets(lines[2])] as const;
   const slice = (text: string, side: 0 | 1 | 2, [from, to]: Span) => text.slice(at[side][from], at[side][to]);
   const out: TextChange[] = [];
-  for (const c of clusters) {
+  for (const c of ignore === "none" ? clusters : withWhitespaceChanges(clusters, lines)) {
     const l = slice(left, 0, c.left);
     const b = slice(base, 1, c.base);
     const r = slice(right, 2, c.right);
-    const kind = classify(
-      l,
-      b,
-      r,
-      (x, y) => x === y || (ignore !== "none" && splitLines(x).map(key).join("") === splitLines(y).map(key).join("")),
-    );
+    const kind =
+      classify(
+        l,
+        b,
+        r,
+        (x, y) => x === y || (ignore !== "none" && splitLines(x).map(key).join("") === splitLines(y).map(key).join("")),
+      ) ?? classify(l, b, r, Object.is);
     if (!kind) continue;
     out.push({
       baseFrom: at[1][c.base[0]]!,

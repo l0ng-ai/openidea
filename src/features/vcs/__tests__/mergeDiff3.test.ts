@@ -225,6 +225,17 @@ it("compares lines under the merge whitespace policy without rewriting the chose
   const right = "a  b\nunchanged\none  two\n";
   expect(mergeChanges(left, base, right, "trim")?.map((c) => c.kind)).toEqual(["right", "conflict"]);
   expect(mergeChanges(left, base, right, "whitespace")).toMatchObject([
+    { kind: "conflict", left: "a b  \n", right: "a  b\n", baseFrom: 0 },
     { kind: "both", left: "  one two\n", right: "one  two\n", baseFrom: base.indexOf("value") },
   ]);
+});
+
+it.each(["trim", "whitespace"] as const)("rebuilds both sides from aligned and changed lines under %s", (ignore) => {
+  const base = lines("a", "b", "c", "d", "e");
+  const left = lines(" a", " b", "c", "inserted", "d", "e");
+  const right = lines("a", "b", " c", "d", " e");
+  const changes = mergeChanges(left, base, right, ignore)!;
+  expect(changes.map((change) => change.kind)).toEqual(["left", "right", "left", "right"]);
+  expect(rebuild(base, changes, "left")).toBe(left);
+  expect(rebuild(base, changes, "right")).toBe(right);
 });

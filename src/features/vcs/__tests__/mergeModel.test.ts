@@ -1,6 +1,7 @@
 import { history, redo, undo } from "@codemirror/commands";
 import { EditorState, Transaction, type TransactionSpec } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
+import type { MergeIgnore } from "../mergeOptions";
 import { resultMarks } from "../mergeGutters";
 import {
   applyNonConflicting,
@@ -24,8 +25,8 @@ import {
 const lines = (...l: string[]) => l.map((x) => `${x}\n`).join("");
 
 /** A merge editor's model on a plain editor state, with the history the real one has. */
-function merge(left: string, base: string, right: string) {
-  const start = startMerge(left, base, right);
+function merge(left: string, base: string, right: string, ignore: MergeIgnore = "none") {
+  const start = startMerge(left, base, right, ignore);
   let state = EditorState.create({
     doc: start.text,
     extensions: [history(), mergeHistory, mergeField.init(() => start.changes), resultMarks(null)],
@@ -266,6 +267,20 @@ describe("resolving automatically", () => {
 });
 
 describe("applying the non-conflicting changes", () => {
+  it.each(["trim", "whitespace"] as const)("keeps one-sided indentation and spacing under %s", (ignore) => {
+    const m = merge("    value\na\nb\nend", "value\na\nb\nend", "value\nnew\nb\nend  ", ignore);
+    expect(m.changes.map((change) => change.kind)).toEqual(["left", "right", "right"]);
+    m.run(applyNonConflicting(m.view.state, "base"));
+    expect(m.text).toBe("    value\nnew\nb\nend  ");
+    expect(unresolved(m.view.state)).toHaveLength(0);
+  });
+
+  it("preserves internal spacing after an insertion under Ignore Whitespaces", () => {
+    const m = merge("inserted\na\nx y\n", "a\nx y\n", "a\nx  y\n", "whitespace");
+    m.run(applyNonConflicting(m.view.state, "base"));
+    expect(m.text).toBe("inserted\na\nx  y\n");
+  });
+
   it("applies those of the chosen side only", () => {
     const m = merge(left, base, right);
     expect(hasNonConflicting(m.view.state, "left")).toBe(true);
