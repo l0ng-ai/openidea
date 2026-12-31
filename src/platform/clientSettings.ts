@@ -59,6 +59,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "editor.showGutterIcons",
   "editor.general.wheelZoom",
   "editor.general.wheelZoomScope",
+  "editor.general.doubleClickSelection",
   "editor.general.dragAndDrop",
   "editor.general.caretScroll",
   "editor.general.verticalScrollOffset",

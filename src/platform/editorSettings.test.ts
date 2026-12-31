@@ -17,6 +17,14 @@ it("has a stored field for every editor option (checked by `pnpm typecheck`)", (
   expectTypeOf<Unstored<EditorExtras, EditorSettings_Serialize>>().toEqualTypeOf<never>();
 });
 
+it("defaults missing or invalid double-click settings to word selection", () => {
+  expect(validateEditorExtras({}).general.doubleClickSelection).toBe("word");
+  for (const mode of ["lineContent", "entireLine", "word", "unknown", null]) {
+    const prefs = validateEditorExtras({ general: { doubleClickSelection: mode } });
+    expect(prefs.general.doubleClickSelection).toBe(mode === "unknown" || mode === null ? "word" : mode);
+  }
+});
+
 it("reads whole-number code insight limits from 1 to 50 MiB and defaults to 5", () => {
   expect(validateEditorExtras(undefined).maxCodeInsightFileSizeMb).toBe(5);
   for (const value of [1, 10, 50]) {
