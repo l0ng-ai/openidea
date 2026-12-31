@@ -99,7 +99,7 @@ pub struct SyncOptions {
     pub profiles: Vec<String>,
     /// Extra environment (`JAVA_HOME`).
     pub env: BTreeMap<String, String>,
-    /// 与模型加载时一致的 Maven 运行时 JDK 完整版本。
+    /// Full version of the JDK running Maven, as used when loading the model.
     pub jdk_version: Option<String>,
     /// Maven launcher replacing the project's `mvnw` / `mvn` (Settings › Maven home).
     pub maven_command: Option<String>,

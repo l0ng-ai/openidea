@@ -16,7 +16,7 @@ pub struct ProfileActivation {
     pub profiles: Vec<String>,
     /// `-P` entries chosen in the Maven tool window.
     pub choices: Vec<String>,
-    /// Maven 运行时的完整 java.version，保留补丁号以判断激活范围。
+    /// Full `java.version` of the JVM running Maven, including the patch level for JDK ranges.
     pub jdk: Option<String>,
 }
 
@@ -35,7 +35,7 @@ impl ProfileActivation {
         Self { profiles, choices: choices.to_vec(), jdk }
     }
 
-    /// JVM 规范版本和类文件版本只取主版本，JDK 激活条件仍使用完整版本。
+    /// JDK major version used to derive the defaults for `java.specification.version` and `java.class.version`.
     fn jdk_major(&self) -> Option<u32> {
         super::java_version(self.jdk.as_deref()?.split(['-', '+', '_']).next()?)
     }

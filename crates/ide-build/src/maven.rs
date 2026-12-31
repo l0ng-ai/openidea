@@ -2122,11 +2122,11 @@ pub(crate) fn load_with_repo(root: &Path, local_repo: Option<PathBuf>) -> MavenM
     load_with(root, local_repo, &[])
 }
 
-/// Maven 对普通条件按完整版本前缀匹配，对范围按前三个数字段比较。
+/// Maven matches prefixes against the full JDK version and compares the first three numeric components for ranges.
 fn jdk_matches(spec: &str, jdk_version: Option<&str>) -> bool {
     let Some(jdk) = jdk_version else { return false };
     let spec = spec.trim();
-    // Maven 的否定条件仅对版本前缀取反，不把后续文本解析成区间。
+    // After `!`, Maven treats even a range expression as a literal prefix.
     if let Some(prefix) = spec.strip_prefix('!') {
         return !jdk.starts_with(prefix);
     }
@@ -3671,7 +3671,7 @@ pub struct PomNavigationOptions {
     pub local_repo: Option<PathBuf>,
     /// `-P` choices that decide which profile's management and properties apply.
     pub profiles: Vec<String>,
-    /// 用于判断 `<activation><jdk>` 的 Maven 运行时完整版本。
+    /// Full version of the JDK running Maven, used to evaluate `<activation><jdk>`.
     pub jdk_version: Option<String>,
 }
 

@@ -281,7 +281,7 @@ pub(super) fn maven_jdk_version(root: &Path, settings: &Settings) -> Option<Stri
         }
     }
 
-    // 旧 JDK 可能只有 rt.jar 中的规范版本。
+    // Older JDKs may expose only the specification version in `rt.jar`.
     Some(if jdk.major <= 8 { format!("1.{}", jdk.major) } else { jdk.major.to_string() })
 }
 
