@@ -406,7 +406,10 @@ describe("SQL statements of rows (#6143)", () => {
   });
 });
 
-/** Expected texts are worked out from IDEA's bundled extractor scripts and its predefined delimited formats. */
+/**
+ * Expected texts are worked out from IDEA's bundled extractor scripts and its predefined delimited formats,
+ * but for the line break that Python-DataFrame escapes here.
+ */
 describe("IDEA's extractors", () => {
   const orders: ExportData = {
     columns: [
@@ -485,8 +488,8 @@ describe("IDEA's extractors", () => {
       [
         "import pandas as pd",
         "",
-        "data = {'id': [1, 2, 3, 4, 5, 6, 7], 'note': [None, 'it\\'s new', 'C:\\\\new \"hi\"', 'a|b;c', 'line one",
-        "line two', 'Größe 東京', ''], " +
+        "data = {'id': [1, 2, 3, 4, 5, 6, 7], " +
+          "'note': [None, 'it\\'s new', 'C:\\\\new \"hi\"', 'a|b;c', 'line one\\nline two', 'Größe 東京', ''], " +
           "'total': [19.90, 5, 0.50, 100, 7.25, 12, None], " +
           "'paid': [True, False, True, False, None, False, True]}",
         "df = pd.DataFrame(data)",
@@ -648,5 +651,81 @@ describe("IDEA's extractors", () => {
       driver: "sqlServer",
     };
     expect(exportData("sqlMultirow", d)).toBe("INSERT INTO customers (name, paid)\nVALUES  (N'O''Hara', 'true');");
+  });
+});
+
+describe("every column and record of a result is written", () => {
+  /** A join's result: two columns with the given names. */
+  const joined = (first: string, second: string, driver: DbDriver = "sqlite"): ExportData => ({
+    columns: [
+      { name: first, type: "TEXT" },
+      { name: second, type: "TEXT" },
+    ],
+    rows: [["left", "right"]],
+    table: "customers",
+    driver,
+  });
+  const texts = (...cells: string[]): ExportData => ({ ...data("", "TEXT"), rows: cells.map((cell) => [cell]) });
+
+  it.each(["sql", "sqlMultirow"] as const)("%s refuses two columns that are one to the database", (format) => {
+    const reason = (name: string) =>
+      `More than one column is named '${name}', and an INSERT sets a column only once. ` +
+      "Rename them in the query with AS.";
+    expect(() => exportData(format, joined("name", "name"))).toThrow(reason("name"));
+    expect(() => exportData(format, joined("name", "Name"))).toThrow(reason("Name"));
+  });
+
+  it("writes an INSERT for names PostgreSQL tells apart by case", () => {
+    const cased = joined("name", "Name", "postgres");
+    expect(exportData("sql", cased)).toBe(`INSERT INTO customers (name, "Name") VALUES ('left', 'right');`);
+    expect(exportData("sqlMultirow", cased)).toBe(`INSERT INTO customers (name, "Name")\nVALUES  ('left', 'right');`);
+  });
+
+  it("writes Python-DataFrame as rows when a column name repeats", () => {
+    expect(exportData("python", joined("name", "name"))).toBe(
+      [
+        "import pandas as pd",
+        "",
+        "data = [['left', 'right']]",
+        "df = pd.DataFrame(data, columns=['name', 'name'])",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("escapes line breaks in Python-DataFrame", () => {
+    const d = { ...texts("one\ntwo", "one\r\ntwo"), columns: [{ name: "first\nlast", type: "TEXT" }] };
+    expect(exportData("python", d)).toBe(
+      [
+        "import pandas as pd",
+        "",
+        "data = {'first\\nlast': ['one\\ntwo', 'one\\r\\ntwo']}",
+        "df = pd.DataFrame(data)",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("escapes an XML value that would add a record or break the document", () => {
+    const rowsOf = (...cells: string[]) => {
+      const doc = new DOMParser().parseFromString(exportData("xml", texts(...cells)), "application/xml");
+      return [...doc.querySelectorAll("data > row")].map((row) => row.firstElementChild!.innerHTML);
+    };
+    expect(rowsOf("</value></row><row><value/> <value>")).toEqual([
+      "&lt;/value&gt;&lt;/row&gt;&lt;row&gt;&lt;value/&gt; &lt;value&gt;",
+    ]);
+    expect(rowsOf("<a></b>", "<b>x</b>")).toEqual(["&lt;a&gt;&lt;/b&gt;", "<b>x</b>"]);
+  });
+
+  it("gives a Pretty value that is only a line break a line of its own", () => {
+    const breaks = texts("a", "\n", "b");
+    expect(exportData("pretty", breaks)).toBe(
+      ["+-----+", "|value|", "+-----+", "|a    |", "|     |", "|b    |", "+-----+", ""].join("\n"),
+    );
+    // Transposed, the record is a column's name and its values.
+    const unnamed = { ...texts("\n"), columns: [{ name: "\n", type: "TEXT" }] };
+    expect(exportData("pretty", unnamed, { columnHeader: true, rowHeader: false, transpose: true })).toBe(
+      ["+++", "|||", "+++", ""].join("\n"),
+    );
   });
 });

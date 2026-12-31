@@ -105,6 +105,12 @@ export function identifierKey(name: string, driver: SqlDriver): string {
   return driver === "duckdb" ? name.replace(/[A-Z]/g, (letter) => letter.toLowerCase()) : name.toLowerCase();
 }
 
+/** The same for two names of one column. These databases tell quoted names that differ only in case apart. */
+export function columnKey(name: string, driver: SqlDriver): string {
+  const exact = driver === "postgres" || driver === "oracle" || driver === "sqlServer" || driver === "snowflake";
+  return exact ? name : identifierKey(name, driver);
+}
+
 export const nameMatcher = (driver: SqlDriver) => (a: string | null | undefined, b: string | null | undefined) =>
   !!a && !!b && identifierKey(a, driver) === identifierKey(b, driver);
 

@@ -29,6 +29,8 @@ export function isNumericColumn(type: string, sample: readonly Cell[]): boolean 
 }
 
 const quoted = (text: string) => `"${text.replace(/"/g, '""')}"`;
+/** Unquoted, a reader ends the field at the separator, the record at a CR or LF, and drops a leading U+FEFF. */
+const needsQuotes = (text: string, separator: string) => text.includes(separator) || /^\uFEFF|["\r\n]/.test(text);
 
 /** Tab-separated values (Excel / IDEA "Copy"): NULL is empty, tabs / newlines become spaces. */
 export function toTsv(header: readonly string[] | null, rows: ReadonlyArray<readonly Cell[]>): string {
@@ -56,7 +58,7 @@ export function toOneRow(rows: ReadonlyArray<readonly Cell[]>, literal: (v: Cell
 export function toCsv(header: readonly string[] | null, rows: ReadonlyArray<readonly Cell[]>): string {
   const field = (v: Cell) => {
     const s = v ?? "";
-    return /^\uFEFF|[",\t\r\n]/.test(s) ? quoted(s) : s;
+    return needsQuotes(s, ",") || s.includes("\t") ? quoted(s) : s;
   };
   const record = (row: readonly Cell[]) => (row.length === 1 && !row[0] ? '""' : row.map(field).join(","));
   const lines = rows.map(record);
@@ -66,7 +68,8 @@ export function toCsv(header: readonly string[] | null, rows: ReadonlyArray<read
 
 /**
  * IDEA's Pipe- and Semicolon-separated: a field that holds the separator, a line feed or a quote is quoted,
- * and so is an empty text, unlike NULL. A line feed ends every record, the last one too.
+ * and so is an empty text, unlike NULL. A line feed ends every record, the last one too. Unlike IDEA, it also
+ * quotes a carriage return and a leading U+FEFF, which would not read back as written.
  */
 export function toSeparated(
   separator: string,
@@ -75,7 +78,7 @@ export function toSeparated(
 ): string {
   const field = (v: Cell) => {
     if (v === null) return "";
-    return !v || v.includes(separator) || /["\n]/.test(v) ? quoted(v) : v;
+    return !v || needsQuotes(v, separator) ? quoted(v) : v;
   };
   return [...(header ? [header] : []), ...rows].map((r) => `${r.map(field).join(separator)}\n`).join("");
 }

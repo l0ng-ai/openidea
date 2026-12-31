@@ -61,7 +61,7 @@ import {
 } from "./resultEditing";
 import { ALL_ROWS, formatElapsed, pageWindow, supportsAllRows } from "./resultView";
 import { resultTabMenu } from "./resultTabActions";
-import { nameMatcher } from "./sql/dialect";
+import { columnKey } from "./sql/dialect";
 import {
   OUTPUT_TAB,
   activeResultFor,
@@ -356,10 +356,8 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   };
   const resultNames = useMemo(() => r?.columns.map((c) => c.name) ?? [], [r]);
   const eq = useMemo(
-    () =>
-      driver === "postgres" || driver === "oracle" || driver === "sqlServer" || driver === "snowflake"
-        ? (a: string | null | undefined, b: string | null | undefined) => !!a && a === b
-        : nameMatcher(driver),
+    () => (a: string | null | undefined, b: string | null | undefined) =>
+      !!a && !!b && columnKey(a, driver) === columnKey(b, driver),
     [driver],
   );
   const sources = useMemo(

@@ -2297,6 +2297,45 @@ describe("the data view's context menu (DataGrip)", () => {
     provideNotificationService(previousNotifications);
   });
 
+  it("keeps the clipboard and says why when two columns to copy as an INSERT share a name", async () => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const previousNotifications = notifications();
+    const notify = vi.fn();
+    provideNotificationService({ notify });
+    const joined = [
+      { name: "name", type: "text" },
+      { name: "name", type: "text" },
+    ];
+    render(
+      <DataView
+        columns={joined}
+        rowCount={2}
+        value={value}
+        panel={null}
+        onPanelChange={() => {}}
+        extractor={{
+          value: "sql",
+          onChange: () => {},
+          table: () => ({ columns: joined, rows: data, table: "cities", driver: "sqlite" }),
+        }}
+      />,
+    );
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "a", ctrlKey: true });
+    await act(async () => fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true }));
+    expect(notify.mock.calls).toEqual([
+      [
+        {
+          level: "error",
+          title: "Cannot export data",
+          body: "More than one column is named 'name', and an INSERT sets a column only once. Rename them in the query with AS.",
+        },
+      ],
+    ]);
+    expect(writeText).not.toHaveBeenCalled();
+    provideNotificationService(previousNotifications);
+  });
+
   it("keeps non-SQL extractors working from the context menu Copy item", async () => {
     const writeText = vi.fn((_text: string) => Promise.resolve());
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });

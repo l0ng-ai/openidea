@@ -16,6 +16,7 @@ import {
   DEFAULT_EXPORT_OPTIONS,
   EXPORT_FORMATS,
   exportData,
+  exportFailure,
   exportOptions,
   exportOrReport,
   type ExportData,
@@ -104,7 +105,11 @@ export function ExportDialog({
       ...data,
       rows: data.rows.slice(0, PREVIEW_ROWS).map((row) => row.map((v) => (v === null ? null : cellPreview(v)))),
     };
-    return format === "xlsx" ? sheetOf(shown, effective) : exportData(format, shown, effective);
+    try {
+      return format === "xlsx" ? sheetOf(shown, effective) : exportData(format, shown, effective);
+    } catch (e) {
+      return { failure: exportFailure(e) };
+    }
   }, [format, data, effective]);
   const count = data.rows.length - PREVIEW_ROWS;
   const set = (k: keyof ExportOptions) => (v: boolean) => setOptions((o) => ({ ...o, [k]: v }));
@@ -219,6 +224,10 @@ export function ExportDialog({
               sql={!!entry.sql}
               text={preview + (count > 0 ? `\n… ${count} more rows` : "")}
             />
+          ) : "failure" in preview ? (
+            <pre className={styles.error} aria-label={tx("Export preview")}>
+              {preview.failure}
+            </pre>
           ) : (
             <>
               <SheetPreview className={styles.exportPreviewText} aria-label={tx("Export preview")} sheet={preview} />

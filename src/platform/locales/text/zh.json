@@ -4885,6 +4885,7 @@
   "Cell {cell} is too long for Excel, which allows {limit} characters in a cell": "单元格 {cell} 的内容过长：Excel 的单元格最多容纳 {limit} 个字符",
   "An Excel sheet holds at most {limit} rows": "Excel 工作表最多容纳 {limit} 行",
   "An Excel sheet holds at most {limit} columns": "Excel 工作表最多容纳 {limit} 列",
+  "More than one column is named '{name}', and an INSERT sets a column only once. Rename them in the query with AS.": "有多个列名为“{name}”，而 INSERT 语句只能给每一列赋值一次。请在查询中用 AS 重命名。",
   "Export schema without data": "仅导出结构，不含数据",
   "Export to File": "导出到文件",
   "Export to Image…": "导出为图片…",

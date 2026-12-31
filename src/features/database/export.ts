@@ -4,6 +4,7 @@
  * Values arrive as text; numeric columns are written unquoted where the format
  * distinguishes them.
  */
+import { tx } from "@/platform/i18n";
 import type { DbCompletion, DbDriver } from "@/platform/ipc";
 import { jsonNumber } from "@/platform/losslessJson";
 import { notifications } from "@/workbench/contributions";
@@ -11,6 +12,7 @@ import { cellFormat, isBooleanType } from "./cellEditors";
 import { isNumericColumn, toCsv, toOneRow, toSeparated, toTsv, type Cell } from "./model";
 import { analyze } from "./sql/analyze";
 import { quoteIdent } from "./sql/complete";
+import { columnKey } from "./sql/dialect";
 import { lex } from "./sql/lexer";
 import { findTable } from "./sql/resolve";
 import { literalKind, sqlLiteral } from "./sqlLiteral";
@@ -75,6 +77,9 @@ export function exportOptions({ options = {} }: FormatEntry, chosen: Partial<Exp
   return { ...DEFAULT_EXPORT_OPTIONS, ...options, ...Object.fromEntries(applied) };
 }
 
+/** Why an export failed, for the notification and in place of the preview. */
+export const exportFailure = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
 /** Runs an export or a copy. One that fails says so, such as a text longer than the engine can hold. */
 export async function exportOrReport(run: () => unknown): Promise<void> {
   try {
@@ -83,7 +88,7 @@ export async function exportOrReport(run: () => unknown): Promise<void> {
     notifications().notify({
       level: "error",
       title: "Cannot export data",
-      body: e instanceof Error ? e.message : String(e),
+      body: exportFailure(e),
     });
   }
 }
@@ -154,6 +159,12 @@ function laidOut(d: ExportData, o: ExportOptions): { head: string[] | null; rows
   return { head: null, rows: head.map((h, c) => [...(o.columnHeader ? [h] : []), ...rows.map((r) => r[c] ?? null)]) };
 }
 
+/** The first name that an earlier one repeats; two names are one when `key` gives the same for both. */
+function repeatedName(names: readonly string[], key = (name: string) => name): string | undefined {
+  const keys = names.map(key);
+  return names.find((_, i) => keys.indexOf(keys[i]!) < i);
+}
+
 /** A cell as JSON: numeric columns keep their exact digits, everything else is a string. */
 function jsonCell(v: Cell, numeric: boolean): string {
   if (v === null) return "null";
@@ -195,7 +206,8 @@ function prettyTable(names: readonly string[], rows: ReadonlyArray<readonly Cell
     texts.reduce((n, t) => Math.max(n, t.length), 0);
   const widths = (records[0] ?? []).map((_, i) => longest(records.flatMap((cells) => cells[i]!)));
   const texts = records.map((cells) => {
-    const height = longest(cells);
+    // A value that is only a line break has no lines, but its record is still one.
+    const height = Math.max(1, longest(cells));
     const line = (_: unknown, n: number) =>
       `|${cells.map((lines, i) => `${(lines[n] ?? "").padEnd(widths[i]!)}|`).join("")}\n`;
     return Array.from({ length: height }, line).join("");
@@ -212,25 +224,38 @@ function prettyTable(names: readonly string[], rows: ReadonlyArray<readonly Cell
 /** A number as Python reads it: a leading zero makes `02134` a syntax error there. */
 const PYTHON_NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?(e[+-]?\d+)?$/i;
 
-/** IDEA's Python-DataFrame. It escapes only backslashes and single quotes, so a line break stays one. */
+/**
+ * IDEA's Python-DataFrame, but for two things that lose data there. Line breaks are escaped, as Python ends a
+ * text at one. When a column name repeats, the data is a list of rows, as a dictionary keeps one column per name.
+ */
 function pythonDataFrame(d: ExportData, numeric: readonly boolean[]): string {
-  const text = (s: string) => `'${s.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
-  const rows = shownRows(d);
-  const columns = d.columns.map((c, i) => {
-    const boolean = isBooleanType(c.type, d.driver);
-    const literal = (v: Cell) => {
-      if (v === null) return "None";
-      if (boolean && (v === "true" || v === "false")) return v === "true" ? "True" : "False";
-      return (boolean || numeric[i]) && PYTHON_NUMBER.test(v) ? v : text(v);
-    };
-    return `${text(c.name)}: [${rows.map((r) => literal(r[i] ?? null)).join(", ")}]`;
-  });
-  return `import pandas as pd\n\ndata = {${columns.join(", ")}}\ndf = pd.DataFrame(data)\n`;
+  const text = (s: string) => {
+    const escaped = s.replaceAll("\\", "\\\\").replaceAll("'", "\\'").replaceAll("\n", "\\n").replaceAll("\r", "\\r");
+    return `'${escaped}'`;
+  };
+  const list = (items: readonly string[]) => `[${items.join(", ")}]`;
+  const booleans = d.columns.map((c) => isBooleanType(c.type, d.driver));
+  const literal = (v: Cell, col: number) => {
+    if (v === null) return "None";
+    if (booleans[col] && (v === "true" || v === "false")) return v === "true" ? "True" : "False";
+    return (booleans[col] || numeric[col]) && PYTHON_NUMBER.test(v) ? v : text(v);
+  };
+  const names = d.columns.map((c) => text(c.name));
+  const rows = shownRows(d).map((r) => names.map((_, col) => literal(r[col] ?? null, col)));
+  const script = (data: string, options = "") =>
+    `import pandas as pd\n\ndata = ${data}\ndf = pd.DataFrame(data${options})\n`;
+  if (repeatedName(names) !== undefined) return script(list(rows.map((r) => list(r))), `, columns=${list(names)}`);
+  const columns = names.map((name, col) => `${name}: ${list(rows.map((r) => r[col]!))}`);
+  return script(`{${columns.join(", ")}}`);
 }
 
+/** Whether a value parses as the content of an element, so that it cannot end that element or break the document. */
+const isXmlContent = (text: string) =>
+  !new DOMParser().parseFromString(`<value>${text}</value>`, "application/xml").querySelector("parsererror");
+
 /**
- * IDEA's XML: NULL is the text `null`, and a value that is XML already goes in as it is. Transposed, an
- * element per column holds its value of every row.
+ * IDEA's XML: NULL is the text `null`, and a value that is well-formed XML already goes in as it is (IDEA does
+ * not check that it is). Transposed, an element per column holds its value of every row.
  */
 function xmlDocument(names: readonly string[], rows: ReadonlyArray<readonly Cell[]>, transpose: boolean): string {
   const tags = names.map((name) => {
@@ -238,7 +263,7 @@ function xmlDocument(names: readonly string[], rows: ReadonlyArray<readonly Cell
     return /^[a-z]/i.test(tag) ? tag : `_${tag}`;
   });
   const content = (v: string) =>
-    v.startsWith("<") && v.endsWith(">") && (v.includes("</") || v.includes("/>"))
+    v.startsWith("<") && v.endsWith(">") && (v.includes("</") || v.includes("/>")) && isXmlContent(v)
       ? v
       : escapeTags(v).replaceAll("'", "&#39;").replaceAll('"', "&quot;");
   const element = (tag: string, children: readonly string[], values: readonly Cell[]) => [
@@ -378,11 +403,26 @@ export function selectionWhere(d: ExportData, rows: readonly number[], cols: rea
 }
 
 /**
+ * An INSERT up to its values. A result with a column name that repeats has none: SQLite accepts such a
+ * statement and stores only one of the two values.
+ */
+function insertInto(d: ExportData): string {
+  const names = d.columns.map((c) => c.name);
+  const name = repeatedName(names, (n) => columnKey(n, d.driver));
+  if (name !== undefined)
+    throw new Error(
+      tx`More than one column is named '${name}', and an INSERT sets a column only once. Rename them in the query with AS.`,
+    );
+  const ident = (n: string) => quoteIdent(n, d.driver);
+  return `INSERT INTO ${d.target ?? ident(d.table)} (${names.map(ident).join(", ")})`;
+}
+
+/**
  * IDEA's SQL-Insert-Multirow: one INSERT with a tuple per row. Unlike SQL Inserts, booleans are words
  * (SQL Server has none, so its `bit` stays quoted) and every other SQL Server text is Unicode.
  */
 function multirowInsert(d: ExportData, numeric: readonly boolean[]): string {
-  const ident = (name: string) => quoteIdent(name, d.driver);
+  const insert = insertInto(d);
   const booleans = d.columns.map((c) => isBooleanType(c.type, d.driver));
   const literal = literals(
     d,
@@ -395,9 +435,7 @@ function multirowInsert(d: ExportData, numeric: readonly boolean[]): string {
     return sqlServer && text.startsWith("'") ? `N${text}` : text;
   };
   const tuples = shownRows(d).map((r) => `(${r.map(cell).join(", ")})`);
-  if (!tuples.length) return ";";
-  const names = d.columns.map((c) => ident(c.name)).join(", ");
-  return `INSERT INTO ${d.target ?? ident(d.table)} (${names})\nVALUES  ${tuples.join(",\n        ")};`;
+  return tuples.length ? `${insert}\nVALUES  ${tuples.join(",\n        ")};` : ";";
 }
 
 /**
@@ -406,14 +444,13 @@ function multirowInsert(d: ExportData, numeric: readonly boolean[]): string {
  * column, which the text says first.
  */
 function sqlStatements(format: ExportFormat, d: ExportData, numeric: readonly boolean[]): string {
-  const ident = (name: string) => quoteIdent(name, d.driver);
-  const names = d.columns.map((c) => ident(c.name));
   const literal = literals(d, numeric);
-  const table = d.target ?? ident(d.table);
-  if (format === "sql")
-    return d.rows
-      .map((r) => `INSERT INTO ${table} (${names.join(", ")}) VALUES (${r.map(literal).join(", ")});`)
-      .join("\n");
+  if (format === "sql") {
+    const insert = insertInto(d);
+    return d.rows.map((r) => `${insert} VALUES (${r.map(literal).join(", ")});`).join("\n");
+  }
+  const names = d.columns.map((c) => quoteIdent(c.name, d.driver));
+  const table = d.target ?? quoteIdent(d.table, d.driver);
   const keys = d.columns.flatMap((c, i) => (c.primaryKey ? [i] : []));
   const match = keys.length ? keys : names.map((_, i) => i);
   const where = (r: readonly Cell[]) =>
