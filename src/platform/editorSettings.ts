@@ -195,7 +195,6 @@ export const EDITOR_EXTRA_DEFAULTS = {
   general: {
     wheelZoom: false,
     wheelZoomScope: "active" as "active" | "all",
-    doubleClickSelection: "word" as "word" | "lineContent" | "entireLine",
     markdownImageFolder: "assets",
     markdownImageNamePattern: "image-{timestamp}",
     dragAndDrop: true,
@@ -490,8 +489,6 @@ export function validateEditorExtras(raw: unknown): EditorExtras {
     out.maxCodeInsightFileSizeMb = EDITOR_EXTRA_DEFAULTS.maxCodeInsightFileSizeMb;
   }
   if (!["active", "all"].includes(out.general.wheelZoomScope)) out.general.wheelZoomScope = "active";
-  if (!["word", "lineContent", "entireLine"].includes(out.general.doubleClickSelection))
-    out.general.doubleClickSelection = "word";
   out.general.verticalScrollOffset = Math.min(
     MAX_VERTICAL_SCROLL_OFFSET,
     Math.max(0, Math.round(out.general.verticalScrollOffset)),

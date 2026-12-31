@@ -12903,8 +12903,6 @@ export type EditorGeneralSettings = {
 	wheelZoom?: boolean,
 	/**  Scope of ⌘ + mouse wheel font zoom: `active` editor | `all` editors. */
 	wheelZoomScope?: string,
-	/**  Plain double-click selection: `word`, `lineContent`, or `entireLine`. */
-	doubleClickSelection?: string,
 	markdownImageFolder?: string,
 	markdownImageNamePattern?: string,
 	/**  Drag-and-drop of selected text inside the editor. */

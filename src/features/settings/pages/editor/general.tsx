@@ -165,16 +165,6 @@ const GENERAL = editorPage({
             },
           ],
         },
-        {
-          t: "select",
-          key: `${P}.general.doubleClickSelection`,
-          label: "Double-click at line end",
-          options: [
-            { value: "word", label: "Default" },
-            { value: "lineContent", label: "Line content" },
-            { value: "entireLine", label: "Entire line" },
-          ],
-        },
         { t: "check", key: `${P}.general.dragAndDrop`, label: "Enable drag-and-drop functionality in editor" },
       ],
     },

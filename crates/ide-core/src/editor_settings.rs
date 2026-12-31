@@ -14,9 +14,6 @@ pub struct EditorGeneralSettings {
     pub wheel_zoom: bool,
     /// Scope of ⌘ + mouse wheel font zoom: `active` editor | `all` editors.
     pub wheel_zoom_scope: String,
-    /// Plain double-click selection: `word`, `lineContent`, or `entireLine`.
-    // Line modes apply only beyond the last nonblank character.
-    pub double_click_selection: String,
     pub markdown_image_folder: String,
     pub markdown_image_name_pattern: String,
     /// Drag-and-drop of selected text inside the editor.
@@ -52,7 +49,6 @@ impl Default for EditorGeneralSettings {
         Self {
             wheel_zoom: false,
             wheel_zoom_scope: "active".into(),
-            double_click_selection: "word".into(),
             markdown_image_folder: "assets".into(),
             markdown_image_name_pattern: "image-{timestamp}".into(),
             drag_and_drop: true,
@@ -758,22 +754,6 @@ impl Default for EncodingSettings {
             native_to_ascii: false,
             utf8_bom: "never".into(),
             mappings: BTreeMap::new(),
-        }
-    }
-}
-
-#[cfg(test)]
-mod general_settings_tests {
-    use super::EditorGeneralSettings;
-
-    #[test]
-    fn double_click_selection_defaults_to_word_and_round_trips() {
-        let old: EditorGeneralSettings = serde_json::from_str(r#"{"wheelZoom":true}"#).unwrap();
-        assert_eq!(old.double_click_selection, "word");
-        for mode in ["lineContent", "entireLine"] {
-            let settings: EditorGeneralSettings =
-                serde_json::from_value(serde_json::json!({"doubleClickSelection": mode})).unwrap();
-            assert_eq!(serde_json::to_value(settings).unwrap()["doubleClickSelection"], mode);
         }
     }
 }

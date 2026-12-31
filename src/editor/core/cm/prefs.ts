@@ -109,7 +109,6 @@ import { hangingIndentStyle, hangsWrappedLines, LINE_INSET } from "./lineInset";
 import { codeLensPositions } from "./codeLens";
 import { stickyMove } from "./stickySelection";
 import { wheelZoomStep } from "@/platform/wheelZoom";
-import { doubleClickLine } from "./doubleClickLine";
 export {
   gutterIconsOn,
   localAppearanceField,
@@ -1334,8 +1333,6 @@ export function prefsExtension(o: PrefsOptions): Extension[] {
       EditorView.editorAttributes.of({ class: hidden.map((grp) => `cm-openidea-hideGutter-${grp.id}`).join(" ") }),
     );
   if (g.wheelZoom) out.push(wheelZoom);
-  // Handle space beyond a trailing brace before the adjacent-brace selection gesture.
-  if (g.doubleClickSelection !== "word") out.push(Prec.highest(doubleClickLine(g.doubleClickSelection)));
   out.push(g.dragAndDrop ? textDrag : noTextDrag);
   if (g.caretScroll === "center") out.push(centerCaret);
   if (g.verticalScrollOffset) out.push(verticalScrollOffset(g.verticalScrollOffset));

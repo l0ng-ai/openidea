@@ -11,63 +11,6 @@ async function openGeneral(page: Page) {
   return settings;
 }
 
-for (const file of ["App.tsx", "build.gradle.kts"]) {
-  test(`double-click selection changes in an open ${file} editor`, async ({ workbench: page }) => {
-    const editor = await openFromTree(page, file);
-    await editor.locator(".cm-content").click();
-    await page.keyboard.press("Meta+a");
-    const block = '{\n    throw Error("中文");\n}';
-    const lastLineStart = block.length + 1;
-    await page.keyboard.insertText(block + "\nreturn value");
-    const selectAt = async (offset: number, pastEnd = false) => {
-      const point = await page.evaluate(
-        async ({ offset, pastEnd }) => {
-          const path = "/src/editor/core/controller.ts";
-          const { editorController } = await import(/* @vite-ignore */ path);
-          const view = editorController().activeSlot.view;
-          if (pastEnd) {
-            const end = view.coordsAtPos(view.state.doc.lineAt(offset).to, -1);
-            return { x: end.right + 32, y: (end.top + end.bottom) / 2 };
-          }
-          const box = view.coordsForChar(offset);
-          return { x: (box.left + box.right) / 2, y: (box.top + box.bottom) / 2 };
-        },
-        { offset, pastEnd },
-      );
-      await page.mouse.dblclick(point.x, point.y);
-      return page.evaluate(async () => {
-        const path = "/src/editor/core/controller.ts";
-        const { editorController } = await import(/* @vite-ignore */ path);
-        const { state } = editorController().activeSlot.view;
-        const { from, to } = state.selection.main;
-        return state.sliceDoc(from, to);
-      });
-    };
-    const choose = async (mode: string) => {
-      const settings = await openGeneral(page);
-      await settings.getByRole("button", { name: "Double-click at line end" }).click();
-      await page.getByRole("option", { name: mode, exact: true }).click();
-      await settings.getByRole("button", { name: "OK", exact: true }).click();
-    };
-    expect(await selectAt(8)).toBe("throw");
-    await choose("Line content");
-    expect(await selectAt(8)).toBe("throw");
-    expect(await selectAt(8, true)).toBe('throw Error("中文");');
-    expect(await selectAt(0)).toBe(block);
-    expect(await selectAt(0, true)).toBe("{");
-    expect(await selectAt(lastLineStart + 11)).toBe("value");
-    // Add spaces after applying settings, since saving the file can strip them.
-    await page.keyboard.press("ArrowRight");
-    await page.keyboard.insertText("   ");
-    expect(await selectAt(lastLineStart + 13)).toBe("return value");
-    await choose("Entire line");
-    expect(await selectAt(8)).toBe("throw");
-    expect(await selectAt(8, true)).toBe('    throw Error("中文");\n');
-    await choose("Default");
-    expect(await selectAt(8)).toBe("throw");
-  });
-}
-
 test("Editor General fits the soft-wrap pattern field and stacks the scrolling choices", async ({
   workbench: page,
 }) => {
