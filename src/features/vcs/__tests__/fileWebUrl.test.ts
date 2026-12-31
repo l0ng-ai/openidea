@@ -91,6 +91,19 @@ describe("fileWebUrl", () => {
     );
   });
 
+  it("chooses the commit path by hostname alone", () => {
+    expect(commitWebUrl("git@BITBUCKET.ORG:team/repo.git", "abc")).toBe("https://BITBUCKET.ORG/team/repo/commits/abc");
+    expect(commitWebUrl("https://BITBUCKET.ORG:443/team/repo.git", "abc")).toBe(
+      "https://BITBUCKET.ORG:443/team/repo/commits/abc",
+    );
+    expect(commitWebUrl("git@gitlab.com:bitbucket.org/mirror.git", "abc")).toBe(
+      "https://gitlab.com/bitbucket.org/mirror/commit/abc",
+    );
+    expect(commitWebUrl("https://notbitbucket.org/team/repo.git", "abc")).toBe(
+      "https://notbitbucket.org/team/repo/commit/abc",
+    );
+  });
+
   it.each(["git@ssh.bitbucket.org:team/repo.git", "ssh://git@altssh.bitbucket.org:443/team/repo.git"])(
     "opens Bitbucket Cloud file and commit links on bitbucket.org for %s (#3372)",
     (url) => {
