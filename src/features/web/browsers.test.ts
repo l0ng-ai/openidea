@@ -286,6 +286,35 @@ describe("HTML files follow File Types", () => {
       offWeb();
     }
   });
+  it("reflects the configured default browser in Open In › Browser and keeps all detected browsers listed", async () => {
+    const tauri = vi.spyOn(ipc, "isTauri").mockReturnValue(true);
+    const browsers = vi.spyOn(ipc.commands, "webBrowsers").mockResolvedValue({
+      status: "ok",
+      data: [
+        { id: "chrome", name: "Chrome", executable: "/usr/bin/google-chrome" },
+        { id: "firefox", name: "Firefox", executable: "/usr/bin/firefox" },
+      ],
+    });
+    setMachineRoute(null);
+    setFiles({});
+    updateWebSettings({ defaultBrowser: { mode: "detected", browserId: "chrome" } });
+    const off = activate();
+    try {
+      await prepareMenuGroups("openIn", { paths: ["/p/page.html"], dirs: [false] });
+      const browser = menuGroupItems("openIn", { paths: ["/p/page.html"], dirs: [false] }).find(
+        (i) => "label" in i && i.label === "Browser",
+      );
+      const labels = (browser as { submenu: { label?: string }[] }).submenu.map((i) => i.label);
+      expect(labels).toContain("Default Browser (Chrome)");
+      expect(labels).toContain("Chrome");
+      expect(labels).toContain("Firefox");
+    } finally {
+      off();
+      setMachineRoute(null);
+      browsers.mockRestore();
+      tauri.mockRestore();
+    }
+  });
 });
 
 describe("web resources", () => {

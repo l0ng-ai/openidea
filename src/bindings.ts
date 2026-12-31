@@ -4253,6 +4253,11 @@ export const commands = {
 	/**  Opens `html`, a page that is no file (an HTTP response), in the default browser. */
 	webOpenHtml: (html: string) => typedError<null, IdeError>(__TAURI_INVOKE("web_open_html", { html })),
 	/**
+	 *  Opens `url` in `target` (system default, a detected browser id, or a custom executable path),
+	 *  falling back to the system default browser when the configured browser is unavailable.
+	 */
+	webOpenIn: (url: string, target: BrowserTarget) => typedError<OpenBrowserResult, IdeError>(__TAURI_INVOKE("web_open_in", { url, target })),
+	/**
 	 *  The Sass members `doc` gets through `@use`, `@forward`, `@import` and the bundler's
 	 *  `additionalData`; those it declares itself are the language server's.
 	 */
@@ -8797,6 +8802,15 @@ export type Browser = {
 	/**  The program that starts it, for a debugger that launches the browser itself. */
 	executable: string | null,
 };
+
+/**  Where to open a web URL. */
+export type BrowserTarget = 
+/**  The operating system's default browser. */
+{ kind: "system" } | 
+/**  A browser detected by [`installed`], identified by its `id`. */
+{ kind: "known"; id: string } | 
+/**  A user-chosen browser executable (or macOS `.app` bundle). */
+{ kind: "custom"; path: string };
 
 export type BuildEvent = 
 /**  The build starts: its tree root. */
@@ -19201,6 +19215,14 @@ export type Omission =
 "conflict" | 
 /**  The artifact depends on itself through this path. */
 "cycle";
+
+/**  Result of opening a URL in a configured browser. */
+export type OpenBrowserResult = {
+	/**  True when the configured browser could not be used and the system default browser was opened instead. */
+	fellBack: boolean,
+	/**  Why the configured browser could not be used, when `fell_back` is true. */
+	fallbackReason: string | null,
+};
 
 /**  How `open_project_window` satisfied the request. */
 export type OpenOutcome = 
