@@ -28,7 +28,7 @@ import {
   useProjectViewLead,
 } from "@/workbench/contributions";
 import { registerActions } from "@/platform/actions";
-import { IpcError, type ErrorKind } from "@/platform/ipc";
+import { IpcError, commands, type ErrorKind } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 import { hideContextMenu, resolveMenuItems, useContextMenuStore } from "@/ui";
@@ -798,6 +798,20 @@ describe("EditorController", () => {
       expect(ctrl.activeInput()).toMatchObject({ key: diff.key, data: { line: 7 } });
     } finally {
       dispose();
+    }
+  });
+
+  it("opens a diff of a .class file as the diff, not the resolved class tab", async () => {
+    ctrl = new EditorController(createMemoryBackend({}));
+    ctrl.start();
+    const resolve = vi.spyOn(commands, "lspResolveClassFile");
+    const diff = { kind: "diff", key: "diff:/p/A.class", path: "/p/A.class" };
+    try {
+      await ctrl.openInput(diff, { preview: true });
+      expect(ctrl.activeInput()?.key).toBe(diff.key);
+      expect(resolve).not.toHaveBeenCalled();
+    } finally {
+      resolve.mockRestore();
     }
   });
 

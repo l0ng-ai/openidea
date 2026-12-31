@@ -147,6 +147,7 @@ mod trust_vcs_sweep;
 mod unity;
 mod vcs_backends;
 mod vcs_blame_watch;
+mod vcs_class_revision;
 mod vcs_delete_added;
 mod vcs_documents;
 mod vcs_encoding;
