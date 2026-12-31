@@ -676,7 +676,7 @@ test("keeps chat history readable and selections free of timestamps and status l
 test("fits conversation stream, composer, question card and off-screen rows live from Settings without restarting", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 1800, height: 900 });
+  await page.setViewportSize({ width: 2200, height: 900 });
   await openReply(page, "Initial reply");
   await page.evaluate(async (task) => {
     const storePath = "/src/features/agents/store.ts";
@@ -758,18 +758,30 @@ test("fits conversation stream, composer, question card and off-screen rows live
   expect(Math.abs(capped.composerWidth - 924)).toBeLessThan(1);
   expect(Math.abs(capped.questionWidth - 900)).toBeLessThan(1);
 
-  // Toggle on through Settings › Agents › Chat › Apply and verify live re-layout including off-screen rows.
+  // Choose the widths in Settings › Agents › Chat and verify live re-layout including off-screen rows.
   await page.evaluate(async () => {
     const actionsPath = "/src/platform/actions.ts";
     const { executeAction } = await import(actionsPath);
     await executeAction("file.settings", "agents.chat");
   });
   const dialog = page.getByRole("dialog", { name: "Settings" });
-  const toggle = dialog.getByRole("checkbox", { name: "Fit conversation to the window width" });
-  await expect(toggle).not.toBeChecked();
-  await toggle.click();
-  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
-  await expect(stream.locator("[data-measured]").first()).toBeAttached();
+  const width = dialog.getByRole("button", { name: "Conversation width", exact: true });
+  const choose = async (name: string, confirm: "Apply" | "OK") => {
+    await width.click();
+    await page.getByRole("option", { name, exact: true }).click();
+    await dialog.getByRole("button", { name: confirm, exact: true }).click();
+    await expect(stream.locator("[data-measured]").first()).toBeAttached();
+  };
+  await expect(width).toHaveText("Normal");
+  await choose("Wide", "Apply");
+  const wide = await measure();
+  expect(Math.abs(wide.columnWidth - 1300)).toBeLessThan(1);
+  expect(Math.abs(wide.bubbleWidth - 1040)).toBeLessThan(1);
+  expect(Math.abs(wide.composerWidth - 1324)).toBeLessThan(1);
+  expect(Math.abs(wide.questionWidth - 1300)).toBeLessThan(1);
+  expect(wide.offscreenRowHeight).toBeLessThan(capped.offscreenRowHeight);
+
+  await choose("Full", "Apply");
 
   const fitted = await measure();
   expect(Math.abs(fitted.columnWidth - fitted.streamInnerWidth)).toBeLessThan(1);
@@ -780,11 +792,9 @@ test("fits conversation stream, composer, question card and off-screen rows live
   expect(fitted.offscreenRowHeight).toBeLessThan(capped.offscreenRowHeight);
   expect(fitted.scrollHeight).toBeLessThan(capped.scrollHeight);
 
-  // Toggle back off and click OK: dialog closes and conversation returns to the 900px column live.
-  await toggle.click();
-  await dialog.getByRole("button", { name: "OK", exact: true }).click();
+  // Back to Normal with OK: dialog closes and conversation returns to the 900px column live.
+  await choose("Normal", "OK");
   await expect(dialog).toBeHidden();
-  await expect(stream.locator("[data-measured]").first()).toBeAttached();
 
   const restored = await measure();
   expect(Math.abs(restored.columnWidth - 900)).toBeLessThan(1);

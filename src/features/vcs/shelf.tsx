@@ -64,6 +64,7 @@ import {
 import { errorMessage, logConsole, runOp, saveAll } from "./ops";
 import { conflictedFiles, currentRepo, refreshNow, useVcs } from "./store";
 import { repositoryPath } from "./repositoryPaths";
+import toolbarStyles from "@/ui/Toolbar.module.css";
 import styles from "./common.module.css";
 import viewStyles from "./CommitView.module.css";
 import shelfStyles from "./Shelf.module.css";
@@ -957,7 +958,11 @@ export function ShelfPanel() {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("shelfFocus", false);
       }}
     >
-      <div className={viewStyles.toolbar} role="toolbar" aria-label={tx("Shelf")}>
+      <div
+        className={clsx(viewStyles.toolbar, toolbarStyles.toolWindowToolbar)}
+        role="toolbar"
+        aria-label={tx("Shelf")}
+      >
         <IconButton icon="refresh" action="vcs.shelf.refresh" size="small" />
         <span className={viewStyles.sep} />
         <IconButton

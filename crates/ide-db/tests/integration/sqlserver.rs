@@ -140,7 +140,7 @@ async fn sqlserver_submits_binary_keys_and_values_as_bytes() {
     let edits = [
         ide_db::DbRowEdit::Update {
             key: vec![cell("id", "0x0102")],
-            values: vec![cell("name", "renamed"), cell("data", "0xCAFF")],
+            values: vec![cell("name", "O'林"), cell("data", "0xCAFF")],
         },
         ide_db::DbRowEdit::Delete { key: vec![cell("id", "0x0304")] },
     ];
@@ -154,7 +154,7 @@ async fn sqlserver_submits_binary_keys_and_values_as_bytes() {
         )
         .await
         .unwrap();
-    assert_eq!(r.rows, [["0x0102", "renamed", "0xCAFF"].map(|v| Some(v.to_owned()))]);
+    assert_eq!(r.rows, [["0x0102", "O'林", "0xCAFF"].map(|v| Some(v.to_owned()))]);
     db.execute("s", &format!("DROP TABLE dbo.{table}"), 1, &c).await.unwrap();
 }
 

@@ -39,6 +39,28 @@ test("an inline change keeps its actions and original code readable at the edito
     },
     { original, content },
   );
+  // The hand shows where a click opens the change: 1px left of the lane to 3px right of it.
+  const cursors = async (title: string, offsets: number[]) => {
+    const marker = editor.getByTitle(title, { exact: true });
+    const lane = (await editor.locator(".cm-openidea-lane").boundingBox())!;
+    const { y, height } = (await marker.boundingBox())!;
+    const found: string[] = [];
+    for (const offset of offsets) {
+      const [px, py] = [lane.x + offset, y + height / 2];
+      await page.mouse.move(px, py);
+      found.push(
+        await page.evaluate(([px, py]) => getComputedStyle(document.elementFromPoint(px!, py!)!).cursor, [px, py]),
+      );
+    }
+    return found;
+  };
+  const [arrow, hand] = ["default", "pointer"];
+  for (const title of ["Modified lines (click to show)", "Added lines (click to show)"]) {
+    await expect(editor.getByTitle(title, { exact: true })).toBeVisible();
+    expect(await cursors(title, [-3, 0, 2, 5, 6.5, 9])).toEqual([arrow, hand, hand, hand, hand, arrow]);
+  }
+  expect(await cursors("Deleted lines (click to show)", [2, 9])).toEqual([hand, arrow]);
+
   await editor.getByTitle("Modified lines (click to show)", { exact: true }).click();
   const modified = page.getByRole("dialog", { name: "Modified lines" });
   await expect(modified).toBeVisible();

@@ -16,6 +16,7 @@ const POINTER_OWNERS = new Set(
       ["src/editor/core/cm/renderedDocs.ts", ".cm-openidea-renderedDoc code[data-doc-link-target]"],
       ["src/editor/lsp/theme.ts", ".cm-lsp-diag-action"],
       ["src/editor/lsp/theme.ts", ".cm-lsp-navigation-modifier .cm-lsp-inlay-part:hover"],
+      ["src/editor/lsp/RenameErrorList.module.css", ".location"],
       ["src/editor/navigation/LineMarkers.module.css", ".marker"],
       ["src/editor/navigation/LineMarkers.module.css", ".stubMarker"],
       ["src/features/agents/Session.module.css", ".crumb"],
@@ -55,6 +56,7 @@ const POINTER_OWNERS = new Set(
       ["src/features/android-preview/AndroidPreview.module.css", ".staticInspectWrapClickable"],
       ["src/features/android-preview/AndroidPreview.module.css", ".interactiveFrame"],
       ["src/workbench/Notifications.module.css", ".clear"],
+      ["src/features/vcs/gutter.ts", ".cm-gutters.cm-vcs-overChange, .cm-gutters.cm-vcs-overChange *"],
       ["src/features/vcs/inlineBlame.ts", '.cm-vcs-inline-blame-inner[role="button"]'],
     ] as Array<[string, string]>
   ).map(([file, owner]) => `${file}\0${owner.toLowerCase()}`),

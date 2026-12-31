@@ -2168,7 +2168,10 @@ pub enum JunitLauncher {
 /// keep the launcher in a sibling folder.
 pub fn junit_launcher(class_paths: &[String]) -> JunitLauncher {
     let name = |p: &str| Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
-    if class_paths.iter().any(|p| name(p).starts_with("junit-platform-launcher-")) {
+    if class_paths.iter().any(|p| {
+        let file = name(p);
+        file == "junit-platform-launcher.jar" || file.starts_with("junit-platform-launcher-")
+    }) {
         return JunitLauncher::OnClasspath;
     }
     let Some((engine, version)) = class_paths.iter().find_map(|p| {
@@ -2200,6 +2203,18 @@ pub fn junit_launcher(class_paths: &[String]) -> JunitLauncher {
 #[cfg(test)]
 mod junit_launcher_tests {
     use super::{JunitLauncher, junit_launcher};
+
+    #[test]
+    fn recognizes_unversioned_junit_launcher_on_the_classpath() {
+        let engine = "lib/junit-platform-engine-1.11.4.jar";
+        let launcher = "lib/junit-platform-launcher.jar";
+        assert_eq!(junit_launcher(&[engine.into(), launcher.into()]), JunitLauncher::OnClasspath);
+        assert_eq!(junit_launcher(&[launcher.into()]), JunitLauncher::OnClasspath);
+        assert_eq!(
+            junit_launcher(&[engine.into(), "lib/junit-platform-launcher.jar.bak".into()]),
+            JunitLauncher::Missing("1.11.4".into())
+        );
+    }
 
     #[test]
     fn finds_the_launcher_of_the_engine_version_in_maven_and_gradle_repositories() {

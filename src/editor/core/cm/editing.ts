@@ -52,6 +52,7 @@ import {
 import { restartSticky } from "./stickySelection";
 import { documentLanguage } from "./renderedDocs";
 import { stringSeam } from "./joinStrings";
+import { stringContinuationLines } from "./reformatOnBrace";
 import { regExpEscapes, textEscapes } from "./textEscapes";
 import { isYamlEntry, planYamlMove } from "./yamlMove";
 import { charAround } from "@/platform/codePoints";
@@ -461,7 +462,22 @@ const GUARD = /Function|Method|Class|Interface|Constructor|Enum|Struct|Trait|Imp
 const NOT_GUARD = /Body|Block|Call|Name|Type|Keyword|Modifier|List|Param|Signature|Invocation|Reference|Access/;
 
 const isContainer = (n: Node | null) => !n || !n.parent || CONTAINER.test(n.type.name);
-const isGuard = (n: Node) => GUARD.test(n.type.name) && !NOT_GUARD.test(n.type.name);
+const isGuard = (n: Node) =>
+  (GUARD.test(n.type.name) && !NOT_GUARD.test(n.type.name)) || isMemberBody(n) || isMethodBody(n);
+
+/** The members of a class or another type, also of an anonymous one, or the arms of a `match`: no place for a statement from around it. */
+const isMemberBody = (n: Node) =>
+  /^(ClassBody|RecordBody|StructBody|InterfaceBody|EnumBody|AnnotationTypeBody|ModuleBody|MatchBlock)$/.test(
+    n.type.name,
+  ) ||
+  (n.type.name === "DeclarationList" && !/Namespace|Linkage|Mod/.test(n.parent?.type.name ?? ""));
+
+/** The block of an object literal's method, an initializer or a `match` arm, which have no function node of their own. */
+const isMethodBody = (n: Node) =>
+  n.type.name === "StaticBlock" ||
+  (n.type.name === "Block" &&
+    !!n.parent &&
+    (/^(Property|MatchArm|StaticInitializer)$/.test(n.parent.type.name) || isMemberBody(n.parent)));
 
 function firstToken(state: EditorState, lineNo: number): number | null {
   const line = state.doc.line(lineNo);
@@ -475,21 +491,52 @@ function statementStartingAt(state: EditorState, lineNo: number): Node | null {
   if (pos === null) return null;
   for (let n: Node | null = syntaxTree(state).resolveInner(pos, 1); n && n.parent; n = n.parent) {
     if (n.from !== pos) return null;
-    if (isContainer(n.parent)) return n;
+    if (isContainer(n.parent) && n.type.name !== "{") return n;
   }
   return null;
 }
 
-/** Lines a moved statement stops at: blank lines, statement starts and closing braces of blocks. */
-const isStopLine = (state: EditorState, lineNo: number) =>
-  firstToken(state, lineNo) === null || !!statementStartingAt(state, lineNo);
+/** The outermost string, comment or bracketed part around `pos` within its statement; null between statements. */
+function partAround(state: EditorState, pos: number): Node | null {
+  let part: Node | null = null;
+  for (let n: Node | null = syntaxTree(state).resolveInner(pos, 0); n && n.parent; n = n.parent) {
+    if (CONTAINER.test(n.type.name)) break;
+    const inside = /Comment|String|Heredoc|Nowdoc|TextBlock/.test(n.type.name);
+    let depth = 0;
+    for (let c = inside ? null : n.firstChild; c && c.to <= pos; c = c.nextSibling)
+      if (/^[([{]$/.test(c.type.name)) depth++;
+      else if (/^[)\]}]$/.test(c.type.name)) depth--;
+    if (inside || depth > 0) part = n;
+  }
+  return part;
+}
+
+/**
+ * The nearest line from `lineNo` on, going by `step`, that a moved statement stops at: a blank line
+ * between statements, a statement start or the closing brace of a block. Past either end of the
+ * document when there is none.
+ */
+function stopLine(state: EditorState, lineNo: number, step: 1 | -1): number {
+  const { doc } = state;
+  while (lineNo >= 1 && lineNo <= doc.lines) {
+    if (firstToken(state, lineNo) === null) {
+      const part = partAround(state, doc.line(lineNo).from);
+      if (!part) break;
+      // Its last line starts inside it, its first one may start the statement.
+      lineNo = step > 0 ? doc.lineAt(part.to).number + 1 : doc.lineAt(part.from).number;
+    } else if (statementStartingAt(state, lineNo)) break;
+    else lineNo += step;
+  }
+  return lineNo;
+}
 
 /** The statement containing the first token of the caret line. */
 function statementAround(state: EditorState, pos: number): Node | null {
   const start = firstToken(state, state.doc.lineAt(pos).number);
   if (start === null) return null;
   for (let n: Node | null = syntaxTree(state).resolveInner(start, 1); n && n.parent; n = n.parent)
-    if (isContainer(n.parent)) return n;
+    // A `{` on a line of its own belongs to the statement it opens the block of.
+    if (isContainer(n.parent) && n.type.name !== "{") return n;
   return null;
 }
 
@@ -501,7 +548,7 @@ function statementEndingOn(state: EditorState, lineNo: number): Node | null {
   for (let n: Node | null = syntaxTree(state).resolveInner(end, -1); n && n.parent; n = n.parent) {
     if (!isContainer(n.parent)) continue;
     const owner = n.parent.parent;
-    if (n.to === n.parent.to && owner && isGuard(owner)) continue;
+    if (n.to === n.parent.to && (isGuard(n.parent) || (owner && isGuard(owner)))) continue;
     return state.doc.lineAt(n.to).number === lineNo ? n : null;
   }
   return null;
@@ -510,7 +557,8 @@ function statementEndingOn(state: EditorState, lineNo: number): Node | null {
 /** A function / class (or a statement holding one, e.g. a call with a callback) moves as one unit. */
 function holdsGuard(n: Node): boolean {
   if (isGuard(n)) return true;
-  for (let c = n.firstChild; c; c = c.nextSibling) if (!CONTAINER.test(c.type.name) && holdsGuard(c)) return true;
+  for (let c = n.firstChild; c; c = c.nextSibling)
+    if ((isGuard(c) || !CONTAINER.test(c.type.name)) && holdsGuard(c)) return true;
   return false;
 }
 
@@ -677,8 +725,7 @@ export function planStatementMove(state: EditorState, up: boolean): StatementMov
     const prev = statementEndingOn(state, e);
     if (prev && prev.from < cur.from && holdsGuard(prev)) s = leadingCommentStart(state, doc.lineAt(prev.from).number);
     else {
-      s = e;
-      while (s >= 1 && !isStopLine(state, s)) s--;
+      s = stopLine(state, e, -1);
       if (s < 1) return "noop";
     }
   } else {
@@ -693,11 +740,7 @@ export function planStatementMove(state: EditorState, up: boolean): StatementMov
       if (decl && holdsGuard(decl) && leadingCommentStart(state, doc.lineAt(decl.from).number) <= s) next = decl;
     }
     if (next && next.to > cur.to && holdsGuard(next)) e = doc.lineAt(next.to).number;
-    else {
-      e = s + 1;
-      while (e <= doc.lines && !isStopLine(state, e)) e++;
-      e--;
-    }
+    else e = stopLine(state, s + 1, 1) - 1;
   }
   if (crossesGuard(state, cur, s, e)) return "noop";
   const moved: LineSpan = { from: doc.line(a).from, to: doc.line(b).to };
@@ -774,7 +817,10 @@ function jsonCommas(state: EditorState, lines: number[]): ChangeSet {
   return state.changes(changes);
 }
 
-/** Shifts the lines of `[from, to]` so the first one gets the indentation the language computes for it. */
+/**
+ * Shifts the lines of `[from, to]` so the first one gets the indentation the language computes for it.
+ * Lines that start inside a multi-line string are part of its value and stay as they are.
+ */
 function shiftToIndentation(state: EditorState, from: number, to: number) {
   if (!syntaxTree(state).length) return null;
   const first = state.doc.lineAt(from);
@@ -782,10 +828,12 @@ function shiftToIndentation(state: EditorState, from: number, to: number) {
   if (proper === null) return null;
   const delta = proper - countColumn(/^\s*/.exec(first.text)![0], state.tabSize);
   if (!delta) return null;
+  const inString = stringContinuationLines(state, from, to);
   const changes: ChangeSpec[] = [];
   for (let pos = from; pos <= to;) {
     const line = state.doc.lineAt(pos);
     pos = line.to + 1;
+    if (inString.has(line.number)) continue;
     const ws = /^\s*/.exec(line.text)![0];
     if (ws.length === line.length) continue;
     const col = Math.max(0, countColumn(ws, state.tabSize) + delta);

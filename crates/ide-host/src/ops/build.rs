@@ -271,8 +271,18 @@ pub(super) fn junit_report_modules(scope: &workspace::Scope, cwd: &Path, tool: B
 }
 
 /// The JDK `<activation><jdk>` profiles are matched against.
-pub(super) fn maven_jdk_version(root: &Path, settings: &Settings) -> Option<u32> {
-    ide_sdk::apply::maven_jdk(root, settings, None).map(|jdk| jdk.major)
+pub(super) fn maven_jdk_version(root: &Path, settings: &Settings) -> Option<String> {
+    let jdk = ide_sdk::apply::maven_jdk(root, settings, None)?;
+    let release = std::fs::read_to_string(jdk.home.join("release")).unwrap_or_default();
+    if let Some(version) = release.lines().find_map(|line| line.trim().strip_prefix("JAVA_VERSION=")) {
+        let version = version.trim().trim_matches('"');
+        if !version.is_empty() {
+            return Some(version.to_owned());
+        }
+    }
+
+    // Older JDKs may expose only the specification version in `rt.jar`.
+    Some(if jdk.major <= 8 { format!("1.{}", jdk.major) } else { jdk.major.to_string() })
 }
 
 fn sync_options(scope: &workspace::Scope, current: &BuildModel, offline: bool, profiles: &[String]) -> SyncOptions {
@@ -2409,7 +2419,7 @@ fn remote_catalog_options(
 /// How long completion waits for Maven Central before answering from the local repository.
 const CENTRAL_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-type PomContextCacheKey = (PathBuf, [u8; 32], Option<PathBuf>, Vec<String>, Option<u32>);
+type PomContextCacheKey = (PathBuf, [u8; 32], Option<PathBuf>, Vec<String>, Option<String>);
 type PomContextCacheEntry = (PomContextCacheKey, Instant, Arc<ide_build::maven::PomCompletionContext>);
 
 /// Caches the most recent POM parent/BOM completion context briefly so consecutive keystrokes
@@ -2423,7 +2433,7 @@ fn cached_pom_completion_context(
     const TTL: Duration = Duration::from_secs(10);
     let canonical = ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let stamp = ide_build::maven::completion_context_stamp(text);
-    let key = (canonical, stamp, options.local_repo.clone(), options.profiles.clone(), options.jdk_version);
+    let key = (canonical, stamp, options.local_repo.clone(), options.profiles.clone(), options.jdk_version.clone());
     if let Some((cached_key, at, ctx)) = CACHE.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
         && *cached_key == key
         && at.elapsed() < TTL
@@ -3966,6 +3976,8 @@ mod junit_report_module_tests {
             profile("native", &format!("<activation><os><family>{family}</family></os></activation>")),
             profile("docs", "<activation><file><exists>${basedir}/docs-src</exists></file></activation>"),
             profile("modern", "<activation><jdk>[17,)</jdk></activation>"),
+            profile("current", "<activation><jdk>[21.0.4,21.0.5)</jdk></activation>"),
+            profile("future", "<activation><jdk>21.0.5</jdk></activation>"),
             profile("it", ""),
         ];
         std::fs::create_dir_all(root.join("docs-src")).unwrap();
@@ -3977,7 +3989,7 @@ mod junit_report_module_tests {
             ),
         )
         .unwrap();
-        for module in ["core", "extras", "native", "docs", "modern", "it"] {
+        for module in ["core", "extras", "native", "docs", "modern", "current", "future", "it"] {
             std::fs::create_dir_all(root.join(module)).unwrap();
             std::fs::write(root.join(module).join("pom.xml"), "<project><artifactId>m</artifactId></project>").unwrap();
         }
@@ -3987,7 +3999,7 @@ mod junit_report_module_tests {
         let mut modules = junit_report_modules(&scope, &root, BuildTool::Maven);
         modules.sort();
         let mut expected: Vec<PathBuf> =
-            ["core", "docs", "extras", "it", "modern", "native"].iter().map(|m| root.join(m)).collect();
+            ["core", "current", "docs", "extras", "it", "modern", "native"].iter().map(|m| root.join(m)).collect();
         expected.push(root);
         expected.sort();
         assert_eq!(modules, expected);

@@ -161,7 +161,7 @@ fn enclosing_expression<'t>(cx: &Ctx, node: Node<'t>) -> Option<Node<'t>> {
             return Some(n);
         }
         // Do not climb out of the statement.
-        if n.parent().is_some_and(|p| cx.kinds.is_block(&p)) {
+        if n.parent().is_some_and(|p| cx.kinds.is_statement_in(&n, &p)) {
             return None;
         }
         cur = n.parent();
@@ -169,7 +169,7 @@ fn enclosing_expression<'t>(cx: &Ctx, node: Node<'t>) -> Option<Node<'t>> {
     None
 }
 
-/// Nearest ancestor-or-self that is a direct named child of a block.
+/// Nearest ancestor-or-self that is a statement of a block.
 fn statement_of<'t>(cx: &Ctx, node: Node<'t>) -> Option<Node<'t>> {
     statement_or_clause_of(cx, node, false)
 }
@@ -179,7 +179,8 @@ fn statement_or_clause_of<'t>(cx: &Ctx, node: Node<'t>, clauses: bool) -> Option
     let mut cur = Some(node);
     while let Some(n) = cur {
         let parent = n.parent()?;
-        if n.is_named() && !n.is_extra() && (cx.kinds.is_block(&parent) || clauses && cx.kinds.is_clause(&n)) {
+        if n.is_named() && !n.is_extra() && (cx.kinds.is_statement_in(&n, &parent) || clauses && cx.kinds.is_clause(&n))
+        {
             return Some(n);
         }
         cur = Some(parent);
@@ -188,11 +189,23 @@ fn statement_or_clause_of<'t>(cx: &Ctx, node: Node<'t>, clauses: bool) -> Option
 }
 
 /// The neighbouring statement; a branch's neighbours are the other branches (not the `switch` subject),
-/// and a statement's never are (the `rescue` after the last statement of a `begin`).
+/// and a statement's never are (the `rescue` after the last statement of a `begin`), nor is a header.
 fn statement_sibling<'t>(cx: &Ctx, node: Node<'t>, next: bool) -> Option<Node<'t>> {
     let s = sibling(node, next)?;
-    let fixed = cx.kinds.is_fixed_clause(&node) || cx.kinds.is_fixed_clause(&s);
+    if !cx.kinds.is_clause(&node) && !cx.kinds.is_statement_in(&s, &s.parent()?) {
+        return None;
+    }
+    let stays = |n: &Node| cx.kinds.is_fixed_clause(n) || cx.kinds.is_open_clause(n);
+    let fixed = stays(&node) || stays(&s);
     (!fixed && cx.kinds.is_clause(&node) == cx.kinds.is_clause(&s)).then_some(s)
+}
+
+/// Whether the `fi`, or the next branch, of a shell `if` follows its statement `node` on the same line.
+fn ends_branch_line(cx: &Ctx, node: Node) -> bool {
+    let mut row = node.end_position().row;
+    std::iter::successors(node.next_sibling(), Node::next_sibling)
+        .take_while(|n| n.start_position().row == std::mem::replace(&mut row, n.end_position().row))
+        .any(|n| n.kind() == "fi" || cx.kinds.is_branch(&n))
 }
 
 /// Nearest ancestor-or-self that is a direct named child of a class body or the file.
@@ -325,7 +338,11 @@ pub(crate) fn structural_ranges(cx: &Ctx, pos: Pos) -> StructuralRanges {
     let b = code_probe(cx.text(), cx.lines.byte(pos));
     let Some(node) = leaf_at(cx, b) else { return StructuralRanges::default() };
     let node = heredoc_opener(cx, node);
-    let statement = statement_or_clause_of(cx, node, true);
+    let mut statement = statement_or_clause_of(cx, node, true);
+    // Such a line can't be told apart from the `if`, which stands for it then.
+    while let Some(s) = statement.filter(|s| ends_branch_line(cx, *s)) {
+        statement = s.parent().and_then(|p| statement_or_clause_of(cx, p, true));
+    }
     let declaration = declaration_of(cx, node);
     StructuralRanges {
         selection: Vec::new(),

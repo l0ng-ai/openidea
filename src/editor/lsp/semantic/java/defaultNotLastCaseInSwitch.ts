@@ -15,8 +15,10 @@
  * must be a `break` or `yield` statement and, when another label precedes `default`, so must the direct
  * statement before `default`; in addition the last branch must end with a terminating statement
  * (`break`, `return`, `throw`, `continue` or `yield`), so moving `default` past it cannot change which
- * branch runs. The move takes the text from `default` up to the next label, comments included, and
- * inserts it after the last non-whitespace content before `}`, indented as `default` was.
+ * branch runs. Variables of an old-style switch are visible in all later branches, so the fix is not
+ * offered either when a later branch uses a variable that `default` declares, or the other way round. The move takes the
+ * text from `default` up to the next label, comments included, and inserts it after the last
+ * non-whitespace content before `}`, indented as `default` was.
  */
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension, Text } from "@codemirror/state";
@@ -36,6 +38,7 @@ import {
 import { holdFileDiagnostics, setFileDiagnostics } from "../../diagnostics";
 import { debounce, docOf } from "../../lsp";
 import { offsetsToRange } from "../../positions";
+import { isMemberName } from "./reassigned";
 
 const INTENTION_ID = "java.makeDefaultLastCase";
 const INSPECT_DELAY = 300;
@@ -303,6 +306,41 @@ function lastBeforeClose(block: SyntaxNode): SyntaxNode | null {
   return null;
 }
 
+/** Names of the variables that the siblings from `first` up to `end` add to the switch block's scope; a local class stays in its branch. */
+function declaredNames(first: SyntaxNode, end: number, doc: Text): Set<string> {
+  const names = new Set<string>();
+  const add = (def: SyntaxNode | null) => def && names.add(doc.sliceString(def.from, def.to));
+  for (let node: SyntaxNode | null = first; node && node.from < end; node = node.nextSibling) {
+    // The grammar reads `a.b.c.D<E> n = F::g;` as an assignment to the comparison `a.b.c.D < E > n`,
+    // and `>> n` after nested type arguments as a shift.
+    let target = node.getChild("AssignmentExpression")?.firstChild;
+    if (target?.name === "BinaryExpression") {
+      while (target?.name === "BinaryExpression") target = target.lastChild;
+      add(target ?? null);
+    }
+    if (node.name !== "LocalVariableDeclaration") continue;
+    // The grammar reads `yield n;` as a declaration of `n` with the type `yield`.
+    const type = node.getChild("TypeName");
+    if (type && doc.sliceString(type.from, type.to) === "yield") continue;
+    for (const declarator of node.getChildren("VariableDeclarator")) add(declarator.getChild("Definition"));
+  }
+  return names;
+}
+
+/** Whether the siblings from `first` up to `end` use one of `names`, or declare it in a nested scope. */
+function mentions(first: SyntaxNode, end: number, names: ReadonlySet<string>, doc: Text): boolean {
+  if (!names.size) return false;
+  const inNode = (node: SyntaxNode): boolean => {
+    if (node.name === "TypeName" || node.name === "Definition" || (node.name === "Identifier" && !isMemberName(node)))
+      return names.has(doc.sliceString(node.from, node.to));
+    for (let child = node.firstChild; child; child = child.nextSibling) if (inNode(child)) return true;
+    return false;
+  };
+  for (let node: SyntaxNode | null = first; node && node.from < end; node = node.nextSibling)
+    if (inNode(node)) return true;
+  return false;
+}
+
 function fixableMove(
   block: SyntaxNode,
   close: SyntaxNode,
@@ -327,6 +365,9 @@ function fixableMove(
   }
   const last = lastBeforeClose(block);
   if (!last || !isTerminating(last, doc)) return null;
+  const rest = next.rule ?? next.label;
+  if (mentions(rest, close.from, declaredNames(entry.label, next.from, doc), doc)) return null;
+  if (mentions(entry.label, next.from, declaredNames(rest, close.from, doc), doc)) return null;
   return moveOf(block, close, entry.from, next.from, doc);
 }
 

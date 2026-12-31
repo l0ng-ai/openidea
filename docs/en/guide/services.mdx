@@ -100,6 +100,8 @@ Selecting an item shows tabs in the detail pane:
 
 OpenIDEA recognizes `Dockerfile`, `Containerfile`, `Dockerfile.<name>`, `*.dockerfile` and `*.containerfile`, and Compose files (YAML whose name contains `compose`, or whose content looks like a Compose file). For a file detected by content, a banner lets you choose **Not a Compose file** or **Keep as Docker Compose**.
 
+Docker's language server provides BuildKit diagnostics and quick fixes for Dockerfiles. Two optional features are off by default because they send the image names in `FROM` instructions to Docker's services: **Docker Hub tag inlay hints** and **Docker Scout vulnerability information** (hover and diagnostics). To turn them on, add `"inlay-hint"` to `features` under `[languageServers.docker-language-server]` and set `vulnerabilityScanning = true` under `[languageServers.docker-language-server.initializationOptions.docker.lsp.experimental]` in `settings.toml`; the same initialization options are under **Startup** in **Settings › Languages & Frameworks › Language Servers**.
+
 The gutter shows run icons:
 
 - On a Dockerfile `FROM` line: **Run '…'** (build the image, start the container in the background and open it in **Services** with its log) and **Build Image '…'** for the final stage, or **Build Stage '…'** for a named intermediate stage.

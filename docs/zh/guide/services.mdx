@@ -100,6 +100,8 @@ OpenIDEA 支持 Docker Desktop、OrbStack、Colima、Rancher Desktop、Docker En
 
 OpenIDEA 能识别 `Dockerfile`、`Containerfile`、`Dockerfile.<名称>`、`*.dockerfile`、`*.containerfile`，以及 Compose 文件（文件名包含 `compose` 的 YAML，或者内容看起来像 Compose 的 YAML）。按内容识别出的文件顶部会有横幅，可以选择 **不是 Compose 文件** 或 **保留为 Docker Compose**。
 
+Docker 的语言服务器为 Dockerfile 提供 BuildKit 诊断和快速修复。有两项可选功能默认关闭，因为两者都会把 `FROM` 指令中的镜像名发送给 Docker 的服务：**Docker Hub 标签内联提示** 和 **Docker Scout 漏洞信息**（悬停和诊断）。要开启它们，请在 `settings.toml` 的 `[languageServers.docker-language-server]` 下把 `"inlay-hint"` 加入 `features`，并在 `[languageServers.docker-language-server.initializationOptions.docker.lsp.experimental]` 下设置 `vulnerabilityScanning = true`；同一项初始化选项也可以在 **设置 › 语言和框架 › 语言服务器** 的 **启动** 中修改。
+
 边栏中会显示运行图标：
 
 - Dockerfile 的 `FROM` 行：最终阶段提供 **Run '…'**（先构建镜像，再在后台启动容器，并在 **Services** 中打开它的日志）和 **构建镜像 '…'**，命名的中间阶段提供 **Build Stage '…'**。

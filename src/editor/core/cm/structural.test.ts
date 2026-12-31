@@ -297,6 +297,33 @@ describe("planMoveStatement", () => {
     expect(planMoveStatement(s, r, true)).toEqual({ kind: "noop" });
   });
 
+  it("moves a shell command that runs in the background, and keeps it in its block", () => {
+    const s = state("if a; then\n  b\n  c| &\nfi\n", comments("#"));
+    const r = ranges({ statement: node(s, "c", { after: 14 }), prevStatement: node(s, "b") });
+    const up = planMoveStatement(s, r, true);
+    expect(withCaret(s, up.kind === "move" ? up.spec : null)).toBe("if a; then\n  c| &\n  b\nfi\n");
+    expect(planMoveStatement(s, r, false)).toEqual({ kind: "noop" });
+  });
+
+  it("keeps a shell command in front of the `;;` of its branch", () => {
+    const s = state("case $1 in\n  a)\n    b\n    c| ;;\nesac\n", comments("#"));
+    const at = { statement: node(s, "c", { after: 20 }), prevStatement: node(s, "b") };
+    const branch = ranges({ ...at, block: node(s, "a)\n    b\n    c ;;", { kind: "case_item" }) });
+    expect(planMoveStatement(s, branch, true)).toEqual({ kind: "noop" });
+    expect(planMoveStatement(s, branch, false)).toEqual({ kind: "noop" });
+    // OCaml ends its top-level items with `;;`.
+    expect(planMoveStatement(s, ranges(at), true)).toEqual({ kind: "fallback" });
+  });
+
+  it("keeps shell commands that share a line inside their `if`", () => {
+    const text = "if a; then\n  b|; c\nfi\n";
+    const s = state(text, comments("#"));
+    const at = { statement: node(s, "b"), nextStatement: node(s, "c") };
+    const block = node(s, text.replace("|", "").trimEnd(), { kind: "if_statement" });
+    expect(planMoveStatement(s, ranges({ ...at, block }), true)).toEqual({ kind: "noop" });
+    expect(planMoveStatement(s, ranges({ ...at, block }), false)).toEqual({ kind: "noop" });
+  });
+
   it("falls back to moving the line for broken or shared lines", () => {
     const s = kt("val a");
     const next = node(s, "val b = listOf(1)\n            .map { it }");
@@ -520,6 +547,13 @@ describe("completeStatementSpec: function names without a parameter list", () =>
 
 describe("planCompleteStatement", () => {
   const java = [comments("//", ["/*", "*/"]), indentUnit.of("    ")];
+
+  it("continues below the pattern of a shell `case` branch, not below the branch", () => {
+    const s = state("case $1 in\n  st|art)\n    run\n    ;;\nesac\n", comments("#"));
+    const branch = node(s, "start)\n    run\n    ;;", { kind: "case_item" });
+    const out = withCaret(s, planCompleteStatement(s, "shellscript", ranges({ statement: branch }), errs()));
+    expect(out).toBe("case $1 in\n  start)\n  |\n    run\n    ;;\nesac\n");
+  });
 
   it("inserts the `)` tree-sitter reports missing, then completes the block head", () => {
     const s = state("    if (a > 0|\n    b();\n", java);

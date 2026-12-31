@@ -113,6 +113,7 @@ agent_review_keep                            trusted            project_host bin
 agent_review_undo_files                      trusted            project_host bindings async
 agent_rollback                               trusted            project_host bindings async
 agent_rollback_changes                       trusted            project_host bindings async
+agent_search_history                         always             project_host bindings async
 agent_send_queued_now                        trusted            project_host bindings async
 agent_session_id                             always             project_host bindings sync
 agent_session_observability                  always             project_host bindings async
@@ -492,6 +493,7 @@ fs_delete_many                               always             project_host bin
 fs_delete_with_undo                          always             project_host bindings async
 fs_diff_texts                                always             project_host bindings async
 fs_entry_kind                                always             project_host bindings async
+fs_find_by_extension                         always             project_host bindings async
 fs_find_package_dir                          always             project_host bindings async
 fs_has_trash                                 always             project_host bindings sync
 fs_image_size                                always             project_host bindings async
@@ -902,7 +904,7 @@ profiler_jfr_dump_before_stop                trusted            desktop      bin
 profiler_prepare                             trusted            desktop      bindings async
 project_current                              always             project_host bindings sync
 project_detect_icon                          always             project_host bindings async
-project_rename                               always             desktop      bindings sync
+project_rename                               always             project_host bindings async
 project_roots                                always             project_host bindings spawn
 project_shared                               always             project_host bindings sync
 project_trust_add_location                   always             desktop      bindings async
@@ -1278,6 +1280,7 @@ vcs_remove_worktree                          trusted            project_host bin
 vcs_rename_branch                            trusted            project_host bindings async
 vcs_restore_branch                           trusted            project_host bindings async
 vcs_restore_head                             trusted            project_host bindings async
+vcs_restore_revision                         trusted            project_host bindings async
 vcs_restore_tag                              trusted            project_host bindings async
 vcs_restore_unstaged                         trusted            project_host bindings async
 vcs_revert_resolved                          trusted            project_host bindings async
@@ -1373,6 +1376,7 @@ window_open_new_project                      always             desktop      bin
 window_open_project                          always             desktop      bindings async
 window_open_projects                         always             desktop      bindings sync
 window_open_remote                           always             desktop      bindings async
+window_open_run_configs                      always             desktop      bindings async
 window_open_settings                         always             desktop      bindings async
 window_pointer_over_other                    always             desktop      bindings sync
 window_ready_to_close                        always             desktop      bindings async

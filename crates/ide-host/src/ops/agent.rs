@@ -9,18 +9,18 @@ use ide_agent::statusline::{input, run};
 use ide_agent::{
     AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentBackgroundOutput, AgentBatchCreated, AgentChange,
     AgentChanges, AgentChangesView, AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand,
-    AgentContextUsage, AgentEntry, AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog,
-    AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog, AgentPluginPreview,
-    AgentPluginSettings, AgentProbe, AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued,
-    AgentRecordedChange, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentStagedAttachment,
-    AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage, AutomationSnapshot, AutomationTrigger,
-    AutomationWorkspace, ClaudeAuthStatus, CopilotAuthStatus, CreateAgentMemoryInput, CreateSessionScheduleInput,
-    CustomAgentInput, ExternalSession, InstallAgentPluginRequest, InstallRemoteSkillRequest, Isolation, LoginLaunch,
-    McpExternalSource, McpImportSelection, McpProbeResult, McpRegistryPage, McpScope, McpServer, McpServerInput,
-    McpTransport, NewAgentBatch, NewAgentBatchTarget, NewAgentTask, ObservabilityCatalog, ObservabilityScope,
-    OtelExportResult, PromoteAgentMemoryInput, RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput,
-    SessionObservabilityReport, SessionSchedule, SessionScope, SkillsPolicy, WorkspaceObservabilityFilter,
-    WorkspaceObservabilityReport,
+    AgentContextUsage, AgentEntry, AgentEvent, AgentHistorySearchResult, AgentLoginEvent, AgentMarketplaceBrowseResult,
+    AgentMemoryCatalog, AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog,
+    AgentPluginPreview, AgentPluginSettings, AgentProbe, AgentPrompt, AgentProvider, AgentProviderMemoryPolicy,
+    AgentQueued, AgentRecordedChange, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy, AgentSkillState,
+    AgentStagedAttachment, AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage, AutomationSnapshot,
+    AutomationTrigger, AutomationWorkspace, ClaudeAuthStatus, CopilotAuthStatus, CreateAgentMemoryInput,
+    CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
+    InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
+    McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentBatch, NewAgentBatchTarget,
+    NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult, PromoteAgentMemoryInput,
+    RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionObservabilityReport, SessionSchedule,
+    SessionScope, SkillsPolicy, WorkspaceObservabilityFilter, WorkspaceObservabilityReport,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -716,6 +716,25 @@ impl Conversation {
             .collect();
         Self { entries, images }
     }
+}
+
+/// Searches the messages of the project's saved conversations. `cancel_request(request)` ends it.
+#[command(trust = always)]
+pub async fn agent_search_history(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    query: String,
+    limit: u32,
+) -> IdeResult<AgentHistorySearchResult> {
+    let agents = host.project(window)?.agents.clone();
+    let cancel = host.begin_project_request(window, request);
+    let result = tokio::select! {
+        () = cancel.cancelled() => Err(IdeError::cancelled()),
+        result = agents.search_history(&query, limit.min(100)) => result,
+    };
+    host.end_request(request);
+    result
 }
 
 /// [`agent_entries`] for showing the conversation: its images come as references when there are
@@ -4674,6 +4693,7 @@ ide_command::domain!(
     agent_resume_task,
     agent_rollback,
     agent_rollback_changes,
+    agent_search_history,
     agent_send_queued_now,
     agent_session_observability,
     agent_session_schedule_create,

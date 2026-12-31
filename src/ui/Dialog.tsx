@@ -36,6 +36,7 @@ import { isImeKey } from "@/platform/ime";
 import { lockDragCursor, type DragCursor } from "./dragCursor";
 import { installSwipe, scrolledFromTop } from "./swipe";
 import { dismissPhoneSurface } from "./phoneMotion";
+import { useExitFade } from "./exitFade";
 import {
   bindingsFor,
   hasPrimaryModifier,
@@ -417,6 +418,9 @@ function DialogInner({
     const el = ref.current;
     dismissPhoneSurface(el?.hasAttribute("data-phone-sheet") ? el.parentElement : null, action, back);
   }, []);
+  // Not of a phone page, which `dismissPhoneSurface` moves out.
+  const backdropRef = useRef<HTMLDivElement>(null);
+  useExitFade(backdropRef);
   const [sheetNav, setSheetNav] = useState<SheetNav | null>(null);
   // A macOS sheet has no close button of its own: one without footer buttons gets a Close button
   // so it can still be closed with the mouse.
@@ -875,6 +879,7 @@ function DialogInner({
 
   return createPortal(
     <div
+      ref={sheet ? undefined : backdropRef}
       className={clsx(
         styles.backdrop,
         modeless && styles.modeless,

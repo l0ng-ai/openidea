@@ -10,6 +10,7 @@ import { insideAnyOf } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { onEditorEvent } from "@/editor/api";
 import { buildTodoQuery, itemsFromMatches, useTodoSettings, type TodoItem } from "@/platform/todo";
+import { pageGate } from "@/workbench/mobile/pageGate";
 
 interface TodoState {
   /** Results of the last project scan, per absolute path. */
@@ -266,11 +267,12 @@ const IGNORED = /\/(\.git|node_modules|target|dist|build|\.idea|\.gradle|__pycac
 export function installTodoIndex(): () => void {
   let root = useProject.getState().project?.root ?? null;
   let startTimer: ReturnType<typeof setTimeout> | null = null;
-  const start = () => {
+  const gate = pageGate("todo", () => {
     if (startTimer) clearTimeout(startTimer);
     // Let the workbench settle before scanning.
     startTimer = setTimeout(() => void scanProject(), 1500);
-  };
+  });
+  const start = () => gate.request();
   if (root) start();
   const unsubProject = useProject.subscribe((s) => {
     const r = s.project?.root ?? null;
@@ -293,6 +295,7 @@ export function installTodoIndex(): () => void {
       scopedScanning: false,
     });
     if (r) start();
+    else gate.cancel();
   });
   let settings = useTodoSettings.getState();
   const unsubSettings = useTodoSettings.subscribe((s) => {
@@ -308,13 +311,16 @@ export function installTodoIndex(): () => void {
   const unsubFs = onIdeEvent("fsChanged", (e) => {
     const changed = [...e.created, ...e.modified].filter((p) => !IGNORED.test(p));
     const removed = e.removed.filter((p) => !IGNORED.test(p));
-    if (changed.length || removed.length) queueRefresh(changed, removed);
+    // The scan that waits for the page reads them all.
+    if (!gate.waiting() && (changed.length || removed.length)) queueRefresh(changed, removed);
   });
   const unsubEditor = onEditorEvent((e) => {
-    if (e.type === "docSaved") queueRefresh([e.path], [], 100);
-    else if (e.type === "docClosed") setLiveTodos(e.path, null);
+    if (e.type === "docSaved") {
+      if (!gate.waiting()) queueRefresh([e.path], [], 100);
+    } else if (e.type === "docClosed") setLiveTodos(e.path, null);
   });
   return () => {
+    gate.dispose();
     if (startTimer) clearTimeout(startTimer);
     if (timer) clearTimeout(timer);
     if (projectSlot.id !== null) cancelRequestSafe(projectSlot.id);

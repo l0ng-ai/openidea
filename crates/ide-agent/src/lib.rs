@@ -38,6 +38,7 @@ mod provider;
 mod quota;
 pub mod registry;
 pub mod review;
+mod search;
 pub mod security;
 mod shell;
 pub mod skill_installer;
@@ -61,6 +62,9 @@ pub use mcp_registry::{
 pub use model::*;
 pub use observability::*;
 pub use provider::{LoginLaunch, gh_authenticated_accounts, gh_login_launch};
+pub use search::{
+    AgentHistorySearchResult, AgentSearchHighlight, AgentSearchHit, AgentSearchHitKind, AgentSearchTaskResult,
+};
 pub use skill_installer::{
     InstallRemoteSkillRequest, RemoteSkillBrowseResult, RemoteSkillCandidate, RemoteSkillFile, RemoteSkillPreview,
     SkillScanWarning, SkillScanWarningKind,
@@ -652,6 +656,8 @@ struct Shared {
     /// their captured epoch and exit quietly instead of failing the task or overwriting
     /// what shutdown persisted.
     shutdown_epoch: AtomicU64,
+    /// Behind the search in past conversations.
+    search: Arc<search::HistoryIndex>,
 }
 
 struct LocalChangeClaim {
@@ -2221,6 +2227,7 @@ impl AgentManager {
                 checkpoint_store = None;
             }
         }
+        let search = Arc::new(search::HistoryIndex::new(paths.store_dir.clone()));
         let known = paths.catalogs.store(&paths.models_file);
         let providers = paths.specs_with_env(None);
         let pending = paths.env_secrets.is_some() && providers.iter().any(|p| !p.env.is_empty());
@@ -2282,6 +2289,7 @@ impl AgentManager {
             local_change_claims: Mutex::new(HashMap::new()),
             local_ide_writes: Mutex::new(HashMap::new()),
             shutdown_epoch: AtomicU64::new(0),
+            search,
         });
         shared.paths.catalogs.subscribe(&shared);
         let mut tasks = HashMap::new();
@@ -6311,6 +6319,11 @@ impl AgentManager {
         Ok(())
     }
 
+    /// Searches what the user and the agents wrote in the store's saved conversations.
+    pub async fn search_history(&self, query: &str, limit: u32) -> IdeResult<AgentHistorySearchResult> {
+        self.shared.search.search(query, limit).await
+    }
+
     /// Drops what the store keeps for `id` and tells the views: the record, its turn directory and
     /// the skills farm it was given. Only the id is needed, so it also clears a task that
     /// [`Self::delete`] was handed without a task behind it.
@@ -6340,6 +6353,8 @@ impl AgentManager {
                 skills::remove_farm(&store, id);
             }
         }
+        let (search, task) = (self.shared.search.clone(), id.to_owned());
+        self.shared.runtime.spawn(async move { search.forget(&task).await });
         // The list drops the task now; removing a large worktree's folder can take a while.
         self.shared.emit(AgentEvent::Removed { id: id.to_owned() });
         // Its change claims go with it: a new task may claim the files it left in the checkout.

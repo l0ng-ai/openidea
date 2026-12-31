@@ -367,6 +367,12 @@ describe("SQL statements of rows (#6143)", () => {
     );
   });
 
+  it("exports non-ASCII text as Unicode literals for sqlServer", () => {
+    expect(values("sqlServer", "nvarchar", ["用户", "O'林", "ascii", null])).toBe(
+      "(N'用户', N'O''林', 'ascii', NULL);",
+    );
+  });
+
   it("quotes what is not a decimal number in a numeric column", () => {
     expect(values("sqlite", "INTEGER", ["", " ", "0x10", "0b1", "1e999", "NaN", "abc"])).toBe(
       "('', ' ', '0x10', '0b1', '1e999', 'NaN', 'abc');",
