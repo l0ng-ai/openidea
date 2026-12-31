@@ -17,6 +17,12 @@ describe("response bodies", () => {
     expect(bodyKind(null, "plain")).toBe("text");
   });
 
+  it("ignores format names in Content-Type parameters", () => {
+    expect(bodyKind('application/xml; profile="https://example.org/json"', "<item/>")).toBe("xml");
+    expect(bodyKind('text/plain; name="index.html"', "plain")).toBe("text");
+    expect(bodyKind('text/plain; name="index.html"', '{"id":1}')).toBe("json");
+  });
+
   it("pretty-prints JSON and leaves invalid JSON alone", () => {
     expect(prettyBody("json", '{"a":[1,2],"b":null}')).toBe('{\n  "a": [\n    1,\n    2\n  ],\n  "b": null\n}');
     expect(prettyBody("json", "{oops")).toBe("{oops");
@@ -272,6 +278,7 @@ describe("response bodies", () => {
       "  </ul>",
       "</p>",
     ]);
+    expect(lines('text/html; profile="https://example.org/xhtml"')).toEqual(lines("text/html"));
     expect(lines("text/html")).toEqual(["<p>", "  <b>a</b>", "<ul>", "  <li>b</li>", "</ul>", "</p>"]);
   });
 
