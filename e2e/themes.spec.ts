@@ -1,5 +1,5 @@
 import { expect, openFromTree, test } from "./fixtures";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 test.setTimeout(60_000);
 
@@ -25,6 +25,18 @@ const palettes = [
 async function choose(page: Page, control: string, label: string) {
   await page.getByRole("button", { name: control, exact: true }).click();
   await page.getByRole("option", { name: label, exact: true }).click();
+}
+/** Keeps the control's background in the first frame after a theme arrives; its final colour would hide a flash. */
+async function recordFirstFrame(control: Locator, theme: string) {
+  await control.evaluate((el, theme) => {
+    const root = document.documentElement;
+    const observer = new MutationObserver(() => {
+      if (root.dataset.colorTheme !== theme) return;
+      observer.disconnect();
+      requestAnimationFrame(() => el.setAttribute("data-first-frame", getComputedStyle(el).backgroundColor));
+    });
+    observer.observe(root, { attributes: true, attributeFilter: ["data-color-theme"] });
+  }, theme);
 }
 async function settings(page: Page) {
   await page.keyboard.press("Meta+,");
@@ -152,14 +164,17 @@ test("same-kind switching, legacy themes, system mode and explicit editor scheme
   await dialog.getByRole("button", { name: "Apply", exact: true }).click();
   await page.emulateMedia({ colorScheme: "light" });
   await expect(page.locator("html")).toHaveAttribute("data-color-theme", "solarized-light");
+  const scheme = dialog.getByRole("button", { name: "Editor color scheme", exact: true });
+  await recordFirstFrame(scheme, "solarized-dark");
   await page.emulateMedia({ colorScheme: "dark" });
   await expect(page.locator("html")).toHaveAttribute("data-color-theme", "solarized-dark");
+  await expect(scheme).toHaveAttribute("data-first-frame", "rgb(0, 43, 54)");
 });
 
 test("quick theme menu offers both palettes and applies their kind", async ({ workbench: page }) => {
   for (const palette of palettes) {
     await page.getByRole("button", { name: "IDE and Project Settings", exact: true }).click();
-    await page.getByText("Theme", { exact: true }).click();
+    await page.getByRole("menuitem", { name: "Theme", exact: true }).click();
     await page.getByText(palette.label, { exact: true }).click();
     await expect(page.locator("html")).toHaveAttribute("data-color-theme", palette.id);
     await expect(page.locator("html")).toHaveAttribute("data-theme", palette.kind);
@@ -198,9 +213,12 @@ test("gear › Theme previews the theme under the pointer and keeps the one chos
 test("Settings › Appearance › Theme previews the highlighted theme until Cancel", async ({ workbench: page }) => {
   const html = page.locator("html");
   const dialog = await settings(page);
-  await page.getByRole("button", { name: "Theme", exact: true }).click();
+  const picker = dialog.getByRole("button", { name: "Theme", exact: true });
+  await picker.click();
+  await recordFirstFrame(picker, "solarized-dark");
   await page.getByRole("option", { name: "Solarized Dark", exact: true }).hover();
   await expect(html).toHaveAttribute("data-color-theme", "solarized-dark");
+  await expect(picker).toHaveAttribute("data-first-frame", "rgb(0, 43, 54)");
   await page.keyboard.press("Escape");
   await expect(html).toHaveAttribute("data-theme", "light");
   await expect(html).not.toHaveAttribute("data-color-theme");
