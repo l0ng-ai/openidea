@@ -47,6 +47,7 @@ import {
   HOME_KIND,
   MCP_PAGE,
   OBSERVABILITY_KIND,
+  OBSERVABILITY_PAGE,
   REGISTRY_PAGE,
   SESSION_KIND,
   SWARM_KIND,
@@ -752,6 +753,15 @@ export function activate(): () => void {
         icon: "settings",
         keywords: ["mcp", "model context protocol", "servers", "tools", "agent", "External MCP Servers"],
         run: () => void executeAction("file.settings", MCP_PAGE),
+      },
+      {
+        id: "agents.openOtlpSettings",
+        title: "OTLP Settings…",
+        description: "Open the Agent Observability settings for OpenTelemetry export.",
+        category: "Agents",
+        icon: "settings",
+        keywords: ["otel", "opentelemetry", "telemetry", "export", "traces", "endpoint"],
+        run: () => void executeAction("file.settings", OBSERVABILITY_PAGE),
       },
       {
         id: "agents.automations",
