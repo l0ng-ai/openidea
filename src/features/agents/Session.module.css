@@ -3888,6 +3888,10 @@
     min-height: 36px;
     min-width: 36px;
   }
+  /* As tall as its buttons, which the rule above makes 36px. */
+  .subagentChip {
+    height: 36px;
+  }
   .question .questionOption {
     align-items: center;
   }
