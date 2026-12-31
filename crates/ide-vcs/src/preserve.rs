@@ -44,7 +44,8 @@ pub(crate) fn save(r: &Repo, message: &str) -> IdeResult<()> {
 
 fn save_locked(r: &Repo, message: &str) -> IdeResult<Option<Saved>> {
     // Stashing staged conflict resolutions resets the index and can erase MERGE_HEAD.
-    if r.operation()?.is_some() {
+    // A bisect keeps nothing in the index.
+    if r.operation()?.is_some_and(|operation| operation != "bisect") {
         return Err(IdeError::invalid("Another Git operation is in progress."));
     }
     if r.git_dir.join(MARKER).exists() {

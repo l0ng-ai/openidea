@@ -119,6 +119,16 @@ fn update_preserves_resolved_merge_and_rebase() {
 }
 
 #[test]
+fn local_changes_are_put_aside_during_a_bisect() {
+    let fx = diverged();
+    fx.git(&["bisect", "start"]);
+    fx.write("f.txt", "local edit\n");
+    fx.repo().rebase("HEAD~1").unwrap();
+    assert_eq!(fx.read("f.txt"), "local edit\n");
+    assert!(fx.repo().stashes().unwrap().is_empty());
+}
+
+#[test]
 fn rebase_conflict_then_continue() {
     let fx = diverged();
     let repo = fx.repo();
