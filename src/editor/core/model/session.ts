@@ -236,7 +236,7 @@ export function restoreTabsState(session: EditorSession, fileKey: (path: string)
 }
 
 function sessionKeys(root: string): string[] {
-  // 远程地址去掉主机后会与本地项目重名，仅兼容本地 Windows 路径的旧写法。
+  // Only old spellings of local Windows paths: a remote path without its host may name a local project.
   const key = STORAGE_PREFIX + root;
   if (!/^[A-Za-z]:\//.test(root)) return [key];
 
