@@ -31,6 +31,7 @@ import {
   importExternalSessions,
   refreshExternalSessions,
   useAgents,
+  withoutSessions,
 } from "./store";
 import {
   setSessionListOptions,
@@ -200,24 +201,22 @@ function ImportSessionsDialog() {
 
   const matched = useMemo<Row[]>(() => {
     const q = query.trim().toLowerCase();
-    const rows: Row[] = external
-      .map((s) => ({
-        key: externalKey(s.provider, s.sessionId),
-        provider: s.provider,
-        sessionId: s.sessionId,
-        title: s.title,
-        cwd: s.cwd ?? null,
-        folder: folderOf(s.cwd ?? null, root, scope, s.worktree ?? null),
-        updatedMs: s.updatedMs ?? 0,
-        createdMs: s.createdMs ?? null,
-        inUse: s.inUse,
-        forkable: s.forkable,
-        worktree: s.worktree ?? null,
-        parentKey: s.parentSessionId ? externalKey(s.provider, s.parentSessionId) : null,
-        depth: 0,
-        childCount: 0,
-      }))
-      .filter((r) => !importing.has(r.key));
+    const rows: Row[] = withoutSessions(external, importing).map((s) => ({
+      key: externalKey(s.provider, s.sessionId),
+      provider: s.provider,
+      sessionId: s.sessionId,
+      title: s.title,
+      cwd: s.cwd ?? null,
+      folder: folderOf(s.cwd ?? null, root, scope, s.worktree ?? null),
+      updatedMs: s.updatedMs ?? 0,
+      createdMs: s.createdMs ?? null,
+      inUse: s.inUse,
+      forkable: s.forkable,
+      worktree: s.worktree ?? null,
+      parentKey: s.parentSessionId ? externalKey(s.provider, s.parentSessionId) : null,
+      depth: 0,
+      childCount: 0,
+    }));
     // A parent the scan did not list (another folder, or gone) leaves its child on its own.
     const listed = new Set(rows.map((r) => r.key));
     for (const r of rows) if (r.parentKey && !listed.has(r.parentKey)) r.parentKey = null;

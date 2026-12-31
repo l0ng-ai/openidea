@@ -143,13 +143,12 @@ pub struct ExternalSession {
 
 /// OpenCode's session database: `$OPENCODE_DB`, else under `$XDG_DATA_HOME` or `~/.local/share`.
 /// The protocol's `session/list` does not name a session's parent, but the database does.
-pub(crate) fn opencode_db_path() -> Option<PathBuf> {
+pub(crate) fn opencode_db_path(home: Option<&Path>) -> Option<PathBuf> {
     if let Some(db) = std::env::var_os("OPENCODE_DB") {
         return Some(PathBuf::from(db));
     }
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))?;
+    let data =
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| home.map(|home| home.join(".local/share")))?;
     Some(data.join("opencode").join("opencode.db"))
 }
 
@@ -182,6 +181,29 @@ pub async fn opencode_parents(db: &Path) -> HashMap<String, String> {
         }
     }
     out
+}
+
+/// Leaves out what `held` names, and with it the sessions it started: without their parent they
+/// would look like sessions of their own.
+pub(crate) fn drop_held(sessions: &mut Vec<ExternalSession>, held: impl Fn(&str, &str) -> bool) {
+    let parents: HashMap<(String, String), String> = sessions
+        .iter()
+        .filter_map(|s| Some(((s.provider.clone(), s.session_id.clone()), s.parent_session_id.clone()?)))
+        .collect();
+    sessions.retain(|s| {
+        let mut id = s.session_id.clone();
+        // Bounded: recorded parents may form a cycle.
+        for _ in 0..=parents.len() {
+            if held(&s.provider, &id) {
+                return false;
+            }
+            match parents.get(&(s.provider.clone(), id)) {
+                Some(parent) => id = parent.clone(),
+                None => return true,
+            }
+        }
+        true
+    });
 }
 
 /// Modification time of `path` in ms, else 0.
@@ -386,7 +408,12 @@ pub fn claude_sessions(config_dir: &Path, roots: Option<&[PathBuf]>) -> Vec<Exte
 fn claude_subagent(path: &Path, parent: &ExternalSession) -> Option<ExternalSession> {
     let session_id = path.file_stem()?.to_str().filter(|id| !id.is_empty())?.to_owned();
     let file = std::fs::File::open(path).ok()?;
-    let mut title: Option<String> = None;
+    // The few words Claude Code shows for it, when it recorded them; else its prompt.
+    let mut title = std::fs::read(path.with_extension("meta.json"))
+        .ok()
+        .and_then(|meta| serde_json::from_slice::<serde_json::Value>(&meta).ok())
+        .and_then(|meta| meta.get("description")?.as_str().map(short))
+        .filter(|title| !title.is_empty());
     let mut created_ms: Option<f64> = None;
     let mut cwd: Option<String> = None;
     for line in std::io::BufReader::new(file).lines().take(200) {
@@ -434,11 +461,10 @@ fn codex_meta(line: &serde_json::Value) -> Option<(String, Option<String>, Optio
     })?;
     let id = inner.get("id").and_then(serde_json::Value::as_str)?.to_owned();
     let cwd = inner.get("cwd").and_then(serde_json::Value::as_str).map(str::to_owned);
-    let parent = inner
-        .get("parentThreadId")
-        .or_else(|| inner.pointer("/source/subAgent/thread_spawn/parent_thread_id"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|p| !p.is_empty())
+    // A thread the user forked has `forked_from_id` alone; only a spawned one names a parent.
+    let parent = ["/parent_thread_id", "/source/subagent/thread_spawn/parent_thread_id", "/parentThreadId"]
+        .iter()
+        .find_map(|key| inner.pointer(key)?.as_str().filter(|p| !p.is_empty()))
         .map(str::to_owned);
     Some((id, cwd, parent))
 }
@@ -1339,20 +1365,68 @@ mod tests {
         assert_eq!(by_id["child"].parent_session_id.as_deref(), Some("abc"));
         assert_eq!(by_id["child"].title, "child work");
         assert!(!by_id["child"].forkable, "a subagent is not imported on its own");
+
+        std::fs::write(projects.join("abc/subagents/child.meta.json"), r#"{"description":"Check the totals"}"#)
+            .unwrap();
+        let sessions = claude_sessions(tmp.path(), Some(&[PathBuf::from("/work/app")]));
+        assert_eq!(sessions.iter().find(|s| s.session_id == "child").unwrap().title, "Check the totals");
+    }
+
+    #[test]
+    fn a_held_session_takes_the_ones_it_started_with_it() {
+        let session = |provider: &str, id: &str, parent: Option<&str>| ExternalSession {
+            provider: provider.into(),
+            session_id: id.into(),
+            title: id.into(),
+            cwd: None,
+            updated_ms: 0.0,
+            created_ms: None,
+            in_use: false,
+            forkable: false,
+            parent_session_id: parent.map(str::to_owned),
+            worktree: None,
+        };
+        let mut sessions = vec![
+            session("codex", "root", None),
+            session("codex", "child", Some("root")),
+            session("codex", "grandchild", Some("child")),
+            session("claude", "child", Some("root")),
+            session("codex", "other", Some("elsewhere")),
+            session("codex", "a", Some("b")),
+            session("codex", "b", Some("a")),
+        ];
+        drop_held(&mut sessions, |provider, id| provider == "codex" && id == "root");
+        let left: Vec<_> = sessions.iter().map(|s| (s.provider.as_str(), s.session_id.as_str())).collect();
+        assert_eq!(left, [("claude", "child"), ("codex", "other"), ("codex", "a"), ("codex", "b")]);
     }
 
     #[test]
     fn codex_spawned_threads_name_their_parent() {
         let tmp = tempfile::tempdir().unwrap();
-        write(
-            &tmp.path().join("sessions/2026/01/02/rollout-child.jsonl"),
-            &[json!({"type": "session_meta",
-                "payload": {"id": "child", "cwd": "/work/app", "parentThreadId": "parent"}})],
-        );
+        // As Codex writes them; releases without the top-level key have the source alone.
+        let source = json!({"subagent": {"thread_spawn": {"parent_thread_id": "parent", "depth": 1}}});
+        for (id, meta) in [
+            (
+                "child",
+                json!({"id": "child", "cwd": "/work/app", "forked_from_id": "parent",
+                "parent_thread_id": "parent", "source": source}),
+            ),
+            ("older", json!({"id": "older", "cwd": "/work/app", "source": source})),
+            ("fork", json!({"id": "fork", "cwd": "/work/app", "forked_from_id": "parent", "source": "vscode"})),
+        ] {
+            write(
+                &tmp.path().join(format!("sessions/2026/01/02/rollout-{id}.jsonl")),
+                &[json!({"type": "session_meta", "payload": meta})],
+            );
+        }
         let sessions = codex_sessions(tmp.path(), Some(&[PathBuf::from("/work/app")]));
-        assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].parent_session_id.as_deref(), Some("parent"));
-        assert!(!sessions[0].forkable);
+        let by_id: HashMap<_, _> = sessions.into_iter().map(|s| (s.session_id.clone(), s)).collect();
+        for id in ["child", "older"] {
+            assert_eq!(by_id[id].parent_session_id.as_deref(), Some("parent"), "{id}");
+            assert!(!by_id[id].forkable);
+        }
+        assert_eq!(by_id["fork"].parent_session_id, None);
+        assert!(by_id["fork"].forkable);
     }
 
     #[test]

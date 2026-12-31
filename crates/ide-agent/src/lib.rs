@@ -3093,9 +3093,8 @@ impl AgentManager {
             external::place_sessions(&mut out, &folders);
         }
         let known = self.imported_session_ids();
-        out.retain(|s| {
-            !known.contains(&s.session_id)
-                && !AgentCatalogs::is_reserved_session(&self.shared, &s.provider, &s.session_id)
+        external::drop_held(&mut out, |provider, id| {
+            known.contains(id) || AgentCatalogs::is_reserved_session(&self.shared, provider, id)
         });
         out.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
         Ok(out)
@@ -3128,9 +3127,8 @@ impl AgentManager {
             external::place_sessions(&mut out, &folders);
         }
         let known = self.imported_session_ids();
-        out.retain(|s| {
-            !known.contains(&s.session_id)
-                && !AgentCatalogs::is_reserved_session(&self.shared, &s.provider, &s.session_id)
+        external::drop_held(&mut out, |provider, id| {
+            known.contains(id) || AgentCatalogs::is_reserved_session(&self.shared, provider, id)
         });
         self.shared.listed_sessions.lock().clone_from(&out);
         Ok(out)
@@ -3207,7 +3205,8 @@ impl AgentManager {
         // `session/list` returns OpenCode's subagent sessions flat and without a parent; the
         // database has it. A failure here (no database, locked file) leaves the list flat.
         if spec.base_id() == "opencode"
-            && let Some(db) = external::opencode_db_path()
+            && let Some(db) =
+                external::opencode_db_path(self.shared.paths.home_dir.clone().or_else(home_dir).as_deref())
         {
             let parents = external::opencode_parents(&db).await;
             if !parents.is_empty() {

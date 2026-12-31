@@ -48,6 +48,7 @@ import {
   forkExternalSession,
   hideImportSessions,
   importExternalSessions,
+  ownSessions,
   refreshChanges,
   refreshExternalSessions,
   releaseClosedTaskCache,
@@ -4214,6 +4215,19 @@ describe("import sessions dialog", () => {
       fireEvent.click(screen.getByRole("button", { name: "Import" }));
     });
     expect(backend.imported).toEqual([["claude", "parent"]]);
+  });
+
+  it("takes a session's subagents out of the list with it", async () => {
+    const other = { ...parentSession, sessionId: "other", title: "Another session" };
+    const nested = { ...subSession, sessionId: "nested", title: "Nested work", parentSessionId: "child" };
+    backend.external = [parentSession, subSession, nested, other];
+    useAgents.setState({ sessionLocation: "toolWindow" });
+    open();
+    await listed("Plan the work");
+    expect(ownSessions(useAgents.getState().external).map((s) => s.sessionId)).toEqual(["parent", "other"]);
+    await act(() => importExternalSessions([parentSession]));
+    expect(useAgents.getState().external.map((s) => s.sessionId)).toEqual(["other"]);
+    expect(screen.queryByText("Explore the code")).toBeNull();
   });
 
   it("does not let a subagent be chosen on its own", async () => {
