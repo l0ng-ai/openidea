@@ -1323,7 +1323,7 @@ fn frame_origins(pkg: &Package, frames: &[String], web: bool, what: &str) -> Res
     let mut origins = Vec::new();
     for frame in frames {
         let origin = frame_origin(frame).map_err(|e| format!("{what}: frames: {frame:?}: {e}"))?;
-        let cap = ide_plugin::net_capability(&origin).map_err(|e| format!("{what}: frames: {frame:?}: {e}"))?;
+        let cap = frame_net_capability(&origin).map_err(|e| format!("{what}: frames: {frame:?}: {e}"))?;
         if !pkg.manifest.capabilities.all().any(|c| c.covers(&cap)) {
             return Err(format!("{what}: frames: {frame:?} needs the `{cap}` capability (required or optional)"));
         }
@@ -1334,8 +1334,27 @@ fn frame_origins(pkg: &Package, frames: &[String], web: bool, what: &str) -> Res
     Ok(origins)
 }
 
-/// `https://host[:port]` (or `http://` to a loopback host) with nothing after it.
+// A CSP port wildcard is not a URL port. Accept only these literal sources.
+fn wildcard_frame_host(frame: &str) -> Option<&str> {
+    match frame {
+        "http://localhost:*" => Some("localhost"),
+        "http://127.0.0.1:*" => Some("127.0.0.1"),
+        _ => None,
+    }
+}
+
+pub(super) fn frame_net_capability(origin: &str) -> Result<ide_extension::Capability, String> {
+    if let Some(host) = wildcard_frame_host(origin) {
+        return Ok(ide_extension::Capability::Net(host.into()));
+    }
+    ide_plugin::net_capability(origin)
+}
+
+/// One HTTP(S) origin, or a supported CSP source with a loopback port wildcard.
 fn frame_origin(frame: &str) -> Result<String, String> {
+    if wildcard_frame_host(frame).is_some() {
+        return Ok(frame.to_owned());
+    }
     let url = url::Url::parse(frame).map_err(|e| format!("not a URL ({e})"))?;
     let loopback = matches!(
         url.host(),
@@ -3517,6 +3536,23 @@ web = "web/view.html"
     }
 
     #[test]
+    fn wildcard_frame_ports_are_only_for_exact_http_loopback_hosts() {
+        for origin in ["http://localhost:*", "http://127.0.0.1:*"] {
+            assert_eq!(frame_origin(origin).as_deref(), Ok(origin));
+        }
+        for origin in [
+            "https://example.com:*",
+            "https://localhost:*",
+            "http://127.0.0.2:*",
+            "http://*.localhost:*",
+            "http://localhost.example.com:*",
+            "http://localhost:*/path",
+        ] {
+            assert!(frame_origin(origin).is_err(), "{origin}");
+        }
+    }
+
+    #[test]
     fn web_pages_declare_frames_their_net_capabilities_cover() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("web")).unwrap();
@@ -3565,6 +3601,7 @@ web = "web/view.html"
 
         for (frames, error) in [
             (r#"["https://other.com"]"#, "`net:other.com` capability"),
+            (r#"["http://127.0.0.1:*"]"#, "`net:127.0.0.1` capability"),
             (r#"["https://games.test"]"#, "`net:games.test` capability"),
             (r#"["http://example.com"]"#, "https://, or http:// to localhost"),
             (r#"["ftp://example.com"]"#, "https://, or http:// to localhost"),

@@ -4142,6 +4142,10 @@ web = "web/index.html"
 frames = ["https://play.example.com"]
 ```
 
+For local servers with dynamic ports, use `http://localhost:*` or
+`http://127.0.0.1:*` with the corresponding `net:localhost` or `net:127.0.0.1`
+capability. Wildcard ports are not supported for other origins.
+
 The HTML files under that page's directory are served with `frame-src` set to
 the declared origins whose capability the user granted (`frame-src 'none'`
 when none is), and are revalidated rather than cached, so declining or
