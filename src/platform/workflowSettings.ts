@@ -245,6 +245,7 @@ export interface TerminalSettingsValid {
   appTitleAsTabName: TerminalAppTitle;
   keepSshTabName: boolean;
   audibleBell: boolean;
+  bellVolume: number;
   closeOnExit: boolean;
   mouseReporting: boolean;
   copyOnSelection: boolean;
@@ -334,6 +335,7 @@ export const WORKFLOW_LIMITS = {
   terminationTimeoutMs: { min: 0, max: 600_000 },
   agentTabLimit: { min: 0, max: 1000 },
   agentArchiveLimit: { min: 0, max: 100_000 },
+  terminalBellVolume: { min: 0, max: 100 },
   terminalFontSize: { min: 6, max: 72 },
   terminalLineHeight: { min: 0.5, max: 3 },
   terminalColumnWidth: { min: 0.5, max: 2 },
@@ -507,6 +509,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     appTitleAsTabName: "running",
     keepSshTabName: false,
     audibleBell: true,
+    bellVolume: 50,
     closeOnExit: true,
     mouseReporting: true,
     copyOnSelection: false,
@@ -802,6 +805,7 @@ export function validateTerminal(raw: unknown): TerminalSettingsValid {
     appTitleAsTabName: oneOf(v.appTitleAsTabName, ["running", "always", "off"] as const, d.appTitleAsTabName),
     keepSshTabName: bool(v.keepSshTabName, d.keepSshTabName),
     audibleBell: bool(v.audibleBell, d.audibleBell),
+    bellVolume: num(v.bellVolume, d.bellVolume, WORKFLOW_LIMITS.terminalBellVolume, true),
     closeOnExit: bool(v.closeOnExit, d.closeOnExit),
     mouseReporting: bool(v.mouseReporting, d.mouseReporting),
     copyOnSelection: bool(v.copyOnSelection, d.copyOnSelection),

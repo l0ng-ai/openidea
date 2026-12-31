@@ -71,7 +71,7 @@ import { hostOs, useRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
 import { workflowSettings, type CompletionPopupMode, type TerminalSettingsValid } from "@/platform/workflowSettings";
 import { editorPrefs } from "@/platform/editorSettings";
-import { playTone } from "@/platform/sound";
+import { playTerminalBell } from "@/platform/sound";
 import type { CompletionInfo } from "./completion";
 import { installOsc52 } from "./osc52";
 import {
@@ -203,11 +203,6 @@ const CWD_MARK = "OpenIDEA;Cwd;";
 /** Windows PowerShell 5.1 takes most of a second to list its commands the first time. */
 const POWERSHELL_REPLY_MS = 3000;
 const REPORTED_ENV = new Set(["PATH", "VIRTUAL_ENV", "CONDA_PREFIX"]);
-
-/** A short beep for BEL (Settings › Terminal › Audible bell). */
-function beep() {
-  playTone({ fadeSec: 0.12, durationSec: 0.13 });
-}
 
 /** The terminal font for `t`, resolved against the current editor font (also used by embedded terminals). */
 export function fontFor(t: TerminalFontSettings) {
@@ -612,7 +607,8 @@ export class TerminalSession {
           callback(workflowSettings().terminal.highlightHyperlinks ? this.linksAt(y) : undefined),
       }),
       this.term.onBell(() => {
-        if (workflowSettings().terminal.audibleBell) beep();
+        const { audibleBell, bellVolume } = workflowSettings().terminal;
+        if (audibleBell) playTerminalBell(bellVolume);
       }),
       this.term.onSelectionChange(() => {
         this.searchSelection = this.selectingSearchMatch && this.term.hasSelection();
