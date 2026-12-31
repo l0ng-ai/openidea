@@ -25,6 +25,7 @@ mod go_fix;
 mod java_runtime;
 mod kotlin_bridge;
 pub mod mcp;
+pub mod mcp_oauth;
 pub mod menu;
 mod metals;
 pub mod notebook;
@@ -188,6 +189,8 @@ pub struct Host {
     proxy_session_password: Mutex<Option<String>>,
     /// Values of agents' and MCP servers' environment variables and headers (see `agent_secrets.rs`).
     pub agent_secrets: Arc<agent_secrets::AgentSecrets>,
+    /// Sign-ins to remote MCP servers (see `mcp_oauth.rs`).
+    pub mcp_sign_ins: Arc<mcp_oauth::McpSignIns>,
     pub(crate) sink_for: SinkFactory,
     /// A window's own sink, without the diagnostics recording [`Self::sink_for`] adds: a project
     /// records once for all its windows ([`ProjectViews`]).
@@ -352,6 +355,7 @@ impl Host {
         let boot_override = if cfg!(test) { Some(data_dir.join("boot-services-test")) } else { None };
         let automations = automations::AutomationService::new(&data_dir, boot_override);
         let global_sink = (sink_for)("main");
+        let agent_secrets = Arc::new(agent_secrets::AgentSecrets::new(&data_dir));
         let host = Self {
             plugin_host: Arc::default(),
             this: std::sync::Weak::new(),
@@ -378,7 +382,8 @@ impl Host {
             settings_sync_session_password: Mutex::default(),
             jupyter_tokens: ide_ssh::secrets::SecretFile::new(data_dir.join("jupyter-tokens.json")),
             proxy_session_password: Mutex::default(),
-            agent_secrets: Arc::new(agent_secrets::AgentSecrets::new(&data_dir)),
+            mcp_sign_ins: Arc::new(mcp_oauth::McpSignIns::new(agent_secrets.clone())),
+            agent_secrets,
             remote: Arc::new(ide_remote::RemoteService::new(ssh.clone(), data_dir.join("remote"))),
             ssh,
             docker_tunnels: Default::default(),

@@ -227,6 +227,17 @@ export const commands = {
 	agentMcpSaveJson: (scope: McpScope, rawJson: string, fallbackName: string | null, agents: string[]) => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_save_json", { scope, rawJson, fallbackName, agents })),
 	/**  Enables or disables an MCP server and returns the updated list. */
 	agentMcpSetEnabled: (id: string, enabled: boolean) => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_set_enabled", { id, enabled })),
+	/**  Finishes a sign-in with the query the browser came back with. Sessions use it from their next start. */
+	agentMcpSignInFinish: (id: string, query: string) => typedError<McpSignIn[], IdeError>(__TAURI_INVOKE("agent_mcp_sign_in_finish", { id, query })),
+	/**
+	 *  Starts the sign-in to a remote MCP server; the page to open in the user's browser, which comes
+	 *  back to `redirect_uri` on the user's computer.
+	 */
+	agentMcpSignInStart: (id: string, redirectUri: string) => typedError<McpSignInPage, IdeError>(__TAURI_INVOKE("agent_mcp_sign_in_start", { id, redirectUri })),
+	/**  The remote MCP servers the user signed in to. */
+	agentMcpSignIns: () => typedError<McpSignIn[], IdeError>(__TAURI_INVOKE("agent_mcp_sign_ins")),
+	/**  Forgets the sign-in to an MCP server and asks its authorization server to end it. */
+	agentMcpSignOut: (id: string) => typedError<McpSignIn[], IdeError>(__TAURI_INVOKE("agent_mcp_sign_out", { id })),
 	/**  Tests an MCP server by connecting (`initialize`) and listing its tools (`tools/list`). */
 	agentMcpTest: (id: string) => typedError<McpProbeResult, IdeError>(__TAURI_INVOKE("agent_mcp_test", { id })),
 	/**  Creates a new instruction or path-scoped rule file on disk. */
@@ -2384,6 +2395,15 @@ export const commands = {
 	notebookSave: (id: string) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_save", { id })),
 	notebookUndo: (id: string) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_undo", { id })),
 	notebookVariables: (id: string) => typedError<NotebookVariable[] | null, IdeError>(__TAURI_INVOKE("notebook_variables", { id })),
+	/**  Listens on this computer's `port` (0: any free one) for the browser to come back to `path`. */
+	oauthCallbackBegin: (port: number, path: string) => typedError<OauthCallback, IdeError>(__TAURI_INVOKE("oauth_callback_begin", { port, path })),
+	/**  Stops listening for a sign-in that did not get as far as the browser. */
+	oauthCallbackClose: (id: number) => __TAURI_INVOKE<void>("oauth_callback_close", { id }),
+	/**
+	 *  The query the browser came back with for the sign-in `sign_in_state`. Ends with `cancel_request`,
+	 *  with the window or after five minutes.
+	 */
+	oauthCallbackWait: (id: number, signInState: string, requestId: RequestId) => typedError<string, IdeError>(__TAURI_INVOKE("oauth_callback_wait", { id, signInState, requestId })),
 	openProject: (path: string) => typedError<ProjectInfo_Serialize, IdeError>(__TAURI_INVOKE("open_project", { path })),
 	/**  The default changelist and the numbered pending ones, with their files. */
 	p4Changelists: (root: string | null) => typedError<PendingChangelist[], IdeError>(__TAURI_INVOKE("p4_changelists", { root })),
@@ -18612,6 +18632,23 @@ export type McpServer_Serialize = {
 	registryUrl?: string | null,
 };
 
+/**  How the sign-in to an MCP server stands. Servers without one are not listed. */
+export type McpSignIn = {
+	/**  The id of the server ([`McpServer::id`]). */
+	id: string,
+	/**  The authorization server gave no new token: the user has to sign in again. */
+	expired: boolean,
+	/**  The host the user signed in at. */
+	issuer: string,
+};
+
+/**  The page to open for a sign-in. */
+export type McpSignInPage = {
+	url: string,
+	/**  Tells the answer of this sign-in from any other request to the callback. */
+	state: string,
+};
+
 /**  Which built-in IDE tools the MCP server exposes before per-tool `disabled_tools` overrides. */
 export type McpToolProfile = 
 /**  Expose all built-in IDE tools (default). */
@@ -19359,6 +19396,12 @@ export type NotificationSettings = {
 };
 
 export type NotifyLevel = "info" | "warning" | "error";
+
+/**  Where the web browser is to come back to after a sign-in. */
+export type OauthCallback = {
+	id: number,
+	redirectUri: string,
+};
 
 /**  Filter selecting which slice of a task session to inspect. */
 export type ObservabilityScope = { kind: "session" } | { kind: "turn"; 
