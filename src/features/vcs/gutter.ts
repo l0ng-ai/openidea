@@ -630,6 +630,25 @@ export function gotoChange(
   return target;
 }
 
+/** The change on the caret's line, as a click on its marker finds it. */
+export function hunkAtCaret(view: EditorView): EditorHunk | undefined {
+  return hunkAtPos(view.state, caretLineFrom(view));
+}
+
+/** The start of the caret's line; a fold is one line, also with the caret after it. */
+const caretLineFrom = (view: EditorView) => view.lineBlockAt(view.state.selection.main.head).from;
+
+/** Opens the change popup under the caret's line, scrolled into view first. */
+export function showChangeAtCaret(view: EditorView, path: string) {
+  if (!hunkAtCaret(view)) return;
+  view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head) });
+  // The popup is placed by the line's coordinates, known after the scroll.
+  requestAnimationFrame(() => {
+    const hunk = view.dom.isConnected && hunkAtCaret(view);
+    if (hunk) showHunkPopup(view, hunk, path, caretLineFrom(view));
+  });
+}
+
 /** Hunks touched by the selection (a deletion counts on the line its marker is on). */
 export function hunksInSelection(state: EditorState): EditorHunk[] {
   const doc = state.doc;

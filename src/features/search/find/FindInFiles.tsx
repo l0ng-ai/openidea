@@ -249,6 +249,7 @@ function FindInFilesDialog() {
     preserveCase: s.preserveCase,
     maskEnabled: s.maskEnabled,
     mask: s.mask,
+    includeExcluded: s.includeExcluded,
     scopeTab: s.scopeTab,
     module: s.module,
     directory: s.directory,
@@ -258,7 +259,7 @@ function FindInFilesDialog() {
   const query = useMemo(
     () => (scope ? buildQuery(options, scope, POPUP_MAX_MATCHES) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [s.pattern, s.caseSensitive, s.wholeWord, s.isRegex, s.maskEnabled, s.mask, s.context, scope],
+    [s.pattern, s.caseSensitive, s.wholeWord, s.isRegex, s.maskEnabled, s.mask, s.includeExcluded, s.context, scope],
   );
   const queryKey = JSON.stringify(query);
 
@@ -550,7 +551,14 @@ function FindInFilesDialog() {
 
   /** IDEA's "Clear all options" (⇧⌥⌫): back to a plain search everywhere. */
   const clearOptions = () =>
-    set({ caseSensitive: false, wholeWord: false, isRegex: false, maskEnabled: false, context: "any" });
+    set({
+      caseSensitive: false,
+      wholeWord: false,
+      isRegex: false,
+      maskEnabled: false,
+      includeExcluded: false,
+      context: "any",
+    });
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
@@ -769,7 +777,7 @@ function FindInFilesDialog() {
                 icon="filter"
                 title="Options"
                 aria-expanded={showOptions}
-                pressed={showOptions || s.maskEnabled || s.context !== "any"}
+                pressed={showOptions || s.maskEnabled || s.includeExcluded || s.context !== "any"}
                 onClick={() => setShowOptions(!showOptions)}
               />
               <IconButton
@@ -807,6 +815,11 @@ function FindInFilesDialog() {
                   onClick={() => setMaskMenu(true)}
                 />
               </div>
+              <Checkbox
+                checked={s.includeExcluded}
+                onChange={(v) => set({ includeExcluded: v })}
+                label={tx("Include ignored files")}
+              />
               <IconButton
                 ref={contextRef}
                 icon="filter"

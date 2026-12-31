@@ -38,6 +38,7 @@ import {
 } from "@/editor/api";
 import { onPhoneReconnect, usePhoneRecovery } from "@/phone/session";
 import { isCustomFileType, onCustomFileTypesChange } from "@/platform/customFileTypes";
+import { useProject } from "@/platform/project";
 import { inLinkedModule, useProjectRoots } from "@/platform/projectRoots";
 import { isUntitledUri, isVirtualUri } from "@/platform/virtualDocs";
 import { moveResults } from "@/editor/resultPositions";
@@ -238,10 +239,13 @@ export class ModifiedRanges {
   }
 }
 
-/** User events of edits that put back text from the VCS version: a diff's revert arrow, a gutter rollback. */
-const RESTORE_EVENTS = ["revert", "input.rollback"];
+/**
+ * User events of edits that put back text as it was: a diff's revert arrow, a gutter rollback,
+ * or undo (which also takes back a save cleanup applied to that text).
+ */
+const RESTORE_EVENTS = ["revert", "input.rollback", "undo"];
 
-/** Whether `tr` (or an edit with user event `event`) puts back text from the VCS version. */
+/** Whether `tr` (or an edit with user event `event`) puts back text as it was (a rollback or undo). */
 export function restoresVcsText(tr: Transaction | string): boolean {
   return typeof tr === "string"
     ? RESTORE_EVENTS.some((e) => tr === e || tr.startsWith(`${e}.`))
@@ -391,6 +395,8 @@ export class DocModel {
   private lockWhenSaved = false;
   /** `isLibrarySource` when the editors' contributions were last configured for it. */
   private librarySource: boolean;
+  /** The project it was opened in. */
+  private readonly projectRoot = useProject.getState().project?.root;
   private meta: DocMeta;
 
   constructor(
@@ -554,16 +560,26 @@ export class DocModel {
     }
   }
 
-  /** The library roots or the modules linked to the project changed: a file in such a module follows. */
+  /** The library roots or the project's roots changed: a file in a module linked to the project follows. */
   libraryChanged() {
-    if (this.closed || this.virtual || !inLinkedModule(this.path)) return;
+    if (this.closed || this.virtual) return;
     const wasReadOnly = this.meta.readOnly;
-    this.syncReadOnly();
-    const source = isLibrarySource({ path: this.path, virtual: false });
-    const reconfigure = source !== this.librarySource;
-    this.librarySource = source;
+    if (inLinkedModule(this.path)) this.syncReadOnly();
     // Setting it read-only or editable has configured them.
-    if (reconfigure && wasReadOnly === this.meta.readOnly) for (const slot of this.slots) slot.syncContributions(true);
+    if (this.librarySourceChanged() && wasReadOnly === this.meta.readOnly)
+      for (const slot of this.slots) slot.syncContributions(true);
+  }
+
+  /** Whether the file became a library source, or stopped being one, since this was last asked. */
+  private librarySourceChanged(): boolean {
+    // Another project is open now: this document is about to be released.
+    if (useProject.getState().project?.root !== this.projectRoot) return false;
+    // A linked module's file stays as it is while the libraries are listed again, or once the module is unlinked.
+    if (this.moduleFile && !inLinkedModule(this.path)) return false;
+    const source = isLibrarySource({ path: this.path, virtual: this.virtual });
+    const changed = source !== this.librarySource;
+    this.librarySource = source;
+    return changed;
   }
 
   private applyBackendClean() {
@@ -852,7 +868,9 @@ export class DocModel {
     // LSP contributions read completion / hover timings when they are built.
     const p = prefsOf(editor);
     const sig = JSON.stringify([p.codeEditing.quickDocDelay, p.completion.autoPopup]);
-    const rebuild = !!this.contributionPrefs && sig !== this.contributionPrefs;
+    // The Project Structure settings mark the Excluded folders.
+    const sourceChanged = this.librarySourceChanged();
+    const rebuild = sourceChanged || (!!this.contributionPrefs && sig !== this.contributionPrefs);
     this.contributionPrefs = sig;
     for (const s of this.slots) {
       s.reconfigure([
@@ -1137,7 +1155,7 @@ export class DocModel {
         const ec = prefsOf(this.settings()).codeStyle.editorconfig ? this.editorconfig : null;
         const changes = saveCleanupChanges(state, this.modified, {
           trim: ec?.trimTrailingWhitespace ?? files?.trimTrailingWhitespace ?? true,
-          finalNewline: ec?.insertFinalNewline ?? files?.ensureFinalNewline ?? true,
+          finalNewline: ec?.insertFinalNewline ?? files?.ensureFinalNewline ?? false,
           protectLines: g.keepTrailingOnCaretLine ? protectLines : new Set(),
           allLines: g.stripTrailingScope === "all",
           trailingBlankLines: g.removeTrailingBlankLines,

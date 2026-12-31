@@ -183,7 +183,6 @@
   "Checking the package…": "Проверка пакета…",
   "Invalid push destination": "Некорректный адрес назначения для отправки",
   "Fetching remote commits": "Получение удалённых коммитов",
-  "Fetch the remote commits before pushing.": "Получите удалённые коммиты перед отправкой.",
   "Could not fetch the remote commits.": "Не удалось получить удалённые коммиты.",
   "\"{destination}\" has one commit outside the push source.": "\"{destination}\" содержит один коммит вне источника отправки.",
   "\"{destination}\" has {count} commits outside the push source.": "\"{destination}\" содержит коммитов вне источника отправки: {count}.",

@@ -76,6 +76,8 @@ description: "创建、编辑和启动运行配置，从装订区运行代码，
 
 **停止** 会停止当前聚焦的运行标签页的进程；在其他地方触发时，如果只有一个进程在跑就直接停止，有多个时列出它们并提供 **全部停止**。进程不退出时再按一次停止即可强制结束。
 
+**显示运行列表**（通过“查找操作”打开）列出正在运行的运行和调试会话，选择一个即可切换到它的标签页。默认没有快捷键。
+
 **运行任何内容…** 可以在项目目录运行一条 shell 命令、一个运行配置或一个构建工具目标。以 `mvn` 或 `gradle` 开头的命令会补全目标和任务。输入 `open` 可以选择最近的项目：项目已经打开时切换到对应窗口，否则按 **打开项目的位置** 设置打开。
 
 ## 编辑配置
@@ -168,18 +170,26 @@ Maven 模块由 IDE 自己的 Java 构建来编译：用 Maven 给编译器的�
 - 输出里的文件路径和堆栈帧都可以点击跳转。在 Java 或 Kotlin 程序的日志行中，指针移到该行时，记录器的类名（`com.acme.OrderService`，也包括缩写形式 `c.a.OrderService`）会变成链接：点击后打开输出这一行的日志语句，有多条语句可能输出它时列出来供选择，找不到时打开该类；依赖库中的类也可以跳转。工具栏的 **沿堆栈跟踪向上** / **沿堆栈跟踪向下**（或 **上一个 / 下一个匹配项**，`⌥⌘↑` / `⌥⌘↓`，Windows 和 Linux 上为 `Ctrl+Alt+↑` / `Ctrl+Alt+↓`）选中上一个 / 下一个链接并打开它；折叠起来的行里的链接会跳过。测试运行时这两个快捷键改为在失败的测试之间跳转。
 - 重复的行可以折叠。折叠规则、缓冲区大小和控制台编码在 **设置 › 构建、执行、部署 › 控制台** 中配置。控制台右键菜单中的 **折叠与此类似的行** 会打开该页面，并把选中的文本（或右键所在的行）添加为折叠规则。
 - 控制台右键菜单中的 **使用 Google 搜索** 会在浏览器中搜索选中的输出（例如一条错误信息）。
+- 控制台右键菜单中的 **以 JSON 格式显示** 会把日志行中的 JSON 对象（或对象列表）格式化后在只读的编辑器标签页中打开，标签页以 JSON 之前的文本命名。仅当右键所在的行包含完整、有效的 JSON 时才显示该菜单项；一行中有多个 JSON 时取第一个，要查看其他的，请先选中对应的部分。
 - 控制台右键菜单中的 **与剪贴板比较** 会打开剪贴板与选中输出的差异对比；未选中任何内容时与全部输出比较。
+- **代码 › 分析堆栈跟踪或线程转储…** 会把粘贴的堆栈跟踪或 JVM 线程转储打开为这里的一个标签页，并可跳转到源码。在对话框中勾选 **自动检测并分析在 OpenIDEA 之外复制到剪贴板的线程转储** 后就不必粘贴：在其他应用中复制线程转储，或至少有连续三个栈帧的 Java / Kotlin 堆栈跟踪，回到项目窗口时会自动打开对应的标签页。该选项默认关闭，因为开启后 OpenIDEA 会读取其他应用放入剪贴板的内容。该选项仅在桌面应用中提供，浏览器中没有。
 - 日志行可按级别着色（`ERROR`、`WARN`、`INFO`、`DEBUG`、`TRACE`）；程序自行输出的颜色保持不变。默认关闭，可在 **设置 › 构建、执行、部署 › 控制台** 开启并修改颜色。
 - 测试运行时，标签页会在输出旁显示测试树，参见[测试](/zh/guide/testing)。
 
 **设置 › 构建、执行、部署 › 运行/调试** 控制进程启动时是否打开工具窗口、重新运行或关闭正在运行的标签页前是否确认，以及按停止后等待进程退出的时间。
 
+### 外部工具输出中的链接
+
+控制台会把编译器常见的位置格式（如 `src/a.c:12:3`）变成链接。如果工具用其他格式输出位置，打开 **设置 › 工具 › 外部工具**，展开 **高级选项**，添加 **输出过滤器**：在正则表达式中用 `$FILE_PATH$` 表示文件，用 `$LINE$` 和 `$COLUMN$` 表示位置。过滤器匹配到的文本会变成指向该文件的链接。
+
+例如，`$FILE_PATH$ line $LINE$` 会链接 `src/a.c line 12`，`at line $LINE$ of $FILE_PATH$` 会链接 `at line 12 of src/a.c`。相对路径以工具的工作目录为起点。`$FILE_PATH$` 位于过滤器末尾时，路径到第一个空格为止；在后面加上 `$`（`$FILE_PATH$$`）可以匹配到行尾。
+
 ## 导入已有配置
 
 “查找操作”里有两个导入操作（对话框里也有入口）：
 
-- **从 .vscode/launch.json 导入运行配置**：导入 Python 和 Node.js 的 launch / attach 配置、Dart 的 launch 配置（Flutter 应用导入为 Flutter 配置）以及 compounds。`${workspaceFolder}`、`${env:NAME}` 这类含义固定的变量会被替换；用到 `${file}`、`${input:…}`、`${command:…}` 的条目会被跳过。
-- **从 JetBrains 导入运行配置（.run、.idea）**：读取 `.run/**/*.run.xml`、`.idea/runConfigurations/**/*.xml`（含子目录）和 `.idea/workspace.xml`，包括项目里向下两层以内的 IDEA 项目（例如一个文件夹下有多个仓库，各自带 `.run`），其中 `$PROJECT_DIR$` 指该项目自己的文件夹。Python、Django、pytest、npm、Jest、Vitest、Node.js、Shell Script、Application、JAR Application、Spring Boot、Maven、Go、Flutter、Docker（Dockerfile 构建/运行、Docker 镜像、Docker Compose）和复合配置会被转换，其他类型跳过。和已有配置（例如自动检测出的 `flutter run`）命令相同的条目会被跳过。
+- **从 .vscode/launch.json 导入运行配置**：导入 Python 和 Node.js 的 launch / attach 配置、Dart 的 launch 配置（Flutter 应用导入为 Flutter 配置）、Go 的 launch 配置（`debug`、`test`、`auto`）和 `remote` attach 配置，以及 compounds。`${workspaceFolder}`、`${env:NAME}` 这类含义固定的变量会被替换；用到 `${file}`、`${input:…}`、`${command:…}` 的条目会被跳过。
+- **从 JetBrains 导入运行配置（.run、.idea）**：读取 `.run/**/*.run.xml`、`.idea/runConfigurations/**/*.xml`（含子目录）和 `.idea/workspace.xml`，包括项目里向下两层以内的 IDEA 项目（例如一个文件夹下有多个仓库，各自带 `.run`），其中 `$PROJECT_DIR$` 指该项目自己的文件夹。Python、Django、pytest、npm、Jest、Vitest、Node.js、Shell Script、Application、JAR Application、Spring Boot、Maven、Go、Flutter、Docker（Dockerfile 构建/运行、Docker 镜像、Docker Compose）和复合配置会被转换，其他类型跳过。**启动前**步骤中，构建、运行其他配置、Maven 目标、Gradle 任务和同一文件夹的 npm 脚本会保留，未导入的步骤会在导入结果中列出。如果步骤启动的配置保存在 `run.local.toml` 中，该配置也会保存到那里。没有**构建**步骤的 Application 和 Spring Boot 配置会设为**不构建**。和已有配置（例如自动检测出的 `flutter run`）命令相同的条目会被跳过。
 
 导入完成后会有通知告诉你导入了多少、哪些被跳过以及原因。
 

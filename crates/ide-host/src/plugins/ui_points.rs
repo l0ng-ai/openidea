@@ -29,6 +29,11 @@
 //! schema = "settings.schema.json"  # {"properties": {"key": {"type": "boolean", "default": true, …}}}
 //! # group = "languages"            # API 1.26: "plugins" (default), "languages" (Languages & Frameworks), or "tools" (Tools)
 //!
+//! [[contributes.settings.actions]] # API 1.28
+//! title = "Check"
+//! command = "check"
+//! key = "key"                      # optional: place the button beside this field
+//!
 //! [[contributes.views]]
 //! id = "jobs"
 //! title = "Jobs"
@@ -617,6 +622,7 @@ pub(super) fn status_item(pkg: &Package, decl: toml::Value) -> Result<UiDecl, St
 
 /// The plugin API minor that adds `[contributes.settings].group`.
 const SETTINGS_GROUP_API: u64 = 26;
+const SETTINGS_ACTIONS_API: u64 = 28;
 const SETTINGS_GROUPS: [&str; 3] = ["plugins", "languages", "tools"];
 
 #[derive(Debug, Deserialize)]
@@ -627,6 +633,7 @@ struct SettingsDecl {
     #[serde(default)]
     group: Option<String>,
     schema: Option<PathBuf>,
+    actions: Option<Vec<SettingsAction>>,
     #[serde(default)]
     pages: Vec<SettingsPage>,
 }
@@ -646,6 +653,8 @@ struct SettingsPage {
 struct SettingsAction {
     title: String,
     command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1123,6 +1132,23 @@ fn setting_icons(pkg: &Package, settings: &[SettingSchema], out: &mut UiDecl) ->
     Ok(())
 }
 
+fn check_settings_actions(pkg: &Package, actions: &[SettingsAction], fields: &[SettingSchema]) -> Result<(), String> {
+    if actions.len() > 32 {
+        return Err("settings: at most 32 actions per page".into());
+    }
+    for action in actions {
+        title_ok(&action.title)?;
+        declared_command(pkg, SETTINGS, &action.command)?;
+        if let Some(key) = &action.key {
+            pkg.manifest.needs_api("settings action key", SETTINGS_ACTIONS_API)?;
+            if !fields.iter().any(|field| &field.key == key) {
+                return Err(format!("settings: action {:?} references unknown key {key:?} on this page", action.title));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn settings(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     let d: SettingsDecl = decode(SETTINGS, decl)?;
     let group = match d.group.as_deref() {
@@ -1166,7 +1192,14 @@ pub(super) fn settings(pkg: &Package, decl: toml::Value) -> Result<UiDecl, Strin
     let mut pages = Vec::new();
     if let Some(path) = d.schema {
         properties = load(&path)?;
+        if let Some(actions) = &d.actions {
+            pkg.manifest.needs_api("contributes.settings.actions", SETTINGS_ACTIONS_API)?;
+            check_settings_actions(pkg, actions, &properties)?;
+        }
     } else {
+        if d.actions.is_some() {
+            return Err("settings: use `pages.actions` for actions on child pages".into());
+        }
         pkg.manifest.needs_api("contributes.settings.pages", 3)?;
         let mut ids = BTreeSet::new();
         for p in d.pages {
@@ -1175,14 +1208,8 @@ pub(super) fn settings(pkg: &Package, decl: toml::Value) -> Result<UiDecl, Strin
                 return Err(format!("settings: page id {:?} must be unique and contain no dots", p.id));
             }
             title_ok(&p.title)?;
-            if p.actions.len() > 32 {
-                return Err("settings: at most 32 actions per page".into());
-            }
-            for a in &p.actions {
-                title_ok(&a.title)?;
-                declared_command(pkg, SETTINGS, &a.command)?;
-            }
             let fields = load(&p.schema)?;
+            check_settings_actions(pkg, &p.actions, &fields)?;
             properties.extend(fields.clone());
             pages.push(serde_json::json!({
                 "id": p.id, "title": p.title, "properties": fields, "actions": p.actions,
@@ -1196,6 +1223,9 @@ pub(super) fn settings(pkg: &Package, decl: toml::Value) -> Result<UiDecl, Strin
             "title": title, "properties": properties, "pages": pages,
         }),
     );
+    if let Some(actions) = d.actions {
+        decl.json["actions"] = serde_json::json!(actions);
+    }
     if let Some(group) = group {
         decl.json["group"] = Value::String(group);
     }
@@ -2900,16 +2930,18 @@ command='picker'"#;
         }
     }
 
+    fn check_settings_fixture(name: &str, source: &str) -> Result<UiDecl, String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures").join(name);
+        let manifest = ide_extension::Manifest::parse(source)?;
+        let decl = manifest.declarations(SETTINGS).into_iter().next().unwrap();
+        settings(&Package::new(manifest, root), decl)
+    }
+
     #[test]
     fn settings_pages_validate_manifest_files_commands_and_api() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/settings-pages");
-        let full = std::fs::read_to_string(root.join("plugin.toml")).unwrap();
-        let check = |source: &str| {
-            let manifest = ide_extension::Manifest::parse(source)?;
-            let decl = manifest.declarations(SETTINGS).into_iter().next().unwrap();
-            settings(&Package::new(manifest, root.clone()), decl)
-        };
-        check(&full).unwrap();
+        let full = include_str!("../../../ide-plugin/tests/fixtures/settings-pages/plugin.toml");
+        let check = |s: &str| check_settings_fixture("settings-pages", s);
+        check(full).unwrap();
         // Pages need API 1.3: without the fixture's 1.19 `[capabilities]`, that is the gate.
         let (start, end) = (full.find("[capabilities]").unwrap(), full.find("[[contributes.commands]]").unwrap());
         let source = format!("{}{}", &full[..start], &full[end..]).replace("^1.19", "^1.3");
@@ -2917,7 +2949,15 @@ command='picker'"#;
         assert_eq!(valid.json["pages"].as_array().unwrap().len(), 2);
         assert_eq!(valid.json["properties"].as_array().unwrap().len(), 3);
         assert_eq!(valid.files.len(), 2);
+        assert_eq!(valid.json["pages"][1]["actions"][0], serde_json::json!({"title":"Test","command":"test"}));
+        assert!(valid.json.get("actions").is_none());
+        let keyed = format!("{source}\nkey = \"profiles\"\n");
+        let current = keyed.replace("^1.3", "^1.28");
+        assert_eq!(check(&current).unwrap().json["pages"][1]["actions"][0]["key"], "profiles");
         for bad in [
+            keyed,
+            current.replace("key = \"profiles\"", "key = \"types\""),
+            format!("{current}\n[[contributes.settings.actions]]\ntitle = \"Test\"\ncommand = \"test\""),
             source.replace("^1.3", "^1.2"),
             source.replace(r#"id = "llm""#, r#"id = "templates""#),
             source.replace(r#"command = "test""#, r#"command = "missing""#),
@@ -2942,6 +2982,32 @@ command='picker'"#;
                 let decl = manifest.declarations(SETTINGS).into_iter().next().unwrap();
                 assert_eq!(settings(&Package::new(manifest, dir.path().to_path_buf()), decl).is_ok(), valid);
             }
+        }
+    }
+
+    #[test]
+    fn settings_actions_validate_single_schema_and_require_api_1_28() {
+        let source = include_str!("../../../ide-plugin/tests/fixtures/mcp-visibility/plugin.toml");
+        let check = |s: &str| check_settings_fixture("mcp-visibility", s);
+        let action = "[[contributes.settings.actions]]\ntitle = \"Toggle\"\ncommand = \"toggle\"\n";
+        let decl = check(&format!("{source}\n{action}")).unwrap();
+        assert_eq!(decl.json["pages"], serde_json::json!([]));
+        assert_eq!(
+            decl.json["actions"],
+            serde_json::json!([
+                {"title":"Toggle MCP tools", "command":"toggle", "key":"mode"},
+                {"title":"Toggle", "command":"toggle"}
+            ])
+        );
+        let footer = source.replace("key = \"mode\"", "");
+        for bad in [
+            footer.replace("^1.28", "^1.27"),
+            source.replace("key = \"mode\"", "key = \"missing\""),
+            source.replace("command = \"toggle\"", "command = \"missing\""),
+            source.replacen("title = \"Toggle MCP tools\"", "title = \"\"", 1),
+            format!("{source}\n{}", action.repeat(32)),
+        ] {
+            assert!(check(&bad).is_err(), "{bad}");
         }
     }
 

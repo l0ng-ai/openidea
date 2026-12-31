@@ -118,6 +118,9 @@ const oracleSchema = (user: string) => {
 /** MongoDB data sources can only be browsed so far: no console, table data, DDL or changes. */
 export const runsSql = (driver: DbDriver | undefined) => driver !== "mongodb";
 
+/** Whether Compare Structure can read the schemas of the driver's data sources. */
+export const hasComparableSchemas = (driver: DbDriver | undefined) => runsSql(driver) && driver !== "jdbc";
+
 /** `user` is the data source's: Oracle renames a view only in the connected user's own schema. */
 export const canRename = (driver: DbDriver, o: DbObjectRef, user = "") =>
   driver !== "jdbc" &&

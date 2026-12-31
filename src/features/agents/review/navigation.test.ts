@@ -37,7 +37,6 @@ vi.mock("@/editor/api", async (original) => ({
   ...(await original<typeof import("@/editor/api")>()),
   activeEditor: () => workbench.active,
 }));
-vi.mock("./working", () => ({ agentWorking: () => false }));
 
 const BASE = ["one", "two", "three", "four", "five", "six", "seven", "eight", ""];
 /** Lines 1, 3, 5 and 7 carry the agent's word. */
@@ -76,10 +75,10 @@ function mount(path: string) {
 }
 
 /** The backend's answer: `hunks` of the text each file's editor holds. */
-const answer = (hunks: LineHunk[]) =>
+const answer = (hunks: LineHunk[], revision = 7) =>
   backend.agentReviewHunks.mockImplementation(async (path) => {
     const text = views.get(path)?.state.doc.toString() ?? "";
-    return { path, revision: 7, pending: false, text, exact: true, hunks };
+    return { path, revision, pending: false, text, exact: true, hunks };
   });
 
 async function open(...queue: AgentReviewFile[]) {
@@ -228,11 +227,21 @@ describe("after Keep and Undo", () => {
     at(view, 8);
     // Two lines come back for one.
     const two = [{ ...HUNKS[0]!, oldLines: 2, oldText: "old\nolder\n" }, ...HUNKS.slice(1)];
-    answer(two);
+    answer(two, 8);
     receiveReview([{ ...file("/p/a.ts"), revision: 8 }]);
     await vi.advanceTimersByTimeAsync(400);
     await undoInEditor(view, context("/p/a.ts"), reviewHunks(view.state)[0]);
     expect(caret(view)).toBe("4:4");
+  });
+
+  it("stays at the edit if autosave finds a disk conflict", async () => {
+    const view = await open();
+    at(view, 8);
+    backend.docAutosave.mockResolvedValueOnce(false);
+    await undoInEditor(view, context("/p/a.ts"), reviewHunks(view.state)[0]);
+    expect(caret(view)).toBe("8:0");
+    expect(workbench.notify).toHaveBeenCalled();
+    expect(backend.docAutosave).toHaveBeenCalledTimes(1);
   });
 
   it("opens the next file after the last hunk of this one", async () => {

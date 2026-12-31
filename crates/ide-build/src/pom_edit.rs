@@ -230,11 +230,24 @@ fn add_managed(text: &str, project: &Element, key: &ArtifactKey, v: &str) -> Tex
     )
 }
 
+/// The start and end tags an empty `<name …/>` opens up into; `None` for any other element.
+fn open_empty(text: &str, e: &Element) -> Option<(String, String)> {
+    let open = text.get(e.start..e.end).filter(|_| e.empty)?.strip_suffix("/>")?.trim_end();
+    let name = open.get(1..)?.split(char::is_whitespace).next()?;
+    Some((format!("{open}>"), format!("</{name}>")))
+}
+
 fn replace_element_text(text: &str, e: &Element, new_text: &str) -> TextEdit {
+    if let Some((open, close)) = open_empty(text, e) {
+        let range = Range::new(pos_at(text, e.start), pos_at(text, e.end));
+        return TextEdit { range, new_text: format!("{open}{new_text}{close}") };
+    }
     let open_end = text.get(e.start..e.inner_end).and_then(|s| s.find('>')).map(|i| e.start + i + 1).unwrap_or(e.start);
     TextEdit { range: Range::new(pos_at(text, open_end), pos_at(text, e.inner_end)), new_text: new_text.to_owned() }
 }
 
+/// Adds `lines` at the end of `parent`, `levels` deeper than it, or `compact` when `parent` is
+/// not laid out one element per line. An empty `<parent/>` is opened up.
 fn insert_lines(
     text: &str,
     parent: &Element,
@@ -244,18 +257,20 @@ fn insert_lines(
     compact: String,
 ) -> TextEdit {
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let indented = |base: &str| -> String {
+        lines.iter().map(|(depth, line)| format!("{base}{}{line}{nl}", unit.repeat(levels + depth))).collect()
+    };
+    let base = indent_before(text, parent.start);
+    if let Some((open, close)) = open_empty(text, parent) {
+        let new_text = match base {
+            Some(base) => format!("{open}{nl}{}{base}{close}", indented(base)),
+            None => format!("{open}{compact}{close}"),
+        };
+        return TextEdit { range: Range::new(pos_at(text, parent.start), pos_at(text, parent.end)), new_text };
+    }
     let close_on_own_line = indent_before(text, parent.inner_end).is_some() && parent.inner_end < parent.end;
-    let (at, new_text) = match indent_before(text, parent.start) {
-        Some(base) if close_on_own_line => {
-            let mut out = String::new();
-            for (depth, line) in lines {
-                out.push_str(base);
-                out.push_str(&unit.repeat(levels + depth));
-                out.push_str(line);
-                out.push_str(nl);
-            }
-            (line_start(text, parent.inner_end), out)
-        }
+    let (at, new_text) = match base {
+        Some(base) if close_on_own_line => (line_start(text, parent.inner_end), indented(base)),
         _ => (parent.inner_end, compact),
     };
     TextEdit { range: Range::point(pos_at(text, at)), new_text }
@@ -470,5 +485,79 @@ mod tests {
         assert_eq!(i, 0);
         assert!(text.contains("  <dependencyManagement>\n    <dependencies>\n      <dependency>\n        <groupId>org.example</groupId>"), "{text}");
         assert_eq!(updated(&[&text], "3.15.0").unwrap(), (0, text.replace("3.14.0", "3.15.0")));
+    }
+
+    #[test]
+    fn opens_up_empty_elements_to_add_an_exclusion() {
+        let dependency = |exclusions: &str| pom("", exclusions);
+        let excluded = |text: &str| exclude(text, ("org.example", "lib"), ("x", "y")).unwrap();
+        let expected = dependency(
+            "      <exclusions>
+        <exclusion>
+          <groupId>x</groupId>
+          <artifactId>y</artifactId>
+        </exclusion>
+      </exclusions>
+",
+        );
+        for empty in ["<exclusions/>", "<exclusions />", "<exclusions\n      />"] {
+            let text = dependency(&format!("      {empty}\n"));
+            assert_eq!(excluded(&text), expected, "{empty}");
+            let crlf = text.replace('\n', "\r\n");
+            assert_eq!(excluded(&crlf), expected.replace('\n', "\r\n"), "{empty}");
+        }
+        assert_eq!(excluded(&expected), expected);
+        // Unclosed, so it ends in the `/>` of its child without being empty itself.
+        let unclosed = "<project><dependencies><dependency><groupId>org.example</groupId><artifactId>lib</artifactId><exclusions><exclusion/></dependency></dependencies></project>";
+        assert!(excluded(unclosed).contains("<exclusions><exclusion/><exclusion><groupId>x</groupId>"));
+
+        let compact = "<exclusion><groupId>x</groupId><artifactId>y</artifactId></exclusion>";
+        // On a line with other elements, with an attribute, and already written as a pair.
+        for (empty, open) in [
+            ("<scope>test</scope><exclusions/>", "<scope>test</scope><exclusions>"),
+            ("<scope>test</scope><exclusions a=\"/>\"/>", "<scope>test</scope><exclusions a=\"/>\">"),
+            ("<exclusions></exclusions>", "<exclusions>"),
+        ] {
+            let text = dependency(&format!("      {empty}\n"));
+            let expected = dependency(&format!("      {open}{compact}</exclusions>\n"));
+            assert_eq!(excluded(&text), expected, "{empty}");
+        }
+    }
+
+    #[test]
+    fn update_version_opens_up_empty_elements() {
+        // An empty version, and an empty property it comes from.
+        for empty in ["<version/>", "<version />", "<version></version>"] {
+            let text = pom("", &format!("      {empty}\n"));
+            let expected = pom("", "      <version>3.14.0</version>\n");
+            assert_eq!(updated(&[&text], "3.14.0").unwrap(), (0, expected), "{empty}");
+        }
+        let property =
+            |p: &str| pom(&format!("  <properties>{p}</properties>\n"), "      <version>${lib.version}</version>\n");
+        assert_eq!(
+            updated(&[&property("<lib.version/>")], "3.14.0").unwrap(),
+            (0, property("<lib.version>3.14.0</lib.version>"))
+        );
+
+        // An empty container for the managed version.
+        let expected = pom(
+            "  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>org.example</groupId>
+        <artifactId>lib</artifactId>
+        <version>3.14.0</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+",
+            "",
+        );
+        for empty in [
+            "  <dependencyManagement/>\n",
+            "  <dependencyManagement>\n    <dependencies/>\n  </dependencyManagement>\n",
+        ] {
+            assert_eq!(updated(&[&pom(empty, "")], "3.14.0").unwrap(), (0, expected.clone()), "{empty}");
+        }
     }
 }

@@ -150,6 +150,8 @@ describe("webBridge", () => {
   });
 
   it("installs Tauri internals over WebSocket, handles invoke, channels, events, and plugin shims", async () => {
+    // The dropped socket at the end schedules a reconnect, which must not open a socket in a later test.
+    vi.useFakeTimers();
     const meta = document.createElement("meta");
     meta.name = "openidea-web";
     meta.content = "1";
@@ -158,7 +160,7 @@ describe("webBridge", () => {
     globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
 
     const boot = initWebRuntime();
-    await new Promise((r) => setTimeout(r, 0));
+    await Promise.resolve();
     const ws = FakeWebSocket.instances[0]!;
     expect(ws.sent[0]).toEqual({ type: "hello", window: "main" });
 

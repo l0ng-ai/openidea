@@ -14,6 +14,8 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -145,6 +147,7 @@ import {
   setReferences,
   touchSuggestion,
 } from "./composerEditor";
+import { formatExtensions } from "./composerFormat";
 import {
   composerImageFiles,
   highestImageNumber,
@@ -187,6 +190,17 @@ import { ipcPath } from "@/platform/paths";
 const MAX_ITEMS = 12;
 const MAX_OPEN_EDITORS = 5;
 const NO_IMAGES: AgentImage[] = [];
+
+/** The field's own minimum height (mirrors the CSS fallback) and the expanded editor's cap. */
+const MIN_COMPOSER_FIELD_HEIGHT = 44;
+const MAX_COMPOSER_FIELD_HEIGHT = 560;
+const COMPOSER_MAX_VIEWPORT_FRACTION = 0.65;
+const COMPOSER_RESIZE_STEP = 16;
+const COMPOSER_RESIZE_LARGE_STEP = 64;
+
+function clampComposerFieldHeight(height: number, min: number, max: number) {
+  return Math.round(Math.min(max, Math.max(min, height)));
+}
 
 type Section =
   | "command"
@@ -491,6 +505,114 @@ export function Composer(props: ComposerProps) {
   const stashes = useAgents((s) => s.stashes);
   const [stashOpen, setStashOpen] = useState(false);
   const stashAnchor = useRef<HTMLButtonElement>(null);
+  const fieldWrapRef = useRef<HTMLDivElement>(null);
+  /** The field height the user dragged out of auto sizing; null means auto height. */
+  const [userHeight, setUserHeight] = useState<number | null>(null);
+  const resizeDrag = useRef<{
+    pointerId: number;
+    startY: number;
+    startHeight: number;
+    lastHeight: number;
+    minHeight: number;
+    maxHeight: number;
+    moved: boolean;
+  } | null>(null);
+
+  const composerFieldMinHeight = () => {
+    const el = fieldWrapRef.current;
+    const min = el ? parseFloat(getComputedStyle(el).minHeight) : Number.NaN;
+    return Number.isFinite(min) && min > 0 ? min : MIN_COMPOSER_FIELD_HEIGHT;
+  };
+
+  const composerFieldMaxHeight = () => {
+    const viewport =
+      window.innerHeight > 0 ? window.innerHeight * COMPOSER_MAX_VIEWPORT_FRACTION : MAX_COMPOSER_FIELD_HEIGHT;
+    return Math.max(MIN_COMPOSER_FIELD_HEIGHT, Math.min(viewport, MAX_COMPOSER_FIELD_HEIGHT));
+  };
+
+  const currentComposerFieldHeight = (minHeight: number) => {
+    if (userHeight != null) return userHeight;
+    const rect = fieldWrapRef.current?.getBoundingClientRect();
+    return rect && rect.height > 0 ? rect.height : minHeight;
+  };
+
+  const applyComposerFieldHeight = (height: number) => {
+    const box = boxRef.current;
+    if (!box) return;
+    box.style.setProperty("--composer-user-height", `${height}px`);
+    box.dataset.resized = "";
+  };
+
+  const resetComposerFieldHeight = () => {
+    const box = boxRef.current;
+    box?.style.removeProperty("--composer-user-height");
+    delete box?.dataset.resized;
+    setUserHeight(null);
+  };
+
+  const nudgeComposerFieldHeight = (delta: number) => {
+    const minHeight = composerFieldMinHeight();
+    const maxHeight = composerFieldMaxHeight();
+    const next = clampComposerFieldHeight(currentComposerFieldHeight(minHeight) + delta, minHeight, maxHeight);
+    applyComposerFieldHeight(next);
+    setUserHeight(next);
+  };
+
+  const startComposerResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const minHeight = composerFieldMinHeight();
+    const maxHeight = composerFieldMaxHeight();
+    const startHeight = clampComposerFieldHeight(currentComposerFieldHeight(minHeight), minHeight, maxHeight);
+    if (expanded) setExpanded(false);
+    resizeDrag.current = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      startHeight,
+      lastHeight: startHeight,
+      minHeight,
+      maxHeight,
+      moved: false,
+    };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const moveComposerResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = resizeDrag.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    // The handle is on the top edge, so dragging up grows the field.
+    const next = clampComposerFieldHeight(drag.startHeight + (drag.startY - e.clientY), drag.minHeight, drag.maxHeight);
+    if (next === drag.lastHeight) return;
+    drag.lastHeight = next;
+    drag.moved = true;
+    applyComposerFieldHeight(next);
+  };
+
+  const finishComposerResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = resizeDrag.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    resizeDrag.current = null;
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    }
+    if (drag.moved) {
+      applyComposerFieldHeight(drag.lastHeight);
+      setUserHeight(drag.lastHeight);
+    } else {
+      if (userHeight == null) resetComposerFieldHeight();
+      // A plain click is one on the text area, as it is below the grip.
+      if (e.type === "pointerup") viewRef.current?.focus();
+    }
+  };
+
+  const onComposerResizeKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    e.preventDefault();
+    e.stopPropagation();
+    const step = e.shiftKey ? COMPOSER_RESIZE_LARGE_STEP : COMPOSER_RESIZE_STEP;
+    nudgeComposerFieldHeight(e.key === "ArrowUp" ? step : -step);
+  };
 
   /** Replaces `from`–`to` with `insert` and puts the caret at `caret` (after the insert by default). */
   const replace = useCallback((from: number, to: number, insert: string, caret = from + insert.length) => {
@@ -588,6 +710,7 @@ export function Composer(props: ComposerProps) {
             }),
           ),
           referenceExtensions(),
+          formatExtensions(),
           lineDirectionExtensions(),
           composerImageExtensions(),
           keymap.of([
@@ -2026,6 +2149,7 @@ export function Composer(props: ComposerProps) {
     if (!open && expanded && e.key === "Escape") {
       e.stopPropagation();
       setExpanded(false);
+      resetComposerFieldHeight();
       return handled();
     }
     if (!open && !expanded && e.key === "Escape" && props.onEscape) {
@@ -2191,7 +2315,9 @@ export function Composer(props: ComposerProps) {
         fileOver && styles.fileOver,
         props.className,
       )}
+      style={userHeight != null ? ({ "--composer-user-height": `${userHeight}px` } as CSSProperties) : undefined}
       data-agent-composer=""
+      data-resized={userHeight != null ? "" : undefined}
       data-completing={open ? "" : undefined}
       data-expanded={expanded ? "" : undefined}
       data-escape-owner={props.onEscape ? "" : undefined}
@@ -2224,6 +2350,27 @@ export function Composer(props: ComposerProps) {
         }
       }}
     >
+      {!touch && (
+        <div
+          className={styles.resizeHandle}
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label={tx("Resize input")}
+          title={tx("Drag to resize; double-click to reset")}
+          tabIndex={0}
+          onPointerDown={startComposerResize}
+          onPointerMove={moveComposerResize}
+          onPointerUp={finishComposerResize}
+          onPointerCancel={finishComposerResize}
+          onDoubleClick={resetComposerFieldHeight}
+          onKeyDown={onComposerResizeKeyDown}
+          onMouseDown={(e) => {
+            // Dragging leaves the focus where it was.
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+        />
+      )}
       {open && completionAnchor && (
         <Popup
           open
@@ -2490,7 +2637,7 @@ export function Composer(props: ComposerProps) {
           <ImagePreview image={preview} anchor={previewAnchor} onClose={() => setPreview(null)} />
         </div>
       )}
-      <div className={styles.fieldWrap}>
+      <div ref={fieldWrapRef} className={styles.fieldWrap}>
         <div ref={hostRef} className={styles.field} />
         {showExpand && (
           <IconButton
@@ -2504,6 +2651,7 @@ export function Composer(props: ComposerProps) {
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
               setExpanded((v) => !v);
+              resetComposerFieldHeight();
               viewRef.current?.focus();
             }}
           />

@@ -58,13 +58,17 @@ pub(crate) fn config(root: &Path, module: &AndroidModule) -> RunConfig {
 
 /// `all` with a configuration for each application module of `project`'s last Gradle sync,
 /// first (Android Studio selects the app), unless saved or removed under the same id.
-pub(crate) fn add_configs(project: &Project, all: &mut Vec<RunConfig>) -> IdeResult<()> {
+pub(crate) fn add_configs(
+    project: &Project,
+    all: &mut Vec<RunConfig>,
+    include: impl Fn(&str) -> bool,
+) -> IdeResult<()> {
     let settings = project.settings.effective();
     let modules = ide_build::android_modules(&project.root, &project.build_cache_dir(), &settings);
     let suppressed = ide_run::load_suppressed_config_ids(&project.root)?;
     let found: Vec<RunConfig> = app_configs(&project.root, &modules)
         .into_iter()
-        .filter(|c| !suppressed.contains(&c.id) && !all.iter().any(|u| u.id == c.id))
+        .filter(|c| include(&c.id) && !suppressed.contains(&c.id) && !all.iter().any(|u| u.id == c.id))
         .collect();
     all.splice(0..0, found);
     Ok(())

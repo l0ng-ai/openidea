@@ -71,8 +71,30 @@ describe("PHP list syntax", () => {
     expect(converted("|['a' => [$b]] = $x;")).toBe("list('a' => list($b)) = $x;");
     expect(converted("|list($a, [$b, list($c)]) = $x;")).toBe("[$a, [$b, [$c]]] = $x;");
     expect(converted("|[$a, list($b, [$c])] = $x;")).toBe("list($a, list($b, list($c))) = $x;");
-    expect(converted("list($a, |list($b, $c)) = $x;")).toBe("list($a, [$b, $c]) = $x;");
-    expect(converted("[$a, |[$b, $c]] = $x;")).toBe("[$a, list($b, $c)] = $x;");
+  });
+
+  it("converts the whole target from a nested pattern, since PHP rejects mixed syntax", () => {
+    expect(converted("list($a, |list($b, $c)) = $x;")).toBe("[$a, [$b, $c]] = $x;");
+    expect(converted("[$a, |[$b, $c]] = $x;")).toBe("list($a, list($b, $c)) = $x;");
+    expect(converted("list(list($a), list($b, |list($c))) = $x;")).toBe("[[$a], [$b, [$c]]] = $x;");
+    expect(converted("['a' => |['b' => $b], 'c' => [$c]] = $x;")).toBe(
+      "list('a' => list('b' => $b), 'c' => list($c)) = $x;",
+    );
+    expect(converted("foreach ($xs as $k => list($a, |list($b))) {}")).toBe("foreach ($xs as $k => [$a, [$b]]) {}");
+    expect(converted("foreach ($xs as [$a, |[$b]]) {}")).toBe("foreach ($xs as list($a, list($b))) {}");
+    // Another assignment in the chain has its own target.
+    expect(converted("list($z) = list($a, |list($b)) = $x;")).toBe("list($z) = [$a, [$b]] = $x;");
+    expect(converted("[$a, |[$b]] = [$x, [$y]];")).toBe("list($a, list($b)) = [$x, [$y]];");
+  });
+
+  it("makes a target that already mixes both syntaxes uniform", () => {
+    expect(converted("list($a, |[$b]) = $x;")).toBe("list($a, list($b)) = $x;");
+    expect(converted("[$a, |list($b)] = $x;")).toBe("[$a, [$b]] = $x;");
+  });
+
+  it("is not offered on a nested pattern while the outer one is incomplete", () => {
+    expect(converted("list($a 2, |list($b)) = $x;")).toBeNull();
+    expect(converted("[$a 2, |[$b]] = $x;")).toBeNull();
   });
 
   it("keeps multiline layout and comments", () => {

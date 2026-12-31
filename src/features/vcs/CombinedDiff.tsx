@@ -440,6 +440,8 @@ function CombinedDiffOverview({
   );
 }
 
+const NONE_FOLDED: ReadonlySet<string> = new Set();
+
 /** Height of a block not measured yet: its header and a short diff. */
 const ESTIMATE = 200;
 /**
@@ -456,9 +458,11 @@ export interface CombinedDiffItem {
   detail?: string;
 }
 
-/** Scrolls the view to the block of an item. */
 export interface CombinedDiffHandle {
+  /** Scrolls the view to the block of an item. */
   reveal(key: string): void;
+  /** The text on the right of an item's diff: `null` when it has none, `undefined` while it isn't shown. */
+  shownText(key: string): string | null | undefined;
 }
 
 // Memoized: selecting a file elsewhere (a file list beside the view) mustn't render every diff again.
@@ -482,6 +486,7 @@ const Block = memo(function Block({
   onStepDifference,
   onStepFile,
   onBlockFocus,
+  fileActions,
 }: {
   entry: CombinedDiffItem;
   diffKey: string;
@@ -513,6 +518,7 @@ const Block = memo(function Block({
   onStepDifference: (dir: 1 | -1) => void;
   onStepFile: (dir: 1 | -1) => void;
   onBlockFocus: (key: string) => void;
+  fileActions?: (key: string) => ReactNode;
 }) {
   const item = entry.data;
   // A block mounted collapsed creates its diff once expanded.
@@ -565,6 +571,7 @@ const Block = memo(function Block({
       onChunksChange(entry.key, diffKey, mode, chunks, ready, opaque),
     [onChunksChange, entry.key, diffKey, mode],
   );
+  const actions = fileActions?.(entry.key);
   return (
     <section
       className={styles.block}
@@ -572,7 +579,7 @@ const Block = memo(function Block({
       data-collapsed={collapsed || undefined}
       aria-label={name}
     >
-      <div className={styles.header} data-combined-header="">
+      <div className={clsx(styles.header, actions && styles.withActions)} data-combined-header="">
         <IconButton
           icon={collapsed ? "chevron-right" : "chevron-down"}
           title={collapsed ? "Expand File" : "Collapse File"}
@@ -604,6 +611,7 @@ const Block = memo(function Block({
           {gitlink && <span className={styles.dir}>{tx("Submodule")}</span>}
           {dir && <span className={styles.dir}>{dir}</span>}
         </div>
+        {actions && <div className={styles.fileActions}>{actions}</div>}
       </div>
       {/* Collapsing hides the diff instead of unmounting it, so expanding it doesn't load it again.
           A block scrolled away does unmount: its unsaved working-tree edits stay open in their
@@ -688,6 +696,8 @@ export function CombinedDiffView({
   onSeparateTabs,
   toolbarStart,
   toolbarEnd,
+  fileActions,
+  folded = NONE_FOLDED,
   phoneActions,
   files,
 }: {
@@ -703,13 +713,27 @@ export function CombinedDiffView({
   onSeparateTabs?: (index: number) => void;
   toolbarStart?: ReactNode;
   toolbarEnd?: ReactNode;
+  /** What stands at the end of an item's header. Stable while nothing in it changes: a new one renders every block. */
+  fileActions?: (key: string) => ReactNode;
+  /** Items the host folds: one that joins is collapsed, one that leaves is expanded. */
+  folded?: ReadonlySet<string>;
   /** On a phone, merge review actions and viewer options into one overflow menu. */
   phoneActions?: MenuItem[];
   files?: { content: ReactNode; label: string; storageKey: string };
 }) {
   const [actionsAnchor, setActionsAnchor] = useState<HTMLElement | null>(null);
   const items = useMemo(() => entries.map((e) => e.data), [entries]);
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(folded);
+  const [lastFolded, setLastFolded] = useState(folded);
+  if (folded !== lastFolded) {
+    setLastFolded(folded);
+    setCollapsed(
+      new Set([
+        ...[...collapsed].filter((key) => folded.has(key) || !lastFolded.has(key)),
+        ...[...folded].filter((key) => !lastFolded.has(key)),
+      ]),
+    );
+  }
   const [mode, setMode] = useState(() => loadDiffOptions().mode);
   const rootRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -1009,7 +1033,14 @@ export function CombinedDiffView({
     },
     [jumpToBlock],
   );
-  useImperativeHandle(handle, () => ({ reveal: revealBlock }), [revealBlock]);
+  useImperativeHandle(
+    handle,
+    () => ({
+      reveal: revealBlock,
+      shownText: (key) => (collapsedRef.current.has(key) ? undefined : blockHandles.current.get(key)?.text()),
+    }),
+    [revealBlock],
+  );
 
   const onBlockHandle = useCallback((key: string, h: DiffBlockHandle | null) => {
     if (h) blockHandles.current.set(key, h);
@@ -1197,6 +1228,7 @@ export function CombinedDiffView({
                   onStepDifference={stepDifference}
                   onStepFile={stepFile}
                   onBlockFocus={onBlockFocus}
+                  fileActions={fileActions}
                 />
               </div>
             ))}

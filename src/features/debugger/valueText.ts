@@ -54,20 +54,30 @@ export async function valueText(
   return lines.join("\n");
 }
 
-const ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", "0": "\0" };
+const ESCAPES: Record<string, string> = {
+  a: "\x07",
+  b: "\b",
+  e: "\x1b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+  v: "\v",
+  "0": "\0",
+};
 
 /**
- * A string value as its text (the View popup): a quoted literal (`"a\nb"`, Python's `'a'`)
+ * A string value as its text (the View popup): a quoted literal (`"a\nb"`, Python's `'a'`, a backtick one of js-debug)
  * loses its quotes and has its escapes resolved, so line breaks show as lines. Anything
  * else, or a literal the adapter cut short, is returned as it came.
  */
 export function stringText(value: string): string {
-  const m = /^(["'])([\s\S]*)\1$/.exec(value);
+  const m = /^(["'`])([\s\S]*)\1$/.exec(value);
   if (!m) return value;
-  return m[2]!.replace(/\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)/g, (all, e: string) => {
-    if (e[0] === "u" || e[0] === "x") {
-      const code = parseInt(e.replace(/^[ux]\{?|\}$/g, ""), 16);
-      return Number.isNaN(code) ? all : String.fromCodePoint(code);
+  return m[2]!.replace(/\\(u\{[0-9a-fA-F]+\}|U[0-9a-fA-F]{8}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)/g, (all, e: string) => {
+    if (/^[Uux]/.test(e)) {
+      const code = parseInt(e.replace(/^[Uux]\{?|\}$/g, ""), 16);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : all;
     }
     return ESCAPES[e] ?? e;
   });

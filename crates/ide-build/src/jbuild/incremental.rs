@@ -29,6 +29,10 @@ impl Written {
         Some(Written { stamp: file_stamp(path)?, content: fingerprint_of(content) })
     }
 
+    pub fn same_content(&self, other: &Self) -> bool {
+        self.content == other.content
+    }
+
     /// Whether `path` still has the content written. Another build may have written the same
     /// again: the new stamp is kept then, and `restamped` set.
     pub fn is_current(&mut self, path: &Path, restamped: &mut bool) -> bool {
@@ -70,6 +74,8 @@ pub(super) struct ClassRecord {
     /// `file` as javac wrote it. `None` in records of older versions.
     #[serde(default)]
     pub written: Option<Written>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapping: Option<classfile::Mapping>,
 }
 
 impl ClassRecord {
@@ -88,6 +94,7 @@ impl ClassRecord {
             api: class.api,
             constants: class.constants,
             written: None,
+            mapping: class.mapping,
         };
         (class.name, record)
     }
@@ -228,6 +235,9 @@ pub(super) struct SetState {
     /// the class path while compiling `classes`. `None` when that isn't all it depends on there.
     #[serde(default)]
     pub lookups: Option<BTreeMap<String, String>>,
+    /// Whether `classes` have their [`classfile::Mapping`]s: records of older versions don't.
+    #[serde(default)]
+    pub mappings: bool,
     pub success: bool,
 }
 
@@ -327,6 +337,37 @@ pub(super) fn with_subclasses(classes: &BTreeMap<String, ClassRecord>, seeds: &B
             return out;
         }
     }
+}
+
+/// The JPA classes whose mapping depends on the entities that use them.
+fn shared_mappings<'a>(records: impl IntoIterator<Item = (&'a String, &'a ClassRecord)>) -> BTreeSet<&'a String> {
+    records.into_iter().filter(|(_, r)| r.mapping == Some(classfile::Mapping::Shared)).map(|(name, _)| name).collect()
+}
+
+/// Whether replacing the classes `old` by `new` can change the metamodel of a class outside both:
+/// an `@Embeddable` or `@MappedSuperclass` was compiled, whose metamodel follows entities the
+/// compilation may not have had, or an entity now makes those it uses map other members.
+/// `classes` has the set's other classes.
+pub(super) fn changes_shared_metamodel(
+    classes: &BTreeMap<String, ClassRecord>,
+    old: &BTreeMap<String, ClassRecord>,
+    new: &BTreeMap<String, ClassRecord>,
+) -> bool {
+    use classfile::Mapping::{Entity, Shared};
+    if old.values().chain(new.values()).any(|r| r.mapping == Some(Shared)) {
+        return true;
+    }
+    let entity = |r: &&ClassRecord| matches!(r.mapping, Some(Entity(_)));
+    if !old.values().chain(new.values()).any(|r| entity(&r)) {
+        return false;
+    }
+    let shared = shared_mappings(classes);
+    let uses = |r: Option<&ClassRecord>| -> Option<(Option<classfile::Mapping>, Vec<String>)> {
+        let r = r.filter(entity)?;
+        let used: Vec<String> = r.refs.iter().filter(|x| shared.contains(x)).cloned().collect();
+        (!used.is_empty()).then_some((r.mapping, used))
+    };
+    old.keys().chain(new.keys()).any(|name| uses(old.get(name)) != uses(new.get(name)))
 }
 
 /// The sources of the classes that refer to one of `affected`.

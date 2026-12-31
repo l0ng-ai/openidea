@@ -13,6 +13,26 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Cargo discovers its config from the invocation directory up through its
+/// ancestors, then CARGO_HOME. Suppress the public lookup for any applicable
+/// replacement/unknown source instead of translating Cargo's configuration.
+fn cargo_public_lookup_allowed(manifest: &Path, cargo_home: Option<&Path>) -> bool {
+    let public = |dir: &Path| {
+        ["config", "config.toml"].into_iter().all(|name| match std::fs::read_to_string(dir.join(name)) {
+            Ok(text) => cargo::allows_public_registry(&text),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        })
+    };
+    manifest.ancestors().skip(1).all(|dir| public(&dir.join(".cargo"))) && cargo_home.is_none_or(public)
+}
+
+fn cargo_public_environment_allowed(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    var("CARGO_REGISTRIES_CRATES_IO_INDEX").is_none_or(|value| value.to_str().is_some_and(cargo::public_registry_index))
+        && var("CARGO_SOURCE_CRATES_IO_REPLACE_WITH").is_none()
+        && var("CARGO_SOURCE_CRATES_IO_REGISTRY")
+            .is_none_or(|value| value.to_str().is_some_and(cargo::public_registry_index))
+}
+
 struct CratesIo;
 impl DependencyVersionSource for CratesIo {
     fn id(&self) -> &'static str {
@@ -305,6 +325,132 @@ pub(crate) fn is_declared_gradle_catalog(settings_text: &str, path: &Path) -> bo
     settings_text.contains(name) || settings_text.contains(&path.to_string_lossy().replace('\\', "/"))
 }
 
+/// The IDE's direct Central metadata calls cannot reproduce Maven's effective
+/// repository routing. Read only candidate configuration and parent POMs;
+/// never run Maven or resolve repository credentials to decide permission.
+pub(super) fn maven_public_lookup_allowed(project: &crate::project::Project, path: &Path, text: &str) -> bool {
+    use ide_build::maven::metadata_policy::{public_pom, public_settings};
+    use ide_core::maven_config::MavenConfig;
+
+    let scope = pom_scope(project, path);
+    let dir = super::build::workspace::maven_dir(project, &scope, path);
+    let m = &scope.settings.languages.java.maven;
+    let home = dirs::home_dir();
+    let check_settings = |path: &Path, optional: bool| match std::fs::read_to_string(path) {
+        Ok(text) => public_settings(&text),
+        Err(error) => optional && error.kind() == std::io::ErrorKind::NotFound,
+    };
+
+    // Global settings options are not resolved by MavenConfig. Unknown options
+    // that may override routing are not a reason to fall back to Central.
+    let settings_option = |arg: &str| arg.starts_with("-s") || arg.starts_with("--settings");
+    let global_option = |arg: &str| arg.starts_with("-gs") || arg.starts_with("--global-settings");
+    if std::env::var_os("MAVEN_ARGS").is_some_and(|args| {
+        args.to_string_lossy().split_whitespace().any(|arg| settings_option(arg) || global_option(arg))
+    }) {
+        return false;
+    }
+    let mut settings_repository = None;
+    let mut invocation_repository = None;
+    let explicit_repository = ide_sdk::apply::setting_path(&scope.root, &m.local_repository);
+    // Before the build model is available a nested POM may have its own .mvn
+    // directory. Inspect the known invocation directory, the manifest's, and
+    // any intermediate .mvn roots that a nested invocation could select. The
+    // known invocation gets first choice of the local repository for parents.
+    let manifest_dir = path.parent().unwrap_or(&dir);
+    let intermediate = manifest_dir
+        .ancestors()
+        .take_while(|ancestor| ancestor.starts_with(&scope.root))
+        .filter(|ancestor| ancestor.join(".mvn").is_dir());
+    for dir in [&dir as &Path, manifest_dir].into_iter().chain(intermediate) {
+        let config_path = MavenConfig::file(dir);
+        let config = match std::fs::read_to_string(&config_path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(_) => return false,
+        };
+        if config.split_whitespace().any(global_option) {
+            return false;
+        }
+        if explicit_repository.is_none() {
+            let jvm = match std::fs::read_to_string(config_path.with_file_name("jvm.config")) {
+                Ok(text) => text,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(_) => return false,
+            };
+            let names_repo = MavenConfig::parse(&config).properties.contains_key("maven.repo.local")
+                || jvm.contains("maven.repo.local")
+                || ["MAVEN_OPTS", "MAVEN_ARGS"].iter().any(|name| {
+                    std::env::var_os(name).is_some_and(|value| value.to_string_lossy().contains("maven.repo.local"))
+                });
+            if names_repo {
+                let Some(repo) = home
+                    .as_deref()
+                    .and_then(|home| MavenConfig::local_repository_in(dir, home, |name| std::env::var_os(name)))
+                else {
+                    return false;
+                };
+                if invocation_repository.as_ref().is_some_and(|known| known != &repo) {
+                    return false;
+                }
+                invocation_repository = Some(repo);
+            }
+        }
+        let override_file =
+            ide_sdk::apply::setting_path(&scope.root, &m.user_settings).or_else(|| MavenConfig::user_settings_in(dir));
+        if let Some(file) = override_file {
+            if !check_settings(&file, false) {
+                return false;
+            }
+            settings_repository = settings_repository.or_else(|| ide_build::maven::local_repository_of(&file));
+        } else {
+            if !m.user_settings.is_empty() || config.split_whitespace().any(settings_option) {
+                return false;
+            }
+            if let Some(home) = &home {
+                let file = home.join(".m2/settings.xml");
+                if !check_settings(&file, true) {
+                    return false;
+                }
+                settings_repository = settings_repository.or_else(|| ide_build::maven::local_repository_of(&file));
+            }
+        }
+    }
+    // An explicit Maven installation may supply another settings.xml. Do not
+    // launch a wrapper, shell or version manager to find it.
+    let maven_home = if !m.home.is_empty() {
+        ide_sdk::apply::setting_path(&scope.root, &m.home)
+    } else {
+        std::env::var_os("MAVEN_HOME").or_else(|| std::env::var_os("M2_HOME")).map(PathBuf::from).or_else(|| {
+            std::env::var_os("PATH")
+                .into_iter()
+                .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+                .map(|dir| dir.join(if cfg!(windows) { "mvn.cmd" } else { "mvn" }))
+                .find_map(|mvn| ide_core::canonicalize(&mvn).ok())
+        })
+    };
+    if let Some(home) = maven_home {
+        let home = if home.is_file() {
+            home.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or(home)
+        } else {
+            home
+        };
+        let file = home.join("conf/settings.xml");
+        if !check_settings(&file, true) {
+            return false;
+        }
+        settings_repository = settings_repository.or_else(|| ide_build::maven::local_repository_of(&file));
+    }
+
+    let repo = explicit_repository
+        .or(invocation_repository)
+        .or(settings_repository)
+        .or_else(|| home.map(|home| home.join(".m2/repository")))
+        .and_then(|path| ide_core::canonicalize(&path).ok());
+    let root = ide_core::canonicalize(&scope.root).unwrap_or(scope.root);
+    public_pom(path, text, &root, repo.as_deref(), &|path| project.text_of(path).ok())
+}
+
 /// Upgrades `group_id:artifact_id` to the latest published version, editing the POM that
 /// declares its version (or adding a `<dependencyManagement>` entry for a transitive dependency).
 /// Returns the new version, or `None` when no newer version is available.
@@ -330,6 +476,13 @@ pub async fn maven_update_dependency_version(
             }
             if !public_registries {
                 return Err(IdeError::invalid("Maven Central is not used: only the configured package registries are"));
+            }
+            let path = project.root.join(&pom);
+            let text = project.text_of(&path)?;
+            if !maven_public_lookup_allowed(&project, &path, &text) {
+                return Err(IdeError::invalid(
+                    "Maven Central is not used: the project's repository routing is not known to be public",
+                ));
             }
             let package = format!("{group_id}:{artifact_id}");
             let central = MavenRepository { id: "maven-central-versions", base: maven::MAVEN_CENTRAL };
@@ -410,6 +563,21 @@ fn gradle_versions(
         }
     }
     Ok(Vec::new())
+}
+
+/// Check each project npmrc from the manifest directory to the workspace root.
+/// A nested workspace can have its own routing, so even a warm public cache
+/// must not supply versions for packages configured to use another registry.
+fn npm_public_lookup_allowed(root: &Path, manifest: &Path, package: &str) -> bool {
+    if !manifest.starts_with(root) {
+        return false;
+    }
+    manifest.ancestors().skip(1).take_while(|dir| dir.starts_with(root)).all(|dir| {
+        match std::fs::read_to_string(dir.join(".npmrc")) {
+            Ok(text) => !npm::has_non_public_registry(&text, package),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        }
+    })
 }
 
 struct NpmRegistry;
@@ -589,7 +757,7 @@ pub async fn dependency_versions(
                 return Ok(vec![DependencyVersions { dependency, versions, update: None }]);
             }
             if snap.path.file_name().and_then(|name| name.to_str()).is_some_and(ide_build::maven::pom_name_ok) {
-                if !public_registries {
+                if !public_registries || !maven_public_lookup_allowed(&project, snap.path.as_ref(), &snap.text) {
                     return Ok(Vec::new());
                 }
                 let central = MavenRepository { id: "maven-central-versions", base: maven::MAVEN_CENTRAL };
@@ -706,10 +874,23 @@ pub async fn dependency_versions(
                 let Some(dependency) = offset.and_then(|offset| npm::dependency_at(&snap.text, offset)) else {
                     return Ok(Vec::new());
                 };
+                if !npm_public_lookup_allowed(&project.root, snap.path.as_ref(), &dependency.package) {
+                    return Ok(Vec::new());
+                }
                 let versions = cache.versions(&NpmRegistry, &dependency.package, &cancel)?;
                 return Ok(vec![DependencyVersions { dependency, versions, update: None }]);
             }
             if snap.path.file_name().is_some_and(|name| name == "Cargo.toml") {
+                // Do not launch Cargo or a login shell to discover configuration.
+                let var = |name: &str| std::env::var_os(name);
+                let cargo_home = var("CARGO_HOME")
+                    .map(|home| project.root.join(home))
+                    .or_else(|| dirs::home_dir().map(|home| home.join(".cargo")));
+                if !cargo_public_environment_allowed(var)
+                    || !cargo_public_lookup_allowed(snap.path.as_ref(), cargo_home.as_deref())
+                {
+                    return Ok(Vec::new());
+                }
                 let mut out = Vec::new();
                 for dependency in cargo::dependencies(&snap.text) {
                     if offset.is_some_and(|pos| pos < dependency.from || pos > dependency.to) {
@@ -1171,6 +1352,53 @@ localRepository = "{}"
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cargo_config_source_replacement_suppresses_public_cache() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        let member = root.join("member");
+        std::fs::create_dir_all(root.join(".cargo")).unwrap();
+        std::fs::create_dir_all(&member).unwrap();
+        let path = member.join("Cargo.toml");
+        let text = "[dependencies]\nsynthetic-private = '1'\n";
+        std::fs::write(&path, text).unwrap();
+        let config = root.join(".cargo/config.toml");
+        std::fs::write(
+            &config,
+            "[source.crates-io]\nreplace-with='corp'\n[source.corp]\nregistry='sparse+https://example.invalid/'",
+        )
+        .unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        host.dependency_versions.versions(&Source, "synthetic-private", &CancellationToken::new()).unwrap();
+        assert_eq!(dependency_versions(&host, "main", info.id, None, RequestId(450)).await.unwrap().len(), 0);
+        host.close_project("main");
+    }
+
+    #[test]
+    fn cargo_project_and_global_config_routes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let member = root.join("member");
+        let home = temp.path().join("home");
+        std::fs::create_dir_all(root.join(".cargo")).unwrap();
+        std::fs::create_dir_all(&member).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let path = member.join("Cargo.toml");
+        assert!(cargo_public_lookup_allowed(&path, Some(&home)));
+        std::fs::write(root.join(".cargo/config"), "[source.crates-io]\nreplace-with='corp'").unwrap();
+        assert!(!cargo_public_lookup_allowed(&path, Some(&home)));
+        std::fs::remove_file(root.join(".cargo/config")).unwrap();
+        std::fs::write(home.join("config.toml"), "[registries.crates-io]\nindex='https://example.invalid/'").unwrap();
+        assert!(!cargo_public_lookup_allowed(&path, Some(&home)));
+        assert!(!cargo_public_environment_allowed(
+            |key| (key == "CARGO_REGISTRIES_CRATES_IO_INDEX").then(|| "https://example.invalid/".into())
+        ));
+        assert!(cargo_public_environment_allowed(|_| None));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn package_json_completes_the_version_at_the_cursor() {
         let temp = tempfile::tempdir().unwrap();
         let base = ide_core::canonicalize(temp.path()).unwrap();
@@ -1191,6 +1419,129 @@ localRepository = "{}"
         // Inspections (no offset) and positions outside a version ask nothing.
         assert!(dependency_versions(&host, "main", info.id, None, RequestId(421)).await.unwrap().is_empty());
         assert!(dependency_versions(&host, "main", info.id, Some(2), RequestId(422)).await.unwrap().is_empty());
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn package_json_skips_public_versions_for_project_registry_routes() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        let member = root.join("packages/member");
+        std::fs::create_dir_all(&member).unwrap();
+        let text = r#"{"dependencies":{"@private/synthetic":"^1","@public/synthetic":"^2"}}"#;
+        let path = member.join("package.json");
+        std::fs::write(&path, text).unwrap();
+        std::fs::write(root.join(".npmrc"), "@private:registry=https://packages.invalid/\n").unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        // Seed both public cache entries so a regression fails locally without network traffic.
+        for package in ["@private/synthetic", "@public/synthetic"] {
+            host.dependency_versions.versions(&CachedNpm, package, &CancellationToken::new()).unwrap();
+        }
+        let private = text.find("^1").unwrap() as u32;
+        let public = text.find("^2").unwrap() as u32;
+        assert!(dependency_versions(&host, "main", info.id, Some(private), RequestId(440)).await.unwrap().is_empty());
+        let found = dependency_versions(&host, "main", info.id, Some(public), RequestId(441)).await.unwrap();
+        assert_eq!(found[0].dependency.package, "@public/synthetic");
+        std::fs::write(member.join(".npmrc"), "registry=https://packages.invalid/\n").unwrap();
+        assert!(dependency_versions(&host, "main", info.id, Some(public), RequestId(442)).await.unwrap().is_empty());
+        // An unreadable/malformed encoding is not permission to send a name elsewhere.
+        std::fs::write(member.join(".npmrc"), [0xff]).unwrap();
+        assert!(dependency_versions(&host, "main", info.id, Some(public), RequestId(443)).await.unwrap().is_empty());
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn maven_private_cached_parent_uses_invocation_local_repository() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        let repo = root.join("repository");
+        let parent = repo.join("org/synthetic/parent/1/parent-1.pom");
+        std::fs::create_dir_all(root.join(".mvn")).unwrap();
+        std::fs::create_dir_all(parent.parent().unwrap()).unwrap();
+        std::fs::write(root.join(".mvn/maven.config"), "-Dmaven.repo.local=repository\n--settings=.mvn/settings.xml\n")
+            .unwrap();
+        std::fs::write(root.join(".mvn/settings.xml"), "<settings/>").unwrap();
+        let public_parent =
+            "<project><groupId>org.synthetic</groupId><artifactId>parent</artifactId><version>1</version></project>";
+        let private_parent = "<project><groupId>org.synthetic</groupId><artifactId>parent</artifactId><version>1</version><repositories><repository><id>corp</id><url>https://example.invalid/</url></repository></repositories></project>";
+        std::fs::write(&parent, public_parent).unwrap();
+        let path = root.join("pom.xml");
+        let text = "<project><parent><groupId>org.synthetic</groupId><artifactId>parent</artifactId><version>1</version><relativePath/></parent><dependencies><dependency><groupId>org.synthetic</groupId><artifactId>private</artifactId><version>1.0</version></dependency></dependencies></project>";
+        std::fs::write(&path, text).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        host.dependency_versions
+            .versions(&CachedMavenCentral, "org.synthetic:private", &CancellationToken::new())
+            .unwrap();
+        assert!(maven_public_lookup_allowed(&project, &path, text));
+        std::fs::write(&parent, private_parent).unwrap();
+        assert!(!maven_public_lookup_allowed(&project, &path, text));
+        assert!(dependency_versions(&host, "main", info.id, None, RequestId(455)).await.unwrap().is_empty());
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn maven_private_intermediate_invocation_config_suppresses_public_cache() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        let middle = root.join("reactor");
+        let leaf = middle.join("module");
+        for dir in [&root, &middle, &leaf] {
+            std::fs::create_dir_all(dir.join(".mvn")).unwrap();
+            std::fs::write(dir.join(".mvn/maven.config"), "--settings=.mvn/settings.xml\n").unwrap();
+            std::fs::write(dir.join(".mvn/settings.xml"), "<settings/>").unwrap();
+        }
+        let path = leaf.join("pom.xml");
+        let text = "<project><dependencies><dependency><groupId>org.synthetic</groupId><artifactId>private</artifactId><version>1.0</version></dependency></dependencies></project>";
+        std::fs::write(&path, text).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        host.dependency_versions
+            .versions(&CachedMavenCentral, "org.synthetic:private", &CancellationToken::new())
+            .unwrap();
+        assert!(maven_public_lookup_allowed(&project, &path, text));
+        std::fs::write(middle.join(".mvn/settings.xml"), "<settings><mirrors><mirror><id>corp</id><mirrorOf>*</mirrorOf><url>https://example.invalid/</url></mirror></mirrors></settings>").unwrap();
+        assert!(!maven_public_lookup_allowed(&project, &path, text));
+        assert!(dependency_versions(&host, "main", info.id, None, RequestId(454)).await.unwrap().is_empty());
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn maven_private_repo_suppresses_public_versions_and_updates() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("pom.xml");
+        let text = "<project><repositories><repository><id>corp</id><url>https://example.invalid/</url></repository></repositories><dependencies><dependency><groupId>org.synthetic</groupId><artifactId>private</artifactId><version>1.0</version></dependency></dependencies></project>";
+        std::fs::write(&path, text).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.trust.decide(&root, true, false).unwrap();
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        host.dependency_versions
+            .versions(&CachedMavenCentral, "org.synthetic:private", &CancellationToken::new())
+            .unwrap();
+        assert!(dependency_versions(&host, "main", info.id, None, RequestId(452)).await.unwrap().is_empty());
+        let error = maven_update_dependency_version(
+            &host,
+            "main",
+            "pom.xml".into(),
+            "org.synthetic".into(),
+            "private".into(),
+            "1.0".into(),
+            RequestId(453),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.message.contains("repository routing is not known to be public"), "{error:?}");
         host.close_project("main");
     }
 

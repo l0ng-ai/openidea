@@ -181,11 +181,13 @@ export interface DebuggerSettingsValid {
   showOnBreakpoint: boolean;
   focusAppOnBreakpoint: boolean;
   hideOnTermination: boolean;
+  unmuteOnFinish: boolean;
   variablesOnBreakpoint: boolean;
   breakpointsAnyFile: boolean;
   runToCursorInlay: boolean;
   inlineValues: boolean;
   sortValues: boolean;
+  hideNullElements: boolean;
   liveWatches: boolean;
   valueTooltip: boolean;
   valueTooltipOnSelection: boolean;
@@ -201,6 +203,8 @@ export interface DebuggerSettingsValid {
 
 export interface RunSettingsValid {
   defaultTarget: string;
+  autoDetectConfigurations: boolean;
+  excludedConfigurationTypes: string[];
   confirmRerun: boolean;
   confirmTerminate: boolean;
   showOnStart: boolean;
@@ -288,6 +292,8 @@ export interface ExternalToolValid {
   workingDirectory: string;
   synchronizeAfter: boolean;
   openConsole: boolean;
+  /** Regular expressions with `$FILE_PATH$`, `$LINE$` and `$COLUMN$` (`outputFilters.ts`). */
+  outputFilters: string[];
 }
 
 export interface AgentSecurityValid {
@@ -344,6 +350,7 @@ export const DEFAULT_EXTERNAL_TOOL: ExternalToolValid = {
   workingDirectory: "$ProjectFileDir$",
   synchronizeAfter: true,
   openConsole: true,
+  outputFilters: [],
 };
 
 export const DEFAULT_WORKFLOW: WorkflowSettings = {
@@ -460,11 +467,13 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     showOnBreakpoint: true,
     focusAppOnBreakpoint: false,
     hideOnTermination: false,
+    unmuteOnFinish: false,
     variablesOnBreakpoint: true,
     breakpointsAnyFile: false,
     runToCursorInlay: true,
     inlineValues: true,
     sortValues: false,
+    hideNullElements: false,
     liveWatches: false,
     valueTooltip: true,
     valueTooltipOnSelection: true,
@@ -479,6 +488,8 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
   },
   run: {
     defaultTarget: "",
+    autoDetectConfigurations: true,
+    excludedConfigurationTypes: [],
     confirmRerun: true,
     confirmTerminate: true,
     showOnStart: true,
@@ -716,11 +727,13 @@ export function validateDebugger(raw: unknown): DebuggerSettingsValid {
     showOnBreakpoint: bool(v.showOnBreakpoint, d.showOnBreakpoint),
     focusAppOnBreakpoint: bool(v.focusAppOnBreakpoint, d.focusAppOnBreakpoint),
     hideOnTermination: bool(v.hideOnTermination, d.hideOnTermination),
+    unmuteOnFinish: bool(v.unmuteOnFinish, d.unmuteOnFinish),
     variablesOnBreakpoint: bool(v.variablesOnBreakpoint, d.variablesOnBreakpoint),
     breakpointsAnyFile: bool(v.breakpointsAnyFile, d.breakpointsAnyFile),
     runToCursorInlay: bool(v.runToCursorInlay, d.runToCursorInlay),
     inlineValues: bool(v.inlineValues, d.inlineValues),
     sortValues: bool(v.sortValues, d.sortValues),
+    hideNullElements: bool(v.hideNullElements, d.hideNullElements),
     liveWatches: bool(v.liveWatches, d.liveWatches),
     valueTooltip: bool(v.valueTooltip, d.valueTooltip),
     valueTooltipOnSelection: bool(v.valueTooltipOnSelection, d.valueTooltipOnSelection),
@@ -747,6 +760,8 @@ export function validateRun(raw: unknown): RunSettingsValid {
   const v = obj(raw);
   return {
     defaultTarget: text(v.defaultTarget, ""),
+    autoDetectConfigurations: bool(v.autoDetectConfigurations, d.autoDetectConfigurations),
+    excludedConfigurationTypes: strings(v.excludedConfigurationTypes, d.excludedConfigurationTypes),
     confirmRerun: bool(v.confirmRerun, d.confirmRerun),
     confirmTerminate: bool(v.confirmTerminate, d.confirmTerminate),
     showOnStart: bool(v.showOnStart, d.showOnStart),
@@ -842,6 +857,7 @@ export function validateExternalTools(raw: unknown): ExternalToolValid[] {
       workingDirectory: text(t.workingDirectory, d.workingDirectory),
       synchronizeAfter: bool(t.synchronizeAfter, d.synchronizeAfter),
       openConsole: bool(t.openConsole, d.openConsole),
+      outputFilters: strings(t.outputFilters, d.outputFilters),
     });
   });
   return out;
@@ -909,16 +925,28 @@ export async function setConsoleSoftWrap(softWrap: boolean): Promise<void> {
 }
 
 /**
- * Settings › Version Control › Confirmation › Open diff as editor tab, written by the diff
- * viewer's settings menu. Writes the global client layer and updates a conflicting project override
- * so the choice takes effect at once across the main and diff windows.
+ * Writes the global client layer and updates a conflicting project override so the choice takes
+ * effect at once.
  */
-export async function setDiffAsEditorTab(asEditorTab: boolean): Promise<void> {
-  let settings = await call(commands.settingsSet("global", "vcs.diffAsEditorTab", JSON.stringify(asEditorTab)));
-  if (validateWorkflow(settings).vcs.diffAsEditorTab !== asEditorTab) {
-    settings = await call(commands.settingsSet("project", "vcs.diffAsEditorTab", JSON.stringify(asEditorTab)));
+async function writeToggle(key: string, value: boolean, read: (s: WorkflowSettings) => boolean): Promise<void> {
+  let settings = await call(commands.settingsSet("global", key, JSON.stringify(value)));
+  if (read(validateWorkflow(settings)) !== value) {
+    settings = await call(commands.settingsSet("project", key, JSON.stringify(value)));
   }
   useProject.setState({ settings });
+}
+
+/**
+ * Settings › Version Control › Confirmation › Open diff as editor tab, written by the diff
+ * viewer's settings menu for the main and diff windows.
+ */
+export function setDiffAsEditorTab(asEditorTab: boolean): Promise<void> {
+  return writeToggle("vcs.diffAsEditorTab", asEditorTab, (s) => s.vcs.diffAsEditorTab);
+}
+
+/** Settings › Debugger › Unmute breakpoints on session finish, written by the debugger's More menu. */
+export function setUnmuteOnFinish(unmute: boolean): Promise<void> {
+  return writeToggle("debugger.unmuteOnFinish", unmute, (s) => s.debugger.unmuteOnFinish);
 }
 
 /** React hook over one section, e.g. `useWorkflowSettings((s) => s.terminal)`. */

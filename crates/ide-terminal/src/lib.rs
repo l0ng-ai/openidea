@@ -2767,6 +2767,21 @@ mod windows_busy {
         out
     }
 
+    /// cmd marks its prompt and folder, and follows `cd`.
+    #[test]
+    fn cmd_integration_marks_the_prompt_and_folder() {
+        let manager = TerminalManager::new();
+        let (info, rx) = spawn(&manager, "cmd.exe", true);
+        let end = "\x1b]133;B\x1b\\";
+        let out = pump(&manager, info.id, &rx, end, Duration::from_secs(20));
+        assert!(out.contains("\x1b]133;OpenIDEA;History;cmd;\x1b\\") && out.contains(end), "{out:?}");
+        manager.write(info.id, "cd /d C:\\Windows\r").unwrap();
+        let folder = "\x1b]133;OpenIDEA;Cwd;C:\\Windows\x1b\\";
+        let out = pump(&manager, info.id, &rx, folder, Duration::from_secs(20));
+        assert!(out.contains(folder), "{out:?}");
+        let _ = manager.kill(info.id);
+    }
+
     /// PowerShell's integration marks the prompt and completes the typed line on a key. No command runs:
     /// it would stay in the user's own history.
     #[test]

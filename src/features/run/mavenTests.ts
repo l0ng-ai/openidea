@@ -14,3 +14,9 @@ const replaced = (a: string) =>
 export function withMavenTests(args: readonly string[], pattern: string): string[] {
   return [...args.filter((a) => !replaced(a)), `-Dtest=${pattern}`, ...OWN];
 }
+
+/**
+ * The tests of the package `pkg` and its subpackages, and of a package ending in the same path (`x.a.b`).
+ * With slashes: Surefire 2.22 and later don't look into subpackages for `a.b.**.*`, nor 2.12 for `a.b.**`.
+ */
+export const mavenPackagePattern = (pkg: string) => `${pkg.replace(/\./g, "/")}/**/*`;

@@ -796,3 +796,40 @@ test("Escape twice closes two diff tabs without refocusing by hand", async ({ wo
   await page.keyboard.press("Escape");
   await expect(tabs).toHaveCount(0);
 });
+
+test("Go to Line stays in the focused diff pane and reveals collapsed lines", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const inputPath = "/src/features/vcs/diffInput.ts";
+    const { openDiff } = await import(inputPath);
+    const contextPath = "/src/platform/context.ts";
+    (await import(contextPath)).setContext("agentInputAvailable", true);
+    localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split", collapse: true }));
+    const lines = Array.from({ length: 300 }, (_, i) => `common line ${i + 1}`).join("\n");
+    await openDiff({
+      path: "/dev/acme-api/lines.txt",
+      left: { type: "text", text: lines, label: "HEAD" },
+      right: { type: "text", text: "inserted\n" + lines, label: "Working tree", editable: true },
+    });
+  });
+  const field = page.getByRole("textbox", { name: "Line and column", exact: true });
+  for (const [side, input, text, column] of [
+    ["a", "140:5", "common line 140", 5],
+    ["b", "250", "common line 249", 1],
+  ] as const) {
+    const pane = page.locator(`.cm-merge-${side} .cm-content`);
+    await pane.focus();
+    await page.keyboard.press("Meta+l");
+    await expect(field).toBeFocused();
+    await field.fill("0");
+    await field.press("Enter");
+    await expect(field).toBeFocused();
+    await field.fill(input);
+    await field.press("Enter");
+    await expect(pane).toBeFocused();
+    await expect(pane.getByText(text, { exact: true })).toBeInViewport();
+    await page.keyboard.press("Meta+l");
+    await expect(field).toHaveValue(`${input.split(":")[0]}:${column}`);
+    await field.press("Escape");
+    await expect(pane).toBeFocused();
+  }
+});

@@ -55,6 +55,8 @@ import { Screenshots } from "./Screenshots";
 import { RatingLabel } from "./Stars";
 import { CapabilityApiText, CapabilityReason, RiskBadge, sortByRisk, capabilityDescription } from "./consent";
 import { pluginIconName } from "./pluginIcon";
+import { resolveReportTarget } from "./reportIssue";
+import { openPluginIssueReport } from "./reportIssueStore";
 import { formatDownloads, groupMarket, type MarketSort, monogram, suggestedFor, suggestionPaths } from "./market";
 import { projectHas } from "./workspaceContains";
 import { localizeContributions, usePluginCatalogs, usePluginT } from "./pluginText";
@@ -721,7 +723,7 @@ function CapabilityList({ plugin, busy }: { plugin: PluginInfo; busy: boolean })
       ))}
       {plugin.netSettings.map((entry) => (
         <NetSettingRow
-          key={`${entry.setting}:${entry.http}`}
+          key={`${entry.setting}:${entry.http}:${entry.host ?? entry.pending}`}
           plugin={plugin}
           entry={entry}
           disabled={busy || !confirmed}
@@ -794,6 +796,7 @@ function NetSettingRow({
   entry: PluginNetSetting;
   disabled: boolean;
 }) {
+  const host = entry.host;
   const label = entry.http ? `net.http:setting:${entry.setting}` : `net:setting:${entry.setting}`;
   const pending = entry.pending;
   return (
@@ -819,15 +822,16 @@ function NetSettingRow({
           </div>
         </>
       ) : (
-        entry.host && (
+        host && (
           <>
             <p className={styles.capabilityDescription}>
+              <span className={styles.mono}>{host}</span>{" "}
               {tx`The host set in the “${entry.setting}” setting, on any port. Remove it to leave it unapproved.`}
             </p>
             <div className={styles.programPermission}>
               <Button
                 disabled={disabled}
-                onClick={() => void forgetPluginNetSetting(plugin.id, entry.setting, entry.http)}
+                onClick={() => void forgetPluginNetSetting(plugin.id, entry.setting, entry.http, host)}
               >
                 {tx("Remove")}
               </Button>
@@ -951,6 +955,8 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
   const update = useMarketUpdate(plugin);
   const download = useDownload(plugin.id);
   const homepage = useHomepage(plugin);
+  const market = usePlugins((s) => s.market);
+  const reportTarget = useMemo(() => resolveReportTarget(plugin, market), [plugin, market]);
   const listed = usePlugins((s) => plugin.source === "installed" && !!s.market?.some((m) => m.id === plugin.id));
   const status = STATUS[plugin.status];
   const [confirmUninstall, setConfirmUninstall] = useState(false);
@@ -991,7 +997,24 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
     <>
       {plugin.error && (
         <div className={styles.error} role="alert">
-          {plugin.error}
+          <div className={styles.errorText}>{plugin.error}</div>
+          {reportTarget && plugin.lastFailure?.reportable && (
+            <div className={styles.errorActions}>
+              <Button
+                size="small"
+                onClick={() =>
+                  openPluginIssueReport({
+                    pluginId: plugin.id,
+                    pluginName: plugin.name,
+                    failure: plugin.lastFailure!,
+                    target: reportTarget,
+                  })
+                }
+              >
+                <T>Report to Author…</T>
+              </Button>
+            </div>
+          )}
         </div>
       )}
       {!!plugin.screenshots && (

@@ -5,7 +5,7 @@
  * the caret (a statement, a table, a column expression, a join condition…).
  * Purely lexical: works on half-typed statements a parser would reject.
  */
-import { CLAUSE_WORDS, isReserved, nameMatcher, type SqlDriver } from "./dialect";
+import { CLAUSE_WORDS, isReserved, isTableModifier, nameMatcher, type SqlDriver } from "./dialect";
 import { identName, inLiteral, lex, type Lexed, type Token } from "./lexer";
 
 export interface TableRef {
@@ -321,7 +321,16 @@ export function analyze(
   else if (refEnds.has(pi) && !qualifier.length && (clause === "from" || clause === "other")) {
     const ref = refEnds.get(pi)!;
     context = { kind: "afterTable", ref };
-  } else if (isW(p, "ON") || (clause === "on" && isW(p, "AND", "OR"))) {
+  } else if (
+    clause === "from" &&
+    innermost > block &&
+    parens.parent[innermost] === block &&
+    // The list of a FROM item's modifier (`partition (p0)`, MySQL's `force index (idx)`) names
+    // partitions or indexes, not columns.
+    isW(st[innermost - 1], "INDEX", "KEY", "PARTITION", "SUBPARTITION")
+  )
+    context = { kind: "none" };
+  else if (isW(p, "ON") || (clause === "on" && isW(p, "AND", "OR"))) {
     const joined = [...refs].filter((r) => r.depth === 0 && r.from < (p?.from ?? pos)).at(-1);
     context = joined ? { kind: "joinCondition", ref: joined } : { kind: "column", clause: "on" };
   } else {
@@ -632,7 +641,11 @@ function alias(st: Token[], k: number, b: number, driver: SqlDriver): { name: st
   if (j >= b || !t) return null;
   if (
     t.kind === "quoted" ||
-    (t.kind === "word" && !CLAUSE_WORDS.has(t.upper) && ((as && driver !== "duckdb") || !isReserved(t.text, driver)))
+    (t.kind === "word" &&
+      !CLAUSE_WORDS.has(t.upper) &&
+      // A table modifier (`final`, `tablesample …`, Oracle's `as of`) is not the item's alias.
+      !isTableModifier(t.text, driver) &&
+      ((as && driver !== "duckdb") || !isReserved(t.text, driver)))
   ) {
     return { name: identName(t), tok: t, end: j };
   }

@@ -65,7 +65,7 @@ impl Tunnel {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.session.is_closed()
+        self.accept.is_finished() || self.session.is_closed()
     }
 
     /// Stops forwarding like dropping it does, but returns only once the listener and every

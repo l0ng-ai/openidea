@@ -9,7 +9,6 @@
  * the syntax tree cannot prove safe (a non-boolean initializer, a starred call, an unsupported
  * assignment shape, a comment inside a rewritten expression) makes the refactoring unavailable.
  */
-import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode, Tree } from "@lezer/common";
@@ -23,6 +22,7 @@ import { streamSearch } from "@/platform/textSearch";
 import { confirm } from "@/workbench/messages";
 import { cannotPerform, refactoring } from "./catalog";
 import { languageName } from "./query";
+import { quickTree, wholeTree } from "./wholeTree";
 
 export type InvertBooleanKind = "variable" | "parameter" | "attribute" | "function" | "method";
 
@@ -1041,8 +1041,7 @@ function scopeInfoForNode(analysis: Analysis, node: SyntaxNode): ScopeInfo | nul
   return analysis.scopes.get(key(node)) ?? null;
 }
 
-function analyze(state: EditorState): Analysis {
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+function analyze(state: EditorState, tree: Tree): Analysis {
   const analysis: Analysis = {
     state,
     tree,
@@ -3566,13 +3565,14 @@ function broadCandidatesAt(analysis: Analysis, pos: number): TargetSpec[] {
 
 function invertBooleanOutcome(
   state: EditorState,
+  tree: Tree,
   from?: number,
   to?: number,
 ): { plan: InvertBooleanPlan | null; refusal: InvertBooleanRefusal | null } {
   const selection = state.selection.main;
   const start = from ?? selection.from;
   const end = to ?? selection.to;
-  const analysis = analyze(state);
+  const analysis = analyze(state, tree);
   const candidates = targetCandidatesAt(analysis, Math.min(start, end), Math.max(start, end));
   let refusal: InvertBooleanRefusal | null = null;
   for (const spec of candidates) {
@@ -3586,7 +3586,7 @@ function invertBooleanOutcome(
 
 /** Resolves the boolean target and edits for the caret/selection in `state`. Pure. */
 export function invertBooleanPlan(state: EditorState, from?: number, to?: number): InvertBooleanPlan | null {
-  return invertBooleanOutcome(state, from, to).plan;
+  return invertBooleanOutcome(state, quickTree(state), from, to).plan;
 }
 
 function refusalText(refusal: InvertBooleanRefusal): string {
@@ -3665,15 +3665,21 @@ export async function invertBoolean(view: EditorView): Promise<void> {
     showHint(view, cannotPerform(tx`Invert Boolean is not supported for ${lang}`));
     return;
   }
-  const outcome = invertBooleanOutcome(view.state);
+  const { doc } = view.state;
+  const { from, to } = view.state.selection.main;
+  const tree = await wholeTree(view);
+  if (!tree || doc !== view.state.doc) {
+    showHint(view, cannotPerform("The file changed meanwhile"));
+    return;
+  }
+  const outcome = invertBooleanOutcome(view.state, tree, from, to);
   const plan = outcome.plan;
   if (!plan) {
-    const selection = !view.state.selection.main.empty;
+    const selection = from !== to;
     const reason = outcome.refusal ? refusalText(outcome.refusal) : tx(refactoring("invertBoolean").reason(selection));
     showHint(view, cannotPerform(reason));
     return;
   }
-  const { doc } = view.state;
   if (plan.sharedName && !(await confirmOtherFiles(plan.sharedName, ctx.path))) return;
   if (doc !== view.state.doc) {
     showHint(view, cannotPerform("The file changed meanwhile"));

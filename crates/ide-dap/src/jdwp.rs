@@ -1,43 +1,63 @@
+//! Loopback relays between a JVM and the debugger, which can only attach once a JVM listens.
+//!
 //! "Listen to remote JVM" (IDEA's Remote JVM Debug in listen mode): the IDE listens,
 //! the remote JVM (`-agentlib:jdwp=…,server=n,address=<ide-host>:<port>`) connects to
-//! it. java-debug can only attach, so the connection is relayed: once the JVM has
-//! connected, java-debug attaches to a one-shot loopback port that forwards the JDWP
+//! it. Once it has, java-debug attaches to a one-shot loopback port that forwards the JDWP
 //! stream (handshake included) both ways.
+//!
+//! A JVM the IDE's build tool is about to start: no debugger retries a refused connect, so the
+//! IDE connects as soon as the JVM listens and holds the connection for the debugger.
 
+use crate::jvm_memory::JvmFinder;
 use ide_core::{CancellationToken, IdeError, IdeResult};
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, copy};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
 
-/// How long the relay waits for java-debug to attach once the JVM is connected.
+/// How long the relay waits for java-debug to attach once a remote JVM is connected.
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(60);
+/// Pause between two connects to a JVM that doesn't listen yet.
+const CONNECT_INTERVAL: Duration = Duration::from_millis(50);
+/// One connect or handshake: macOS leaves a connect to a bound port unanswered until it listens.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+const HANDSHAKE: &[u8; 14] = b"JDWP-Handshake";
 
-/// Loopback ports relaying a connected JVM, while their relay runs.
-static RELAY_PORTS: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
-
-fn relay_ports() -> std::sync::MutexGuard<'static, Vec<u16>> {
-    RELAY_PORTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+/// The JVM behind a relay port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RelayedJvm {
+    /// It connected to the IDE, so it has no JDWP listener the memory view could find it by.
+    Remote,
+    /// It listened on `port`; `pid` was looked up before the relay became its debugger.
+    Local { port: u16, pid: Option<u32> },
 }
 
-/// Whether `port` is a relay of [`listen_for_jvm`]: a session attaching to it debugs a JVM that
-/// connected to the IDE, so the JVM has no JDWP listener the memory view could find it by.
-pub(crate) fn is_listen_relay(port: u16) -> bool {
-    relay_ports().contains(&port)
+/// Relay ports, while their JVM is connected.
+static RELAYS: std::sync::Mutex<Vec<(u16, RelayedJvm)>> = std::sync::Mutex::new(Vec::new());
+
+fn relays() -> std::sync::MutexGuard<'static, Vec<(u16, RelayedJvm)>> {
+    RELAYS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The JVM a session attaching to `port` debugs, when `port` is a relay.
+pub(crate) fn relayed_jvm(port: u16) -> Option<RelayedJvm> {
+    relays().iter().find(|(p, _)| *p == port).map(|&(_, jvm)| jvm)
 }
 
 /// Registers a relay port for as long as it lives.
 struct RelayPort(u16);
 
 impl RelayPort {
-    fn new(port: u16) -> Self {
-        relay_ports().push(port);
+    fn new(port: u16, jvm: RelayedJvm) -> Self {
+        relays().push((port, jvm));
         Self(port)
     }
 }
 
 impl Drop for RelayPort {
     fn drop(&mut self) {
-        relay_ports().retain(|&p| p != self.0);
+        relays().retain(|(p, _)| *p != self.0);
     }
 }
 
@@ -66,30 +86,121 @@ pub async fn listen_for_jvm(host: &str, port: u16, cancel: CancellationToken) ->
         accepted = listener.accept() => accepted.map_err(IdeError::from)?.0,
     };
     drop(listener);
+    start_relay(jvm, RelayedJvm::Remote).await
+}
+
+/// Waits until a JVM listens for JDWP on loopback `port` (as long as it takes: `cancel` ends it),
+/// then returns a loopback port that relays to it (accepts one connection). `None` when a relay
+/// to the JVM on that port is open already.
+pub(crate) async fn wait_for_jvm(port: u16, finder: JvmFinder, cancel: CancellationToken) -> IdeResult<Option<u16>> {
+    if relays().iter().any(|(_, jvm)| matches!(jvm, RelayedJvm::Local { port: p, .. } if *p == port)) {
+        return Ok(None);
+    }
+    let connected = async {
+        loop {
+            if let Some(connected) = connect_as_debugger(port, &finder).await {
+                return connected;
+            }
+            tokio::time::sleep(CONNECT_INTERVAL).await;
+        }
+    };
+    let (jvm, pid) = tokio::select! {
+        _ = cancel.cancelled() => return Err(IdeError::cancelled()),
+        connected = connected => connected,
+    };
+    start_relay(jvm, RelayedJvm::Local { port, pid }).await.map(Some)
+}
+
+/// Shakes hands at once: a JVM drops a connection that stays silent for 2 s, and the debugger
+/// may need longer to start. The JVM forgets its listener address then, so its pid comes first.
+async fn connect_as_debugger(port: u16, finder: &JvmFinder) -> Option<(TcpStream, Option<u32>)> {
+    let mut jvm = timeout(CONNECT_TIMEOUT, TcpStream::connect(("127.0.0.1", port))).await.ok()?.ok()?;
+    // Connecting to a free ephemeral port can pick that very port as the source and reach itself.
+    if jvm.local_addr().ok()? == jvm.peer_addr().ok()? {
+        return None;
+    }
+    let find = finder.clone();
+    let pid = tokio::task::spawn_blocking(move || find(port, false)).await.ok().flatten();
+    let mut reply = [0; HANDSHAKE.len()];
+    timeout(CONNECT_TIMEOUT, async {
+        jvm.write_all(HANDSHAKE).await?;
+        jvm.read_exact(&mut reply).await
+    })
+    .await
+    .ok()?
+    .ok()?;
+    (&reply == HANDSHAKE).then_some((jvm, pid))
+}
+
+async fn start_relay(jvm: TcpStream, target: RelayedJvm) -> IdeResult<u16> {
     let _ = jvm.set_nodelay(true);
     let relay = TcpListener::bind(("127.0.0.1", 0)).await?;
     let local = relay.local_addr()?.port();
-    tokio::spawn(relay_one(relay, jvm, RelayPort::new(local)));
+    let registered = RelayPort::new(local, target);
+    tokio::spawn(async move {
+        if let Err(e) = relay_one(relay, jvm, target, registered).await {
+            tracing::debug!(target: "ide_dap::jdwp", "JDWP relay closed: {e}");
+        }
+    });
     Ok(local)
 }
 
-async fn relay_one(relay: TcpListener, mut jvm: TcpStream, _registered: RelayPort) {
-    let debugger = match tokio::time::timeout(ATTACH_TIMEOUT, relay.accept()).await {
-        Ok(Ok((s, _))) => s,
-        _ => return,
+async fn relay_one(
+    relay: TcpListener,
+    mut jvm: TcpStream,
+    target: RelayedJvm,
+    registered: RelayPort,
+) -> io::Result<()> {
+    let local = matches!(target, RelayedJvm::Local { .. });
+    // What a suspended JVM sends before the debugger is there: its start event.
+    let mut early = Vec::new();
+    let mut debugger = {
+        let accept = async {
+            match target {
+                RelayedJvm::Remote => timeout(ATTACH_TIMEOUT, relay.accept()).await?,
+                // The debugger may still be starting; the relay ends with the JVM.
+                RelayedJvm::Local { .. } => relay.accept().await,
+            }
+        };
+        tokio::pin!(accept);
+        loop {
+            tokio::select! {
+                accepted = &mut accept => break accepted?.0,
+                read = jvm.read_buf(&mut early), if local => if read? == 0 { return Ok(()) },
+            }
+        }
     };
     drop(relay);
     let _ = debugger.set_nodelay(true);
-    let mut debugger = debugger;
-    if let Err(e) = tokio::io::copy_bidirectional(&mut debugger, &mut jvm).await {
-        tracing::debug!(target: "ide_dap::jdwp", "JDWP relay closed: {e}");
+    if local {
+        let mut hello = [0; HANDSHAKE.len()];
+        timeout(ATTACH_TIMEOUT, debugger.read_exact(&mut hello)).await??;
+        debugger.write_all(HANDSHAKE).await?;
     }
+    debugger.write_all(&early).await?;
+    let (mut from_jvm, mut to_jvm) = jvm.into_split();
+    let (mut from_debugger, mut to_debugger) = debugger.into_split();
+    tokio::try_join!(
+        async {
+            let copied = copy(&mut from_jvm, &mut to_debugger).await;
+            // The debugger may take a while to close its end; another JVM can have the port by then.
+            drop(registered);
+            copied?;
+            to_debugger.shutdown().await
+        },
+        async {
+            copy(&mut from_debugger, &mut to_jvm).await?;
+            to_jvm.shutdown().await
+        },
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use std::sync::Arc;
+    use tokio::net::TcpSocket;
 
     /// A remote JVM (`server=n`) connected to [`listen_for_jvm`], and the relay port. A port
     /// picked by binding to 0 can be taken by a parallel test before `listen_for_jvm` binds it,
@@ -159,17 +270,24 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn relay_port_is_known_while_the_relay_runs() {
         let (jvm, local) = connected_jvm().await;
-        assert!(is_listen_relay(local));
+        assert!(relayed_jvm(local).is_some());
 
         let debugger = TcpStream::connect(("127.0.0.1", local)).await.unwrap();
         drop((jvm, debugger));
         for _ in 0..200 {
-            if !is_listen_relay(local) {
+            if !relayed_jvm(local).is_some() {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("relay port {local} still registered after the relay ended");
+    }
+
+    #[tokio::test]
+    async fn a_remote_jvm_is_not_read_before_the_debugger_attaches() {
+        let (mut jvm, _local) = connected_jvm().await;
+        let flood = vec![0; 64 << 20];
+        assert!(timeout(Duration::from_secs(1), jvm.write_all(&flood)).await.is_err(), "the relay buffered it all");
     }
 
     #[tokio::test]
@@ -180,5 +298,121 @@ pub(crate) mod tests {
         cancel.cancel();
         let err = waiting.await.unwrap().unwrap_err();
         assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
+    }
+
+    fn no_pid() -> JvmFinder {
+        Arc::new(|_, _| None)
+    }
+
+    /// A port nothing listens on yet, held so that no parallel test takes it.
+    fn held_port() -> (TcpSocket, u16) {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        (socket, port)
+    }
+
+    /// A JVM started with `server=y,suspend=y`, once shaken hands with.
+    async fn suspended_jvm(listener: &TcpListener) -> TcpStream {
+        let accepted = timeout(Duration::from_secs(10), listener.accept()).await.expect("nobody connected");
+        let mut jvm = accepted.unwrap().0;
+        let mut hello = [0; 14];
+        // As `libdt_socket`: silence for 2 s and the JVM drops the connection.
+        timeout(Duration::from_secs(2), jvm.read_exact(&mut hello)).await.expect("handshake in time").unwrap();
+        assert_eq!(&hello, HANDSHAKE);
+        jvm.write_all(HANDSHAKE).await.unwrap();
+        jvm.write_all(b"VMStart").await.unwrap();
+        jvm
+    }
+
+    async fn relay_closed(port: u16) {
+        for _ in 0..200 {
+            let connect = timeout(Duration::from_secs(1), TcpStream::connect(("127.0.0.1", port)));
+            if relayed_jvm(port).is_none() && !matches!(connect.await, Ok(Ok(_))) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("relay port {port} is still open");
+    }
+
+    #[tokio::test]
+    async fn waits_for_a_jvm_that_listens_late_and_holds_it_for_a_slow_debugger() {
+        let (socket, port) = held_port();
+        let finder: JvmFinder = Arc::new(move |asked, _| (asked == port).then_some(4242));
+        let waiting = tokio::spawn(wait_for_jvm(port, finder, CancellationToken::new()));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!waiting.is_finished());
+        let mut jvm = suspended_jvm(&socket.listen(1).unwrap()).await;
+        let relay = waiting.await.unwrap().unwrap().unwrap();
+        assert_eq!(relayed_jvm(relay), Some(RelayedJvm::Local { port, pid: Some(4242) }));
+
+        let mut debugger = TcpStream::connect(("127.0.0.1", relay)).await.unwrap();
+        debugger.write_all(HANDSHAKE).await.unwrap();
+        let mut buf = [0; 21];
+        debugger.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"JDWP-HandshakeVMStart");
+        debugger.write_all(b"resume").await.unwrap();
+        let mut buf = [0; 6];
+        jvm.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"resume");
+    }
+
+    #[tokio::test]
+    async fn the_next_jvm_on_the_port_is_waited_for_once_the_first_is_gone() {
+        let (socket, port) = held_port();
+        let wait = || tokio::spawn(wait_for_jvm(port, no_pid(), CancellationToken::new()));
+        let listener = socket.listen(1).unwrap();
+        let waiting = wait();
+        let first = suspended_jvm(&listener).await;
+        let relay = waiting.await.unwrap().unwrap().unwrap();
+        let mut debugger = TcpStream::connect(("127.0.0.1", relay)).await.unwrap();
+        debugger.write_all(HANDSHAKE).await.unwrap();
+        assert_eq!(wait().await.unwrap().unwrap(), None, "the JVM on this port has its debugger");
+
+        drop(first);
+        debugger.read_to_end(&mut Vec::new()).await.unwrap();
+        // The first debugger still holds its end of the relay.
+        let waiting = wait();
+        let _second = suspended_jvm(&listener).await;
+        assert!(waiting.await.unwrap().unwrap().is_some());
+        drop(debugger);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_wait_stops_connecting() {
+        let (socket, port) = held_port();
+        let cancel = CancellationToken::new();
+        let waiting = tokio::spawn(wait_for_jvm(port, no_pid(), cancel.clone()));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        cancel.cancel();
+        let err = waiting.await.unwrap().unwrap_err();
+        assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
+        let listener = socket.listen(1).unwrap();
+        assert!(timeout(CONNECT_INTERVAL * 4, listener.accept()).await.is_err(), "nothing connects any more");
+    }
+
+    #[tokio::test]
+    async fn the_relay_closes_when_its_jvm_ends_before_the_debugger_attaches() {
+        let (socket, port) = held_port();
+        let waiting = tokio::spawn(wait_for_jvm(port, no_pid(), CancellationToken::new()));
+        let jvm = suspended_jvm(&socket.listen(1).unwrap()).await;
+        let relay = waiting.await.unwrap().unwrap().unwrap();
+        drop(jvm);
+        relay_closed(relay).await;
+    }
+
+    #[tokio::test]
+    async fn the_relay_closes_when_the_debugger_leaves() {
+        let (socket, port) = held_port();
+        let waiting = tokio::spawn(wait_for_jvm(port, no_pid(), CancellationToken::new()));
+        let mut jvm = suspended_jvm(&socket.listen(1).unwrap()).await;
+        let relay = waiting.await.unwrap().unwrap().unwrap();
+        let mut debugger = TcpStream::connect(("127.0.0.1", relay)).await.unwrap();
+        debugger.write_all(HANDSHAKE).await.unwrap();
+        drop(debugger);
+        jvm.read_to_end(&mut Vec::new()).await.unwrap();
+        drop(jvm);
+        relay_closed(relay).await;
     }
 }

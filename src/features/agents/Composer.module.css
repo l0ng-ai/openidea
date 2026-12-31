@@ -32,6 +32,48 @@
 .fieldWrap {
   position: relative;
   min-width: 0;
+  /* The natural floor a dragged height may not go below (hosts override --composer-min-height). */
+  min-height: var(--composer-min-height, 44px);
+}
+/* Top edge grip: hidden until hovered, focused or dragged. */
+.resizeHandle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  height: 7px;
+  cursor: row-resize;
+  touch-action: none;
+  outline: none;
+}
+.resizeHandle::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  width: 28px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  opacity: 0;
+  transform: translateX(-50%);
+  transition:
+    width var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease);
+}
+.resizeHandle:hover::after,
+.resizeHandle:active::after,
+.resizeHandle:focus-visible::after {
+  width: 40px;
+  background: var(--focus-ring);
+  opacity: 1;
+}
+.resizeHandle:focus-visible {
+  border-radius: var(--island-radius);
+  outline: 1px solid var(--focus-ring);
+  outline-offset: -1px;
 }
 .field {
   position: relative;
@@ -61,6 +103,21 @@
 }
 .expanded .field :global(.cm-content) {
   min-height: min(40vh, 280px);
+}
+/* A height dragged from the top grip fixes the field; the text scrolls inside it. */
+.composer[data-resized] .fieldWrap {
+  height: var(--composer-user-height);
+}
+.composer[data-resized] .field,
+.composer[data-resized] .field :global(.cm-editor),
+.composer[data-resized] .field :global(.cm-scroller) {
+  height: 100%;
+}
+.composer[data-resized] .field :global(.cm-scroller) {
+  max-height: 100%;
+}
+.composer[data-resized] .field :global(.cm-content) {
+  min-height: 100%;
 }
 .field :global(.cm-editor) {
   --composer-selection-bg: var(--bg-editor-selection-inactive);

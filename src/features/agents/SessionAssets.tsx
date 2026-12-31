@@ -582,7 +582,7 @@ export function SessionAssets({
             title={resourceAriaLabel}
             onClick={() => toggle("resources")}
           >
-            <Icon name="resources" size={13} className={styles.pillIcon} />
+            <Icon name="layers" size={13} className={styles.pillIcon} />
             <span className={styles.pillLabel}>{tx("Resources")}</span>
             <span className={styles.pillCount}>{resourceCount}</span>
           </button>

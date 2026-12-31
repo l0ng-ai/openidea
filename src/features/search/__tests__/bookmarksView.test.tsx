@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { create } from "zustand";
 import { commands } from "@/platform/ipc";
@@ -312,6 +312,110 @@ describe("Bookmarks tool window actions", () => {
     fireEvent.mouseDown(screen.getAllByRole("treeitem", { name: /^src/ })[0]!, { button: 0, detail: 1 });
     fireEvent.keyDown(screen.getByRole("tree", { name: "Bookmarks" }), { key: "Delete" });
     expect(useBookmarks.getState().paths.filter((p) => p.path === "/p/src")).toMatchObject([{ dir: false }]);
+  });
+
+  describe("Open All Bookmarked Files", () => {
+    const LABEL = "Open All Bookmarked Files";
+    const COMMIT = "git-log:%2Fp#abc1234";
+    const opened = () => openLocation.mock.calls.map(([path, pos, options]) => [path, pos, options]);
+    let openLocation: MockInstance<typeof open.openLocation>;
+    let executeAction: MockInstance<typeof actions.executeAction>;
+
+    beforeEach(() => {
+      openLocation = vi.spyOn(open, "openLocation").mockResolvedValue();
+      executeAction = vi.spyOn(actions, "executeAction").mockResolvedValue(true);
+      useBookmarks.setState({
+        lists: [
+          { id: "default", name: "Bookmarks" },
+          { id: "list2", name: "Review" },
+          { id: "list3", name: "Empty" },
+        ],
+        paths: [
+          { path: "/p/src", dir: true, list: "default", created: 1 },
+          { path: "/p/src/b.ts", dir: false, list: "default", created: 2 },
+          { path: "/p/src/c.ts", dir: false, list: "list2", created: 3 },
+        ],
+        items: [
+          { path: COMMIT, line: 0, text: "Fix totals", list: "default", created: 4 },
+          { path: "/p/src/a.ts", line: 7, text: "hello", list: "default", created: 5 },
+          { path: "/p/src/a.ts", line: 9, text: "again", list: "default", created: 6 },
+          { path: "/p/src/b.ts", line: 1, text: "both", list: "list2", created: 7 },
+        ],
+      });
+    });
+
+    const menuOf = async (...names: RegExp[]) => {
+      setup();
+      render(<ContextMenuHost />);
+      selectRow(names[0]!);
+      for (const name of names.slice(1))
+        fireEvent.mouseDown(screen.getByRole("treeitem", { name }), { button: 0, detail: 1, metaKey: true });
+      fireEvent.contextMenu(screen.getByRole("treeitem", { name: names.at(-1) }));
+      await screen.findByRole("menuitem", { name: /^Delete/ });
+      return screen.queryByRole("menuitem", { name: new RegExp(LABEL) });
+    };
+
+    it("opens each file of the list once in a kept tab and focuses the last, without folders and commits", async () => {
+      fireEvent.click((await menuOf(/^Bookmarks/))!);
+      await waitFor(() => expect(openLocation).toHaveBeenCalledTimes(2));
+      expect(opened()).toEqual([
+        ["/p/src/a.ts", null, { preview: false, focus: false }],
+        ["/p/src/b.ts", null, { preview: false, focus: true }],
+      ]);
+      expect(executeAction).not.toHaveBeenCalled();
+    });
+
+    it("opens the files of all selected lists, one in two lists once", async () => {
+      fireEvent.click((await menuOf(/^Bookmarks/, /^Review/))!);
+      await waitFor(() => expect(openLocation).toHaveBeenCalledTimes(3));
+      expect(opened().map(([path]) => path)).toEqual(["/p/src/a.ts", "/p/src/b.ts", "/p/src/c.ts"]);
+    });
+
+    it("F4 opens the files of the selected lists, and on another row opens that row", async () => {
+      useBookmarkTreeState.setState({ expanded: new Set(["l:default", "f:default:/p/src/a.ts"]) });
+      setup();
+      const tree = screen.getByRole("tree", { name: "Bookmarks" });
+      selectRow(/hello/);
+      fireEvent.keyDown(tree, { key: "F4" });
+      expect(opened()).toEqual([["/p/src/a.ts", { line: 7, col: 0 }, undefined]]);
+      openLocation.mockClear();
+      // A deleted list can still be in the selection.
+      act(() => useBookmarkTreeState.setState({ selected: new Set(["l:deleted"]) }));
+      fireEvent.mouseDown(screen.getByRole("treeitem", { name: /^Review/ }), { button: 0, detail: 1, metaKey: true });
+      fireEvent.keyDown(tree, { key: "F4" });
+      await waitFor(() => expect(openLocation).toHaveBeenCalledTimes(2));
+      expect(opened().map(([path]) => path)).toEqual(["/p/src/b.ts", "/p/src/c.ts"]);
+      // The key doesn't fold or unfold the list, as Enter does.
+      expect(screen.getByRole("treeitem", { name: /^Review/ })).toHaveAttribute("aria-expanded", "false");
+    });
+
+    it("skips a file that is not on disk, and focuses the last one that is", async () => {
+      useBookmarks.setState({ missing: new Set(["/p/src/b.ts"]) });
+      fireEvent.click((await menuOf(/^Bookmarks/))!);
+      await waitFor(() => expect(openLocation).toHaveBeenCalled());
+      expect(opened()).toEqual([["/p/src/a.ts", null, { preview: false, focus: true }]]);
+    });
+
+    it("opens no more files once another project is open", async () => {
+      openLocation.mockImplementationOnce(async () => loadBookmarks("/other"));
+      fireEvent.click((await menuOf(/^Bookmarks/))!);
+      await waitFor(() => expect(useBookmarks.getState().scope).toBe("/other"));
+      await act(async () => {});
+      expect(openLocation).toHaveBeenCalledTimes(1);
+    });
+
+    it("is disabled for a list without files or with only missing ones", async () => {
+      expect(await menuOf(/^Empty/)).toHaveAttribute("aria-disabled", "true");
+      cleanup();
+      act(() => hideContextMenu());
+      useBookmarks.setState({ missing: new Set(["/p/src/b.ts", "/p/src/c.ts"]) });
+      expect(await menuOf(/^Review/)).toHaveAttribute("aria-disabled", "true");
+    });
+
+    it("is not offered when the selection has more than lists", async () => {
+      useBookmarkTreeState.setState({ expanded: new Set(["l:default"]) });
+      expect(await menuOf(/^a\.ts/, /^Bookmarks/)).toBeNull();
+    });
   });
 
   it("asks for confirmation before removing all bookmarks", async () => {

@@ -28,18 +28,15 @@ import { confirmChecked } from "@/workbench/messages";
 import { notifications } from "@/workbench/contributions";
 import { openPopup, type PreviewOccurrence } from "@/editor/lsp/popupStore";
 import { cannotPerform } from "./catalog";
+import { declarationStart } from "./declarationStart";
 import { cancelled, languageName } from "./query";
 import { tx, txPart } from "@/platform/i18n";
 import { askUsagesDetected } from "./SafeDeleteUsages";
 import { fileReferenceUsages, withDocText } from "./fileReferences";
+import { commentRole, fileHeader, type CommentSyntax } from "./fileComments";
 
 // ---------------------------------------------------------------------------
 // Deletion range (pure)
-
-export interface CommentSyntax {
-  line: string | null;
-  block: [string, string] | null;
-}
 
 const C_LIKE: CommentSyntax = { line: "//", block: ["/*", "*/"] };
 
@@ -49,15 +46,16 @@ const ANNOTATION = /^(@[A-Za-z_][\w.]*|#\[)/;
 /**
  * The text to remove for a declaration spanning `from..to`: whole lines, plus
  * the doc comments / annotations directly above it and the trailing blank
- * line (or the blank line above it when nothing follows in its block). Null
- * when the declaration shares a line with other code (e.g. `int a, b;`).
+ * line (or the blank line above it when nothing follows in its block). The
+ * file's header and marks such as `eslint-disable` stay; `kept` is the text of
+ * those inside the range. Null when the declaration shares a line with other code (e.g. `int a, b;`).
  */
 export function deletionRange(
   doc: Text,
   from: number,
   to: number,
   comments: CommentSyntax = C_LIKE,
-): { from: number; to: number } | null {
+): { from: number; to: number; kept: string } | null {
   const first = doc.lineAt(from);
   const last = doc.lineAt(Math.max(from, to));
   if (doc.sliceString(first.from, from).trim()) return null;
@@ -73,22 +71,42 @@ export function deletionRange(
   // Attached comments and annotations above (no blank line in between).
   let startLine = first.number;
   const block = comments.block;
-  for (let n = first.number - 1; n >= 1; n--) {
+  let kept = "";
+  // Marks met since the last line of the declaration's own.
+  let marks = "";
+  let boundary = false;
+  const take = (from: number) => {
+    startLine = from;
+    kept = marks + kept;
+    marks = "";
+  };
+  const linesOf = (from: number, to: number) => doc.sliceString(doc.line(from).from, doc.line(to).to) + "\n";
+  const { end: headerEnd, atTop } = fileHeader(doc, first.number, comments);
+  for (let n = first.number - 1; n > headerEnd; n--) {
     const text = doc.line(n).text.trim();
     if (!text) break;
     if (block && text.endsWith(block[1])) {
       let open = n;
       while (open >= 1 && !doc.line(open).text.includes(block[0])) open--;
       if (open < 1 || doc.line(open).text.trim().indexOf(block[0]) !== 0) break;
-      startLine = open;
+      const role = commentRole(doc, open, n, comments, atTop);
+      boundary = role === "boundary";
+      if (boundary) break;
+      if (role === "mark") marks = linesOf(open, n) + marks;
+      else take(open);
       n = open;
       continue;
     }
-    if ((comments.line && text.startsWith(comments.line)) || ANNOTATION.test(text)) {
-      startLine = n;
+    if (comments.line && text.startsWith(comments.line)) {
+      const role = commentRole(doc, n, n, comments, atTop);
+      boundary = role === "boundary";
+      if (boundary) break;
+      if (role === "mark") marks = linesOf(n, n) + marks;
+      else take(n);
       continue;
     }
-    break;
+    if (!ANNOTATION.test(text)) break;
+    take(n);
   }
 
   let start = doc.line(startLine).from;
@@ -96,6 +114,8 @@ export function deletionRange(
   const blank = (n: number) => n >= 1 && n <= doc.lines && !doc.line(n).text.trim();
   if (last.number < doc.lines) {
     end = last.to + 1;
+    // The blank line separates what stays from the next declaration's comment.
+    if (kept || marks || boundary || (headerEnd && startLine - 1 === headerEnd)) return { from: start, to: end, kept };
     const next = last.number + 1;
     if (blank(next) && next < doc.lines) end = doc.line(next).to + 1;
     else if (blank(next)) end = doc.line(next).to;
@@ -104,8 +124,9 @@ export function deletionRange(
   } else if (startLine > 1) {
     // Last line: take the line break before it (and a blank line above).
     start = doc.line(blank(startLine - 1) && startLine > 2 ? startLine - 2 : startLine - 1).to;
+    if (kept) kept = `\n${kept.slice(0, -1)}`;
   }
-  return { from: start, to: end };
+  return { from: start, to: end, kept };
 }
 
 // ---------------------------------------------------------------------------
@@ -135,7 +156,8 @@ const KIND_LABEL: Record<string, string> = {
 };
 
 function kindLabel(kind: string): string {
-  return KIND_LABEL[kind] ?? kind.charAt(0).toUpperCase() + kind.slice(1);
+  // `KIND_LABEL.constructor` would be Object's.
+  return (Object.hasOwn(KIND_LABEL, kind) && KIND_LABEL[kind]) || kind.charAt(0).toUpperCase() + kind.slice(1);
 }
 
 /** Innermost outline item whose name range contains `pos`. */
@@ -155,6 +177,8 @@ const DECLARATION_STATEMENT =
   /declaration|assignment|^let|local|^var|^const|import|^use|expression_statement|property|short_var|definition$/;
 const COMPOUND_STATEMENT = /^(for|while|if|with|try|catch|switch|match|do|loop|foreach|enhanced_for|case)/;
 const FUNCTION_STATEMENT = /function|method|^def|^fn|func|procedure/;
+
+const DECLARES_OTHERS = "The declaration declares other names too";
 
 /** Declaration statement of a syntax-resolved local, or why it can't be deleted on its own. */
 export function localDeclaration(doc: Text, symbol: LocalSymbol, statement: SyntaxNode | null): Range | string {
@@ -176,7 +200,7 @@ export function localDeclaration(doc: Text, symbol: LocalSymbol, statement: Synt
   const after = doc.sliceString(defEnd, to);
   let declarator = doc.sliceString(from, defEnd) + after.slice(0, Math.max(0, after.search(/=|;|$/)));
   for (let i = 0; i < 5; i++) declarator = declarator.replace(/<[^<>]*>/g, "");
-  if (/[,([{]/.test(declarator)) return "The declaration declares other names too";
+  if (/[,([{]/.test(declarator)) return DECLARES_OTHERS;
   return statement.range;
 }
 
@@ -205,17 +229,23 @@ async function resolveTarget(view: EditorView, ctx: EditorDocContext): Promise<R
   const outline = await lspRequest(() => commands.docOutline(ctx.doc)).catch(() => [] as OutlineItem[]);
   const item = outlineItemAt(outline, defPos);
   if (item && !UNDELETABLE.has(item.kind)) {
-    if (lsp)
+    if (lsp) {
+      const { from, to } = rangeToOffsets(doc, item.range);
+      const at = item.selection_range.start;
+      const name = rangeToOffsets(doc, item.selection_range).from;
+      const start = declarationStart(view.state, ctx.language, { from, to, name });
+      if (start === null) return { status: "refused", reason: DECLARES_OTHERS };
       return {
         status: "ok",
         target: {
           name: item.name,
           kind: kindLabel(item.kind),
-          at: item.selection_range.start,
-          range: item.range,
+          at,
+          range: { start: offsetToPos(doc, start), end: item.range.end },
           local: null,
         },
       };
+    }
   }
 
   const locals = await structure.locals(ctx.doc, defPos).catch((e: unknown) => {
@@ -287,7 +317,7 @@ async function commentSyntax(language: string): Promise<CommentSyntax> {
   if (!isTauri()) return C_LIKE;
   try {
     const info = (await commands.languages()).find((l) => l.id === language);
-    if (info) return { line: info.lineComment, block: info.blockComment };
+    if (info) return { line: info.lineComment, block: info.blockComment, language };
   } catch {
     /* default below */
   }
@@ -306,8 +336,8 @@ function applyDeletion(view: EditorView, docBefore: Text, target: SafeDeleteTarg
     return false;
   }
   view.dispatch({
-    changes: { from: del.from, to: del.to },
-    selection: { anchor: del.from },
+    changes: { from: del.from, to: del.to, insert: del.kept },
+    selection: { anchor: del.from + del.kept.length },
     userEvent: "delete.safe",
     scrollIntoView: true,
   });

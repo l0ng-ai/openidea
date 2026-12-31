@@ -889,6 +889,161 @@ test("the bar does not cover the first line of a file shown from its top", async
   expect(await page.locator(".cm-scroller").evaluate((el) => el.scrollTop)).toBe(0);
 });
 
+/** The status bar's count of the files that wait. */
+const waiting = (page: Page) => page.locator('footer [data-status-item="agents.review"]').getByRole("button");
+const openPath = (page: Page, path: string, text: string) =>
+  page.evaluate(
+    async ({ path, text }) => {
+      const backend = "/src/editor/core/backend.ts";
+      const { files } = (await import(/* @vite-ignore */ backend)).docBackend();
+      if (!files.has(path)) files.set(path, text);
+      const service = "/src/workbench/contributions.ts";
+      await (await import(/* @vite-ignore */ service)).editorService().openFile(path, { focus: true });
+    },
+    { path, text },
+  );
+
+test("a file with nothing to answer leads to the next file while others wait", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  const text = `${lines.join("\n")}\n`;
+  await queueFiles(page, {
+    "/dev/acme-api/q1.txt": { text, hunks: [valueHunk(20)] },
+    "/dev/acme-api/q2.txt": { text, hunks: [valueHunk(100), valueHunk(150)] },
+    "/dev/acme-api/q4.txt": { text, hunks: [valueHunk(30)] },
+  });
+  const current = page.locator(".cm-content > .cm-line.cm-openidea-reviewCurrent");
+  await expect(waiting(page)).toHaveText("3 files to review");
+  await openPath(page, "/dev/acme-api/q3.txt", text);
+  const next = bar(page).getByRole("button", { name: "Next File" });
+  await expect(next).toBeVisible();
+  await expect(bar(page)).toContainText("3 files with agent changes");
+  await expect(bar(page).getByRole("button")).toHaveCount(1);
+  const button = (await next.boundingBox())!;
+  if (process.env.AGENT_INLINE_REVIEW_BAR) {
+    for (const mode of ["light", "dark"] as const) {
+      await theme(page, mode);
+      await page.screenshot({ path: `${process.env.AGENT_INLINE_REVIEW_BAR}/next-file-${mode}.png` });
+    }
+  }
+
+  // On from where this file stands in the queue, to the first change.
+  await next.click();
+  await expect(current).toHaveText("const value_30 = 30;");
+  await expect(bar(page)).toContainText("3 of 3 Files");
+  // A second click at the same place answers nothing.
+  const under = await page.evaluate(
+    ({ x, y }) => document.elementFromPoint(x, y)?.closest("button")?.getAttribute("aria-label") ?? null,
+    { x: button.x + button.width / 2, y: button.y + button.height / 2 },
+  );
+  expect([null, "Previous Agent Change", "Next Agent Change"]).toContain(under);
+
+  // An answered file keeps its way on, and the counts follow.
+  await openPath(page, "/dev/acme-api/q1.txt", text);
+  await bar(page)
+    .getByRole("button", { name: /^Keep File/ })
+    .click();
+  await expect(current).toHaveText("const value_100 = 100;");
+  await expect(waiting(page)).toHaveText("2 files to review");
+  await openPath(page, "/dev/acme-api/q1.txt", text);
+  await expect(bar(page)).toContainText("2 files with agent changes");
+  await waiting(page).click();
+  await expect(current).toHaveText("const value_100 = 100;");
+  await run(page, "agents.review.keepAll");
+  await expect(waiting(page)).toHaveCount(0);
+  await expect(bar(page)).toHaveCount(0);
+  await openPath(page, "/dev/acme-api/q3.txt", text);
+  await expect(page.locator(".cm-content").first()).toBeVisible();
+  await expect(bar(page)).toHaveCount(0);
+});
+
+for (const [name, caret, scrolled] of [
+  ["with the caret on screen", 100, "center"],
+  ["with the caret off screen", 1, "middle"],
+  ["shown from its top", 1, "top"],
+] as const) {
+  test(`Next File comes and goes without moving the text of a file ${name}`, async ({ workbench: page }) => {
+    await stubDesktop(page);
+    const path = "/dev/acme-api/still.txt";
+    await openPath(page, path, `${lines.join("\n")}\n`);
+    await expect(page.locator(".cm-content").first()).toBeVisible();
+    await caretAt(page, caret, scrolled === "center" ? "center" : "nearest");
+    if (scrolled === "middle") await page.locator(".cm-scroller").evaluate((el) => (el.scrollTop = 1500));
+    await page.waitForTimeout(300);
+    const marked = scrolled === "center" ? "value_98 " : scrolled === "middle" ? "value_80 " : "value_0 ";
+    const before = await lineTop(page, marked);
+    const receive = (...paths: string[]) =>
+      page.evaluate(async (paths) => {
+        const queue = "/src/features/agents/review/store.ts";
+        const { receiveReview } = await import(/* @vite-ignore */ queue);
+        receiveReview(paths.map((path) => ({ path, revision: 1, hunks: 1, newFile: false })));
+      }, paths);
+    await receive("/dev/acme-api/other.txt");
+    await expect(bar(page)).toContainText("1 file with agent changes");
+    if (scrolled === "top") {
+      // The first line moves down with the pane: a bar over it would hide it.
+      await page.waitForTimeout(300);
+      expect(await page.locator(".cm-scroller").evaluate((el) => el.scrollTop)).toBe(0);
+    } else await expect.poll(() => lineTop(page, marked)).toBe(before);
+    await receive();
+    await expect(bar(page)).toHaveCount(0);
+    await expect.poll(() => lineTop(page, marked)).toBe(before);
+  });
+}
+
+test("the problem count of a file stays in sight under the bar", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  const text = `${lines.join("\n")}\n`;
+  await queueFiles(page, { "/dev/acme-api/p1.txt": { text, hunks: [valueHunk(20)] } });
+  await openPath(page, "/dev/acme-api/p2.ts", text);
+  await expect(bar(page)).toBeVisible();
+  const problems = page.getByRole("toolbar", { name: "Inspections" }).getByRole("button").first();
+  const gap = async () => {
+    const [button, scroller] = [await problems.boundingBox(), await page.locator(".cm-scroller").boundingBox()];
+    return Math.round(button!.y - scroller!.y);
+  };
+  await expect.poll(gap).toBe(5);
+  await problems.click({ trial: true });
+  await run(page, "agents.review.keepAll");
+  await expect(bar(page)).toHaveCount(0);
+  await expect.poll(gap).toBe(5);
+});
+
+test("an agent chat in the editor area leaves the queue one click away", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await queueFiles(page, {
+    "/dev/acme-api/chat.txt": { text: `${lines.join("\n")}\n`, hunks: [valueHunk(20), valueHunk(100)] },
+  });
+  // Past the first change: a move from this editor, now behind the chat, would go to the second.
+  await caretAt(page, 60);
+  await page.evaluate(async () => {
+    const store = "/src/features/agents/storeState.ts";
+    const { useAgents } = await import(/* @vite-ignore */ store);
+    useAgents.setState({ loaded: true, sessionLocation: "editor" });
+  });
+  await page.getByRole("button", { name: "New Task" }).first().click();
+  await expect(page.locator("[data-agent-composer] .cm-content").first()).toBeVisible();
+  await expect(bar(page)).toHaveCount(0);
+  await expect(waiting(page)).toHaveText("1 file to review");
+  await waiting(page).click();
+  await expect(page.locator(".cm-content > .cm-line.cm-openidea-reviewCurrent")).toHaveText("const value_20 = 20;");
+});
+
+test("in a narrow window the count waits in the status bar's menu, and Next File fits", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  const text = `${lines.join("\n")}\n`;
+  await queueFiles(page, { "/dev/acme-api/n1.txt": { text, hunks: [valueHunk(20)] } });
+  await openPath(page, "/dev/acme-api/n2.txt", text);
+  await editorWidth(page, 320);
+  const button = bar(page).getByRole("button", { name: "Next File" });
+  const [outer, inner] = [(await bar(page).boundingBox())!, (await button.boundingBox())!];
+  expect(inner.x).toBeGreaterThanOrEqual(outer.x);
+  expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width);
+  await page.setViewportSize({ width: 420, height: 640 });
+  await page.locator("footer").getByRole("button", { name: "Show more" }).click();
+  await page.getByRole("dialog", { name: "Show more" }).getByRole("button", { name: "1 file to review" }).click();
+  await expect(bar(page)).toContainText("1 of 1");
+});
+
 async function run(page: Page, action: string) {
   await page.evaluate(async (action) => {
     const actions = "/src/platform/actions.ts";
@@ -976,3 +1131,52 @@ test("the change shortcuts work wherever the focus is, but in a terminal they ar
   await page.locator("#embedded .xterm-screen").click();
   await expectKept("embedded terminal");
 });
+
+for (const action of ["button", "shortcut", "Undo File", "Undo All"] as const) {
+  test(`Undo during agent work via ${action}`, async ({ workbench: page }) => {
+    const background = action === "Undo File" || action === "Undo All";
+    await stubDesktop(page);
+    const path = "/dev/acme-api/retries.txt";
+    await review(page, path, "retries = 4\n\ntimeout = 30\n", [changed(0, "retries = 2"), changed(2, "timeout = 10")]);
+    await expect(bar(page)).toBeVisible();
+    await page.evaluate(async (background) => {
+      const store = "/src/features/agents/storeState.ts";
+      const { useAgents } = await import(/* @vite-ignore */ store);
+      const task = background ? { status: "ready", background: [{ id: "build" }] } : { status: "running" };
+      useAgents.setState({ tasks: new Map([["task", { ...task, id: "task", isolation: "local" }]]) });
+      window.__ipc.handlers.doc_autosave = () => true;
+      window.__ipc.handlers.agent_review_undo_files = () => 1;
+    }, background);
+    const undo = page.locator(".cm-openidea-reviewActions button", { hasText: "Undo" }).first();
+    await editorWidth(page, 900);
+    const mode = background ? "background" : "running";
+    const evidence = action === "button" || action === "Undo File";
+    if (evidence) await capture(page, `undo-${mode}-wide`);
+    await expect(undo).toBeEnabled();
+    await expect(bar(page).getByRole("button", { name: "Undo File" })).toBeEnabled();
+    if (action === "button") {
+      await undo.click();
+    } else if (action === "shortcut") {
+      await caretAt(page, 1);
+      await page.keyboard.press("Alt+Shift+Backspace");
+    } else {
+      await editorWidth(page, 320);
+      await bar(page).getByRole("button", { name: "More Agent Review Actions" }).click();
+      if (evidence) await capture(page, `undo-${mode}-narrow`);
+      await page.getByRole("menuitem", { name: action }).click();
+      if (action === "Undo All") {
+        await page.getByRole("button", { name: "Undo Changes", exact: true }).click();
+        await expect
+          .poll(() => ipcCalls(page, "agent_review_undo_files"))
+          .toEqual([{ targets: [{ path, revision: 1 }] }]);
+        return;
+      }
+    }
+    await expect(page.locator(".cm-content > .cm-line")).toHaveText([
+      "retries = 2",
+      "",
+      action === "Undo File" ? "timeout = 10" : "timeout = 30",
+      "",
+    ]);
+  });
+}

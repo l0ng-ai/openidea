@@ -13,13 +13,18 @@
       "/@tiptap/",
       "src/features/agents/AgentsView",
       "src/features/vcs/GitLog.tsx",
-      "src/features/settings/pages/registry"
+      "src/features/settings/pages/registry",
+      "src/features/debugger/ui/VariablesView.tsx",
+      "src/features/http-client/language.ts",
+      "src/features/vcs/cm.ts",
+      "src/features/vcs/log/CommitMessage.tsx",
+      "src/ui/LogPane.tsx"
     ]
   },
   "settings": {
     "entries": ["src/main.tsx", "src/auxiliaryBoot.ts", "src/settingsWindowBoot.ts"],
     "maxKb": 4200,
-    "forbidden": ["@codemirror/view"]
+    "forbidden": ["@codemirror/view", "src/features/plugins/views/PluginView", "src/ui/LogPane"]
   },
   "newProject": {
     "entries": ["src/main.tsx", "src/auxiliaryBoot.ts", "src/newProjectWindowBoot.ts"],
@@ -38,7 +43,8 @@
   },
   "editor": {
     "entries": ["src/main.tsx", "src/auxiliaryBoot.ts", "src/editorWindowBoot.ts"],
-    "maxKb": 7500
+    "maxKb": 7500,
+    "forbidden": ["src/editor/lsp/completion.ts", "src/editor/lsp/hover.ts"]
   },
   "diff": {
     "entries": ["src/main.tsx", "src/auxiliaryBoot.ts", "src/diffWindowBoot.ts"],
