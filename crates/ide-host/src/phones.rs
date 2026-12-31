@@ -153,8 +153,8 @@ impl HostPhones {
     /// Issues a one-time `openidea-pair:…` ticket for pairing a desktop or mobile client directly.
     pub async fn start_pairing(&self, ttl: Duration) -> IdeResult<HostPairingTicket> {
         let listener = self.listener().await?;
-        listener.ensure_relay_online().await.map_err(|e| IdeError::unavailable(e.to_string()))?;
-        let (ticket, left, request_id) = listener.tracked_ticket(ttl).await;
+        let (ticket, left, request_id) =
+            listener.tracked_ticket(ttl).await.map_err(|e| IdeError::unavailable(e.to_string()))?;
         Ok(HostPairingTicket {
             request_id,
             ticket: ticket.encode(),
@@ -203,11 +203,11 @@ impl HostPhones {
             return Err(IdeError::invalid("invalid device id"));
         }
         let listener = self.listener().await?;
-        listener.ensure_relay_online().await.map_err(|e| IdeError::unavailable(e.to_string()))?;
+        let addr = listener.addr().await.map_err(|e| IdeError::unavailable(e.to_string()))?;
         let device = Device::new(id.to_owned(), name.to_owned(), PeerRole::Mobile);
         let pairing_id = device.pairing_id.clone();
         listener.allow(device)?;
-        let addr = serde_json::to_value(listener.addr().await).map_err(|e| IdeError::internal(e.to_string()))?;
+        let addr = serde_json::to_value(addr).map_err(|e| IdeError::internal(e.to_string()))?;
         tracing::info!(device = name, "a paired phone may connect directly");
         Ok(PhoneHost { name: host_name(), addr, pairing_id })
     }

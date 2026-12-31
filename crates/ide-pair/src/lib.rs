@@ -292,6 +292,14 @@ impl RelaySettings {
                 if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
                     return Err(PairError::Connect("custom relay must be an HTTP(S) URL with a host".into()));
                 }
+                // The settings field is prefilled with the built-in relay. Checking the
+                // checkbox alone must not turn that default into an approved custom relay.
+                let builtin: RelayUrl = OPENIDEA_RELAY.parse().expect("built-in relay URL");
+                if parsed.host_str() == builtin.host_str() {
+                    return Err(PairError::Connect(
+                        "Use only custom relays requires replacing the built-in relay with your own relay URL".into(),
+                    ));
+                }
                 Ok(parsed)
             })
             .collect::<Result<Vec<_>, PairError>>()?;
@@ -740,21 +748,21 @@ impl Listener {
     }
 
     /// A ticket valid for `ttl`, reusing the current one until it expires.
-    pub async fn ticket(&self, ttl: Duration) -> (Ticket, Duration) {
-        let (ticket, left, _) = self.tracked_ticket(ttl).await;
-        (ticket, left)
+    pub async fn ticket(&self, ttl: Duration) -> Result<(Ticket, Duration), PairError> {
+        let (ticket, left, _) = self.tracked_ticket(ttl).await?;
+        Ok((ticket, left))
     }
 
     pub fn paired_device(&self, id: u64) -> Option<Device> {
         self.shared.paired.lock().get(&id).map(|(_, device)| device.clone())
     }
 
-    pub async fn tracked_ticket(&self, ttl: Duration) -> (Ticket, Duration, u64) {
+    pub async fn tracked_ticket(&self, ttl: Duration) -> Result<(Ticket, Duration, u64), PairError> {
         self.issue_ticket(ttl, false).await
     }
 
     /// Each remote dialog owns a separate phone-only invitation.
-    pub async fn mobile_ticket(&self, ttl: Duration) -> (Ticket, Duration, u64) {
+    pub async fn mobile_ticket(&self, ttl: Duration) -> Result<(Ticket, Duration, u64), PairError> {
         self.issue_ticket(ttl, true).await
     }
 
@@ -762,9 +770,8 @@ impl Listener {
         self.shared.pending.lock().retain(|p| !p.mobile_only || p.id != request_id);
     }
 
-    async fn issue_ticket(&self, ttl: Duration, mobile_only: bool) -> (Ticket, Duration, u64) {
-        // Without the relay (offline, or a firewall) the address still has the direct ones.
-        let _ = tokio::time::timeout(ONLINE_TIMEOUT, self.endpoint.online()).await;
+    async fn issue_ticket(&self, ttl: Duration, mobile_only: bool) -> Result<(Ticket, Duration, u64), PairError> {
+        let addr = self.addr().await?;
         let (code, expires, id) = {
             let mut pending = self.shared.pending.lock();
             let now = Instant::now();
@@ -782,13 +789,9 @@ impl Listener {
                 (code, expires, id)
             }
         };
-        let ticket = Ticket {
-            v: PROTOCOL,
-            desktop: self.shared.desktop.clone(),
-            addr: self.endpoint.addr(),
-            code: URL_SAFE_NO_PAD.encode(code),
-        };
-        (ticket, expires.saturating_duration_since(Instant::now()), id)
+        let ticket =
+            Ticket { v: PROTOCOL, desktop: self.shared.desktop.clone(), addr, code: URL_SAFE_NO_PAD.encode(code) };
+        Ok((ticket, expires.saturating_duration_since(Instant::now()), id))
     }
 
     /// Cancels the desktop or CLI invitation without affecting mobile dialogs.
@@ -819,9 +822,20 @@ impl Listener {
     }
 
     /// This endpoint's address for a phone to save: its relay once online, and direct addresses.
-    pub async fn addr(&self) -> EndpointAddr {
-        let _ = tokio::time::timeout(ONLINE_TIMEOUT, self.endpoint.online()).await;
-        self.endpoint.addr()
+    pub async fn addr(&self) -> Result<EndpointAddr, PairError> {
+        if self.custom_only {
+            self.ensure_relay_online().await?;
+        } else {
+            // Ordinary mode retains the direct-address fallback when no relay is reachable.
+            let _ = tokio::time::timeout(ONLINE_TIMEOUT, self.endpoint.online()).await;
+        }
+        let addr = self.endpoint.addr();
+        if self.custom_only && addr.relay_urls().next().is_none() {
+            return Err(PairError::Connect(
+                "Use only custom relays is enabled, but no configured custom relay is reachable".into(),
+            ));
+        }
+        Ok(addr)
     }
 
     /// Forgets a device and drops its connection.

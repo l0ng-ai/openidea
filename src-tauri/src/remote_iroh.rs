@@ -790,7 +790,7 @@ mod tests {
         let store = ide_pair::DeviceStore::load(tmp.path().join("devices.json"));
         let handler: ide_pair::SessionHandler = Arc::new(|_| Box::pin(async {}));
         let listener = ide_pair::Listener::start(server_ep, store, "home-box".into(), handler, Arc::new(|| {}));
-        let (ticket, _) = listener.ticket(Duration::from_secs(60)).await;
+        let (ticket, _) = listener.ticket(Duration::from_secs(60)).await.unwrap();
 
         let echo = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let echo_port = echo.local_addr().unwrap().port();
@@ -835,7 +835,7 @@ mod tests {
         let store = ide_pair::DeviceStore::load(tmp.path().join("devices.json"));
         let handler: ide_pair::SessionHandler = Arc::new(|_| Box::pin(async {}));
         let listener = ide_pair::Listener::start(server_ep, store, "devbox".into(), handler, Arc::new(|| {}));
-        let (ticket, _) = listener.ticket(Duration::from_secs(60)).await;
+        let (ticket, _) = listener.ticket(Duration::from_secs(60)).await.unwrap();
 
         let client_ep = ide_pair::bind_local(false).await;
         let (conn, _) = ide_pair::connect_desktop(&client_ep, ticket.addr, "laptop", Some(&ticket.code)).await.unwrap();

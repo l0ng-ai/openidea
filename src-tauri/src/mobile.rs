@@ -797,8 +797,7 @@ pub struct MobileDevice {
 #[specta::specta]
 pub async fn mobile_pair(app: AppHandle, state: State<'_, AppState>) -> IdeResult<MobilePairing> {
     let listener = state.mobile.listener(&app).await?;
-    listener.ensure_relay_online().await.map_err(|e| IdeError::unavailable(e.to_string()))?;
-    let (ticket, left) = listener.ticket(TICKET_TTL).await;
+    let (ticket, left) = listener.ticket(TICKET_TTL).await.map_err(|e| IdeError::unavailable(e.to_string()))?;
     let text = ticket.encode();
     let qr = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::L)
         .map_err(|e| IdeError::internal(e.to_string()))?;

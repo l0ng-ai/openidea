@@ -60,6 +60,25 @@ fn custom_only_never_falls_back_to_default_relay_map() {
     assert_eq!(RelaySettings::parse("", false).unwrap(), RelaySettings::Default(configured_relays("")));
 }
 
+#[test]
+fn custom_only_rejects_prefilled_builtin_relay_but_ordinary_mode_keeps_it() {
+    for raw in [
+        OPENIDEA_RELAY,
+        "https://122.51.164.233/",
+        "https://122.51.164.233:443/",
+        "http://122.51.164.233:80/",
+        "https://relay.example.net,https://122.51.164.233/",
+    ] {
+        let err = RelaySettings::parse(raw, true).unwrap_err();
+        assert!(err.to_string().contains("replacing the built-in relay"));
+        assert!(matches!(RelaySettings::parse(raw, false).unwrap(), RelaySettings::Default(_)));
+    }
+    assert_eq!(
+        RelaySettings::parse(OPENIDEA_RELAY, false).unwrap(),
+        RelaySettings::Default(configured_relays(OPENIDEA_RELAY))
+    );
+}
+
 #[tokio::test]
 async fn custom_only_rejects_unapproved_ticket_relays_before_connecting() {
     let denied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -104,6 +123,37 @@ async fn custom_only_unreachable_relay_fails_closed() {
     let err = settings.finish_binding(endpoint.clone()).await.unwrap_err();
     assert!(err.to_string().contains("no configured custom relay is reachable"));
     assert!(endpoint.is_closed(), "failed strict endpoint must be closed rather than cached");
+}
+
+#[tokio::test]
+async fn custom_only_cached_listener_refuses_every_ticket_and_address_when_relay_is_unreachable() {
+    let unreachable = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let settings = RelaySettings::parse(&format!("http://{}", unreachable.local_addr().unwrap()), true).unwrap();
+    let endpoint = settings
+        .endpoint_builder(SecretKey::generate())
+        .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
+        .bind_addr("127.0.0.1:0")
+        .unwrap()
+        .alpns(vec![ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let listener = Listener::start(
+        endpoint,
+        DeviceStore::load(dir.path().join("devices.json")),
+        "Host".into(),
+        Arc::new(|_| Box::pin(async {})),
+        Arc::new(|| {}),
+    )
+    .with_custom_only(true);
+    let ttl = Duration::from_secs(60);
+    let (desktop, mobile, addr) = tokio::join!(listener.ticket(ttl), listener.mobile_ticket(ttl), listener.addr());
+    for err in [desktop.unwrap_err(), mobile.unwrap_err(), addr.unwrap_err()] {
+        assert!(err.to_string().contains("no configured custom relay is reachable"));
+    }
+    assert!(listener.shared.pending.lock().is_empty(), "failed invitation must not create a pairing code");
+    listener.close().await;
 }
 
 #[tokio::test]
@@ -210,7 +260,7 @@ async fn a_direct_connection_survives_desktop_restart() {
     let port = first.bound_sockets().into_iter().find(SocketAddr::is_ipv4).unwrap().port();
     let addr = EndpointAddr::new(first.id()).with_ip_addr(SocketAddr::from(([127, 0, 0, 1], port)));
     let first = start(first);
-    let ticket = first.ticket(Duration::from_secs(60)).await.0;
+    let ticket = first.ticket(Duration::from_secs(60)).await.unwrap().0;
     let phone = endpoint(vec![]).await;
     let (conn, _, mut send, mut recv) = connect(&phone, addr.clone(), "Pixel", Some(&ticket.code)).await.unwrap();
     assert_eq!(echo(&mut send, &mut recv).await, b"ping");
@@ -242,7 +292,7 @@ async fn a_direct_connection_survives_desktop_restart() {
 #[tokio::test]
 async fn a_phone_pairs_with_the_code_once_and_then_reconnects_without_it() {
     let desktop = desktop().await;
-    let ticket = desktop.listener.ticket(Duration::from_secs(60)).await.0;
+    let ticket = desktop.listener.ticket(Duration::from_secs(60)).await.unwrap().0;
 
     let phone = endpoint(vec![]).await;
     let (conn, welcome, mut send, mut recv) =
@@ -270,7 +320,7 @@ async fn a_phone_pairs_with_the_code_once_and_then_reconnects_without_it() {
 #[tokio::test]
 async fn an_unpaired_phone_without_a_code_is_refused() {
     let desktop = desktop().await;
-    let ticket = desktop.listener.ticket(Duration::from_secs(60)).await.0;
+    let ticket = desktop.listener.ticket(Duration::from_secs(60)).await.unwrap().0;
     let phone = endpoint(vec![]).await;
     let refused = connect(&phone, ticket.addr, "Pixel", None).await;
     assert!(matches!(&refused, Err(PairError::Refused(e)) if e.contains("not paired")), "{refused:?}");
@@ -280,11 +330,11 @@ async fn an_unpaired_phone_without_a_code_is_refused() {
 #[tokio::test]
 async fn an_expired_or_cancelled_code_does_not_pair() {
     let desktop = desktop().await;
-    let expired = desktop.listener.ticket(Duration::ZERO).await.0;
+    let expired = desktop.listener.ticket(Duration::ZERO).await.unwrap().0;
     let phone = endpoint(vec![]).await;
     assert!(connect(&phone, expired.addr.clone(), "Pixel", Some(&expired.code)).await.is_err());
 
-    let cancelled = desktop.listener.ticket(Duration::from_secs(60)).await.0;
+    let cancelled = desktop.listener.ticket(Duration::from_secs(60)).await.unwrap().0;
     desktop.listener.cancel_pairing();
     assert!(connect(&phone, cancelled.addr, "Pixel", Some(&cancelled.code)).await.is_err());
     assert!(desktop.listener.devices().is_empty());
@@ -293,7 +343,7 @@ async fn an_expired_or_cancelled_code_does_not_pair() {
 #[tokio::test]
 async fn removing_a_device_drops_its_connection_and_its_pairing() {
     let desktop = desktop().await;
-    let ticket = desktop.listener.ticket(Duration::from_secs(60)).await.0;
+    let ticket = desktop.listener.ticket(Duration::from_secs(60)).await.unwrap().0;
     let phone = endpoint(vec![]).await;
     let (conn, ..) = connect(&phone, ticket.addr.clone(), "Pixel", Some(&ticket.code)).await.unwrap();
 
@@ -306,14 +356,14 @@ async fn removing_a_device_drops_its_connection_and_its_pairing() {
 #[tokio::test]
 async fn unpair_is_scoped_to_the_authenticated_phone_and_the_exact_pairing() {
     let host = desktop().await;
-    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.unwrap().0;
     let phone = endpoint(vec![]).await;
     let (_, first, ..) = connect(&phone, ticket.addr.clone(), "Personal", Some(&ticket.code)).await.unwrap();
     let (_, resumed, ..) = connect(&phone, ticket.addr.clone(), "iPhone", None).await.unwrap();
     assert_eq!(resumed.pairing_id, first.pairing_id);
     assert_eq!(host.listener.devices()[0].0.name, "Personal");
 
-    let next = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let next = host.listener.ticket(Duration::from_secs(60)).await.unwrap().0;
     let (live, paired, mut send, mut recv) =
         connect(&phone, next.addr.clone(), "Work", Some(&next.code)).await.unwrap();
     assert_ne!(paired.pairing_id, first.pairing_id);
@@ -339,7 +389,7 @@ async fn unpair_is_scoped_to_the_authenticated_phone_and_the_exact_pairing() {
 #[tokio::test]
 async fn a_desktop_peer_cannot_be_unpaired_as_a_legacy_phone() {
     let host = desktop().await;
-    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.unwrap().0;
     let laptop = endpoint(vec![]).await;
     let (live, _) = connect_desktop(&laptop, ticket.addr.clone(), "Laptop", Some(&ticket.code)).await.unwrap();
     let link = laptop.connect(ticket.addr, ALPN).await.unwrap();
@@ -385,7 +435,7 @@ async fn an_old_listener_cannot_treat_unpair_as_a_reconnect() {
 #[tokio::test]
 async fn failed_unpair_write_does_not_acknowledge_or_drop_the_saved_phone() {
     let host = desktop().await;
-    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.unwrap().0;
     let phone = endpoint(vec![]).await;
     let (_, pairing, ..) = connect(&phone, ticket.addr.clone(), "Work", Some(&ticket.code)).await.unwrap();
     std::fs::create_dir(host._dir.path().join("devices.json.tmp")).unwrap();
@@ -398,10 +448,10 @@ async fn failed_unpair_write_does_not_acknowledge_or_drop_the_saved_phone() {
 async fn a_mobile_invitation_is_independent_of_desktop_pairing_and_cancels_by_request() {
     let host = desktop().await;
     let ttl = Duration::from_secs(60);
-    let (ordinary, _) = host.listener.ticket(ttl).await;
-    let (first, _, id) = host.listener.mobile_ticket(ttl).await;
+    let (ordinary, _) = host.listener.ticket(ttl).await.unwrap();
+    let (first, _, id) = host.listener.mobile_ticket(ttl).await.unwrap();
     host.listener.cancel_mobile_ticket(id);
-    let (mobile, _, next) = host.listener.mobile_ticket(ttl).await;
+    let (mobile, _, next) = host.listener.mobile_ticket(ttl).await.unwrap();
     assert_ne!(mobile.code, first.code);
     host.listener.cancel_mobile_ticket(id);
     let laptop = endpoint(vec![]).await;
@@ -409,20 +459,20 @@ async fn a_mobile_invitation_is_independent_of_desktop_pairing_and_cancels_by_re
     let phone = endpoint(vec![]).await;
     let (_link, ..) = connect(&phone, mobile.addr, "Pixel", Some(&mobile.code)).await.unwrap();
     assert_eq!(host.listener.paired_device(next).unwrap().name, "Pixel");
-    assert_ne!(host.listener.mobile_ticket(ttl).await.0.code, mobile.code);
-    assert_eq!(host.listener.ticket(ttl).await.0.code, ordinary.code);
+    assert_ne!(host.listener.mobile_ticket(ttl).await.unwrap().0.code, mobile.code);
+    assert_eq!(host.listener.ticket(ttl).await.unwrap().0.code, ordinary.code);
 }
 
 #[tokio::test]
 async fn concurrent_mobile_dialogs_cancel_and_report_results_independently() {
     let host = desktop().await;
     let ttl = Duration::from_secs(60);
-    let (cancelled, _, first) = host.listener.mobile_ticket(ttl).await;
-    let (a, _, second) = host.listener.mobile_ticket(ttl).await;
+    let (cancelled, _, first) = host.listener.mobile_ticket(ttl).await.unwrap();
+    let (a, _, second) = host.listener.mobile_ticket(ttl).await.unwrap();
     host.listener.cancel_mobile_ticket(first);
     let phone = endpoint(vec![]).await;
     assert!(connect(&phone, cancelled.addr, "Pixel", Some(&cancelled.code)).await.is_err());
-    let (b, _, third) = host.listener.mobile_ticket(ttl).await;
+    let (b, _, third) = host.listener.mobile_ticket(ttl).await.unwrap();
     let (_link, ..) = connect(&phone, a.addr, "Pixel", Some(&a.code)).await.unwrap();
     let other = endpoint(vec![]).await;
     let (_other, ..) = connect(&other, b.addr, "Galaxy", Some(&b.code)).await.unwrap();
@@ -434,12 +484,12 @@ async fn concurrent_mobile_dialogs_cancel_and_report_results_independently() {
 #[tokio::test]
 async fn asking_again_while_the_code_works_gives_the_same_code() {
     let desktop = desktop().await;
-    let (first, _) = desktop.listener.ticket(Duration::from_secs(60)).await;
-    let (second, left) = desktop.listener.ticket(Duration::from_secs(60)).await;
+    let (first, _) = desktop.listener.ticket(Duration::from_secs(60)).await.unwrap();
+    let (second, left) = desktop.listener.ticket(Duration::from_secs(60)).await.unwrap();
     assert_eq!(first.code, second.code);
     assert!(left <= Duration::from_secs(60));
     desktop.listener.cancel_pairing();
-    assert_ne!(desktop.listener.ticket(Duration::from_secs(60)).await.0.code, first.code);
+    assert_ne!(desktop.listener.ticket(Duration::from_secs(60)).await.unwrap().0.code, first.code);
 }
 
 #[test]
@@ -469,7 +519,7 @@ fn legacy_device_json_without_role_defaults_to_mobile() {
 #[tokio::test]
 async fn desktop_peer_multiplexes_rpc_windows_and_tcp_forwards_over_one_connection() {
     let host = desktop().await;
-    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.unwrap().0;
     let laptop = endpoint(vec![]).await;
 
     let (conn, welcome) = connect_desktop(&laptop, ticket.addr.clone(), "MacBook", Some(&ticket.code)).await.unwrap();
@@ -509,7 +559,7 @@ async fn desktop_peer_multiplexes_rpc_windows_and_tcp_forwards_over_one_connecti
 #[tokio::test]
 async fn paired_mobile_device_cannot_escalate_to_desktop_role_on_reconnect() {
     let host = desktop().await;
-    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.unwrap().0;
     let phone = endpoint(vec![]).await;
 
     // Pair as Mobile first.
@@ -533,7 +583,7 @@ async fn re_pairing_a_known_desktop_completes_the_new_request() {
     let host = desktop().await;
     let laptop = endpoint(vec![]).await;
     for _ in 0..2 {
-        let (ticket, _, id) = host.listener.tracked_ticket(Duration::from_secs(60)).await;
+        let (ticket, _, id) = host.listener.tracked_ticket(Duration::from_secs(60)).await.unwrap();
         assert!(host.listener.paired_device(id).is_none());
         let (conn, _) = connect_desktop(&laptop, ticket.addr, "MacBook", Some(&ticket.code)).await.unwrap();
         assert_eq!(host.listener.paired_device(id).unwrap().id, laptop.id().to_string());
@@ -548,7 +598,7 @@ async fn desktop_fs_stream_supports_metadata_streaming_transfers_and_cancellatio
     use tokio_util::sync::CancellationToken;
 
     let host = desktop().await;
-    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.unwrap().0;
     let laptop = endpoint(vec![]).await;
     let (conn, _) = connect_desktop(&laptop, ticket.addr, "MacBook", Some(&ticket.code)).await.unwrap();
     let client = FsClient::connect(conn.clone()).await.unwrap();
@@ -651,7 +701,7 @@ async fn desktop_fs_list_preserves_sorting_symlinks_and_missing_dir_errors() {
     use crate::fs::{FsClient, FsErrorKind};
 
     let host = desktop().await;
-    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.unwrap().0;
     let laptop = endpoint(vec![]).await;
     let (conn, _) = connect_desktop(&laptop, ticket.addr, "MacBook", Some(&ticket.code)).await.unwrap();
     let client = FsClient::connect(conn.clone()).await.unwrap();
@@ -712,7 +762,7 @@ async fn mobile_peer_cannot_open_fs_stream() {
     use crate::fs::FsClient;
 
     let host = desktop().await;
-    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.unwrap().0;
     let phone = endpoint(vec![]).await;
     let (conn, ..) = connect(&phone, ticket.addr, "iPhone", Some(&ticket.code)).await.unwrap();
     let res = tokio::time::timeout(Duration::from_millis(400), FsClient::connect(conn.clone())).await;

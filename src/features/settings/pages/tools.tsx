@@ -1365,7 +1365,7 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "mobile.useOnlyCustomRelays",
             label: "Use only custom relays",
-            hint: "Require at least one reachable configured relay. Disables public relay fallback, address lookup and built-in public DNS fallback. Takes effect after a restart; configure the phone and server separately.",
+            hint: "Replace the built-in address with your own relay URL. Requires a reachable custom relay and disables public relay fallback, address lookup and built-in public DNS fallback. Takes effect after a restart; configure the phone and server separately.",
           },
         ],
       },

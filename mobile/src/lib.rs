@@ -1207,6 +1207,33 @@ mod tests {
         assert_eq!(phone.saved(Computers).unwrap().count(), 0);
     }
 
+    #[tokio::test]
+    async fn relay_config_cached_custom_endpoint_cannot_report_success_when_relay_is_unreachable() {
+        let dir = tempfile::tempdir().unwrap();
+        let phone = Phone::new(dir.path());
+        let unreachable = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", unreachable.local_addr().unwrap());
+        let policy = ide_pair::RelaySettings::parse(&url, true).unwrap();
+        // Inject a cached strict-mode endpoint with the configured relay offline.
+        let endpoint = policy
+            .endpoint_builder(iroh::SecretKey::generate())
+            .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
+            .bind_addr("127.0.0.1:0")
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        let generation = phone.set_endpoint(endpoint.clone()).await;
+        phone.endpoint.lock().await.as_mut().unwrap().custom_only = true;
+        let failure = phone.endpoint_with_state().await.unwrap_err();
+        assert!(failure.message.contains("no configured custom relay is reachable"));
+        let slot = phone.endpoint.lock().await;
+        assert_eq!(slot.as_ref().unwrap().generation, generation, "must not create a default fallback endpoint");
+        assert!(slot.as_ref().unwrap().custom_only);
+        drop(slot);
+        endpoint.close().await;
+    }
+
     #[test]
     fn the_configured_relays_are_parsed_and_invalid_ones_skipped() {
         let dir = tempfile::tempdir().unwrap();

@@ -56,6 +56,7 @@ mod tests {
         for malformed in [
             r#"{"relayUrls":[],"useOnlyCustomRelays":true}"#,
             r#"{"relayUrls":["invalid"],"useOnlyCustomRelays":true}"#,
+            r#"{"relayUrls":["https://122.51.164.233:443/"],"useOnlyCustomRelays":true}"#,
             r#"{"relayUrls":["https://relay.example.net"],"useOnlyCustomRelays":"true"}"#,
             r#"{"relayUrls":["https://relay.example.net"],"useOnlyCustomRelays":true"#,
         ] {
