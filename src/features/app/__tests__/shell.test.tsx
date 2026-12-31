@@ -10,6 +10,8 @@ import { commands } from "@/platform/ipc";
 import { setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { AboutOverlay, aboutRows, showAbout, useAbout } from "../AboutDialog";
+import { generateReleaseArt } from "@/ui/releaseArt";
+import { releaseArtSeed } from "@/ui/releaseArtSeed";
 import * as host from "../host";
 import { ask, MessagesHost as PromptOverlay } from "@/workbench/messages";
 import { usePlatform } from "@/platform/platformInfo";
@@ -191,6 +193,34 @@ describe("about", () => {
       ["Runtime", "Tauri 2.12.4"],
       ["Configuration", "/cfg"],
     ]);
+  });
+
+  it("shows release art seeded by the build", async () => {
+    const buildId = "99fed337097be4a73edf4b25b7280c8b8c3fc14c";
+    const buildInfo = vi.spyOn(host, "buildInfo").mockResolvedValue({
+      ...build,
+      version: "0.1.64",
+      build: buildId,
+      profile: "release",
+    });
+    try {
+      showAbout();
+      render(<AboutOverlay />);
+      await screen.findByText(`Build #${buildId} (release)`);
+      expect(screen.getByText("Version 0.1.64")).toBeInTheDocument();
+      const art = (await vi.waitFor(() => {
+        const el = screen.getByRole("dialog").querySelector("[data-release-art]");
+        expect(el).not.toBeNull();
+        return el;
+      }))!;
+      expect(art).toHaveAttribute("viewBox", "0 0 520 160");
+      expect(art).toHaveAttribute("aria-hidden", "true");
+      const palette = generateReleaseArt(releaseArtSeed({ build: buildId, version: "0.1.64" })).palette;
+      expect(art.innerHTML).toContain(palette.primary);
+    } finally {
+      act(() => useAbout.setState({ open: false }));
+      buildInfo.mockRestore();
+    }
   });
 });
 

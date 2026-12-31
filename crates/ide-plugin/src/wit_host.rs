@@ -1364,14 +1364,14 @@ impl storage::Host for StoreData {
         if let Err(e) = self.require(Capability::Storage) {
             return Ok(Err(e));
         }
-        Ok(self.trace_host("storage.set", |this| this.host.storage_set(&key, Some(value))).map_err(to_wit))
+        Ok(self.trace_lookup("storage.set", |this| this.host.storage_set(&key, Some(value))).map_err(to_wit))
     }
 
     fn delete(&mut self, key: String) -> Fallible<()> {
         if let Err(e) = self.require(Capability::Storage) {
             return Ok(Err(e));
         }
-        Ok(self.trace_host("storage.delete", |this| this.host.storage_set(&key, None)).map_err(to_wit))
+        Ok(self.trace_lookup("storage.delete", |this| this.host.storage_set(&key, None)).map_err(to_wit))
     }
 
     fn keys(&mut self, prefix: String) -> Fallible<Vec<String>> {

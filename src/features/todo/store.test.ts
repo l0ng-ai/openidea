@@ -13,7 +13,9 @@ vi.mock("@/platform/ipc", async (orig) => {
   return { ...real, commands: { ...real.commands, ...backend }, isTauri: () => true, onIdeEvent: () => () => {} };
 });
 
+import { useFormFactor } from "@/platform/formFactor";
 import { useProject } from "@/platform/project";
+import { setMobilePage } from "@/workbench/mobile/store";
 import { installTodoIndex, queueRefresh, rescanFiles, scanProject, scanScope, setLiveTodos, useTodos } from "./store";
 
 const todo = (path: string): FileMatches => ({
@@ -53,6 +55,22 @@ afterEach(async () => {
   vi.clearAllMocks();
   vi.useRealTimers();
   useTodos.setState({ scanned: new Map(), live: new Map(), scanning: false, scoped: new Map(), scopedScanning: false });
+});
+
+it("scans on a phone once the TODO page is shown", async () => {
+  vi.useFakeTimers();
+  useFormFactor.setState({ formFactor: "phone", touch: true });
+  setMobilePage("more");
+  try {
+    setup("/p");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(backend.searchStart).not.toHaveBeenCalled();
+    setMobilePage("tool:todo");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(backend.searchStart).toHaveBeenCalledOnce();
+  } finally {
+    useFormFactor.setState({ formFactor: "desktop", touch: false });
+  }
 });
 
 it("drops the previous project's scan after the project changes", async () => {

@@ -19,6 +19,7 @@ vi.mock("../logDetails", () => ({
 }));
 
 import { registerAction } from "@/platform/actions";
+import { commands } from "@/platform/ipc";
 import { ContextMenuHost } from "@/ui";
 import { CommitMessage } from "../log/CommitMessage";
 import { useVcs } from "../store";
@@ -112,6 +113,18 @@ describe("containing branches actions", () => {
     // Newest tip first.
     expect(follows(origin, feature)).toBe(true);
     expect(follows(feature, main)).toBe(true);
+  });
+
+  it("reads the repository's branches only for Sort by Last Commit", async () => {
+    useVcs.setState({ branches: [], branchesLoaded: false });
+    const read = vi.spyOn(commands, "vcsBranches").mockResolvedValue({ status: "ok", data: [branch("main", 100)] });
+    renderDetails();
+    await screen.findByRole("button", { name: "main" });
+    expect(read).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Sort Containing Branches" }));
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Sort by Last Commit" }));
+    await waitFor(() => expect(read).toHaveBeenCalledOnce());
+    read.mockRestore();
   });
 
   it("folds a long list and shows it again", () => {

@@ -7,8 +7,7 @@
   flex: 1;
 }
 .separator {
-  align-self: stretch;
-  margin-block: var(--space-1);
+  height: var(--toolbar-separator-size, 15px);
   border-inline-start: 1px solid var(--border);
 }
 .status {

@@ -20,6 +20,7 @@ import type {
 } from "@/platform/ipc";
 import type { DbObjectRef } from "./objects";
 import type { TableRef } from "./tableInput";
+import type { ListedVirtualKey } from "./virtualKeys";
 
 export type Group =
   | "columns"
@@ -114,6 +115,12 @@ export function tableIcon(kind: DbTableKind | undefined): string {
   return kind === "view" ? "db-view" : kind === "materializedView" ? "db-matview" : "db-table";
 }
 
+/** A column's icon: its key, and a ring when it takes no NULL. Without `nullable`, as in a computed column, no ring. */
+export function columnIcon(c: { primaryKey?: boolean; foreignKey?: boolean; nullable?: boolean }): string {
+  const icon = c.primaryKey ? "db-column-key" : c.foreignKey ? "db-column-fk" : "db-column";
+  return c.nullable === false ? `${icon}-not-null` : icon;
+}
+
 /** A table, a foreign one included, and not a view. */
 export const isTable = (kind: DbTableKind): boolean => kind === "table" || kind === "foreignTable";
 
@@ -163,7 +170,7 @@ type InTable = TableRef & { underSchema?: boolean };
 /** What a table has beside its columns. */
 export type ElementNode = { key: string } & (
   | ({ kind: "key"; columns: string[] } & InTable)
-  | ({ kind: "foreignKey"; fk: DbForeignKey; virtual?: boolean } & InTable)
+  | ({ kind: "foreignKey"; fk: DbForeignKey; virtual?: ListedVirtualKey } & InTable)
   | ({ kind: "index"; index: DbIndexInfo } & InTable)
   | ({ kind: "check"; check: DbCheckInfo } & InTable)
   | ({ kind: "trigger"; trigger: DbTriggerInfo } & InTable)

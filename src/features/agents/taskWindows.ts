@@ -20,7 +20,16 @@ import {
 } from "@/workbench/contributions";
 import { emptyDraft, type ComposerDraft } from "./composerModel";
 import { SESSION_KIND, sessionKey } from "./model";
-import { composerDraft, loadEntries, openHome, openTask, setTasksUnread, updateComposer, useAgents } from "./store";
+import {
+  closeDockedTab,
+  composerDraft,
+  loadEntries,
+  openHome,
+  openTask,
+  setTasksUnread,
+  updateComposer,
+  useAgents,
+} from "./store";
 import { installTaskWindowRouting } from "./taskWindowRouting";
 
 export const TASK_WINDOW = "openidea://agents/window";
@@ -118,7 +127,7 @@ async function focusWindow(label: string): Promise<void> {
 }
 
 async function hide(task: string) {
-  if (useAgents.getState().docked === task) useAgents.setState({ docked: null });
+  closeDockedTab(task);
   await editorService().closeInput?.(sessionKey(task));
 }
 

@@ -48,11 +48,11 @@ function dottedPackageSegment(name: string, at: number, col: number, lastIsType:
  * null on a type, module name or any other line. `exports ... to` module names are not packages.
  */
 export function packageSegmentAt(line: string, col: number): PackageSegment | null {
-  const simple = /^\s*(package|import)(\s+static)?\s+([\w.]+)/.exec(line);
+  const simple = /^\s*(package|import)(\s+static)?\s+([\p{ID_Continue}\p{Sc}.]+)/u.exec(line);
   if (simple) {
     return dottedPackageSegment(simple[3]!, simple[0].length - simple[3]!.length, col, simple[1] === "import");
   }
-  const directive = /^\s*(exports|opens|uses|provides)\s+([\w.]+)/.exec(line);
+  const directive = /^\s*(exports|opens|uses|provides)\s+([\p{ID_Continue}\p{Sc}.]+)/u.exec(line);
   if (!directive) return null;
   const kind = directive[1]!;
   const first = directive[2]!;
@@ -68,7 +68,7 @@ export function packageSegmentAt(line: string, col: number): PackageSegment | nu
   const withClause = /^\s*with\s+/.exec(rest);
   if (!withClause) return null;
   const start = directive[0].length + withClause[0].length;
-  for (const name of rest.slice(withClause[0].length).matchAll(/[\w.]+/g)) {
+  for (const name of rest.slice(withClause[0].length).matchAll(/[\p{ID_Continue}\p{Sc}.]+/gu)) {
     const found = dottedPackageSegment(name[0], start + name.index, col, true);
     if (found) return found;
   }
@@ -81,7 +81,7 @@ export function packageSegmentAt(line: string, col: number): PackageSegment | nu
  */
 export function packageRoots(path: string, text: string): string[] {
   const dir = path.slice(0, path.lastIndexOf("/"));
-  const own = /^\s*package\s+([\w.]+)\s*;/m.exec(text)?.[1];
+  const own = /^\s*package\s+([\p{ID_Continue}\p{Sc}.]+)\s*;/mu.exec(text)?.[1];
   const rel = own?.replace(/\./g, "/");
   const root = !rel ? dir : dir.endsWith(`/${rel}`) ? dir.slice(0, -rel.length - 1) : null;
   if (!root) return [];

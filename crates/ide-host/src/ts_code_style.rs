@@ -61,7 +61,8 @@ pub fn configure(cfg: &mut LanguageServerConfig, server_root: &Path, settings: &
 
 /// The servers' inferred variable and field type hints, on while Editor › Inlay Hints shows types
 /// and JavaScript and TypeScript types (both on by default, as in WebStorm). Sent either way, so a
-/// change reaches a running server; the server's own settings win.
+/// change reaches a running server; the server's own settings win. web-ls also gets the parameter
+/// name and enum value hints vtsls has in its language definition.
 pub fn configure_inlay_hints(cfg: &mut LanguageServerConfig, settings: &Settings) {
     let inlay = &settings.editor.inlay;
     let on = inlay.types && inlay.js_ts_types;
@@ -75,6 +76,21 @@ pub fn configure_inlay_hints(cfg: &mut LanguageServerConfig, settings: &Settings
         }
         _ => return,
     };
+    // Here because one web-ls serves every web language with the settings of the one that starts it.
+    // `editor`, with tsserver's names, is what it reads first: every other setting wins.
+    if cfg.name == "web-ls" {
+        let defaults = json!({ "editor": {
+            "includeInlayParameterNameHints": "all",
+            "includeInlayParameterNameHintsWhenArgumentMatchesName": false,
+            "includeInlayVariableTypeHintsWhenTypeMatchesName": false,
+            "includeInlayEnumMemberValueHints": true,
+        } });
+        let own = cfg.initialization_options.take().and_then(|own| serde_json::to_value(own).ok());
+        ide_sdk::apply::merge_init_options(cfg, defaults);
+        if let Some(own) = own {
+            ide_sdk::apply::merge_init_options(cfg, own);
+        }
+    }
     let mut merged = json!({ "typescript": { "inlayHints": hints }, "javascript": { "inlayHints": hints } });
     if let Some(own) = cfg.settings.take() {
         ide_sdk::apply::merge(&mut merged, own);
@@ -317,6 +333,30 @@ mod tests {
         // Other servers (Rust, Kotlin, ESLint…) keep their own defaults.
         assert_eq!(hints("rust-analyzer", true, false, None), None);
         assert_eq!(hints("eslint", true, false, None), None);
+    }
+
+    /// web-ls gets the hints vtsls and typescript-language-server have, under what the user set.
+    #[test]
+    fn web_ls_gets_the_hints_of_the_other_servers() {
+        let reg = ide_language::LanguageRegistry::load(None).unwrap();
+        let lang = reg.get(&ide_core::LanguageId::new("typescript")).unwrap();
+        let bundled = |name: &str| lang.language_servers.iter().find(|s| s.name == name).unwrap().clone();
+        let options = |mut cfg: LanguageServerConfig| {
+            configure_inlay_hints(&mut cfg, &Settings::default());
+            serde_json::to_value(cfg.initialization_options).unwrap()
+        };
+        let mut hints = options(bundled("web-ls"))["editor"].clone();
+        let other = bundled("typescript-language-server").settings.unwrap();
+        for (key, value) in other["javascript"]["inlayHints"].as_object().unwrap() {
+            assert_eq!(hints.as_object_mut().unwrap().remove(key).as_ref(), Some(value), "{key}");
+        }
+        assert_eq!(hints, json!({}));
+        // What a language definition of the user's turns off stays off.
+        let mut own = bundled("web-ls");
+        own.initialization_options = Some(toml::toml! { editor = { includeInlayParameterNameHints = "none" } }.into());
+        let own = options(own);
+        assert_eq!(own["editor"]["includeInlayParameterNameHints"], "none");
+        assert_eq!(own["editor"]["includeInlayEnumMemberValueHints"], true);
     }
 
     /// The bundled language definitions leave the switch's keys to it: a value there would win.

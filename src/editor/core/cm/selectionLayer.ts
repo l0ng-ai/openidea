@@ -229,7 +229,8 @@ const CLASS = "cm-selectionBackground";
 /** Where CodeMirror ends a selection past the line end, in layer coordinates, and the lines' right padding (screen px). */
 function lineRightEdge(view: EditorView): { rightSide: number; pad: number } {
   const line = view.contentDOM.querySelector(".cm-line");
-  const pad = (line ? parseFloat(getComputedStyle(line).paddingRight) || 0 : 0) * view.scaleX;
+  // Whole pixels, as CodeMirror reads it: the padding is fractional when lines wrap at a column.
+  const pad = (line ? parseInt(getComputedStyle(line).paddingRight) || 0 : 0) * view.scaleX;
   const scroller = view.scrollDOM.getBoundingClientRect();
   const base = scroller.left - view.scrollDOM.scrollLeft * view.scaleX;
   return { rightSide: view.contentDOM.getBoundingClientRect().right - pad - base, pad };

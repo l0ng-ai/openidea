@@ -13,7 +13,7 @@ const DEBOUNCE_MS = 300;
 const MAX_LENGTH = 200_000;
 
 /** Block tags of template engines: two branches may use one id, and only one is rendered. */
-const TEMPLATE_BLOCK = new RegExp(
+export const TEMPLATE_BLOCK = new RegExp(
   [
     String.raw`\{%|<%|<\?(?!xml)|<!--#`, // Jinja, Twig, Liquid; ERB, EJS, JSP; PHP; server-side includes
     String.raw`\{\{[~-]?\s*(?:[#^/]|(?:if|else|range|with|block|define)(?=[\s}~-]))`, // Handlebars, Mustache; Go

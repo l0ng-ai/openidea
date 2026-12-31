@@ -412,6 +412,12 @@ d['b'] = 2
 
 将光标放在字典字面量中被报告的键上，按 `⌥⏎` / `Alt+Enter` 可选择**移除此键**，它会删除该条目（`key: value`）及其分隔逗号——后面有逗号时删除后面的，否则删除前面的——并保持其余条目格式不变。`dict(…)` 调用、包含注释的条目以及跨行的条目不提供修复。该检查只读取语法树，不依赖 basedpyright 或 Ruff；可使用 `# noinspection PyDictDuplicateKeys` 抑制。与 PyCharm 不同，它不会把 bytes 键和字符串键混为一谈，也无法解析引用或求值动态键表达式。
 
+### 多余的分号
+
+一行最后一条语句之后的分号（例如 `x = 1;`）会报告为警告**语句末尾有多余的分号**：只有在同一行的多条语句之间才需要分号（`a = 1; b = 2`）。将光标放在分号上，按 `⌥⏎` / `Alt+Enter` 可选择**移除末尾的分号**。分号后面的注释保持不变。
+
+在用 `# %%` 或 `# In[…]` 注释划分单元格的脚本中，顶层表达式之后的分号会隐藏该表达式的输出（`plt.plot(x);`），因此不会报告。可使用 `# noinspection PyTrailingSemicolon` 抑制该警告。
+
 ## 运行与测试
 
 在包含 `pyproject.toml`、`setup.py`、`setup.cfg`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py` 或项目虚拟环境的目录里，OpenIDEA 会自动识别这些运行配置：

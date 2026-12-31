@@ -3,7 +3,7 @@
 use ide_core::{CancellationToken, IdeResult, error::ErrorKind};
 use ide_db::{
     CellValue, DataSource, DbDriver, DbKeyKind, DbManager, DbOptions, DbProperty, DbRowEdit, DbSchemaSelection,
-    DbTableKind, DbVirtualForeignKey, DbVisibilityChange, QueryResult, SortKey,
+    DbTableKind, DbTransactionOutcome, DbVirtualForeignKey, DbVisibilityChange, QueryResult, SortKey,
 };
 use sqlx::{ConnectOptions as _, Connection as _};
 use std::time::Duration;
@@ -281,6 +281,32 @@ async fn test_connection_and_disconnect() -> IdeResult<()> {
 async fn count(db: &DbManager) -> String {
     let r = db.execute("s1", "SELECT count(*) FROM users", 1, &CancellationToken::new()).await.unwrap();
     r.rows[0][0].clone().unwrap()
+}
+
+#[tokio::test]
+async fn commit_without_an_open_manual_transaction_reports_no_transaction() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    db.set_manual_commit("s1", true).await?;
+    assert_eq!(db.finish_transaction("s1", true).await?, DbTransactionOutcome::NoTransaction);
+    Ok(())
+}
+
+#[tokio::test]
+async fn commit_in_auto_mode_reports_no_transaction() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    assert_eq!(db.finish_transaction("s1", true).await?, DbTransactionOutcome::NoTransaction);
+    Ok(())
+}
+
+#[tokio::test]
+async fn commit_after_insert_reports_committed() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    db.set_manual_commit("s1", true).await?;
+    db.execute("s1", "INSERT INTO users (name) VALUES ('dee')", 1, &CancellationToken::new()).await?;
+    assert_eq!(db.finish_transaction("s1", true).await?, DbTransactionOutcome::Committed);
+    db.set_manual_commit("s1", false).await?;
+    assert_eq!(count(&db).await, "4");
+    Ok(())
 }
 
 #[tokio::test]

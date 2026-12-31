@@ -306,6 +306,7 @@ pub fn run() {
         mobile::start_if_paired(app.handle());
         {
             let state = app.state::<AppState>();
+            state.host.claude_ide.enable(&state.host);
             state.host.mcp.apply(&state.host);
             let port = state.host.global_settings.effective().debugger.built_in_server_port;
             state.built_in_server.apply(app.handle().clone(), state.host.clone(), port);
@@ -325,6 +326,7 @@ pub fn run() {
         wheel_speed::install(app.handle());
         #[cfg(target_os = "macos")]
         if let Some(mtm) = objc2::MainThreadMarker::new() {
+            macos::disable_app_nap(mtm);
             macos::prepare_window_tabbing(mtm);
         }
         #[cfg(target_os = "macos")]
@@ -387,6 +389,7 @@ pub fn run() {
                 if let Ok(project) = state.host.project(window.label()) {
                     project.agents.unsubscribe(window.label());
                 }
+                state.host.window_closed(window.label());
                 // Any window can be the one a plugin is asking, an auxiliary one included:
                 // without this its prompt survives the window and the plugin waits forever.
                 state.plugins.forget_client(window.label());
@@ -402,6 +405,18 @@ pub fn run() {
             {
                 page_swipe::forget(window.label());
                 titlebar::forget(window);
+            }
+            if let Some((windows::AuxKind::RunConfigs, parent)) = windows::auxiliary(window.label()) {
+                let _ = window.app_handle().emit_to(
+                    parent,
+                    "openidea://run-configs/closed",
+                    serde_json::json!({ "saved": false }),
+                );
+                let parent_closing =
+                    window.try_state::<WindowsState>().is_some_and(|w| w.quitting() || w.is_closing(parent));
+                if !parent_closing && let Some(parent_window) = window.app_handle().get_webview_window(parent) {
+                    windows::focus(&parent_window);
+                }
             }
             if windows::auxiliary_parent(window.label()).is_none() {
                 tracing::info!(window = window.label(), "project window closed");
