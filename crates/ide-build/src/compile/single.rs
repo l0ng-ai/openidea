@@ -1241,6 +1241,53 @@ done
         assert!(paths.contains(&PathBuf::from("/repo/order-persistence.jar")), "{cp}");
     }
 
+    /// A transitive reactor module excluded via `<exclusions>` must not have its
+    /// `target/classes` added to the launch classpath (#15667).
+    #[cfg(unix)]
+    #[test]
+    fn excluded_reactor_dependencies_do_not_pull_class_directories() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root_buf = ide_core::canonicalize(dir.path()).unwrap();
+        let root = root_buf.as_path();
+        fixture(root);
+        let pom = fs::read_to_string(root.join("app/pom.xml")).unwrap();
+        write(
+            root,
+            "app/pom.xml",
+            &pom.replace(
+                "<artifactId>lib</artifactId><version>1</version>",
+                "<artifactId>lib</artifactId><version>1</version><exclusions><exclusion><groupId>demo</groupId><artifactId>shared</artifactId></exclusion></exclusions>",
+            ),
+        );
+        let script = root.join("mvnw");
+        fs::write(
+            &script,
+            probe_script(
+                r#"pl='.'
+while [ $# -gt 0 ]; do
+if [ "$1" = "-pl" ]; then pl="$2"; shift 2; else shift; fi
+done
+mkdir -p "$pl/target"
+printf '/repo/runtime.jar' > "$pl/$probe""#,
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let cache = root.join("cache");
+        let model = crate::load(root, &cache, None);
+        let runtime =
+            module_classpath(root, &model, &root.join("app"), false, false, None, &cache, &CancellationToken::new())
+                .unwrap();
+        let paths: Vec<_> = std::env::split_paths(&runtime).collect();
+        assert!(paths.contains(&root.join("lib/target/classes")), "{runtime}");
+        assert!(
+            !paths.contains(&root.join("shared/target/classes")),
+            "excluded reactor dependency must not carry its target/classes: {runtime}"
+        );
+    }
+
     /// Launches request Maven's matching scope without adding reactor test outputs.
     #[cfg(unix)]
     #[test]
