@@ -78,8 +78,9 @@ pub fn agent_subscribe(
     Ok(list)
 }
 
-/// [`agent_subscribe`] for a phone link: `[tasks, commands, indices]` as gzip-compressed JSON, each
-/// distinct slash command sent once and `indices[i]` naming task `i`'s.
+/// [`agent_subscribe`] for a phone link: `[tasks, commands, commandIndices, subagents,
+/// subagentIndices]` as gzip-compressed JSON, each distinct slash command and subagent sent once
+/// and `…Indices[i]` naming task `i`'s.
 #[command(trust = always)]
 pub async fn agent_subscribe_mobile(
     host: &std::sync::Arc<Host>,
@@ -91,26 +92,33 @@ pub async fn agent_subscribe_mobile(
     let window = window.to_owned();
     blocking(move || {
         let mut tasks = agent_subscribe(&host, &window, on_event, subscriber)?;
-        // The same slash-command descriptions recur across sessions, farther apart than
-        // gzip's history window. Send each distinct command once, preserving task order.
-        let mut commands = Vec::new();
-        let mut by_value = std::collections::HashMap::new();
-        let mut indices = Vec::with_capacity(tasks.len());
-        for task in &mut tasks {
-            let mut row = Vec::with_capacity(task.commands.len());
-            for command in std::mem::take(&mut task.commands) {
-                let key = serde_json::to_string(&command).map_err(std::io::Error::other)?;
-                let index = by_value.entry(key).or_insert_with(|| {
-                    commands.push(command);
-                    commands.len() - 1
-                });
-                row.push(*index);
-            }
-            indices.push(row);
-        }
-        gzip_json(&(tasks, commands, indices))
+        // The same descriptions of commands and subagents recur across sessions, farther apart
+        // than gzip's history window. Send each distinct one once, preserving task order.
+        let (commands, command_indices) = distinct(tasks.iter_mut().map(|t| std::mem::take(&mut t.commands)))?;
+        let (subagents, subagent_indices) = distinct(tasks.iter_mut().map(|t| std::mem::take(&mut t.subagent_types)))?;
+        gzip_json(&(tasks, commands, command_indices, subagents, subagent_indices))
     })
     .await
+}
+
+/// Each distinct value of `lists` once, and for each list the indices of its values.
+fn distinct<T: serde::Serialize>(lists: impl Iterator<Item = Vec<T>>) -> IdeResult<(Vec<T>, Vec<Vec<usize>>)> {
+    let mut values = Vec::new();
+    let mut by_value = std::collections::HashMap::new();
+    let mut indices = Vec::new();
+    for list in lists {
+        let mut row = Vec::with_capacity(list.len());
+        for value in list {
+            let key = serde_json::to_string(&value).map_err(std::io::Error::other)?;
+            let index = by_value.entry(key).or_insert_with(|| {
+                values.push(value);
+                values.len() - 1
+            });
+            row.push(*index);
+        }
+        indices.push(row);
+    }
+    Ok((values, indices))
 }
 
 /// What `subscriber` of `window` is subscribed as: the windows of a shared project, a phone's
@@ -3794,6 +3802,14 @@ mod statusline_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinct_sends_each_value_once_and_names_it_by_index() {
+        let (values, indices) =
+            distinct([vec!["code-reviewer", "test-runner"], vec![], vec!["test-runner"]].into_iter()).unwrap();
+        assert_eq!(values, ["code-reviewer", "test-runner"]);
+        assert_eq!(indices, [vec![0, 1], vec![], vec![1]]);
+    }
 
     #[test]
     fn mobile_pages_keep_pending_questions_accessible() {
