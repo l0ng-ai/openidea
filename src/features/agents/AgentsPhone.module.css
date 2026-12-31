@@ -158,6 +158,64 @@
   overflow: hidden;
   isolation: isolate;
 }
+.indexingStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-inline-start: auto;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  font-weight: 400;
+}
+.historyRow {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--phone-hit, 44px);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-selection);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+.historyRow:active {
+  background: var(--bg-hover);
+}
+.historyHeader,
+.historyExcerpt {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  width: 100%;
+}
+.historyHeader {
+  color: var(--fg-strong);
+  font-weight: 500;
+}
+.historyTag {
+  flex: none;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  font-weight: 400;
+}
+.historySnippet {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
 .swipeContent {
   position: relative;
   z-index: 1;
