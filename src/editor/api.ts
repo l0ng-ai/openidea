@@ -390,7 +390,11 @@ export const revealDiffPosition = Facet.define<RevealDiffPosition, RevealDiffPos
  */
 export function focusedDiffPane(editable: boolean): EditorView | null {
   const el = typeof document === "undefined" ? null : document.activeElement;
-  const view = el instanceof HTMLElement ? EditorView.findFromDOM(el) : null;
+  const dom = el?.closest<HTMLElement>(".cm-editor");
+  // `findFromDOM` returns the first editor inside any other element: for the list of an all-in-one
+  // diff that is a file the user is not in, for a pane with an open comment the comment's field.
+  const view = dom ? EditorView.findFromDOM(dom) : null;
+  if (el !== view?.contentDOM && el !== view?.scrollDOM) return null;
   return view && !(editable && view.state.readOnly) ? view : null;
 }
 
