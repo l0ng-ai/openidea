@@ -10811,5 +10811,6 @@
   "Enable built-in server": "Enable built-in server",
   "Lets web pages and other apps on this computer open files and links in OpenIDEA. It asks for confirmation first.": "Lets web pages and other apps on this computer open files and links in OpenIDEA. It asks for confirmation first.",
   "an external web page": "an external web page",
-  "an app on this computer": "an app on this computer"
+  "an app on this computer": "an app on this computer",
+  "Show subagents": "Show subagents"
 }

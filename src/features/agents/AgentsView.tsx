@@ -85,6 +85,7 @@ import {
   externalKey,
   forkExternalSession,
   importExternalSession,
+  ownSessions,
   moveTasksToGroup,
   moveTasksToStatusGroup,
   openComparison,
@@ -434,7 +435,8 @@ function AgentsDesktopView() {
   const [historyOpen, setHistoryOpen] = useState(false);
   // The popup renders the first sessions and grows on demand; `external` may hold hundreds.
   const [externalShown, setExternalShown] = useState(EXTERNAL_PAGE);
-  const external = useAgents((s) => s.external);
+  const listedExternal = useAgents((s) => s.external);
+  const external = useMemo(() => ownSessions(listedExternal), [listedExternal]);
   const externalError = useAgents((s) => s.externalError);
   const importing = useAgents((s) => s.importing);
   const firstNewRow = useRef<HTMLDivElement>(null);

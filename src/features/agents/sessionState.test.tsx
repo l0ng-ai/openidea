@@ -48,6 +48,7 @@ import {
   forkExternalSession,
   hideImportSessions,
   importExternalSessions,
+  ownSessions,
   refreshChanges,
   refreshExternalSessions,
   releaseClosedTaskCache,
@@ -89,6 +90,7 @@ const backend = vi.hoisted(() => ({
     updatedMs: number;
     createdMs?: number | null;
     inUse?: boolean;
+    parentSessionId?: string | null;
   }>,
   imported: [] as Array<[string, string]>,
   forked: [] as Array<[string, string, string]>,
@@ -3930,6 +3932,7 @@ describe("batch import", () => {
     createdMs: null,
     inUse: false,
     forkable: true,
+    parentSessionId: null,
     worktree: null,
   });
   const a = session("a", "First");
@@ -4145,6 +4148,7 @@ describe("import sessions dialog", () => {
     createdMs: null,
     inUse: false,
     forkable: true,
+    parentSessionId: null,
     worktree: null,
   };
   const open = () => {
@@ -4172,6 +4176,98 @@ describe("import sessions dialog", () => {
     } finally {
       useAgents.setState({ providers: [] });
     }
+  });
+
+  const parentSession = {
+    provider: "claude",
+    sessionId: "parent",
+    title: "Plan the work",
+    cwd: "/work/app",
+    updatedMs: 0,
+    createdMs: null,
+    inUse: false,
+    forkable: true,
+    parentSessionId: null,
+    worktree: null,
+  };
+  const subSession = {
+    ...parentSession,
+    sessionId: "child",
+    title: "Explore the code",
+    forkable: false,
+    parentSessionId: "parent",
+  };
+
+  it("lists a session's subagents under it, dimmed, and imports the parent alone", async () => {
+    backend.external = [parentSession, subSession];
+    useAgents.setState({ sessionLocation: "toolWindow" });
+    open();
+    await listed("Plan the work");
+    const parent = row(/Plan the work/);
+    expect(
+      within(screen.getByText("Explore the code").closest('[role="presentation"]') as HTMLElement).getByLabelText(
+        "Subagent",
+      ),
+    ).toBeInTheDocument();
+    expect(within(parent).getByRole("button", { name: "Show subagents" })).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(parent);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Import" }));
+    });
+    expect(backend.imported).toEqual([["claude", "parent"]]);
+  });
+
+  it("takes a session's subagents out of the list with it", async () => {
+    const other = { ...parentSession, sessionId: "other", title: "Another session" };
+    const nested = { ...subSession, sessionId: "nested", title: "Nested work", parentSessionId: "child" };
+    backend.external = [parentSession, subSession, nested, other];
+    useAgents.setState({ sessionLocation: "toolWindow" });
+    open();
+    await listed("Plan the work");
+    expect(ownSessions(useAgents.getState().external).map((s) => s.sessionId)).toEqual(["parent", "other"]);
+    await act(() => importExternalSessions([parentSession]));
+    expect(useAgents.getState().external.map((s) => s.sessionId)).toEqual(["other"]);
+    expect(screen.queryByText("Explore the code")).toBeNull();
+  });
+
+  it("does not let a subagent be chosen on its own", async () => {
+    backend.external = [parentSession, subSession];
+    open();
+    await listed("Plan the work");
+    fireEvent.click(screen.getByText("Explore the code"));
+    expect(highlighted()).toEqual([expect.stringContaining("Plan the work")]);
+  });
+
+  it("hides a session's subagents when the parent is collapsed", async () => {
+    backend.external = [parentSession, subSession];
+    open();
+    await listed("Explore the code");
+    fireEvent.click(screen.getByRole("button", { name: "Show subagents" }));
+    await waitFor(() => expect(screen.queryByText("Explore the code")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Show subagents" }));
+    await waitFor(() => expect(screen.getByText("Explore the code")).toBeInTheDocument());
+  });
+
+  it("keeps a matching subagent with its parent, so the row points at something", async () => {
+    backend.external = [parentSession, subSession, third];
+    open();
+    await listed("Plan the work");
+    fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "Explore" } });
+    expect(screen.getByText("Plan the work")).toBeInTheDocument();
+    expect(screen.getByText("Explore the code")).toBeInTheDocument();
+    expect(screen.queryByText("Fix flaky test")).toBeNull();
+  });
+
+  it("keeps a subagent whose parent is not listed as a session of its own", async () => {
+    backend.external = [{ ...subSession, parentSessionId: "gone" }];
+    useAgents.setState({ sessionLocation: "toolWindow" });
+    open();
+    await listed("Explore the code");
+    fireEvent.click(screen.getByText("Explore the code"));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Import" }));
+    });
+    expect(backend.imported).toEqual([["claude", "child"]]);
   });
 
   it("imports the selected session and opens it", async () => {
@@ -4444,6 +4540,7 @@ describe("import sessions dialog", () => {
         title: i === 115 ? "Storage team work summary" : `Routine sync ${i}`,
         cwd: null,
         updatedMs: 0,
+        parentSessionId: null,
       }));
     backend.external = many(120);
     open();

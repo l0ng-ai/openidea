@@ -13683,6 +13683,11 @@ export type ExternalSession = {
 	 *  (`session/list`) can only be imported.
 	 */
 	forkable: boolean,
+	/**
+	 *  The session that started this one, when the agent records it: a subagent's session. Import
+	 *  lists it under its parent; importing pulls only the parent, as the tree shows.
+	 */
+	parentSessionId: string | null,
 	/**  Set by [`SessionScope::Repository`] only. */
 	worktree: SessionWorktree | null,
 };
