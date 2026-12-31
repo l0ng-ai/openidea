@@ -10646,5 +10646,18 @@
   "Distinct": "Distinct",
   "Nulls": "Nulls",
   "Avg": "Avg",
-  "Median": "Median"
+  "Median": "Median",
+  "Web Browsers": "Web Browsers",
+  "Default browser": "Default browser",
+  "Used by Open in Browser for running web apps, console links, and HTML files when no specific browser is chosen.": "Used by Open in Browser for running web apps, console links, and HTML files when no specific browser is chosen.",
+  "Custom path": "Custom path",
+  "Browser executable": "Browser executable",
+  "Path to a browser executable or macOS .app bundle. Falls back to the system default browser if unavailable.": "Path to a browser executable or macOS .app bundle. Falls back to the system default browser if unavailable.",
+  "Select Browser Executable": "Select Browser Executable",
+  "not installed": "not installed",
+  "Browser not found": "Browser not found",
+  "{0}. Opened in the system default browser instead.": "{0}. Opened in the system default browser instead.",
+  "Opened in the system default browser instead.": "Opened in the system default browser instead.",
+  "Default Browser ({0})": "Default Browser ({0})",
+  "Follows Settings › Tools › Web Browsers and Preview when set to Default.": "Follows Settings › Tools › Web Browsers and Preview when set to Default."
 }

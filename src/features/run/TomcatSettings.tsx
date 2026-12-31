@@ -6,11 +6,13 @@ import { executeAction } from "@/platform/actions";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
+import { loadInstalledBrowsers, useInstalledBrowsers } from "@/platform/webBrowsers";
 import { choosePath } from "@/platform/choosePath";
 import { Button, Checkbox, Dialog, Icon, IconButton, Input, Menu, Select, Tabs, T, type MenuItem } from "@/ui";
 import { useTx } from "@/platform/i18n";
 import { formatBinding } from "@/platform/keymap";
 import { BeforeLaunchTasks } from "./BeforeLaunchTasks";
+import { browserSelectOptions } from "./browserField";
 import {
   TOMCAT_BUILD_TASK,
   tomcatBrowserUrl,
@@ -106,6 +108,10 @@ export function TomcatSettings({
   const [savedServers, setSavedServers] = useState<TomcatServerProfile[]>(() => loadSavedServers());
   const [appServersOpen, setAppServersOpen] = useState(false);
   const [vmDialogOpen, setVmDialogOpen] = useState(false);
+  const installedBrowsers = useInstalledBrowsers((s) => s.list);
+  useEffect(() => {
+    void loadInstalledBrowsers();
+  }, []);
   const [deployMenuOpen, setDeployMenuOpen] = useState(false);
   const [jreMenuOpen, setJreMenuOpen] = useState(false);
   const [detectedJdks, setDetectedJdks] = useState<Array<{ label: string; path: string }>>([]);
@@ -449,6 +455,14 @@ export function TomcatSettings({
                   onChange={(on) => setParams({ openBrowser: on ? "true" : "false" })}
                   label="After launch"
                 />
+                <div className={styles.tomcatBrowserSelect}>
+                  <Select
+                    aria-label="Browser"
+                    value={config.params?.browser?.trim() === "default" ? "" : (config.params?.browser?.trim() ?? "")}
+                    options={browserSelectOptions(installedBrowsers, config.params?.browser)}
+                    onChange={(v) => setParams({ browser: v })}
+                  />
+                </div>
               </div>
               <div className={styles.tomcatUrlRow}>
                 <span className={styles.tomcatUrlLabel}>

@@ -17362,5 +17362,18 @@
   "Distinct": "去重计数",
   "Nulls": "空值数",
   "Avg": "平均值",
-  "Median": "中位数"
+  "Median": "中位数",
+  "Web Browsers": "Web 浏览器",
+  "Default browser": "默认浏览器",
+  "Used by Open in Browser for running web apps, console links, and HTML files when no specific browser is chosen.": "未指定浏览器时，用于运行中的 Web 应用、控制台链接和 HTML 文件的“在浏览器中打开”。",
+  "Custom path": "自定义路径",
+  "Browser executable": "浏览器可执行文件",
+  "Path to a browser executable or macOS .app bundle. Falls back to the system default browser if unavailable.": "浏览器可执行文件或 macOS .app 应用包路径。不可用时将回退到系统默认浏览器。",
+  "Select Browser Executable": "选择浏览器可执行文件",
+  "not installed": "未安装",
+  "Browser not found": "未找到浏览器",
+  "{0}. Opened in the system default browser instead.": "{0}。已改用系统默认浏览器打开。",
+  "Opened in the system default browser instead.": "已改用系统默认浏览器打开。",
+  "Default Browser ({0})": "默认浏览器 ({0})",
+  "Follows Settings › Tools › Web Browsers and Preview when set to Default.": "设为“默认”时，跟随“设置 › 工具 › Web 浏览器和预览”中的默认浏览器。"
 }
