@@ -264,6 +264,7 @@ db_consoles_dir                              always             project_host bin
 db_create_database                           trusted            project_host bindings async
 db_create_ducklake                           trusted            project_host bindings async
 db_database_catalog                          trusted            project_host bindings async
+db_database_names                            trusted            project_host bindings async
 db_databases                                 trusted            project_host bindings async
 db_ddl                                       trusted            project_host bindings async
 db_disconnect                                trusted            project_host bindings async
@@ -926,6 +927,7 @@ refactor_move_files                          always             project_host bin
 refactor_python_mention_edits                always             project_host bindings async
 refactor_python_notebook_rename              always             project_host bindings async
 refactor_undo_file_move                      always             project_host bindings async
+remote_bootstrap_folders                     always             desktop      bindings async
 remote_bootstrap_list                        always             desktop      bindings async
 remote_cancel_connect                        always             desktop      bindings sync
 remote_connect                               always             desktop      bindings async

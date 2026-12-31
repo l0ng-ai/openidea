@@ -861,6 +861,8 @@ export const commands = {
 	dbCreateDatabase: (id: string, template: string, statement: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_create_database", { id, template, statement })),
 	dbCreateDucklake: (jdbcDriver: string, directory: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_create_ducklake", { jdbcDriver, directory })),
 	dbDatabaseCatalog: (id: string, database: string) => typedError<DbCatalogSchema[], IdeError>(__TAURI_INVOKE("db_database_catalog", { id, database })),
+	/**  The names for the Database field, read with a login that Test Connection just accepted. */
+	dbDatabaseNames: (request: RequestId, source: DataSource_Deserialize, password: string | null, sshSecret: string | null) => typedError<string[], IdeError>(__TAURI_INVOKE("db_database_names", { request, source, password, sshSecret })),
 	dbDatabases: (id: string) => typedError<DbDatabases, IdeError>(__TAURI_INVOKE("db_databases", { id })),
 	dbDdl: (id: string, schema: string, table: string) => typedError<string, IdeError>(__TAURI_INVOKE("db_ddl", { id, schema, table })),
 	dbDisconnect: (id: string, wholeSource: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("db_disconnect", { id, wholeSource })),
@@ -2946,6 +2948,16 @@ export const commands = {
 	refactorPythonNotebookRename: (request: RequestId, oldName: string, newName: string, edit: WorkspaceEdit) => typedError<WorkspaceEdit, IdeError>(__TAURI_INVOKE("refactor_python_notebook_rename", { request, oldName, newName, edit })),
 	/**  Undoes a file move: moves back and reverts the reference updates. */
 	refactorUndoFileMove: (id: number) => typedError<UndoOutcome, IdeError>(__TAURI_INVOKE("refactor_undo_file_move", { id })),
+	/**
+	 *  The folders in `path`, to complete the project directory while it is typed. `None` without an
+	 *  open connection to `target`: typing never connects, dials or asks for a password.
+	 *  A dev container's project folder is on this machine. Cancel with `cancel_request(request)`.
+	 */
+	remoteBootstrapFolders: (target: RemoteTarget, path: string, request: RequestId) => typedError<{
+	names: string[],
+	/**  `false`: it didn't answer everything, so there may be others. */
+	complete: boolean,
+} | null, IdeError>(__TAURI_INVOKE("remote_bootstrap_folders", { target, path, request })),
 	/**  Browse before connecting, using the desktop's SSH configuration even in a remote window. */
 	remoteBootstrapList: (ssh: string, path: string) => typedError<RemoteEntry[], IdeError>(__TAURI_INVOKE("remote_bootstrap_list", { ssh, path })),
 	/**  Cancels an in-flight `remote_connect` attempt without dropping an already-active remote session. */
@@ -13983,6 +13995,13 @@ export type FoldRange = {
 	start_line: number,
 	end_line: number,
 	kind: FoldKind,
+};
+
+/**  What a host told about a directory. */
+export type Folders = {
+	names: string[],
+	/**  `false`: it didn't answer everything, so there may be others. */
+	complete: boolean,
 };
 
 export type FoldingOutlineVisibility = "hover" | "always";

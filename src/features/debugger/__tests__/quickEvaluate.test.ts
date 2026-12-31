@@ -12,6 +12,7 @@ import { navigationExtension } from "@/editor/lsp/navigation";
 import { activate } from "../index";
 import { adoptSession, publishContext, useDebug } from "../state";
 import { quickEvaluateMouse, quickEvaluateMouseDown } from "../editor/quickEvaluate";
+import { expressionHighlight, expressionUnderline } from "../editor/expressionHighlight";
 import { useOverlays } from "../ui/popoverStore";
 
 const ipc = vi.hoisted(() => ({
@@ -65,6 +66,7 @@ beforeEach(() => {
         EditorState.allowMultipleSelections.of(true),
         navigationExtension(),
         quickEvaluateMouse(),
+        expressionHighlight(),
         multiCaretMouse,
       ],
     }),
@@ -104,9 +106,22 @@ describe("paused editor evaluation", () => {
     await vi.waitFor(() => expect(ipc.debugEvaluateIn).toHaveBeenCalledWith(7, 10, doc, "watch"));
     expect(view.state.selection.main.from).toBe(0);
     expect(view.state.selection.main.to).toBe(doc.length);
+    // The selection is the evaluated range: underlined while the hint is open.
+    await vi.waitFor(() => expect(expressionUnderline(view)).toEqual({ from: 0, to: doc.length }));
     await vi.waitFor(() =>
       expect(showHint).toHaveBeenCalledWith(view, expect.any(Function), { pos: 16, timeout: 60_000 }),
     );
+  });
+
+  it("underlines the evaluated expression and clears it when the hint closes", async () => {
+    session();
+    view.dispatch({ selection: { anchor: 0, head: 5 } });
+    expect(click().defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(document.querySelector(".cm-lsp-hint")?.textContent).toContain("order.items = 42"));
+    expect(expressionUnderline(view)).toEqual({ from: 8, to: 19 });
+    hints.hideHint(view);
+    expect(document.querySelector(".cm-lsp-hint")).toBeNull();
+    expect(expressionUnderline(view)).toBeNull();
   });
 
   it("uses a selected expression spanning several lines", async () => {
@@ -132,6 +147,8 @@ describe("paused editor evaluation", () => {
     });
     await evaluating;
     expect(document.querySelector(".cm-lsp-hint")).toBeNull();
+    // A response that lost its stop never underlines either.
+    expect(expressionUnderline(view)).toBeNull();
   });
 
   it("lets a higher priority custom mouse action win the shared gesture", () => {
