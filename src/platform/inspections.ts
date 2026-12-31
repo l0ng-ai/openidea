@@ -2039,6 +2039,27 @@ export function enabledByDefault(id: string): boolean {
   return BUILTIN_BY_ID.get(id)?.defaultEnabled ?? true;
 }
 
+/** Language-server codes a built-in inspection reports too, in the files open in the editor, by its id. */
+const REPLACED_SERVER_CODES: Readonly<Record<string, string>> = {
+  "lsp:java-analyzer:c-style-array": JAVA_C_STYLE_ARRAY_DECLARATION_INSPECTION,
+};
+
+/** Whether server code `id` is left to its built-in inspection, which `profile` has on. */
+function isReplaced(profile: ProfileOverrides, id: string): boolean {
+  const builtin = REPLACED_SERVER_CODES[id];
+  return !!builtin && (profile[builtin]?.enabled ?? enabledByDefault(builtin));
+}
+
+/** Whether `diagnostics` are all left to a built-in inspection, which has fixes of its own. */
+export function areReplaced(profile: ProfileOverrides, diagnostics: readonly Diagnostic[]): boolean {
+  return (
+    diagnostics.length > 0 &&
+    diagnostics.every(
+      (d) => !!d.code && isReplaced(profile, codeInspectionId(producerInspectionId(producerOf(d)), d.code)),
+    )
+  );
+}
+
 /** Option `key` of inspection `id` under `profile` (its default when unset). */
 export function inspectionOption(profile: ProfileOverrides, id: string, key: string): boolean {
   const value = profile[id]?.options?.[key];
@@ -2098,6 +2119,7 @@ export function applyProfile<D extends Diagnostic>(
   profile: ProfileOverrides,
   producer: string,
   items: readonly D[],
+  keepReplaced = false,
 ): readonly D[] {
   const base = producerInspectionId(producer);
   const own = profile[base];
@@ -2108,7 +2130,7 @@ export function applyProfile<D extends Diagnostic>(
   for (const d of items) {
     const codeId = d.code ? codeInspectionId(base, d.code) : undefined;
     const code = codeId ? profile[codeId] : undefined;
-    if (code?.enabled === false) {
+    if (code?.enabled === false || (!keepReplaced && codeId && isReplaced(profile, codeId))) {
       changed = true;
       continue;
     }
@@ -2127,7 +2149,10 @@ export function applyProfile<D extends Diagnostic>(
   return changed ? out : items;
 }
 
-/** Applies `profile` to diagnostics of mixed producers (Inspect Code results). */
+/**
+ * Applies `profile` to diagnostics of mixed producers (Inspect Code results). They come from the
+ * servers alone, so a code that a built-in inspection replaces in the editor stays.
+ */
 export function applyProfileMixed<D extends Diagnostic>(profile: ProfileOverrides, items: readonly D[]): D[] {
   const byProducer = new Map<string, D[]>();
   for (const d of items) {
@@ -2136,7 +2161,7 @@ export function applyProfileMixed<D extends Diagnostic>(profile: ProfileOverride
     if (!list) byProducer.set(p, (list = []));
     list.push(d);
   }
-  return [...byProducer].flatMap(([p, list]) => applyProfile(profile, p, list));
+  return [...byProducer].flatMap(([p, list]) => applyProfile(profile, p, list, true));
 }
 
 /**

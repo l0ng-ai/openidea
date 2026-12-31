@@ -169,7 +169,7 @@ Reports a statement label written directly inside a `switch` statement, such as 
 
 ### C-style array declaration
 
-Reports array brackets written after a variable name or a method's parameter list, such as `String args[]` or `int sizes()[]`. **Replace with Java-style array declaration** (Alt+Enter) moves them after the type: `String[] args`, `int[] sizes()`. Variables declared together share the type: `int a[], b[];` becomes `int[] a, b;`, while `int a[], b;` is split into `int[] a;` and `int b;`. Turn on **Ignore C-style declarations in variables** under **Settings › Editor › Inspections** to report only methods. Record components and varargs parameters, where such brackets don't compile, and incomplete code are left alone. The check reads only the syntax tree.
+Reports array brackets written after a variable name or a method's parameter list, such as `String args[]` or `int sizes()[]`. **Replace with Java-style array declaration** (Alt+Enter) moves them after the type: `String[] args`, `int[] sizes()`. Variables declared together share the type: `int a[], b[];` becomes `int[] a, b;`, while `int a[], b;` is split into `int[] a;` and `int b;`. Turn on **Ignore C-style declarations in variables** under **Settings › Editor › Inspections** to report only methods. Record components and varargs parameters, where such brackets don't compile, and incomplete code are left alone. While it is on, java-analyzer's own `c-style-array` check shows only in Inspect Code. The check reads only the syntax tree.
 
 ## Run and test
 
