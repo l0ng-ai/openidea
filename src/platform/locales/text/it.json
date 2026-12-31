@@ -14483,7 +14483,6 @@
   "You are not authorized to merge request into this branch": "Non sei autorizzato a eseguire il merge in questo branch",
   "You can also drop a folder onto this window.": "Puoi anche rilasciare una cartella su questa finestra.",
   "You can now {delete} {branch}.": "Ora puoi {delete} {branch}.",
-  "You changed them yourself, accept them by hand: {skippedNames}.": "Li hai modificati tu, accettali a mano: {skippedNames}.",
   "You changed them yourself, revert them by hand: {skippedNames}.": "Le hai modificate tu, annullale a mano: {skippedNames}.",
   "You need to specify username and email for Git": "Devi specificare nome utente ed email per Git",
   "You're going to force push to '{target}'. It may overwrite commits at the remote. Are you sure you want to proceed?": "Stai per eseguire un push forzato su '{target}'. Potrebbe sovrascrivere commit sul remoto. Procedere?",

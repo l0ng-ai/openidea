@@ -710,7 +710,6 @@
   "Accept Changes": "Принять изменения",
   "Changes accepted": "Изменения приняты",
   "Changes accepted, some files kept": "Изменения приняты, некоторые файлы сохранены",
-  "You changed them yourself, accept them by hand: {skippedNames}.": "Вы изменили их вручную — примите их самостоятельно: {skippedNames}.",
   "Cannot accept the changes": "Не удалось принять изменения",
   "Cannot connect": "Не удалось подключиться",
   "Rollback Selected Changes…": "Откатить выбранные изменения…",
