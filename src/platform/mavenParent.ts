@@ -95,6 +95,14 @@ function indentAt(text: string, at: number): string {
 /** Where the content before `at` ends, without the white space in front of a closing tag. */
 const contentEnd = (text: string, at: number) => text.slice(0, at).trimEnd().length;
 
+/** Maven accepts both a module directory and the path to its POM. Keep leading / and .. significant. */
+function modulePath(path: string): string {
+  return path
+    .split("/")
+    .filter((part, i) => part !== "." && (part !== "" || i === 0))
+    .join("/");
+}
+
 /** The parent's POM with `module` listed and `pom` packaging, which Maven requires of a parent. */
 export function withMavenModule(text: string, module: string): string {
   const { elements } = project(text);
@@ -112,7 +120,8 @@ export function withMavenModule(text: string, module: string): string {
 
   const { elements: current, end } = project(out);
   const modules = current.find((e) => e.name === "modules");
-  const entry = `<module>${escapeXml(module)}</module>`;
+  const escaped = escapeXml(module);
+  const entry = `<module>${escaped}</module>`;
   if (!modules)
     return insertAfter(out, contentEnd(out, end), [
       `${indent}<modules>`,
@@ -120,7 +129,11 @@ export function withMavenModule(text: string, module: string): string {
       `${indent}</modules>`,
     ]);
   const listed = children(out, modules.innerFrom, modules.innerTo);
-  if (listed.some((e) => out.slice(e.innerFrom, e.innerTo).trim() === escapeXml(module))) return out;
+  const dir = modulePath(escaped);
+  for (const e of listed) {
+    const path = modulePath(out.slice(e.innerFrom, e.innerTo).trim());
+    if (path === dir || path === `${dir}/pom.xml`) return out;
+  }
   if (modules.innerFrom === modules.to) {
     const newline = out.includes("\r\n") ? "\r\n" : "\n";
     const block = [`<modules>`, `${indent}${indent}${entry}`, `${indent}</modules>`].join(newline);

@@ -55,6 +55,7 @@ export interface SqlCandidate {
   /** Column decorations. */
   primaryKey?: boolean;
   foreignKey?: boolean;
+  nullable?: boolean;
   /** Side-panel documentation (plain text). */
   doc?: string;
 }
@@ -238,6 +239,7 @@ export function sqlCandidates({
     boost,
     primaryKey: !!c.primaryKey,
     foreignKey: isFk(table, c.name),
+    nullable: c.nullable,
     doc: c.dataType
       ? `${owner}.${c.name} ${c.dataType}${c.nullable === false ? " NOT NULL" : ""}${c.primaryKey ? " PRIMARY KEY" : ""}`
       : undefined,

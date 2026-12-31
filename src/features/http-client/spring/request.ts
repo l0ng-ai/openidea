@@ -3,6 +3,7 @@
  * `application.properties` / `application.yml`, `{var}` → `{{var}}`, query
  * parameters, headers and a JSON skeleton of the `@RequestBody` type.
  */
+import { propertiesEntry } from "@/editor/core/copyReference";
 import type { Endpoint } from "./endpoints";
 import { allClasses, parseSource, type ClassDecl, type SourceFile } from "./source";
 
@@ -31,10 +32,10 @@ export function parseProperties(text: string): Map<string, string> {
       continue;
     }
     while (continues(line) && i + 1 < lines.length) line = line.slice(0, -1) + lines[++i]!.trimStart();
-    const m = /^((?:\\.|[^=:\s])+)\s*[=:\s]\s*(.*)$/.exec(line);
-    if (!m) continue;
-    const key = m[1]!.replace(/\\(.)/g, "$1");
-    if (!earlier?.has(key)) out.set(key, m[2]!.trim());
+    const entry = propertiesEntry(line);
+    // The generated request URL must stay on a single line after decoding escapes.
+    if (entry?.value == null || /[\r\n]/.test(entry.value) || earlier?.has(entry.key)) continue;
+    out.set(entry.key, entry.value.trim());
   }
   return out;
 }
@@ -262,14 +263,21 @@ const MAX_SUPERCLASSES = 5;
 const dirname = (p: string) => p.replace(/[\\/][^\\/]*$/, "");
 
 /** The Spring Boot / Quarkus configuration files (of `profile`) for `sourcePath` (its module's `src/main/resources`), most specific first. */
-export function configCandidates(sourcePath: string, projectRoot: string | null, profile?: string): string[] {
+export function configCandidates(
+  sourcePath: string,
+  projectRoot: string | null,
+  profile?: string,
+  spring = false,
+): string[] {
   const norm = sourcePath.replace(/\\/g, "/");
   const genAt = norm.search(/\/(?:target\/generated-sources|build\/generated)\//);
   const at = genAt >= 0 ? genAt : norm.lastIndexOf("/src/main/");
   const roots = at >= 0 ? [norm.slice(0, at)] : [];
   if (projectRoot && !roots.includes(projectRoot)) roots.push(projectRoot.replace(/\\/g, "/").replace(/\/$/, ""));
-  return roots.flatMap((r) =>
-    ["properties", "yml", "yaml"].map((x) => `${r}/src/main/resources/application${profile ? `-${profile}` : ""}.${x}`),
+  const resources = roots.map((r) => `${r}/src/main/resources`);
+  const dirs = spring ? resources.flatMap((dir) => [`${dir}/config`, dir]) : resources;
+  return dirs.flatMap((dir) =>
+    ["properties", "yml", "yaml"].map((x) => `${dir}/application${profile ? `-${profile}` : ""}.${x}`),
   );
 }
 
@@ -290,16 +298,17 @@ export async function findHost(
     }
     return configs;
   };
-  const base = await read(configCandidates(sourcePath, projectRoot));
+  const candidates = (profile?: string) => configCandidates(sourcePath, projectRoot, profile, spring);
+  const base = await read(candidates());
   // Active profiles replace the configured defaults, even when their files are missing. The last profile wins.
   const setting = (key: string) => base.map((c) => resolveConfigValue(c.get(key))).find(Boolean);
   const active = setting("spring.profiles.active");
   const profiles = (active ?? (spring ? (setting("spring.profiles.default") ?? "default") : ""))
     .split(",")
     .map((p) => p.trim())
-    .filter((p) => /^[\w.-]+$/.test(p))
+    .filter((p) => /^[\p{L}\p{Nd}_.+@-]+$/u.test(p))
     .reverse();
-  const profiled = await read(profiles.flatMap((p) => configCandidates(sourcePath, projectRoot, p)));
+  const profiled = await read(profiles.flatMap(candidates));
   return hostFromConfig([...profiled, ...base]);
 }
 

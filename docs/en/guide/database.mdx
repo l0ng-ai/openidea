@@ -72,7 +72,7 @@ The data source dialog has a name, an optional **Color:** (tints the tree and co
   <Accordion title="General">
     **Driver:**, **Host:**, **Port:**, **User:**, **Password:** with **Save password**, **Database:** and **URL:**. Editing the URL fills in the fields, and the other way round. Set **Connection type:** to **URL only** to connect with the URL alone. For SQLite there is a **File:** field instead; the file must exist.
 
-    **Test Connection** shows the server version or the error.
+    **Test Connection** shows the server version or the error. After it succeeds on MySQL, MariaDB, PostgreSQL or SQL Server, choose a database with the list button beside **Database:** (`Alt+↓`), or keep typing a name yourself. There is no list with **URL only**, a password file or an external tunnel.
 
   </Accordion>
   <Accordion title="Options">
@@ -86,7 +86,7 @@ The data source dialog has a name, an optional **Color:** (tints the tree and co
   <Accordion title="SSH/SSL">
     **Use SSH tunnel** with a saved SSH configuration or custom fields (host or `~/.ssh/config` alias, port, user, and authentication by **OpenSSH config and authentication agent**, **Password** or **Key pair**).
 
-    SSL **Mode:** **Disable**, **Prefer**, **Require**, **Verify CA** or **Verify Full**, with optional **CA file:**, **Client certificate file:** and **Client key file:**. Not available for SQLite. MongoDB has **Disable**, **Require** and **Verify Full** only.
+    SSL **Mode:** **Disable**, **Prefer**, **Require**, **Verify CA** or **Verify Full**, with optional **CA file:**, **Client certificate file:** and **Client key file:**. Not available for SQLite. MongoDB has **Disable**, **Require** and **Verify Full** only. **Prefer** connects without encryption when the TLS handshake fails; the data source then shows a warning icon. Use **Require** or stricter to refuse such a connection.
 
   </Accordion>
   <Accordion title="Schemas">
@@ -109,7 +109,7 @@ A project that has a JetBrains `.idea/dataSources.xml` offers its data sources w
 
 ## Browse the database
 
-The tree shows data source › database (PostgreSQL) › schema › `tables`, `foreign tables` (PostgreSQL, or a JDBC driver that reports them), `views`, `materialized views`, `routines` and `sequences`. Tables contain `columns`, `keys`, `foreign keys`, `indexes` and `triggers`. Nodes load when you expand them.
+The tree shows data source › database (PostgreSQL) › schema › `tables`, `foreign tables` (PostgreSQL, or a JDBC driver that reports them), `views`, `materialized views`, `routines` and `sequences`. Tables contain `columns`, `keys`, `foreign keys`, `indexes` and `triggers`. Nodes load when you expand them. A small ring on the icon of a column, also in the data grid and in SQL completion, means it does not accept `NULL`.
 
 **View Options** (the eye button in the toolbar) sets what the tree shows. The tool window's options menu also has **Separate Procedures and Functions**, **Show Table Comments** and **Show Table Sizes**.
 
@@ -228,6 +228,7 @@ Closing a selected result activates its left neighbor, or its right neighbor if 
 - A cell longer than 8,192 characters of a read-only query shows its start with a **truncated** tag. Copying it, editing it, opening it in the side panel (**Load whole value**) or exporting the page reads the whole value first. Local filter, search and sort see only the start.
 - **Search in results** and a per-column local filter on the loaded rows.
 - A side panel with **Record**, **Value** and **Aggregates** (count, distinct, nulls, sum, average, median, min, max).
+- The status bar shows what is selected in the grid that has the focus: the number of cells and rows, the first selected row and column, and an aggregate, the **Sum** at first (the count when the values are not numbers). Click the aggregate to copy it, to choose another one or to open the **Aggregates** panel.
 - JSON values get a JSON editor with **Reformat** and **Open in Window**. In a read-only grid, double-click a JSON cell or press `Enter` to view it.
 - **Alternate row colors** under **Settings** → **Tools** → **Database** shades every second row of every data grid, including query workspaces and CSV tables. **Alternate Row Colors** in Find Action toggles the same switch. It is off by default.
 - **Table Coloring Options** in the toolbar of a query result or a table shades cells by value, in every data grid, including query workspaces and CSV tables. It is off by default, and its choices are also in Find Action:
@@ -242,7 +243,7 @@ Closing a selected result activates its left neighbor, or its right neighbor if 
 **Edit Data** (`F4`) opens a table in an editor tab with server-side paging (100 to 5,000 rows), a `WHERE` filter and an `ORDER BY` field (both with completion). Click a column header to sort; `Shift`-click to add more sort columns.
 
 - Double-click, `Enter` or `F2` edits a cell; `Shift+Enter` opens a larger editor. Pasting tab-separated text fills several cells.
-- **Add Row** (`⌘N` / `Alt+Insert`), **Delete Rows** (`Ctrl+Y` on Windows and Linux), **Set NULL** (`⌘⌫` / `Ctrl+Backspace`), **Set DEFAULT** (`⌘⇧⌫` / `Ctrl+Shift+Backspace`). `Space` toggles booleans.
+- **Add Row** (`⌘N` / `Alt+Insert`), **Delete Rows** (`⌘⌫` / `Ctrl+Y`), **Set NULL** (`⌥⌘N` / `Ctrl+Backspace`), **Set DEFAULT** (`⌘⇧⌫` / `Ctrl+Shift+Backspace`). `Space` toggles booleans.
 - **Add Row** and **Delete Rows** are also buttons on the toolbar, disabled where the rows cannot be edited. **Delete Rows** marks the selected rows; **Submit** deletes them.
 - **Reload Page** (`⌘R` / `Ctrl+F5`), **Previous Page** and **Next Page** (`⌘⌥↑` / `⌘⌥↓`, `Ctrl+Alt+Up` / `Ctrl+Alt+Down`). These, the copy commands and **Export Data** are actions: find them with **Find Action** and assign shortcuts in **Settings › Keymap**.
 - **Cancel Running Statements** (`⌘F2` / `Ctrl+F2`) on the toolbar stops loading rows, in the database too, and shows the rows the table had before.

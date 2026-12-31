@@ -1,4 +1,6 @@
 import { tx } from "@/platform/i18n";
+import { isOpenable } from "@/platform/openUrl";
+import { findOutputLinks } from "@/platform/outputLinks";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
@@ -17,9 +19,10 @@ import {
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import { useSelectionVisibility } from "@/ui/useSelectionBoundary";
 import { spanStyle } from "@/ui/ansi";
+import { segmentSpans } from "@/ui/spanSegments";
 import { usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { tabItems, useStashTabCounts } from "./contentTabs";
 import styles from "./GitLog.module.css";
 import { closeSvnUpdate, isSvnUpdateTab, SvnUpdateInfo, useSvnUpdates } from "./svnUpdateInfo";
@@ -53,7 +56,8 @@ import {
 } from "./logStore";
 import { branchesByRepo } from "./multiRoot";
 import { stripSlash } from "./model";
-import { clearConsole, useVcsConsole } from "./ops";
+import { VcsLink } from "./issueLinks";
+import { clearConsole, useVcsConsole, type ConsoleLine } from "./ops";
 import { loadBranches, refreshNow, useAnyGit, useVcs, vcsKindOf } from "./store";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
 
@@ -521,6 +525,33 @@ function useConsoleSystem(): "git" | "subversion" | "mixed" {
   });
 }
 
+/** Console lines are immutable. Only scan newly appended output for web links. */
+const ConsoleText = memo(function ConsoleText({ line }: { line: ConsoleLine }) {
+  const { text, spans } = line;
+  const links = text.includes("://")
+    ? findOutputLinks(text).filter((link) => link.kind === "url" && isOpenable(link.url))
+    : [];
+  if (!spans && !links.length) return text;
+  const parts = segmentSpans(spans ?? [{ text }], links);
+  return parts.map(({ text: part, style, link }, i) => {
+    if (link?.kind === "url") {
+      // An ANSI colour change inside a URL must not create a second focus or click target.
+      if (parts[i - 1]?.link === link) return null;
+      return <VcsLink key={link.start} url={link.url} text={link.url} />;
+    }
+    // A background alone keeps the default foreground even on an error line.
+    return (
+      <span
+        // oxlint-disable-next-line react/no-array-index-key -- positions in an immutable line are stable
+        key={`text-${i}`}
+        style={style.bg && !style.fg ? { ...spanStyle(style), color: "var(--fg)" } : spanStyle(style)}
+      >
+        {part}
+      </span>
+    );
+  });
+});
+
 function ConsoleView() {
   const lines = useVcsConsole((s) => s.lines);
   const system = useConsoleSystem();
@@ -569,19 +600,7 @@ function ConsoleView() {
             {l.kind === "cmd" && (
               <span className={styles.time}>{new Date(l.time).toLocaleTimeString(undefined, { hour12: false })} </span>
             )}
-            {l.spans
-              ? l.spans.map((s, i) => (
-                  // A background without a colour of its own keeps the default text colour, as in
-                  // a terminal, not the red of an error line.
-                  <span
-                    // oxlint-disable-next-line react/no-array-index-key -- ANSI spans repeat; position in an immutable line is stable
-                    key={i}
-                    style={s.bg && !s.fg ? { ...spanStyle(s), color: "var(--fg)" } : spanStyle(s)}
-                  >
-                    {s.text}
-                  </span>
-                ))
-              : l.text}
+            <ConsoleText line={l} />
           </div>
         ))}
       </div>

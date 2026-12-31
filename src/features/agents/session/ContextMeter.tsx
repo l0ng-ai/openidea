@@ -199,6 +199,22 @@ function SessionInfoDetails({
     };
   }, [canRead, requestKey, task.id, task.provider]);
 
+  const canReadAccount = task.status !== "archived" && hostSupports("agent_account");
+  const [account, setAccount] = useState<string | null>(null);
+  useEffect(() => {
+    if (!canReadAccount) return;
+    let current = true;
+    call(commands.agentAccount(task.id)).then(
+      (value) => {
+        if (current) setAccount(value);
+      },
+      () => {},
+    );
+    return () => {
+      current = false;
+    };
+  }, [canReadAccount, task.id]);
+
   const canQueryBreakdown = Boolean(usage && task.capabilities?.contextUsage && task.status !== "archived");
   const [report, setReport] = useState<AgentContextUsage | null>(null);
   const [error, setError] = useState("");
@@ -391,6 +407,17 @@ function SessionInfoDetails({
             <T>Last turn</T>
           </span>
           <span className={styles.sessionInfoValue}>{turnTokensLabel(turnTokens)}</span>
+        </div>
+      )}
+
+      {account && (
+        <div className={styles.sessionInfoRow}>
+          <span>
+            <T>Account</T>
+          </span>
+          <span className={styles.sessionInfoAccount} {...tooltipAttrs(account, undefined, true)}>
+            {account}
+          </span>
         </div>
       )}
 

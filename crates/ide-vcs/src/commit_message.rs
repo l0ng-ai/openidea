@@ -160,6 +160,7 @@ struct MessageConfig {
     configured: bool,
     encoding: Option<String>,
     comment: Option<String>,
+    cleanup: Option<String>,
     files: BTreeSet<PathBuf>,
 }
 
@@ -174,6 +175,7 @@ impl MessageConfig {
             let (key, value) = entry.split_once('\n').unwrap_or((&entry, ""));
             match key {
                 "commit.template" => config.configured = !value.is_empty(),
+                "commit.cleanup" => config.cleanup = Some(value.to_owned()),
                 "i18n.commitencoding" => config.encoding = Some(value.to_owned()),
                 "core.commentchar" | "core.commentstring" => config.comment = Some(value.to_owned()),
                 key if key == "include.path" || (key.starts_with("includeif.") && key.ends_with(".path")) => {
@@ -489,10 +491,20 @@ fn read_message(path: &Path, config: &MessageConfig, prepared: bool) -> Option<S
         None | Some("") => Some("#"),
         other => other,
     };
+    // A prepared message also contains Git's own conflict notes. Only a user template
+    // can opt into keeping lines that start with the comment prefix.
+    let cleanup = if prepared { None } else { config.cleanup.as_deref() };
+    let scissors = match (cleanup, comment) {
+        (Some("scissors"), Some(prefix)) => Some(format!("{prefix} {}", crate::rebase_editor::SCISSORS)),
+        _ => None,
+    };
+    let strip_comments = !matches!(cleanup, Some("whitespace" | "verbatim" | "scissors"));
     let message = text
         .lines()
+        .take_while(|line| Some(*line) != scissors.as_deref())
         .filter(|line| {
-            !(comment.is_some_and(|prefix| line.starts_with(prefix)) || prepared && line.starts_with('\u{1}'))
+            !(strip_comments && comment.is_some_and(|prefix| line.starts_with(prefix))
+                || prepared && line.starts_with('\u{1}'))
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -517,6 +529,34 @@ mod tests {
         let output = Command::new("git").current_dir(root).args(args).output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
         assert!(String::from_utf8_lossy(&output.stdout).contains("CONFLICT"), "{args:?} did not conflict");
+    }
+
+    #[test]
+    fn template_comments_follow_commit_cleanup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("template");
+        let text = "#123 Fix display\n\n# details";
+        fs::write(&path, text).unwrap();
+        for mode in ["whitespace", "verbatim", "scissors", "strip", "default"] {
+            let config = MessageConfig::parse(tmp.path(), format!("file:config\0commit.cleanup\n{mode}\0").as_bytes());
+            let expected = (!matches!(mode, "strip" | "default")).then_some(text);
+            assert_eq!(read_message(&path, &config, false).as_deref(), expected, "{mode}");
+            assert_eq!(read_message(&path, &config, true), None, "{mode}");
+        }
+    }
+
+    #[test]
+    fn template_scissors_use_the_configured_comment_prefix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("template");
+        let text = ";123 Fix display\n# ------------------------ >8 ------------------------\nBody";
+        fs::write(&path, format!("{text}\n; ------------------------ >8 ------------------------\nInstructions"))
+            .unwrap();
+        let config = MessageConfig::parse(
+            tmp.path(),
+            b"file:config\0core.commentchar\n;\0file:config\0commit.cleanup\nscissors\0",
+        );
+        assert_eq!(read_message(&path, &config, false).as_deref(), Some(text));
     }
 
     #[test]

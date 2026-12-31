@@ -408,6 +408,7 @@ describe("catalogs", () => {
     "12288 MB",
     "16384 MB",
     "Docker",
+    "Podman",
     // The OpenPGP signing format, in Configure GPG Signature.
     "OpenPGP",
     "URL",

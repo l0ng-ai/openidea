@@ -34,8 +34,14 @@ export const commands = {
 	/**
 	 *  Accept: copies a worktree task's changed files among `paths` (all without) into the
 	 *  local checkout, uncommitted; files the checkout changed itself are left alone and reported.
+	 *  With `versions`, by path, only what the user was shown: of the first one its `text`, if given.
 	 */
-	agentAcceptChanges: (task: string, paths: string[] | null) => typedError<AgentAcceptOutcome, IdeError>(__TAURI_INVOKE("agent_accept_changes", { task, paths })),
+	agentAcceptChanges: (task: string, paths: string[] | null, versions: { [key in string]: string } | null, text: {
+	path: string,
+	text: string,
+} | null) => typedError<AgentAcceptOutcome, IdeError>(__TAURI_INVOKE("agent_accept_changes", { task, paths, versions, text })),
+	/**  The account a connected agent is signed in to, when it reports one. */
+	agentAccount: (task: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("agent_account", { task })),
 	/**  Answers a non-blocking question, without cancelling the current turn. */
 	agentAnswerQuestion: (task: string, question: string, answer: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_answer_question", { task, question, answer })),
 	agentArchive: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_archive", { task })),
@@ -652,8 +658,11 @@ export const commands = {
 	appUpdateAnnouncement: (version: string, automatic: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("app_update_announcement", { version, automatic })),
 	appUpdateStatus: () => typedError<UpdateStatus, IdeError>(__TAURI_INVOKE("app_update_status")),
 	appUpdateWindowReady: (ready: boolean, systemLocale: string) => typedError<null, IdeError>(__TAURI_INVOKE("app_update_window_ready", { ready, systemLocale })),
-	/**  Applies a (previewed) workspace edit, e.g. after rename confirmation. */
-	applyWorkspaceEdit: (edit: WorkspaceEdit) => typedError<null, IdeError>(__TAURI_INVOKE("apply_workspace_edit", { edit })),
+	/**
+	 *  Applies a (previewed) workspace edit, e.g. after rename confirmation.
+	 *  Returns the history id that undoes it.
+	 */
+	applyWorkspaceEdit: (edit: WorkspaceEdit) => typedError<number | null, IdeError>(__TAURI_INVOKE("apply_workspace_edit", { edit })),
 	/**  Every ASP.NET Core route source of the project, for the request-path index. */
 	aspnetRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("aspnet_route_sources")),
 	/**  `type_name` (at `member`, when given) decompiled to a read-only C# file, or IL with `il`. */
@@ -834,6 +843,8 @@ export const commands = {
 	cucumberSources: () => typedError<StepSource[], IdeError>(__TAURI_INVOKE("cucumber_sources")),
 	/**  The Cucumber sources among `paths`, without walking the project. */
 	cucumberSourcesFor: (paths: string[]) => typedError<StepSource[], IdeError>(__TAURI_INVOKE("cucumber_sources_for", { paths })),
+	/**  Whether agents may query `source` though the IDE can't verify that its session is read-only. */
+	dbAgentQueries: (source: DataSource_Deserialize) => typedError<boolean, IdeError>(__TAURI_INVOKE("db_agent_queries", { source })),
 	dbApplyEdits: (id: string, schema: string, table: string, edits: DbRowEdit[]) => typedError<number | null, IdeError>(__TAURI_INVOKE("db_apply_edits", { id, schema, table, edits })),
 	dbApproveDucklakeSource: (source: DataSource_Deserialize) => typedError<null, IdeError>(__TAURI_INVOKE("db_approve_ducklake_source", { source })),
 	/**  Records the exact helper and destination reviewed in the local data-source dialog. */
@@ -854,6 +865,8 @@ export const commands = {
 	dbCreateDatabase: (id: string, template: string, statement: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_create_database", { id, template, statement })),
 	dbCreateDucklake: (jdbcDriver: string, directory: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_create_ducklake", { jdbcDriver, directory })),
 	dbDatabaseCatalog: (id: string, database: string) => typedError<DbCatalogSchema[], IdeError>(__TAURI_INVOKE("db_database_catalog", { id, database })),
+	/**  The names for the Database field, read with a login that Test Connection just accepted. */
+	dbDatabaseNames: (request: RequestId, source: DataSource_Deserialize, password: string | null, sshSecret: string | null) => typedError<string[], IdeError>(__TAURI_INVOKE("db_database_names", { request, source, password, sshSecret })),
 	dbDatabases: (id: string) => typedError<DbDatabases, IdeError>(__TAURI_INVOKE("db_databases", { id })),
 	dbDdl: (id: string, schema: string, table: string) => typedError<string, IdeError>(__TAURI_INVOKE("db_ddl", { id, schema, table })),
 	dbDisconnect: (id: string, wholeSource: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("db_disconnect", { id, wholeSource })),
@@ -913,6 +926,8 @@ export const commands = {
 	/**  `server_version_num` of the PostgreSQL server of target `id` (connects first). */
 	dbServerVersion: (id: string) => typedError<number, IdeError>(__TAURI_INVOKE("db_server_version", { id })),
 	dbSessionContext: (id: string) => typedError<DbSessionContext, IdeError>(__TAURI_INVOKE("db_session_context", { id })),
+	/**  The user's choice in the data source dialog; kept on this machine, not in the data source. */
+	dbSetAgentQueries: (source: DataSource_Deserialize, allow: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_agent_queries", { source, allow })),
 	dbSetConsoleManualCommit: (id: string, console: string, manual: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("db_set_console_manual_commit", { id, console, manual })),
 	dbSetManualCommit: (id: string, manual: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_manual_commit", { id, manual })),
 	dbSetPassword: (id: string, password: string | null, save: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_password", { id, password, save })),
@@ -941,6 +956,7 @@ export const commands = {
 	/**  The version line of the executable at `path`. */
 	dbToolVersion: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("db_tool_version", { path })),
 	dbTrustSshHost: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_trust_ssh_host", { id })),
+	dbUnencrypted: () => typedError<string[], IdeError>(__TAURI_INVOKE("db_unencrypted")),
 	dbWorkspaceJoin: (request: RequestId, driver: string, plan: DbWorkspaceJoinPlan) => typedError<DbQueryResult, IdeError>(__TAURI_INVOKE("db_workspace_join", { request, driver, plan })),
 	/**  Attach to Process: the user's processes a debugger can attach to. */
 	debugAttachableProcesses: () => typedError<AttachableProcess[], IdeError>(__TAURI_INVOKE("debug_attachable_processes")),
@@ -1230,6 +1246,8 @@ export const commands = {
 	dockerContainerTop: (endpoint: DockerEndpoint, id: string) => typedError<DockerProcessList, IdeError>(__TAURI_INVOKE("docker_container_top", { endpoint, id })),
 	/**  Creates a network or volume. */
 	dockerCreate: (endpoint: DockerEndpoint, object: DockerObject, name: string) => typedError<null, IdeError>(__TAURI_INVOKE("docker_create", { endpoint, object, name })),
+	/**  Settings › Docker, on this host. Starts no program. */
+	dockerDetect: (engine: ContainerEngine) => typedError<DockerDetection, IdeError>(__TAURI_INVOKE("docker_detect", { engine })),
 	/**
 	 *  Saves (or clears, when both are `None`) the per-project, per-machine local resource limit
 	 *  override and applies any positive limit changes live via `docker update` without touching
@@ -1279,6 +1297,8 @@ export const commands = {
 	dockerSettings: () => typedError<DockerSettings, IdeError>(__TAURI_INVOKE("docker_settings")),
 	/**  Availability plus containers, images, volumes and networks. */
 	dockerSnapshot: (endpoint: DockerEndpoint) => typedError<DockerSnapshot, IdeError>(__TAURI_INVOKE("docker_snapshot", { endpoint })),
+	/**  Settings › Docker › Test, on a choice that is not saved yet. */
+	dockerTest: (settings: DockerCliSettings) => typedError<string, IdeError>(__TAURI_INVOKE("docker_test", { settings })),
 	/**  Disk usage per volume name (`docker system df -v`). */
 	dockerVolumeSizes: (endpoint: DockerEndpoint) => typedError<{ [key in string]: string }, IdeError>(__TAURI_INVOKE("docker_volume_sizes", { endpoint })),
 	/**
@@ -1914,12 +1934,23 @@ export const commands = {
 	 *  outside the language server's analysis scope; bulk scans over many symbols
 	 *  leave it off. Java, `project_wide`: without `libraries`, the dependencies and the JDK
 	 *  are not searched; with it, those found in the sources arrive on `on_partial` before
-	 *  the slower search for the rest, and the result has them all. Cancel with
-	 *  `cancel_request(request)`.
+	 *  the slower search for the rest, and the result has them all. `count_only` is for a number
+	 *  that is only shown: the server may leave out usages that are expensive to find, so never
+	 *  decide with it whether code can be deleted or changed. Cancel with `cancel_request(request)`.
 	 */
-	lspReferences: (request: RequestId, doc: DocId, pos: Pos, includeDeclaration: boolean, projectWide: boolean, libraries: boolean, onPartial: Channel<References>) => typedError<References, IdeError>(__TAURI_INVOKE("lsp_references", { request, doc, pos, includeDeclaration, projectWide, libraries, onPartial })),
+	lspReferences: (request: RequestId, doc: DocId, pos: Pos, includeDeclaration: boolean, projectWide: boolean, libraries: boolean, countOnly: boolean, onPartial: Channel<References>) => typedError<References, IdeError>(__TAURI_INVOKE("lsp_references", { request, doc, pos, includeDeclaration, projectWide, libraries, countOnly, onPartial })),
 	/**  Computes the rename edit without applying it, so the UI can preview conflicts. */
 	lspRename: (request: RequestId, doc: DocId, pos: Pos, newName: string) => typedError<Renamed, IdeError>(__TAURI_INVOKE("lsp_rename", { request, doc, pos, newName })),
+	/**
+	 *  Captures a TypeScript rename's original text before the rename is applied,
+	 *  so its new errors can be found afterwards.
+	 */
+	lspRenameBaseline: (doc: DocId, edit: WorkspaceEdit) => typedError<RenameCheckBaseline, IdeError>(__TAURI_INVOKE("lsp_rename_baseline", { doc, edit })),
+	/**
+	 *  Lists the TypeScript errors a just-applied rename added compared with the
+	 *  baseline captured before it. Leaves tsserver holding the current text.
+	 */
+	lspRenameCheck: (doc: DocId, token: number) => typedError<RenameCheck, IdeError>(__TAURI_INVOKE("lsp_rename_check", { doc, token })),
 	/**
 	 *  A plugin can opt into rename policy for the document and anchor, including
 	 *  an indexed symbol whose edits are provided by the host rather than the plugin.
@@ -2802,6 +2833,8 @@ export const commands = {
 	/**  Previous and new keys of the drafts carried by this open request. */
 	carriedUntitled?: { [key in string]: string } | null,
 } | null>("project_current"),
+	/**  A local image in the project to use when no custom icon is set, as a data URL. */
+	projectDetectIcon: (root: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("project_detect_icon", { root })),
 	/**
 	 *  File › Rename Project…: the project's display name (title bar, recent
 	 *  projects); an empty `name` restores the folder name. Stored in the project's settings.
@@ -2923,6 +2956,16 @@ export const commands = {
 	refactorPythonNotebookRename: (request: RequestId, oldName: string, newName: string, edit: WorkspaceEdit) => typedError<WorkspaceEdit, IdeError>(__TAURI_INVOKE("refactor_python_notebook_rename", { request, oldName, newName, edit })),
 	/**  Undoes a file move: moves back and reverts the reference updates. */
 	refactorUndoFileMove: (id: number) => typedError<UndoOutcome, IdeError>(__TAURI_INVOKE("refactor_undo_file_move", { id })),
+	/**
+	 *  The folders in `path`, to complete the project directory while it is typed. `None` without an
+	 *  open connection to `target`: typing never connects, dials or asks for a password.
+	 *  A dev container's project folder is on this machine. Cancel with `cancel_request(request)`.
+	 */
+	remoteBootstrapFolders: (target: RemoteTarget, path: string, request: RequestId) => typedError<{
+	names: string[],
+	/**  `false`: it didn't answer everything, so there may be others. */
+	complete: boolean,
+} | null, IdeError>(__TAURI_INVOKE("remote_bootstrap_folders", { target, path, request })),
 	/**  Browse before connecting, using the desktop's SSH configuration even in a remote window. */
 	remoteBootstrapList: (ssh: string, path: string) => typedError<RemoteEntry[], IdeError>(__TAURI_INVOKE("remote_bootstrap_list", { ssh, path })),
 	/**  Cancels an in-flight `remote_connect` attempt without dropping an already-active remote session. */
@@ -4234,6 +4277,11 @@ export const commands = {
 	/**  Opens `html`, a page that is no file (an HTTP response), in the default browser. */
 	webOpenHtml: (html: string) => typedError<null, IdeError>(__TAURI_INVOKE("web_open_html", { html })),
 	/**
+	 *  Opens `url` in `target` (system default, a detected browser id, or a custom executable path),
+	 *  falling back to the system default browser when the configured browser is unavailable.
+	 */
+	webOpenIn: (url: string, target: BrowserTarget) => typedError<OpenBrowserResult, IdeError>(__TAURI_INVOKE("web_open_in", { url, target })),
+	/**
 	 *  The Sass members `doc` gets through `@use`, `@forward`, `@import` and the bundler's
 	 *  `additionalData`; those it declares itself are the language server's.
 	 */
@@ -4645,6 +4693,19 @@ export type AgentAcceptSkipped = {
 	reason: string,
 };
 
+/**  The version of a file that a row of the list shows. */
+export type AgentAcceptState = {
+	/**  Digest of its bytes; empty: it is deleted. */
+	version: string,
+	/**  Whether the local checkout has that version already. */
+	accepted: boolean,
+	/**
+	 *  Whether the row's diff shows all that accepting it copies: no earlier commit or turn of the
+	 *  task changed the file, and it had no uncommitted changes when the task started.
+	 */
+	whole: boolean,
+};
+
 /**  Why a task needs the user's attention (native / in-app notify). */
 export type AgentAttentionReason = "finished" | "input" | "failed";
 
@@ -4971,6 +5032,8 @@ export type AgentChange_Deserialize = {
 	 *  changes in an external linked worktree) and cannot be rolled back by this task.
 	 */
 	readOnly?: boolean,
+	/**  Of a worktree task, what accepting this copies: nothing when the file is as the task found it. */
+	accept?: AgentAcceptState | null,
 };
 
 /**
@@ -4992,6 +5055,8 @@ export type AgentChange_Serialize = {
 	 *  changes in an external linked worktree) and cannot be rolled back by this task.
 	 */
 	readOnly?: boolean,
+	/**  Of a worktree task, what accepting this copies: nothing when the file is as the task found it. */
+	accept?: AgentAcceptState | null,
 };
 
 /**  A task's uncommitted files and the commits made since it started. */
@@ -7091,6 +7156,51 @@ export type AgentSubagentStatus = "running" |
 /**  One of its requests (a permission) waits for an answer. */
 "needsInput" | "done" | "cancelled" | "failed";
 
+/**  A subagent a task started, for lists that must not load its conversation (the task tree). */
+export type AgentSubagentSummary = AgentSubagentSummary_Serialize | AgentSubagentSummary_Deserialize;
+
+/**  A subagent a task started, for lists that must not load its conversation (the task tree). */
+export type AgentSubagentSummary_Deserialize = {
+	/**  The subagent's session id. */
+	id: string,
+	/**  The session it belongs to: another subagent's id, or `None` for the task's own session. */
+	parent: string | null,
+	title: string | null,
+	description: string | null,
+	status: AgentSubagentStatus,
+	error: string | null,
+	/**  Title of its latest tool call. */
+	activity: string | null,
+	/**  The model it runs on, as its agent reports it. */
+	model?: string | null,
+	startedMs: number | null,
+	/**  When it last stopped working; `None` while it works. */
+	endedMs: number | null,
+	/**  Its turn has not ended: it can still be stopped. */
+	cancellable: boolean,
+};
+
+/**  A subagent a task started, for lists that must not load its conversation (the task tree). */
+export type AgentSubagentSummary_Serialize = {
+	/**  The subagent's session id. */
+	id: string,
+	/**  The session it belongs to: another subagent's id, or `None` for the task's own session. */
+	parent: string | null,
+	title: string | null,
+	description: string | null,
+	status: AgentSubagentStatus,
+	error: string | null,
+	/**  Title of its latest tool call. */
+	activity: string | null,
+	/**  The model it runs on, as its agent reports it. */
+	model?: string | null,
+	startedMs: number | null,
+	/**  When it last stopped working; `None` while it works. */
+	endedMs: number | null,
+	/**  Its turn has not ended: it can still be stopped. */
+	cancellable: boolean,
+};
+
 /**  A swarm's roster and state, without its posts. */
 export type AgentSwarm = AgentSwarm_Serialize | AgentSwarm_Deserialize;
 
@@ -7315,6 +7425,11 @@ export type AgentTask_Deserialize = {
 	retry?: AgentRetry_Deserialize | null,
 	/**  What the agent runs in the background (shells, subagents, monitors), oldest first. */
 	background?: AgentBackgroundTask[],
+	/**
+	 *  The subagents it started, oldest first: a projection of its conversation's subagent cards,
+	 *  so lists show them without loading the conversation.
+	 */
+	subagents?: AgentSubagentSummary_Deserialize[],
 	/**  Per-session MCP server enable/disable overrides (`server_name` -> `enabled`), including `"openidea"`. */
 	mcpOverrides?: { [key in string]: boolean },
 	/**  Per-session skill modes (`skill name` -> mode), on top of the settings' policies. */
@@ -7403,6 +7518,11 @@ export type AgentTask_Serialize = {
 	retry: AgentRetry_Serialize | null,
 	/**  What the agent runs in the background (shells, subagents, monitors), oldest first. */
 	background: AgentBackgroundTask[],
+	/**
+	 *  The subagents it started, oldest first: a projection of its conversation's subagent cards,
+	 *  so lists show them without loading the conversation.
+	 */
+	subagents?: AgentSubagentSummary_Serialize[],
 	/**  Per-session MCP server enable/disable overrides (`server_name` -> `enabled`), including `"openidea"`. */
 	mcpOverrides?: { [key in string]: boolean },
 	/**  Per-session skill modes (`skill name` -> mode), on top of the settings' policies. */
@@ -8723,6 +8843,15 @@ export type Browser = {
 	/**  The program that starts it, for a debugger that launches the browser itself. */
 	executable: string | null,
 };
+
+/**  Where to open a web URL. */
+export type BrowserTarget = 
+/**  The operating system's default browser. */
+{ kind: "system" } | 
+/**  A browser detected by [`installed`], identified by its `id`. */
+{ kind: "known"; id: string } | 
+/**  A user-chosen browser executable (or macOS `.app` bundle). */
+{ kind: "custom"; path: string };
 
 export type BuildEvent = 
 /**  The build starts: its tree root. */
@@ -10078,6 +10207,8 @@ export type ConsoleSettings = {
 	/**  Log lines take the colour of their level (Run/Debug consoles). */
 	logColors?: LogLevelColors,
 };
+
+export type ContainerEngine = "auto" | "docker" | "podman";
 
 export type ContainerOp = "start" | "stop" | "restart" | "pause" | "unpause" | "kill";
 
@@ -12255,8 +12386,17 @@ export type DockerAvailability = { kind: "ready"; clientVersion: string; serverV
 context: string | null } | 
 /**  No `docker` executable was found. */
 { kind: "notInstalled" } | 
+/**  The program chosen in Settings, and why it cannot be used. */
+{ kind: "unusable"; message: string } | 
 /**  The CLI is there but cannot reach a daemon (not started, wrong context…). */
 { kind: "daemonDown"; message: string; context: string | null };
+
+/**  Build, Execution, Deployment › Docker. Read when OpenIDEA or its server on this host starts. */
+export type DockerCliSettings = {
+	engine?: ContainerEngine,
+	/**  Empty: the one found. Not used by `Auto`. */
+	executable?: string,
+};
 
 export type DockerConnection = {
 	id: string,
@@ -12344,6 +12484,13 @@ export type DockerContainerStatsSample = {
 	pids: number,
 	/**  True when I/O or memory counters came from rounded CLI strings rather than raw Engine API bytes. */
 	approximateIo: boolean,
+};
+
+export type DockerDetection = {
+	path: string | null,
+	overridden: boolean,
+	/**  The saved choice is not the one in use. */
+	restart: boolean,
 };
 
 /**  Which daemon a docker command talks to. */
@@ -13092,6 +13239,8 @@ export type EditorTabPresentation = {
 export type EditorTabsSettings = {
 	/**  `top` | `bottom` | `none`. */
 	placement?: string,
+	/**  With `placement` left or right: each module's tabs together, under the module's name. */
+	groupByModule?: boolean,
 	multipleRows?: boolean,
 	/**  One row that doesn't fit: `scroll` the tabs panel | `squeeze` the tabs. */
 	oneRowOverflow?: string,
@@ -13885,6 +14034,13 @@ export type FoldRange = {
 	kind: FoldKind,
 };
 
+/**  What a host told about a directory. */
+export type Folders = {
+	names: string[],
+	/**  `false`: it didn't answer everything, so there may be others. */
+	complete: boolean,
+};
+
 export type FoldingOutlineVisibility = "hover" | "always";
 
 /**  Editor › General › Code Folding. */
@@ -14060,6 +14216,9 @@ export type GeneralSettings = {
 	/**  Hibernate background project tabs that have not been focused for `hibernate_inactive_tabs_minutes`. */
 	hibernateInactiveTabs?: boolean,
 	hibernateInactiveTabsMinutes?: number,
+	/**  Stop the language servers of web projects that had no open file for `stop_idle_language_servers_minutes`. */
+	stopIdleLanguageServers?: boolean,
+	stopIdleLanguageServersMinutes?: number,
 	dateFormat?: DateFormatSettings,
 	/**
 	 *  File › Power Save Mode: no automatic popups (completion, parameter info,
@@ -14312,6 +14471,8 @@ export type GitSettings = {
 	showBranchInProjectView?: boolean,
 	/**  Also show incoming/outgoing commit counts and the working-tree marker beside the branch. */
 	showSyncDetailsInProjectView?: boolean,
+	/**  Count untracked files in the Project view's working-tree marker. */
+	includeUntrackedInProjectView?: boolean,
 	/**  Branch operations from the branches popup act on every repository of the project. */
 	syncBranchOperations?: boolean,
 	/**  Path to the git executable; empty = auto-detect. */
@@ -16455,7 +16616,10 @@ export type JavaSettings = {
 	 *  (VS Code's `java.jdt.ls.vmargs`).
 	 */
 	jdtlsVmArgs?: string,
-	/**  Share one JDT LS across builds in an ordinary project window; other windows remain separate. */
+	/**
+	 *  Share one JDT LS across builds in an ordinary project window; other windows remain separate.
+	 *  Maven builds that depend on each other share one either way.
+	 */
 	jdtlsShared?: boolean,
 	/**
 	 *  JDK homes added by hand (Platform Settings › SDKs › Add JDK from Disk…), listed with the
@@ -18124,6 +18288,11 @@ export type McpServerSettings_Deserialize = {
 	/**  Serve the tools on [`Self::address`] while the IDE runs. */
 	enabled?: boolean,
 	/**
+	 *  Let `claude` in a terminal connect to the project's window: its edits open in the diff viewer
+	 *  and it sees the selection. Independent of [`Self::enabled`].
+	 */
+	claudeCodeIde?: boolean,
+	/**
 	 *  Run the tools that change the project or start processes without asking first
 	 *  (IDEA's brave mode). Read from the IDE's own settings only, never a project's.
 	 */
@@ -18188,6 +18357,11 @@ export type McpServerSettings_Deserialize = {
 export type McpServerSettings_Serialize = {
 	/**  Serve the tools on [`Self::address`] while the IDE runs. */
 	enabled: boolean,
+	/**
+	 *  Let `claude` in a terminal connect to the project's window: its edits open in the diff viewer
+	 *  and it sees the selection. Independent of [`Self::enabled`].
+	 */
+	claudeCodeIde: boolean,
 	/**
 	 *  Run the tools that change the project or start processes without asking first
 	 *  (IDEA's brave mode). Read from the IDE's own settings only, never a project's.
@@ -18434,6 +18608,11 @@ preview?: boolean | null } | { type: "agentRun"; name: string; command: string; 
  *  breakpoint; with a path but no line, removes all of that file's breakpoints.
  */
 { type: "removeBreakpoints"; path: string | null; line: number | null } | 
+/**
+ *  Shows an edit an agent wants to make in the diff viewer, with Accept and Reject. The agent
+ *  writes the file itself. `old_text` is `None` for a new file.
+ */
+{ type: "reviewEdit"; path: IpcPath; oldText: string | null; newText: string } | 
 /**  Flushes the editor's pending breakpoint syncs before an agent reads the backend list. */
 { type: "flushBreakpoints" };
 
@@ -19125,6 +19304,14 @@ export type Omission =
 "conflict" | 
 /**  The artifact depends on itself through this path. */
 "cycle";
+
+/**  Result of opening a URL in a configured browser. */
+export type OpenBrowserResult = {
+	/**  True when the configured browser could not be used and the system default browser was opened instead. */
+	fellBack: boolean,
+	/**  Why the configured browser could not be used, when `fell_back` is true. */
+	fallbackReason: string | null,
+};
 
 /**  How `open_project_window` satisfied the request. */
 export type OpenOutcome = 
@@ -21943,6 +22130,26 @@ export type RemoteUpgradeResult = {
 	method: RemoteUpgradeMethod,
 };
 
+/**  TypeScript errors a rename added, checked after the rename was applied. */
+export type RenameCheck = {
+	/**  Errors the project did not have before the rename. */
+	errors: RenameCheckError[],
+};
+
+/**  A TypeScript rename's original text, captured before the rename is applied. */
+export type RenameCheckBaseline = {
+	/**  Passed back to the post-rename check. */
+	token: number,
+};
+
+export type RenameCheckError = {
+	path: IpcPath,
+	/**  0-based line. */
+	line: number,
+	message: string,
+	code: string | null,
+};
+
 /**  Whether an applicable policy permits the rename. A nonempty reason refuses it. */
 export type RenamePolicyCheck = {
 	applies: boolean,
@@ -23423,6 +23630,7 @@ export type Settings_Deserialize = {
 	/**  Tools › SSH Configurations. */
 	ssh?: SshSettings,
 	remoteDevelopment?: RemoteDevelopmentSettings,
+	docker?: DockerCliSettings,
 	/**  Build, Execution, Deployment › Deployment. */
 	deployment?: DeploymentSettings_Deserialize,
 	/**  Build, Execution, Deployment › Run Targets. */
@@ -23518,6 +23726,7 @@ export type Settings_Serialize = {
 	/**  Tools › SSH Configurations. */
 	ssh: SshSettings,
 	remoteDevelopment: RemoteDevelopmentSettings,
+	docker: DockerCliSettings,
 	/**  Build, Execution, Deployment › Deployment. */
 	deployment: DeploymentSettings_Serialize,
 	/**  Build, Execution, Deployment › Run Targets. */
@@ -25086,6 +25295,8 @@ export type TerminalSettings = {
 	appTitleAsTabName?: string,
 	keepSshTabName?: boolean,
 	audibleBell?: boolean,
+	/**  Bell volume in percent. 50 preserves the original sound level. */
+	bellVolume?: number,
 	closeOnExit?: boolean,
 	mouseReporting?: boolean,
 	copyOnSelection?: boolean,

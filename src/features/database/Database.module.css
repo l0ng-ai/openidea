@@ -389,6 +389,10 @@
   background: var(--db-connected);
   border: 0.5px solid var(--db-connected-ring);
 }
+.treeWarning {
+  display: inline-flex;
+  flex: none;
+}
 /* The schema count of a data source (IDEA draws it in a small frame). */
 .treeBadge {
   padding: 0 4px;
@@ -1003,8 +1007,8 @@
 /* The range the console's next run would submit (DataGrip's current-statement border). */
 :global(.cm-openidea-db-preview) {
   box-sizing: border-box;
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--bg-sql-statement, var(--accent)) 8%, transparent);
+  border: 1px solid var(--border-sql-statement, var(--accent));
   border-radius: 3px;
 }
 :global(.cm-openidea-db-elapsed) {
@@ -1400,6 +1404,13 @@
 }
 .headerFilterOn {
   color: var(--accent);
+}
+/* A status bar item without an action: a BarButton's text. */
+.gridPosition {
+  padding: 0 4px;
+  color: var(--fg-secondary);
+  font-size: var(--fs-chrome);
+  white-space: pre;
 }
 .filterPill {
   position: absolute;

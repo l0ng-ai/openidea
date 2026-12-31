@@ -56,13 +56,6 @@ export function splitServiceType(name: string): { pkg: string; top: string; nest
   return { pkg: parts.slice(0, firstType).join("."), top: parts[firstType]!, nested: parts.slice(firstType + 1) };
 }
 
-function containerMatches(container: string | null, split: NonNullable<ReturnType<typeof splitServiceType>>): boolean {
-  // Without a container it may be a type of the same name elsewhere: the sources decide.
-  if (!container) return false;
-  const value = container.replace(/\$/g, ".");
-  return value === split.pkg || value === `${split.pkg}.${split.top}` || value.endsWith(`.${split.pkg}.${split.top}`);
-}
-
 /** The source file of `split`, when a package directory with that `.java` exists. */
 async function sourceFileTarget(
   view: EditorView,
@@ -142,7 +135,14 @@ export async function javaServiceTypeTarget(
   if (!split) return null;
   const leaf = split.nested.at(-1) ?? split.top;
   const symbols = await call(commands.lspWorkspaceSymbols(nextRequestId(), leaf)).catch(() => [] as WorkspaceSymbol[]);
-  const hit = symbols.find((s) => s.name === leaf && TYPE_KINDS.has(s.kind) && containerMatches(s.container, split));
+  // A package and each enclosing type can all declare a service with the same simple name.
+  const hit = symbols.find(
+    (s) =>
+      s.name === leaf &&
+      TYPE_KINDS.has(s.kind) &&
+      s.container &&
+      `${s.container.replaceAll("$", ".")}.${leaf}` === ref.name,
+  );
   if (hit) return { path: hit.location.path, line: hit.location.range.start.line, col: hit.location.range.start.col };
 
   const [source, binary] = await Promise.all([sourceFileTarget(view, path, ref, split), classEntryTarget(split)]);

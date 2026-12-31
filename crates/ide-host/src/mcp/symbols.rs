@@ -265,6 +265,7 @@ async fn references(call: Call) -> IdeResult<Output> {
             declarations,
             true,
             false,
+            false,
             crate::ops::Channel::new(|_| {}),
         );
         stoppable(asked, &stop, request, work).await
