@@ -934,9 +934,9 @@ function ResetDialog({ commit, onClose }: { commit?: Commit; onClose: () => void
 export function validateTagName(name: string, existing: readonly string[] = []): string | null {
   const n = name.trim();
   if (!n) return "Tag name must not be empty";
-  if (/[\s~^:?*[\\\p{Cc}]/u.test(n) || n.startsWith("-") || n.endsWith(".") || n.endsWith("/") || n.endsWith(".lock"))
-    return "Invalid tag name";
-  if (n.includes("..") || n.includes("//") || n.includes("@{") || n === "@") return "Invalid tag name";
+  if (/[\s~^:?*[\\\p{Cc}]/u.test(n) || n.startsWith("-") || n.endsWith(".")) return "Invalid tag name";
+  if (n.includes("..") || n.includes("@{") || n === "@") return "Invalid tag name";
+  if (n.split("/").some((part) => !part || part.startsWith(".") || part.endsWith(".lock"))) return "Invalid tag name";
   if (existing.includes(n)) return `Tag '${n}' already exists`;
   return null;
 }
