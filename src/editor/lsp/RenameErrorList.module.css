@@ -4,7 +4,7 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: var(--space-1);
   max-height: 140px;
   overflow-y: auto;
 }
@@ -13,7 +13,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px;
+  gap: var(--space-1-5);
   min-width: 0;
 }
 
@@ -22,7 +22,7 @@
   border: 0;
   padding: 0;
   background: none;
-  color: var(--link, var(--accent));
+  color: var(--link);
   font: inherit;
   cursor: pointer;
 }

@@ -175,7 +175,7 @@ impl LspManager {
         for path in &held {
             t.server.hold_transient(path, t.run.generation);
         }
-        if let Err(error) = self.ts_update_open(&t, revert_update(&baseline.files, &opened), timeout).await {
+        if let Err(error) = self.ts_update_open(&t, revert_update(&baseline.files), timeout).await {
             self.release_trial(&t, &held);
             // The revert may or may not have reached tsserver; a restart drops it.
             let _ = self.restart(t.server.id).await;
@@ -190,7 +190,7 @@ impl LspManager {
         }
         let before = before?;
         restored?;
-        Ok(RenameCheck { errors: new_errors(&before, after) })
+        Ok(RenameCheck { errors: new_errors(&before, &after) })
     }
 
     fn release_trial(&self, t: &Target, paths: &[PathBuf]) {
@@ -284,24 +284,29 @@ impl LspManager {
     }
 
     async fn restore_after_check(&self, t: &Target, files: &[BaselineFile], opened: &[bool]) -> IdeResult<()> {
-        let open: Vec<(PathBuf, PathBuf, String)> = self
-            .docs
-            .lock()
-            .values()
-            .map(|d| (d.path.clone(), d.canonical.clone(), d.text.as_str().to_owned()))
-            .collect();
-        let latest: Vec<Option<String>> = files
+        let mut latest = self.renamed_texts(files);
+        // Typing meanwhile reaches tsserver on its own: send the text again when it changed under the request.
+        for _ in 0..3 {
+            self.ts_update_open(t, restore_update(files, opened, &latest), RESTORE_TIMEOUT).await?;
+            let now = self.renamed_texts(files);
+            if now == latest {
+                break;
+            }
+            latest = now;
+        }
+        Ok(())
+    }
+
+    fn renamed_texts(&self, files: &[BaselineFile]) -> Vec<Option<String>> {
+        let docs = self.docs.lock();
+        files
             .iter()
             .map(|file| {
-                open.iter()
-                    .find(|(path, canonical, _)| {
-                        path == &file.path || canonical == &file.path || *canonical == file.path
-                    })
-                    .map(|(_, _, text)| text.clone())
+                docs.values()
+                    .find(|d| d.path == file.path || d.canonical == file.path)
+                    .map(|d| d.text.as_str().to_owned())
             })
-            .collect();
-        let args = restore_update(files, opened, &latest);
-        self.ts_update_open(t, args, RESTORE_TIMEOUT).await
+            .collect()
     }
 
     async fn project_files(
@@ -369,9 +374,6 @@ impl LspManager {
     }
 
     async fn ts_update_open(&self, t: &Target, args: Value, timeout: Duration) -> IdeResult<()> {
-        if args.as_object().is_some_and(|object| object.is_empty()) {
-            return Ok(());
-        }
         let params = json!({ "command": COMMAND, "arguments": ["updateOpen", args] });
         let result: Value = self.call(t, "workspace/executeCommand", params, None, timeout).await?;
         if result.get("success").and_then(Value::as_bool) == Some(false) {
@@ -418,19 +420,17 @@ fn parse_ts_errors(path: &Path, body: &Value) -> Vec<TsError> {
         .collect()
 }
 
-fn new_errors(before: &[TsError], after: Vec<TsError>) -> Vec<RenameCheckError> {
-    let mut counts: HashMap<TsError, usize> = HashMap::new();
-    for error in before {
-        *counts.entry(error.clone()).or_default() += 1;
+/// Errors of `after` that `before` lacks. A rename keeps the lines but moves columns and changes the
+/// names in messages, even the code when the message suggested the old name, so the errors of a line
+/// are only counted.
+fn new_errors(before: &[TsError], after: &[TsError]) -> Vec<RenameCheckError> {
+    let mut counts: HashMap<(&Path, u32), usize> = HashMap::new();
+    for error in before.iter().collect::<BTreeSet<_>>() {
+        *counts.entry((&error.path, error.line)).or_default() += 1;
     }
-    let mut seen: BTreeSet<TsError> = BTreeSet::new();
     let mut out = Vec::new();
-    for error in after {
-        if !seen.insert(error.clone()) {
-            continue;
-        }
-        let remaining = counts.get_mut(&error);
-        match remaining {
+    for error in after.iter().collect::<BTreeSet<_>>() {
+        match counts.get_mut(&(error.path.as_path(), error.line)) {
             Some(count) if *count > 0 => *count -= 1,
             _ => out.push(RenameCheckError {
                 path: IpcPath::from(error.path.clone()),
@@ -487,23 +487,6 @@ fn apply_edits_to_text(text: &str, edits: &[TextEdit]) -> Option<String> {
     Some(out)
 }
 
-/// tsserver's 1-based UTF-16 end position of `text`.
-fn end_position(text: &str) -> (u32, u32) {
-    let lines: Vec<&str> = text.split('\n').collect();
-    let line = lines.len() as u32;
-    let last = lines.last().copied().unwrap_or("");
-    (line, last.encode_utf16().count() as u32 + 1)
-}
-
-fn full_replace(from: &str, to: &str) -> Value {
-    let (line, offset) = end_position(from);
-    json!([{
-        "start": { "line": 1, "offset": 1 },
-        "end": { "line": line, "offset": offset },
-        "newText": to,
-    }])
-}
-
 fn script_kind(path: &Path) -> Option<&'static str> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     match extension.as_str() {
@@ -516,63 +499,33 @@ fn script_kind(path: &Path) -> Option<&'static str> {
     }
 }
 
-/// `updateOpen` arguments reverting the rename in tsserver's memory: open
-/// documents are changed back with `changedFiles` (`fileName` entries), closed
-/// files are transiently opened with their original text.
-fn revert_update(files: &[BaselineFile], opened: &[bool]) -> Value {
-    let mut open_files = Vec::new();
-    let mut changed_files = Vec::new();
-    for (index, file) in files.iter().enumerate() {
-        if opened.get(index).copied().unwrap_or(false) {
-            changed_files.push(json!({
-                "fileName": file.path,
-                "textChanges": full_replace(&file.new_text, &file.original),
-            }));
-        } else {
-            let mut entry = json!({ "file": file.path, "fileContent": file.original });
-            if let Some(kind) = script_kind(&file.path) {
-                entry["scriptKindName"] = json!(kind);
-            }
-            open_files.push(entry);
-        }
+/// An `openFiles` entry of tsserver's `updateOpen`: replaces the whole text of a file, open or not.
+fn open_file(path: &Path, text: &str) -> Value {
+    let mut entry = json!({ "file": path, "fileContent": text });
+    if let Some(kind) = script_kind(path) {
+        entry["scriptKindName"] = json!(kind);
     }
-    let mut args = serde_json::Map::new();
-    if !open_files.is_empty() {
-        args.insert("openFiles".into(), json!(open_files));
-    }
-    if !changed_files.is_empty() {
-        args.insert("changedFiles".into(), json!(changed_files));
-    }
-    Value::Object(args)
+    entry
 }
 
-/// `updateOpen` arguments putting the current text back after the in-memory
-/// revert: open documents go back to `latest` (or their renamed text), and
-/// files this check opened transiently are closed again.
+/// `updateOpen` arguments reverting the rename in tsserver's memory; files closed in the editor are
+/// opened for the check.
+fn revert_update(files: &[BaselineFile]) -> Value {
+    json!({ "openFiles": files.iter().map(|file| open_file(&file.path, &file.original)).collect::<Vec<_>>() })
+}
+
+/// `updateOpen` arguments after the check: files open in the editor get their `latest` text back,
+/// the others are closed again.
 fn restore_update(files: &[BaselineFile], opened: &[bool], latest: &[Option<String>]) -> Value {
-    let mut changed_files = Vec::new();
-    let mut closed_files = Vec::new();
-    for (index, file) in files.iter().enumerate() {
-        if opened.get(index).copied().unwrap_or(false) {
-            let current = latest.get(index).and_then(|text| text.as_deref()).unwrap_or(&file.new_text);
-            if current != file.original {
-                changed_files.push(json!({
-                    "fileName": file.path,
-                    "textChanges": full_replace(&file.original, current),
-                }));
-            }
+    let (mut open_files, mut closed_files) = (Vec::new(), Vec::new());
+    for ((file, opened), latest) in files.iter().zip(opened).zip(latest) {
+        if *opened {
+            open_files.push(open_file(&file.path, latest.as_deref().unwrap_or(&file.new_text)));
         } else {
-            closed_files.push(json!(file.path));
+            closed_files.push(&file.path);
         }
     }
-    let mut args = serde_json::Map::new();
-    if !changed_files.is_empty() {
-        args.insert("changedFiles".into(), json!(changed_files));
-    }
-    if !closed_files.is_empty() {
-        args.insert("closedFiles".into(), json!(closed_files));
-    }
-    Value::Object(args)
+    json!({ "openFiles": open_files, "closedFiles": closed_files })
 }
 
 #[cfg(test)]
@@ -614,12 +567,12 @@ mod tests {
         let before = parse_ts_errors(&path, &json!([]));
         let after = parse_ts_errors(&path, &body);
         assert_eq!(after.len(), 1);
-        let new = new_errors(&before, after.clone());
+        let new = new_errors(&before, &after);
         assert_eq!(new.len(), 1);
         assert_eq!(new[0].line, 4);
         assert_eq!(new[0].message, "Conversion of type");
         assert_eq!(new[0].code.as_deref(), Some("2352"));
-        assert!(new_errors(&after, after.clone()).is_empty(), "existing errors are not new");
+        assert!(new_errors(&after, &after).is_empty(), "existing errors are not new");
     }
 
     #[test]
@@ -632,40 +585,41 @@ mod tests {
     }
 
     #[test]
-    fn builds_update_open_requests_with_file_name_entries() {
-        let files = vec![
-            BaselineFile {
-                path: PathBuf::from("/p/open.ts"),
-                original: "let telephone = 1;\n".into(),
-                new_text: "let phone = 1;\n".into(),
-            },
-            BaselineFile {
-                path: PathBuf::from("/p/closed.tsx"),
-                original: "telephone();".into(),
-                new_text: "phone();".into(),
-            },
-        ];
-        let opened = [true, false];
-        let revert = revert_update(&files, &opened);
-        assert_eq!(revert["changedFiles"][0]["fileName"], json!("/p/open.ts"));
-        assert!(revert["changedFiles"][0].get("file").is_none(), "changedFiles entries use fileName");
-        assert_eq!(
-            revert["changedFiles"][0]["textChanges"][0],
-            json!({
-                "start": { "line": 1, "offset": 1 },
-                "end": { "line": 2, "offset": 1 },
-                "newText": "let telephone = 1;\n",
-            })
-        );
-        assert_eq!(revert["openFiles"][0]["file"], json!("/p/closed.tsx"));
-        assert_eq!(revert["openFiles"][0]["fileContent"], json!("telephone();"));
-        assert_eq!(revert["openFiles"][0]["scriptKindName"], json!("TSX"));
+    fn an_error_that_names_the_symbol_is_not_new_after_the_rename() {
+        let error = |column: u32, name: &str| TsError {
+            path: "/p/a.ts".into(),
+            line: 3,
+            column,
+            code: Some("2551".into()),
+            message: format!("Property '{name}' does not exist on type 'Owner'."),
+        };
+        assert!(new_errors(&[error(9, "telephone")], &[error(5, "phone")]).is_empty());
+        assert_eq!(new_errors(&[error(9, "telephone")], &[error(5, "phone"), error(20, "phone")]).len(), 1);
+    }
 
-        let restore = restore_update(&files, &opened, &[Some("let phone = 1;\n".into()), None]);
-        assert_eq!(restore["changedFiles"][0]["fileName"], json!("/p/open.ts"));
-        assert!(restore["changedFiles"][0].get("file").is_none(), "changedFiles entries use fileName");
-        assert_eq!(restore["changedFiles"][0]["textChanges"][0]["end"], json!({ "line": 2, "offset": 1 }));
-        assert_eq!(restore["changedFiles"][0]["textChanges"][0]["newText"], json!("let phone = 1;\n"));
-        assert_eq!(restore["closedFiles"], json!(["/p/closed.tsx"]));
+    #[test]
+    fn replaces_whole_texts_and_closes_what_the_check_opened() {
+        let file = |path: &str, original: &str, new_text: &str| BaselineFile {
+            path: path.into(),
+            original: original.into(),
+            new_text: new_text.into(),
+        };
+        let files = [
+            file("/p/open.ts", "let telephone = 1;", "let phone = 1;"),
+            file("/p/closed.tsx", "telephone();", "phone();"),
+        ];
+        let ts = |text: &str| json!({ "file": "/p/open.ts", "fileContent": text, "scriptKindName": "TS" });
+        assert_eq!(
+            revert_update(&files),
+            json!({ "openFiles": [
+                ts("let telephone = 1;"),
+                { "file": "/p/closed.tsx", "fileContent": "telephone();", "scriptKindName": "TSX" },
+            ] })
+        );
+        let typed = Some("let phone = 12;".to_owned());
+        assert_eq!(
+            restore_update(&files, &[true, false], &[typed, None]),
+            json!({ "openFiles": [ts("let phone = 12;")], "closedFiles": ["/p/closed.tsx"] })
+        );
     }
 }
