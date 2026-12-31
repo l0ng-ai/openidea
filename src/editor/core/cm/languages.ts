@@ -282,7 +282,8 @@ const OWN_MODES = [
     load: async () => {
       const { shell } = await import("@codemirror/legacy-modes/mode/shell");
       const { shellInterpolation } = await import("./shellInterpolation");
-      return new LanguageSupport(StreamLanguage.define(shellInterpolation(shell)));
+      const { shellIndent } = await import("./shellIndent");
+      return new LanguageSupport(StreamLanguage.define(shellInterpolation(shell)), shellIndent);
     },
   }),
   LanguageDescription.of({

@@ -54,7 +54,7 @@ function isArithmeticCommand(line: string, pos: number): boolean {
 }
 
 /** Whether a reserved word may follow `before`: `for case in` and `echo time case` have none. */
-function isReservedWordPosition(before: string): boolean {
+export function isReservedWordPosition(before: string): boolean {
   let lead = before;
   const keyword = /(?:^|[\s;&|(])(?:if|elif|then|else|while|until|do|time|!|\{)\s+$/;
   for (let match; (match = keyword.exec(lead));) lead = lead.slice(0, match.index + match[0].search(/[a-z!{]/));
