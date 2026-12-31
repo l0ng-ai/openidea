@@ -83,6 +83,17 @@ A client started in a folder outside every project, such as a folder that only h
 
 While the server runs, OpenIDEA writes its port and token to `mcp/server.json` in its application data directory (readable only by you); the stdio bridge reads it from there.
 
+## Claude Code in the terminal
+
+Claude Code in a terminal also connects to the project window as its IDE, whether or not the MCP server is on:
+
+- Its edits open as a diff in an editor tab. **Accept** lets Claude Code write the file and **Reject**, or closing the tab, turns the edit down. You can answer in the terminal instead.
+- It sees the file and the text you have selected in the editor.
+
+In the [built-in terminal](/en/guide/terminal), `claude` connects by itself. In another terminal, start it in the project's folder and run `/ide`. A project in Restricted Mode is not offered.
+
+The connection only accepts programs on this computer that know its token. OpenIDEA writes the token to `~/.claude/ide` (readable only by you) while the project is open. To turn the connection off, clear **Connect Claude Code to the project window** on the settings page.
+
 ## Tools
 
 | Area          | Tools                                                                                                                                                                                                                                                                                                                                                                            |

@@ -595,7 +595,7 @@ fn is_endpoint(path: &str, suffix: &str) -> bool {
     clean == suffix || clean.ends_with(suffix)
 }
 
-fn constant_time_eq(a: &str, b: &str) -> bool {
+pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() != b.len() {
         return false;

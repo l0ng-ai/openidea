@@ -2,6 +2,7 @@
 mod automations;
 mod background;
 mod check;
+mod claude_ide;
 mod database;
 mod debug;
 mod devcontainer;
@@ -11,6 +12,7 @@ mod requests;
 pub(crate) mod run;
 mod vcs;
 pub use background::{BackgroundProjects, McpBackgroundHold, McpBackgroundProject};
+pub use claude_ide::ClaudeIde;
 pub use requests::Requests;
 mod files;
 mod http;

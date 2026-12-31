@@ -5,6 +5,7 @@ import { auxiliaryWindow } from "@/platform/auxWindow";
 import { call, commands, isTauri, type LineEnding } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { DIFF_REVIEW_KIND } from "@/workbench/review/diffSession";
+import { PROPOSED_EDIT_KIND, proposedEditId, proposedEditKey } from "@/workbench/review/proposedEdit";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { baseName, effectiveKind } from "./model";
@@ -162,6 +163,8 @@ export function sideLabel(s: DiffSide): string {
 }
 
 const diffKey = (data: DiffData) => {
+  const proposed = proposedEditId(data.context);
+  if (proposed !== null) return proposedEditKey(proposed);
   const key = (side: DiffSide) => sideKey(diffSideSource(side));
   const ends = `diff:${data.path}:${key(data.left)}:${key(data.right)}`;
   return data.middle ? `${ends}:middle:${key(data.middle)}` : ends;
@@ -192,7 +195,8 @@ export function diffInputAtCaret(input: EditorInput): EditorInput {
 
 // Review sessions are bound to the opening window and released on last close.
 export function isReviewDiff(data: DiffData) {
-  return data.context?.kind === DIFF_REVIEW_KIND;
+  const kind = data.context?.kind;
+  return kind === DIFF_REVIEW_KIND || kind === PROPOSED_EDIT_KIND;
 }
 
 export function diffInput(data: DiffData): EditorInput {
