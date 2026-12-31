@@ -1380,13 +1380,14 @@ impl ProcessManager {
     }
 
     /// Processes owned by the current run, including after a build hands off to its program.
-    /// Returns `Ended` if the run has exited, is unknown, or has no PID.
+    /// An unknown or exited run is `Ended`. A run without a PID is `Pending` because the
+    /// Gradle client can exit while the run still waits for the daemon's application.
     pub fn ownership_state(&self, id: RunId) -> OwnershipState {
         let Ok(entry) = self.entry(id) else { return OwnershipState::Ended };
         if entry.exited.load(Ordering::Acquire) {
             return OwnershipState::Ended;
         }
-        let Some(root) = *entry.pid.lock() else { return OwnershipState::Ended };
+        let Some(root) = *entry.pid.lock() else { return OwnershipState::Pending };
         #[cfg(windows)]
         if let Some(job) = &entry.job {
             let (members, partial) = job.process_ids();
@@ -2472,6 +2473,15 @@ mod tests {
         let expected = |root| Ownership::Root { root };
         assert_eq!(build, OwnershipState::Live(expected(7)));
         assert_eq!(run, OwnershipState::Live(expected(8)));
+    }
+
+    #[test]
+    fn ownership_is_pending_when_the_pid_is_cleared_before_exit() {
+        let pm = ProcessManager::new();
+        let entry = test_entry(Some(7));
+        pm.register(entry.clone());
+        *entry.pid.lock() = None;
+        assert_eq!(pm.ownership_state(entry.id), OwnershipState::Pending);
     }
 
     #[test]
