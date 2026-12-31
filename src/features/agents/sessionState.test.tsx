@@ -124,6 +124,7 @@ vi.mock("@/platform/ipc", async (original) => ({
       data: { size: 1, binary: false, tooLarge: false },
     }),
     agentRefreshUsageLimits: vi.fn(async () => ({ status: "ok", data: null })),
+    agentAccount: vi.fn(async (): Promise<{ status: "ok"; data: string | null }> => ({ status: "ok", data: null })),
     agentContextUsage: vi.fn(async () => ({
       status: "ok",
       data: {
@@ -3278,6 +3279,25 @@ describe("meters in the task header", () => {
     });
     expect(trigger).not.toHaveTextContent("85%");
     expect(trigger).not.toHaveAccessibleName(/5-hour limit/);
+  });
+
+  it("shows the current account above the limits when the agent reports one", async () => {
+    const { commands } = await import("@/platform/ipc");
+    vi.mocked(commands.agentAccount).mockResolvedValueOnce({ status: "ok", data: "dev@example.com" });
+    const reported: AgentTask = { ...task("A"), usage: { used: 1000, size: 10_000, cost: null } };
+    useAgents.setState({
+      tasks: new Map([["A", reported]]),
+      limits: new Map([[reported.provider, [{ window: "five_hour", usedPercent: 20, resetsMs: null }]]]),
+    });
+    render(<SessionEditor input={input("A")} />);
+    const meter = await screen.findByRole("button", { name: /^Context window/ });
+    expect(commands.agentAccount).not.toHaveBeenCalled();
+    fireEvent.click(meter);
+    const dialog = await screen.findByRole("dialog", { name: "Session Info" });
+    const account = await within(dialog).findByText("dev@example.com");
+    const limits = within(dialog).getByText("Usage limits");
+    expect(account.compareDocumentPosition(limits) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
   });
 
   it("queries the active task only when Session Info is opened and renders System and User Context breakdown", async () => {
