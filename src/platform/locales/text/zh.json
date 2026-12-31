@@ -17350,5 +17350,6 @@
   "Distinct": "去重计数",
   "Nulls": "空值数",
   "Avg": "平均值",
-  "Median": "中位数"
+  "Median": "中位数",
+  "Run `deepcode --plus` in a terminal and sign in.": "在终端中运行 `deepcode --plus` 并登录。"
 }

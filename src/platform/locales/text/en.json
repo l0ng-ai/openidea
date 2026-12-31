@@ -10634,5 +10634,6 @@
   "Distinct": "Distinct",
   "Nulls": "Nulls",
   "Avg": "Avg",
-  "Median": "Median"
+  "Median": "Median",
+  "Run `deepcode --plus` in a terminal and sign in.": "Run `deepcode --plus` in a terminal and sign in."
 }
