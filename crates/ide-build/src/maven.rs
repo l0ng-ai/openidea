@@ -4415,6 +4415,8 @@ const JAVA_SYSTEM_PROPERTIES: &[&str] = &[
     "java.vendor",
     "java.vendor.url",
     "java.home",
+    "java.runtime.name",
+    "java.runtime.version",
     "java.vm.specification.version",
     "java.vm.specification.vendor",
     "java.vm.specification.name",
@@ -4433,9 +4435,11 @@ const JAVA_SYSTEM_PROPERTIES: &[&str] = &[
     "os.name",
     "os.arch",
     "os.version",
+    "file.encoding",
     "file.separator",
     "path.separator",
     "line.separator",
+    "user.language",
     "user.name",
     "user.home",
     "user.dir",
@@ -10649,6 +10653,19 @@ mod duplicate_dependency_tests {
         assert!(effective_pom_project(xml, "com.acme:missing").is_none());
         let single = r#"<project><groupId>g</groupId><artifactId>a</artifactId></project>"#;
         assert_eq!(effective_pom_project(single, "g:a").unwrap(), format!("{single}\n"));
+    }
+
+    #[test]
+    fn undefined_properties_recognizes_jvm_encoding_language_and_runtime() {
+        let pom = r#"<project>
+  <name>${java.runtime.name} ${java.runtime.version} ${user.language}</name>
+  <properties>
+    <project.build.sourceEncoding>${file.encoding}</project.build.sourceEncoding>
+    <typo>${file.encodng}</typo>
+  </properties>
+</project>"#;
+        let found = undefined_properties(pom, Path::new("pom.xml"), None);
+        assert_eq!(found.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["file.encodng"]);
     }
 
     #[test]
