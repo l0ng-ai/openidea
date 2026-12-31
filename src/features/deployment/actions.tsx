@@ -15,9 +15,8 @@ import {
 } from "@/platform/ipc";
 import { tx, txTemplate, useTxTemplate } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
-import { repositoryPath } from "@/features/vcs/repositoryPaths";
-import { currentRepoRoot } from "@/features/vcs/store";
 import type { ChangedFile } from "@/bindings";
+import { repositoryPath } from "@/platform/paths";
 import { relativePath, useProject } from "@/platform/project";
 import { deploymentSecretKey, type AutoUploadValid, type DeploymentServerValid } from "@/platform/remoteSettings";
 import { workflowSettings } from "@/platform/workflowSettings";
@@ -184,13 +183,10 @@ async function defaultServer(title: string, paths: string[]): Promise<Deployment
   return resolveServer(deployment(), null) ?? pickServer(title, paths);
 }
 
-/** The commit a Git Log action targets: its id, and the repository it belongs to when known. */
-function commitTarget(arg: unknown): { commit: string; repo: string | null } | null {
-  if (!arg || typeof arg !== "object") return null;
-  const value = arg as { id?: unknown; commit?: unknown; repo?: unknown };
-  const commit = typeof value.id === "string" ? value.id : typeof value.commit === "string" ? value.commit : "";
-  if (!commit) return null;
-  return { commit, repo: typeof value.repo === "string" && value.repo ? value.repo : null };
+/** The commit in a Git Log action's argument. */
+function commitTarget(arg: unknown): { id: string; repo: string } | null {
+  const { id, repo } = (arg ?? {}) as { id?: unknown; repo?: unknown };
+  return typeof id === "string" && id && typeof repo === "string" && repo ? { id, repo } : null;
 }
 
 /** Deploys every file changed in a commit, with the content it has in that commit. */
@@ -198,10 +194,10 @@ async function deployCommit(arg: unknown) {
   const target = commitTarget(arg);
   if (!target) return;
   if (!deployment().servers.length) return notifyNoServers();
-  const repo = target.repo ?? currentRepoRoot();
+  const { id, repo } = target;
   let changes: ChangedFile[];
   try {
-    changes = await call(commands.vcsCommitFiles(repo, target.commit));
+    changes = await call(commands.vcsCommitFiles(repo, id));
   } catch (e) {
     notifications().notify({
       level: "error",
@@ -213,7 +209,7 @@ async function deployCommit(arg: unknown) {
   }
   const revisions: RevisionFile[] = changes.map((change) => ({
     path: repositoryPath(repo, change.path),
-    revision: change.kind === "deleted" ? null : target.commit,
+    revision: change.kind === "deleted" ? null : id,
   }));
   if (!revisions.length) {
     notifications().notify({ level: "info", title: "No files in the commit to deploy", group: GROUP });
@@ -221,7 +217,6 @@ async function deployCommit(arg: unknown) {
   }
   const paths = revisions.map((file) => file.path);
   // A group deploys to each server in turn; each reports on its own, and a failure doesn't stop the rest.
-  // oxlint-disable-next-line no-await-in-loop -- chosen servers deploy in turn so each reports independently; a failure must not stop the rest.
   for (const server of (await pickUploadTargets(paths, "Deploy Commit to")) ?? []) {
     // oxlint-disable-next-line no-await-in-loop -- group servers deploy in turn so each reports independently.
     await transfer("upload", server, paths, revisions);
