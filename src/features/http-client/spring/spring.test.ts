@@ -279,6 +279,34 @@ class ItemController {
     );
   });
 
+  it("omits defaults excluded by a mapping before Spring binds the arguments", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(params = "mode!=test")
+class ItemController {
+    @GetMapping(path = "/items", headers = "X-Mode!=test")
+    String list(@RequestParam(name = "mode", defaultValue = "test") String mode,
+                @RequestHeader(name = "x-mode", defaultValue = "test") String header) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ItemController.list\nGET http://localhost/items\n",
+    );
+  });
+
+  it("still supplies required names when their defaults are excluded", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(params = "mode", headers = "X-Token!=a=b")
+class ItemController {
+    @GetMapping(params = "mode!=test", headers = "X-Token")
+    String list(@RequestParam(defaultValue = "test") String mode,
+                @RequestHeader(name = "X-Token", defaultValue = "a=b") String token) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ItemController.list\nGET http://localhost/?mode={{mode}}\nX-Token: {{X-Token}}\n",
+    );
+  });
+
   it("keeps differently cased query parameters and allowed defaults for unequal values", () => {
     const [controller] = springControllers(`
 @RestController
@@ -433,6 +461,25 @@ describe("server address", () => {
     expect(hostFromConfig([props])).toBe("http://localhost:9090/shop");
   });
 
+  it("decodes escaped server properties as written by Properties.store", () => {
+    const props = parseProperties(String.raw`server.port=9191
+server.servlet.context-path=/api\:v2/\u5546\u5E97`);
+    expect(hostFromConfig([props])).toBe("http://localhost:9191/api:v2/商店");
+  });
+
+  it("compares decoded keys and decodes each properties value only once", () => {
+    const props = parseProperties(String.raw`server.port=8081
+server.\u0070ort=\u0039\u0030\u0030\u0031
+server.servlet.context-path=/v1\\u0032`);
+    expect(hostFromConfig([props])).toBe("http://localhost:9001/v1\\u0032");
+  });
+
+  it("keeps malformed escapes and decoded line breaks out of request URLs", () => {
+    for (const path of ["/bad\\u00", "/one\\ntwo", "/one\\u000dtwo"]) {
+      expect(hostFromConfig([parseProperties("server.servlet.context-path=" + path)])).toBe("http://localhost:8080");
+    }
+  });
+
   it("uses the last value of a repeated property within its document", () => {
     const file =
       "server.port=8000\n# changed\nserver.port: 9090\nserver.servlet.context-path=/old\nserver.servlet.context-path=";
@@ -569,6 +616,29 @@ describe("server address", () => {
     expect(await findHost("/ws/api/src/main/java/a/A.java", "/ws", fs)).toBe("http://localhost:9100/api");
     delete files["/ws/api/src/main/resources/application-dev.yml"];
     expect(await findHost("/ws/api/src/main/java/a/A.java", "/ws", fs)).toBe("http://localhost:7000/api");
+  });
+
+  it.each(["dev+blue", "eu@west", "测试2"])(
+    "reads the Spring Boot profile %s for generated requests",
+    async (profile) => {
+      const base = "/ws/src/main/resources/application";
+      const files: Record<string, string> = {
+        [`${base}.properties`]: `server.port=7000\nspring.profiles.active=${profile}\n`,
+        [`${base}-${profile}.properties`]: "server.port=9333\nserver.servlet.context-path=/team",
+      };
+      const fs: SourceReader = { read: async (p) => files[p] ?? null };
+      expect(await findHost("/ws/src/main/java/a/A.java", "/ws", fs)).toBe("http://localhost:9333/team");
+    },
+  );
+
+  it("does not treat a Spring profile as a path", async () => {
+    const fs: SourceReader = {
+      read: async (p) => {
+        if (p.endsWith("/application.properties")) return "server.port=7000\nspring.profiles.active=dev/team";
+        return p.includes("dev/team") ? "server.port=9333" : null;
+      },
+    };
+    expect(await findHost("/ws/src/main/java/a/A.java", "/ws", fs)).toBe("http://localhost:7000");
   });
 
   it("uses configured default profiles only when no profile is active", async () => {

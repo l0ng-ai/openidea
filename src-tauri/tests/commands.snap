@@ -10,6 +10,7 @@ account_sign_in                              always             desktop      bin
 account_sign_out                             always             desktop      bindings async
 active_tasks                                 always             project_host bindings sync
 agent_accept_changes                         trusted            project_host bindings async
+agent_account                                trusted            project_host bindings async
 agent_answer_question                        trusted            project_host bindings async
 agent_archive                                always             project_host bindings sync
 agent_automation_delete                      trusted            project_host bindings async
@@ -651,6 +652,8 @@ lsp_open_typescript_file                     trusted_file       project_host bin
 lsp_prepare_rename                           trusted_file       project_host bindings async
 lsp_references                               trusted_file       project_host bindings async
 lsp_rename                                   trusted_file       project_host bindings async
+lsp_rename_baseline                          trusted_file       project_host bindings async
+lsp_rename_check                             trusted_file       project_host bindings async
 lsp_rename_policy                            trusted_file       project_host bindings async
 lsp_resend_diagnostics                       always             project_host bindings sync
 lsp_resolve_class_file                       trusted            project_host bindings async
@@ -895,6 +898,7 @@ profiler_gc_before_stop                      trusted            desktop      bin
 profiler_jfr_dump_before_stop                trusted            desktop      bindings async
 profiler_prepare                             trusted            desktop      bindings async
 project_current                              always             project_host bindings sync
+project_detect_icon                          always             project_host bindings async
 project_rename                               always             desktop      bindings sync
 project_roots                                always             project_host bindings spawn
 project_shared                               always             project_host bindings sync

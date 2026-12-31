@@ -815,6 +815,8 @@ pub struct TerminalSettings {
     pub app_title_as_tab_name: String,
     pub keep_ssh_tab_name: bool,
     pub audible_bell: bool,
+    /// Bell volume in percent. 50 preserves the original sound level.
+    pub bell_volume: u8,
     pub close_on_exit: bool,
     pub mouse_reporting: bool,
     pub copy_on_selection: bool,
@@ -860,6 +862,7 @@ impl Default for TerminalSettings {
             app_title_as_tab_name: "running".into(),
             keep_ssh_tab_name: false,
             audible_bell: true,
+            bell_volume: 50,
             close_on_exit: true,
             mouse_reporting: true,
             copy_on_selection: false,
@@ -1009,6 +1012,15 @@ mod tests {
         assert!(!old.use_project_sdks);
         let on: TerminalSettings = serde_json::from_str(r#"{"useProjectSdks":true}"#).unwrap();
         assert_eq!(serde_json::to_value(on).unwrap()["useProjectSdks"], true);
+    }
+
+    #[test]
+    fn terminal_bell_volume_defaults_for_old_settings_and_round_trips() {
+        let old: TerminalSettings = serde_json::from_str(r#"{"audibleBell":false}"#).unwrap();
+        assert!(!old.audible_bell);
+        assert_eq!(old.bell_volume, 50);
+        let muted: TerminalSettings = serde_json::from_str(r#"{"bellVolume":0}"#).unwrap();
+        assert_eq!(serde_json::to_value(muted).unwrap()["bellVolume"], 0);
     }
 
     #[test]

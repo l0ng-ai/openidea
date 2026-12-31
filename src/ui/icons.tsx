@@ -544,9 +544,12 @@ const ICONS = {
   "db-table-outline": "openidea/database/tableOutline",
   "db-view": "openidea/database/view",
   "db-column": "openidea/database/column",
+  "db-column-not-null": "openidea/database/columnNotNull",
   "db-columns": "openidea/database/columns",
   "db-column-key": "openidea/database/columnKey",
+  "db-column-key-not-null": "openidea/database/columnKeyNotNull",
   "db-column-fk": "openidea/database/columnForeignKey",
+  "db-column-fk-not-null": "openidea/database/columnForeignKeyNotNull",
   "db-key": "openidea/database/key",
   "db-foreign-key": "openidea/database/foreignKey",
   "db-index": "openidea/database/index",
@@ -904,12 +907,15 @@ export type IconName = BaseName | `symbol-${SymbolKind}`;
 export const ICON_NAMES = Object.keys(ICONS) as BaseName[];
 
 /**
- * Specific icon names that fall back to a more general one: they look the same by default, and a
- * theme that overrides only the general name still restyles both. Overriding the specific name wins.
+ * Specific icon names that fall back to a more general one: a theme that overrides only the general
+ * name still restyles both. Overriding the specific name wins.
  */
 const ICON_FALLBACKS = {
   "spring-config-yaml": "spring-config",
   "spring-config-properties": "spring-config",
+  "db-column-not-null": "db-column",
+  "db-column-key-not-null": "db-column-key",
+  "db-column-fk-not-null": "db-column-fk",
 } as const satisfies Partial<Record<BaseName, BaseName>>;
 
 function themedIcon(name: string): string | null | undefined {

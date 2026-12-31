@@ -148,6 +148,7 @@ pub fn mcp_set_focused_editor(
     focused: bool,
 ) -> ide_core::IdeResult<()> {
     host.project(window)?;
+    host.claude_ide.selection_changed(window, editor.as_ref());
     host.mcp_reports.set_focused_editor(window, editor, focused);
     Ok(())
 }

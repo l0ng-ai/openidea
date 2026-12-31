@@ -46,6 +46,7 @@ import { IntrospectionPicker } from "./IntrospectionPicker";
 import {
   FOLDER_LABELS,
   OBJECT_KINDS,
+  columnIcon,
   hasDdl,
   nodeSchema,
   nodeTarget,
@@ -1168,7 +1169,8 @@ export function DatabaseView() {
       case "trigger":
         return "db-trigger";
       case "column":
-        return n.column.primaryKey ? "db-column-key" : n.foreignKey ? "db-column-fk" : "db-column";
+        // MongoDB's fields are read off a sample of documents, so none is known to take no null.
+        return columnIcon({ ...n.column, foreignKey: n.foreignKey, nullable: isMongo(n.id) || n.column.nullable });
       case "key":
         return "db-key";
       case "foreignKey":

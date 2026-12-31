@@ -4,10 +4,11 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { Editor } from "@tiptap/react";
 import { _addEditor, _removeEditor, type TextEditorHandle } from "@/editor/api";
+import { useContextKeys } from "@/platform/context";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { imageUrl } from "../../previewImages";
-import { SELECTION_MATCH_HIGHLIGHT } from "../highlight";
+import { PREVIEW_FIND_CURRENT_HIGHLIGHT, PREVIEW_FIND_HIGHLIGHT, SELECTION_MATCH_HIGHLIGHT } from "../highlight";
 import { useLiveMarkdown } from "../live";
 import { renderMermaidSvg } from "../mermaid";
 import { PREVIEW_SOURCE_EDIT_DELAY } from "../previewTasks";
@@ -790,5 +791,62 @@ describe("untouched blocks in Live Preview", () => {
     expect(nowrapTexts()).not.toContain("datetime_with_full_utc_offset_nanoseconds");
     expect(breakableTexts()).toContain("datetime_with_full_utc_offset_nanoseconds");
     expect(view.state.doc.toString()).toContain("`datetime_with_full_utc_offset_nanoseconds`");
+  });
+
+  it("opens Find in Preview with Cmd+F, highlights and steps matches, preserves nested input Escape, and restores focus on close", async () => {
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      cb(0);
+      return 1;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+    useContextKeys.setState({ popupOpen: false });
+
+    const doc = [
+      "# Live preview find",
+      "",
+      "First needle in paragraph.",
+      "",
+      "```ts",
+      "const second = 'needle';",
+      "```",
+      "",
+      "Third needle at end.",
+      "",
+    ].join("\n");
+
+    const { rendered } = mountBackedEditor(doc);
+    const prose = rendered.container.querySelector<HTMLElement>("[contenteditable='true']")!;
+    prose.focus();
+    expect(useContextKeys.getState().markdownPreviewShortcutFocus).toBe(true);
+
+    // Cmd+F opens the Find bar and focuses the search input.
+    fireEvent.keyDown(prose, { key: "f", metaKey: true });
+    const field = screen.getByRole("textbox", { name: "Find in Preview" });
+    expect(field).toHaveFocus();
+
+    fireEvent.change(field, { target: { value: "needle" } });
+    expect(screen.getByText("1/3")).toBeInTheDocument();
+    expect(CSS.highlights.get(PREVIEW_FIND_CURRENT_HIGHLIGHT)?.size).toBe(1);
+    expect(CSS.highlights.get(PREVIEW_FIND_HIGHLIGHT)?.size).toBe(2);
+
+    // Enter steps to the next match.
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(screen.getByText("2/3")).toBeInTheDocument();
+
+    // Pressing Escape inside a nested input (code language) does not dismiss the Find bar.
+    const langInput = await screen.findByRole("textbox", { name: "Code language" });
+    langInput.focus();
+    fireEvent.keyDown(langInput, { key: "Escape" });
+    expect(screen.getByRole("textbox", { name: "Find in Preview" })).toBeInTheDocument();
+
+    // Pressing Escape in the Find bar closes it, clears highlights, and restores focus to the rich editor.
+    field.focus();
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "Find in Preview" })).toBeNull();
+    expect(CSS.highlights.has(PREVIEW_FIND_CURRENT_HIGHLIGHT)).toBe(false);
+    expect(CSS.highlights.has(PREVIEW_FIND_HIGHLIGHT)).toBe(false);
+    expect(prose).toHaveFocus();
+
+    useContextKeys.setState({}, true);
   });
 });
