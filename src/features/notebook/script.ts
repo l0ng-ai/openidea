@@ -10,14 +10,17 @@ const MARKER = /^#\s?%%(.*)$/;
 const COMMENTED_MAGIC = /^# %%[a-z!]/i;
 // Statements a plain `python` can't run: IPython magics, shell escapes and help, alone or assigned.
 const IPYTHON_LINE = /^\s*[%!?]/;
+// The same, but not the `%` operator at the start of a continuation line, as in `% """`.
+const MAGIC_LINE = /^\s*(?:[!?]|%[a-z_%])/i;
 const IPYTHON_VALUE = /^=\s*[%!]/;
 const TRAILING_HELP = /^\?\??\s*$/;
 const BLOCK = /^\s*(?:if|elif|else|for|while|with|try|except|finally|def|class|async|case)\b/;
 
+/** `text` as comments. A line that starts with `%%` gets a backslash, or it would read as a cell marker. */
 function commented(text: string): string {
   return text
     .split("\n")
-    .map((line) => (line ? `# ${line}` : "#"))
+    .map((line) => (line ? `# ${line.replace(/^\s*(?=\\*%%)/, "$&\\")}` : "#"))
     .join("\n");
 }
 
@@ -76,7 +79,7 @@ const indentOf = (line: string) => line.length - line.trimStart().length;
 
 function codeCell(source: string): string {
   // A cell magic (`%%bash`, `%%html`) makes the whole cell something other than Python.
-  if (source.trimStart().startsWith("%%")) return commented(source);
+  if (source.trimStart().startsWith("%%")) return commented(source.replace(/^\s*\n/, "")).replace("\\", "");
   const lines = source.split("\n");
   const base = indentOf(lines.find((line) => /^\s*[^\s#]/.test(line)) ?? "");
   const out: string[] = [];
@@ -84,13 +87,23 @@ function codeCell(source: string): string {
     const { end, ipython, header } = statementAt(lines, start);
     const text = lines.slice(start, end + 1).join("\n");
     const indent = header ? header + indentOf(text.slice(header)) : indentOf(text);
-    if (!ipython) out.push(text);
+    if (!ipython) out.push(escapeMarkers(lines.slice(start, end + 1)));
     // It may be all there is in an `if` or `try` block, which can't be left empty.
     else if (header || indent > base) out.push(`${text.slice(0, indent)}pass  ${commented(text.slice(indent))}`);
     else out.push(commented(text));
     start = end + 1;
   }
   return out.join("\n");
+}
+
+/** Python code with a backslash in each comment that would read as a cell marker. */
+function escapeMarkers(lines: string[]): string {
+  for (let at = 0; at < lines.length; at++) {
+    const end = stringEnd(lines, at);
+    lines[at] = lines[at]!.replace(/^#\s*(?=\\*%%)/, "$&\\");
+    at = end;
+  }
+  return lines.join("\n");
 }
 
 export function notebookToScript(cells: ScriptCell[]): string {
@@ -104,7 +117,7 @@ export function notebookToScript(cells: ScriptCell[]): string {
 }
 
 function uncommented(lines: string[]): string[] {
-  return lines.map((line) => line.replace(/^#( |$)/, ""));
+  return lines.map((line) => line.replace(/^# (\s*)\\(?=\\*%%)/, "$1").replace(/^#( |$)/, ""));
 }
 
 function trimBlank(lines: string[]): string {
@@ -175,7 +188,6 @@ function openQuote(line: string, quote: string): string {
 
 /** The last line of the string that code line `start` leaves open; `start` if none or it never closes. */
 function stringEnd(lines: string[], start: number): number {
-  if (IPYTHON_LINE.test(lines[start]!)) return start;
   let quote = "";
   for (let at = start; at < lines.length; at++) {
     quote = openQuote(lines[at]!, quote);
@@ -201,9 +213,9 @@ export function scriptToCells(text: string): ScriptCell[] {
     const marker = MARKER.exec(line);
     if (!marker) {
       // A marker inside a string is text, as in Jupytext.
-      const end = type === "code" ? stringEnd(all, i) : i;
-      while (i < end) lines.push(all[i++]!);
-      lines.push(all[end]!);
+      const end = type === "code" && !MAGIC_LINE.test(line) ? stringEnd(all, i) : i;
+      lines.push(type === "code" ? line.replace(/^(#\s*)\\(?=\\*%%)/, "$1") : line);
+      while (i < end) lines.push(all[++i]!);
       continue;
     }
     flush();

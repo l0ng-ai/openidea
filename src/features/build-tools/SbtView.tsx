@@ -1,8 +1,7 @@
 /** The sbt tool window: each build's projects with their tasks and the build's sbt run configurations. */
 import { useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
 import clsx from "clsx";
-import { create } from "zustand";
-import type { RunConfig, SbtBuild } from "@/platform/ipc";
+import type { RunConfig } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { editorService } from "@/workbench/contributions";
@@ -18,29 +17,12 @@ import {
   type TreeRowState,
 } from "@/ui";
 import { sbtChildren, sbtIcon, sbtLabel, sbtNodeConfig, sbtRoots, type SbtNode } from "./sbt";
+import { useSbtTree } from "./sbtTree";
 import { createRunConfig, runConfig, useBuild } from "./store";
 import { SyncOutput } from "./SyncOutput";
 import styles from "./BuildTools.module.css";
 
-export const useSbtTree = create<{ expanded: Set<string> | null }>(() => ({ expanded: null }));
-
 const isRunnable = (n: SbtNode) => n.kind === "task" || n.kind === "runConfig";
-
-/** Every expandable node's key (Expand All). */
-export function sbtExpandableKeys(builds: readonly SbtBuild[]): Set<string> {
-  const configs = useBuild.getState().configs;
-  const out = new Set<string>();
-  const walk = (nodes: readonly SbtNode[]) => {
-    for (const n of nodes) {
-      const kids = sbtChildren(n, configs);
-      if (!kids?.length) continue;
-      out.add(n.key);
-      walk(kids);
-    }
-  };
-  walk(sbtRoots(builds));
-  return out;
-}
 
 /** Memoised children lookup (node objects stay stable while the model is unchanged). */
 function childrenOf(configs: readonly RunConfig[]) {

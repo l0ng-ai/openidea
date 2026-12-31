@@ -630,3 +630,185 @@ test("opens a link with Mod+Click in Live Preview and keeps its URL", async ({ w
   await expect(link).toHaveAttribute("href", "docs/setup.md");
   expect(await text()).toBe(source);
 });
+
+test("drags table column borders to resize across Preview Only, Split, and Live Preview, survives pane resize, supports keyboard, and scopes list table scroll", async ({
+  workbench: page,
+}) => {
+  const sample = [
+    "# Engine Comparison",
+    "",
+    "| Dimension | Option A: Dedicated Engine | Option B: Native Cloud Tables |",
+    "| --- | --- | --- |",
+    "| **Query Latency** | **10–30 ms** dedicated (100% hot in worker RAM) | ~100–300 ms (and `< 10 ms` behind API cache) |",
+    "| **Co-location & Ops** | Runs 1 FE + 1 BE + 200 GiB PVC (isolated DB) | **Zero DB ops**; co-located with `ClusterState`, `EventTelemetry.PartitionUsageByDirectory` (tombstones!), and `MetricsStore.AccountSummaryV3` |",
+    "",
+    "- Table inside a list:",
+    "",
+    "  | Service | Endpoint | Notes |",
+    "  | --- | --- | --- |",
+    "  | API | `/v1/items` | Primary gateway |",
+    "",
+  ].join("\n");
+
+  await openSample(page, sample);
+
+  const measureCols = (rootSelector: string, index = 0) =>
+    page
+      .locator(rootSelector)
+      .locator("table")
+      .nth(index)
+      .evaluate((table: HTMLTableElement) => {
+        const cells = [...table.rows[0]!.cells];
+        return {
+          widths: cells.map((c) => Math.round(c.getBoundingClientRect().width)),
+          rights: cells.map((c) => c.getBoundingClientRect().right),
+          midY: table.getBoundingClientRect().top + table.getBoundingClientRect().height / 2,
+          resized: table.dataset.colResized ?? null,
+          balanced: table.hasAttribute("data-col-balanced"),
+          colgroupCount: table.querySelectorAll(":scope > colgroup > col").length,
+          scrollWrapperOwned: table.parentElement?.getAttribute("data-table-scroll") ?? null,
+        };
+      });
+
+  // 1) Preview Only: table starts auto-balanced; dragging divider between Option A (col 1) and Option B (col 2) rightward by 120px switches it cleanly to user-resized.
+  const previewSelector = '[role="document"][aria-label="Markdown preview"]';
+  const previewBtn = page.getByRole("button", { name: "Preview Only", exact: true });
+  await previewBtn.click();
+  await expect(previewBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".cm-content")).toBeHidden();
+  await expect(page.locator(previewSelector).locator("table")).toHaveCount(2);
+  await expect
+    .poll(async () => (await measureCols(previewSelector)).widths.reduce((a, b) => a + b, 0))
+    .toBeGreaterThan(800);
+
+  const initial = await measureCols(previewSelector);
+  expect(initial.balanced).toBe(true);
+  expect(initial.resized).toBeNull();
+
+  await page.mouse.move(initial.rights[1]!, initial.midY);
+  const previewHandle = page.locator("[data-table-col-handle]").first();
+  await expect(previewHandle).toHaveAttribute("data-active", "true");
+  await page.mouse.down();
+  await page.mouse.move(initial.rights[1]! + 120, initial.midY, { steps: 6 });
+  await page.mouse.up();
+
+  const afterPreviewDrag = await measureCols(previewSelector);
+  expect(afterPreviewDrag.resized).toBe("fill");
+  expect(afterPreviewDrag.balanced).toBe(false);
+  expect(afterPreviewDrag.colgroupCount).toBe(3);
+  expect(Math.abs(afterPreviewDrag.widths[0]! - initial.widths[0]!)).toBeLessThanOrEqual(3);
+  expect(afterPreviewDrag.widths[1]!).toBeGreaterThan(initial.widths[1]! + 100);
+  expect(afterPreviewDrag.widths[2]!).toBeLessThan(initial.widths[2]! - 100);
+
+  // 1b) Balance -> drag -> resize the pane: ResizeObserver re-runs auto-balancing, which must skip the resized table and keep its colgroup & ratios intact.
+  const draggedTotal = afterPreviewDrag.widths.reduce((a, b) => a + b, 0);
+  const draggedRatio1 = afterPreviewDrag.widths[1]! / draggedTotal;
+  const origViewport = page.viewportSize()!;
+  await page.setViewportSize({ width: origViewport.width - 220, height: origViewport.height });
+  await expect
+    .poll(async () => (await measureCols(previewSelector)).widths.reduce((a, b) => a + b, 0))
+    .toBeLessThan(draggedTotal - 120);
+  const afterPaneShrink = await measureCols(previewSelector);
+  expect(afterPaneShrink.resized).toBe("fill");
+  expect(afterPaneShrink.colgroupCount).toBe(3);
+  const shrinkTotal = afterPaneShrink.widths.reduce((a, b) => a + b, 0);
+  expect(Math.abs(afterPaneShrink.widths[1]! / shrinkTotal - draggedRatio1)).toBeLessThan(0.02);
+
+  await page.setViewportSize(origViewport);
+  await expect
+    .poll(async () => (await measureCols(previewSelector)).widths.reduce((a, b) => a + b, 0))
+    .toBeGreaterThan(draggedTotal - 20);
+  const afterPaneRestore = await measureCols(previewSelector);
+  expect(afterPaneRestore.resized).toBe("fill");
+  expect(afterPaneRestore.colgroupCount).toBe(3);
+  expect(Math.abs(afterPaneRestore.widths[1]! - afterPreviewDrag.widths[1]!)).toBeLessThanOrEqual(4);
+
+  // 2) Dragging a table inside a list wider than the pane wraps it in its own scroll block so the preview never scrolls sideways.
+  const listTableBefore = await measureCols(previewSelector, 1);
+  await page.mouse.move(listTableBefore.rights[2]!, listTableBefore.midY);
+  await page.mouse.down();
+  await page.mouse.move(listTableBefore.rights[2]! + 900, listTableBefore.midY, { steps: 6 });
+  await page.mouse.up();
+
+  const listTableAfter = await measureCols(previewSelector, 1);
+  expect(listTableAfter.resized).toBe("px");
+  expect(listTableAfter.scrollWrapperOwned).toBe("owned");
+  const previewOverflow = await page.locator(previewSelector).evaluate((root) => root.scrollWidth - root.clientWidth);
+  expect(previewOverflow).toBe(0);
+
+  // 3) Switching to Live Preview keeps the same custom proportions and leaves the `.md` source untouched.
+  const liveSelector = '[data-markdown-rich-editor] [role="textbox"][aria-label="Rich Markdown editor"]';
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+  await expect(page.locator(liveSelector).locator("table")).toHaveCount(2);
+
+  const inLive = await measureCols(liveSelector);
+  expect(inLive.resized).toBe("fill");
+  expect(Math.abs(inLive.widths[1]! - afterPreviewDrag.widths[1]!)).toBeLessThanOrEqual(4);
+  expect(Math.abs(inLive.widths[2]! - afterPreviewDrag.widths[2]!)).toBeLessThanOrEqual(4);
+
+  const docAfterResize = await page.evaluate(async () => {
+    const apiModule = "/src/editor/api.ts";
+    const { editorsFor } = await import(/* @vite-ignore */ apiModule);
+    return editorsFor("/dev/acme-api/README.md")[0]?.view.state.doc.toString() ?? "";
+  });
+  expect(docAfterResize).toBe(sample);
+
+  // 4) Pressing Escape mid-drag in Live Preview cancels and reverts widths.
+  await page.mouse.move(inLive.rights[1]!, inLive.midY);
+  await page.mouse.down();
+  await page.mouse.move(inLive.rights[1]! - 80, inLive.midY, { steps: 4 });
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+
+  const afterEscape = await measureCols(liveSelector);
+  expect(Math.abs(afterEscape.widths[1]! - inLive.widths[1]!)).toBeLessThanOrEqual(3);
+
+  // 4b) Editing a header in Live Preview keeps the widths.
+  await page.locator(liveSelector).locator("th").first().click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" X");
+  await expect(page.locator(liveSelector).locator("th").first()).toHaveText("Dimension X");
+  const afterHeaderEdit = await measureCols(liveSelector);
+  expect(afterHeaderEdit.resized).toBe("fill");
+  expect(Math.abs(afterHeaderEdit.widths[1]! - inLive.widths[1]!)).toBeLessThanOrEqual(3);
+
+  // 5) Dragging in Live Preview updates widths and syncs proportionally to Editor and Preview split.
+  await page.mouse.move(afterEscape.rights[1]!, afterEscape.midY);
+  await page.mouse.down();
+  await page.mouse.move(afterEscape.rights[1]! - 60, afterEscape.midY, { steps: 5 });
+  await page.mouse.up();
+
+  const afterLiveDrag = await measureCols(liveSelector);
+  expect(afterLiveDrag.widths[1]!).toBeLessThan(afterEscape.widths[1]! - 40);
+  const liveTotal = afterLiveDrag.widths.reduce((a, b) => a + b, 0);
+  const liveCol1Ratio = afterLiveDrag.widths[1]! / liveTotal;
+
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  await expect(page.locator(previewSelector).locator("table")).toHaveCount(2);
+  const inSplit = await measureCols(previewSelector);
+  expect(inSplit.resized).toBe("fill");
+  const splitTotal = inSplit.widths.reduce((a, b) => a + b, 0);
+  expect(Math.abs(inSplit.widths[1]! / splitTotal - liveCol1Ratio)).toBeLessThan(0.02);
+
+  // 6) Keyboard focus on the column handle resizes with ArrowRight and resets cleanly back to auto-balanced with Delete.
+  const splitHandle = page.locator("[data-table-col-handle]").first();
+  await expect(splitHandle).toHaveAttribute("tabindex", "0");
+  await splitHandle.focus();
+  await expect(splitHandle).toHaveAttribute("data-active", "true");
+  const beforeKey = await measureCols(previewSelector);
+  await page.keyboard.press("ArrowRight");
+  const afterKey = await measureCols(previewSelector);
+  expect(afterKey.widths[0]!).toBeGreaterThan(beforeKey.widths[0]! + 10);
+
+  // Down picks the next border; the tables take a single Tab stop.
+  await page.keyboard.press("ArrowDown");
+  await expect(splitHandle).toHaveAttribute("data-column-divider", "1");
+  await page.keyboard.press("Tab");
+  await expect(splitHandle).not.toBeFocused();
+  await splitHandle.focus();
+
+  await page.keyboard.press("Delete");
+  const afterKeyReset = await measureCols(previewSelector);
+  expect(afterKeyReset.resized).toBeNull();
+  expect(afterKeyReset.balanced).toBe(true);
+});

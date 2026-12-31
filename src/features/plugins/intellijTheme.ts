@@ -162,6 +162,7 @@ export const ICLS_ATTRIBUTES: Record<string, Array<[Part, string]>> = {
   ],
   DEFAULT_KEYWORD: [["FOREGROUND", "--syn-keyword"]],
   DEFAULT_STRING: [["FOREGROUND", "--syn-string"]],
+  YAML_SCALAR_VALUE: [["FOREGROUND", "--syn-yaml-value"]],
   DEFAULT_NUMBER: [["FOREGROUND", "--syn-number"]],
   DEFAULT_LINE_COMMENT: [["FOREGROUND", "--syn-comment"]],
   DEFAULT_DOC_COMMENT: [["FOREGROUND", "--syn-doc-comment"]],

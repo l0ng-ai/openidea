@@ -239,4 +239,25 @@ test("Agent Changes review supports diff navigation, scrollbar markers, tree con
   await configTreeItem.focus();
   await page.keyboard.press("F4");
   await expect(page.getByRole("tab", { name: "config.ts" })).toBeVisible();
+
+  await page.evaluate(() => {
+    window.__ipc.handlers.fs_diff_texts = () => [{ kind: "changes", changes: [] }];
+  });
+  // Keep in a file's header folds it and leads to the next file; a held Enter answers one (#11595).
+  await page.getByRole("tab", { name: /^Changes:/ }).click();
+  await tree.getByRole("treeitem", { name: /service\.ts/ }).click();
+  const file = (name: string) => changesSection.locator(`[data-combined-block$="/${name}"]`);
+  await file("service.ts").getByRole("button", { name: "Keep", exact: true }).focus();
+  // Pressed again while down, a key repeats.
+  for (let i = 0; i < 5; i++) await page.keyboard.down("Enter");
+  await expect(file("config.ts").getByRole("button", { name: "Keep", exact: true })).toBeFocused();
+  for (let i = 0; i < 5; i++) await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(tree.getByRole("img", { name: "Kept" })).toHaveCount(1);
+  await expect(file("service.ts")).toHaveAttribute("data-collapsed", "true");
+  // Selected in the tree, the kept file is shown again.
+  await tree.getByRole("treeitem", { name: /service\.ts/ }).click();
+  await expect(file("service.ts")).not.toHaveAttribute("data-collapsed");
+  await file("service.ts").getByRole("button", { name: "Undo Keep" }).click();
+  await expect(file("service.ts").getByRole("button", { name: "Keep", exact: true })).toBeFocused();
 });

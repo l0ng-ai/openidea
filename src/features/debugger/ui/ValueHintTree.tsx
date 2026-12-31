@@ -1,9 +1,11 @@
 /** The expanded value hint: an object under the mouse as a variables tree (as IDEA). */
 import { createRoot } from "react-dom/client";
 import type { DebugSessionId, Variable } from "@/platform/ipc";
+import { lazyComponent } from "@/ui";
 import type { WatchPlace } from "../inlineWatches";
-import { VariablesView } from "./VariablesView";
 import styles from "./VariablesView.module.css";
+
+const VariablesView = lazyComponent(() => import("./VariablesView").then((m) => m.VariablesView));
 
 export function mountValueTree(
   host: HTMLElement,

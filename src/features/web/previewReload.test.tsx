@@ -3,6 +3,7 @@ import { act, cleanup, render } from "@testing-library/react";
 
 type Handler = (e: unknown) => void;
 const handlers = new Map<string, Handler[]>();
+const loadBrowsers = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   onIdeEvent: (kind: string, h: Handler) => {
@@ -17,6 +18,7 @@ vi.mock("@/platform/ipc", async (original) => ({
 vi.mock("./browsers", async (original) => ({
   ...(await original<typeof import("./browsers")>()),
   webUrl: async () => "http://127.0.0.1/p/page.html",
+  loadBrowsers,
 }));
 
 const { WebEditor } = await import("./WebEditor");
@@ -58,6 +60,16 @@ describe("the built-in HTML preview", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("requests installed browsers when the editor mounts", () => {
+    loadBrowsers.mockClear();
+    render(
+      <WebEditor path="/p/page.html" tabId="t">
+        <div />
+      </WebEditor>,
+    );
+    expect(loadBrowsers).toHaveBeenCalledTimes(1);
   });
 
   it("shows the browser bar only while the browser popup setting is on", async () => {

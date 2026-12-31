@@ -26,6 +26,11 @@ struct Pending {
     answer: oneshot::Sender<Result<bool, String>>,
     value: oneshot::Sender<Option<String>>,
 }
+/// The user's decision on a [`McpUiRequest::ReviewEdit`] and the like.
+pub(super) enum Answer {
+    Allowed(Option<String>),
+    Denied,
+}
 impl State {
     /// `window` answers no more requests: the ones it shows for another window move on.
     fn stop_showing(&mut self, window: &str) {
@@ -83,11 +88,19 @@ impl Requests {
     }
 
     pub(super) async fn ask(&self, call: &Call, request: McpUiRequest) -> IdeResult<()> {
-        self.ask_inner(call, request).await.map(|_| ())
+        self.ask_value(call, request).await.map(|_| ())
+    }
+
+    /// Asks for a decision the user may take any time over.
+    pub(super) async fn review(&self, call: &Call, request: McpUiRequest) -> IdeResult<Answer> {
+        self.ask_inner(call, request, None).await
     }
 
     pub(super) async fn ask_value(&self, call: &Call, request: McpUiRequest) -> IdeResult<Option<String>> {
-        self.ask_inner(call, request).await
+        match self.ask_inner(call, request, Some(std::time::Duration::from_secs(180))).await? {
+            Answer::Allowed(value) => Ok(value),
+            Answer::Denied => Err(IdeError::invalid("MCP request denied by the user")),
+        }
     }
 
     /// The window to show a background project's request in: the most recently focused ready
@@ -107,7 +120,12 @@ impl Requests {
         }
     }
 
-    async fn ask_inner(&self, call: &Call, request: McpUiRequest) -> IdeResult<Option<String>> {
+    async fn ask_inner(
+        &self,
+        call: &Call,
+        request: McpUiRequest,
+        timeout: Option<std::time::Duration>,
+    ) -> IdeResult<Answer> {
         let id = super::tool::request_id().0;
         let (tx, mut rx) = oneshot::channel();
         let (value_tx, value_rx) = oneshot::channel();
@@ -155,7 +173,11 @@ impl Requests {
             Close { requests: self, call, id, shown_in, confirm_started: is_confirm.then(std::time::Instant::now) };
         call.host.window_sink(&close.shown_in).emit(IdeEvent::McpRequest { id, request: request.clone() });
         // One deadline however often the request moves.
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(180);
+        let deadline = timeout.map(|timeout| tokio::time::Instant::now() + timeout);
+        let timed_out = async || match deadline {
+            Some(deadline) => tokio::time::sleep_until(deadline).await,
+            None => std::future::pending().await,
+        };
         let result = loop {
             // An answer that arrives together with a move or a close still counts.
             tokio::select! {
@@ -164,7 +186,7 @@ impl Requests {
                 _ = call.cancel.cancelled() => return Err(IdeError::cancelled()),
                 // A project unloading after its window was forgotten must not reach another window.
                 _ = call.project.closed.cancelled() => return Err(IdeError::unavailable("MCP request denied: project closed")),
-                _ = tokio::time::sleep_until(deadline) => return Err(IdeError::unavailable("MCP request denied: confirmation timed out")),
+                _ = timed_out() => return Err(IdeError::unavailable("MCP request denied: confirmation timed out")),
                 _ = moved.notified() => {
                     if self.window_ready(&close.shown_in) {
                         // The window answers again after a reload, whose new page has not seen the
@@ -188,8 +210,8 @@ impl Requests {
             }
         };
         match result {
-            Ok(true) => Ok(value_rx.await.unwrap_or(None)),
-            Ok(false) => Err(IdeError::invalid("MCP request denied by the user")),
+            Ok(true) => Ok(Answer::Allowed(value_rx.await.unwrap_or(None))),
+            Ok(false) => Ok(Answer::Denied),
             Err(message) => Err(IdeError::unavailable(message)),
         }
     }

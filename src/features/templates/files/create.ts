@@ -5,11 +5,14 @@ import { notifyFileOperation } from "@/platform/fileOps";
 import { EditorSelection, Text } from "@codemirror/state";
 import { executeAction } from "@/platform/actions";
 import { call, commands, isErrorKind, isTauri, type FileEdit } from "@/platform/ipc";
+import { isArchivePath } from "@/platform/paths";
 import { basename, dirname, projectFolder, useProject } from "@/platform/project";
+import { isVirtualUri } from "@/platform/virtualDocs";
 import { currentRoots } from "@/platform/projectRoots";
 import {
   activeEditor,
   editorsFor,
+  isLibraryPath,
   offsetsToRange,
   whenAllSynced,
   whenSynced,
@@ -160,11 +163,14 @@ function packageRoots(): string[] {
     .map((r) => r.path);
 }
 
+/** `C:/` too: a walk up from a folder below it ends at the root it was given. */
+const trimSlash = (dir: string) => dir.replace(/\/+$/, "");
+
 /** The namespace from the nearest composer.json between `directory` and the project root (PSR-4). */
 async function composerNamespace(directory: string, root: string | null): Promise<string> {
   if (!isTauri()) return "";
-  let dir = directory.replace(/\/+$/, "");
-  const top = root?.replace(/\/+$/, "") ?? null;
+  let dir = trimSlash(directory);
+  const top = root === null ? null : trimSlash(root);
   for (;;) {
     let text: string | null = null;
     try {
@@ -175,7 +181,7 @@ async function composerNamespace(directory: string, root: string | null): Promis
     }
     if (text !== null) return inferPhpNamespace(directory.slice(dir.length), composerPsr4(text));
     if (!top || dir === top || !dir.startsWith(`${top}/`)) return "";
-    dir = dirname(dir);
+    dir = trimSlash(dirname(dir));
   }
 }
 
@@ -183,9 +189,9 @@ async function composerNamespace(directory: string, root: string | null): Promis
 async function csharpNamespace(directory: string, root: string | null): Promise<{ name: string; fileScoped: boolean }> {
   const none = { name: "", fileScoped: true };
   if (!isTauri()) return none;
-  const start = directory.replace(/\/+$/, "");
-  const top = root?.replace(/\/+$/, "") ?? null;
-  for (let dir = start; ; dir = dirname(dir)) {
+  const start = trimSlash(directory);
+  const top = root === null ? null : trimSlash(root);
+  for (let dir = start; ; dir = trimSlash(dirname(dir))) {
     // oxlint-disable-next-line no-await-in-loop -- nearest .csproj wins; ancestors are listed in order and stop at the first
     const csproj = await call(commands.fsReadDir(dir)).then(
       (entries) => entries.find((e) => e.kind === "file" && /\.csproj$/i.test(e.name)),
@@ -243,7 +249,8 @@ function waitForEditor(path: string, timeoutMs = 4000): Promise<TextEditorHandle
 /** Default target directory: the active file's folder, else the project root. */
 export function defaultDirectory(): string | null {
   const path = maybeEditorService()?.activePath();
-  return path ? dirname(path) : (useProject.getState().project?.root ?? null);
+  if (path && !isVirtualUri(path) && !isLibraryPath(path) && !isArchivePath(path)) return dirname(path);
+  return useProject.getState().project?.root ?? null;
 }
 
 /** Whether a non-text editor opens `path`; the probe's acquisitions are released. */

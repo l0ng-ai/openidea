@@ -99,6 +99,26 @@ describe("installLongPressContextMenu", () => {
     expect(menus).toHaveLength(0);
   });
 
+  it("leaves marked text to native selection, including Android's context menu, but keeps link menus", () => {
+    el.dataset.nativeSelection = "";
+    el.innerHTML = '<p>Text</p><a href="#"><b>Link</b></a>';
+    const text = el.querySelector("p")!;
+    text.dispatchEvent(pointer("pointerdown", 20, 30));
+    vi.advanceTimersByTime(LONG_PRESS_MS);
+    expect(menus).toHaveLength(0);
+    const native = pointer("contextmenu", 20, 30);
+    text.dispatchEvent(native);
+    expect(native.defaultPrevented).toBe(false);
+    expect(menus).toHaveLength(0);
+    release();
+
+    text.dispatchEvent(pointer("contextmenu", 20, 30, { pointerType: "mouse" }));
+    expect(menus).toHaveLength(1);
+    el.querySelector("b")!.dispatchEvent(pointer("pointerdown", 20, 30));
+    vi.advanceTimersByTime(LONG_PRESS_MS);
+    expect(menus).toHaveLength(2);
+  });
+
   it("drops its own menu when the engine fires one first (Android)", () => {
     el.dispatchEvent(pointer("pointerdown", 20, 30));
     vi.advanceTimersByTime(300);

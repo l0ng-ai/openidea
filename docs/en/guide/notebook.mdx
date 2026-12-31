@@ -68,7 +68,15 @@ Right-click a cell, or use Find Action, to divide or join cells:
 - **Split Cell** divides the cell at the caret. The text before the caret moves to a new cell above; the outputs stay with the text after it. Both cells keep the metadata and attachments.
 - **Merge Cell Above** and **Merge Cell Below** join the selected cell with its neighbour of the same type, with a blank line between the two texts. A merged code cell has no outputs until you run it.
 
-Undo reverts a split or a merge in one step. The commands have no shortcut by default; assign one in **Settings › Keymap**.
+The same menu copies whole cells, within a notebook or to another one:
+
+- **Copy Cell** and **Cut Cell** put the selected cell on the clipboard. Its text can be pasted anywhere.
+- **Paste Cell Below** adds the cell under the selected one, with its type, outputs, metadata and attachments. If you have copied other text since, or copied the cell in another project window, that text becomes a new code cell.
+- **Duplicate Cell Below** does the same with the selected cell and leaves the clipboard alone.
+
+With a cell selected but not being edited, `⌘C`, `⌘X` and `⌘V` (`Ctrl+C`, `Ctrl+X` and `Ctrl+V` on Windows/Linux) do this too. Click a cell outside its text to select it. If text in the cell's output is selected, `⌘C` copies that text.
+
+Undo reverts each of these commands in one step. They have no shortcut in the keymap by default; assign one in **Settings › Keymap**.
 
 Use **Add Code Cell** and **Add Markdown Cell** at the end of the notebook to append cells.
 
@@ -92,6 +100,7 @@ This needs a language server that supports notebooks: **basedpyright** (the defa
 | Run Above Cells           | None by default                                               |
 | Run Cell and Below        | None by default                                               |
 | Edit the selected cell    | `Enter`                                                       |
+| Copy, cut, paste a cell   | `⌘C`, `⌘X`, `⌘V` / `Ctrl+C`, `Ctrl+X`, `Ctrl+V`               |
 | Save                      | `⌘S` / `Ctrl+S`                                               |
 | Undo                      | `⌘Z` / `Ctrl+Z`                                               |
 | Redo                      | `⌘⇧Z` / `Ctrl+Shift+Z` or `Ctrl+Y`                            |
@@ -132,6 +141,7 @@ The script uses `# %%` cell markers, the format VS Code and Jupytext read:
 
 - Code cells are copied as they are. IPython magics, shell lines and help requests (`%matplotlib inline`, `!pip list`, `files = !ls`, `df?`) are commented out, and so is a whole cell that starts with a cell magic such as `%%bash`, so the script runs with plain `python`.
 - Markdown cells become `# %% [markdown]` followed by commented lines; raw cells become `# %% [raw]`.
+- A commented line that starts with `%%`, such as a Mermaid comment or `# %%time` in a code cell, gets a backslash (`# \%% note`) so that it does not start a cell. Converting back removes it.
 - Outputs are not written to the script.
 
 **Convert to Jupyter Notebook** on a `.py` file does the reverse: it writes `<name>.ipynb` with a Python 3 kernel and opens it. Each `# %%` (or `#%%`) line outside a string starts a cell, `[markdown]` and `[raw]` cells lose their `# ` prefix or the triple quotes (`"""` or `'''`) around their whole text, and a file without markers becomes a single code cell. Lines commented out on export stay comments.
@@ -158,4 +168,4 @@ A breakpoint goes to the cell's current code. In a cell edited since it last ran
 
 - Local kernels are Python only. A Jupyter server's other kernels can run cells, but code intelligence is for Python.
 - Interactive widgets (ipywidgets) and JavaScript outputs do not run.
-- Undo, redo, Split Cell and Merge Cell are not available while cells are running.
+- Undo, redo and the commands that add, remove, split or merge cells are not available while cells are running. Copy Cell is.

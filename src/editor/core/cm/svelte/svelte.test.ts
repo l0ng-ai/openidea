@@ -258,6 +258,12 @@ describe("Svelte components", () => {
     expect(tokens(`<style lang="${lang}">a { // note\n}</style>`)).toContain("// note:comment");
   });
 
+  it.each(["postcss", "PostCSS"])("parses %s style blocks as CSS", (lang) => {
+    const tree = parse(`<style lang="${lang}">.example { display: flex; color: red; }</style>`).toString();
+    expect(tree).toContain("StyleSheet");
+    expect(tree).toContain("Declaration");
+  });
+
   it.each(["Link", "Input", "Col", "Textarea", "Script", "Style", "Li", "P", "my.stuff"])(
     "reads <%s> as a component, not as the HTML element",
     (name) => {

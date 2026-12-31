@@ -84,6 +84,7 @@ describe("build tools feature", () => {
       "maven.analyzeDependencies",
       "maven.executeGoal",
       "maven.generateSources",
+      "maven.generateWrapper",
       "maven.importExternal",
       "maven.openSettingsXml",
       "maven.reload",

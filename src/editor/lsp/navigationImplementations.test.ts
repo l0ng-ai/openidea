@@ -21,9 +21,12 @@ vi.mock("@/editor/navigation/inheritanceGraph", async (orig) => {
   };
 });
 
-const { lspGotoImplementation, docOutline, fsReadText } = vi.hoisted(() => ({
+const { lspGotoImplementation, docOutline, docPythonOutlineAt, docOpen, docClose, fsReadText } = vi.hoisted(() => ({
   lspGotoImplementation: vi.fn<typeof commands.lspGotoImplementation>(),
   docOutline: vi.fn<typeof commands.docOutline>(),
+  docPythonOutlineAt: vi.fn<typeof commands.docPythonOutlineAt>(),
+  docOpen: vi.fn<typeof commands.docOpen>(),
+  docClose: vi.fn<typeof commands.docClose>(),
   fsReadText: vi.fn<typeof commands.fsReadText>(async () => ({
     status: "error",
     error: { kind: "notFound", message: "not found" },
@@ -34,7 +37,15 @@ vi.mock("@/platform/ipc", async (orig) => {
   return {
     ...real,
     isTauri: () => true,
-    commands: { ...real.commands, lspGotoImplementation, docOutline, fsReadText },
+    commands: {
+      ...real.commands,
+      lspGotoImplementation,
+      docOutline,
+      docPythonOutlineAt,
+      docOpen,
+      docClose,
+      fsReadText,
+    },
   };
 });
 vi.mock("@tauri-apps/api/core", async (orig) => ({
@@ -79,10 +90,31 @@ const OUTLINE: OutlineItem[] = [
   },
 ];
 
+const ONLINE_OUTLINE: OutlineItem[] = [
+  {
+    name: "OnlineOrder",
+    detail: null,
+    kind: "class",
+    range: { start: { line: 0, col: 0 }, end: { line: 2, col: 8 } },
+    selection_range: range(0, 6),
+    children: [
+      {
+        name: "save",
+        detail: null,
+        kind: "method",
+        range: { start: { line: 1, col: 4 }, end: { line: 2, col: 8 } },
+        selection_range: range(1, 8),
+        children: [],
+      },
+    ],
+  },
+];
+
 let view: EditorView;
 beforeEach(() => {
   vi.clearAllMocks();
   docOutline.mockResolvedValue({ status: "ok", data: OUTLINE });
+  docPythonOutlineAt.mockResolvedValue({ status: "ok", data: ONLINE_OUTLINE });
   lspGotoImplementation.mockResolvedValue({ status: "ok", data: [] });
   view = new EditorView({
     state: EditorState.create({
@@ -124,5 +156,16 @@ describe("Go to Implementation on Python", () => {
     });
     await gotoTargets(view, "implementation");
     expect(openFile).toHaveBeenCalledWith("/p/online.py", { selection: { line: 0, col: 6 }, focus: true });
+  });
+
+  it("reads a descendant outline by path instead of opening its file", async () => {
+    view.dispatch({ selection: { anchor: view.state.doc.line(2).from + 8 } });
+    await gotoTargets(view, "implementation");
+    expect(openFile).toHaveBeenCalledWith("/p/online.py", { selection: { line: 1, col: 8 }, focus: true });
+    expect(docPythonOutlineAt).toHaveBeenCalledWith("/p/online.py");
+    expect(docOpen).not.toHaveBeenCalled();
+    expect(docClose).not.toHaveBeenCalled();
+    expect(docOutline).toHaveBeenCalledTimes(1);
+    expect(docOutline).toHaveBeenCalledWith(1);
   });
 });

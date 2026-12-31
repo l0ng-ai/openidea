@@ -66,13 +66,18 @@ import {
   completionSymbolKind,
   identifierEnd,
   toCmCompletion,
+  followsServerTriggers,
   triggerCharacter,
   typeColumnText,
   withoutDuplicates,
 } from "./completionItems";
 import { applySnippet } from "@/editor/core/cm/linkedSnippet";
 import { lspSnippetToCm, lspSnippetToPlainWithCaret, snippetVariables } from "./snippet";
-import { buildFStringVirtualRequest, pythonFStringOccurrence, type FStringVirtualRequest } from "./fstringCompletion";
+import {
+  buildFStringVirtualRequestFromDoc,
+  pythonFStringOccurrenceInState,
+  type FStringVirtualRequest,
+} from "./fstringCompletion";
 import { docOf, isUnavailable, lspDoc, lspRequest, reportLspError } from "./lsp";
 import { offsetToPos, posToOffset, textEditsToChanges } from "./positions";
 import { isEmptyMarkup, renderCode, renderMarkup } from "./markdown";
@@ -425,7 +430,8 @@ export function applyLspCompletion(
   }
 
   const extra = textEditsToChanges(req.text, item.additionalEdits)
-    .map((c) => ({ from: mapOld(c.from), to: mapOld(c.to), insert: c.insert }))
+    // A replaced range ending at the caret (a postfix template removes `expr.`) stays before what was typed since.
+    .map((c) => ({ from: mapOld(c.from), to: mapOld(c.to, c.to > c.from ? -1 : 1), insert: c.insert }))
     .filter((c) => c.to <= start || c.from >= end);
 
   const fstringChanges: { from: number; to: number; insert: string }[] = [];
@@ -502,7 +508,7 @@ export function applyLspCompletion(
   } else {
     const parens =
       reference === undefined && editorPrefs().completion.insertParentheses
-        ? callParens(item, state.doc.lineAt(start), start, end)
+        ? callParens(item, req.languageId, state.doc.lineAt(start), start, end)
         : null;
     insertedParens = parens;
     let insert = insertText + (parens ? "()" : "");
@@ -591,7 +597,7 @@ function applyAtCarets(
     const insertText = completionInsertText(item, languageId, state.doc, site.from, site.to);
     if (item.isSnippet) return lspSnippetToPlainWithCaret(insertText, snippetVariables(path));
     const parens = editorPrefs().completion.insertParentheses
-      ? callParens(item, state.doc.lineAt(site.from), site.from, site.to)
+      ? callParens(item, languageId, state.doc.lineAt(site.from), site.from, site.to)
       : null;
     const text = insertText + (parens ? "()" : "");
     return { text, caret: text.length - (parens === "inside" ? 1 : 0) };
@@ -667,6 +673,21 @@ function detailParams(detail: string, named: boolean): string | null {
   return close >= 0 && /^\s*=>/.test(text.slice(close + 1)) ? text.slice(open + 1, close) : null;
 }
 
+/** Languages that write a call as `f x`, or `\f{x}` in LaTeX. The .NET methods F# and PowerShell call take parentheses. */
+const CALLS_WITHOUT_PARENS = new Set([
+  "clojure",
+  "fish",
+  "fsharp",
+  "fsharp.signature",
+  "haskell",
+  "latex",
+  "nix",
+  "ocaml",
+  "ocaml.interface",
+  "powershell",
+  "shellscript",
+]);
+
 /**
  * Code Completion › Insert parentheses automatically: `()` after a function or
  * method name inserted as plain text (snippets bring their own), with the
@@ -677,10 +698,12 @@ function detailParams(detail: string, named: boolean): string | null {
  */
 export function callParens(
   item: Pick<CompletionItem, "kind" | "insertText" | "isSnippet" | "labelDetail" | "detail">,
+  language: string | undefined,
   line: { from: number; text: string },
   start: number,
   end: number,
 ): "inside" | "after" | null {
+  if (item.kind !== "method" && CALLS_WITHOUT_PARENS.has(language ?? "")) return null;
   // An empty text is inserted by the item's server command (kotlin-lsp), parentheses included.
   if (item.isSnippet || !item.kind || !item.insertText || /[(<[{]/.test(item.insertText)) return null;
   const callable = CALLABLE.has(item.kind);
@@ -1067,22 +1090,41 @@ function dropRemainder(view: EditorView, remainder: Remainder) {
 const earlyResults = new WeakSet<CompletionResult>();
 /** Incomplete results the server gave for less of the word than is typed by now. */
 const outdatedResults = new WeakSet<CompletionResult>();
+/** Trigger characters the document's servers declare, read once per document context. */
+const triggerCache = new WeakMap<object, Promise<Set<string>>>();
+
+function languageServerTriggers(doc: object & { doc: number }): Promise<Set<string>> {
+  let pending = triggerCache.get(doc);
+  if (!pending) {
+    pending = lspRequest(() => commands.lspCompletionTriggers(doc.doc)).then(
+      (items) => new Set(Array.isArray(items) ? items : []),
+      () => {
+        triggerCache.delete(doc);
+        return new Set<string>();
+      },
+    );
+    triggerCache.set(doc, pending);
+  }
+  return pending;
+}
 
 async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionResult | null> {
   const doc = ctx.state.facet(lspDoc);
   if (!doc || doc.readOnly) return null;
   const word = ctx.matchBefore(WORD_BEFORE);
-  const trigger = triggerCharacter(ctx.state.sliceDoc(Math.max(0, ctx.pos - 128), ctx.pos), doc.language);
+  const beforeText = ctx.state.sliceDoc(Math.max(0, ctx.pos - 128), ctx.pos);
   // Python completes a name typed after `{` in an ordinary string as if the literal were an f-string;
   // accepting converts it. A bare `{` doesn't open the list: most braces in strings are JSON or text.
   const line = ctx.state.doc.lineAt(ctx.pos);
   const before = line.text.slice(0, ctx.pos - line.from);
+  let trigger = triggerCharacter(beforeText, doc.language);
+  if (!trigger && !word && !ctx.explicit && /\S$/.test(before) && followsServerTriggers(doc.language))
+    trigger = triggerCharacter(beforeText, doc.language, [...(await languageServerTriggers(doc))]);
   const fstringEligible =
     doc.language?.toLowerCase() === "python" &&
     before.includes("{") &&
     (ctx.explicit || (!!word && !/^\d/.test(word.text)) || trigger === ".");
-  const docText = fstringEligible ? ctx.state.doc.toString() : "";
-  const occurrence = fstringEligible ? pythonFStringOccurrence(docText, ctx.pos) : null;
+  const occurrence = fstringEligible ? pythonFStringOccurrenceInState(ctx.state, ctx.pos) : null;
   if (!occurrence && !ctx.explicit && !word && !trigger) return null;
   if (!occurrence && !ctx.explicit && word && !trigger && /^\d/.test(word.text)) return null;
   const smart = ctx.state.field(smartLookup, false) ?? false;
@@ -1108,7 +1150,7 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     if (occurrence) {
       // The virtual document carries the `f` prefix and closing `}` the real one lacks; the
       // snapshot request sends it to the server without touching the open document.
-      fstringRequest = buildFStringVirtualRequest(docText, occurrence);
+      fstringRequest = buildFStringVirtualRequestFromDoc(ctx.state.doc, occurrence);
       const request = fstringRequest;
       const items = await lspRequest(
         () => commands.lspSnapshotCompletion(doc.path, request.text, request.pos, id),
@@ -1193,7 +1235,7 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     const smartResult = await smartItems(list.items, expected, (item) => resolveItem(doc.doc, item), {
       typed,
       member: ctx.state.sliceDoc(from - 1, from) === ".",
-      mentioned: mentionedNames(ctx.state.doc.toString()),
+      mentioned: () => mentionedNames(ctx.state.doc.toString()),
       bases: (name) => bases.get(name) ?? [],
       aborted: () => ctx.aborted,
     });

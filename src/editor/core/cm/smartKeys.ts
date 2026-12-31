@@ -132,7 +132,9 @@ function blankLineIndent(state: EditorState, line: Line): number {
 }
 
 /** Vim's Normal and Visual modes: keys there only move the caret. */
-const VIM_COMMAND_MODE = ["normal", "visual"].map((mode) => `[data-openidea-vim][data-vim-mode="${mode}"]`).join();
+export const VIM_COMMAND_MODE = ["normal", "visual"]
+  .map((mode) => `[data-openidea-vim][data-vim-mode="${mode}"]`)
+  .join();
 
 /** Indents each caret's blank line up to its proper indent; false when none is short of it. */
 const indentBlankLines: Command = (view) => {
@@ -1145,6 +1147,46 @@ export function templateBrace(language: string): Extension {
     view.dispatch({ changes: { from, insert: "{}" }, selection: { anchor: from + 1 }, userEvent: "input.type" });
     return true;
   });
+}
+
+/** The document's language when `{` pairs in its format strings. */
+const placeholderLanguage = Facet.define<string, string>({ combine: (values) => values[0] ?? "" });
+
+/** Whether the string open at `pos` takes `{placeholders}`: an f-string, a C# `$"…"`, a string in a Rust macro. */
+function takesPlaceholders(state: EditorState, pos: number, language: string): boolean {
+  if (language === "csharp") return csharpStringAt(state.doc.toString(), pos)?.open.includes("$") ?? false;
+  const holder = language === "rust" ? "MacroInvocation" : language === "python" ? "FormatString" : null;
+  if (!holder || literalAt(state, pos - 1)?.kind !== "string" || !insideQuotes(state, pos)) return false;
+  for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(pos, -1); n; n = n.parent)
+    if (n.name === holder) return true;
+  return false;
+}
+
+/**
+ * Whether `{` typed at `pos` pairs although a quote follows, which keeps `closeBrackets()` from
+ * pairing it: in an empty format string, or at the end of one.
+ */
+export function pairsPlaceholder(state: EditorState, pos: number): boolean {
+  return /["']/.test(state.sliceDoc(pos, pos + 1)) && takesPlaceholders(state, pos, state.facet(placeholderLanguage));
+}
+
+export function placeholderBrace(language: string): Extension {
+  return [
+    placeholderLanguage.of(language),
+    EditorView.inputHandler.of((view, _from, _to, text) => {
+      const { state } = view;
+      if (text !== "{" || state.readOnly) return false;
+      if (!state.selection.ranges.every((r) => r.empty && pairsPlaceholder(state, r.head))) return false;
+      view.dispatch(
+        state.changeByRange((r) => ({
+          changes: { from: r.head, insert: "{}" },
+          range: EditorSelection.cursor(r.head + 1),
+        })),
+        { userEvent: "input.type", scrollIntoView: true },
+      );
+      return true;
+    }),
+  ];
 }
 
 /**

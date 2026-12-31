@@ -6,8 +6,8 @@ import { useRemoteProgress } from "@/platform/remote";
 import { ConnectDialog, ConnectHost } from "./ConnectDialog";
 import { closeConnectDialog, openConnectDialog, useConnectDialog } from "./model";
 
-const { list, distros, globalSettings, openRemote, executeAction, readDir, pickFolder, wslResolve } = vi.hoisted(
-  () => ({
+const { list, distros, globalSettings, openRemote, executeAction, readDir, pickFolder, wslResolve, setSetting } =
+  vi.hoisted(() => ({
     list: vi.fn(),
     distros: vi.fn(),
     globalSettings: vi.fn(),
@@ -16,8 +16,8 @@ const { list, distros, globalSettings, openRemote, executeAction, readDir, pickF
     readDir: vi.fn(),
     pickFolder: vi.fn(),
     wslResolve: vi.fn(),
-  }),
-);
+    setSetting: vi.fn(),
+  }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -29,9 +29,15 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       wslDistros: distros,
       wslResolve,
       settingsGetGlobal: globalSettings,
+      settingsSet: setSetting,
       fsReadDir: readDir,
     },
   };
+});
+const loadHosts = vi.hoisted(() => vi.fn());
+vi.mock("@/platform/sshConfigHosts", async (original) => {
+  const real = await original<typeof import("@/platform/sshConfigHosts")>();
+  return { ...real, loadSshConfigHosts: loadHosts };
 });
 vi.mock("@/workbench/projectWindow", () => ({ openRemoteProject: openRemote }));
 vi.mock("@/platform/dialog", () => ({ open: pickFolder }));
@@ -64,10 +70,40 @@ beforeEach(() => {
     },
   } as Settings);
   useRemoteProgress.setState({ progress: null, location: null });
+  loadHosts.mockResolvedValue([]);
+  setSetting.mockResolvedValue({ status: "ok", data: { ssh: { configs: [] } } as unknown as Settings });
   openConnectDialog();
 });
 
 afterEach(() => closeConnectDialog());
+
+it("lists local ~/.ssh/config aliases and imports the chosen one when connecting", async () => {
+  loadHosts.mockResolvedValue([
+    {
+      alias: "devbox",
+      hostname: "10.0.0.5",
+      user: "dev",
+      port: 2222,
+      identityFile: "~/.ssh/id_ed25519",
+      proxyJump: "",
+    },
+  ]);
+  globalSettings.mockResolvedValue({ ssh: { configs: [] } } as Settings);
+  openRemote.mockResolvedValue(true);
+  render(<ConnectHost />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Open" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "SSH configuration" }));
+  expect(screen.getByRole("option", { name: /devbox/ })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("option", { name: /devbox/ }));
+  expect(screen.getByRole("button", { name: "Browse" })).toBeDisabled();
+  expect(setSetting).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  await waitFor(() => expect(setSetting).toHaveBeenCalledTimes(1));
+  expect(setSetting).toHaveBeenCalledWith("global", "ssh.configs", expect.stringContaining("devbox"));
+  const saved = JSON.parse(setSetting.mock.calls[0]![2] as string) as Array<Record<string, unknown>>;
+  expect(saved[0]).toMatchObject({ host: "devbox", auth: "openSsh", user: "", port: null, keyFile: "" });
+  await waitFor(() => expect(openRemote).toHaveBeenCalledWith({ kind: "ssh", config: expect.any(String) }, "~"));
+});
 
 it("browses the selected SSH host, navigates folders and opens one without a current project", async () => {
   let finish!: (result: { status: "ok"; data: RemoteEntry[] }) => void;

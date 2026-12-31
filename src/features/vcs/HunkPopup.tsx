@@ -401,7 +401,15 @@ function HunkPopupView({ state }: { state: PopupState }) {
       style={{ "--hunk-popup-width": `${state.width}px` } as CSSProperties}
       unstyled
     >
-      <div className={styles.toolbar} role="toolbar" aria-label={tx("Change actions")}>
+      <div
+        className={styles.toolbar}
+        role="toolbar"
+        aria-label={tx("Change actions")}
+        onKeyDown={(e) => {
+          // Enter still held from Find Action must not press the focused Rollback.
+          if (e.repeat && e.key === "Enter") e.preventDefault();
+        }}
+      >
         <IconButton
           icon="arrow-up"
           title="Previous Change"

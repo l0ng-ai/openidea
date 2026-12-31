@@ -63,9 +63,9 @@ impl SessionFolder {
 }
 
 /// The folders of [`SessionScope::Repository`]: every worktree `git worktree list` names for each of
-/// `repos`, and `project_root` as the project spells it (it may be a link, or in no repository).
+/// `repos`, and each of `projects` as it is spelled there (it may be a link, or in no repository).
 /// Fails when Git can't list the worktrees of any of them.
-pub(crate) fn repository_folders(project_root: &Path, repos: &[Arc<Repo>]) -> IdeResult<Vec<SessionFolder>> {
+pub(crate) fn repository_folders(projects: &[PathBuf], repos: &[Arc<Repo>]) -> IdeResult<Vec<SessionFolder>> {
     let mut folders: Vec<SessionFolder> = Vec::new();
     let mut failed = None;
     for repo in repos {
@@ -84,9 +84,11 @@ pub(crate) fn repository_folders(project_root: &Path, repos: &[Arc<Repo>]) -> Id
     if let Some(e) = failed.filter(|_| folders.is_empty()) {
         return Err(e);
     }
-    let canonical = ide_core::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
-    let worktree = SessionFolder::of(&canonical, &folders).and_then(|f| f.worktree.clone());
-    folders.push(SessionFolder { path: project_root.to_path_buf(), worktree });
+    for project in projects {
+        let canonical = ide_core::canonicalize(project).unwrap_or_else(|_| project.clone());
+        let worktree = SessionFolder::of(&canonical, &folders).and_then(|f| f.worktree.clone());
+        folders.push(SessionFolder { path: project.clone(), worktree });
+    }
     Ok(folders)
 }
 

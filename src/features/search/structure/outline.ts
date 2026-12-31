@@ -1,5 +1,5 @@
 import type { OutlineItem, Pos, Visibility } from "@/platform/ipc";
-import { matchText } from "../common/rank";
+import { createTextMatcher } from "../common/rank";
 import { typeKey, type InheritedMember } from "./inherited";
 
 export interface OutlineNode {
@@ -217,6 +217,16 @@ export function filterOutline(
   caretPath: readonly string[] = [],
 ): OutlineFilter {
   const q = query.trim();
+  if (!q) {
+    return {
+      nodes: nodes as OutlineNode[],
+      matches: new Map<string, number[]>(),
+      order: [],
+      best: null,
+      preferred: null,
+    };
+  }
+  const match = createTextMatcher(q, { wordAligned: true });
   const matches = new Map<string, number[]>();
   const order: string[] = [];
   let best: string | null = null;
@@ -230,7 +240,7 @@ export function filterOutline(
     const out: OutlineNode[] = [];
     for (const node of list) {
       const parent = ancestors[ancestors.length - 1] ?? null;
-      const hit = q ? matchText(node.item.name, q, { wordAligned: true }) : null;
+      const hit = match(node.item.name);
       if (hit) {
         matches.set(node.key, hit.indices);
         order.push(node.key);
@@ -254,13 +264,13 @@ export function filterOutline(
         }
       }
       const children = walk(node.children, [...ancestors, node.key]);
-      if (!q || !narrow || hit || children.length) out.push(narrow ? { ...node, children } : node);
+      if (!narrow || hit || children.length) out.push(narrow ? { ...node, children } : node);
     }
     return out;
   };
   const filtered = walk(nodes);
   const preferred = tierBest.find((key) => key !== null) ?? best;
-  return { nodes: q && narrow ? filtered : (nodes as OutlineNode[]), matches, order, best, preferred };
+  return { nodes: narrow ? filtered : (nodes as OutlineNode[]), matches, order, best, preferred };
 }
 
 /** Parent key of every node (`null` for top-level ones). */

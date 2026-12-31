@@ -67,6 +67,9 @@ fn the_plugins_configuration_completes_only_the_argument_under_the_caret() {
     assert_eq!(complete(text, 13), [("docs:serve".into(), "docs:serve".into(), 12, 13)]);
     assert!(complete(text, 18).is_empty(), "after `--` the arguments are the task's");
     assert!(complete(text, 3).is_empty(), "an option is not a task");
+    // A text over the limit is left out: cut short, it would lose the end of what it replaces.
+    let long: Vec<_> = complete("long", 4).into_iter().map(|(label, insert, ..)| (label, insert.len())).collect();
+    assert_eq!(long, [("4096".to_owned(), 4096)]);
     // UTF-16 offsets.
     assert_eq!(complete("é b", 3), [("build".into(), "build".into(), 2, 3)]);
     assert_eq!(complete("", 0).len(), 3);

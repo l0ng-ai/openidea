@@ -24,7 +24,7 @@ function commandsIn(text: string): ShellCommand[] {
 }
 
 /** The commands of `doc`, kept until the next edit, as the bulb asks on each caret move. */
-function commandsOf(doc: Text): ShellCommand[] {
+export function commandsOf(doc: Text): ShellCommand[] {
   let found = parsed.get(doc);
   if (!found) parsed.set(doc, (found = doc.length > MAX_CHARS ? [] : commandsIn(doc.toString())));
   return found;

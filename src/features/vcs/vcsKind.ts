@@ -97,6 +97,7 @@ const GIT_ONLY = new Set([
   "vcs.log.changes.drop",
   "vcs.log.changes.extract",
   "vcs.log.changes.revert",
+  "vcs.log.changes.showHistoryUpToHere",
   // Git patches and Git's branches; `git log -L` (Subversion has no history of a selection yet).
   "vcs.createPatch",
   "vcs.copyPatch",
@@ -107,6 +108,7 @@ const GIT_ONLY = new Set([
   "vcs.log.changes.copyPatch",
   "vcs.log.changes.apply",
   "vcs.compareWithBranch",
+  "vcs.compareWithLatest",
   "vcs.showHistoryForSelection",
 ]);
 

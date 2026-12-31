@@ -53,9 +53,7 @@ const COLON = String.raw`:(\d+)(?::(\d+))?`;
 const HASH = String.raw`#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?`;
 const RANGE_END = String.raw`-\d+(?::\d+)?`;
 const EXTENSION = String.raw`\.[A-Za-z][A-Za-z0-9]*`;
-const PATH = new RegExp(
-  String.raw`^(?:\.\/)?([\w.@-]+(?:\/[\w.@-]+)*${EXTENSION})(?:${COLON}(?:${RANGE_END})?|${HASH})?$`,
-);
+const PATH = new RegExp(String.raw`^([\w.@-]+(?:\/[\w.@-]+)*${EXTENSION})(?:${COLON}(?:${RANGE_END})?|${HASH})?$`);
 const HREF = new RegExp(`^(.*?)(?:${COLON}|${HASH})?$`);
 /** Only after an extension: `logs/2026-12-23T10:15:30-0500` is a name. */
 const HREF_RANGE = new RegExp(`^(.*${EXTENSION})${COLON}${RANGE_END}$`);
@@ -63,7 +61,8 @@ const HOME_REL = /^~(?:[\\/]|$)/;
 
 /** `path` at the location a match of the patterns above names. */
 function linkAt(path: string, m: RegExpExecArray): PathLink {
-  const link: PathLink = { path };
+  // The editor keys tabs by path. Drop current-directory segments, leaving `..` for the filesystem.
+  const link: PathLink = { path: path.replace(/\/\.(?=\/)/g, "") };
   const line = m[2] ?? m[4];
   const col = m[3] ?? m[5];
   if (line) link.line = Math.max(0, Number(line) - 1);
@@ -109,8 +108,8 @@ export function fileHref(href: string, cwd: string, home?: string | null): PathL
         ? match[1]
         : `${cwd.replace(/\/$/, "")}/${match[1]}`;
   }
-  if (opensOtherShare(path, match[1], cwd)) return null;
-  return linkAt(path, match);
+  const link = linkAt(path, match);
+  return opensOtherShare(link.path, match[1], cwd) ? null : link;
 }
 
 /**
@@ -305,6 +304,13 @@ function isUnselectable(el: Element): boolean {
   return style.userSelect === "none" || style.webkitUserSelect === "none";
 }
 
+function isSkipped(el: Element): boolean {
+  const tag = el.tagName.toUpperCase();
+  if (SKIP_FIND_TAGS.has(tag)) return true;
+  if (tag === "PRE" && el.parentElement?.getAttribute("data-mermaid-state") === "ok") return true;
+  return isUnselectable(el);
+}
+
 /**
  * DOM ranges of `query` in the selectable text under `root` (matches within one text node).
  * Skips `user-select: none` chrome (`.thought summary`, `.processSummary`, `.messageTime`,
@@ -314,22 +320,22 @@ function isUnselectable(el: Element): boolean {
 export function findRanges(root: Node, query: string): Range[] {
   const out: Range[] = [];
   if (!query) return out;
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      if (node.nodeType === Node.ELEMENT_NODE) {
-        const el = node as Element;
-        const tag = el.tagName.toUpperCase();
-        if (SKIP_FIND_TAGS.has(tag)) return NodeFilter.FILTER_REJECT;
-        if (tag === "PRE" && el.parentElement?.getAttribute("data-mermaid-state") === "ok")
-          return NodeFilter.FILTER_REJECT;
-        if (isUnselectable(el)) return NodeFilter.FILTER_REJECT;
-        return NodeFilter.FILTER_SKIP;
-      }
-      return NodeFilter.FILTER_ACCEPT;
-    },
-  });
+  // Everything but the text itself is looked at only around a match: a long conversation has many nodes,
+  // and their styles are costly for rows scrolled out of view.
+  const searched = new Map<Node, boolean>([[root, true]]);
+  const isSearched = (node: Node): boolean => {
+    let known = searched.get(node);
+    if (known === undefined) {
+      known = (!node.parentNode || isSearched(node.parentNode)) && !(node instanceof Element && isSkipped(node));
+      searched.set(node, known);
+    }
+    return known;
+  };
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    for (const at of findAll(node.textContent ?? "", query)) {
+    const found = findAll(node.nodeValue ?? "", query);
+    if (!found.length || !isSearched(node.parentNode!)) continue;
+    for (const at of found) {
       const range = document.createRange();
       range.setStart(node, at);
       range.setEnd(node, at + query.length);
@@ -340,18 +346,32 @@ export function findRanges(root: Node, query: string): Range[] {
 }
 
 /**
- * True when `range` is rendered on screen and not inside a collapsed `<details>` or
- * `user-select: none` subtree. WebKit hides closed `<details>` bodies with
- * `content-visibility: hidden` (where `getClientRects()` stays non-empty once opened)
- * and forwards unrendered or unselectable `CSS.highlights` ranges onto adjacent rows.
+ * Whether a range under `root` is rendered on screen and not inside a collapsed `<details>` or
+ * `user-select: none` subtree; made for one pass over the ranges, as each element is looked at once.
+ * WebKit hides closed `<details>` bodies with `content-visibility: hidden` (where `getClientRects()`
+ * stays non-empty once opened) and forwards unrendered or unselectable `CSS.highlights` ranges onto
+ * adjacent rows.
  */
-export function isFindRangeShown(range: Range, root: Node): boolean {
-  for (let el = range.startContainer.parentElement; el && el !== root; el = el.parentElement) {
-    if (isUnselectable(el)) return false;
-    if (el instanceof HTMLDetailsElement && !el.open) {
-      const summary = el.querySelector(":scope > summary");
-      if (!summary?.contains(range.startContainer)) return false;
+export function findRangeFilter(root: Node): (range: Range) => boolean {
+  const open = new Map<Element, boolean>();
+  /** Whether what is directly in `el` shows, as far as `el` and the elements around it decide. */
+  const isOpen = (el: Element): boolean => {
+    let known = open.get(el);
+    if (known === undefined) {
+      const parent = el.parentElement;
+      const folded =
+        parent instanceof HTMLDetailsElement &&
+        parent !== root &&
+        !parent.open &&
+        el !== parent.querySelector(":scope > summary");
+      known = !folded && !isUnselectable(el) && (!parent || parent === root || isOpen(parent));
+      open.set(el, known);
     }
-  }
-  return range.getClientRects().length > 0;
+    return known;
+  };
+  return (range) => {
+    const el = range.startContainer.parentElement;
+    if (!el || (el !== root && (!isOpen(el) || (el instanceof HTMLDetailsElement && !el.open)))) return false;
+    return range.getClientRects().length > 0;
+  };
 }

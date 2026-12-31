@@ -210,24 +210,28 @@ export function pytestParser(): TestOutputParser {
       const events: TestEvent[] = [];
       let m: RegExpExecArray | null;
       // A failed subtest fails its test: pytest itself reports a `TestCase` method as passed.
-      if ((m = VERBOSE_SUBTEST_RE.exec(line))) {
-        const subtest = m[2] ?? (m[4] === "FAIL" ? m[3] : undefined);
-        return subtest ? add(live, "FAILED", split(m[1]!), subtest) : [];
+      if (line.includes(".py::")) {
+        if ((m = VERBOSE_SUBTEST_RE.exec(line))) {
+          const subtest = m[2] ?? (m[4] === "FAIL" ? m[3] : undefined);
+          return subtest ? add(live, "FAILED", split(m[1]!), subtest) : [];
+        }
+        if ((m = FAILED_SUBTEST_RE.exec(line))) {
+          const subtest = m[2] ?? m[3]!;
+          if (m[1]) return add(live, "FAILED", split(m[4]!.replace(INHERITED_RE, "")), subtest);
+          section = null;
+          return add(summary, "FAILED", split(summaryId(m[4]!, subtest)), subtest);
+        }
+        if ((m = VERBOSE_RE.exec(line))) return add(live, m[2] as Outcome, split(m[1]!));
+        if ((m = XDIST_RE.exec(line))) return add(live, m[1] as Outcome, split(m[2]!));
+        if ((m = SHORT_SUMMARY_RE.exec(line))) {
+          section = null;
+          return add(summary, m[1] as Outcome, split(summaryId(m[2]!)));
+        }
       }
-      if ((m = FAILED_SUBTEST_RE.exec(line))) {
-        const subtest = m[2] ?? m[3]!;
-        if (m[1]) return add(live, "FAILED", split(m[4]!.replace(INHERITED_RE, "")), subtest);
-        section = null;
-        return add(summary, "FAILED", split(summaryId(m[4]!, subtest)), subtest);
+      if (shortSummary && line.startsWith("ERROR ") && (m = COLLECT_ERROR_RE.exec(line))) {
+        return add(summary, "ERROR", [m[1]!]);
       }
-      if ((m = VERBOSE_RE.exec(line))) return add(live, m[2] as Outcome, split(m[1]!));
-      if ((m = XDIST_RE.exec(line))) return add(live, m[1] as Outcome, split(m[2]!));
-      if ((m = SHORT_SUMMARY_RE.exec(line))) {
-        section = null;
-        return add(summary, m[1] as Outcome, split(summaryId(m[2]!)));
-      }
-      if (shortSummary && (m = COLLECT_ERROR_RE.exec(line))) return add(summary, "ERROR", [m[1]!]);
-      if (!section && (m = PROGRESS_RE.exec(line))) {
+      if (!section && line.includes(".py") && (m = PROGRESS_RE.exec(line))) {
         const tests = m[2]!.replace(/[Ru,yY-]/g, "");
         const failed = /[FE]/.test(tests);
         // `u` is a failed subtest, or with `verbosity_subtests` a passed one too: the short summary tells.
@@ -240,7 +244,7 @@ export function pytestParser(): TestOutputParser {
         });
         return events;
       }
-      if ((m = SUMMARY_RE.exec(line))) {
+      if (line.startsWith("=") && (m = SUMMARY_RE.exec(line))) {
         section = null;
         shortSummary = false;
         events.push(...resolve());
@@ -269,7 +273,7 @@ export function pytestParser(): TestOutputParser {
         });
         return events;
       }
-      const title = banner && sectionTitle(line);
+      const title = banner && line.startsWith("_") ? sectionTitle(line) : null;
       if (banner && title) {
         shortSummary = false;
         section = {
@@ -282,7 +286,7 @@ export function pytestParser(): TestOutputParser {
         titles.add(section.title);
         return events;
       }
-      if ((m = BANNER_RE.exec(line))) {
+      if (line.startsWith("=") && (m = BANNER_RE.exec(line))) {
         // A runner that repeats pytest (`ptw`) starts over; a test that runs pytest prints its banner in a section.
         if (m[1] === "test session starts" && !section) {
           live = new ReportedTests();
@@ -295,7 +299,7 @@ export function pytestParser(): TestOutputParser {
       }
       if (section) {
         section.lines.push(line);
-        const loc = LOCATION_RE.exec(line);
+        const loc = line.includes(".py:") ? LOCATION_RE.exec(line) : null;
         if (loc) section.location ??= { path: loc[1]!, line: Number(loc[2]), resolve: "path" };
       }
       return events;

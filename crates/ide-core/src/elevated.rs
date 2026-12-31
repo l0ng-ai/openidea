@@ -6,6 +6,7 @@
 //! status over the same connection. On Windows the helper is started through
 //! `ShellExecuteExW` with the `runas` verb (UAC); on macOS through
 //! `osascript ... with administrator privileges`.
+//! Remote Dev Unix hosts start the helper through `sudo -S` with a one-shot password.
 
 use crate::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,27 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 pub const HELPER_FLAG: &str = "--openidea-elevated-helper";
+
+/// A one-shot sudo password for an elevated Remote Dev launch. Kept out of `Debug`
+/// output and never serialized into run configurations or launch requests.
+#[derive(Clone)]
+pub struct ElevationPassword(String);
+
+impl ElevationPassword {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for ElevationPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ElevationPassword([REDACTED])")
+    }
+}
 
 const FRAME_STDIN: u8 = 0;
 const FRAME_STDOUT: u8 = 1;
@@ -174,7 +196,7 @@ fn auth_proof(secret: &[u8; 32], label: &[u8], parent_challenge: &[u8; 32], help
     hmac_sha256(secret, &data)
 }
 
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(windows, unix, test))]
 fn authenticate_as_parent(stream: &mut TcpStream, secret: &[u8; 32]) -> io::Result<()> {
     let parent_challenge = random_bytes();
     stream.write_all(&parent_challenge)?;
@@ -192,7 +214,7 @@ fn authenticate_as_parent(stream: &mut TcpStream, secret: &[u8; 32]) -> io::Resu
     stream.flush()
 }
 
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(windows, unix, test))]
 fn authenticate_accepted_stream(mut stream: TcpStream, secret: &[u8; 32]) -> io::Result<TcpStream> {
     // On Windows an accepted socket inherits the listener's non-blocking mode; make it
     // blocking before the challenge-response exchange.
@@ -222,14 +244,14 @@ fn authenticate_as_helper(stream: &mut TcpStream, secret: &[u8; 32]) -> io::Resu
     Ok(())
 }
 
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(windows, unix, test))]
 struct SecretFile {
     _dir: tempfile::TempDir,
     path: std::path::PathBuf,
     secret: [u8; 32],
 }
 
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(windows, unix, test))]
 impl SecretFile {
     fn create() -> IdeResult<Self> {
         let dir = tempfile::Builder::new().prefix("openidea-elevated-").tempdir()?;
@@ -402,14 +424,33 @@ pub struct ElevatedProcess {
 impl ElevatedProcess {
     /// Launches the helper elevated. `exe` is the application/server executable itself.
     pub fn spawn(exe: &Path, request: LaunchRequest) -> IdeResult<Self> {
-        #[cfg(not(any(windows, target_os = "macos")))]
+        Self::spawn_with_password(exe, request, None)
+    }
+
+    /// Launches the helper elevated, optionally using a one-shot sudo password on Unix.
+    pub fn spawn_with_password(
+        exe: &Path,
+        request: LaunchRequest,
+        password: Option<&ElevationPassword>,
+    ) -> IdeResult<Self> {
+        #[cfg(windows)]
         {
-            let _ = (exe, request);
-            Err(IdeError::unavailable("elevated launches are not supported on this platform"))
+            let _ = password;
+            spawn_elevated_process(exe, request, None)
         }
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(unix)]
         {
-            spawn_elevated_process(exe, request)
+            if password.is_some() || cfg!(target_os = "macos") {
+                spawn_elevated_process(exe, request, password)
+            } else {
+                let _ = (exe, request);
+                Err(IdeError::unavailable("elevated launches are not supported on this platform"))
+            }
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = (exe, request, password);
+            Err(IdeError::unavailable("elevated launches are not supported on this platform"))
         }
     }
 
@@ -499,24 +540,28 @@ impl Drop for ElevatedProcess {
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
-fn spawn_elevated_process(exe: &Path, request: LaunchRequest) -> IdeResult<ElevatedProcess> {
+#[cfg(any(windows, unix))]
+fn spawn_elevated_process(
+    exe: &Path,
+    request: LaunchRequest,
+    password: Option<&ElevationPassword>,
+) -> IdeResult<ElevatedProcess> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
     listener.set_nonblocking(true)?;
     let secret = SecretFile::create()?;
-    let mut launcher = launch_helper(exe, port, secret.path())?;
+    let mut launcher = launch_helper(exe, port, secret.path(), password)?;
     let (tx, rx) = std::sync::mpsc::channel::<io::Result<TcpStream>>();
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
     let mut stream = loop {
         if let Some(child) = launcher.as_mut() {
             match child.try_wait() {
                 Ok(Some(status)) => {
+                    // The helper runs in the launcher's foreground, so it is gone too, whatever the status.
                     let mut detail = String::new();
                     if let Some(mut stderr) = child.stderr.take() {
                         let _ = stderr.read_to_string(&mut detail);
                     }
-                    // The helper runs in the launcher's foreground, so it is gone too, whatever the status.
                     return Err(launcher_error(status, detail.trim()));
                 }
                 Ok(None) => {}
@@ -679,9 +724,15 @@ fn quote_windows_arg(value: &str) -> String {
     out
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, unix))]
 fn launcher_error(status: std::process::ExitStatus, stderr: &str) -> IdeError {
     let lower = stderr.to_ascii_lowercase();
+    if lower.contains("sorry, try again")
+        || lower.contains("incorrect password")
+        || lower.contains("authentication failure")
+    {
+        return IdeError::new(crate::error::ErrorKind::PermissionDenied, "sudo authentication failed");
+    }
     let cancelled = lower.contains("cancel") || lower.contains("-128");
     if cancelled {
         return IdeError::new(crate::error::ErrorKind::PermissionDenied, "elevation was cancelled");
@@ -693,10 +744,16 @@ fn launcher_error(status: std::process::ExitStatus, stderr: &str) -> IdeError {
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
-fn launch_helper(exe: &Path, port: u16, secret_path: &Path) -> IdeResult<Option<std::process::Child>> {
+#[cfg(any(windows, unix))]
+fn launch_helper(
+    exe: &Path,
+    port: u16,
+    secret_path: &Path,
+    password: Option<&ElevationPassword>,
+) -> IdeResult<Option<std::process::Child>> {
     #[cfg(windows)]
     {
+        let _ = password;
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::UI::Shell::{
@@ -733,25 +790,59 @@ fn launch_helper(exe: &Path, port: u16, secret_path: &Path) -> IdeResult<Option<
         }
         Ok(None)
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     {
-        fn shell_quote(s: &str) -> String {
-            format!("'{}'", s.replace('\'', "'\\''"))
+        if let Some(password) = password {
+            let port = port.to_string();
+            let mut command = Command::new("sudo");
+            command
+                .args(["-S", "-p", "", "--"])
+                .arg(exe)
+                .arg(HELPER_FLAG)
+                .arg(&port)
+                .arg(secret_path)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped());
+            let mut child = command
+                .spawn()
+                .map_err(|e| IdeError::unavailable(format!("could not start sudo for elevation: {e}")))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                let written = stdin.write_all(password.as_str().as_bytes()).and_then(|_| stdin.write_all(b"\n"));
+                if let Err(e) = written {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(IdeError::unavailable(format!("could not send the sudo password: {e}")));
+                }
+            }
+            Ok(Some(child))
+        } else {
+            #[cfg(target_os = "macos")]
+            {
+                fn shell_quote(s: &str) -> String {
+                    format!("'{}'", s.replace('\'', "'\\''"))
+                }
+                let exe = exe.to_string_lossy();
+                let secret_path = secret_path.to_string_lossy();
+                let command =
+                    format!("{} {HELPER_FLAG} {port} {} >/dev/null 2>&1", shell_quote(&exe), shell_quote(&secret_path));
+                let script = format!(
+                    "do shell script \"{}\" with administrator privileges",
+                    command.replace('\\', "\\\\").replace('"', "\\\"")
+                );
+                let mut command = Command::new("/usr/bin/osascript");
+                command.args(["-e", &script]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+                let child = command
+                    .spawn()
+                    .map_err(|e| IdeError::unavailable(format!("could not start osascript for elevation: {e}")))?;
+                Ok(Some(child))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (exe, port, secret_path);
+                Err(IdeError::unavailable("elevated launches are not supported on this platform"))
+            }
         }
-        let exe = exe.to_string_lossy();
-        let secret_path = secret_path.to_string_lossy();
-        let command =
-            format!("{} {HELPER_FLAG} {port} {} >/dev/null 2>&1", shell_quote(&exe), shell_quote(&secret_path));
-        let script = format!(
-            "do shell script \"{}\" with administrator privileges",
-            command.replace('\\', "\\\\").replace('"', "\\\"")
-        );
-        let mut command = Command::new("/usr/bin/osascript");
-        command.args(["-e", &script]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-        let child = command
-            .spawn()
-            .map_err(|e| IdeError::unavailable(format!("could not start osascript for elevation: {e}")))?;
-        Ok(Some(child))
     }
 }
 

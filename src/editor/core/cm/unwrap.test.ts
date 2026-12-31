@@ -355,4 +355,172 @@ describe("unwrapOptions (Unwrap/Remove)", () => {
       "{\nfor (x in xs) f(x)\n  a()\n  b()\n}",
     );
   });
+
+  /**
+   * The Unwrap options of a Swift caret. `path` is its chain from the outermost node in: kind, text and field.
+   * The grammar has a body as `statements` without its braces.
+   */
+  async function unwrapSwift(src: string, ...path: [kind: string, text: string, field?: string][]) {
+    const chain = path.map(([kind, text, field]) => node(src, kind, text, field)).reverse();
+    const extensions = [await support("swift"), documentLanguage.of("swift")];
+    return unwrapOptions(EditorState.create({ doc: src, extensions }), chain).map((o) => [o.label, apply(src, o)]);
+  }
+
+  it("keeps the braces of a Swift else if branch", async () => {
+    const inner = "if b {\n    y()\n} else {\n    z()\n}";
+    const src = `if a {\n    x()\n} else ${inner}`;
+    const outer: [string, string][] = [
+      ["source_file", src],
+      ["if_statement", src],
+      ["if_statement", inner],
+    ];
+    expect(await unwrapSwift(src, ...outer, ["statements", "y()"])).toEqual([
+      ["Unwrap 'if'", "if a {\n    x()\n} else {\n    y()\n}"],
+      ["Unwrap 'else'", inner],
+    ]);
+    expect((await unwrapSwift(src, ...outer, ["statements", "z()"]))[0]).toEqual([
+      "Unwrap 'else'",
+      "if a {\n    x()\n} else {\n    z()\n}",
+    ]);
+  });
+
+  it("keeps the braces of a Swift else if on its own line", async () => {
+    const src = "if a { x() }\nelse\nif b { y() }";
+    const [o] = await unwrapSwift(
+      src,
+      ["if_statement", src],
+      ["if_statement", "if b { y() }"],
+      ["statements", "y()"],
+      ["call_expression", "y()"],
+    );
+    expect(o).toEqual(["Unwrap 'if'", "if a { x() }\nelse\n{ y() }"]);
+  });
+
+  it("keeps the comments at the ends of a Swift body", async () => {
+    const src = "if a { // why {\n    /* } */\n    x();\n    // end }\n}";
+    expect(await unwrapSwift(src, ["if_statement", src], ["statements", "x()"])).toEqual([
+      ["Unwrap 'if'", "// why {\n/* } */\nx();\n// end }"],
+    ]);
+  });
+
+  it("unwraps a Swift do and its catch blocks", async () => {
+    const src = "do {\n    try x()\n} catch let e as E {\n    y(e)\n} catch {\n    z()\n}";
+    const chain: [string, string] = ["do_statement", src];
+    expect(await unwrapSwift(src, chain, ["statements", "try x()"])).toEqual([["Unwrap 'do'", "try x()"]]);
+    expect(
+      await unwrapSwift(src, chain, ["catch_block", "catch let e as E {\n    y(e)\n}"], ["statements", "y(e)"]),
+    ).toEqual([["Unwrap 'catch'", "y(e)"]]);
+    expect(await unwrapSwift(src, chain, ["catch_block", "catch {\n    z()\n}"], ["statements", "z()"])).toEqual([
+      ["Unwrap 'catch'", "z()"],
+    ]);
+  });
+
+  it("leaves no Swift closure before a comment, in a closure or after a label", async () => {
+    const body = "{\n        x()\n        y()\n    }";
+    const commented = `do {\n    if a ${body} // why\n}`;
+    const list = commented.slice(9, -2);
+    expect(
+      await unwrapSwift(
+        commented,
+        ["statements", list],
+        ["if_statement", `if a ${body}`],
+        ["statements", body.slice(1, -1).trim()],
+      ),
+    ).toEqual([["Unwrap 'if'", "do {\n    x()\n    y() // why\n}"]]);
+    const closure = "xs.forEach { if $0 { x(); y() } }";
+    const inClosure = "if $0 { x(); y() }";
+    expect(
+      await unwrapSwift(closure, ["statements", inClosure], ["if_statement", inClosure], ["statements", "x(); y()"]),
+    ).toEqual([["Unwrap 'if'", "xs.forEach { x(); y() }"]]);
+    const labelled = "  outer: for x in xs { y(x) }";
+    expect(
+      await unwrapSwift(
+        labelled,
+        ["source_file", labelled],
+        ["for_statement", labelled.slice(9)],
+        ["statements", "y(x)"],
+      ),
+    ).toEqual([["Unwrap 'for'", "  y(x)"]]);
+    const branch = "default: if a { x(); y() }";
+    expect(
+      await unwrapSwift(
+        branch,
+        ["statements", branch.slice(9)],
+        ["if_statement", branch.slice(9)],
+        ["statements", "x(); y()"],
+      ),
+    ).toEqual([["Unwrap 'if'", "default: x(); y()"]]);
+  });
+
+  it("replaces a Swift if by the value of a branch, and offers no branch without one", async () => {
+    const src = "let v = if a { 1 } else { throw E() }";
+    const outer: [string, string, string?][] = [
+      ["property_declaration", src],
+      ["if_statement", src.slice(8), "value"],
+    ];
+    expect(await unwrapSwift(src, ...outer, ["statements", "1"])).toEqual([["Unwrap 'if'", "let v = 1"]]);
+    expect(await unwrapSwift(src, ...outer, ["statements", "throw E()"])).toEqual([]);
+  });
+
+  it("keeps a Swift label for the statement that can have it", async () => {
+    const inner = "for y in ys { if y { continue outer } }";
+    const src = `outer: for x in xs { ${inner} }`;
+    const [, o] = await unwrapSwift(
+      src,
+      ["source_file", src],
+      ["for_statement", src.slice(7)],
+      ["statements", inner],
+      ["for_statement", inner],
+      ["statements", "if y { continue outer }"],
+    );
+    expect(o).toEqual(["Unwrap 'for'", `outer: ${inner}`]);
+  });
+
+  it("keeps the last line of a Swift case pattern", async () => {
+    const src = "case one,\n     two: if a { y(x) }";
+    const stmt = "if a { y(x) }";
+    expect(await unwrapSwift(src, ["statements", stmt], ["if_statement", stmt], ["statements", "y(x)"])).toEqual([
+      ["Unwrap 'if'", "case one,\n     two: y(x)"],
+    ]);
+  });
+
+  it("replaces a Swift if by a value with comments or a nested if", async () => {
+    const commented = "let v = if a {\n    // default\n    1 // one\n} else { 2 } // why";
+    expect(
+      await unwrapSwift(
+        commented,
+        ["property_declaration", commented.slice(0, -7)],
+        ["if_statement", commented.slice(8, -7), "value"],
+        ["statements", "1"],
+        ["integer_literal", "1"],
+      ),
+    ).toEqual([["Unwrap 'if'", "let v = // default\n1 // one // why"]]);
+    const inner = "if b { 1 } else { 2 }";
+    const nested = `let v = if a { ${inner} } else { 3 }`;
+    const options = await unwrapSwift(
+      nested,
+      ["property_declaration", nested],
+      ["if_statement", nested.slice(8), "value"],
+      ["statements", inner],
+      ["if_statement", inner],
+      ["statements", "1"],
+    );
+    expect(options[1]).toEqual(["Unwrap 'if'", `let v = ${inner}`]);
+  });
+
+  it("takes no Swift comment for a label", async () => {
+    const stmt = "if b {\n    x()\n}";
+    const src = `a()\n// note:\n${stmt} // why`;
+    expect(await unwrapSwift(src, ["source_file", src], ["if_statement", stmt], ["statements", "x()"])).toEqual([
+      ["Unwrap 'if'", "a()\n// note:\nx() // why"],
+    ]);
+  });
+
+  it("starts no Swift line with the semicolon after the body", async () => {
+    const stmt = "if b {\n    x() // c\n}";
+    const src = `${stmt}; y()`;
+    expect(await unwrapSwift(src, ["source_file", src], ["if_statement", stmt], ["statements", "x()"])).toEqual([
+      ["Unwrap 'if'", "x() // c\ny()"],
+    ]);
+  });
 });

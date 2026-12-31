@@ -42,8 +42,15 @@ import {
   ToolSettings,
   useLanguageChoices,
 } from "./ServerSettings";
-import { runningServer, serverChoiceToggles, serverChoiceValue, VUE_HYBRID_SERVERS } from "./serverChoice";
-import { serverKey, type ServerEntry } from "./serverConfig";
+import {
+  runningServer,
+  serverChoiceToggles,
+  serverChoiceValue,
+  VUE_HYBRID_SERVERS,
+  VUE_LANGUAGE_SERVER,
+  WEB_LS,
+} from "./serverChoice";
+import { isCustomServer, serverKey, type ServerEntry } from "./serverConfig";
 import {
   cancelInstall,
   checkToolUpdates,
@@ -93,12 +100,18 @@ function firstToInstall(tools: readonly ToolInfo[]): ToolInfo | undefined {
 function languageEntry(name: string, tools: ToolInfo[]): LanguageEntry {
   const servers = tools.filter((t) => t.kind === "languageServer");
   // When there is a primary server with fallbacks for this language, an additional
-  // server (e.g. Ruff) does not satisfy that chain. Require >1 chain member in this
-  // language so a shared server's alternatives from another language do not drop
-  // this language's standalone primary server (e.g. YAML + phpantom, CSS + vtsls).
-  const serverNames = new Set(servers.map((t) => t.name));
-  const alternatives = servers.filter((t) => t.alternatives.filter((a) => serverNames.has(a)).length > 1);
-  const required = name === "Vue" ? servers.filter((t) => VUE_HYBRID_SERVERS.has(t.name)) : [];
+  // server (e.g. Ruff) does not satisfy that chain. Only chains whose members all serve this
+  // language count, so a shared server's alternatives from another language do not drop
+  // this language's standalone primary server (e.g. YAML + phpantom, CSS + vtsls). A shared
+  // fallback (web-ls) is found through the primary's chain, in the chain's order.
+  const byServer = new Map(servers.map((t) => [t.name, t]));
+  const chains = servers.map((t) => t.alternatives).filter((c) => c.length > 1 && c.every((n) => byServer.has(n)));
+  const alternatives = [...new Set(chains.flat())].map((n) => byServer.get(n)!);
+  // web-ls takes over from the hybrid servers while the Vue one is missing.
+  const byWebLs =
+    servers.some((t) => t.name === WEB_LS && available(t)) &&
+    !servers.some((t) => t.name === VUE_LANGUAGE_SERVER && available(t));
+  const required = name === "Vue" && !byWebLs ? servers.filter((t) => VUE_HYBRID_SERVERS.has(t.name)) : [];
   const primaryServers = required.length ? required : alternatives.length ? alternatives : servers;
   const debuggers = tools.filter((t) => t.kind === "debugger");
   const noServer = primaryServers.length > 0 && !primaryServers.some(available);
@@ -304,7 +317,7 @@ function ToolTable({
             <Badge dot tone={pending.has(t.name) ? "accent" : STATUS_TONE[t.status]}>
               {pending.has(t.name) ? tx("New") : tx(STATUS_LABEL[t.status])}
             </Badge>
-            <span className={clsx(styles.toolName, disabled(t) && styles.toolOff)}>{t.displayName}</span>
+            <span className={clsx(styles.toolName, disabled(t) && styles.toolOff)}>{tx(t.displayName)}</span>
             {!leading && disabled(t) && (
               <span className={styles.tag}>
                 <T>Disabled</T>
@@ -437,6 +450,18 @@ function ServerChoice({
   );
 }
 
+function NodeRuntimePreference() {
+  const form = useSettingsForm();
+  const key = "toolDownloads.preferManagedNode";
+  return (
+    <Checkbox
+      checked={form.useValue(key) === true}
+      onChange={(checked) => form.set(key, checked)}
+      label="Prefer this copy for IDE tools"
+    />
+  );
+}
+
 /** The selected tool under its table: install actions, progress, log and settings. */
 function ToolDetails({ tool, language, pending }: { tool: ToolInfo; language: string; pending: boolean }) {
   const job = useTools((s) => s.jobs[tool.name]);
@@ -458,7 +483,7 @@ function ToolDetails({ tool, language, pending }: { tool: ToolInfo; language: st
     <div className={styles.details} aria-label={`${tool.displayName} details`}>
       <div className={styles.detailsHeader}>
         <div className={styles.detailsText}>
-          <span className={styles.detailsTitle}>{tool.displayName}</span>
+          <span className={styles.detailsTitle}>{tx(tool.displayName)}</span>
           {tool.homepage && (
             <a href={tool.homepage} target="_blank" rel="noreferrer">
               <T>Homepage</T>
@@ -509,6 +534,12 @@ function ToolDetails({ tool, language, pending }: { tool: ToolInfo; language: st
           {tx`Version ${update.latest} is available.`}
         </div>
       )}
+      {tool.name === "node-runtime" && tool.status === "installed" && <NodeRuntimePreference />}
+      {tool.nodeDownload && tool.nodeDownload.reason !== "upgrade" && tool.canInstall && !job && (
+        <div className={styles.notice} role="note">
+          <T>Also downloads Node.js (30–60 MB) for IDE tools only.</T>
+        </div>
+      )}
       {job && <JobRow tool={tool} job={job} />}
       {lastError && (
         <div className={styles.error} role="alert">
@@ -517,7 +548,7 @@ function ToolDetails({ tool, language, pending }: { tool: ToolInfo; language: st
       )}
       {manualHint && (
         <div className={styles.notice} role="note">
-          {manualHint}
+          {tx(manualHint)}
         </div>
       )}
       {log.length > 0 && (
@@ -731,7 +762,10 @@ export function LanguageServersPage() {
     if (!useTools.getState().updatesChecked) void checkToolUpdates();
     // Applied paths and servers change what is found and listed.
     const off = onIdeEvent("settingsChanged", (e) => {
-      if (!e.key || /^(tools|languageServers|toolDownloads\.vueLanguageServerVersion)(\.|$)/.test(e.key)) {
+      if (
+        !e.key ||
+        /^(tools|languageServers|toolDownloads\.(vueLanguageServerVersion|preferManagedNode))(\.|$)/.test(e.key)
+      ) {
         void refreshTools();
         loadCatalog();
       }
@@ -750,11 +784,10 @@ export function LanguageServersPage() {
 
   // The backend's list, minus servers removed here and plus servers added here (until Apply).
   const { all, pending } = useMemo(() => {
-    const isCustom = (e: ServerEntry | undefined) => (e?.languages?.length ?? 0) > 0;
-    const list = sidebarTools.filter((t) => !isCustom(applied?.[t.name]) || isCustom(servers[t.name]));
+    const list = sidebarTools.filter((t) => !isCustomServer(applied?.[t.name]) || isCustomServer(servers[t.name]));
     const added = new Set<string>();
     for (const [name, entry] of Object.entries(servers)) {
-      if (!isCustom(entry) || list.some((t) => t.name === name)) continue;
+      if (!isCustomServer(entry) || list.some((t) => t.name === name)) continue;
       list.push(pendingTool(name, entry, languageNames(entry.languages ?? [], known)));
       added.add(name);
     }

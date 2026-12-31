@@ -82,6 +82,7 @@ describe("Build output Select All + Copy", () => {
     const frame = document.body.appendChild(document.createElement("iframe"));
     try {
       const doc = frame.contentDocument!;
+      (frame.contentWindow as Window & typeof globalThis).ResizeObserver = window.ResizeObserver;
       const view = (owner: Document) => (
         <PopupDocument.Provider value={owner}>
           <BuildView />

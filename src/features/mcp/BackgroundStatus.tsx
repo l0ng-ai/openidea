@@ -69,7 +69,7 @@ export function BackgroundStatus() {
                   </div>
                   <span className={styles.actions}>
                     <IconButton
-                      icon="external-link"
+                      icon="move-to-window"
                       size="small"
                       title="Open in New Window"
                       aria-label={t`Open ${path} in a new window`}

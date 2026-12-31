@@ -19,7 +19,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
 }));
 
 const { forgetModels } = await import("./models");
-const { META_OPTIONS, metaAt, metaCompletion, metaCompletionExtension } = await import("./meta");
+const { META_OPTIONS, metaAt, metaCandidateAt, metaCompletion, metaCompletionExtension } = await import("./meta");
 
 beforeEach(() => {
   forgetModels();
@@ -113,6 +113,94 @@ class Coffee(models.Model):
     const doc = `from django.db import models\n\nclass Coffee(models.Model):\n    class Meta:\n        ord`;
     expect(metaAt(doc, doc.length, "/p/shop/models.py")).toEqual({ from: doc.length - 3, word: "ord" });
     expect(metaAt(doc, doc.length - 3, "/p/shop/models.py")).toEqual({ from: doc.length - 3, word: "" });
+  });
+
+  it("gates on a bare word inside a class Meta header", () => {
+    const doc = (text: string) => EditorState.create({ doc: text }).doc;
+    const at = (text: string, pos = text.length) => metaCandidateAt(doc(text), pos);
+    const inside = [
+      "from django.db import models\n\nclass Coffee(models.Model):\n    class Meta:\n        ord",
+      "class Coffee(models.Model):\n    class Meta:\n        ",
+      "class Coffee(models.Model):\n    class Meta(Base.Meta):\n        ord",
+      "class Coffee(models.Model):\n    class Meta(\n        Base.Meta,\n    ):\n        ord",
+      "class Plain:\n    class Meta:\n        ord",
+      "class Coffee(models.Model):\n    class Meta:  # options\n        # note\n        ord",
+      'class Coffee(models.Model):\n    class Meta:\n        """\nDoc at column 0.\n"""\n        ord',
+    ];
+    for (const text of inside) expect(at(text), text).toBe(true);
+    const outside = [
+      "",
+      "ord",
+      "def helper():\n    ord",
+      "class Coffee:\n    ord",
+      "class Coffee(models.Model):\n    class Meta:\n        ordering = ",
+      "class Coffee(models.Model):\n    class Meta:\n        # ord",
+    ];
+    for (const text of outside) expect(at(text), text).toBe(false);
+  });
+
+  it("never rejects a position where a Meta context is found", () => {
+    const docs = [
+      `from django.db import models
+
+class Coffee(models.Model):
+    class Meta:
+        ord`,
+      `from django.db import models
+
+class Coffee(models.Model):
+    class Meta(
+        Base.Meta,
+    ):
+        ver`,
+      `from django.db import models
+
+class Coffee(models.Model):
+    class Meta:
+        """
+Doc at column 0.
+"""
+        ord`,
+      `from django.db import models
+
+class Coffee(models.Model):
+    class Meta:
+        verbose_name = """
+if ready:
+"""
+        ord`,
+      `from django.db import models
+
+class Coffee(models.Model):
+    class Meta:
+        ordering = [
+    "name",
+        ]
+        ord`,
+    ];
+    for (const text of docs) {
+      const state = EditorState.create({ doc: text });
+      for (let pos = 0; pos <= text.length; pos++) {
+        if (!metaAt(text, pos, "/p/shop/models.py")) continue;
+        expect(metaCandidateAt(state.doc, pos), `${text} at ${pos}`).toBe(true);
+      }
+    }
+  });
+
+  it("does not complete outside Meta in a large document", async () => {
+    const filler = "value = 1\n".repeat(5000);
+    const functionBody = `import os\n${filler}def helper():\n    ord`;
+    expect(await complete(functionBody, "/p/shop/views.py")).toBeNull();
+    const topLevel = `import os\n${filler}ord`;
+    expect(await complete(topLevel, "/p/shop/views.py")).toBeNull();
+  });
+
+  it("still completes Meta options far down a large document", async () => {
+    const filler = "value = 1\n".repeat(5000);
+    const doc = `from django.db import models\n${filler}\nclass Coffee(models.Model):\n    class Meta:\n        ord`;
+    const result = await complete(doc);
+    expect(result?.from).toBe(doc.length - 3);
+    expect(result?.options.map((o) => o.label)).toContain("ordering");
   });
 
   it("completes on an empty line and after a closed value", async () => {

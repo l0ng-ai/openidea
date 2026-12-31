@@ -155,11 +155,18 @@ export interface Guide {
   to: number;
 }
 
-/** The guide line `start` opens at column `col` (its indentation): down to the last deeper line. */
-function blockGuide(state: EditorState, start: number, col: number, step: number): Guide | null {
+/** The guide line `start` opens at column `col` (its indentation): down to the last deeper line, at most `limit`. */
+function blockGuide(
+  state: EditorState,
+  start: number,
+  col: number,
+  step: number,
+  limit = state.doc.lines,
+): Guide | null {
   if (col === 0 || col % step) return null;
   let end = start;
-  for (let n = start + 1; n <= state.doc.lines && n - start < BLOCK_SCAN; n++) {
+  const last = Math.min(state.doc.lines, limit);
+  for (let n = start + 1; n <= last && n - start < BLOCK_SCAN; n++) {
     const cols = indentColumns(state.doc.line(n).text, state.tabSize);
     if (cols === null) continue;
     if (cols <= col) break;
@@ -171,9 +178,9 @@ function blockGuide(state: EditorState, start: number, col: number, step: number
 /**
  * The guide the caret is on, as IDEA's `IndentsModel.getCaretIndentGuide`: the caret's
  * column is the guide's and its line lies in the guide's block, from the line opening it
- * to the last deeper one.
+ * to the last deeper one. Scans no deeper than `limit` (the document's last line by default).
  */
-export function caretGuide(state: EditorState, step: number): Guide | null {
+export function caretGuide(state: EditorState, step: number, limit = state.doc.lines): Guide | null {
   const head = state.selection.main.head;
   const caretLine = state.doc.lineAt(head);
   const col = countColumn(caretLine.text.slice(0, head - caretLine.from), state.tabSize);
@@ -186,15 +193,24 @@ export function caretGuide(state: EditorState, step: number): Guide | null {
     if (cols !== col) return null;
     break;
   }
-  const guide = blockGuide(state, start, col, step);
+  let scanTo = Math.min(state.doc.lines, Math.max(limit, caretLine.number));
+  // When the bound is the caret line itself and it is blank, include the next non-blank line so the
+  // caretLine.number <= guide.to test below still matches the unbounded scan.
+  if (scanTo === caretLine.number && indentColumns(state.doc.line(scanTo).text, state.tabSize) === null) {
+    let n = scanTo + 1;
+    while (n <= state.doc.lines && indentColumns(state.doc.line(n).text, state.tabSize) === null) n++;
+    if (n <= state.doc.lines) scanTo = n;
+  }
+  const guide = blockGuide(state, start, col, step, scanTo);
   return guide && caretLine.number <= guide.to ? guide : null;
 }
 
 /**
  * The guide of the block whose braces the caret is at, while they match on different lines:
  * IDEA draws it in the matched brace colour (`MATCHED_BRACES_INDENT_GUIDE_COLOR`).
+ * Scans no deeper than `limit` (the document's last line by default).
  */
-export function braceGuide(state: EditorState, step: number): Guide | null {
+export function braceGuide(state: EditorState, step: number, limit = state.doc.lines): Guide | null {
   const head = state.selection.main.head;
   const match =
     matchBrackets(state, head, -1) ??
@@ -207,7 +223,7 @@ export function braceGuide(state: EditorState, step: number): Guide | null {
   const openLine = state.doc.lineAt(open);
   if (openLine.number === state.doc.lineAt(Math.max(match.start.from, match.end.from)).number) return null;
   const col = indentColumns(openLine.text, state.tabSize) ?? 0;
-  return blockGuide(state, openLine.number, col, step);
+  return blockGuide(state, openLine.number, col, step, limit);
 }
 
 /**
@@ -298,8 +314,10 @@ function build(
   const step = Math.max(1, getIndentUnit(state));
   const rainbow = state.facet(rainbowGuides);
   const fill = rainbow && state.facet(rainbowGuidesFill);
-  const caret = caretGuide(state, step);
-  const brace = braceGuide(state, step);
+  const lastRange = view.visibleRanges[view.visibleRanges.length - 1];
+  const lastVisible = lastRange ? state.doc.lineAt(lastRange.to).number : 0;
+  const caret = caretGuide(state, step, lastVisible);
+  const brace = braceGuide(state, step, lastVisible);
   const on = (g: Guide | null, n: number) => (g && n >= g.from && n <= g.to ? g.level : 0);
   const b = new RangeSetBuilder<Decoration>();
   const tree = syntaxTree(state);

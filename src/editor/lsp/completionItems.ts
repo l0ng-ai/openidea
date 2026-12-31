@@ -68,6 +68,42 @@ function extendsLabel(item: CompletionItem): boolean {
   return item.filterText!.startsWith(item.label) && /^[^\p{L}\p{N}_$]/u.test(rest);
 }
 
+type SeenEntry = { item: CompletionItem; key?: string };
+
+function fullDuplicateKey(it: CompletionItem): string {
+  return JSON.stringify([
+    it.server,
+    it.label,
+    it.labelDetail,
+    it.labelDescription,
+    it.detail,
+    it.kind,
+    it.insertText,
+    it.additionalEdits,
+  ]);
+}
+
+/**
+ * Cheap bucket key for `fullDuplicateKey`: scalars joined by a separator, and
+ * `additionalEdits` bucketed by length. Null and undefined share a token, as
+ * they both serialize to `null` in the full key. Collisions are fine — only a
+ * matching full key within the bucket counts as a duplicate.
+ */
+function cheapDuplicateKey(it: CompletionItem): string {
+  const edits = it.additionalEdits;
+  const editsBucket = edits == null ? "n" : String(edits.length);
+  return [
+    it.server ?? "n",
+    it.label ?? "n",
+    it.labelDetail ?? "n",
+    it.labelDescription ?? "n",
+    it.detail ?? "n",
+    it.kind ?? "n",
+    it.insertText ?? "n",
+    editsBucket,
+  ].join("\u0000");
+}
+
 /**
  * Items that look and insert the same, listed once. kotlin-language-server
  * repeats a class once per classpath entry declaring it (`String()` ×3);
@@ -75,22 +111,30 @@ function extendsLabel(item: CompletionItem): boolean {
  * wouldn't merge them.
  */
 export function withoutDuplicates(items: readonly CompletionItem[]): CompletionItem[] {
-  const seen = new Set<string>();
-  return items.filter((it) => {
-    const key = JSON.stringify([
-      it.server,
-      it.label,
-      it.labelDetail,
-      it.labelDescription,
-      it.detail,
-      it.kind,
-      it.insertText,
-      it.additionalEdits,
-    ]);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+  const seen = new Map<string, SeenEntry[]>();
+  const kept: CompletionItem[] = [];
+  for (const it of items) {
+    const bucketKey = cheapDuplicateKey(it);
+    const bucket = seen.get(bucketKey);
+    if (!bucket) {
+      seen.set(bucketKey, [{ item: it }]);
+      kept.push(it);
+      continue;
+    }
+    const key = fullDuplicateKey(it);
+    let duplicate = false;
+    for (const entry of bucket) {
+      if (entry.key === undefined) entry.key = fullDuplicateKey(entry.item);
+      if (entry.key === key) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (duplicate) continue;
+    bucket.push({ item: it, key });
+    kept.push(it);
+  }
+  return kept;
 }
 
 const IMPORT_SOURCE = [
@@ -210,12 +254,36 @@ export function identifierEnd(text: string, pos: number): number {
   return i;
 }
 
+/**
+ * Languages whose completion opens on the characters `triggerCharacter` names itself, as in the IDE people
+ * know for them. Their servers declare more (rust-analyzer a single `:`, pyright `[`, clangd `<`), which
+ * would open the list in the middle of ordinary typing.
+ */
+const OWN_TRIGGERS = new Set(
+  (
+    "c cpp objective-c objective-cpp csharp fsharp razor java kotlin scala groovy gsp jsp go gohtml rust python ruby erb php blade twig " +
+    "javascript javascriptreact typescript typescriptreact vue svelte astro html css scss less sass xml " +
+    "json jsonc yaml toml properties sql swift dart markdown mdx"
+  ).split(" "),
+);
+
+/** Whether completion also opens on the characters the language server declares (Lua's `:`). */
+export const followsServerTriggers = (language: string | undefined) => !OWN_TRIGGERS.has(language ?? "");
+
 /** Completion trigger character for the text just before the caret, if any. */
-export function triggerCharacter(before: string, language?: string): string | null {
+export function triggerCharacter(
+  before: string,
+  language?: string,
+  serverTriggers: readonly string[] = [],
+): string | null {
   const last = before.slice(-1);
   if (last === ".") return before.slice(-2) === ".." ? null : ".";
   if (last === ":")
-    return before.slice(-2) === "::" || (language === "xml" && /(?:^|\s)android:$/.test(before)) ? ":" : null;
+    return before.slice(-2) === "::" ||
+      (language === "xml" && /(?:^|\s)android:$/.test(before)) ||
+      serverTriggers.includes(":")
+      ? ":"
+      : null;
   // Android resource XML: the enum, flag and boolean values of an `android:` attribute.
   if (last === '"' || last === "|")
     return language === "xml" && /(?:^|\s)android:\w+="(?:\w+\|)*$/.test(before) ? last : null;
@@ -228,5 +296,8 @@ export function triggerCharacter(before: string, language?: string): string | nu
   if (last === "(") return language === "java" && /@[\w$.]+\s*\($/.test(before) ? "(" : null;
   // IDEA opens the class lookup when `new ` is typed in Java.
   if (last === " ") return language === "java" && /(?:^|[^\w$.])new $/.test(before) ? " " : null;
+  // A character the language server declares for completion (Lua's `:` and the like), when it is
+  // not part of an identifier.
+  if (last && !WORD_CHAR.test(last) && serverTriggers.includes(last)) return last;
   return null;
 }

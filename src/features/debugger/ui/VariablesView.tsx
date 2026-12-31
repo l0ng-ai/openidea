@@ -52,9 +52,9 @@ import {
 } from "../inlineWatches";
 import { isTableType } from "../tableView";
 import { jumpToTypeSource, typeSourceName } from "../memory/jumpToClass";
-import { classifyValue, oneLine, shownValue, sortVariables } from "../values";
+import { classifyValue, oneLine, shownValue, sortVariables, withoutNullElements } from "../values";
 import { stringText, valueText } from "../valueText";
-import { workflowSettings } from "@/platform/workflowSettings";
+import { useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
 import styles from "./VariablesView.module.css";
 
 export type VarRoot =
@@ -184,6 +184,13 @@ function message(key: string, text: string): VarNode {
   };
 }
 
+/** The children of `key` without null elements; a last row says that some are left out. */
+function hideNullElements(key: string, list: VarNode[]): VarNode[] {
+  const kept = withoutNullElements(list);
+  if (kept.length === list.length) return list;
+  return [...kept, message(`${key}/\u0000nulls`, tx("Null elements are hidden"))];
+}
+
 /**
  * Values changed since the previous stop (IDEA paints them in a
  * distinct colour). Values are remembered per
@@ -297,9 +304,14 @@ export function VariablesView({
   );
   const jvmSession = isJvmDebugAdapter(sessionAdapter);
   const pins = usePinnedFields((s) => s.pins);
+  const hideNulls = useWorkflowSettings((s) => s.debugger.hideNullElements);
   const shownChildren = useMemo(
-    () => children && new Map([...children].map(([key, list]) => [key, pinnedFirst(list, pins)])),
-    [children, pins],
+    () =>
+      children &&
+      new Map(
+        [...children].map(([key, list]) => [key, pinnedFirst(hideNulls ? hideNullElements(key, list) : list, pins)]),
+      ),
+    [children, pins, hideNulls],
   );
 
   const shown = useRef({ session, generation });
@@ -333,19 +345,21 @@ export function VariablesView({
     const walk = (list: readonly VarNode[]) =>
       list.forEach((n) => {
         m.set(n.key, n);
-        const c = children?.get(n.key);
+        const c = shownChildren?.get(n.key);
         if (c) walk(c);
       });
     walk(nodes);
     return m;
-  }, [nodes, children]);
+  }, [nodes, shownChildren]);
 
   if (changes) valueChanges.enter(changes.scope, changes.epoch);
   const changeScope = changes?.scope;
   useEffect(() => {
     if (changeScope == null) return;
-    for (const n of byKey.values()) if (tracksChanges(n)) valueChanges.record(changeScope, n.key, n.value);
-  }, [byKey, changeScope]);
+    // Hidden null elements too: one that gets a value shows as changed.
+    for (const n of [nodes, ...(children?.values() ?? [])].flat())
+      if (tracksChanges(n)) valueChanges.record(changeScope, n.key, n.value);
+  }, [nodes, children, changeScope]);
   const isChanged = (n: VarNode) =>
     !!changes && tracksChanges(n) && valueChanges.changed(changes.scope, n.key, n.value);
 
@@ -416,6 +430,9 @@ export function VariablesView({
   }, [byKey, expanded, children, load]);
 
   const [editing, setEditing] = useState<{ key: string; value: string; error: string | null } | null>(null);
+  // The edited element became null and is hidden: its input is gone, so the edit ends.
+  if (editing && !byKey.has(editing.key) && [...(children?.values() ?? [])].flat().some((n) => n.key === editing.key))
+    setEditing(null);
   const [valuePopup, setValuePopup] = useState<VarNode | null>(null);
   const editable = (n: VarNode | undefined): n is VarNode =>
     !!n &&

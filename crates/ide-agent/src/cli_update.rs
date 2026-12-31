@@ -489,7 +489,9 @@ fn run_npm(npm: &Path, args: &[&str], cancel: &CancellationToken) -> IdeResult<S
     }
     let mut cmd = Command::new(npm);
     cmd.args(args)
-        .current_dir(npm.parent().unwrap())
+        // Never npm's own folder: Windows looks for a command in the current folder before `PATH`, so a
+        // version manager's `npm` shim started there finds itself again, without end (#15267).
+        .current_dir(crate::home_dir().filter(|dir| dir.is_dir()).unwrap_or_else(std::env::temp_dir))
         .env("PATH", ide_core::tool_path::search_path())
         .env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
         .env("NPM_CONFIG_LOGLEVEL", "error");
@@ -556,7 +558,7 @@ mod tests {
         fn npm(&self, script: &str) -> PathBuf {
             use std::os::unix::fs::PermissionsExt;
             let path = self.root.path().join("npm");
-            fs::write(&path, format!("#!/bin/sh\nset -eu\n{script}\n")).unwrap();
+            fs::write(&path, format!("#!/bin/sh\nset -eu\nstart=$PWD\ncd \"$(dirname \"$0\")\"\n{script}\n")).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
             path
         }
@@ -807,6 +809,18 @@ esac"#,
             .unwrap(),
             Current { current: "1.0.118".into() }
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn npm_does_not_run_in_its_own_folder() {
+        let f = Fixture::new();
+        let npm = f.npm(r#"(cd "$start" && pwd -P) > cwd"#);
+        run_npm(&npm, &["view"], &CancellationToken::new()).unwrap();
+        let cwd = fs::read_to_string(f.root.path().join("cwd")).unwrap();
+        let own = ide_core::canonicalize(f.root.path()).unwrap();
+        assert!(!cwd.trim().is_empty());
+        assert_ne!(Path::new(cwd.trim()), own);
     }
 
     #[cfg(unix)]

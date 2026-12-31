@@ -52,9 +52,16 @@ function keepsBlankLines(state: EditorState, pair: SyntaxNode): boolean {
   return !!header && state.sliceDoc(header.from, header.to).includes("+");
 }
 
+const STRING_TAGS = new Set(["!", "!!str", "!<tag:yaml.org,2002:str>"]);
+
 function findPair(state: EditorState, mapping: SyntaxNode, key: string): SyntaxNode | undefined {
   return mapping.getChildren("Pair").find((pair) => {
-    const name = pair.getChild("Key");
+    let name = pair.getChild("Key")?.firstChild;
+    while (name?.name === "Anchored" || name?.name === "Tagged") {
+      const tag = name.getChild("Tag");
+      if (tag && !STRING_TAGS.has(state.sliceDoc(tag.from, tag.to))) return false;
+      name = name.lastChild;
+    }
     return name && state.sliceDoc(name.from, name.to).replace(/^(["'])(.*)\1$/, "$2") === key;
   });
 }
@@ -118,10 +125,11 @@ function expandKeys(state: EditorState, keys: string[], caret: number): Transact
       if (after) return insertAfter(keys.slice(i), mappingColumn(state, mapping), after);
       break;
     }
-    const value = pair.lastChild!;
     if (next === keys.length) return { selection: { anchor: pair.getChild(":")?.to ?? pair.to } };
-    if (value.name === ":") return insertAfter(keys.slice(next), column(state, pair.from) + unit, pair);
-    if (value.name !== "BlockMapping") return null;
+    let value = pair.lastChild;
+    if (value?.name === ":") return insertAfter(keys.slice(next), column(state, pair.from) + unit, pair);
+    while (value?.name === "Anchored" || value?.name === "Tagged") value = value.lastChild;
+    if (value?.name !== "BlockMapping") return null;
     mapping = value;
     i = next;
   }

@@ -84,7 +84,7 @@ impl Pint {
     }
 }
 
-fn package_bin(package: &Path, tool: &str) -> IdeResult<PathBuf> {
+pub(crate) fn package_bin(package: &Path, tool: &str) -> IdeResult<PathBuf> {
     let name = display_name(tool);
     let json: serde_json::Value = serde_json::from_slice(&std::fs::read(package.join("package.json"))?)
         .map_err(|e| IdeError::invalid(format!("{name}: {e}")))?;
@@ -152,8 +152,12 @@ impl Tools {
         };
         if node {
             let name = display_name(tool);
-            let node =
-                self.which("node").ok_or_else(|| IdeError::unavailable(format!("{name}: Node.js is required")))?;
+            let node = if path.starts_with(self.root.join("node_modules")) {
+                self.node_for_package(&self.root.join(package))
+                    .ok_or_else(|| IdeError::missing_tool(crate::node::NAME))?
+            } else {
+                self.which("node").ok_or_else(|| IdeError::unavailable(format!("{name}: Node.js is required")))?
+            };
             let mut cmd = self.command(node);
             cmd.arg(path);
             Ok(cmd)
