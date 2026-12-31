@@ -164,6 +164,16 @@ impl LspManager {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
+        // Edits typed while the diagnostics were collected make the recorded text
+        // stale: a full-text revert computed from it would leave the typed text
+        // behind in tsserver. Leave tsserver untouched and stay silent instead.
+        let current = self.current_texts(&baseline.files).await?;
+        if let Some(path) = renamed_text_changed(&baseline.files, &current) {
+            return Err(IdeError::unavailable(format!(
+                "{} changed while the rename check was running",
+                path.display()
+            )));
+        }
         // Do not start changing tsserver's memory unless there is time to put the
         // current text back well within the timeout.
         let timeout = remaining(deadline)?;
@@ -171,7 +181,11 @@ impl LspManager {
             return Err(timed_out());
         }
         let opened: Vec<bool> = baseline.files.iter().map(|file| self.opened_on_target(&t, &file.path)).collect();
-        let held: Vec<PathBuf> = baseline.files.iter().map(|file| file.path.clone()).collect();
+        // Only files this check opens transiently are held: their whole-file
+        // diagnostics must not reach Problems. User-open files keep receiving
+        // diagnostics (an edit or Undo during or right after the check would
+        // otherwise be dropped for TRANSIENT_GRACE).
+        let held = transient_hold_paths(&baseline.files, &opened);
         for path in &held {
             t.server.hold_transient(path, t.run.generation);
         }
@@ -182,6 +196,19 @@ impl LspManager {
             return Err(error);
         }
         let before = self.diagnostics_for(&t, &project_files, deadline, &cancel).await;
+        // A user-open file edited while tsserver held the original text may have
+        // received a `didChange` for the renamed text on top of it. Restart so
+        // tsserver drops that text instead of restoring over a mixed copy.
+        let latest = self.current_texts(&baseline.files).await;
+        let edited_during_check = match &latest {
+            Ok(texts) => opened_file_changed(&baseline.files, &opened, texts).is_some(),
+            Err(_) => true,
+        };
+        if edited_during_check {
+            self.release_trial(&t, &held);
+            let _ = self.restart(t.server.id).await;
+            return Err(IdeError::unavailable("a renamed file changed while the TypeScript rename check was running"));
+        }
         let restored = self.restore_after_check(&t, &baseline.files, &opened).await;
         self.release_trial(&t, &held);
         if restored.is_err() {
@@ -487,6 +514,28 @@ fn apply_edits_to_text(text: &str, edits: &[TextEdit]) -> Option<String> {
     Some(out)
 }
 
+/// Paths the check opens transiently in tsserver (files the user does not have
+/// open); only their diagnostics are withheld from Problems.
+fn transient_hold_paths(files: &[BaselineFile], opened: &[bool]) -> Vec<PathBuf> {
+    files.iter().zip(opened).filter(|(_, opened)| !**opened).map(|(file, _)| file.path.clone()).collect()
+}
+
+/// First file whose current `text` is no longer the renamed text recorded in
+/// its baseline.
+fn renamed_text_changed<'a>(files: &'a [BaselineFile], current: &[String]) -> Option<&'a Path> {
+    files.iter().zip(current).find(|(file, text)| *text != &file.new_text).map(|(file, _)| file.path.as_path())
+}
+
+/// First user-open file edited while the check held the original text.
+fn opened_file_changed<'a>(files: &'a [BaselineFile], opened: &[bool], current: &[String]) -> Option<&'a Path> {
+    files
+        .iter()
+        .zip(opened)
+        .zip(current)
+        .find(|((file, opened), text)| **opened && *text != &file.new_text)
+        .map(|((file, _), _)| file.path.as_path())
+}
+
 /// tsserver's 1-based UTF-16 end position of `text`.
 fn end_position(text: &str) -> (u32, u32) {
     let lines: Vec<&str> = text.split('\n').collect();
@@ -629,6 +678,44 @@ mod tests {
         assert!(!is_project_source(Path::new("/p/node_modules/pkg/index.d.ts")));
         assert!(!is_project_source(Path::new(r"C:\p\NODE_MODULES\pkg\index.js")));
         assert!(!is_project_source(Path::new("/p/src/a.css")));
+    }
+
+    #[test]
+    fn skips_the_check_when_a_file_changed_after_the_rename() {
+        let files = vec![BaselineFile {
+            path: PathBuf::from("/p/a.ts"),
+            original: "let a = 1;\n".into(),
+            new_text: "let b = 1;\n".into(),
+        }];
+        let renamed = vec!["let b = 1;\n".to_owned()];
+        assert!(renamed_text_changed(&files, &renamed).is_none());
+        let typed = vec!["let b = 1;\n// typed while checking\n".to_owned()];
+        assert_eq!(renamed_text_changed(&files, &typed), Some(Path::new("/p/a.ts")));
+    }
+
+    #[test]
+    fn holds_only_files_the_check_opens_transiently() {
+        let files = vec![
+            BaselineFile { path: PathBuf::from("/p/open.ts"), original: "a".into(), new_text: "b".into() },
+            BaselineFile { path: PathBuf::from("/p/closed.tsx"), original: "a".into(), new_text: "b".into() },
+        ];
+        assert_eq!(transient_hold_paths(&files, &[true, false]), vec![PathBuf::from("/p/closed.tsx")]);
+        assert!(transient_hold_paths(&files, &[true, true]).is_empty());
+    }
+
+    #[test]
+    fn restarts_when_a_user_open_file_is_edited_while_reverted() {
+        let files = vec![
+            BaselineFile { path: PathBuf::from("/p/open.ts"), original: "a".into(), new_text: "b".into() },
+            BaselineFile { path: PathBuf::from("/p/closed.ts"), original: "a".into(), new_text: "b".into() },
+        ];
+        let opened = [true, false];
+        assert!(opened_file_changed(&files, &opened, &["b".to_owned(), "b".to_owned()]).is_none());
+        assert_eq!(
+            opened_file_changed(&files, &opened, &["b\nnew line".to_owned(), "b".to_owned()]),
+            Some(Path::new("/p/open.ts"))
+        );
+        assert!(opened_file_changed(&files, &opened, &["b".to_owned(), "b\nnew line".to_owned()]).is_none());
     }
 
     #[test]
