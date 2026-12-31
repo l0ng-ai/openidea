@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
 import type { RemoteTarget } from "@/platform/ipc";
 import { parseRemoteLocation } from "@/platform/remote";
@@ -107,11 +107,13 @@ export function ProjectBadge({
   );
 }
 
-/**
- * An avatar's content: the project's own icon (Change Project Icon…, `.idea/icon.svg`) when it has
- * one, else its initials. The avatar drops its colour behind an icon (`:has(> img)`).
- */
+/** Remove an undecodable image so the avatar's `:has(> img)` rule restores the initials' background. */
 export function ProjectAvatar({ name, root }: { name: string; root: string | null | undefined }) {
   const icon = useProjectIcon(root);
-  return icon ? <img className={styles.icon} src={icon} alt="" draggable={false} /> : <>{projectInitials(name)}</>;
+  const [failed, setFailed] = useState<string | null>(null);
+  return icon && icon !== failed ? (
+    <img className={styles.icon} src={icon} alt="" draggable={false} onError={() => setFailed(icon)} />
+  ) : (
+    <>{projectInitials(name)}</>
+  );
 }
