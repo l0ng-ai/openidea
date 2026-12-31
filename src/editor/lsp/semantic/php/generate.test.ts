@@ -281,13 +281,13 @@ describe("PHP Generate", () => {
     ["the indent below a comment behind the brace", "{ // note\n}", `{ // note\n\n${NEW}}`],
     [
       "a member the grammar cannot read",
-      "{\n    private $x;\n    private(set) int $y;\n}",
-      `{\n    private $x;\n\n${NEW_X}    private(set) int $y;\n}`,
+      "{\n    private $x;\n    private(get) int $y;\n}",
+      `{\n    private $x;\n\n${NEW_X}    private(get) int $y;\n}`,
     ],
     [
       "the comment of a member the grammar cannot read",
-      "{\n    private $x; // count\n    /** @var int */\n    private(set) int $y;\n}",
-      `{\n    private $x; // count\n\n${NEW_X}    /** @var int */\n    private(set) int $y;\n}`,
+      "{\n    private $x; // count\n    /** @var int */\n    private(get) int $y;\n}",
+      `{\n    private $x; // count\n\n${NEW_X}    /** @var int */\n    private(get) int $y;\n}`,
     ],
     [
       "the comment of a method being typed",
@@ -332,5 +332,22 @@ describe("PHP Generate", () => {
     const setters = open(view.state.doc.toString().replace("{", "{|"));
     await generatePhpSetters(setters);
     expect(setters.state.doc.toString()).not.toContain("$this->first_name =");
+  });
+
+  it("adds the constructor below properties with private(set)", async () => {
+    const view = open("<?php\nclass A {|\n    public private(set) string $a;\n    protected(set) int $b;\n}\n");
+    await generatePhpConstructor(view);
+    expect(view.state.doc.toString()).toBe(`<?php
+class A {
+    public private(set) string $a;
+    protected(set) int $b;
+
+    public function __construct(string $a, int $b)
+    {
+        $this->a = $a;
+        $this->b = $b;
+    }
+}
+`);
   });
 });
