@@ -609,6 +609,20 @@ server.servlet.context-path=/v1\\u0032`);
     );
   });
 
+  it("reads Spring Boot's classpath config directory before the resource root for base and profile files", async () => {
+    const dir = "/ws/api/src/main/resources";
+    const files: Record<string, string> = {
+      [`${dir}/application.properties`]: "server.port=7000\nserver.servlet.context-path=/root\n",
+      [`${dir}/config/application.properties`]: "spring.profiles.active=dev\nserver.servlet.context-path=/api\n",
+      [`${dir}/application-dev.properties`]: "server.port=8000\n",
+      [`${dir}/config/application-dev.yml`]: "server:\n  port: 9100\n",
+    };
+    const fs: SourceReader = { read: async (p) => files[p] ?? null };
+    const source = "/ws/api/src/main/java/a/A.java";
+    expect(await findHost(source, "/ws", fs)).toBe("http://localhost:9100/api");
+    expect(await findHost(source, "/ws", fs, false)).toBe("http://localhost:7000/root");
+  });
+
   it("looks in the module's src/main/resources", async () => {
     const files: Record<string, string> = {
       "/ws/api/src/main/resources/application.yml": "server:\n  port: 8001\n",
