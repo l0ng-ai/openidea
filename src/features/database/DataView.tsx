@@ -172,18 +172,16 @@ async function formatSelectionAs(
   // The exported page has no pending inserts. Read the selected rows through the same view as Copy.
   const picked = rows.map((row) => data.columns.map((_, col) => value(row, col)));
   const selection = { ...data, rows: picked };
-  if (format === "where")
-    return selectionWhere(
-      selection,
-      picked.map((_, index) => index),
-      cols,
-    );
-  if (format === "sqlUpdates" || format === "sqlDeletes") {
+  if (format === "where" || format === "sqlUpdates" || format === "sqlDeletes") {
     // Only persisted rows have an identity to target. Never guess a pending insert's WHERE.
     if (rows.some((row) => !data.rows[row])) {
-      notifications().notify({ level: "warning", title: tx("Cannot copy UPDATE or DELETE for unsaved new rows.") });
+      notifications().notify({
+        level: "warning",
+        title: tx("Cannot copy UPDATE, DELETE or WHERE for unsaved new rows."),
+      });
       return null;
     }
+    if (format === "where") return selectionWhere(data, rows, cols);
     return exportData(format, { ...selection, originalRows: rows.map((row) => data.rows[row]!) });
   }
   return exportData(format, selection);
