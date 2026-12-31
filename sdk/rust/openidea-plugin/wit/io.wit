@@ -69,6 +69,15 @@ interface net {
         timeout-ms: option<u32>,
     }
 
+    /// How `fetch-with-options`, `fetch-stream-with-options` and
+    /// `start-with-options` send a request (API 1.28).
+    record request-options {
+        /// Follow redirects to destinations the grants cover, as `fetch` does.
+        /// When false, the first response is the outcome, also when it is a
+        /// `3xx`: its `location` is not contacted, even on the same origin.
+        follow-redirects: bool,
+    }
+
     record response {
         status: u16,
         headers: list<header>,
@@ -167,6 +176,13 @@ interface net {
     /// request finishes, so the plugin polls then. At most eight requests
     /// are pending per plugin, including finished ones not yet polled.
     start: func(req: request, timer: option<string>) -> result<pending-response, error>;
+
+    /// The same as `fetch`, with request options (API 1.28).
+    fetch-with-options: func(req: request, options: request-options) -> result<response, error>;
+    /// The same as `fetch-stream`, with request options (API 1.28).
+    fetch-stream-with-options: func(req: request, options: request-options) -> result<response-stream, error>;
+    /// The same as `start`, with request options (API 1.28).
+    start-with-options: func(req: request, timer: option<string>, options: request-options) -> result<pending-response, error>;
 }
 
 /// Secrets the user stored for the plugin (Settings › Plugins, kept in the

@@ -2968,7 +2968,12 @@ impl StoreData {
     /// The host request for `req` once its grants (asking under `net:ask`),
     /// secrets and body size are checked: shared by `fetch`, `fetch-stream` and
     /// `start`. Its timeout is at most `cap`, or the call's remaining budget.
-    fn net_request(&mut self, req: net::Request, cap: Option<Duration>) -> Result<HttpRequest, wit::Error> {
+    fn net_request(
+        &mut self,
+        req: net::Request,
+        options: net::RequestOptions,
+        cap: Option<Duration>,
+    ) -> Result<HttpRequest, wit::Error> {
         let capability = net_capability(&req.url).map_err(wit::Error::Invalid)?;
         let mut grants = self.network_grants();
         if !grants.iter().any(|g| g.covers(&capability)) {
@@ -3004,13 +3009,12 @@ impl StoreData {
             body: req.body,
             timeout: wanted.min(cap.unwrap_or_else(|| self.io_timeout())),
             grants,
+            follow_redirects: options.follow_redirects,
         })
     }
-}
 
-impl net::Host for StoreData {
-    fn fetch(&mut self, req: net::Request) -> Fallible<net::Response> {
-        let request = match self.net_request(req, None) {
+    fn net_fetch(&mut self, req: net::Request, options: net::RequestOptions) -> Fallible<net::Response> {
+        let request = match self.net_request(req, options, None) {
             Ok(request) => request,
             Err(e) => return Ok(Err(e)),
         };
@@ -3022,8 +3026,12 @@ impl net::Host for StoreData {
         Ok(outcome.map(wit_response).map_err(to_wit))
     }
 
-    fn fetch_stream(&mut self, req: net::Request) -> Fallible<Resource<ResponseStreamRes>> {
-        let request = match self.net_request(req, None) {
+    fn net_fetch_stream(
+        &mut self,
+        req: net::Request,
+        options: net::RequestOptions,
+    ) -> Fallible<Resource<ResponseStreamRes>> {
+        let request = match self.net_request(req, options, None) {
             Ok(request) => request,
             Err(e) => return Ok(Err(e)),
         };
@@ -3046,14 +3054,16 @@ impl net::Host for StoreData {
         }
     }
 
-    fn start(&mut self, req: net::Request, timer: Option<String>) -> Fallible<Resource<PendingResponseRes>> {
-        if let Err(e) = self.host.require_api("net.start", 26) {
-            return Ok(Err(to_wit(e)));
-        }
+    fn net_start(
+        &mut self,
+        req: net::Request,
+        timer: Option<String>,
+        options: net::RequestOptions,
+    ) -> Fallible<Resource<PendingResponseRes>> {
         if timer.as_ref().is_some_and(|id| id.is_empty() || id.len() > 128 || id.chars().any(char::is_control)) {
             return Ok(Err(wit::Error::Invalid("timer id must be 1-128 bytes without control characters".into())));
         }
-        let request = match self.net_request(req, Some(MAX_STARTED_REQUEST)) {
+        let request = match self.net_request(req, options, Some(MAX_STARTED_REQUEST)) {
             Ok(request) => request,
             Err(e) => return Ok(Err(e)),
         };
@@ -3065,6 +3075,56 @@ impl net::Host for StoreData {
             }
             Err(e) => Ok(Err(to_wit(e))),
         }
+    }
+}
+
+/// How the functions without options send a request.
+const DEFAULT_REQUEST_OPTIONS: net::RequestOptions = net::RequestOptions { follow_redirects: true };
+
+impl net::Host for StoreData {
+    fn fetch(&mut self, req: net::Request) -> Fallible<net::Response> {
+        self.net_fetch(req, DEFAULT_REQUEST_OPTIONS)
+    }
+
+    fn fetch_with_options(&mut self, req: net::Request, options: net::RequestOptions) -> Fallible<net::Response> {
+        if let Err(e) = self.host.require_api("net.fetch-with-options", 28) {
+            return Ok(Err(to_wit(e)));
+        }
+        self.net_fetch(req, options)
+    }
+
+    fn fetch_stream(&mut self, req: net::Request) -> Fallible<Resource<ResponseStreamRes>> {
+        self.net_fetch_stream(req, DEFAULT_REQUEST_OPTIONS)
+    }
+
+    fn fetch_stream_with_options(
+        &mut self,
+        req: net::Request,
+        options: net::RequestOptions,
+    ) -> Fallible<Resource<ResponseStreamRes>> {
+        if let Err(e) = self.host.require_api("net.fetch-stream-with-options", 28) {
+            return Ok(Err(to_wit(e)));
+        }
+        self.net_fetch_stream(req, options)
+    }
+
+    fn start(&mut self, req: net::Request, timer: Option<String>) -> Fallible<Resource<PendingResponseRes>> {
+        if let Err(e) = self.host.require_api("net.start", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        self.net_start(req, timer, DEFAULT_REQUEST_OPTIONS)
+    }
+
+    fn start_with_options(
+        &mut self,
+        req: net::Request,
+        timer: Option<String>,
+        options: net::RequestOptions,
+    ) -> Fallible<Resource<PendingResponseRes>> {
+        if let Err(e) = self.host.require_api("net.start-with-options", 28) {
+            return Ok(Err(to_wit(e)));
+        }
+        self.net_start(req, timer, options)
     }
 
     fn websocket_connect(
