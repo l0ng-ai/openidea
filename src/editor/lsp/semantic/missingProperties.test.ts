@@ -228,6 +228,12 @@ describe("Add missing properties in YAML", () => {
     completions = { name: "name: ", port: "port: ${1:8080}", any: "any", spec: "spec:\n  a: $1\n  b:\n    c: $2" };
   });
 
+  it("adds a property after whitespace-only content in a block scalar", async () => {
+    expect(await fix("yaml", "«top»:\n  x: |\n    text\n     \n", "name")).toBe(
+      "top:\n  x: |\n    text\n     \n  name: ‹›\n",
+    );
+  });
+
   it("adds them after the last key, with what they require inside", async () => {
     expect(await fix("yaml", "# x\n«a»: 1\nlast: 2 # c\n# end\n", "spec", "any", "port")).toBe(
       "# x\na: 1\nlast: 2 # c\nspec:\n  a: ‹›\n  b:\n    c: \nany: \nport: 8080\n# end\n",
@@ -284,6 +290,12 @@ describe("Add missing properties in YAML", () => {
     expect(await fix("yaml", doc, "app: port")).toBe("top:\n  x: 1\n  'app: port': ‹›\n");
     completions = { port: '"app: port": ${1:8080}' };
     expect(await fix("yaml", doc, "app: port")).toBe('top:\n  x: 1\n  "app: port": ‹›8080\n');
+  });
+
+  it("checks escaped YAML keys by value before adding a missing property", async () => {
+    expect(await fix("yaml", "«x»x: 1\n'it''s': 2\n", "it's")).toBeNull();
+    expect(await fix("yaml", '«x»x: 1\n"na\\u006de": 2\n', "name")).toBeNull();
+    expect(await fix("yaml", '«x»x: 1\n"na\\\\u006de": 2\n', "name")).toBe('xx: 1\n"na\\\\u006de": 2\nname: ‹›\n');
   });
 
   it("is not offered for mappings in braces, names already there, or broken text", async () => {

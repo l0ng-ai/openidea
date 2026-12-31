@@ -4,6 +4,7 @@ import type { SyntaxNode, Tree } from "@lezer/common";
 import { indentedPaste } from "./stringClipboard";
 import type { indentPastedText } from "./prefs";
 import { decodeQuotedYamlKey } from "./yamlKey";
+import { contentEnd } from "./yamlMove";
 import { emptyItem, isComplete } from "./yamlSequence";
 
 /** `server.ssl.enabled`, optionally with the colon. Not `app.kubernetes.io/name`, one key, or `10.0.0.1`. */
@@ -38,11 +39,6 @@ function codeBeside(state: EditorState, tree: Tree, pos: number, side: -1 | 1): 
     if (node.name !== "Comment") return node;
     pos = side < 0 ? node.from : node.to;
   }
-}
-
-/** End of the last line with content of a pair, after its trailing comment. */
-function endOfPair(state: EditorState, pair: SyntaxNode): number {
-  return state.doc.lineAt(pair.from + state.sliceDoc(pair.from, pair.to).trimEnd().length).to;
 }
 
 /** Whether a pair ends with a `|+` or `>+` scalar, whose value includes the blank lines after it. */
@@ -109,7 +105,7 @@ function expandKeys(state: EditorState, keys: string[], caret: number): Transact
   };
   const insertAfter = (names: string[], indent: number, pair: SyntaxNode) => {
     if (keepsBlankLines(state, pair)) return null;
-    const end = endOfPair(state, pair);
+    const end = contentEnd(state, pair).to;
     return insert(names, indent, end, end, `\n${" ".repeat(indent)}`);
   };
 
@@ -168,20 +164,27 @@ export const yamlKeySequencePaste: Extension =
     }),
   );
 
-const MARKER = /^-\s+/;
-const BLANK_LINES_ABOVE = /^(?:[^\S\n]*\n)+/;
-const DOCUMENT_MARKER = /^(?:---|\.\.\.)(?:\s|$)/;
+const MARKER = /^-[ \t]+/;
+const BLANK_LINES_ABOVE = /^(?:[ \t]*\n)+/;
+const DOCUMENT_MARKER = /^(?:---|\.\.\.)(?:[ \t]|$)/;
 const FLOW = new Set(["QuotedLiteral", "FlowMapping", "FlowSequence"]);
+
+/** Unicode spaces are data in a YAML plain scalar, even at the end of a pasted block. */
+function trimYamlEnd(text: string): string {
+  let end = text.length;
+  while (end && " \t\n".includes(text[end - 1]!)) end--;
+  return text.slice(0, end);
+}
 
 /**
  * The values of pasted lines that are one list item each, with or without a `- `; blank lines and comments stay
  * as they are. `null` for anything else: a mapping, a nested list, a value on several lines, a single value.
  */
 function pastedValues(state: EditorState, text: string): string[] | null {
-  const lines = text.replace(BLANK_LINES_ABOVE, "").trimEnd().split("\n");
-  const isItem = (line: string) => /^\s*[^\s#]/.test(line);
-  const indent = (line: string) => line.search(/\S/);
-  const marked = (line: string) => MARKER.test(line.trimStart());
+  const lines = trimYamlEnd(text.replace(BLANK_LINES_ABOVE, "")).split("\n");
+  const isItem = (line: string) => /^[ \t]*[^ \t#]/.test(line);
+  const indent = (line: string) => line.search(/[^ \t]/);
+  const marked = (line: string) => MARKER.test(line.slice(indent(line)));
   const items = lines.filter(isItem);
   const [first, ...rest] = items;
   if (first === undefined || (!rest.length && !marked(first))) return null;
@@ -190,7 +193,11 @@ function pastedValues(state: EditorState, text: string): string[] | null {
   // `one⏎  two` is one value on two lines.
   if (rest.length && indent(rest[0]!) > indent(first) && !rest.some(marked)) return null;
 
-  const values = lines.map((line) => (isItem(line) ? line.trim().replace(MARKER, "") : line.trim()));
+  const values = lines.map((line) =>
+    trimYamlEnd(line)
+      .replace(/^[ \t]+/, "")
+      .replace(MARKER, ""),
+  );
   const list = values.filter((_, i) => isItem(lines[i]!));
   // A value left with only a comment is an empty item.
   if (list.some((value) => value.startsWith("#") || DOCUMENT_MARKER.test(value))) return null;
@@ -263,10 +270,10 @@ function pasteBlocks(
   caret: number,
   indentBlock: typeof indentPastedText,
 ): TransactionSpec | null {
-  const dash = MARKER.test(text.trimStart()) ? emptyItem(state, caret) : null;
-  if (!dash) return null;
   const source = text.replace(BLANK_LINES_ABOVE, "");
-  let block = source.trimEnd();
+  const dash = MARKER.test(source.replace(/^[ \t]+/, "")) ? emptyItem(state, caret) : null;
+  if (!dash) return null;
+  let block = trimYamlEnd(source);
   const tree = state.facet(language)?.parser.parse(block);
   // Trailing spaces and line breaks can be data in a block scalar. A newline
   // already at the caret supplies the last line break of a whole-line paste.
@@ -287,7 +294,7 @@ export const yamlListPaste = (indentBlock: typeof indentPastedText): Extension =
   Prec.lowest(
     EditorState.transactionFilter.of((tr) => {
       const text = textPastedAtCaret(tr);
-      if (!text.trim()) return tr;
+      if (!/[^ \t\n]/.test(text)) return tr;
       const state = tr.startState;
       const caret = state.selection.main.head;
       const spec = pasteItems(state, text, caret) ?? pasteBlocks(state, text, caret, indentBlock);

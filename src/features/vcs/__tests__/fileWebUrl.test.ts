@@ -9,6 +9,7 @@ describe("remoteHosting", () => {
     ["https://gitcode.com/o/r.git", "GitCode", "github"],
     ["git@bitbucket.org:o/r.git", "Bitbucket", "bitbucket"],
     ["git@ssh.bitbucket.org:team/repo.git", "Bitbucket", "bitbucket"],
+    ["ssh://git@altssh.bitbucket.org:443/team/repo.git", "Bitbucket", "bitbucket"],
     ["git@ssh.github.com:o/r.git", "GitHub", "github"],
     ["ssh://git@gitlab.example.com:2222/group/sub/r.git", "GitLab", "gitlab"],
     ["git@git.example.com:group/r.git", "git.example.com", "gitlab"],
@@ -90,11 +91,15 @@ describe("fileWebUrl", () => {
     );
   });
 
-  it("opens a Bitbucket Cloud SSH clone on bitbucket.org, not the SSH front host (#3372)", () => {
-    expect(fileWebUrl("git@ssh.bitbucket.org:team/repo.git", "main", "a.py", { line: 4 })).toBe(
-      "https://bitbucket.org/team/repo/src/main/a.py#lines-5",
-    );
-  });
+  it.each(["git@ssh.bitbucket.org:team/repo.git", "ssh://git@altssh.bitbucket.org:443/team/repo.git"])(
+    "opens Bitbucket Cloud file and commit links on bitbucket.org for %s (#3372)",
+    (url) => {
+      expect(fileWebUrl(url, "main", "a.py", { line: 4 })).toBe(
+        "https://bitbucket.org/team/repo/src/main/a.py#lines-5",
+      );
+      expect(commitWebUrl(url, "abc")).toBe("https://bitbucket.org/team/repo/commits/abc");
+    },
+  );
 
   it("selects a range of lines in each hosting's syntax", () => {
     const opts = { line: 9, endLine: 19 };

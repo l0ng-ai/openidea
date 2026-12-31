@@ -6,7 +6,7 @@
  */
 import type { DbCompletion, DbDriver } from "@/platform/ipc";
 import { jsonNumber } from "@/platform/losslessJson";
-import { displayedBoolean } from "./cellEditors";
+import { cellFormat } from "./cellEditors";
 import { isNumericColumn, toCsv, toOneRow, toTsv, type Cell } from "./model";
 import { analyze } from "./sql/analyze";
 import { quoteIdent } from "./sql/complete";
@@ -98,8 +98,10 @@ export interface ExportOptions {
 export const DEFAULT_EXPORT_OPTIONS: ExportOptions = { columnHeader: true, rowHeader: false, transpose: false };
 
 /** The rows as the grid shows them, for the formats read as data; the SQL formats and One-Row write the stored values. */
-const shownRows = (d: ExportData): Cell[][] =>
-  d.rows.map((r) => r.map((v, i) => displayedBoolean(v, d.columns[i]?.type ?? "", d.driver)));
+function shownRows(d: ExportData): Cell[][] {
+  const formats = d.columns.map((c) => cellFormat(c.type, d.driver));
+  return d.rows.map((r) => r.map((v, i) => (v === null ? v : (formats[i]?.(v) ?? v))));
+}
 
 /** Header and rows of a delimited export after the row header / transpose options. */
 function laidOut(d: ExportData, o: ExportOptions): { head: string[] | null; rows: Cell[][] } {
