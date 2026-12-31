@@ -2,18 +2,11 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
+import { localeSuffix } from "@/platform/localeSuffix";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
 import { Checkbox, Chip, Dialog, Input, T } from "@/ui";
-import {
-  bundleLocales,
-  createBundle,
-  localeSuffix,
-  namesIn,
-  parseLocales,
-  planBundle,
-  splitLocales,
-} from "./resourceBundle";
+import { bundleLocales, createBundle, namesIn, parseLocales, planBundle, splitLocales } from "./resourceBundle";
 import styles from "./ResourceBundleDialog.module.css";
 import { useResourceBundle } from "./resourceBundleState";
 

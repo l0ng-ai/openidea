@@ -699,6 +699,17 @@ it("carries the trailing spaces in property inspection over", () => {
   expect(result.unmapped).toEqual([]);
 });
 
+it("carries the incomplete property inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="IncompleteProperty" enabled="false" level="ERROR" enabled_by_default="false"><suffixes>en,fr</suffixes></inspection_tool></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:properties-incomplete": { enabled: false, severity: "error" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
 it("carries the for loop replaceable by while inspection and its option over", () => {
   const xml =
     '<profile version="1.0"><option name="myName" value="Default" />' +
