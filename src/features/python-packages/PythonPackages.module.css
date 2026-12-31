@@ -12,6 +12,7 @@
 }
 
 .toolbar {
+  composes: toolWindowToolbar from "../../ui/Toolbar.module.css";
   flex: none;
   display: flex;
   align-items: center;

@@ -1382,10 +1382,8 @@ function useFittingButtons(bar: RefObject<HTMLDivElement | null>): number {
 
 /** The buttons plugins add, for the selected nodes. */
 function PluginButtons({ fitting }: { fitting: number }) {
-  const any = useMenuSlotItems((s) => !!s.slots["database.toolbar"]?.length);
   const nodes = useDatabase((s) => s.selectedNodes);
   const sources = useDatabase((s) => s.sources);
-  if (!any) return null;
   // The tree reports a selection as it was when it was made: a data source may be gone since.
   const ids = new Set(sources.map((source) => source.id));
   const present = nodes.filter((node) => {
@@ -1436,10 +1434,15 @@ function DatabaseToolbar() {
     : !!target && [...connected].some((t) => splitTarget(t).id === splitTarget(target).id);
   const sql = runsSql(sources.find((s) => !!target && s.id === splitTarget(target).id)?.driver);
   const fitting = useFittingButtons(bar);
-  const plugins = <PluginButtons fitting={fitting} />;
+  const hasPlugins = useMenuSlotItems((s) => !!s.slots["database.toolbar"]?.length);
+  const plugins = hasPlugins && <PluginButtons fitting={fitting} />;
   const button = { size: "small", iconSize: 16 } as const;
   return (
-    <Toolbar ref={bar} className={styles.dbToolbar} aria-label="Database actions">
+    <Toolbar
+      ref={bar}
+      className={hasPlugins ? styles.dbToolbarWithPlugins : styles.dbToolbar}
+      aria-label="Database actions"
+    >
       <IconButton
         ref={plus}
         {...button}
