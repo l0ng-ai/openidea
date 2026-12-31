@@ -1341,6 +1341,9 @@ web_server_stop                              outside_restricted desktop      bin
 web_serves_page                              trusted            desktop      bindings async
 web_unresolved_references                    always             project_host bindings async
 web_url                                      always             project_host bindings async
+web_url_api_confirm                          trusted            desktop      bindings sync
+web_url_api_offer                            trusted            desktop      bindings async
+web_url_api_result                           trusted            desktop      bindings sync
 window_begin_prompt                          always             desktop      bindings async
 window_close_context                         always             desktop      bindings sync
 window_complete_launch                       always             desktop      bindings sync
