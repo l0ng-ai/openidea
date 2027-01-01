@@ -104,6 +104,20 @@ it("lets the settings window title bar show its glass frame", () => {
   expect(ruleBody(css, ":global(:root[data-glass]) .dialogBar")).toContain("background: transparent;");
 });
 
+it("shows the glass frame on the welcome page", () => {
+  const welcome = readCss("workbench/Welcome.module.css");
+  expect(ruleBody(welcome, ":global(:root[data-glass]) .root")).toContain("background: transparent;");
+  const view = readCss("features/welcome/Welcome.module.css");
+  for (const selector of [".sidebar", ".content"]) {
+    const body = ruleBody(view, `:global(:root[data-glass]) ${selector}`);
+    expect(body).toContain("background: var(--glass-ui-tint);");
+    expect(body).toContain("backdrop-filter: var(--glass-filter);");
+  }
+  expect(ruleBody(readCss("workbench/TitleBar.module.css"), ":global(:root[data-glass]) .minimal")).toContain(
+    "background: transparent;",
+  );
+});
+
 it("gives the settings window body a glass surface over its frame", () => {
   const css = readCss("features/settings/dialog/SettingsDialog.module.css");
   expect(ruleBody(css, ":global(:root[data-glass]) .window")).toContain("background: var(--glass-frame-tint);");
