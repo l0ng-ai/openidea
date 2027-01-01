@@ -3,6 +3,7 @@
  * Build Tools › Maven: the toolchain each language's server and run configurations
  * use (applied by `ide-sdk` when language servers start and when run configurations load).
  */
+import { goTagRenameMode, setGoTagRenameMode, type GoTagRenameMode } from "@/platform/goTagRename";
 import { useProject } from "@/platform/project";
 import { useRunTargets } from "@/platform/pluginRunTargets";
 import { tx } from "@/platform/i18n";
@@ -19,7 +20,7 @@ import { inContainer } from "@/platform/remoteSettings";
 import { IconButton, Input, type SelectOption, T } from "@/ui";
 import { JAVA_LANGUAGE_LEVELS, PHP_LANGUAGE_LEVELS } from "@/platform/languageSettings";
 import { FormGroup, GlobListEditor, Row, Section, Select, Toggle, type RowProps } from "../components/Form";
-import { usePageContext, useSetting } from "../components/context";
+import { useLiveExternal, usePageContext, useSetting } from "../components/context";
 import { PageLink } from "../pages/workflowControls";
 import { SdkField, tildify, useDetected, useJdtlsJdk } from "./components";
 import { isMavenThreadCount } from "./mavenThreads";
@@ -464,6 +465,10 @@ export function RustPage() {
 export function GoPage() {
   const [gofumpt, setGofumpt] = useSetting<boolean>("languages.go.gofumpt");
   const { list } = useDetected("go");
+  const tags = useLiveExternal("languages.go", "renameTags", goTagRenameMode(), async (value) => {
+    setGoTagRenameMode(value);
+    return value;
+  });
   const defaultGopath = list.find((s) => s.extra)?.extra;
   return (
     <FormGroup className={styles.toolchainSettings}>
@@ -495,6 +500,20 @@ export function GoPage() {
           onChange={setGofumpt}
           hint="gopls applies gofumpt's stricter rules on top of gofmt when reformatting."
         />
+      </Section>
+      <Section title="Rename" stackFields>
+        <FieldRow label="When tag is renamed" hint="Applies to all projects.">
+          <Select<GoTagRenameMode>
+            value={tags.value}
+            onChange={tags.set}
+            aria-label="When tag is renamed"
+            options={[
+              { value: "ask", label: "Show options" },
+              { value: "rename", label: "Rename a tag" },
+              { value: "keep", label: "Do not rename tag" },
+            ]}
+          />
+        </FieldRow>
       </Section>
     </FormGroup>
   );

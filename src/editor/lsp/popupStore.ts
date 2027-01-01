@@ -182,7 +182,9 @@ export type LspPopup =
       /** Optional asynchronous validation, returning an inline refusal or null. */
       validate?: (name: string) => Promise<string | null>;
       themeClasses: string;
-      onSubmit: (name: string) => void;
+      /** A rename with related edits can be previewed even in a single file. */
+      previewFrom?: string;
+      onSubmit: (name: string, preview?: boolean) => void;
     }
   | {
       kind: "preview";
@@ -193,6 +195,9 @@ export type LspPopup =
       onConfirm: (excluded?: ReadonlySet<number>, excludedFiles?: ReadonlySet<string>) => void;
       /** Comment and string matches of a rename, each with its line and a checkbox to leave it out. */
       textMatches?: (PreviewOccurrence & { path: string })[];
+      /** Edits that stay grouped with the renamed declaration. */
+      renameSource?: string;
+      related?: { path: string; details: string[] };
       /** Why confirmation is needed (shown as warnings above the changes). */
       warnings?: string[];
       /** Individual occurrences with line previews (single-file syntax-based renames). */

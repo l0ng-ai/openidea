@@ -18,6 +18,7 @@ const goSemantics: LanguageSemantics = {
     }
   },
   isLocal: ({ type, modifiers }) => type === "parameter" || (type === "variable" && !modifiers.includes("readonly")),
+  renameRelated: async (context) => (await import("./renameTags")).renameGoTags(context),
   generate: goGenerateEntries,
   generateWithServer: true,
   intentions: (view) => [...goTagStyleIntentions(view), ...goStructLayoutIntentions(view)],

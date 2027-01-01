@@ -148,7 +148,17 @@ export const LANGUAGE_PAGES: PageSpec[] = [
     title: "Go",
     group: LANGUAGES_GROUP,
     order: 390,
-    keywords: ["goroot", "gopath", "go sdk", "gopls", "gofumpt", "format"],
+    keywords: [
+      "goroot",
+      "gopath",
+      "go sdk",
+      "gopls",
+      "gofumpt",
+      "format",
+      "rename",
+      "struct tags",
+      "when tag is renamed",
+    ],
     component: GoPage,
   },
   {
