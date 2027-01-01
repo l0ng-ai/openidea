@@ -43,6 +43,7 @@ describe("agent chat settings", () => {
       codeFontFallback: "",
       codeFontSize: 13,
       defaults: {},
+      deleteAgentSessions: "ask",
       customModels: {},
       mcpServers: {},
       mcpRegistryUrl: "",

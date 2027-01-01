@@ -54,6 +54,7 @@ import { focusedSession, inputSession, onSessionFocusChange } from "./sessionFoc
 import { confirmDeleteTasks } from "./deleteTasksDialog";
 import { focusedTaskListSelection, lastFocusedTaskListSelection, onTaskListSelectionChange } from "./taskListFocus";
 import { clearContext, setContext } from "@/platform/context";
+import { useProject } from "@/platform/project";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { collectBatchTasks, comparisonBatchIdFromKey } from "./compareModel";
 import {
@@ -164,13 +165,40 @@ async function runTasks(tasks: AgentTask[], run: (task: AgentTask) => Promise<un
 
 async function confirmDelete(tasks: AgentTask[]) {
   if (!tasks.length) return;
-  const r = await confirmDeleteTasks(tasks);
-  if (r)
-    await runTasks(
-      tasks,
-      (t) => deleteTask(t.id, t.isolation === "worktree" && r.removeWorktree, r.deleteSession),
-      tx("Cannot delete agent tasks"),
-    );
+  // `ask` is the shipped default: without settings (before they load) the dialog still asks.
+  const policy = useProject.getState().settings?.agents?.deleteAgentSessions ?? "ask";
+  // Without the question nothing removes a worktree: only the dialog offers that.
+  const r =
+    policy === "ask"
+      ? await confirmDeleteTasks(tasks)
+      : { removeWorktree: false, deleteSession: policy === "recordAndHistory" };
+  if (!r) return;
+  const errors: string[] = [];
+  const left: string[] = [];
+  for (const t of tasks) {
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- records go one at a time, in selection order
+      const { history } = await deleteTask(t.id, t.isolation === "worktree" && r.removeWorktree, r.deleteSession);
+      // One notice for the whole selection: what the agent kept, and why, is the same reason often.
+      if (history.kind === "left") {
+        left.push(
+          history.sessions > 0
+            ? tx`${t.title}: ${history.sessions} session records were kept — ${history.reason}`
+            : tx`${t.title}: the agent's session records were kept — ${history.reason}`,
+        );
+      }
+    } catch (error) {
+      errors.push(`${t.title}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (errors.length) await showError(tx("Cannot delete agent tasks"), errors.join("\n"));
+  if (left.length) {
+    notifications().notify({
+      level: "warning",
+      title: tx("Some session records were kept"),
+      body: left.join("\n"),
+    });
+  }
 }
 
 /** Asks for a name, then adds a group with `tasks` in it. */

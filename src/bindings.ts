@@ -147,8 +147,12 @@ export const commands = {
 	 *  its logo in dark themes; `None` clears it.
 	 */
 	agentCustomSetIcon: (id: string, dark: boolean, icon: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_custom_set_icon", { id, dark, icon })),
-	/**  `delete_session`: also move the agent CLI's own record of the session to the trash. */
-	agentDelete: (task: string, removeWorktree: boolean, deleteSession: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_delete", { task, removeWorktree, deleteSession })),
+	/**
+	 *  `delete_session`: also delete the agent's own record of the session and of its subagents.
+	 *  Absent, it follows the `agents.deleteAgentSessions` setting: only `recordAndHistory` removes
+	 *  history; `ask` and `record` leave it, since `ask` can never destroy history without an answer.
+	 */
+	agentDelete: (task: string, removeWorktree: boolean, deleteSession: boolean | null) => typedError<AgentDeleteOutcome, IdeError>(__TAURI_INVOKE("agent_delete", { task, removeWorktree, deleteSession })),
 	/**  Clears a task's interrupted state without sending a continuation prompt. */
 	agentDismissInterrupted: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_dismiss_interrupted", { task })),
 	/**
@@ -5304,6 +5308,25 @@ export type AgentCost = {
 	currency: string,
 };
 
+/**  What deleting a task did with the agent's own session records. */
+export type AgentDeleteHistory = 
+/**  The agent keeps no session records OpenIDEA knows about. */
+{ kind: "notApplicable" } | 
+/**  Removed the task's session and its subagents'. */
+{ kind: "removed"; 
+/**  Sessions removed, the task's own included when it had one. */
+sessions: number } | 
+/**
+ *  Removed what it could; what is left, and why (an agent that refuses, is gone, or does not
+ *  advertise `session/delete`).
+ */
+{ kind: "left"; reason: string; sessions: number };
+
+/**  What [`crate::AgentManager::delete`] did, so the caller can say it instead of guessing. */
+export type AgentDeleteOutcome = {
+	history: AgentDeleteHistory,
+};
+
 export type AgentDiffPreview = {
 	/**  Unified hunks from this call, independent of subsequent edits. */
 	patch: string,
@@ -6552,6 +6575,8 @@ export type AgentProvider_Deserialize = {
 	/**  The subagents it could start last time, when the agent reports them. */
 	subagentTypes?: AgentSubagentType[],
 	source: AgentSource,
+	/**  What deleting a task can do to the sessions OpenIDEA lists for it. */
+	sessionHistory?: SessionHistory,
 };
 
 export type AgentProvider_Serialize = {
@@ -6597,6 +6622,8 @@ export type AgentProvider_Serialize = {
 	/**  The subagents it could start last time, when the agent reports them. */
 	subagentTypes?: AgentSubagentType[],
 	source: AgentSource,
+	/**  What deleting a task can do to the sessions OpenIDEA lists for it. */
+	sessionHistory: SessionHistory,
 };
 
 /**  A question the agent asks with `AskUserQuestion`, answered by picking options or typing. */
@@ -6870,6 +6897,11 @@ export type AgentSettings_Deserialize = {
 	 */
 	resumeInterrupted?: ResumeInterruptedPolicy,
 	/**
+	 *  What deleting an agent task does with the agent's own session records (the task's session
+	 *  and every subagent's). User settings only.
+	 */
+	deleteAgentSessions?: DeleteAgentSessions,
+	/**
 	 *  Warn before closing a local window whose project still has running agent tasks.
 	 *  User settings only.
 	 */
@@ -6988,6 +7020,11 @@ export type AgentSettings_Serialize = {
 	 *  User settings only.
 	 */
 	resumeInterrupted: ResumeInterruptedPolicy,
+	/**
+	 *  What deleting an agent task does with the agent's own session records (the task's session
+	 *  and every subagent's). User settings only.
+	 */
+	deleteAgentSessions: DeleteAgentSessions,
 	/**
 	 *  Warn before closing a local window whose project still has running agent tasks.
 	 *  User settings only.
@@ -11949,6 +11986,21 @@ export type DefaultPushTarget = {
 	selection: PushSelection,
 	setUpstream: boolean,
 };
+
+/**  What deleting an agent task does with the agent's own session records. */
+export type DeleteAgentSessions = 
+/**
+ *  Ask in the delete dialog: the history option starts unticked, so the task alone goes unless
+ *  the user says otherwise, and the branch, the worktree and the files are the dialog's own.
+ */
+"ask" | 
+/**  Delete the record only; keep the agent's sessions. */
+"record" | 
+/**
+ *  Delete the record and the agent's session records for the task and every subagent, with no
+ *  question asked.
+ */
+"recordAndHistory";
 
 /**  A deleted local branch, enough to restore it (IDEA's "Restore" notification action). */
 export type DeletedBranch = DeletedBranch_Serialize | DeletedBranch_Deserialize;
@@ -23482,6 +23534,15 @@ export type SessionExceptionFilters = {
 	/**  Set when the session takes exception breakpoints on a chosen class. */
 	classes: ExceptionClassSupport | null,
 };
+
+/**  How the agent keeps the sessions OpenIDEA lists, so the UI knows what deleting can remove. */
+export type SessionHistory = 
+/**  Nothing to delete. */
+"none" | 
+/**  Transcripts on disk, moved to the Trash. */
+"files" | 
+/**  Sessions the agent owns, deleted over ACP `session/delete` when it advertises it. */
+"protocol";
 
 /**  A live session, as listed by [`DebugManager::sessions`]. */
 export type SessionInfo = {

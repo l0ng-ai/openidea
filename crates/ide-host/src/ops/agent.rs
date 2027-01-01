@@ -10,13 +10,13 @@ use ide_agent::statusline::{input, run};
 use ide_agent::{
     AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentBackgroundOutput, AgentBatchCreated, AgentChange,
     AgentChanges, AgentChangesView, AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand,
-    AgentContextUsage, AgentEntry, AgentEvent, AgentHistorySearchResult, AgentLoginEvent, AgentMarketplaceBrowseResult,
-    AgentMemoryCatalog, AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog,
-    AgentPluginPreview, AgentPluginSettings, AgentProbe, AgentPrompt, AgentProvider, AgentProviderMemoryPolicy,
-    AgentQueued, AgentRecordedChange, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy, AgentSkillState,
-    AgentStagedAttachment, AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage, AutomationSnapshot,
-    AutomationTrigger, AutomationWorkspace, ClaudeAuthStatus, CopilotAuthStatus, CreateAgentMemoryInput,
-    CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
+    AgentContextUsage, AgentDeleteOutcome, AgentEntry, AgentEvent, AgentHistorySearchResult, AgentLoginEvent,
+    AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog,
+    AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe, AgentPrompt, AgentProvider,
+    AgentProviderMemoryPolicy, AgentQueued, AgentRecordedChange, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy,
+    AgentSkillState, AgentStagedAttachment, AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage,
+    AutomationSnapshot, AutomationTrigger, AutomationWorkspace, ClaudeAuthStatus, CopilotAuthStatus,
+    CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
     InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
     McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentBatch, NewAgentBatchTarget,
     NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult, PromoteAgentMemoryInput,
@@ -25,6 +25,7 @@ use ide_agent::{
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
+use ide_core::settings::DeleteAgentSessions;
 use ide_core::{
     CancellationToken, FileEdit, IdeError, IdeEvent, IdeResult, IpcPath, Pos, Range, RequestId, SharedSink, TaskId,
     TextEdit, WorkspaceEdit,
@@ -1737,7 +1738,9 @@ pub async fn agent_rename_batch(host: &Host, window: &str, batch_id: String, tit
     host.blocking(move || agents.rename_batch(&batch_id, &title)).await
 }
 
-/// `delete_session`: also move the agent CLI's own record of the session to the trash.
+/// `delete_session`: also delete the agent's own record of the session and of its subagents.
+/// Absent, it follows the `agents.deleteAgentSessions` setting: only `recordAndHistory` removes
+/// history; `ask` and `record` leave it, since `ask` can never destroy history without an answer.
 #[command(trust = trusted)]
 pub async fn agent_delete(
     host: &Host,
@@ -1745,9 +1748,11 @@ pub async fn agent_delete(
     task: String,
     remove_worktree: bool,
     delete_session: Option<bool>,
-) -> IdeResult<()> {
+) -> IdeResult<AgentDeleteOutcome> {
     host.require_trust_if_project(window)?;
-    let delete_session = delete_session.unwrap_or(false);
+    let delete_session = delete_session.unwrap_or_else(|| {
+        matches!(host.global_settings.effective().agents.delete_agent_sessions, DeleteAgentSessions::RecordAndHistory)
+    });
     match host.automations.authorized_local_manager(host, window, &task, true)? {
         Some(mgr) => mgr.delete(&task, remove_worktree, delete_session).await,
         None => {

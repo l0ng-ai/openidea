@@ -1010,6 +1010,29 @@ pub struct AgentSubagentContext {
     pub size: Option<u32>,
 }
 
+/// What deleting a task did with the agent's own session records.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum AgentDeleteHistory {
+    /// The agent keeps no session records OpenIDEA knows about.
+    NotApplicable,
+    /// Removed the task's session and its subagents'.
+    Removed {
+        /// Sessions removed, the task's own included when it had one.
+        sessions: u32,
+    },
+    /// Removed what it could; what is left, and why (an agent that refuses, is gone, or does not
+    /// advertise `session/delete`).
+    Left { reason: String, sessions: u32 },
+}
+
+/// What [`crate::AgentManager::delete`] did, so the caller can say it instead of guessing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentDeleteOutcome {
+    pub history: AgentDeleteHistory,
+}
+
 /// A subagent a task started, for lists that must not load its conversation (the task tree).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1214,6 +1237,19 @@ pub enum AgentEntry {
     },
 }
 
+/// How the agent keeps the sessions OpenIDEA lists, so the UI knows what deleting can remove.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionHistory {
+    /// Nothing to delete.
+    #[default]
+    None,
+    /// Transcripts on disk, moved to the Trash.
+    Files,
+    /// Sessions the agent owns, deleted over ACP `session/delete` when it advertises it.
+    Protocol,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentProvider {
@@ -1270,6 +1306,9 @@ pub struct AgentProvider {
     #[specta(optional)]
     pub subagent_types: Vec<AgentSubagentType>,
     pub source: AgentSource,
+    /// What deleting a task can do to the sessions OpenIDEA lists for it.
+    #[serde(default)]
+    pub session_history: SessionHistory,
 }
 
 /// An agent's own logo. Images are `data:` or HTTPS URLs, to be shown only as an `<img>`.
