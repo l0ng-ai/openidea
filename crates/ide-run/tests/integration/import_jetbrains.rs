@@ -1545,6 +1545,68 @@ fn junit_configurations_become_junit_tests() {
     assert_eq!(reason(&r, "No class"), &SkipReason::NothingToRun);
 }
 
+#[test]
+fn imported_spring_boot_configurations_override_the_detected_ones_they_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    write(&root, "acm-admin/pom.xml", "<project><artifactId>acm-admin</artifactId></project>");
+    write(
+        &root,
+        ".idea/workspace.xml",
+        &workspace(
+            r#"    <configuration name="AcmAdminApplication" type="SpringBootApplicationConfigurationType" factoryName="Spring Boot">
+      <module name="acm-admin" />
+      <option name="ALTERNATIVE_JRE_PATH" value="1.8" />
+      <option name="ALTERNATIVE_JRE_PATH_ENABLED" value="true" />
+      <option name="SPRING_BOOT_MAIN_CLASS" value="com.example.AcmAdminApplication" />
+      <option name="VM_PARAMETERS" value="-Xmx512m -Denv=uat" />
+      <envs><env name="ENV" value="uat" /></envs>
+      <method v="2"><option name="Make" enabled="true" /></method>
+    </configuration>
+    <configuration name="Worker" type="Application" factoryName="Application">
+      <option name="MAIN_CLASS_NAME" value="com.example.Worker" />
+    </configuration>"#,
+        ),
+    );
+    let detected = |id: &str, name: &str, kind: &str, main: &str| RunConfig {
+        id: id.into(),
+        name: name.into(),
+        kind: kind.into(),
+        command: "java".into(),
+        args: s(&["-cp", "${classpath}", main]),
+        cwd: None,
+        env: BTreeMap::new(),
+        detected: true,
+        is_test: false,
+        debug_adapter: Some("java-debug".into()),
+        allow_parallel: false,
+        extras: Default::default(),
+    };
+    let existing = [
+        detected(
+            "application:acm-admin:com.example.AcmAdminApplication",
+            "AcmAdminApplication",
+            "spring-boot",
+            "com.example.AcmAdminApplication",
+        ),
+        detected("application:com.example.Worker", "Worker", "application", "com.example.Other"),
+    ];
+
+    let r = import_from(&root, &existing);
+
+    // The Spring Boot application the build scan found is replaced by the imported settings.
+    let boot = get(&r, "AcmAdminApplication");
+    assert_eq!(boot.id, "application:acm-admin:com.example.AcmAdminApplication");
+    assert!(!boot.detected);
+    assert_eq!(boot.args, s(&["-Xmx512m", "-Denv=uat", "-cp", "${classpath}", "com.example.AcmAdminApplication"]));
+    assert_eq!(boot.extras.module.as_deref(), Some("acm-admin"));
+    assert_eq!(boot.env["ENV"], "uat");
+    assert_eq!(ignored(&r, "AcmAdminApplication"), ["JRE"]);
+
+    // A detected configuration for another main class keeps its name.
+    assert_eq!(reason(&r, "Worker"), &SkipReason::NameTaken);
+}
+
 /// A checkout folder named like a child module's artifactId: IDEA's module is the child.
 #[test]
 fn maven_module_artifact_wins_over_a_folder_of_the_same_name() {

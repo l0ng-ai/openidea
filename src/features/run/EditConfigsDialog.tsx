@@ -273,7 +273,10 @@ export function EditConfigsDialog({
     try {
       const added = await importConfigs(source, from, setImportFeedback);
       if (!added?.length) return;
-      setDraft((d) => [...d, ...added]);
+      // An imported configuration may take a detected one's id to override it: it replaces that
+      // row instead of showing twice.
+      const ids = new Set(added.map((c) => c.id));
+      setDraft((d) => [...d.filter((c) => !ids.has(c.id)), ...added]);
       setMode("configs");
       setSelection({ type: "config", id: added[0]!.id });
       setDirty(true);
