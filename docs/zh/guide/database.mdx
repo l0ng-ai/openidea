@@ -281,6 +281,13 @@ JOIN #labels.main.tags AS t ON g.zone = t.zone;
 
 **Pretty** 是对齐的文本表格，**Python-DataFrame** 是 pandas 脚本，**SQL-Insert-Multirow** 用一条 `INSERT` 写入所有行，**XML** 文档中每行对应一个 `<row>` 元素。**Pipe-separated** 和 **Semicolon-separated** 默认不含列标题，可在 **导出数据** 对话框中打开 **添加列标题**。
 
+**SQL Inserts**、**SQL-Insert-Multirow** 以及 **SQL Updates** 的 `SET` 会省略哪些列，由两个开关决定。开关位于工具栏提取器列表中的 SQL 格式之下，也在 **导出数据** 对话框中，对所有数据表格生效：
+
+- **跳过计算列**（默认打开）：省略由数据库按表达式计算的列，数据库不接受为这些列写入的值。
+- **跳过自动生成的列**（默认关闭）：省略未给出值时由数据库自动填充的列，例如标识列或自增主键。**SQL Updates** 的 `WHERE` 仍保留主键列。
+
+适用于 PostgreSQL、MySQL、MariaDB、SQLite、SQL Server 和 Oracle 的表，以及只读取一张表的查询结果。
+
 **从文件导入数据…** 把 CSV、TSV 或 TXT 导入到表中：自动识别分隔符，第一行可作为标题并按名称匹配列，空值可以视为 `NULL`。导入在一个事务中完成。ClickHouse 不支持导入。
 
 ## ClickHouse

@@ -212,3 +212,23 @@ async fn oracle_lists_the_users_roles_and_tablespaces() {
     }
     dropped.unwrap();
 }
+
+#[tokio::test]
+async fn oracle_tells_computed_and_generated_columns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return };
+    let c = CancellationToken::new();
+    let name = format!("OI_GENERATED_{}", std::process::id());
+    for statement in [
+        format!("create user {name} no authentication default tablespace users quota unlimited on users"),
+        format!(
+            "create table {name}.orders (id number generated always as identity primary key, price number, \
+             total number generated always as (price * 3) virtual, note varchar2(10) default 'new')"
+        ),
+    ] {
+        db.execute("o", &statement, 10, &c).await.unwrap_or_else(|e| panic!("{statement}: {}", e.message));
+    }
+    let orders = db.table_details("o", &name, "ORDERS").await.unwrap();
+    assert_eq!(crate::common::computed_and_generated(&orders), (vec!["TOTAL"], vec!["ID"]));
+    db.execute("o", &format!("drop user {name} cascade"), 10, &c).await.unwrap();
+}

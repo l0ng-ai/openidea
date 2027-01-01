@@ -327,6 +327,8 @@ export function scriptSql(
 ): string {
   const q = qualifiedName(driver, schema, table);
   const names = columns.map((c) => ident(driver, c.name));
+  const written = columns.filter((c) => c.generation !== "computed");
+  const values = written.map((c) => ident(driver, c.name));
   const keys = columns.filter((c) => c.primaryKey).map((c) => ident(driver, c.name));
   const where = (keys.length ? keys : names.slice(0, 1)).map((k) => `${k} = ?`).join(" and ") || "1 = 0";
   switch (kind) {
@@ -337,14 +339,14 @@ export function scriptSql(
         ? `select *\nfrom ${q}\nfetch first 10 rows only;\n`
         : `select *\nfrom ${q}\nlimit 10;\n`;
     case "insert":
-      return `insert into ${q} (${names.join(", ")})\nvalues (${names.map(() => "?").join(", ")});\n`;
+      return `insert into ${q} (${values.join(", ")})\nvalues (${values.map(() => "?").join(", ")});\n`;
     case "update": {
-      const set = columns.filter((c) => !c.primaryKey).map((c) => `${ident(driver, c.name)} = ?`);
+      const set = written.filter((c) => !c.primaryKey).map((c) => `${ident(driver, c.name)} = ?`);
       if (driver === "clickhouse") {
         if (!set.length) throw new Error("ClickHouse sorting key columns cannot be updated.");
         return `alter table ${q}\nupdate ${set.join(",\n       ")}\nwhere 1 = 0;\n`;
       }
-      return `update ${q}\nset ${(set.length ? set : names.map((n) => `${n} = ?`)).join(",\n    ")}\nwhere ${where};\n`;
+      return `update ${q}\nset ${(set.length ? set : values.map((n) => `${n} = ?`)).join(",\n    ")}\nwhere ${where};\n`;
     }
     case "delete":
       if (driver === "clickhouse") return `alter table ${q}\ndelete\nwhere 1 = 0;\n`;

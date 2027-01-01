@@ -164,6 +164,24 @@ pub(crate) fn codex_external_server_names(home_dir: Option<&Path>, workspace_roo
     names
 }
 
+/// The `Authorization` headers of a session's remote MCP servers, by name; `None` for one without.
+pub(crate) type Access = BTreeMap<String, Option<String>>;
+
+pub(crate) fn access(servers: &[Value]) -> Access {
+    let authorization = |server: &Value| {
+        let mut headers = server["headers"].as_array()?.iter();
+        let header = headers.find(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("authorization")))?;
+        header["value"].as_str().map(str::to_owned)
+    };
+    let remote = servers.iter().filter(|server| server.get("url").is_some());
+    remote.filter_map(|server| Some((server["name"].as_str()?.to_owned(), authorization(server)))).collect()
+}
+
+/// Whether `servers` have a newer header than `given`. One that is gone is no reason to start anew.
+pub(crate) fn access_renewed(given: &Access, servers: &[Value]) -> bool {
+    access(servers).iter().any(|(name, now)| now.is_some() && given.get(name).is_some_and(|then| then != now))
+}
+
 /// Builds the ACP `mcpServers` array for `session/new`, `session/load`, and `session/fork`.
 /// Workspace entries take precedence over User entries with the same name. Per-session
 /// `overrides` (`server_name` -> `enabled`) can enable a disabled server or disable an enabled one

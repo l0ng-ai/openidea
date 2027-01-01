@@ -282,6 +282,13 @@ The export button offers **Export Data…** and quick copies: **Copy as CSV**, *
 
 **Pretty** is an aligned text table, **Python-DataFrame** a pandas script, **SQL-Insert-Multirow** one `INSERT` for all rows and **XML** a document with one `<row>` element per row. **Pipe-separated** and **Semicolon-separated** have no header unless you turn on **Add column header** in the **Export Data** dialog.
 
+Two switches decide which columns **SQL Inserts**, **SQL-Insert-Multirow** and the `SET` of **SQL Updates** leave out. They are in the extractor list of the toolbar, under the SQL formats, and in the **Export Data** dialog, and apply to every data grid:
+
+- **Skip Computed Columns**, on by default, leaves out the columns the database computes from an expression. Databases refuse a written value there.
+- **Skip Generated Columns**, off by default, leaves out the columns the database fills when no value is given, such as an identity or auto-increment key. The `WHERE` of **SQL Updates** keeps its key columns.
+
+They apply to PostgreSQL, MySQL, MariaDB, SQLite, SQL Server and Oracle, in a table and in a query result that reads one table.
+
 **Import Data from File…** loads CSV, TSV or TXT into a table: the separator is detected, the first row can be a header matched to columns by name, and empty values can become `NULL`. The import runs in one transaction. It is not available for ClickHouse.
 
 ## ClickHouse

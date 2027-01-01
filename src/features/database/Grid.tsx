@@ -59,7 +59,7 @@ import { useEditorFontSize } from "@/workbench/presentationMode";
 import { useProject } from "@/platform/project";
 import { booleanPosition, heatAt, heatPosition, heatRanges, type Heat } from "./heatmap";
 import { alternateRowColors, colorBooleanColumns, tableColorMapping, tableColorMappingScope } from "./store";
-import type { DbDriver } from "@/platform/ipc";
+import type { DbColumnGeneration, DbDriver } from "@/platform/ipc";
 
 export interface GridColumn {
   name: string;
@@ -71,6 +71,8 @@ export interface GridColumn {
   nullable?: boolean;
   /** The column's introspected default expression (Set DEFAULT); `null` when it has none. */
   default?: string | null;
+  /** How the database fills the column by itself (SQL INSERT and UPDATE can leave it out). */
+  generation?: DbColumnGeneration | null;
   /** The column's allowed values (a caller that knows them; else parsed from the type string). */
   enumValues?: readonly string[];
 }

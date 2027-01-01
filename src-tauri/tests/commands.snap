@@ -639,6 +639,7 @@ lsp_file_references                          trusted_file       project_host bin
 lsp_format                                   trusted_file       project_host bindings async
 lsp_format_text                              trusted            project_host bindings async
 lsp_goto                                     trusted_file       project_host bindings async
+lsp_goto_definition                          trusted_file       project_host bindings async
 lsp_goto_implementation                      trusted_file       project_host bindings async
 lsp_gotos                                    trusted_file       project_host bindings async
 lsp_hierarchy_members                        trusted_file       project_host bindings async

@@ -1,6 +1,6 @@
 //! What the tests of several databases compare.
 
-use ide_db::{ServerObjectGroup, TableElements};
+use ide_db::{DbColumnGeneration, ServerObjectGroup, TableDetails, TableElements};
 
 /// Each key, index, check and trigger as a line of text.
 pub fn element_lines(tables: &[TableElements]) -> Vec<String> {
@@ -22,6 +22,15 @@ pub fn element_lines(tables: &[TableElements]) -> Vec<String> {
         lines.extend(t.triggers.iter().map(|g| format!("{on} trigger {} {} {}", g.name, g.timing, g.events)));
     }
     lines
+}
+
+/// The columns the database computes, then those it fills when no value is given.
+pub fn computed_and_generated(details: &TableDetails) -> (Vec<&str>, Vec<&str>) {
+    let named = |generation| {
+        let columns = details.columns.iter().filter(|c| c.generation == Some(generation));
+        columns.map(|c| c.name.as_str()).collect()
+    };
+    (named(DbColumnGeneration::Computed), named(DbColumnGeneration::Generated))
 }
 
 /// The kinds of `groups`, in order.

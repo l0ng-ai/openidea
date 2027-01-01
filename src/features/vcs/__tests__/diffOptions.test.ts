@@ -750,7 +750,7 @@ describe("compare entry points", () => {
     expect(whole.left).toEqual({ type: "text", text: "clip", label: "From Clipboard", editable: true });
     expect(sideFile(whole.right, whole.path)).toBe("/p/a.ts");
     expect(whole.right).toMatchObject({ label: "a.ts", labelDetail: "/p" });
-    const sel = clipboardDiffData("/p/a.ts", "clip", "sel");
+    const sel = clipboardDiffData("/p/a.ts", "clip", { from: 2, to: 5, document: "a sel b" });
     expect(sideFile(sel.right, sel.path)).toBeNull();
     expect(sel.right).toMatchObject({ label: "Selection from a.ts", labelDetail: "/p" });
     expect(diffTitle(sel)).toBe("Clipboard ↔ a.ts (selection)");
