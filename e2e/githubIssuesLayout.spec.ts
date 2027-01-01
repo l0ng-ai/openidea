@@ -1,5 +1,5 @@
 import type { GhProjectAccountStatus } from "../src/bindings";
-import { expect, stubDesktop, test } from "./fixtures";
+import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
 
 test("GitHub Issues matches Pull Requests header, search chips, rows, and context menu", async ({
   workbench: page,
@@ -120,7 +120,7 @@ test("GitHub Issues matches Pull Requests header, search chips, rows, and contex
             data: {
               search: {
                 pageInfo: { startCursor: null, endCursor: null, hasNextPage: false, hasPreviousPage: false },
-                nodes: prs,
+                nodes: q.includes("unmatched") ? [] : prs,
               },
             },
           });
@@ -162,6 +162,25 @@ test("GitHub Issues matches Pull Requests header, search chips, rows, and contex
   });
   await expect(page.getByRole("textbox", { name: "Search pull requests" })).toBeVisible();
   await expect(page.getByText("feat(run): choose the run device from plugin device providers")).toBeVisible();
+
+  // A selected row the filter hides is not what Find Action checks out
+  const row = page.getByRole("option", { name: /choose the run device/ });
+  await row.click();
+  await expect(row).toHaveAttribute("aria-selected", "true");
+  const search = page.getByRole("textbox", { name: "Search pull requests" });
+  await search.fill("unmatched");
+  await search.press("Enter");
+  await expect(page.getByText("No pull requests matching filters")).toBeVisible();
+  await page.keyboard.press("Meta+Shift+A");
+  const actions = page.getByRole("dialog", { name: "Search Everywhere", exact: true });
+  await actions.getByRole("combobox").fill("Checkout Pull Request");
+  await actions.getByRole("option", { name: /Checkout Pull Request…/ }).click();
+  const prompt = page.getByRole("dialog", { name: "Checkout Pull Request" });
+  await expect(prompt.getByRole("textbox", { name: "Pull request number" })).toBeFocused();
+  expect(await ipcCalls(page, "gh_pr_checkout")).toEqual([]);
+  await prompt.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(row).toHaveAttribute("aria-selected", "true");
 
   // Switch to GitHub Issues
   await page.evaluate(async () => {

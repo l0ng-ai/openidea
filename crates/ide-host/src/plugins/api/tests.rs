@@ -1190,6 +1190,7 @@ fn redirects_check_grants_before_connecting_and_downgrades_require_http() {
             body: None,
             timeout: Duration::from_secs(2),
             grants: vec![Capability::Net("localhost".into())],
+            follow_redirects: true,
         },
         &CancellationToken::new(),
     );
@@ -1238,6 +1239,7 @@ fn fetch_accepts_responses_up_to_16_mib_and_rejects_larger_bodies() {
                 body: None,
                 timeout: Duration::from_secs(10),
                 grants: vec![Capability::Net("127.0.0.1".into())],
+                follow_redirects: true,
             },
             &CancellationToken::new(),
         )
@@ -1256,6 +1258,7 @@ fn fetch_accepts_responses_up_to_16_mib_and_rejects_larger_bodies() {
                 body: None,
                 timeout: Duration::from_secs(10),
                 grants: vec![Capability::Net("127.0.0.1".into())],
+                follow_redirects: true,
             },
             &CancellationToken::new(),
         )
@@ -1330,6 +1333,7 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
                 body: Some(form_body),
                 timeout: Duration::from_secs(5),
                 grants: vec![Capability::Net("127.0.0.1".into())],
+                follow_redirects: true,
             },
             &CancellationToken::new(),
         )
@@ -1350,6 +1354,7 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
                 body: Some(br#"{"token":"{{secret:raw_tok}}"}"#.to_vec()),
                 timeout: Duration::from_secs(5),
                 grants: vec![Capability::Net("127.0.0.1".into())],
+                follow_redirects: true,
             },
             &CancellationToken::new(),
         )
@@ -1370,6 +1375,7 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
                 body: Some(bin.clone()),
                 timeout: Duration::from_secs(5),
                 grants: vec![Capability::Net("127.0.0.1".into())],
+                follow_redirects: true,
             },
             &CancellationToken::new(),
         )
@@ -1388,6 +1394,7 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
         body: Some(b"{{secret:refresh}}".to_vec()),
         timeout: Duration::from_secs(1),
         grants: Vec::new(),
+        follow_redirects: true,
     };
     assert!(matches!(api.fetch(request.clone(), &CancellationToken::new()), Err(HostError::Denied(_))));
     assert_eq!(forbidden.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
@@ -1406,6 +1413,7 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
             body: Some(b"refresh_token={{secret:unset}}".to_vec()),
             timeout: Duration::from_secs(1),
             grants: vec![Capability::Net("127.0.0.1".into())],
+            follow_redirects: true,
         },
         &CancellationToken::new(),
     );
@@ -1422,6 +1430,7 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
             body: Some(bomb),
             timeout: Duration::from_secs(1),
             grants: vec![Capability::Net("127.0.0.1".into())],
+            follow_redirects: true,
         },
         &CancellationToken::new(),
     );
@@ -2067,6 +2076,7 @@ fn fetch_does_not_redirect_credential_bodies_or_expose_reflected_locations() {
             body: Some(b"refresh_token={{secret:refresh}}".to_vec()),
             timeout: Duration::from_secs(2),
             grants: vec![Capability::Net("localhost".into()), Capability::Net("127.0.0.1".into())],
+            follow_redirects: true,
         };
         let (builder, _) = api.http_request(request.clone()).unwrap();
         assert!(!format!("{builder:?}").contains(secret));
@@ -2139,6 +2149,7 @@ fn fetch_allows_a_granted_follow_up_after_a_redirect_discards_the_secret_body() 
                 body: Some(b"{{secret:refresh}}".to_vec()),
                 timeout: Duration::from_secs(5),
                 grants: vec![Capability::Net("localhost".into()), Capability::Net("127.0.0.1".into())],
+                follow_redirects: true,
             },
             &CancellationToken::new(),
         )

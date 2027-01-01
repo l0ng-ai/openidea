@@ -28,7 +28,7 @@ By default the server listens on `127.0.0.1` only, and every request must carry 
 
 The settings page has two buttons under **Client configuration**. Both copy an `mcpServers` entry in the JSON format most clients accept.
 
-- **Copy Stdio Config** (recommended): the client starts OpenIDEA's executable with `--mcp-stdio`, which relays to the running IDE. It holds no token and keeps working after OpenIDEA restarts.
+- **Copy Stdio Config** (recommended): the client starts OpenIDEA's executable with `--mcp-stdio`, which relays to the running IDE, or [starts the server without a window](#without-opening-openidea) when OpenIDEA is closed. It holds no token and keeps working after OpenIDEA restarts.
 - **Copy HTTP Config**: the client connects to `http://<address>:<port>/mcp` (`127.0.0.1` when listening on every address) with `Authorization: Bearer <token>`. It keeps working after OpenIDEA restarts only with a fixed port and a kept token; otherwise copy it again after each restart.
 
 The stdio configuration looks like this (the path is the one on your machine):
@@ -77,7 +77,7 @@ The stdio configuration looks like this (the path is the one on your machine):
 
 Use the executable path from **Copy Stdio Config**; the macOS path above is only an example. On Windows it is `openidea.exe` in the installation (or portable) folder.
 
-OpenIDEA or [`openidea mcp serve`](#without-opening-openidea) must be running for the tools to work, and the project must be open in a window or served as a [background project](#background-projects). A client may name any folder inside such a project, and the server picks the innermost project that contains it, whether a window has it open or it is served in the background. A project served in the background inside a project open in a window answers for its own folders, so relative paths in a call are relative to its root. For example, with **Trusted projects** a repository inside a trusted location, a Git submodule among them, loads as a background project of its own when a call names its folder, even while a window has the project around it open. HTTP clients name it with the `X-OpenIDEA-Project` header or the `?project=` query.
+An HTTP client needs OpenIDEA or [`openidea mcp serve`](#without-opening-openidea) to be running. For every client, the project must be open in a window or served as a [background project](#background-projects). A client may name any folder inside such a project, and the server picks the innermost project that contains it, whether a window has it open or it is served in the background. A project served in the background inside a project open in a window answers for its own folders, so relative paths in a call are relative to its root. For example, with **Trusted projects** a repository inside a trusted location, a Git submodule among them, loads as a background project of its own when a call names its folder, even while a window has the project around it open. HTTP clients name it with the `X-OpenIDEA-Project` header or the `?project=` query.
 
 A client started in a folder outside every project, such as a folder that only holds repositories, still gets the tools. Each call then names its project with `projectPath`, and the server refuses a call without one.
 
@@ -227,17 +227,21 @@ A background project has no window, so some tools differ:
 
 ## Without opening OpenIDEA
 
-`openidea mcp serve` runs the MCP server in a terminal or for another program, without a window:
+The MCP server also runs without a window. This needs **Enable MCP server**, and **Serve without a window** set to **Trusted projects** or **Listed projects**.
+
+A client with the stdio configuration starts it by itself when OpenIDEA is closed. All stdio clients share one process, so a project loads once for all of them. It ends about 30 seconds after the last client leaves, and a client that reconnects before that finds its projects loaded. When a setting is missing, the client gets an error that names it. The commands that agents run get the environment of the client that started the process.
+
+For HTTP clients, or for a program that manages the server itself, run it with the [`openidea` command](/en/reference/cli):
 
 ```sh
 openidea mcp serve
 ```
 
-It needs the [`openidea` command](/en/reference/cli), **Enable MCP server** and **Serve without a window** set to **Trusted projects** or **Listed projects**. When a setting is missing, the command exits and names it. It serves the same [background projects](#background-projects) as the app, with the same settings, trust, token and plugins, and clients connect to it with the same configurations. It picks up a change of the MCP settings or of trust within a few seconds.
+When a setting is missing, the command exits and names it. It serves the same [background projects](#background-projects) as the app, with the same settings, trust, token and plugins, and clients connect to it with the same configurations. It picks up a change of the MCP settings or of trust within a few seconds.
 
-- **It ends** on Ctrl+C or when its terminal closes. When another program starts it, it also ends when that program closes the command's input, so the program has to keep the input open. With input from `/dev/null` it ends at once.
-- **When you open OpenIDEA**, the app takes over. The command unloads each project once no call and no run uses it, and stdio clients continue in the app. The app does not list the runs the command started, and a `runId` from one means nothing in the other. The command then waits and serves again about ten seconds after you quit the app, which leaves an app that restarts its port. A second `openidea mcp serve` waits too, and so does the command while the automations service (**Keep automations running when OpenIDEA is closed**) runs, because that service has an MCP server of its own.
-- **Fixed port.** If the command holds the port when you open OpenIDEA, the app takes a free one. Stdio clients find it. HTTP clients reach the app on the fixed port again after you restart it.
+- **It ends** on Ctrl+C or when its terminal closes. When another program starts it, it also ends once that program has closed the command's input and no client has used the server for 30 seconds. An HTTP client counts while it holds an event stream open or a call runs. With input from `/dev/null` the command ends at once.
+- **When you open OpenIDEA**, the app takes over. The command unloads each project once no call and no run uses it, and stdio clients continue in the app. The app does not list the runs the command started, and a `runId` from one means nothing in the other. The command then waits and serves again after you quit the app. With a fixed port that takes about ten seconds, which leaves an app that restarts its port. A second `openidea mcp serve` waits too, and so does the command while the automations service (**Keep automations running when OpenIDEA is closed**) runs, because that service has an MCP server of its own.
+- **Fixed port.** For the same reason, the first call of a stdio client right after you quit the app can take about ten seconds longer. If the command holds the port when you open OpenIDEA, the app takes a free one. Stdio clients find it. HTTP clients reach the app on the fixed port again after you restart it.
 - **It shows no dialogs.** A tool that asks before it runs fails unless brave mode is on. A connection that needs the passphrase of an SSH key fails too. The tools that need a window refuse, as in any background project.
 - **Scheduled automations** do not run in it.
 
@@ -255,4 +259,4 @@ In a remote window ([SSH](/en/guide/remote/ssh), WSL or [Dev Containers](/en/gui
 ## Limits
 
 - The server serves projects open in a window and, with **Serve without a window** on, the background projects it loads. A project that is neither is not served, and closing a project's window makes its tools unavailable unless the setting serves it. Background projects exist only while OpenIDEA or `openidea mcp serve` runs.
-- Responses are plain JSON; the server does not stream over SSE.
+- The server answers with plain JSON. When the client accepts an event stream, it answers a call that takes longer than a second on one.

@@ -62,7 +62,7 @@ export function isDirectivePosition(lines: Iterable<string>, number: number): bo
       script = null;
     } else {
       if (preScriptClosed) {
-        const literal = inBody && !/^\s*(?:[<>] |<>|>>)/.test(rest);
+        const literal = inBody && !/^\s*(?:[<>] |<@ |<>|>>)/.test(rest);
         const pending = scanTemplate(rest, literal && templateOpen);
         if (pending === undefined) return false;
         templateOpen = literal && pending;

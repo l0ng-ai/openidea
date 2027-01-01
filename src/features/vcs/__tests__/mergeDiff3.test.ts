@@ -225,6 +225,86 @@ it("compares lines under the merge whitespace policy without rewriting the chose
   const right = "a  b\nunchanged\none  two\n";
   expect(mergeChanges(left, base, right, "trim")?.map((c) => c.kind)).toEqual(["right", "conflict"]);
   expect(mergeChanges(left, base, right, "whitespace")).toMatchObject([
+    { kind: "both", left: "a b  \n", right: "a  b\n", baseFrom: 0 },
     { kind: "both", left: "  one two\n", right: "one  two\n", baseFrom: base.indexOf("value") },
   ]);
+});
+
+describe("whitespace ignored by the merge policy", () => {
+  const kinds = (l: string, b: string, r: string, ignore: "trim" | "whitespace") =>
+    mergeChanges(l, b, r, ignore)!.map((c) => [c.kind, c.base]);
+
+  it("is still a change of the side that made it", () => {
+    const base = lines("run()", "stop()", "end");
+    const wrapped = lines("if ok:", "    run()", "    stop()", "end");
+    for (const ignore of ["trim", "whitespace"] as const) {
+      const expected = (kind: string) => [
+        [kind, ""],
+        [kind, lines("run()", "stop()")],
+      ];
+      expect(kinds(wrapped, base, base, ignore)).toEqual(expected("left"));
+      expect(kinds(base, base, wrapped, ignore)).toEqual(expected("right"));
+    }
+  });
+
+  it("does not join the changes of the two sides, nor conflict", () => {
+    const base = lines("a", "b", "c", "d");
+    expect(kinds(lines("  a", "b", "  c", "d"), base, lines("a", "  b", "\tc", "d"), "trim")).toEqual([
+      ["left", "a\n"],
+      ["right", "b\n"],
+      ["both", "c\n"],
+    ]);
+    // The other side's edit of the line above doesn't take the indentation into a conflict.
+    expect(kinds(lines("L", "  b", "c", "d"), base, lines("R", "b", "c", "d"), "trim")).toEqual([
+      ["conflict", "a\n"],
+      ["left", "b\n"],
+    ]);
+  });
+
+  it("is merged into the other side's edit of the same line", () => {
+    const base = lines("x", "call(a)", "y");
+    const [change] = mergeChanges(lines("x", "    call(a)", "y"), base, lines("x", "call(b)", "y"), "whitespace")!;
+    expect(change).toMatchObject({ kind: "right", right: "call(b)\n", auto: "    call(b)\n" });
+    // Nothing to merge when the other side left the line as it was.
+    expect(mergeChanges(base, base, lines("x", "call(b)", "y"), "whitespace")![0]).toMatchObject({ auto: null });
+  });
+
+  it("is merged when both sides changed it, or made the same edit with another indentation", () => {
+    const auto = (l: string, b: string, r: string) => mergeChanges(l, b, r, "trim")!.map((c) => [c.kind, c.auto]);
+    expect(auto("run()\n", "run() \n", "    run() \n")).toEqual([["both", "    run()\n"]]);
+    expect(auto("call(b)\n", "call(a)\n", "    call(b)\n")).toEqual([["both", "    call(b)\n"]]);
+    expect(auto("foo(b)\n", "call(a)\n", "    foo(b)\n")).toEqual([["both", "    foo(b)\n"]]);
+    expect(auto("  \n", "\n", "    \n")).toEqual([["both", "  \n"]]);
+    // The edit starts where the indentation ends, and is on one of several lines.
+    expect(auto("    run()\n    stop()\n", "run()\nstop()\n", "run()\nhalt()\n")).toEqual([
+      ["left", null],
+      ["right", "    halt()\n"],
+    ]);
+    // Of two different indentations the left one is taken: the policy ignores the difference.
+    expect(auto("  run()\n", "run()\n", "    run()\n")).toEqual([["both", "  run()\n"]]);
+  });
+
+  it("leaves nothing out of either version, whatever the edits", () => {
+    const rnd = random(23);
+    const vocab = ["alpha one", "beta two", "gamma", "delta  x", ""];
+    const pick = () => vocab[Math.floor(rnd() * vocab.length)]!;
+    for (let round = 0; round < 600; round++) {
+      const baseLines = Array.from({ length: Math.floor(rnd() * 12) }, pick);
+      const mutate = () => {
+        const out = baseLines.map((line) => (rnd() < 0.25 ? `  ${line}` : rnd() < 0.1 ? `${line} ` : line));
+        for (let n = Math.floor(rnd() * 3); n > 0; n--) {
+          const at = Math.floor(rnd() * (out.length + 1));
+          if (rnd() < 0.4) out.splice(at, 1);
+          else out.splice(at, rnd() < 0.5 ? 1 : 0, `${pick()}!`);
+        }
+        return lines(...out);
+      };
+      const [l, b, r] = [mutate(), lines(...baseLines), mutate()];
+      for (const ignore of ["trim", "whitespace"] as const) {
+        const changes = mergeChanges(l, b, r, ignore)!;
+        expect(rebuild(b, changes, "left"), `round ${round}`).toBe(l);
+        expect(rebuild(b, changes, "right"), `round ${round}`).toBe(r);
+      }
+    }
+  });
 });

@@ -129,8 +129,15 @@ export function initialCheck(fs: FileStatus, includeByDefault = true): CheckStat
   return commitsStagedPart(fs) ? "staged" : "all";
 }
 
+/**
+ * The inclusion of a file as the commit applies it. A stored `staged` outlives the sides it was
+ * chosen for: with nothing staged it takes nothing, with nothing unstaged the whole change.
+ */
 export function checkOf(fs: FileStatus, checks: ReadonlyMap<string, CheckState>, includeByDefault = true): CheckState {
-  return checks.get(fs.path) ?? initialCheck(fs, includeByDefault);
+  const check = checks.get(fs.path) ?? initialCheck(fs, includeByDefault);
+  if (check !== "staged") return check;
+  if (!fs.staged) return "none";
+  return fs.unstaged ? "staged" : "all";
 }
 
 /** Aggregate checkbox state for a set of files. */

@@ -141,7 +141,7 @@ pub(crate) fn run_pre_request(input: &PreRequestInput<'_>) -> Result<PreRequestO
         .body
         .iter()
         .map(|part| match part {
-            BodyPart::Text(t) | BodyPart::File(t) => t.len() + size_of::<BodyPart>(),
+            BodyPart::Text(t) | BodyPart::File(t) | BodyPart::Template(t) => t.len() + size_of::<BodyPart>(),
         })
         .sum::<usize>();
     if !input.budget.charge(variables + pairs + body + input.url.len()) {
@@ -533,6 +533,7 @@ fn raw_body(parts: &[BodyPart]) -> String {
         .map(|part| match part {
             BodyPart::Text(text) => text.clone(),
             BodyPart::File(path) => format!("< {path}"),
+            BodyPart::Template(path) => format!("<@ {path}"),
         })
         .collect::<Vec<_>>()
         .join("\n")

@@ -228,8 +228,33 @@ fn preserve_case_rules() {
     assert_eq!(preserve_case("foo", "Bar"), "bar");
     assert_eq!(preserve_case("F", "bar"), "Bar");
     assert_eq!(preserve_case("123", "bar"), "bar");
+    for (found, replacement, expected) in [
+        ("link", "URL", "url"),
+        ("Link", "URL", "Url"),
+        ("LINK", "URL", "URL"),
+        ("GitHub", "GH", "GH"),
+        ("MAX link", "MAX URL", "MAX URL"),
+        ("Link ID", "URL ID", "URL ID"),
+        ("LINK链接", "URL", "URL"),
+        ("link链接", "URL", "url"),
+        ("link", "URL Nº", "url nº"),
+        ("x", "ID", "id"),
+        ("L", "URL", "URL"),
+        ("link", "MAX_SIZE_2", "max_size_2"),
+        ("Link", "_URL", "_Url"),
+        ("link", "É2É", "é2é"),
+        ("link", "myURL", "myURL"),
+        ("Link", "myURL", "MyURL"),
+        ("link", "X", "x"),
+        ("123", "URL", "URL"),
+        ("链接", "URL", "URL"),
+    ] {
+        assert_eq!(preserve_case(found, replacement), expected, "{found} -> {replacement}");
+    }
     let p = preview("foo Foo FOO", &query("foo"), "bar", true, None).unwrap();
     assert_eq!(p.after, "bar Bar BAR");
+    let p = preview("link Link LINK", &query("link"), "URL", true, None).unwrap();
+    assert_eq!(p.after, "url Url URL");
 }
 
 #[test]

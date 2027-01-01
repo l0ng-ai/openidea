@@ -88,6 +88,7 @@ impl Task {
         s.task.model = model_of(&config);
         s.task.config = config;
         s.task.commands = commands;
+        s.task.subagent_types = Vec::new();
         s.task.capabilities = capabilities;
         s.task.usage = None;
         s.invalidate_context_usage();

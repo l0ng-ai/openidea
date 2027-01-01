@@ -120,6 +120,7 @@ import { ContextMeter } from "./ContextMeter";
 import { PermissionLine } from "./QuestionForm";
 import { Elapsed } from "./WorkingRow";
 import { useNow } from "./shared";
+import { useSubagentMentions } from "../subagentMentions";
 import { useSwarmMentions } from "../swarmMentions";
 import { stripSwarmCommand } from "../swarm";
 import { SwarmToggle, useSwarmAvailable } from "../SwarmToggle";
@@ -739,9 +740,10 @@ export function SessionComposer({
     const rest = stripSwarmCommand(composer.text);
     if (!on && rest !== null) updateComposer(task.id, { text: rest });
   };
-  const mentions = useSwarmMentions(coordinates || swarmOn, task.swarm?.swarmId);
+  const swarmMentions = useSwarmMentions(coordinates || swarmOn, task.swarm?.swarmId);
   const { recipient: replyProvider, handoff: changingAgent, choices } = replySettings(task, composer);
   const provider = providers.find((p) => p.id === replyProvider);
+  const mentions = useSubagentMentions(swarmMentions, provider, changingAgent ? undefined : task.subagentTypes);
   const hidden = useAgents((s) => s.hiddenProviders);
   const agentOptions = providers
     .filter((p) => p.id === task.provider || (p.installed && !hidden.includes(p.id)))

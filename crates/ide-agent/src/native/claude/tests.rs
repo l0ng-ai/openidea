@@ -550,6 +550,24 @@ async fn replay_simple() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn reports_the_subagents_of_the_session() {
+    let mut processes = load_fixture("simple");
+    for frame in processes.iter_mut().flatten() {
+        if let Frame::Cli(message) = frame
+            && let Some(init) = message.pointer_mut("/response/response").filter(|r| r.get("commands").is_some())
+        {
+            init["agents"] = json!([{ "name": "code-reviewer", "description": "Reviews a change", "model": "sonnet" }]);
+        }
+    }
+    let r = replay_frames("simple", processes).await;
+    let reported = r.h.updates(&r.session, crate::SUBAGENT_TYPES_UPDATE);
+    assert_eq!(
+        reported.last().unwrap()["subagentTypes"],
+        json!([{ "name": "code-reviewer", "description": "Reviews a change" }])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn reports_the_account_of_the_session() {
     for (account, expected) in [
         (json!({ "email": "dev@example.com", "organization": "Example" }), json!("dev@example.com")),

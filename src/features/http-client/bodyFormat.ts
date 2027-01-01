@@ -92,7 +92,7 @@ export function formatJsonBody(text: string, indent: string): string | null {
   return out !== null && i === tokens.length ? out : null;
 }
 
-const HANDLER_OR_INPUT = /^(> \{%|<>|>>|> |< )/;
+const HANDLER_OR_INPUT = /^(> \{%|<>|>>|> |<@? )/;
 
 /** The body lines of the request at `block`: after its headers, up to a response handler or reference. */
 function bodyRange(state: EditorState, block: Block): { from: number; to: number; json: boolean } | null {

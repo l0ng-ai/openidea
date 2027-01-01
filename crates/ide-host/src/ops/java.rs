@@ -2601,6 +2601,21 @@ mod tests {
         assert!(info.hints[0].contains("maven offline"), "{:?}", info.hints);
     }
 
+    /// A module java-analyzer has no project for answers like a server that doesn't
+    /// report classpaths at all: Maven resolves it.
+    #[test]
+    fn a_maven_module_without_a_server_classpath_takes_the_maven_one() {
+        let maven = std::env::join_paths(["/work/child/target/classes", "/m2/guava.jar"])
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let mut class_paths = vec!["/work/child/target/classes".to_owned()];
+        let mut info = JavaLaunchInfo::default();
+        apply_without_jdtls_classpath(&mut class_paths, &mut info, None, false, true, false, || Ok(maven)).unwrap();
+        assert_eq!(class_paths, ["/work/child/target/classes", "/m2/guava.jar"]);
+        assert!(info.hints.is_empty(), "{:?}", info.hints);
+    }
+
     #[test]
     fn cancelled_maven_classpath_probe_propagates_without_fallback() {
         let mut class_paths = vec!["snapshot.jar".to_owned()];

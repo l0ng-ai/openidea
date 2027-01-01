@@ -6,6 +6,7 @@
  */
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
+import { useGhPrList } from "../data/list";
 
 export type GhTab = { kind: "pr"; number: number } | { kind: "create" };
 export type GhTabId = "list" | `pr:${number}` | "create";
@@ -58,11 +59,17 @@ export function setListSelection(number: number | null) {
   useGhTabs.setState({ listSelection: number });
 }
 
-/** The pull request of the active `#N` tab, else the list's selection. */
+/**
+ * The pull request of the active `#N` tab, or the one selected in the active list tab. The
+ * selection outlives its row (a filter, a refresh, a load error): it counts while the row is shown.
+ */
 export function contextPullRequest(): number | null {
-  const s = useGhTabs.getState();
-  const m = /^pr:(\d+)$/.exec(s.active);
-  return m ? Number(m[1]) : s.listSelection;
+  const { active, listSelection } = useGhTabs.getState();
+  const m = /^pr:(\d+)$/.exec(active);
+  if (m) return Number(m[1]);
+  const { items, error } = useGhPrList.getState();
+  const shown = active === "list" && !error && items.some((p) => p.number === listSelection);
+  return shown ? listSelection : null;
 }
 
 /** Another repository or project: only the list tab stays. */

@@ -1,16 +1,28 @@
 //! Sources of stopped frames that the adapter didn't give a file path.
 
-use crate::{StackFrame, adapter, session::Session};
+use crate::{DebugSessionId, StackFrame, adapter, session::Session};
+use ide_core::{IdeError, IdeResult};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
+
+/// Starts the `source_url` of a library caller, before its session and DAP `sourceReference`.
+const URL: &str = "dap-source:";
 
 #[derive(Default)]
 pub(crate) struct Sources {
     hits: Mutex<HashMap<i64, Hit>>,
     references: Mutex<HashMap<i64, (PathBuf, Option<tempfile::TempDir>)>>,
+    callers: Mutex<HashMap<i64, Arc<Caller>>>,
+}
+
+/// The adapter's `source` of library callers, read when the first of them is opened.
+struct Caller {
+    source: Value,
+    read: tokio::sync::OnceCell<()>,
 }
 
 struct Hit {
@@ -87,23 +99,65 @@ impl Sources {
             return;
         }
         let Some(id) = reference else { return };
+        let Ok((path, adapter_source)) = self.read(session, id, source, Duration::from_secs(3)).await else { return };
+        frame.path = Some(path.into());
+        frame.adapter_source = adapter_source;
+    }
+
+    /// The file of reference `id`, asked of the adapter the first time, and whether the adapter supplied it.
+    async fn read(&self, session: &Session, id: i64, source: &Value, timeout: Duration) -> IdeResult<(PathBuf, bool)> {
         if let Some((path, file)) = self.references.lock().get(&id) {
-            frame.path = Some(path.clone().into());
-            frame.adapter_source = file.is_some();
-            return;
+            return Ok((path.clone(), file.is_some()));
         }
         let args = json!({"source": source, "sourceReference": id});
-        let Ok(mut body) = session.conn.request_timeout("source", args, Duration::from_secs(3)).await else { return };
-        let Some(Value::String(content)) = body.get_mut("content").map(Value::take) else { return };
-        let name = source["name"].as_str().unwrap_or_default().to_owned();
-        let Ok(Ok((dir, file))) = tokio::task::spawn_blocking(move || materialize(&name, &content)).await else {
-            return;
+        let mut body = session.conn.request_timeout("source", args, timeout).await?;
+        let Some(Value::String(content)) = body.get_mut("content").map(Value::take) else {
+            return Err(IdeError::unavailable("the debug adapter returned no source"));
         };
+        let name = source["name"].as_str().unwrap_or_default().to_owned();
+        let (dir, file) = tokio::task::spawn_blocking(move || materialize(&name, &content))
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))??;
         let mut sources = self.references.lock();
         let (path, file) = sources.entry(id).or_insert((file, Some(dir)));
-        frame.path = Some(path.clone().into());
-        frame.adapter_source = file.is_some();
+        Ok((path.clone(), file.is_some()))
     }
+
+    /// java-analyzer gives library callers by reference too. They only get a `source_url` ([`Self::open`]):
+    /// the stack doesn't wait for their sources, and has no path to a file that may not exist.
+    pub fn callers(&self, session: &Session, frames: &mut [StackFrame], raw: &[Value]) {
+        if session.adapter != adapter::JAVA_ANALYZER {
+            return;
+        }
+        let mut callers = self.callers.lock();
+        for (frame, source) in frames.iter_mut().zip(raw.iter().map(|f| &f["source"])).skip(1) {
+            if let Some(id) = source["sourceReference"].as_i64().filter(|id| *id > 0)
+                && source["path"].as_str().is_none()
+            {
+                callers
+                    .entry(id)
+                    .or_insert_with(|| Arc::new(Caller { source: source.clone(), read: Default::default() }));
+                frame.source_url = Some(format!("{URL}{}/{id}", session.id.0));
+            }
+        }
+    }
+
+    /// The file of a library caller's reference. Callers opened at once share one read.
+    pub async fn open(&self, session: &Session, id: i64) -> IdeResult<PathBuf> {
+        let caller = self.callers.lock().get(&id).cloned();
+        let Some(caller) = caller else {
+            return Err(IdeError::not_found(format!("no source {id} in this debug session")));
+        };
+        let read = || self.read(session, id, &caller.source, crate::REQUEST_TIMEOUT);
+        caller.read.get_or_try_init(|| async { read().await.map(drop) }).await?;
+        read().await.map(|(path, _)| path)
+    }
+}
+
+/// The session and reference of a library caller's `source_url`.
+pub(crate) fn parse_url(url: &str) -> Option<(DebugSessionId, i64)> {
+    let (session, id) = url.strip_prefix(URL)?.split_once('/')?;
+    Some((DebugSessionId(session.parse().ok()?), id.parse().ok()?))
 }
 
 fn materialize(name: &str, content: &str) -> std::io::Result<(tempfile::TempDir, PathBuf)> {

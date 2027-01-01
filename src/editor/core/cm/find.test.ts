@@ -831,6 +831,12 @@ describe("regex replacement templates", () => {
     expect(v.state.doc.toString()).toBe("FETCHNAMEVALUE");
   });
 
+  it("writes a replacement in capitals in the case of each match with Preserve Case on", () => {
+    const v = make("link Link LINK getLink", { search: "link", replace: "URL" });
+    replaceAll(v, true);
+    expect(v.state.doc.toString()).toBe("url Url URL getUrl");
+  });
+
   it("changes the case as the template says with Preserve Case on", () => {
     const v = make("foo_bar", { search: "_(\\w)", regexp: true, replace: "\\u$1" });
     replaceAll(v, true);

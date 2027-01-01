@@ -282,6 +282,10 @@ export const JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_INSPECTION = "builtin:java-text
 export const JAVA_C_STYLE_ARRAY_DECLARATION_PRODUCER = "java-c-style-array-declaration";
 export const JAVA_C_STYLE_ARRAY_DECLARATION_INSPECTION = "builtin:java-c-style-array-declaration";
 
+/** Producer key of the unnecessary semicolon inspection's diagnostics. */
+export const JAVA_UNNECESSARY_SEMICOLON_PRODUCER = "java-unnecessary-semicolon";
+export const JAVA_UNNECESSARY_SEMICOLON_INSPECTION = "builtin:java-unnecessary-semicolon";
+
 /** Producer key of the Typo inspection's diagnostics. */
 export const SPELLING_PRODUCER = "spelling";
 export const SPELLING_INSPECTION = "builtin:spelling";
@@ -663,6 +667,10 @@ export const HTML_MISSING_CLOSING_TAG_INSPECTION = "builtin:html-missing-closing
 /** JetBrains' "Redundant measure unit" inspection (`features/analysis/cssRedundantUnit.ts`). */
 export const CSS_REDUNDANT_UNIT_PRODUCER = "css-redundant-unit";
 export const CSS_REDUNDANT_UNIT_INSPECTION = "builtin:css-redundant-unit";
+
+/** JetBrains' "Misplaced @import" inspection (`features/analysis/cssMisplacedImport.ts`). */
+export const CSS_MISPLACED_IMPORT_PRODUCER = "css-misplaced-import";
+export const CSS_MISPLACED_IMPORT_INSPECTION = "builtin:css-misplaced-import";
 
 /** JetBrains' "Overwritten property" inspection (`features/analysis/cssOverwrittenProperty.ts`). */
 export const CSS_OVERWRITTEN_PROPERTY_PRODUCER = "css-overwritten-property";
@@ -2028,6 +2036,19 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     options: [{ key: "ignoreVariables", label: "Ignore C-style declarations in variables", default: false }],
   },
   {
+    id: JAVA_UNNECESSARY_SEMICOLON_INSPECTION,
+    suppressId: "UnnecessarySemicolon",
+    producer: JAVA_UNNECESSARY_SEMICOLON_PRODUCER,
+    name: "Unnecessary semicolon",
+    group: "Java",
+    description:
+      "Reports a semicolon that ends nothing: the second one in 'foo();;', one after the closing brace of a class, method or block, one after the last resource of 'try (...)', and one after the constants of an enum without other members. Alt+Enter offers 'Remove unnecessary semicolon'. An empty statement that is the body of an 'if', a loop or a label, a semicolon between imports, and incomplete code are left alone. The check reads only the syntax tree.",
+    defaultLevel: "warning",
+    options: [
+      { key: "ignoreAfterEnumConstants", label: "Ignore unnecessary semicolons after enum constants", default: false },
+    ],
+  },
+  {
     id: HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION,
     suppressId: "CheckEmptyScriptTag",
     producer: HTML_EMPTY_SELF_CLOSING_TAG_PRODUCER,
@@ -2045,6 +2066,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "CSS",
     description:
       "Reports a 'font-family' or 'font' that names no generic font family, such as 'sans-serif', 'serif' or 'monospace', since the browser's default font shows where none of the listed fonts is installed. Values with variables or functions, '@font-face' and fonts of icons, symbols or emoji are left alone. There is no quick fix. CSS, Sass and Less files are checked, and the styles in HTML, Vue and Svelte files.",
+    defaultLevel: "warning",
+  },
+  {
+    id: CSS_MISPLACED_IMPORT_INSPECTION,
+    suppressId: "CssInvalidImport",
+    producer: CSS_MISPLACED_IMPORT_PRODUCER,
+    name: "Misplaced @import",
+    group: "CSS",
+    description:
+      "Reports an '@import' in CSS that comes after other rules, such as style rules, '@media' or '@font-face', since browsers ignore it there. Only '@charset' and '@layer' statements may come before the first '@import', and nothing between two of them. Alt+Enter offers 'Move '@import' to the top', which moves all misplaced ones of the style sheet, unless that would move them above an '@layer' rule, where it could change the order of the layers. Style sheets that import Tailwind CSS are left alone, since Tailwind takes '@import' anywhere, and so are Sass and Less. CSS files are checked, and the styles in HTML, Vue and Svelte files.",
     defaultLevel: "warning",
   },
   {
