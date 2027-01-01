@@ -1123,9 +1123,10 @@ test.skipIf(!process.env.OPENIDEA_C3_SMOKE || process.platform !== "linux")("plu
   const hash = blake3.create();
   const payload = ["dist/plugin.wasm", "plugin.toml"].map((path) => {
     const bytes = readFileSync(join(plugin, path));
-    hash.update(Buffer.from(path + "\0"));
-    hash.update(bytes);
-    hash.update(Buffer.from("\0"));
+    // Node Buffers belong to a different realm under jsdom; noble requires Uint8Arrays.
+    hash.update(Uint8Array.from(Buffer.from(path + "\0")));
+    hash.update(Uint8Array.from(bytes));
+    hash.update(Uint8Array.of(0));
     return { path, data: bytes.toString("base64") };
   });
   expect(
