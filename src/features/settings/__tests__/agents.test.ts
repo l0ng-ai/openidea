@@ -50,6 +50,9 @@ describe("agent chat settings", () => {
       memory: {
         providers: {},
       },
+      navigation: {
+        click: "window",
+      },
       plugins: {
         marketplaces: [],
         entries: {},
