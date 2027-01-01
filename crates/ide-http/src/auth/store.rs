@@ -1,25 +1,19 @@
 //! Gets tokens from the authorization server and keeps them, in memory only, until they expire.
 
-use super::config::{AuthConfiguration, ClientAuth, Grant, SignIn, Source, TokenRequest, failed};
+use super::config::{AuthConfiguration, Grant, SignIn, Source, TokenRequest, failed};
 use super::sign_in::{Attempt, HttpSignIn, HttpSignInAnswer};
 use super::{AuthTokens, Issued};
-use crate::client::{describe, shared_unverified, shared_without_redirects};
+use crate::client::{shared_unverified, shared_without_redirects};
 use crate::exec::HttpResponse;
-use crate::oauth::{brief, display_url};
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
+use crate::oauth::{TokenError, display_url, request_tokens};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use parking_lot::Mutex;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
-use serde_json::Value;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tokio::sync::oneshot;
 
-/// How long the server has to answer.
-const TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_RESPONSE: usize = 1 << 20;
 /// A token is replaced this long before it expires, or halfway through a shorter life.
 const EXPIRY_MARGIN: Duration = Duration::from_secs(30);
 /// How long the window has to answer. It gives the user five minutes; this only ends the wait for
@@ -266,67 +260,15 @@ impl TokenStore {
     }
 }
 
-/// `pairs` as `application/x-www-form-urlencoded`.
-fn form<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
-    let mut url = reqwest::Url::parse("form:").expect("a constant URL");
-    url.query_pairs_mut().extend_pairs(pairs);
-    url.query().unwrap_or_default().to_owned()
-}
-
-fn form_value(text: &str) -> String {
-    form([("", text)]).split_off(1)
-}
-
+/// `Custom Request Headers`.
 fn headers(request: &TokenRequest) -> Result<HeaderMap, String> {
     let mut headers = HeaderMap::new();
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/x-www-form-urlencoded"));
-    // GitHub answers with a form otherwise.
-    headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
-    if let (ClientAuth::Basic, Some(secret)) = (request.client_auth, &request.client_secret) {
-        // Both are form-encoded first (RFC 6749, 2.3.1).
-        let credentials = format!("{}:{}", form_value(&request.client_id), form_value(secret));
-        let mut value = HeaderValue::try_from(format!("Basic {}", STANDARD.encode(credentials)))
-            .map_err(|_| "invalid client credentials".to_owned())?;
-        value.set_sensitive(true);
-        headers.insert(AUTHORIZATION, value);
-    }
-    let mut custom = HeaderMap::new();
     for (name, value) in &request.headers {
         let invalid = || format!("invalid header \"{name}\"");
         let key = HeaderName::try_from(name).map_err(|_| invalid())?;
-        custom.append(key, HeaderValue::try_from(value).map_err(|_| invalid())?);
+        headers.append(key, HeaderValue::try_from(value).map_err(|_| invalid())?);
     }
-    for name in custom.keys() {
-        headers.remove(name);
-    }
-    headers.extend(custom);
     Ok(headers)
-}
-
-/// `grant` with what every request to the token endpoint has.
-fn body(request: &TokenRequest, grant: &[(&str, &str)]) -> String {
-    let mut pairs = grant.to_vec();
-    pairs.extend(request.parameters.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-    if request.client_auth != ClientAuth::Basic {
-        pairs.push(("client_id", &request.client_id));
-    }
-    if let (ClientAuth::Body, Some(secret)) = (request.client_auth, &request.client_secret) {
-        pairs.push(("client_secret", secret));
-    }
-    form(pairs)
-}
-
-/// Why the token endpoint gave no token. Holds no secret of the request.
-struct FetchError {
-    message: String,
-    /// The server answered and said no; asking the same again is useless.
-    refused: bool,
-}
-
-impl FetchError {
-    fn other(message: String) -> Self {
-        Self { message, refused: false }
-    }
 }
 
 /// A new token for the refresh token of `old`; `None` when there is none or the server does not
@@ -349,57 +291,18 @@ async fn refresh(request: &TokenRequest, old: &Token, needs_id: bool) -> Result<
     Ok(Some(token))
 }
 
-async fn fetch(request: &TokenRequest, grant: &[(&str, &str)]) -> Result<Token, FetchError> {
-    let from = display_url(&request.url);
+async fn fetch(request: &TokenRequest, grant: &[(&str, &str)]) -> Result<Token, TokenError> {
     // The client's id and secret must not follow a redirect to another address.
-    let client = if request.verify_certificate { shared_without_redirects() } else { shared_unverified() };
-    let sent = client
-        .map_err(|e| FetchError::other(e.message))?
-        .post(&request.url)
-        .headers(headers(request).map_err(FetchError::other)?)
-        .body(body(request, grant))
-        .timeout(TIMEOUT);
-    let transport = |e: reqwest::Error| FetchError::other(format!("{} ({from})", describe(&e.without_url())));
-    let mut response = sent.send().await.map_err(transport)?;
-    let status = response.status();
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(transport)? {
-        if bytes.len() + chunk.len() > MAX_RESPONSE {
-            return Err(FetchError::other(format!("the response of {from} is too large")));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    let answer: Value = serde_json::from_slice(&bytes).unwrap_or_default();
-    let text = |name: &str| answer.get(name).and_then(Value::as_str).filter(|text| !text.is_empty());
-    let place = format!("({} from {from})", status.as_u16());
-    if status.is_redirection() {
-        let message = format!("the token request was redirected, and redirects are not followed {place}");
-        return Err(FetchError::other(message));
-    }
-    let refused = |message| FetchError { message, refused: !status.is_server_error() };
-    // Some servers report an error with status 200.
-    if let Some(error) = text("error") {
-        let mut message = brief(error);
-        if let Some(description) = text("error_description") {
-            message = format!("{message}: {}", brief(description));
-        }
-        let of_the_grant = grant.iter().filter(|(name, _)| matches!(*name, "code" | "code_verifier" | "refresh_token"));
-        for secret in of_the_grant.map(|(_, value)| *value).chain(request.client_secret.as_deref()) {
-            message = message.replace(secret, "…");
-        }
-        return Err(refused(format!("{message} {place}")));
-    }
-    if !status.is_success() {
-        return Err(refused(format!("the server refused the token request {place}")));
-    }
-    let access =
-        text("access_token").ok_or_else(|| FetchError::other(format!("no access_token in the response {place}")))?;
-    let seconds = answer.get("expires_in").and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()));
-    let lifetime = seconds.and_then(|seconds: f64| Duration::try_from_secs_f64(seconds).ok());
+    let http = if request.verify_certificate { shared_without_redirects() } else { shared_unverified() };
+    let http = http.map_err(|e| TokenError::other(e.message))?;
+    let headers = headers(request).map_err(TokenError::other)?;
+    let mut form = grant.to_vec();
+    form.extend(request.parameters.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    let tokens = request_tokens(&http, &request.url, &request.client, &form, headers).await?;
     Ok(Token {
-        id: text("id_token").map(str::to_owned),
-        refresh: text("refresh_token").map(str::to_owned),
-        ..Token::new(access.to_owned(), lifetime, SystemTime::now())
+        id: tokens.id,
+        refresh: tokens.refresh,
+        ..Token::new(tokens.access, tokens.lifetime, SystemTime::now())
     })
 }
 
@@ -420,11 +323,5 @@ mod tests {
         assert!(!usable(Some(20), 10));
         assert!(!usable(Some(0), 0));
         assert!(usable(None, 1 << 32));
-    }
-
-    #[test]
-    fn form_values_are_encoded() {
-        assert_eq!(form_value("a b:é&="), "a+b%3A%C3%A9%26%3D");
-        assert_eq!(form([("a", "1"), ("a", "x y")]), "a=1&a=x+y");
     }
 }
