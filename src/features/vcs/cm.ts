@@ -41,6 +41,7 @@ import { search, searchKeymap } from "@codemirror/search";
 import { scrollbarMarks, type ScrollbarMark } from "@/editor/api";
 import { backendHighlights } from "@/editor/core/cm/backendHighlights";
 import { editorBaseKeymap, embeddedEditorKeys } from "@/editor/core/cm/baseKeymap";
+import { clipboardDocumentPath } from "@/editor/core/cm/clipboard";
 import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { inlineBackground } from "@/editor/core/cm/inlineBg";
@@ -707,7 +708,7 @@ export function viewerBase(opts: {
   return [
     opts.lineNumbers === false ? [] : opts.lineNumbers === "after" ? mirrored : lineNumbers(),
     viewerEditorLook(),
-    opts.path === undefined ? [] : fileTabSizeExtension(opts.path),
+    opts.path === undefined ? [] : [fileTabSizeExtension(opts.path), clipboardDocumentPath.of(opts.path)],
     fontZoomField.init(() => opts.fontZoom ?? 0),
     highlightActiveLine(),
     opts.findBar

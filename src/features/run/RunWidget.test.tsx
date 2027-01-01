@@ -24,6 +24,14 @@ import { RunWidget } from "./RunWidget";
 import { resetRuns, useRun, type RunSession } from "./store";
 import { selectedTarget } from "./sessionTargets";
 
+const confirm = vi.hoisted(() => vi.fn(async () => true));
+vi.mock("./dialogs", () => ({
+  confirmRerun: confirm,
+  confirmTerminate: vi.fn(async () => true),
+  promptValue: vi.fn(),
+  RunDialogsOverlay: () => null,
+}));
+
 const config = (id: string): RunConfig => ({
   id,
   name: id,
@@ -61,6 +69,8 @@ const debug = (c: RunConfig, startedAt = 2): DebugRunSession => ({
 });
 let dispose: () => void;
 beforeEach(() => {
+  confirm.mockClear();
+  confirm.mockResolvedValue(true);
   useProject.setState({ project: null });
   resetRuns();
   useRun.setState({ configs: [app, npm], selectedId: app.id, loaded: true });
@@ -276,13 +286,25 @@ it("keeps the full-size stop glyph for one process", () => {
 
 it("targets the selected debug session while npm runs, and Stop lists both", async () => {
   const session = debug(app);
+  const debugStart = vi.fn();
+  const stopDebug = vi.fn(async () => {});
   useRun.setState({ sessions: [run(npm, 3)] });
-  useDebugRunSessions.setState({ sessions: [session] });
-  render(<RunWidget />);
-  fireEvent.click(screen.getByRole("button", { name: `Rerun '${app.name}'` }));
-  await vi.waitFor(() => expect(session.rerun).toHaveBeenCalledOnce());
-  await executeAction("run.run");
-  expect(session.rerun).toHaveBeenCalledTimes(2);
+  useDebugRunSessions.setState({
+    sessions: [session],
+    serviceSessions: [
+      {
+        id: session.id,
+        config: app,
+        startedAt: session.startedAt,
+        status: "running",
+        processId: null,
+        rerun: null,
+        stop: stopDebug,
+        show: () => {},
+      },
+    ],
+  });
+  const unregDebug = registerAction({ id: "debug.startConfig", title: "Debug", run: debugStart });
   // Two processes: Stop lists them under the button, as IDEA's does, with a count badge.
   const unregister = registerMenuGroup({
     id: "test.stopDebugWidget",
@@ -290,6 +312,12 @@ it("targets the selected debug session while npm runs, and Stop lists both", asy
     items: () => [{ label: app.name, run: () => session.stop() }],
   });
   try {
+    render(<RunWidget />);
+    fireEvent.click(screen.getByRole("button", { name: `Rerun '${app.name}'` }));
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith(app.name, 1));
+    await vi.waitFor(() => expect(stopDebug).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(debugStart).toHaveBeenCalledOnce());
+
     const stopButton = await screen.findByRole("button", { name: "Stop (2 running)" });
     expect(stopButton.closest("[data-run-stop]")?.textContent).toBe("2");
     fireEvent.click(stopButton);
@@ -307,8 +335,28 @@ it("targets the selected debug session while npm runs, and Stop lists both", asy
     expect(useRun.getState().sessions[0]?.stopped).toBeUndefined();
   } finally {
     unregister();
+    unregDebug();
     useContextMenuStore.setState({ menu: null });
   }
+});
+
+it("asks confirmRerun from the toolbar Rerun button without flashing Starting while waiting", async () => {
+  let answer!: (ok: boolean) => void;
+  confirm.mockImplementationOnce(() => new Promise<boolean>((resolve) => (answer = resolve)));
+  useRun.setState({ sessions: [run(app)] });
+  render(<RunWidget />);
+  fireEvent.click(screen.getByRole("button", { name: `Rerun '${app.name}'` }));
+  await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith(app.name, 1));
+  expect(screen.queryByRole("status", { name: "Starting…" })).toBeNull();
+  expect(screen.getByRole("button", { name: `Rerun '${app.name}'` })).toBeTruthy();
+
+  await act(async () => answer(false));
+  expect(useRun.getState().sessions[0]?.stopped).toBeUndefined();
+
+  confirm.mockResolvedValueOnce(true);
+  fireEvent.click(screen.getByRole("button", { name: `Rerun '${app.name}'` }));
+  await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(useRun.getState().sessions[0]?.stopped).toBe(true));
 });
 
 it("turns Stop into Kill process while the process is shutting down", () => {

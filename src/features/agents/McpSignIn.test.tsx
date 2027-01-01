@@ -90,6 +90,7 @@ describe("sign-in to a remote MCP server", () => {
 
     fireEvent.click(await button("Sign Out"));
     await waitFor(async () => expect(await section()).toHaveTextContent("Not signed in"));
+    expect(screen.queryByText("list_issues"), "the tools of the ended sign-in").toBeNull();
   });
 
   it("can be cancelled, and shows why it failed", async () => {

@@ -1,4 +1,33 @@
-export {};
+import { vi } from "vitest";
+import type { EditorState } from "@codemirror/state";
+
+/** Longer documents keep the time limit: tests check that the editor stays responsive with them. */
+const MAX_WHOLE_PARSE = 100_000;
+const { now } = Date;
+
+// CodeMirror parses for 20 ms when a state is created or changed, and goes on in idle time. A busy machine
+// uses that up, and the test reads an unfinished tree. In documents up to MAX_WHOLE_PARSE that parse has no
+// time limit here, unless the test replaces `Date.now` to get an unfinished tree.
+vi.mock("@codemirror/language", async (importOriginal) => {
+  const module = await importOriginal<typeof import("@codemirror/language")>();
+  const context = module.ParseContext.prototype as unknown as {
+    state: EditorState;
+    parse: object | null;
+    work(until: number | (() => boolean), upto?: number): boolean;
+  };
+  const { work } = context;
+  const started = new WeakSet<object>();
+  context.work = function (until, upto) {
+    // That parse is the first call on a new context; later ones are `ensureSyntaxTree` and the idle parse.
+    const first = !started.has(this);
+    started.add(this);
+    if (!first || this.state.doc.length > MAX_WHOLE_PARSE || Date.now !== now) return work.call(this, until, upto);
+    // `work` starts a new parse when one ends too early. A parser that always does would never finish.
+    let parse: object | null = null;
+    return work.call(this, () => (parse ??= this.parse) !== this.parse, upto);
+  };
+  return module;
+});
 
 // jsdom has no layout: give elements a size so virtualized lists render rows.
 // Skip DOM/React testing imports for `// @vitest-environment node` files.

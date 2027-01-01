@@ -161,9 +161,9 @@ export function RunWidget() {
               iconSize={16}
               className={clsx(styles.widgetButton, styles.widgetFilled, styles.widgetFilledRun)}
               title={tx`Rerun '${selected?.name ?? target?.name ?? ""}'`}
-              shortcut={shortcutLabel("run.run")}
+              shortcut={shortcutLabel(debugging ? "run.debug" : "run.run")}
               disabled={!!target && (!target.rerun || targetStopping)}
-              onClick={() => void launch("run.run")}
+              onClick={() => void launch(debugging ? "run.debug" : "run.run")}
             />
           </>
         ) : (
@@ -263,9 +263,12 @@ function useLaunchFeedback(
   const [pendingLaunches, setPendingLaunches] = useState<{ configId: string | null; debug: boolean }[]>([]);
   const launching = useRef(new Set<string | null>());
   const pending = pendingLaunches.find((launch) => launch.configId === selectedId);
-  const debugging = pending ? pending.debug : !!target?.debug;
+  const active = !!target || compoundRunning.length > 0;
+  // Don't replace a live toolbar button with a spinner while a rerun confirmation dialog is open.
+  const showPending = !!pending && !active;
+  const debugging = showPending ? pending.debug : !!target?.debug;
   const starting =
-    !!pending || target?.status === "starting" || compoundRunning.some((session) => session.status === "starting");
+    showPending || target?.status === "starting" || compoundRunning.some((session) => session.status === "starting");
   const stopping = target?.status === "stopping" || compoundRunning.some((session) => session.status === "stopping");
   const launch = async (action: "run.run" | "run.debug") => {
     if (launching.current.has(selectedId)) return;
@@ -278,7 +281,6 @@ function useLaunchFeedback(
       setPendingLaunches((pending) => pending.filter((launch) => launch.configId !== selectedId));
     }
   };
-  const active = !!target || compoundRunning.length > 0;
   const showLoading = !stopping && starting;
   return { active, debugging, showLoading, launch };
 }

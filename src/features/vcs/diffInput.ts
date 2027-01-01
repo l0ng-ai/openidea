@@ -267,9 +267,19 @@ export function diffTitle(data: DiffData): string {
   return `${baseName(data.path)} (${sideLabel(data.left)} ↔ ${sideLabel(data.right)})`;
 }
 
+/** All-in-one diffs asked for at one of their files and not shown there yet. */
+const openedCombined = new WeakSet<CombinedDiffData>();
+
+/**
+ * Whether `data` comes from opening a file and wasn't shown yet: true once per opening. The same
+ * tab also gets data from Back / Forward or a restored session, which leave the view where it is.
+ */
+export const takeOpenedCombined = (data: CombinedDiffData) => openedCombined.delete(data);
+
 export async function openDiff(data: DiffData, opts: { preview?: boolean; focus?: boolean } = {}) {
   const combined = auxiliaryWindow()?.kind === "diff" ? null : combinedOf(data);
   const input = combined ? combinedDiffInput({ ...combined, revealKey: diffKey(data) }) : diffInput(data);
+  if (combined) openedCombined.add(input.data as CombinedDiffData);
   await editorService().openInput(input, { preview: opts.preview, focus: opts.focus ?? true });
 }
 
