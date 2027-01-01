@@ -12,6 +12,7 @@ import { baseExtensions, type SetupOptions } from "./setup";
 let open: EditorView | undefined;
 afterEach(() => {
   open?.destroy();
+  open = undefined;
   useProject.setState({ settings: null });
 });
 
@@ -37,6 +38,7 @@ async function editor(marked: string, extra: Extension = [], path = "app/views/s
       ],
     }),
   );
+  open?.destroy();
   return (open = new EditorView({ state }));
 }
 
