@@ -204,6 +204,7 @@
   "Highlighting Differences": "Highlighting Differences",
   "Ignore Differences": "Ignore Differences",
   "Duplicate Row": "Duplicate Row",
+  "The clipboard has no text or image.": "The clipboard has no text or image.",
   "The class already defines __construct": "The class already defines __construct",
   "No properties to generate getters and setters for": "No properties to generate getters and setters for",
   "No properties to generate getters for": "No properties to generate getters for",
