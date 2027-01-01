@@ -69,7 +69,7 @@ impl Attempt {
         let mut url = sign_in.url.parse::<reqwest::Url>().map_err(|e| e.to_string())?;
         {
             let mut query = url.query_pairs_mut();
-            query.append_pair("response_type", "code").append_pair("client_id", &request.client_id);
+            query.append_pair("response_type", "code").append_pair("client_id", &request.client.id);
             if let Some(scope) = &request.scope {
                 query.append_pair("scope", scope);
             }
