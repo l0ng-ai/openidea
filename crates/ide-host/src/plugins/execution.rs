@@ -1777,7 +1777,7 @@ mod tests {
         std::fs::write(root.path().join("build/app"), "artifact").unwrap();
         assert_eq!(
             launch_built_path(root.path(), "build/app", true).unwrap(),
-            ide_core::canonicalize(&root.path().join("build/app")).unwrap()
+            ide_core::canonicalize(root.path().join("build/app")).unwrap()
         );
     }
 

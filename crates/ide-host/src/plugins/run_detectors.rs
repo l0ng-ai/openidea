@@ -237,13 +237,13 @@ impl ExternalDetection for PluginRunDetection {
                             config.extras.params.insert(DEBUG_ATTACH_CONTAINS.into(), text.clone());
                         }
                     }
-                    Some(ide_plugin::PluginDebugger::LaunchBuilt { build, .. }) => {
-                        if program_pinned(&self.pins, &self.project_pins, plugin, &build.program, project) {
-                            config.debug_adapter = Some("codelldb".into());
-                            config.extras.params.insert(DEBUG_BUILD.into(), "true".into());
-                        }
+                    Some(ide_plugin::PluginDebugger::LaunchBuilt { build, .. })
+                        if program_pinned(&self.pins, &self.project_pins, plugin, &build.program, project) =>
+                    {
+                        config.debug_adapter = Some("codelldb".into());
+                        config.extras.params.insert(DEBUG_BUILD.into(), "true".into());
                     }
-                    None => {}
+                    Some(ide_plugin::PluginDebugger::LaunchBuilt { .. }) | None => {}
                 }
                 configs.push(config);
             }

@@ -46,10 +46,10 @@ async fn debug_start_with_password(
     let project = host.project(window)?;
     project.require_trust()?;
     let plugin_run = take_plugin_run(&mut config)?;
-    if let Some(run) = &plugin_run {
-        if let Some(checked) = verify_plugin_run(host, window, run, Some(&config.adapter)).await? {
-            apply_launch_built(&mut config, checked);
-        }
+    if let Some(run) = &plugin_run
+        && let Some(checked) = verify_plugin_run(host, window, run, Some(&config.adapter)).await?
+    {
+        apply_launch_built(&mut config, checked);
     }
     let cancel = project.closed.child_token();
     let unity_pid = if config.adapter == "unity" {
@@ -240,11 +240,11 @@ async fn debug_start_with_password(
         return Err(ide_core::IdeError::cancelled());
     }
     host.require_trust(window)?;
-    if let Some(run) = &plugin_run {
-        if let Some(checked) = verify_plugin_run(host, window, run, None).await? {
-            // Recheck the actual artifact after preparing the debugger, just before launching.
-            apply_launch_built(&mut config, checked);
-        }
+    if let Some(run) = &plugin_run
+        && let Some(checked) = verify_plugin_run(host, window, run, None).await?
+    {
+        // Recheck the actual artifact after preparing the debugger, just before launching.
+        apply_launch_built(&mut config, checked);
     }
     let server_port = debug_server_port(&config);
     if let Some(port) = server_port {
