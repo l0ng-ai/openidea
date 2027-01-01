@@ -806,6 +806,134 @@ async function javaHotSwap(delegateBuild: boolean) {
   await until("the end", () => Object.values(useDebug.getState().sessions).every((d) => d.status === "terminated"));
 }
 
+test.each([
+  { pom: "default", delegateBuild: false },
+  { pom: "alternate", delegateBuild: false },
+  { pom: "alternate", delegateBuild: true },
+])(
+  "java Maven POM ($pom, delegated: $delegateBuild) uses its build for Run and Debug",
+  async ({ pom, delegateBuild }) => {
+    const file = CASES.java!.file;
+    await smoke(`java ${pom} Maven POM`, {
+      fixture: "java-app",
+      settings: {
+        "languageServers.jdtls.enabled": false,
+        "languages.java.maven.delegateBuild": delegateBuild,
+        "languages.java.maven.linkedProjects": ["pom-dev.xml"],
+      },
+      tools: ["java-analyzer"],
+      adapter: "java-analyzer",
+      file,
+      configId: "user:maven-pom",
+      runOutput: `selected POM: ${pom}`,
+      variable: "pom",
+      evaluate: ["pom", new RegExp(`^"${pom}"$`)],
+      setup: (root) => {
+        const pomXml = (suffix: string, extras: string) => `<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example</groupId>
+  <artifactId>openidea-fixture-orders${suffix}</artifactId>
+  <version>0.1.0</version>
+  <properties><maven.compiler.release>21</maven.compiler.release></properties>
+  ${extras}
+</project>`;
+        rmSync(join(root, "src/test"), { recursive: true });
+        writeFileSync(join(root, "pom.xml"), pomXml("", ""));
+        writeFileSync(
+          join(root, "pom-dev.xml"),
+          pomXml(
+            "-dev",
+            `<build><directory>target-dev</directory></build>
+  <dependencies>
+    <dependency>
+      <groupId>org.apache.commons</groupId>
+      <artifactId>commons-text</artifactId>
+      <version>1.12.0</version>
+    </dependency>
+  </dependencies>`,
+          ),
+        );
+        writeFileSync(
+          join(root, file),
+          `package com.example.orders;
+public class App {
+    public static void main(String[] args) {
+        String pom = App.class.getResource("/org/apache/commons/text/WordUtils.class") == null
+            ? "default" : "alternate";
+        System.out.println("selected POM: " + pom); // Set a breakpoint here
+        System.out.println("finished");
+    }
+}
+`,
+        );
+        // No implicit build may mask a Before Launch task that builds the default POM.
+        writeFileSync(
+          join(root, ".openidea", "run.toml"),
+          `[[configurations]]
+id = "user:maven-pom"
+name = "Maven POM"
+kind = "application"
+command = "java"
+args = ["-cp", "${"${classpath}"}", "com.example.orders.App"]
+module = "."
+${
+  pom === "alternate"
+    ? `params = { mavenPom = "pom-dev.xml" }
+before-launch = [{ kind = "build" }]
+build-policy = "noBuild"
+`
+    : ""
+}`,
+        );
+      },
+    });
+  },
+  10 * 60_000,
+);
+
+test("java Maven POM keeps its own delegated outputs when Maven shares target/classes", async () => {
+  const root = await open({
+    ...CASES.java!,
+    settings: {
+      "languageServers.jdtls.enabled": false,
+      "languageServers.java-analyzer.enabled": false,
+      "languages.java.maven.delegateBuild": true,
+      "languages.java.maven.linkedProjects": ["pom-dev.xml"],
+    },
+    setup: (root) => {
+      const pom = (name: string) => `<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example</groupId><artifactId>${name}</artifactId><version>1</version>
+  <properties><maven.compiler.release>21</maven.compiler.release></properties>
+  <dependencies>
+    <dependency><groupId>org.apache.commons</groupId><artifactId>commons-text</artifactId><version>1.12.0</version></dependency>
+  </dependencies>
+  <build><resources><resource><directory>src/${name}-resources</directory></resource></resources></build>
+</project>`;
+      writeFileSync(join(root, "pom.xml"), pom("default"));
+      writeFileSync(join(root, "pom-dev.xml"), pom("alternate"));
+      for (const value of ["default", "alternate"]) {
+        const folder = `src/${value}-resources`;
+        mkdirSync(join(root, folder), { recursive: true });
+        writeFileSync(join(root, folder, "pom-marker.txt"), value);
+      }
+    },
+  });
+  const resolve = (module: string, policy: "make" | "noBuild") =>
+    call(commands.javaResolveLaunch(module, false, policy, nextRequestId(), false, false, new Channel()));
+  await expect(resolve("pom-dev.xml", "noBuild")).rejects.toThrow("Build the selected Maven POM");
+  const selected = await resolve("pom-dev.xml", "make");
+  const marker = "pom-marker.txt";
+  const shared = join(root, "target/classes", marker);
+  expect(readFileSync(shared, "utf8")).toBe("alternate");
+  await resolve(".", "make");
+  expect(readFileSync(shared, "utf8")).toBe("default");
+  const reused = await resolve("pom-dev.xml", "noBuild");
+  expect(reused.classPaths).toEqual(selected.classPaths);
+  const output = reused.outputDirs.find((dir) => existsSync(join(dir, marker)));
+  expect(readFileSync(join(output!, marker), "utf8")).toBe("alternate");
+});
+
 /** More of a language's debugging, each with a project of its own (CI runs one test per language). */
 const MORE: Record<string, Array<() => Promise<void>>> = {
   java: [() => javaHotSwap(false), () => javaHotSwap(true)],

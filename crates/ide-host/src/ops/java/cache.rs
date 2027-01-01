@@ -15,6 +15,8 @@ use std::time::SystemTime;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Outputs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selected_classpath: Option<Vec<PathBuf>>,
     fingerprint: Option<LaunchFingerprint>,
     pub snapshot: PathBuf,
     pub originals: Vec<PathBuf>,
@@ -140,6 +142,27 @@ pub(super) fn needs_cleanup(
     test: bool,
 ) -> bool {
     delegation::required(root, cache, model, module, test)
+}
+
+/// A delegated alternate build can replace the default POM's Maven outputs.
+pub(super) fn alternate_build_started(root: &Path, cache: &Path, module: &Path, test: bool) -> IdeResult<()> {
+    if module.join("pom.xml").is_file() {
+        delegation::remember(root, cache, module, false, true)?;
+        if test {
+            delegation::remember(root, cache, module, true, true)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn default_rebuild_finished(
+    root: &Path,
+    cache: &Path,
+    module: &Path,
+    test: bool,
+    mixed: bool,
+) -> IdeResult<()> {
+    delegation::cleaned(root, cache, module, test, mixed)
 }
 
 /// Where the build of a launch streams its console, messages and progress: the run
@@ -280,6 +303,61 @@ impl Session {
         if let Err(error) = forget_reusable_snapshots(&self.cache) {
             tracing::warn!(%error, "Cannot invalidate Java launch snapshots");
         }
+    }
+
+    pub(super) fn selected_classpath(&self, test: bool) -> Option<Vec<PathBuf>> {
+        let record = self.selected_record(test);
+        let output: Outputs = serde_json::from_slice(&fs::read(record).ok()?).ok()?;
+        let classpath = output.selected_classpath?;
+        (output.snapshot.is_dir() && classpath.iter().all(|path| path.exists())).then_some(classpath)
+    }
+
+    fn selected_record(&self, test: bool) -> PathBuf {
+        self.cache.join("java-launch/records").join(if test { "test.json" } else { "main.json" })
+    }
+
+    pub(super) fn save_selected_classpath(
+        &mut self,
+        test: bool,
+        classpath: &str,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<PathBuf>> {
+        self.initialize();
+        let record = self.selected_record(test);
+        let snapshots = self.cache.join("java-launch/snapshots");
+        fs::create_dir_all(&snapshots)?;
+        let snapshot = tempfile::Builder::new().prefix("launch-").tempdir_in(snapshots)?;
+        let mut originals = Vec::new();
+        let mut paths = Vec::new();
+        for path in std::env::split_paths(classpath) {
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            if path.is_dir() {
+                let copy = snapshot.path().join(originals.len().to_string());
+                ide_vfs::copy(&path, &copy)?;
+                originals.push(path);
+                paths.push(copy);
+            } else {
+                paths.push(path);
+            }
+        }
+        let previous = fs::read(&record).ok().and_then(|bytes| serde_json::from_slice::<Outputs>(&bytes).ok());
+        let output = Outputs {
+            selected_classpath: Some(paths.clone()),
+            fingerprint: None,
+            snapshot: snapshot.path().to_owned(),
+            originals,
+            output_stamps: None,
+            failure: None,
+            authoritative: false,
+        };
+        write_record(&record, &output)?;
+        let _ = snapshot.keep();
+        if let Some(previous) = previous {
+            self.unreferenced.push(previous.snapshot);
+        }
+        Ok(paths)
     }
 
     pub(super) fn build(
@@ -514,7 +592,15 @@ impl Session {
                 "Maven outputs changed or lacked classes while copying the launch snapshot; it will not be reused"
             );
         }
-        let mut outputs = Outputs { fingerprint: None, snapshot, originals, output_stamps, failure, authoritative };
+        let mut outputs = Outputs {
+            selected_classpath: None,
+            fingerprint: None,
+            snapshot,
+            originals,
+            output_stamps,
+            failure,
+            authoritative,
+        };
         if outputs.failure.is_none()
             && consistent
             && complete
@@ -1492,6 +1578,7 @@ mod tests {
         let record = cache.join("java-launch/records/deep/module/test.json");
         fs::create_dir_all(record.parent().unwrap()).unwrap();
         let outputs = Outputs {
+            selected_classpath: None,
             fingerprint: None,
             snapshot: retained.clone(),
             originals: Vec::new(),

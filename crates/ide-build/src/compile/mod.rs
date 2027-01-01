@@ -2042,6 +2042,34 @@ pub fn build_for_launch(
     Ok(built.pop().unwrap())
 }
 
+/// Build a selected Maven reactor and capture its classpath before another IDE build
+/// can replace its output directories.
+#[allow(clippy::too_many_arguments)]
+pub fn build_selected_maven_launch<T>(
+    root: &Path,
+    model: &BuildModel,
+    module: &Path,
+    test: bool,
+    cancel: &CancellationToken,
+    on_event: &(dyn Fn(BuildEvent) + Sync),
+    capture: impl FnOnce() -> IdeResult<T>,
+) -> IdeResult<T> {
+    let plan = launch_plan(root, model, module, test, BuildKind::Rebuild, cancel)?;
+    let outputs = maven_outputs(root);
+    let _outputs = acquire_turn(
+        || outputs.try_write(),
+        cancel,
+        || {
+            on_event(BuildEvent::Progress { message: WAITING.into(), fraction: None });
+        },
+    )?;
+    let result = run_sharing_outputs(root, &plan, cancel, on_event)?;
+    if let Some(failure) = launch_failure(&result) {
+        return Err(IdeError::internal(failure));
+    }
+    capture()
+}
+
 /// [`build_for_launch`] of several modules of one Maven reactor in a single Maven run:
 /// one result per module, in order, sharing the build's failure.
 pub fn build_for_launches(
@@ -3650,6 +3678,32 @@ mod tests {
                 "another linked reactor is external"
             );
         }
+    }
+
+    #[test]
+    fn java_launch_uses_the_selected_maven_pom_in_a_shared_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let standard = maven::MavenProject {
+            pom: "pom.xml".into(),
+            command: "mvn".into(),
+            artifact_id: "standard".into(),
+            ..Default::default()
+        };
+        let alternate =
+            maven::MavenProject { pom: "pom-dev.xml".into(), artifact_id: "alternate".into(), ..standard.clone() };
+        let mut model = BuildModel {
+            maven: Some(maven::MavenModel { projects: vec![standard, alternate], ..Default::default() }),
+            ..Default::default()
+        };
+        let plan =
+            |model: &BuildModel| launch_plan(root, model, root, false, BuildKind::Build, &CancellationToken::new());
+        assert!(!plan(&model).unwrap().steps[0].args.iter().any(|arg| arg == "-f"));
+        assert!(model.select_maven_launch_pom(root, &root.join("pom-unlinked.xml")).is_err());
+        model.select_maven_launch_pom(root, &root.join("pom-dev.xml")).unwrap();
+        let args = &plan(&model).unwrap().steps[0].args;
+        assert!(args.windows(2).any(|pair| pair == ["-f", "pom-dev.xml"]));
+        assert!(args.iter().any(|arg| arg == "process-classes"));
     }
 
     #[test]

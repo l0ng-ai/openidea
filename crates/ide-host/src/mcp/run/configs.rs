@@ -676,8 +676,17 @@ async fn find_java_module(call: &Call, main: &str) -> IdeResult<Option<String>> 
 /// (compile errors are added to `errors`). Other configurations are returned as they are.
 pub(crate) async fn resolve_jvm_application(
     call: &Call,
+    config: RunConfig,
+    errors: &mut BuildErrors,
+) -> IdeResult<Result<RunConfig, String>> {
+    resolve_jvm_application_with_cancel(call, config, errors, &call.cancel).await
+}
+
+async fn resolve_jvm_application_with_cancel(
+    call: &Call,
     mut config: RunConfig,
     errors: &mut BuildErrors,
+    cancel: &ide_core::CancellationToken,
 ) -> IdeResult<Result<RunConfig, String>> {
     if !JVM_APPLICATION_KINDS.contains(&config.kind.as_str()) {
         return Ok(Ok(config));
@@ -686,25 +695,28 @@ pub(crate) async fn resolve_jvm_application(
     let Some(main) = main.map(str::to_owned) else {
         return Ok(Err(format!("No main class in '{}'", config.name)));
     };
-    let module = match config.extras.module.clone() {
-        Some(module) => module,
-        None => match find_java_module(call, &main).await? {
+    let selected_pom = config.extras.params.get("mavenPom").filter(|pom| !pom.is_empty()).cloned();
+    let module = match (selected_pom.as_deref(), config.extras.module.clone()) {
+        (Some(pom), _) => {
+            std::path::Path::new(pom).parent().unwrap_or(std::path::Path::new("")).to_string_lossy().into_owned()
+        }
+        (_, Some(module)) => module,
+        (None, None) => match find_java_module(call, &main).await? {
             Some(module) => module,
             None => return Ok(Err(format!("Cannot determine the module for main class '{main}'"))),
         },
     };
     let policy = config.extras.build_policy.unwrap_or_default();
-    let cancel = ide_core::CancellationToken::new();
     let host = call.host();
     let mut info = crate::ops::java::resolve_launch(
         &host,
         call.window(),
-        std::path::PathBuf::from(&module),
+        std::path::PathBuf::from(selected_pom.as_deref().unwrap_or(&module)),
         test == Some(true),
         policy,
         config.kind == "spring-boot" && test == Some(false),
         false,
-        &cancel,
+        cancel,
         None,
     )
     .await?;
@@ -768,6 +780,34 @@ pub(crate) async fn before_launch(
     for task in &config.extras.before_launch {
         let target = task.target.as_str();
         let (label, failure) = match task.kind.as_str() {
+            "build" | "buildModule"
+                if JVM_APPLICATION_KINDS.contains(&config.kind.as_str())
+                    && config.extras.params.get("mavenPom").is_some_and(|pom| !pom.is_empty()) =>
+            {
+                let label = if task.kind == "build" { "Build Project" } else { "Build Module" };
+                let failure = if task.kind == "buildModule" && config.extras.module.as_deref() != Some(target) {
+                    Some("The Build Module task uses a different module".to_owned())
+                } else {
+                    let mut build = config.clone();
+                    build.extras.build_policy = Some(ide_run::BuildPolicy::Make);
+                    let cancel = call.cancel.child_token();
+                    let result = tokio::time::timeout(
+                        BEFORE_LAUNCH_BUILD_TIMEOUT,
+                        resolve_jvm_application_with_cancel(call, build, errors, &cancel),
+                    )
+                    .await;
+                    match result {
+                        Ok(Ok(result)) => result.err(),
+                        Ok(Err(e)) if e.kind == ide_core::error::ErrorKind::Cancelled => return Err(e),
+                        Ok(Err(e)) => Some(e.message),
+                        Err(_) => {
+                            cancel.cancel();
+                            Some("The build timed out".to_owned())
+                        }
+                    }
+                };
+                (label.to_owned(), failure)
+            }
             "build" => {
                 let console = Arc::new(Mutex::new(String::new()));
                 let deadline = Instant::now() + BEFORE_LAUNCH_BUILD_TIMEOUT;

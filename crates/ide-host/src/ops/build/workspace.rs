@@ -42,6 +42,27 @@ pub(in crate::ops) fn scope_for(project: &Project, path: &Path) -> IdeResult<Sco
     Ok(scope_at(project, workspace.as_ref().and_then(|w| member_of(&w.projects, path)).unwrap_or(&project.root)))
 }
 
+/// An alternate POM can be linked by a member that does not contain its directory.
+pub(in crate::ops) fn scope_for_linked_pom(project: &Project, path: &Path) -> IdeResult<Scope> {
+    let scope = scope_for(project, path)?;
+    let linked = |scope: &Scope| {
+        ide_build::maven::normalize_linked_poms(&scope.root, &scope.settings.languages.java.maven.linked_projects)
+            .iter()
+            .any(|pom| scope.root.join(pom) == path)
+    };
+    if linked(&scope) {
+        return Ok(scope);
+    }
+    let workspace = ide_workspace::workspace::Workspace::load(&project.root)?;
+    Ok(workspace
+        .into_iter()
+        .flat_map(|workspace| workspace.projects)
+        .filter(|root| *root != scope.root)
+        .map(|root| scope_at(project, &root))
+        .find(linked)
+        .unwrap_or(scope))
+}
+
 /// [`scope_for`] a POM or a resource it configures. The window's own when `path` and the file it
 /// leads to (through `..` or a symlink) are in different projects, or the workspace can't be read.
 pub(in crate::ops) fn pom_scope(project: &Project, path: &Path) -> Scope {

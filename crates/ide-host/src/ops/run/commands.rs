@@ -85,14 +85,26 @@ pub async fn run_application_build(
     }
     let project = host.project(window)?;
     tokio::task::spawn_blocking(move || {
-        let scope = crate::ops::build::workspace::window_scope(&project);
-        let model = crate::ops::build::with_maven_sync_options(crate::ops::build::load(&scope), &scope.cache);
-        let plan = ide_build::application_update::plan(
-            &project.root,
-            &model,
-            &module,
-            &application_cache(&project, &config.id),
-        )?;
+        use crate::ops::build::{load, with_maven_sync_options, workspace};
+        let pom = config
+            .extras
+            .params
+            .get("mavenPom")
+            .filter(|pom| !pom.is_empty())
+            .map(|pom| ide_core::project_roots::resolve(&project.root, std::path::Path::new(pom)));
+        let (root, model) = if let Some(pom) = pom {
+            let scope = workspace::scope_for_linked_pom(&project, &pom)?;
+            let mut model = with_maven_sync_options(load(&scope), &scope.cache);
+            model.select_maven_launch_pom(&scope.root, &pom)?;
+            (scope.root, model)
+        } else {
+            let scope = workspace::window_scope(&project);
+            let model = with_maven_sync_options(load(&scope), &scope.cache);
+            (scope.root, model)
+        };
+        let module = ide_core::project_roots::resolve(&project.root, &module);
+        let plan =
+            ide_build::application_update::plan(&root, &model, &module, &application_cache(&project, &config.id))?;
         let mut env = plan.env;
         env.extend(config.env);
         Ok(RunConfig {
@@ -101,7 +113,7 @@ pub async fn run_application_build(
             kind: plan.kind.into(),
             command: plan.command,
             args: plan.args,
-            cwd: Some(project.root.join(plan.cwd).into()),
+            cwd: Some(root.join(plan.cwd).into()),
             env,
             detected: false,
             is_test: false,

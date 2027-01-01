@@ -65,6 +65,67 @@ test("expands VM options beside the field and returns edited text to the configu
   await expect(field).toHaveValue(original + "\n-Ddemo.mode=local");
 });
 
+test("selects a linked alternate Maven POM and restores the default", async ({ workbench: page }, testInfo) => {
+  await page.evaluate(async () => {
+    const modelPath = "/src/platform/buildModel.ts";
+    const runPath = "/src/features/run/store.ts";
+    const { useBuildModel } = await import(/* @vite-ignore */ modelPath);
+    const { useRun } = await import(/* @vite-ignore */ runPath);
+    useBuildModel.setState({
+      model: {
+        maven: {
+          projects: [
+            { pom: "pom.xml", dir: "" },
+            { pom: "service/pom-dev.xml", dir: "service" },
+          ],
+        },
+      },
+    });
+    useRun.setState({
+      configs: [
+        {
+          id: "test:maven",
+          name: "Catalog service",
+          kind: "application",
+          command: "java",
+          args: ["-cp", "${classpath}", "example.Catalog"],
+          params: { mainClass: "example.Catalog" },
+          env: {},
+          cwd: null,
+          detected: false,
+          isTest: false,
+          debugAdapter: "java-debug",
+        },
+      ],
+      editTarget: "test:maven",
+      loaded: true,
+      editorOpen: true,
+    });
+  });
+  const dialog = page.getByRole("dialog", { name: "Run/Debug Configurations", exact: true });
+  const field = dialog.getByRole("button", { name: "Maven POM", exact: true });
+  await expect(field).toHaveText("Use the module's default POM");
+  await field.click();
+  await expect(page.getByRole("option", { name: "pom.xml", exact: true })).toHaveCount(0);
+  await page.getByRole("option", { name: /pom-dev\.xml/ }).click();
+  await expect(field).toHaveText("pom-dev.xml");
+  await expect(dialog.getByRole("button", { name: "Use classpath of module", exact: true })).toHaveText("service");
+  await field.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("maven-pom-light.png"), animations: "disabled" });
+  await page.evaluate(async () => {
+    const themePath = "/src/workbench/theme.ts";
+    await (await import(/* @vite-ignore */ themePath)).setTheme("dark");
+  });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.screenshot({ path: testInfo.outputPath("maven-pom-dark.png"), animations: "disabled" });
+  await page.setViewportSize({ width: 650, height: 760 });
+  await field.scrollIntoViewIfNeeded();
+  await expect(field).toBeInViewport();
+  await field.click();
+  await page.getByRole("option", { name: "Use the module's default POM" }).click();
+  await expect(field).toHaveText("Use the module's default POM");
+});
+
 async function openComposeConfigurations(page: Page) {
   await page.evaluate(async () => {
     const projectModule = "/src/platform/project.ts";

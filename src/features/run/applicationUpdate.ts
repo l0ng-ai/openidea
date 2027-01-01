@@ -4,7 +4,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { executeAction, getAction } from "@/platform/actions";
 import { call, commands, isTauri, nextRequestId, type RunConfig } from "@/platform/ipc";
 import { setContext } from "@/platform/context";
-import { parseJavaArgs, resolveJavaLaunch, resolveJavaModule } from "@/platform/javaLaunch";
+import { javaMavenPom, parseJavaArgs, resolveJavaLaunch, resolveJavaModule } from "@/platform/javaLaunch";
 import { followLaunchBuild } from "@/workbench/contributions";
 import {
   maybeEditorService,
@@ -50,7 +50,7 @@ async function updateSpringBoot(config: RunConfig, mode: UpdateMode, debugging: 
   if (!parsed.mainClass) throw new Error(tx("The Spring Boot configuration has no main class"));
   const request = nextRequestId();
   const info = await resolveJavaLaunch(
-    module,
+    javaMavenPom(config) ?? module,
     parsed.classpath === "test",
     mode === "classes" ? "make" : "noBuild",
     request,

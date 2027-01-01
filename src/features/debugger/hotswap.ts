@@ -19,7 +19,7 @@ import {
 } from "@/platform/ipc";
 import { getContext, setContext, useContextKeys } from "@/platform/context";
 import { executeAction } from "@/platform/actions";
-import { parseJavaArgs, resolveJavaLaunch } from "@/platform/javaLaunch";
+import { javaMavenPom, parseJavaArgs, resolveJavaLaunch } from "@/platform/javaLaunch";
 import { moduleOutputDirs } from "@/platform/buildModel";
 import { basename, useProject } from "@/platform/project";
 import { onEditorEvent } from "@/editor/api";
@@ -188,7 +188,7 @@ function buildTarget(s: DebugSession): (AttachedModule & { outputDirs: string[] 
     : [];
   if (s.adapter !== JAVA_ANALYZER && !outputDirs.length) return null;
   return {
-    module: projectRoot,
+    module: (s.runConfig && javaMavenPom(s.runConfig)) ?? projectRoot,
     test: !!s.runConfig && parseJavaArgs(s.runConfig.args).classpath === "test",
     outputDirs,
   };
