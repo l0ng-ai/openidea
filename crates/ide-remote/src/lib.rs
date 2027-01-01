@@ -10,6 +10,7 @@ pub mod docker;
 pub mod import;
 pub mod local_writes;
 pub mod mapping;
+pub mod server_install;
 pub mod service;
 pub mod target;
 pub mod upload;
