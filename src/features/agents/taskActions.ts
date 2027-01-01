@@ -167,14 +167,18 @@ async function confirmDelete(tasks: AgentTask[]) {
   if (!tasks.length) return;
   // `ask` is the shipped default: without settings (before they load) the dialog still asks.
   const policy = useProject.getState().settings?.agents?.deleteAgentSessions ?? "ask";
-  const r = policy === "ask" ? await confirmDeleteTasks(tasks) : { deleteSession: policy === "recordAndHistory" };
+  // Without the question nothing removes a worktree: only the dialog offers that.
+  const r =
+    policy === "ask"
+      ? await confirmDeleteTasks(tasks)
+      : { removeWorktree: false, deleteSession: policy === "recordAndHistory" };
   if (!r) return;
   const errors: string[] = [];
   const left: string[] = [];
   for (const t of tasks) {
     try {
       // oxlint-disable-next-line no-await-in-loop -- records go one at a time, in selection order
-      const { history } = await deleteTask(t.id, false, r.deleteSession);
+      const { history } = await deleteTask(t.id, t.isolation === "worktree" && r.removeWorktree, r.deleteSession);
       // One notice for the whole selection: what the agent kept, and why, is the same reason often.
       if (history.kind === "left") {
         left.push(

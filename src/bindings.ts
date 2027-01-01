@@ -11990,8 +11990,8 @@ export type DefaultPushTarget = {
 /**  What deleting an agent task does with the agent's own session records. */
 export type DeleteAgentSessions = 
 /**
- *  Ask in the delete dialog, with the history option pre-ticked. Agents that delete over the
- *  protocol cannot undo it, so a fresh install shows what Delete is about to remove.
+ *  Ask in the delete dialog: the history option starts unticked, so the task alone goes unless
+ *  the user says otherwise, and the branch, the worktree and the files are the dialog's own.
  */
 "ask" | 
 /**  Delete the record only; keep the agent's sessions. */

@@ -1348,7 +1348,7 @@ export const TOOLS_PAGES: PageSpec[] = [
             key: "agents.deleteAgentSessions",
             label: "When deleting an agent task",
             options: DELETE_AGENT_SESSIONS_OPTIONS,
-            hint: "The agent's own session records are what its CLI shows and what Import Sessions lists. Deleting them cannot be undone for agents that keep no trash (OpenCode). Worktrees, branches and files are never touched.",
+            hint: "The agent's own session records are what its CLI shows and what Import Sessions lists. Deleting them cannot be undone for agents that keep no trash (OpenCode). The dialog's worktree box removes the worktree as before; the branch and the files the agent changed always stay.",
           },
         ],
       },

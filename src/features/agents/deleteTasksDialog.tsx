@@ -13,76 +13,115 @@ export function sessionHistoryOf(task: AgentTask): SessionHistory {
   return provider?.sessionHistory ?? "none";
 }
 
+/** The subagent sessions of `tasks`, counting the ones a task started under another subagent. */
+export function subagentSessionCount(tasks: readonly AgentTask[]): number {
+  const ids = new Set(tasks.flatMap((task) => (task.subagents ?? []).map((sub) => sub.id)));
+  return ids.size;
+}
+
 export interface DeleteTasksChoice {
+  removeWorktree: boolean;
   deleteSession: boolean;
 }
 
-/** A checkbox whose state the dialog reads when it closes. */
-function HistoryOption({
+/**
+ * The dialog's body: the message, the history option (unticked, so the task alone goes unless the
+ * user says otherwise) and, while that option is on, what it cannot bring back.
+ */
+function DeleteBody({
+  message,
   label,
-  checked,
-  onChange,
+  permanent,
+  subagents,
+  onHistory,
 }: {
+  message: string;
   label: string;
-  checked: boolean;
-  onChange: (checked: boolean) => void;
+  permanent: string | null;
+  subagents: number;
+  onHistory: (checked: boolean) => void;
 }) {
-  const [value, setValue] = useState(checked);
+  const [history, setHistory] = useState(false);
   return (
-    <Checkbox
-      className={styles.option}
-      checked={value}
-      label={label}
-      onChange={(next) => {
-        setValue(next);
-        onChange(next);
-      }}
-    />
+    <>
+      <div>{message}</div>
+      <Checkbox
+        className={styles.option}
+        checked={history}
+        label={label}
+        onChange={(checked) => {
+          setHistory(checked);
+          onHistory(checked);
+        }}
+      />
+      {/* An agent that keeps no trash cannot bring its sessions back, and the choice covers every
+          subagent session of the tasks: said where the choice is made, and only once it is on. */}
+      {history && permanent && <div className={styles.note}>{permanent}</div>}
+      {history && subagents > 0 && (
+        <div className={styles.note}>
+          {subagents === 1
+            ? tx`It includes the session record of ${subagents} subagent session.`
+            : tx`It includes the session records of ${subagents} subagent sessions.`}
+        </div>
+      )}
+    </>
   );
 }
 
 /**
- * Asks before deleting `tasks`; null when cancelled. Worktrees and branches are never removed, so
- * the only choice is what happens to the agents' own session records — pre-ticked, because the
- * first Delete in a new install should show what it takes with it.
+ * Asks before deleting `tasks`; null when cancelled. Worktrees are the user's to keep or remove, as
+ * before, and the agents' own session records start unticked: the default keeps what the CLIs show.
  */
 export async function confirmDeleteTasks(tasks: readonly AgentTask[]): Promise<DeleteTasksChoice | null> {
   const task = tasks[0]!;
   const multiple = tasks.length > 1;
   const histories = new Set(tasks.map(sessionHistoryOf));
+  const worktree = tasks.some((t) => t.isolation === "worktree");
   const message = multiple
-    ? tx`Delete ${tasks.length} agent tasks? Their worktrees, branches and files are kept.`
-    : tx`Delete “${task.title}”? Its worktree${task.branch ? ` and branch ${task.branch}` : ""} and files are kept.`;
+    ? tx`Delete ${tasks.length} agent tasks? Their branches and files outside worktrees are kept.`
+    : worktree
+      ? tx`Delete “${task.title}”? Its branch ${task.branch ?? ""} is kept.`
+      : tx`Delete “${task.title}”? Files it changed are kept.`;
   const removable = [...histories].filter((h) => h !== "none");
   const protocol = histories.has("protocol");
+  const subagents = subagentSessionCount(tasks);
   const label = multiple
     ? protocol
-      ? "Also delete the agents' own session records, permanently"
-      : "Also move the agents' own session records to the Trash"
+      ? tx("Also delete the agents' own session records, permanently")
+      : tx("Also move the agents' own session records to the Trash")
     : protocol
-      ? "Also delete the agent's own session record, permanently"
-      : "Also move the agent's own session record to the Trash";
-  let deleteSession = removable.length > 0;
+      ? tx("Also delete the agent's own session record, permanently")
+      : tx("Also move the agent's own session record to the Trash");
+  let deleteSession = false;
   const r = await ask({
     title: multiple ? "Delete Agent Tasks" : "Delete Agent Task",
     body: removable.length ? (
-      <>
-        <div>{message}</div>
-        <HistoryOption label={label} checked={deleteSession} onChange={(checked) => (deleteSession = checked)} />
-        {/* An agent that owns its sessions has no trash: say so where the choice is made. */}
-        {protocol && (
-          <div className={styles.note}>
-            {multiple
-              ? tx("The agents that keep no trash delete their sessions permanently.")
-              : tx("This agent keeps no trash of its sessions.")}
-          </div>
-        )}
-      </>
+      <DeleteBody
+        message={message}
+        label={label}
+        permanent={
+          protocol
+            ? multiple
+              ? tx("The agents that keep no trash delete their sessions permanently, and it cannot be undone.")
+              : tx("This agent keeps no trash of its sessions, so deleting them cannot be undone.")
+            : null
+        }
+        subagents={subagents}
+        onHistory={(checked) => (deleteSession = checked)}
+      />
     ) : (
       message
     ),
     icon: "warning",
+    checkbox: worktree
+      ? multiple
+        ? "Also remove their worktree folders"
+        : "Also remove its worktree folder"
+      : undefined,
+    checked: worktree,
     buttons: [{ id: "ok", label: "Delete", primary: true }],
   });
-  return r.button === "ok" ? { deleteSession: deleteSession && removable.length > 0 } : null;
+  return r.button === "ok"
+    ? { removeWorktree: worktree && r.checked, deleteSession: deleteSession && removable.length > 0 }
+    : null;
 }

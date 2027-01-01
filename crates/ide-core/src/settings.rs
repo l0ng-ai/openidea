@@ -802,8 +802,8 @@ pub enum ResumeInterruptedPolicy {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum DeleteAgentSessions {
-    /// Ask in the delete dialog, with the history option pre-ticked. Agents that delete over the
-    /// protocol cannot undo it, so a fresh install shows what Delete is about to remove.
+    /// Ask in the delete dialog: the history option starts unticked, so the task alone goes unless
+    /// the user says otherwise, and the branch, the worktree and the files are the dialog's own.
     #[default]
     Ask,
     /// Delete the record only; keep the agent's sessions.

@@ -10520,9 +10520,6 @@
   "Deny leaves the folder unapproved; you can approve it any time in the plugin's permissions.": "Deny leaves the folder unapproved; you can approve it any time in the plugin's permissions.",
   "Open Subagent": "Open Subagent",
   "Back to conversation": "Back to conversation",
-  "Delete {length} agent tasks? Their worktrees, branches and files are kept.": "Delete {length} agent tasks? Their worktrees, branches and files are kept.",
-  "Delete “{title}”? Its worktree{branch} and files are kept.": "Delete “{title}”? Its worktree{branch} and files are kept.",
-  "This agent keeps no trash of its sessions.": "This agent keeps no trash of its sessions.",
   "Back to Task": "Back to Task",
   "Subagents at work": "Subagents at work",
   "Subagents": "Subagents",
@@ -10534,7 +10531,7 @@
   "Delete the record only": "Delete the record only",
   "Deleting": "Deleting",
   "When deleting an agent task": "When deleting an agent task",
-  "The agent's own session records are what its CLI shows and what Import Sessions lists. Deleting them cannot be undone for agents that keep no trash (OpenCode). Worktrees, branches and files are never touched.": "The agent's own session records are what its CLI shows and what Import Sessions lists. Deleting them cannot be undone for agents that keep no trash (OpenCode). Worktrees, branches and files are never touched.",
+  "The agent's own session records are what its CLI shows and what Import Sessions lists. Deleting them cannot be undone for agents that keep no trash (OpenCode). The dialog's worktree box removes the worktree as before; the branch and the files the agent changed always stay.": "The agent's own session records are what its CLI shows and what Import Sessions lists. Deleting them cannot be undone for agents that keep no trash (OpenCode). The dialog's worktree box removes the worktree as before; the branch and the files the agent changed always stay.",
   "Also delete the agents' own session records, permanently": "Also delete the agents' own session records, permanently",
   "Also move the agents' own session records to the Trash": "Also move the agents' own session records to the Trash",
   "Also delete the agent's own session record, permanently": "Also delete the agent's own session record, permanently",
@@ -10831,5 +10828,8 @@
   "an external web page": "an external web page",
   "an app on this computer": "an app on this computer",
   "Show subagents": "Show subagents",
-  "The agents that keep no trash delete their sessions permanently.": "The agents that keep no trash delete their sessions permanently."
+  "The agents that keep no trash delete their sessions permanently, and it cannot be undone.": "The agents that keep no trash delete their sessions permanently, and it cannot be undone.",
+  "This agent keeps no trash of its sessions, so deleting them cannot be undone.": "This agent keeps no trash of its sessions, so deleting them cannot be undone.",
+  "It includes the session records of {subagents} subagent sessions.": "It includes the session records of {subagents} subagent sessions.",
+  "It includes the session record of {subagents} subagent session.": "It includes the session record of {subagents} subagent session."
 }

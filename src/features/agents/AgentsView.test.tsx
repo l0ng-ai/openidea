@@ -614,27 +614,28 @@ describe("Agents bulk actions", () => {
     expect(deleteTask).not.toHaveBeenCalled();
   });
 
-  it("never removes a worktree and asks about the session records, pre-ticked", async () => {
+  it("keeps the worktree checkbox and starts the session records unticked", async () => {
     const tasks = [task("one"), task("two", "ready", "worktree")];
     useAgents.setState({ tasks: new Map(tasks.map((t) => [t.id, t])), providers: [provider("codex", "files")] });
     vi.mocked(ask).mockImplementation(async (request) => {
       const shown = render(<>{request.body}</>);
-      expect(screen.queryByRole("checkbox", { name: /worktree/i })).toBeNull();
-      expect(screen.getByText(/worktrees, branches and files are kept/)).toBeTruthy();
+      expect(request.checkbox).toBe("Also remove their worktree folders");
+      expect(request.checked).toBe(true);
+      expect(screen.getByText(/branches and files outside worktrees are kept/)).toBeTruthy();
       expect(
         screen.getByRole("checkbox", { name: "Also move the agents' own session records to the Trash" }),
-      ).toBeChecked();
+      ).not.toBeChecked();
       shown.unmount();
-      return { button: "ok", checked: false };
+      return { button: "ok", checked: true };
     });
     await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one", "two"] });
     expect(vi.mocked(deleteTask).mock.calls).toEqual([
-      ["one", false, true],
-      ["two", false, true],
+      ["one", false, false],
+      ["two", true, false],
     ]);
   });
 
-  it("keeps the session records when the box is cleared", async () => {
+  it("removes the session records when the box is ticked", async () => {
     useAgents.setState({ providers: [provider("codex", "files")] });
     vi.mocked(ask).mockImplementation(async (request) => {
       const shown = render(<>{request.body}</>);
@@ -644,27 +645,100 @@ describe("Agents bulk actions", () => {
     });
     await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one", "two"] });
     expect(vi.mocked(deleteTask).mock.calls).toEqual([
-      ["one", false, false],
-      ["two", false, false],
+      ["one", false, true],
+      ["two", false, true],
     ]);
   });
 
-  it("says an agent with no trash of its sessions deletes them for good", async () => {
+  it("keeps the worktree when its box is cleared", async () => {
+    useAgents.setState({
+      tasks: new Map([["one", { ...task("one", "ready", "worktree"), branch: "feat/x" }]]),
+      providers: [provider("codex", "none")],
+    });
+    vi.mocked(ask).mockImplementation(async (request) => {
+      const shown = render(<>{request.body}</>);
+      expect(screen.getByText("Delete “one”? Its branch feat/x is kept.")).toBeTruthy();
+      expect(request.checkbox).toBe("Also remove its worktree folder");
+      expect(request.checked).toBe(true);
+      shown.unmount();
+      return { button: "ok", checked: false };
+    });
+    await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one"] });
+    expect(deleteTask).toHaveBeenCalledExactlyOnceWith("one", false, false);
+  });
+
+  it("says an agent with no trash deletes them for good, and how many subagent sessions that covers", async () => {
+    useAgents.setState({
+      tasks: new Map([
+        [
+          "one",
+          {
+            ...task("one"),
+            subagents: [subagent("c1", { title: "Explore" }), subagent("c2", { parent: "c1" })],
+          },
+        ],
+      ]),
+      providers: [provider("codex", "protocol")],
+    });
+    vi.mocked(ask).mockImplementation(async (request) => {
+      const shown = render(<>{request.body}</>);
+      const box = screen.getByRole("checkbox", { name: "Also delete the agent's own session record, permanently" });
+      // Unticked it says nothing about history: nothing of it goes.
+      expect(box).not.toBeChecked();
+      expect(screen.queryByText(/keeps no trash/)).toBeNull();
+      fireEvent.click(box);
+      expect(
+        screen.getByText("This agent keeps no trash of its sessions, so deleting them cannot be undone."),
+      ).toBeTruthy();
+      expect(screen.getByText("It includes the session records of 2 subagent sessions.")).toBeTruthy();
+      shown.unmount();
+      return { button: "ok", checked: false };
+    });
+    await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one"] });
+    // Ticked in the dialog: the task's session and both subagents' go.
+    expect(deleteTask).toHaveBeenCalledExactlyOnceWith("one", false, true);
+  });
+
+  it("says a selection with a protocol agent says it is permanent for all of them", async () => {
     useAgents.setState({ providers: [provider("codex", "protocol")] });
     vi.mocked(ask).mockImplementation(async (request) => {
       const shown = render(<>{request.body}</>);
-      expect(
+      fireEvent.click(
         screen.getByRole("checkbox", { name: "Also delete the agents' own session records, permanently" }),
-      ).toBeChecked();
-      expect(screen.getByText("The agents that keep no trash delete their sessions permanently.")).toBeTruthy();
+      );
+      expect(
+        screen.getByText("The agents that keep no trash delete their sessions permanently, and it cannot be undone."),
+      ).toBeTruthy();
+      // No subagent anywhere: no count to mention.
+      expect(screen.queryByText(/It includes the session record/)).toBeNull();
       shown.unmount();
       return { button: "ok", checked: false };
     });
     await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one", "two"] });
-    expect(vi.mocked(deleteTask).mock.calls).toEqual([
-      ["one", false, true],
-      ["two", false, true],
-    ]);
+  });
+
+  it("mentions that a recorded agent's Trash covers its subagents", async () => {
+    useAgents.setState({
+      tasks: new Map([
+        [
+          "one",
+          {
+            ...task("one"),
+            subagents: [subagent("c1", { title: "Explore" })],
+          },
+        ],
+      ]),
+      providers: [provider("codex", "files")],
+    });
+    vi.mocked(ask).mockImplementation(async (request) => {
+      const shown = render(<>{request.body}</>);
+      fireEvent.click(screen.getByRole("checkbox", { name: "Also move the agent's own session record to the Trash" }));
+      expect(screen.queryByText(/keeps no trash/)).toBeNull();
+      expect(screen.getByText("It includes the session record of 1 subagent session.")).toBeTruthy();
+      shown.unmount();
+      return { button: "ok", checked: false };
+    });
+    await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one"] });
   });
 
   it("skips the question when the setting already says what to do", async () => {
