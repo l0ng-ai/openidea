@@ -641,6 +641,95 @@ fn a_launch_builds_the_workspace_modules_it_resolves_to_jars() {
     assert!(f.root.join("core/target/classes/c/C.class").is_file());
 }
 
+/// Build Project over a workspace of two independent builds compiles them upstream first, and
+/// the launch afterwards runs the same classes from the same folders: after a change upstream,
+/// a Build Project and the launch together still compile every source set once (#9365).
+#[test]
+fn build_project_and_a_launch_compile_everything_once() {
+    let Some((home, mvn)) = tools() else {
+        eprintln!("skipped: needs JAVA_HOME and mvn");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let core_pom = STANDALONE_POM.replace("NAME", "core").replace("<dependencies>DEPS</dependencies>", "");
+    let server_pom = STANDALONE_POM.replace("NAME", "server").replace(
+        "<dependencies>DEPS</dependencies>",
+        "<dependencies><dependency><groupId>t</groupId><artifactId>core</artifactId><version>1</version></dependency></dependencies>",
+    );
+    write(&root, "core/pom.xml", &core_pom);
+    write(
+        &root,
+        "core/src/main/java/c/C.java",
+        "package c;\npublic class C { public static String name() { return \"core\"; } }\n",
+    );
+    write(&root, "server/pom.xml", &server_pom);
+    write(
+        &root,
+        "server/src/main/java/s/S.java",
+        "package s;\npublic class S { public static void main(String[] args) { System.out.println(c.C.name()); } }\n",
+    );
+    let repo = tempfile::tempdir().unwrap();
+    let local = format!("-Dmaven.repo.local={}", repo.path().display());
+    let cache = root.join(".cache");
+    let model = crate::load(&root, &cache, None);
+    assert_eq!(model.maven.as_ref().unwrap().projects.len(), 2, "{model:?}");
+    let mut f = Fixture {
+        _tmp: tmp,
+        root,
+        cache: cache.clone(),
+        model,
+        key: "",
+        service: JavaBuildService::default(),
+        events: StdMutex::default(),
+    };
+    for p in f.model.maven.as_mut().unwrap().projects.iter_mut() {
+        p.command = mvn.to_string_lossy().into_owned();
+        p.env.insert("JAVA_HOME".into(), home.to_string_lossy().into_owned());
+        p.options.push(local.clone());
+    }
+    let core = f.model.maven.as_ref().unwrap().projects.iter().find(|p| p.dir == "core").unwrap();
+    let installed = std::process::Command::new(&core.command)
+        .args(["-q", "-B", "install", &local])
+        .current_dir(f.root.join("core"))
+        .envs(&core.env)
+        .status()
+        .unwrap();
+    assert!(installed.success());
+
+    let javac = |f: &Fixture| -> Vec<String> { f.steps().into_iter().filter(|s| s.starts_with("javac")).collect() };
+
+    // Build Project compiles both builds, upstream first.
+    let built = f.build(Target::Project);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert_eq!(javac(&f), ["javac core (main, 1 file)", "javac server (main, 1 file)"]);
+
+    // The launch after it runs the classes Build Project made, and compiles nothing again.
+    let module = f.root.join("server");
+    let launch = f.build(Target::Launch { module: &module, test: false });
+    assert_eq!(launch.failure, None, "{:?}", launch.messages);
+    assert!(!launch.class_paths.iter().any(|p| p.extension().is_some_and(|e| e == "jar")), "{:?}", launch.class_paths);
+    assert_eq!(javac(&f), Vec::<String>::new());
+
+    // A signature change upstream: Build Project recompiles the module and its dependent...
+    f.write(
+        "core/src/main/java/c/C.java",
+        "package c;\npublic class C { public static String label() { return \"core 2\"; } }\n",
+    );
+    f.write(
+        "server/src/main/java/s/S.java",
+        "package s;\npublic class S { public static void main(String[] args) { System.out.println(c.C.label()); } }\n",
+    );
+    let built = f.build(Target::Project);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert_eq!(javac(&f), ["javac core (main, 1 file)", "javac server (main, 1 file)"]);
+
+    // ...and the launch runs what it made, compiling nothing again.
+    let launch = f.build(Target::Launch { module: &module, test: false });
+    assert_eq!(launch.failure, None, "{:?}", launch.messages);
+    assert_eq!(javac(&f), Vec::<String>::new());
+}
+
 /// #7743: a dependency's own dependencies come before its next sibling on the classpath, as in
 /// `mvn compile`, so of two artifacts with the same classes (`dom4j:dom4j` 1.x and
 /// `org.dom4j:dom4j` 2.x) javac sees the one Maven does.

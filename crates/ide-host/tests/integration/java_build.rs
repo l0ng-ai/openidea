@@ -185,7 +185,7 @@ async fn maven_launch_compiles_with_the_ides_java_build() {
     assert!(first.ends_with("out/t.app/classes"), "{:?}", info.class_paths);
     assert!(first.join("a/A.class").is_file());
     assert!(info.class_paths.iter().any(|p| Path::new(p).ends_with("out/t.lib/classes")), "{:?}", info.class_paths);
-    assert!(!root.join("app/target/classes").exists());
+    assert!(root.join("app/target/classes/a/A.class").is_file());
 
     // Build › Build Project compiles with it too, and reports javac's errors.
     write(&root, "lib/src/main/java/l/L.java", "package l;\npublic class L { }\n");
@@ -205,7 +205,7 @@ async fn maven_launch_compiles_with_the_ides_java_build() {
     assert!(!built.success);
     assert_eq!(built.errors, 1, "{:?}", built.messages);
     assert!(built.messages[0].path.as_deref().is_some_and(|p| p.ends_with("a/A.java")), "{:?}", built.messages);
-    assert!(!root.join("lib/target/classes").exists());
+    assert!(root.join("lib/target/classes/l/L.class").is_file());
     host.shutdown().await;
 }
 

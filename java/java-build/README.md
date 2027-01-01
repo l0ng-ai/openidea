@@ -29,10 +29,11 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
   project's own build uses (`target/classes`), as JSON.
 
 OpenIDEA runs `mvn process-resources resources:testResources` with the extension when the POMs,
-settings or generator inputs change, then compiles the launch's modules with the server. A launch
-also builds the workspace projects of other Maven builds it resolves to installed jars and runs
-them from their output folders instead, and keeps each project's own output folder in sync with
-the classes it compiled, so tools that read `target` see them too.
+settings or generator inputs change, then compiles the launch's modules with the server. Every
+build of a project — a launch, Build Project or Recompile — also builds the workspace projects of
+other Maven builds it resolves to installed jars and runs them from their output folders instead,
+and keeps each project's own output folder in sync with the classes it compiled, so tools that
+read `target` see them too.
 
 ### Ignoring Maven goals during IDE compilation
 

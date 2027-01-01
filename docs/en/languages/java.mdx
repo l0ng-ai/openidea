@@ -96,7 +96,7 @@ The IDE passes its proxy settings to jdtls, so dependency resolution works behin
 
 The IDE's own Java build (without Maven delegation) is incremental even in modules with annotation processors: when javac names the originating source of a generated source (JDK 18+), the generated files are recompiled together with that source. A processor that writes output without naming an originating source (an aggregating processor) makes that module rebuild from scratch, as others do after a compiler option or classpath change. Spring Boot's configuration processor is the exception: it merges its metadata with the previous build's, so its modules stay incremental.
 
-In a workspace of several independent Maven projects, running a project also builds the projects it depends on (a dependency resolved from a local repository whose sources are in the workspace), and the run uses their output folders instead of the installed jars, so an edit applies on the next run without an `mvn install`. The classes and resources the build compiles are also placed in each project's own `target/classes` and `target/test-classes`, for the tools that read those folders.
+In a workspace of several independent Maven projects, every build of a project — a run, Build Project or Recompile — also builds the projects it depends on (a dependency resolved from a local repository whose sources are in the workspace), and all of them resolve those dependencies to the output folders instead of the installed jars, so an edit applies on the next run or build without an `mvn install`. The classes and resources the build compiles are also placed in each project's own `target/classes` and `target/test-classes`, for the tools that read those folders.
 
 ### Kotlin in Maven projects
 
