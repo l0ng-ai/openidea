@@ -1784,7 +1784,7 @@ impl Shared {
         paths: &[PathBuf],
         full: bool,
         action: impl FnOnce(&mut State),
-    ) -> Option<(PathBuf, BTreeMap<String, worktree::Stamp>)> {
+    ) -> Option<worktree::TurnEndSnapshot> {
         if !crate::git_enabled(self) || !self.review_trusted() {
             return None;
         }
@@ -1799,7 +1799,7 @@ impl Shared {
                 let mut shared_end = None;
                 let scan = (full || !paths.is_empty()).then(|| {
                     let (changed, captured_end) = self.review_changes(&at, paths, full);
-                    shared_end = captured_end.map(|end| (at.base.clone(), end));
+                    shared_end = captured_end;
                     Scan { at: &at, paths, full, changed }
                 });
                 let heads = at.repos.iter().map(|repo| (repo.as_ref(), None)).collect();
@@ -1821,14 +1821,15 @@ impl Shared {
     }
 
     /// Reads, with the queue free, which files changed in the turns. When a full scan is needed,
-    /// shares one checkout snapshot across all turns rooted at `at.base` and returns it so the
-    /// caller (`record_turn_changes` / `review_before_prompt`) can reuse it without rescanning.
+    /// shares one checkout snapshot across all turns observing the same [`worktree::TurnRepos`] set
+    /// and returns it so the caller (`record_turn_changes` / `review_before_prompt`) can reuse it
+    /// without rescanning.
     fn review_changes(
         &self,
         at: &worktree::TurnRepos,
         paths: &[PathBuf],
         full: bool,
-    ) -> (Changed, Option<BTreeMap<String, worktree::Stamp>>) {
+    ) -> (Changed, Option<worktree::TurnEndSnapshot>) {
         let turns: Vec<_> = {
             let state = self.review.state.lock();
             state.turns.values().map(|t| (t.order, t.task.clone(), t.start.clone())).collect()
@@ -1842,38 +1843,28 @@ impl Shared {
                 .collect();
             scoped.extend(folders.into_iter().map(|dir| dir.join(".gitignore")));
         }
-        let canon_base = ide_core::canonicalize(&at.base).unwrap_or_else(|_| at.base.clone());
-        let mut shared_end: Option<BTreeMap<String, worktree::Stamp>> = None;
+        let canon = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let canon_base = canon(&at.base);
+        let at_repo_roots: Vec<PathBuf> = at.repos.iter().map(|repo| canon(repo.root())).collect();
+        let mut shared_end: Option<worktree::TurnEndSnapshot> = None;
         let mut all_changed = Changed::new();
         for (order, task, start) in turns {
             let Some(task) = task.upgrade() else { continue };
             let (cwd, _, _) = task.last_turn();
             let changed = if full {
-                match task.turn_end_scan_plan(&cwd, &start) {
-                    crate::TurnEndScanPlan::CleanEmpty => Ok((Vec::new(), BTreeSet::new())),
-                    crate::TurnEndScanPlan::Scoped { mut live_end, mut committed, paths, repo_roots } => {
-                        worktree::changed_in_turn_scoped(
-                            &cwd,
-                            &start,
-                            &mut live_end,
-                            &mut committed,
-                            &paths,
-                            &repo_roots,
-                            None,
-                        )
-                    }
-                    crate::TurnEndScanPlan::Full => {
-                        let canon_cwd = ide_core::canonicalize(&cwd).unwrap_or_else(|_| cwd.clone());
-                        if canon_cwd == canon_base {
-                            let end_res = match &shared_end {
-                                Some(end) => Ok(end),
-                                None => worktree::snapshot_end(at, None).map(|end| shared_end.insert(end) as &_),
-                            };
-                            end_res.and_then(|end| worktree::changed_in_turn_from_end(at, &start, end, None))
-                        } else {
-                            worktree::changed_in_turn(&cwd, &start)
-                        }
-                    }
+                let matches_at = worktree::TurnRepos::of(&cwd).ok().flatten().is_some_and(|turn_at| {
+                    canon(&turn_at.base) == canon_base
+                        && turn_at.repos.len() == at_repo_roots.len()
+                        && turn_at.repos.iter().zip(&at_repo_roots).all(|(repo, root)| canon(repo.root()) == *root)
+                });
+                if matches_at {
+                    let end_res = match &shared_end {
+                        Some(end) => Ok(end),
+                        None => worktree::snapshot_end(at, None).map(|end| shared_end.insert(end) as &_),
+                    };
+                    end_res.and_then(|end| worktree::changed_in_turn_from_end(at, &start, end, None))
+                } else {
+                    worktree::changed_in_turn(&cwd, &start)
                 }
             } else {
                 worktree::changed_in_turn_scoped(
@@ -1899,7 +1890,7 @@ impl Shared {
         self: &Arc<Self>,
         id: &str,
         cwd: &Path,
-        precomputed_end: Option<&(PathBuf, BTreeMap<String, worktree::Stamp>)>,
+        precomputed_end: Option<&worktree::TurnEndSnapshot>,
     ) {
         let start = {
             let state = self.review.state.lock();
@@ -1911,14 +1902,11 @@ impl Shared {
             let git = self.git_executable.read().as_ref().and_then(|hook| hook());
             let read = || {
                 worktree::with_known_repos(known, || {
-                    if let Some((snap_base, end)) = precomputed_end
+                    if let Some(end) = precomputed_end
                         && let Ok(Some(at)) = worktree::TurnRepos::of(cwd)
+                        && end.matches(&at)
                     {
-                        let canon_at = ide_core::canonicalize(&at.base).unwrap_or_else(|_| at.base.clone());
-                        let canon_snap = ide_core::canonicalize(snap_base).unwrap_or_else(|_| snap_base.clone());
-                        if canon_at == canon_snap {
-                            return worktree::changed_in_turn_from_end(&at, &start, end, None);
-                        }
+                        return worktree::changed_in_turn_from_end(&at, &start, end, None);
                     }
                     worktree::changed_in_turn(cwd, &start)
                 })
@@ -2134,10 +2122,7 @@ impl Task {
         .await
     }
 
-    pub(super) async fn review_turn(
-        self: &Arc<Self>,
-        start: bool,
-    ) -> Option<(PathBuf, BTreeMap<String, worktree::Stamp>)> {
+    pub(super) async fn review_turn(self: &Arc<Self>, start: bool) -> Option<worktree::TurnEndSnapshot> {
         if self.state.lock().task.isolation != Isolation::Local {
             return None;
         }

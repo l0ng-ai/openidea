@@ -3666,17 +3666,40 @@ pub(crate) struct FullTurnDelta {
     pub all: BTreeSet<String>,
 }
 
+/// One full checkout snapshot captured for a [`TurnRepos`] set, reusable across turns and
+/// post-turn steps (`review_turn`, `review_before_prompt`, `record_turn_changes`) that observe
+/// the same repository set.
+pub(crate) struct TurnEndSnapshot {
+    base: PathBuf,
+    repo_roots: Vec<PathBuf>,
+    stamps: BTreeMap<String, Stamp>,
+}
+
+impl TurnEndSnapshot {
+    pub(crate) fn matches(&self, at: &TurnRepos) -> bool {
+        let canon = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        self.base == canon(&at.base)
+            && self.repo_roots.len() == at.repos.len()
+            && self.repo_roots.iter().zip(&at.repos).all(|(root, repo)| *root == canon(repo.root()))
+    }
+}
+
 /// Captures the current working-tree file stamps across `at` so multiple callers finishing a turn
 /// on the same checkout can reuse one scan instead of walking every nested repository repeatedly.
-pub(crate) fn snapshot_end(at: &TurnRepos, cancel: Option<&CancellationToken>) -> IdeResult<BTreeMap<String, Stamp>> {
-    Ok(snapshot_files(at, cancel)?.before)
+pub(crate) fn snapshot_end(at: &TurnRepos, cancel: Option<&CancellationToken>) -> IdeResult<TurnEndSnapshot> {
+    let canon = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    Ok(TurnEndSnapshot {
+        base: canon(&at.base),
+        repo_roots: at.repos.iter().map(|repo| canon(repo.root())).collect(),
+        stamps: snapshot_files(at, cancel)?.before,
+    })
 }
 
 /// Computes a turn's worktree and committed changes from a previously captured [`snapshot_end`].
 pub(crate) fn changed_in_turn_from_end(
     at: &TurnRepos,
     start: &TurnStart,
-    end: &BTreeMap<String, Stamp>,
+    end: &TurnEndSnapshot,
     cancel: Option<&CancellationToken>,
 ) -> IdeResult<(Vec<String>, BTreeSet<String>)> {
     let mut committed = BTreeMap::new();
@@ -3689,7 +3712,7 @@ pub(crate) fn changed_in_turn_from_end(
             committed.insert(root_key(repo.root()), files);
         }
     }
-    let worktree = changed_in_checkout(at, start, end, &committed);
+    let worktree = changed_in_checkout(at, start, &end.stamps, &committed);
     let all = worktree.iter().chain(committed.values().flatten()).cloned().collect();
     Ok((worktree, all))
 }
@@ -3707,7 +3730,7 @@ pub(crate) fn changed_in_turn_full(
         let all = worktree.iter().cloned().collect();
         return Ok(FullTurnDelta { end: BTreeMap::new(), committed: BTreeMap::new(), worktree, all });
     };
-    let end = snapshot_end(&at, cancel)?;
+    let end = snapshot_end(&at, cancel)?.stamps;
     let mut committed = BTreeMap::new();
     for repo in &at.repos {
         if cancel.is_some_and(CancellationToken::is_cancelled) {
