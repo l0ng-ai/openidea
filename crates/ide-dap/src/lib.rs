@@ -36,7 +36,7 @@ mod stream_trace;
 mod swiftpm;
 pub mod unity;
 
-pub use dotnet_symbols::{fetch_source, set_cache_root, set_decompiler};
+pub use dotnet_symbols::{set_cache_root, set_decompiler};
 
 use adapter::{AdapterIo, AdapterLauncher, AdapterSpec, ProcessLauncher};
 use connection::{Connection, DapError};
@@ -294,7 +294,8 @@ pub struct StackFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub instruction_pointer_reference: Option<String>,
-    /// `path` is a cache file to download from this Source Link URL first (`debug_fetch_source`).
+    /// Where `debug_fetch_source` gets the source: a Source Link URL to download into `path`, or a Java
+    /// library caller's source in the debug adapter (no `path`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub source_url: Option<String>,
@@ -2380,6 +2381,7 @@ impl DebugManager {
         if let Some(top) = frames.first_mut() {
             session.frame_sources.resolve(&session, thread_id, stop, top, &raw[0]["source"]).await;
         }
+        session.frame_sources.callers(&session, &mut frames, &raw);
         if session.adapter == adapter::JAVA_ANALYZER
             && let Some(stop) = stop
         {
@@ -2404,6 +2406,16 @@ impl DebugManager {
             .map_err(|e| IdeError::internal(e.to_string()))?;
         }
         Ok(frames)
+    }
+
+    /// Gets the file of a frame's `source_url` (once) and returns its path.
+    pub async fn fetch_source(&self, url: &str) -> IdeResult<std::path::PathBuf> {
+        let Some((s, reference)) = frame_source::parse_url(url) else { return dotnet_symbols::fetch_source(url).await };
+        let session = self.session(s)?;
+        // Goes on when the request is cancelled: the second click of a double click shares the read.
+        tokio::spawn(async move { session.frame_sources.open(&session, reference).await })
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?
     }
 
     pub async fn scopes(&self, s: DebugSessionId, frame_id: i64) -> IdeResult<Vec<Scope>> {

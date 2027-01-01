@@ -2575,6 +2575,9 @@
   "Restart to apply the new container engine.": "Restart to apply the new container engine.",
   "The container engine cannot be used": "The container engine cannot be used",
   "cannot be used": "cannot be used",
+  "The Podman machine '{name}' is not running": "The Podman machine '{name}' is not running",
+  "The Podman machine '{name}' is starting": "The Podman machine '{name}' is starting",
+  "starting": "starting",
   "Restart to Apply the Container Engine": "Restart to Apply the Container Engine",
   "{program} was not found. Check Settings › Docker": "{program} was not found. Check Settings › Docker",
   "{program} is not a full path or a command on PATH. Check Settings › Docker": "{program} is not a full path or a command on PATH. Check Settings › Docker",
@@ -5789,7 +5792,7 @@
   "Reformat with dprint": "Reformat with dprint",
   "Reformat {length} files?": "Reformat {length} files?",
   "Reformatted {formatted} of {length} files": "Reformatted {formatted} of {length} files",
-  "Refresh Imported Session": "Refresh Imported Session",
+  "Refresh Session": "Refresh Session",
   "Couldn't refresh the session": "Couldn't refresh the session",
   "Refresh": "Refresh",
   "Reload": "Reload",
@@ -7462,6 +7465,7 @@
   "The data source is read-only": "The data source is read-only",
   "The data source is read-only.": "The data source is read-only.",
   "The debugger cannot list instances: {detail}": "The debugger cannot list instances: {detail}",
+  "The debugger did not provide the source: {error}": "The debugger did not provide the source: {error}",
   "The debugger doesn't report hits of a breakpoint that doesn't suspend or has lost its line.": "The debugger doesn't report hits of a breakpoint that doesn't suspend or has lost its line.",
   "The debugger gives no instruction address for this frame.": "The debugger gives no instruction address for this frame.",
   "The debugger link stopped reading the JVM. Debugging continues.": "The debugger link stopped reading the JVM. Debugging continues.",
@@ -10811,5 +10815,6 @@
   "Enable built-in server": "Enable built-in server",
   "Lets web pages and other apps on this computer open files and links in OpenIDEA. It asks for confirmation first.": "Lets web pages and other apps on this computer open files and links in OpenIDEA. It asks for confirmation first.",
   "an external web page": "an external web page",
-  "an app on this computer": "an app on this computer"
+  "an app on this computer": "an app on this computer",
+  "Show subagents": "Show subagents"
 }

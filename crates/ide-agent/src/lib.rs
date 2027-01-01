@@ -1861,7 +1861,7 @@ impl TaskState {
         self.task.updated_ms = now_ms();
     }
 
-    fn check_refresh(&self) -> Result<(), String> {
+    fn check_refresh(&self, shared: &Shared) -> Result<(), String> {
         if self.busy
             || self.task.status != AgentStatus::Ready
             || !self.background_tasks.is_empty()
@@ -1871,25 +1871,33 @@ impl TaskState {
         {
             return Err("Wait for the task to finish before refreshing.".into());
         }
-        if !self.task.imported
-            || self.session_id.is_none()
+        if self.session_id.is_none()
             || self.pending_native_fork.is_some()
             || self.pending_model.is_some()
             || self.pending_rollback != 0
             || self.history.unreadable
-            || !self.history.turns.is_empty()
             || !self.task.previous_agents.is_empty()
-            || self
-                .history
-                .conversation
-                .main
-                .entries
-                .iter()
-                .any(|e| matches!(e, AgentEntry::User { sent_ms: Some(_), .. }))
         {
-            return Err("Only imported sessions without local changes can be refreshed.".into());
+            return Err("This session can't be refreshed.".into());
         }
-        Ok(())
+        if self.task.imported {
+            if !self.history.turns.is_empty()
+                || self
+                    .history
+                    .conversation
+                    .main
+                    .entries
+                    .iter()
+                    .any(|e| matches!(e, AgentEntry::User { sent_ms: Some(_), .. }))
+            {
+                return Err("Only imported sessions without local changes can be refreshed.".into());
+            }
+            return Ok(());
+        }
+        if shared.base_id(&self.task.provider) == "opencode" {
+            return Ok(());
+        }
+        Err("Only imported sessions without local changes can be refreshed.".into())
     }
 
     fn snapshot(&self) -> AgentTask {
@@ -2100,6 +2108,8 @@ struct Task {
     adopting_replay: AtomicBool,
     /// The background load of the recorded session in this run (see `load_recorded_session`).
     recorded_load: tokio::sync::watch::Sender<RecordedLoad>,
+    /// A shared OpenCode session was refreshed from the agent once in this run.
+    external_sync_started: AtomicBool,
     /// The saved session failed to load and the user was told: the next start opens a new one.
     start_fresh: AtomicBool,
     /// The current turn is being cancelled to send the first queued message right away.
@@ -3001,7 +3011,8 @@ impl AgentManager {
     }
 
     /// The entries of the task's conversation, or of its subagent `subagent`'s. A task that
-    /// holds a recorded session without its history starts loading it.
+    /// holds a recorded session without its history starts loading it; an idle OpenCode task
+    /// refreshes from its shared session once per run.
     pub fn entries(&self, id: &str, subagent: Option<String>) -> IdeResult<Vec<AgentEntry>> {
         self.read_entries(id, subagent, <[AgentEntry]>::to_vec)
     }
@@ -3015,7 +3026,8 @@ impl AgentManager {
         task.load_missing_history(epoch, HISTORY_LOAD_WAIT).await.map_err(IdeError::unavailable)
     }
 
-    /// Reopen an imported session and accept only a replay extending its saved history.
+    /// Reopen an imported session (or a shared OpenCode session) and merge a replay extending its
+    /// saved history.
     pub async fn refresh_session(&self, id: &str) -> IdeResult<()> {
         let task = self.task(id)?;
         let epoch = self.shared.shutdown_epoch();
@@ -3033,8 +3045,12 @@ impl AgentManager {
     ) -> IdeResult<T> {
         let task = self.task(id)?;
         task.touch_history();
-        if subagent.is_none() && task.awaits_recorded_history() {
-            task.load_recorded_session(self.shared.shutdown_epoch());
+        if subagent.is_none() {
+            if task.awaits_recorded_history() {
+                task.load_recorded_session(self.shared.shutdown_epoch());
+            } else if task.awaits_external_sync() {
+                task.load_external_session(self.shared.shutdown_epoch());
+            }
         }
         let (was_loaded, result) = {
             let s = task.state.lock();
@@ -3093,9 +3109,8 @@ impl AgentManager {
             external::place_sessions(&mut out, &folders);
         }
         let known = self.imported_session_ids();
-        out.retain(|s| {
-            !known.contains(&s.session_id)
-                && !AgentCatalogs::is_reserved_session(&self.shared, &s.provider, &s.session_id)
+        external::drop_held(&mut out, |provider, id| {
+            known.contains(id) || AgentCatalogs::is_reserved_session(&self.shared, provider, id)
         });
         out.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
         Ok(out)
@@ -3128,9 +3143,8 @@ impl AgentManager {
             external::place_sessions(&mut out, &folders);
         }
         let known = self.imported_session_ids();
-        out.retain(|s| {
-            !known.contains(&s.session_id)
-                && !AgentCatalogs::is_reserved_session(&self.shared, &s.provider, &s.session_id)
+        external::drop_held(&mut out, |provider, id| {
+            known.contains(id) || AgentCatalogs::is_reserved_session(&self.shared, provider, id)
         });
         self.shared.listed_sessions.lock().clone_from(&out);
         Ok(out)
@@ -3188,7 +3202,7 @@ impl AgentManager {
         };
         let listed = tokio::time::timeout(SESSION_LIST_TIMEOUT, list_sessions(&peer, &spec.id, roots)).await;
         peer.kill();
-        match listed {
+        let mut sessions = match listed {
             Ok(Ok(Some(sessions))) => sessions,
             Ok(Ok(None)) => {
                 self.shared.no_session_list.lock().insert(spec.id.clone());
@@ -3203,7 +3217,23 @@ impl AgentManager {
                 self.shared.failed_session_list.lock().insert(spec.id.clone());
                 Vec::new()
             }
+        };
+        // `session/list` returns OpenCode's subagent sessions flat and without a parent; the
+        // database has it. A failure here (no database, locked file) leaves the list flat.
+        if spec.base_id() == "opencode"
+            && let Some(db) =
+                external::opencode_db_path(self.shared.paths.home_dir.clone().or_else(home_dir).as_deref())
+        {
+            let parents = external::opencode_parents(&db).await;
+            if !parents.is_empty() {
+                for session in &mut sessions {
+                    if let Some(parent) = parents.get(&session.session_id) {
+                        session.parent_session_id = Some(parent.clone());
+                    }
+                }
+            }
         }
+        sessions
     }
 
     /// The files the CLI of `provider` (or of the built-in agent it is an instance of) keeps of
@@ -8079,6 +8109,7 @@ impl Task {
             loading_session: Mutex::new(None),
             adopting_replay: AtomicBool::new(adopt),
             recorded_load: tokio::sync::watch::Sender::new(RecordedLoad::NotStarted),
+            external_sync_started: AtomicBool::new(false),
             start_fresh: AtomicBool::new(false),
             send_now: AtomicBool::new(false),
             cancel_pending: AtomicBool::new(false),
@@ -11652,6 +11683,52 @@ impl Task {
         result
     }
 
+    /// An idle OpenCode task whose session another client (OpenCode remote) may have changed:
+    /// opening it refreshes the saved conversation from the shared session once per run.
+    fn awaits_external_sync(&self) -> bool {
+        if self.external_sync_started.load(Ordering::Acquire) {
+            return false;
+        }
+        let provider = {
+            let s = self.state.lock();
+            if s.task.imported
+                || s.busy
+                || s.task.status != AgentStatus::Ready
+                || s.session_id.is_none()
+                || s.pending_prompt.is_some()
+                || s.autonomous != AutonomousTurn::Idle
+                || !s.task.queue.is_empty()
+                || !s.background_tasks.is_empty()
+                || s.pending_native_fork.is_some()
+                || s.pending_model.is_some()
+                || s.pending_rollback != 0
+                || !s.task.previous_agents.is_empty()
+            {
+                return false;
+            }
+            s.task.provider.clone()
+        };
+        if self.shared.base_id(&provider) != "opencode" {
+            return false;
+        }
+        self.live.lock().as_ref().is_none_or(|live| live.peer.is_closed())
+    }
+
+    fn load_external_session(self: &Arc<Self>, epoch: u64) {
+        if self.external_sync_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let task = self.clone();
+        let slots = self.shared.history_loads.clone();
+        self.shared.runtime.spawn(async move {
+            let _slot = slots.running.acquire().await;
+            match task.ensure_session_for(epoch, OpenFor::Refresh).await {
+                Ok(_) => task.release_when_idle(),
+                Err(e) => tracing::debug!("agent task {}: refreshing its shared session failed: {e}", task.id),
+            }
+        });
+    }
+
     /// A task holding a recorded session but none of its history (an import whose load failed or
     /// was cut short) that is idle and not yet loading it in this run.
     fn awaits_recorded_history(&self) -> bool {
@@ -11778,7 +11855,7 @@ impl Task {
                 }
                 let mut live = task.live.lock();
                 let s = task.state.lock();
-                s.check_refresh()?;
+                s.check_refresh(&task.shared)?;
                 if *task.recorded_load.borrow() == RecordedLoad::Running
                     || task.start_fresh.load(Ordering::Acquire)
                     || live.as_ref().is_some_and(|l| !l.resumable)
@@ -12576,15 +12653,12 @@ impl Task {
                 discovery.consume().map_err(SessionOpenError::no_fallback)?;
             }
             if open_for == OpenFor::Refresh {
-                s.check_refresh().map_err(SessionOpenError::no_fallback)?;
+                s.check_refresh(&self.shared).map_err(SessionOpenError::no_fallback)?;
                 let (parent, _, mut replay) = client
                     .refresh
                     .lock()
                     .take()
                     .ok_or_else(|| SessionOpenError::no_fallback("No session history received."))?;
-                let current = &s.history.conversation;
-                replay.defer_tool_tail(Some(current.main.entries.len()));
-                replay.end_turn(None, &HashSet::new());
                 let conflict = || {
                     SessionOpenError::no_fallback(
                         "The recording is empty or conflicts with the saved conversation. The conversation was kept.",
@@ -12593,9 +12667,19 @@ impl Task {
                 if parent != session_id || s.session_id.as_ref() != Some(&session_id) {
                     return Err(conflict());
                 }
-                let changed = replay.recording_changes(current).ok_or_else(conflict)?;
+                let changed = if s.task.imported {
+                    replay.defer_tool_tail(Some(s.history.conversation.main.entries.len()));
+                    replay.end_turn(None, &HashSet::new());
+                    replay.recording_changes(&s.history.conversation).ok_or_else(conflict)?
+                } else if base_id == "opencode" {
+                    s.history.conversation.sync_shared_replay(&replay).ok_or_else(conflict)?
+                } else {
+                    return Err(conflict());
+                };
                 if !changed.is_empty() {
-                    s.history.conversation = replay;
+                    if s.task.imported {
+                        s.history.conversation = replay;
+                    }
                     self.streamed.lock().clear();
                     self.mark_dirty(changed);
                     s.task.updated_ms = now_ms();
@@ -16259,6 +16343,9 @@ fn listed_session(provider: &str, root: Option<&Path>, session: &Value) -> Optio
         .unwrap_or(0.0);
     let created_ms =
         session.get("timeCreated").and_then(Value::as_str).and_then(|t| automation::parse_iso_timestamp_ms(t).ok());
+    // Agents that name the parent (the day the protocol carries it) need no database.
+    let parent_session_id =
+        session.get("parentSessionId").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned);
     Some(ExternalSession {
         provider: provider.to_owned(),
         session_id: session_id.to_owned(),
@@ -16268,6 +16355,7 @@ fn listed_session(provider: &str, root: Option<&Path>, session: &Value) -> Optio
         created_ms,
         in_use: false,
         forkable: false,
+        parent_session_id,
         worktree: None,
     })
 }
