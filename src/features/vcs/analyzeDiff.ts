@@ -61,6 +61,7 @@ export function analyzeDiffItems(
     action: action.id,
     label,
     icon: null,
+    hideShortcut: true,
     disabled: !target,
     arg: target
       ? [
