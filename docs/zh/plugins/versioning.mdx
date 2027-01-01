@@ -49,6 +49,8 @@ description: "engines.openidea、插件 API 从 1.0 到 1.28 的各个版本，�
 
 `fs.source-version-of` 和 `fs.begin-write` 支持[流式替换和另存为](/zh/plugins/guides/file-actions)，无需将整个文件传给插件。
 
+`editor.language-for-path`（`host::language_for_path`）仅按文件名和扩展名返回 IDE 会为任意路径分配的语言 id（大小写不敏感，包含用户的文件类型关联和已启用插件贡献的语言），对纯文本和未知路径返回 `None`，不读取文件，也不要求项目信任。见[嵌入语言](/zh/plugins/guides/language-features)。
+
 每个版本新增内容的完整列表见 [`plugins/README.md`](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md)。
 
 ## 声明所需版本
@@ -91,6 +93,7 @@ engines.openidea = "^1.4"
 | `[[contributes.settings.actions]]` 和设置操作的 `key` 字段                                                                                                                                                                                                                                                                                 | `^1.28` |
 | `markdown.codeBlock` 菜单                                                                                                                                                                                                                                                                                                                  | `^1.28` |
 | `[[contributes.dialogs]]` 的 `dismissOnOutsideClick`                                                                                                                                                                                                                                                                                       | `^1.28` |
+| `editor.language-for-path`（`host::language_for_path`）                                                                                                                                                                                                                                                                                    | `^1.28` |
 
 ## 组件本身的版本
 

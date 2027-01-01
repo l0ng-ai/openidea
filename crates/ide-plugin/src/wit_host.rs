@@ -1847,6 +1847,13 @@ impl editor::Host for StoreData {
         Ok(self.host.apply_edits(None, &path, version, edits).map_err(to_wit))
     }
 
+    fn language_for_path(&mut self, path: String) -> wasmtime::Result<Option<String>> {
+        if self.host.require_api("editor.language-for-path", 28).is_err() {
+            return Ok(None);
+        }
+        Ok(self.host.language_for_path(&self.invocation, &path))
+    }
+
     fn open_editors(&mut self) -> Fallible<Vec<editor::OpenEditor>> {
         if let Err(e) = self.require(Capability::EditorRead).and_then(|_| self.require_window()) {
             return Ok(Err(e));

@@ -174,14 +174,17 @@ pub struct NameClassifier {
 
 impl NameClassifier {
     /// Detects the language of `file_name` by exact filename, filename glob, or longest matching
-    /// compound extension. Returns `None` when no definition matches (plain text / unknown).
+    /// compound extension, case-insensitively for filenames and extensions. Returns `None` when
+    /// no definition matches (plain text / unknown).
     pub fn detect_name(&self, file_name: &str) -> Option<&LanguageId> {
         let (t, languages) = (&self.state.tables, &self.state.languages);
-        if let Some(&i) = t.by_name.get(file_name) {
+        if let Some(i) = with_ascii_lowercase(file_name, |lower| {
+            t.by_name
+                .get(lower)
+                .copied()
+                .or_else(|| t.name_globs.iter().find(|(p, _)| wildcard_match(p, lower)).map(|(_, i)| *i))
+        }) {
             return Some(&languages[i].id);
-        }
-        if let Some((_, i)) = t.name_globs.iter().find(|(p, _)| wildcard_match(p, file_name)) {
-            return Some(&languages[*i].id);
         }
         if !file_name.contains('.') {
             return None;
@@ -241,8 +244,9 @@ impl FileTypes {
 #[derive(Default)]
 struct Tables {
     by_ext: HashMap<String, usize>,
+    /// Lower-cased file names, for case-insensitive matching.
     by_name: HashMap<String, usize>,
-    /// File-name patterns with wildcards, e.g. `Dockerfile.*`, `tsconfig.*.json`; the user's first.
+    /// Lower-cased file-name patterns with wildcards, e.g. `Dockerfile.*`, `tsconfig.*.json`; the user's first.
     name_globs: Vec<(String, usize)>,
     /// Interpreter names of user hashbang patterns.
     hashbangs: Vec<(String, usize)>,
@@ -289,7 +293,7 @@ impl Tables {
                 if name.contains(['*', '?']) {
                     builtin_globs.push((name.clone(), i));
                 } else {
-                    t.by_name.insert(name.clone(), i);
+                    t.by_name.insert(name.to_ascii_lowercase(), i);
                 }
             }
             if let Some(pattern) = l.first_line.as_deref() {
@@ -310,7 +314,7 @@ impl Tables {
                         t.by_ext.insert(ext, i);
                     }
                     Pattern::Name(name) => {
-                        t.by_name.insert(name.to_owned(), i);
+                        t.by_name.insert(name.to_ascii_lowercase(), i);
                     }
                     Pattern::Glob(glob) => user_globs.push((glob.to_owned(), i)),
                 }
@@ -322,7 +326,8 @@ impl Tables {
         // More specific (longer) patterns first: `tsconfig.*.json` before `*.json`-like ones.
         user_globs.sort_by_key(|(p, _): &(String, usize)| std::cmp::Reverse(p.len()));
         builtin_globs.sort_by_key(|(p, _): &(String, usize)| std::cmp::Reverse(p.len()));
-        t.name_globs = user_globs.into_iter().chain(builtin_globs).collect();
+        t.name_globs =
+            user_globs.into_iter().chain(builtin_globs).map(|(pattern, i)| (pattern.to_ascii_lowercase(), i)).collect();
         t.overrides =
             file_types.overrides.iter().filter_map(|(p, id)| Some((p.clone(), index_of(id.as_str())?))).collect();
         t
@@ -430,14 +435,25 @@ impl LanguageRegistry {
             // definition's id, extensions or file names (File Types can).
             let base_ext: std::collections::HashSet<String> =
                 self.base.iter().flat_map(|l| &l.extensions).map(|e| e.to_ascii_lowercase()).collect();
-            let base_names: std::collections::HashSet<&str> =
-                self.base.iter().flat_map(|l| &l.filenames).map(String::as_str).collect();
+            let base_names: std::collections::HashSet<String> =
+                self.base.iter().flat_map(|l| &l.filenames).map(|n| n.to_ascii_lowercase()).collect();
+            let base_globs: Vec<String> = self
+                .base
+                .iter()
+                .flat_map(|l| &l.filenames)
+                .filter(|n| n.contains(['*', '?']))
+                .map(|n| n.to_ascii_lowercase())
+                .collect();
             for mut cfg in plugins.effective_for(|id| self.plugin_filter.as_ref().is_none_or(|enabled| enabled(id))) {
                 if languages.iter().any(|l| l.id == cfg.id) {
                     continue;
                 }
                 cfg.extensions.retain(|e| !base_ext.contains(&e.to_ascii_lowercase()));
-                cfg.filenames.retain(|n| !base_names.contains(n.as_str()));
+                cfg.filenames.retain(|n| {
+                    let lower = n.to_ascii_lowercase();
+                    !base_names.contains(&lower)
+                        && (n.contains(['*', '?']) || !base_globs.iter().any(|glob| wildcard_match(glob, &lower)))
+                });
                 languages.push(cfg);
             }
             // `languageServers` entries append after the definition's own servers,
@@ -565,11 +581,13 @@ impl LanguageRegistry {
             return languages[i].id.clone();
         }
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        if let Some(&i) = t.by_name.get(file_name) {
+        if let Some(i) = with_ascii_lowercase(file_name, |lower| {
+            t.by_name
+                .get(lower)
+                .copied()
+                .or_else(|| t.name_globs.iter().find(|(p, _)| wildcard_match(p, lower)).map(|(_, i)| *i))
+        }) {
             return languages[i].id.clone();
-        }
-        if let Some((_, i)) = t.name_globs.iter().find(|(p, _)| wildcard_match(p, file_name)) {
-            return languages[*i].id.clone();
         }
         let user_ext = !t.user_exts.is_empty()
             && with_ascii_lowercase(file_name, |lower| {
@@ -2055,6 +2073,67 @@ mod tests {
     }
 
     #[test]
+    fn filenames_globs_and_extensions_are_case_insensitive() {
+        let reg = reg();
+        for (path, id) in [
+            ("site.yml", "yaml"),
+            ("SITE.YML", "yaml"),
+            ("daemon.json", "json"),
+            ("DAEMON.JSON", "json"),
+            ("app.service", "ini"),
+            ("APP.SERVICE", "ini"),
+            ("config.toml", "toml"),
+            ("Cargo.lock", "toml"),
+            ("cargo.lock", "toml"),
+            (".gitconfig", "ini"),
+            (".GITCONFIG", "ini"),
+            ("index.d.ts", "typescript"),
+            ("INDEX.D.TS", "typescript"),
+            ("page.html.tmpl", "html"),
+            ("PAGE.HTML.TMPL", "html"),
+            ("Dockerfile.dev", "dockerfile"),
+            ("dockerfile.DEV", "dockerfile"),
+        ] {
+            assert_eq!(detect(&reg, path), id, "{path}");
+        }
+        let names = reg.name_classifier();
+        assert_eq!(names.detect_name("site.yml").map(|id| id.as_str()), Some("yaml"));
+        assert_eq!(names.detect_name("CARGO.LOCK").map(|id| id.as_str()), Some("toml"));
+        assert_eq!(names.detect_name("foo.unknown"), None);
+        assert_eq!(names.detect_name("notes.txt").map(|id| id.as_str()), Some("plaintext"));
+    }
+
+    #[test]
+    fn user_file_types_override_builtin_filenames_case_insensitively() {
+        let reg = reg().fork();
+        let mut ft = FileTypes::default();
+        ft.associations.insert("python".into(), assoc(&["cargo.lock"], &[], &[]));
+        assert!(reg.set_file_types(ft));
+        for name in ["Cargo.lock", "cargo.lock", "CARGO.LOCK"] {
+            assert_eq!(detect(&reg, name), "python", "{name}");
+        }
+    }
+
+    #[test]
+    fn plugin_filenames_cannot_take_over_builtins_in_another_case() {
+        let plugins = crate::PluginLanguages::new();
+        let cfg = parse(
+            "id = \"plug\"\nname = \"Plug\"\nfilenames = [\"cargo.lock\", \"PLUGFILE\", \"Dockerfile.dev\"]\nextensions = [\"RS\"]\n",
+        )
+        .unwrap();
+        let _handle = plugins.add("plug".into(), cfg);
+        let reg = reg();
+        reg.attach_plugins(plugins);
+        assert_eq!(detect(&reg, "Cargo.lock"), "toml");
+        assert_eq!(detect(&reg, "cargo.lock"), "toml");
+        assert_eq!(detect(&reg, "Dockerfile.dev"), "dockerfile");
+        assert_eq!(detect(&reg, "PLUGFILE"), "plug");
+        assert_eq!(detect(&reg, "plugfile"), "plug");
+        assert_eq!(detect(&reg, "x.rs"), "rust");
+        assert_eq!(detect(&reg, "x.RS"), "rust");
+    }
+
+    #[test]
     fn avalonia_xaml_is_xml_with_its_own_server() {
         let reg = reg();
         let axaml = reg.get(&LanguageId::new("axaml")).unwrap();
@@ -2216,7 +2295,9 @@ mod tests {
         assert_eq!(detect(&reg, "a/x.foo"), "python");
         assert_eq!(detect(&reg, "x.FOO"), "python");
         assert_eq!(detect(&reg, "Pipfile.lock"), "python");
+        assert_eq!(detect(&reg, "pipfile.LOCK"), "python");
         assert_eq!(detect(&reg, "build_dev.cfg"), "python");
+        assert_eq!(detect(&reg, "BUILD_DEV.CFG"), "python");
         assert_eq!(detect(&reg, "setup.cfg"), "ini");
         assert_eq!(detect(&reg, "server.log"), "python", "a user extension overrides a built-in one");
         assert_eq!(detect(&reg, "Jenkinsfile"), "shellscript");
