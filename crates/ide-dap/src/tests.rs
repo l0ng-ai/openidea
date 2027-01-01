@@ -230,6 +230,8 @@ struct Script {
     no_special_breakpoints: bool,
     /// Advertise `supportsExceptionOptions` (java-analyzer).
     exception_options: bool,
+    /// Advertise `supportsExtendedExceptionOptions` (java-analyzer).
+    extended_exception_options: bool,
     /// Refuse `setExceptionBreakpoints`.
     refuse_exception_breakpoints: bool,
 }
@@ -303,6 +305,7 @@ impl Default for Script {
             disassemble: None,
             no_special_breakpoints: false,
             exception_options: false,
+            extended_exception_options: false,
             refuse_exception_breakpoints: false,
         }
     }
@@ -407,6 +410,7 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                         "supportsDisassembleRequest": script.disassemble.is_some(),
                         "supportsSteppingGranularity": script.disassemble.is_some(),
                         "supportsExceptionOptions": script.exception_options,
+                        "supportsExtendedExceptionOptions": script.extended_exception_options,
                         "exceptionBreakpointFilters": [
                             {"filter": "raised", "label": "Raised"},
                             {"filter": "uncaught", "label": "Uncaught", "default": true, "description": "Uncaught exceptions"},

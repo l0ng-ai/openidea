@@ -104,6 +104,7 @@ describe("Reformat Code in .http files (#4727)", () => {
       'POST https://example.com\nContent-Type: application/stream+json\n\n{"a":1}',
       "POST https://example.com\nContent-Type: application/x-www-form-urlencoded\n\na=1&b=2",
       "POST https://example.com\nContent-Type: application/json\n\n< ./body.json",
+      'POST https://example.com\nContent-Type: application/json\n\n<@ ./body.json\n{"a":1}',
     ])
       expect(format(text)).toBe(text);
     expect(format('POST https://example.com\nContent-Type: application/problem+json\n\n{"a":1}')).toBe(

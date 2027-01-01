@@ -221,14 +221,16 @@ test("stages and unstages a mixed gutter change and rolls back to the index", as
   await editor.locator(".cm-openidea-lane").getByTitle("Staged changes", { exact: true }).click();
   const stagedOnly = page.getByRole("dialog", { name: "Staged changes", exact: true });
   await expect(stagedOnly.getByRole("button", { name: "Rollback" })).toBeDisabled();
-  await expect(editor.getByText(working, { exact: true })).toBeVisible();
+  // The diff dialog, fading out, still shows the line too.
+  const file = page.getByRole("tabpanel", { name: "policy.ts" });
+  await expect(file.getByText(working, { exact: true })).toBeVisible();
   const unstage = stagedOnly.getByRole("button", { name: "Unstage Change", exact: true });
   await expect(unstage).toBeFocused();
   await unstage.click();
   const unstagedOnly = page.getByRole("dialog", { name: "Unstaged changes", exact: true });
   await expect(unstagedOnly.getByRole("region", { name: "Staged (index)" })).toHaveText(head);
   await unstagedOnly.getByRole("button", { name: "Rollback" }).click();
-  await expect(editor.getByText(head, { exact: true })).toBeVisible();
+  await expect(file.getByText(head, { exact: true })).toBeVisible();
   await expect
     .poll(() => ipcCalls(page, "vcs_save_staged_text"))
     .toEqual([
@@ -271,8 +273,10 @@ test("Change Under Caret opens the change's popup from the keyboard, scrolling b
   await expect(caretLine).not.toBeInViewport();
 
   await page.keyboard.press("Meta+Shift+A");
-  await page.keyboard.type("Change Under Caret");
-  await expect(page.getByRole("option", { name: /^Change Under Caret/ })).toBeVisible();
+  // Typed before the dialog has loaded, the text would go into the file.
+  const search = page.getByRole("dialog", { name: "Search Everywhere", exact: true });
+  await search.getByRole("combobox").fill("Change Under Caret");
+  await expect(search.getByRole("option", { name: /^Change Under Caret/ })).toBeVisible();
   await page.keyboard.down("Enter");
   const popup = page.getByRole("dialog", { name: "Modified lines" });
   await expect(popup.getByRole("region", { name: "Original text" })).toHaveText("// before");

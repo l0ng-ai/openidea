@@ -268,17 +268,28 @@ const MarkdownRawBlock = Node.create({
   },
 });
 
-/** Text written without escapes: a footnote label or the first line of a GitHub alert. */
+/** Text written without escapes: a footnote label, the first line of a GitHub alert, HTML, or an escaped `<`. */
 const MarkdownLiteral = Mark.create({
   name: "literal",
   inclusive: false,
+
+  addAttributes() {
+    return {
+      /** Whether the source has a backslash in front. */
+      escaped: {
+        default: false,
+        parseHTML: (el: HTMLElement) => el.dataset.mdLiteral === "escaped",
+        renderHTML: (attrs: Record<string, unknown>) => ({ "data-md-literal": attrs.escaped ? "escaped" : "" }),
+      },
+    };
+  },
 
   parseHTML() {
     return [{ tag: "span[data-md-literal]" }];
   },
 
-  renderHTML() {
-    return ["span", { "data-md-literal": "" }, 0];
+  renderHTML({ HTMLAttributes }) {
+    return ["span", HTMLAttributes, 0];
   },
 });
 
@@ -306,6 +317,13 @@ const MarkdownSourceAttributes = Extension.create({
             renderHTML: (attrs: Record<string, unknown>) =>
               attrs.extraCells ? { "data-extra-cells": String(attrs.extraCells) } : {},
           },
+        },
+      },
+      {
+        types: ["hardBreak"],
+        attributes: {
+          /** `<br>` as it was written; null for a line break made of spaces or a backslash. */
+          html: { default: null, rendered: false },
         },
       },
     ];

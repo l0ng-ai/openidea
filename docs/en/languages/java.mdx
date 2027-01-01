@@ -127,6 +127,12 @@ In a Maven project with Kotlin sources, OpenIDEA builds the Kotlin code in the b
 
 Enter after `///` above a method, constructor, record or generic type starts a Markdown documentation comment (Java 23): the caret stays on the summary line, and `@param`, `@return` and `@throws` lines follow as the declaration calls for. Turn this off with **Insert documentation comment stub** in **Settings › Editor › General › Smart Keys**. Inside the comment, Enter continues it with `///`. Tags, `[links]` and HTML are highlighted as in Javadoc.
 
+## Groovy strings
+
+With the caret in a string of a Groovy file, a Gradle script or a `Jenkinsfile`, `⌥⏎` / `Alt+Enter` offers **Convert to GString** for `'…'` and **Convert to String** for `"…"`; `'''…'''` and `"""…"""` are converted the same way. The text stays the same: `'costs $5'` becomes `"costs \$5"`.
+
+A string with values in it becomes a concatenation: `"$group:app:${versions.app}"` turns into `'' + group + ':app:' + versions.app`, in parentheses where the code around it needs them. The conversion is not offered when a `${…}` holds a closure, several statements, a comment, a `/regular expression/` or a call without parentheses, when the string names a method, a member or a Gradle `task`, when it is a plugin version in `plugins { }`, or when it is an argument without parentheses followed by more code, as in `println "$a".trim()`. `/…/` and `$/…/$` strings are not converted, nor are strings with an escape such as `\u0024` for a dollar, a quote or a backslash, and neither is anything after a `$/…/$` string or in files over 200,000 characters.
+
 ## Inspections
 
 ### Unnecessary label on 'break' statement

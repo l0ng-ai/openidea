@@ -766,6 +766,14 @@ describe("Agents bulk actions", () => {
     }
   });
 
+  it("deletes tasks on a host of an earlier version, which answers without an outcome", async () => {
+    vi.mocked(deleteTask).mockResolvedValue(null as never);
+    await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one", "two"] });
+    expect(vi.mocked(deleteTask)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(showError)).not.toHaveBeenCalled();
+    expect(opened.notices).toEqual([]);
+  });
+
   it("tells once which session records the agents kept, and why", async () => {
     vi.mocked(deleteTask).mockResolvedValue({ history: { kind: "left", reason: "the agent refused", sessions: 2 } });
     await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one", "two"] });

@@ -19,17 +19,21 @@ import { call, commands } from "@/platform/ipc";
 import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
+import { notifications } from "@/workbench/contributions";
 import { errorMessage } from "../api/client";
 import * as api from "../api/requests";
 import type { GHLabel, GHPullRequestRequestedReviewer, GHUser } from "../api/types";
-import { isTeam } from "../data/model";
+import { openInBrowser } from "../data/local";
+import { isTeam, reviewerKey } from "../data/model";
 import { createPullRequest } from "../data/operations";
 import {
   connectedRemotes,
   connectedRoot,
   loadPullRequestTemplate,
+  nameWithOwner,
   requireConnection,
   sameRepository,
+  useGhRepository,
 } from "../data/repository";
 import type { GHRemote } from "../data/repository";
 import { refreshCurrentBranchPullRequest } from "../reviewMode/state";
@@ -432,7 +436,8 @@ export async function createFromForm(draft: boolean): Promise<void> {
       return;
     }
     useCreatePr.setState({ creation: { kind: "creating" } });
-    const { coordinates } = requireConnection();
+    const { coordinates, repository } = requireConnection();
+    const projectRoot = useProject.getState().project?.root;
     const pr = await createPullRequest({
       base: baseBranch.name,
       head: headRefName(coordinates, headRepo, remoteName),
@@ -445,9 +450,35 @@ export async function createFromForm(draft: boolean): Promise<void> {
       onSettingMetadata: () => {
         if (e === generation) useCreatePr.setState({ creation: { kind: "metadata" } });
       },
+      onMetadataError: (created, fields, skipped) => {
+        if (useProject.getState().project?.root !== projectRoot) return;
+        const lines: string[] = [];
+        if (skipped) lines.push(tx("The connected repository changed before these updates were sent."));
+        if (fields.includes("reviewers"))
+          lines.push(tx`Couldn’t request a review from ${s.reviewers.map(reviewerKey).join(", ")}.`);
+        if (fields.includes("assignees"))
+          lines.push(tx`Couldn’t assign ${s.assignees.map((u) => u.login).join(", ")}.`);
+        if (fields.includes("labels")) {
+          const labels = s.labels.map((l) => l.name).join("”, “");
+          lines.push(
+            s.labels.length === 1 ? tx`Couldn’t add the label “${labels}”.` : tx`Couldn’t add the labels “${labels}”.`,
+          );
+        }
+        notifications().notify({
+          group: "vcs",
+          level: "warning",
+          userInitiated: true,
+          title:
+            useGhRepository.getState().connection?.repository.id === repository.id
+              ? tx`Pull request #${created.number} created`
+              : tx`Pull request #${created.number} created in ${nameWithOwner(coordinates)}`,
+          body: lines.join("\n"),
+          actions: [{ label: "Open on GitHub", run: () => void openInBrowser(created.url) }],
+        });
+      },
     });
     void refreshCurrentBranchPullRequest();
-    if (e !== generation) return;
+    if (e !== generation || useGhRepository.getState().connection?.repository.id !== repository.id) return;
     useCreatePr.setState({ creation: { kind: "created" } });
     await openPullRequest(pr.number);
     closeTab("create");
