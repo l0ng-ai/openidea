@@ -72,7 +72,12 @@ describe("window background", () => {
   it("remembers the base and the resolved splash colours for the next window", () => {
     const root = document.documentElement;
     root.dataset.theme = "light";
-    const values: Record<string, string> = { "--bg-frame": "#eee8d5", "--fg-muted": "#657b83", "--accent": "#268bd2" };
+    const values: Record<string, string> = {
+      "--bg-frame": "#eee8d5",
+      "--fg-muted": "#657b83",
+      "--fg-strong": "#073642",
+      "--accent": "#268bd2",
+    };
     vi.spyOn(globalThis, "getComputedStyle").mockReturnValue({
       getPropertyValue: (n: string) => values[n] ?? "",
     } as unknown as CSSStyleDeclaration);
@@ -81,6 +86,7 @@ describe("window background", () => {
       theme: "light",
       frame: "#eee8d5",
       fg: "#657b83",
+      fgStrong: "#073642",
       accent: "#268bd2",
     });
   });

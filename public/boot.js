@@ -241,20 +241,22 @@ try {
   const colors = [
     ["--boot-frame", last?.frame],
     ["--boot-fg", last?.fg],
+    ["--boot-fg-strong", last?.fgStrong],
     ["--boot-accent", last?.accent],
   ].filter(([, v]) => typeof v === "string" && /^#[0-9a-f]{3,8}$/i.test(v));
   if (colors.length) addStyle("openidea-boot-colors", `:root { ${colors.map(([k, v]) => `${k}: ${v};`).join(" ")} }`);
 } catch {
   /* storage unavailable */
 }
-// Restores the last window's background image and glass on the splash before the app's
-// settings load (appearanceRuntime.ts writes this). The image is read through the host,
-// as the app does, and kept in a splash-only variable so the app's later apply doesn't
+// Restores the last window's background image, glass and compact mode on the splash before
+// the app's settings load (appearanceRuntime.ts writes this). The image is read through the
+// host, as the app does, and kept in a splash-only variable so the app's later apply doesn't
 // flicker it away.
 try {
   const saved = JSON.parse(localStorage.getItem("openidea.startupAppearance") ?? "null");
+  const root = document.documentElement;
+  if (saved?.compact === true) root.dataset.compact = "";
   if (saved && typeof saved.path === "string" && saved.path) {
-    const root = document.documentElement;
     const fills = { scale: ["cover", "no-repeat"], plain: ["auto", "no-repeat"], tile: ["auto", "repeat"] };
     const anchors = [
       "top-left",
@@ -305,6 +307,7 @@ try {
           }
           const url = URL.createObjectURL(new Blob([bytes], { type }));
           root.style.setProperty("--splash-background-image", `url("${url}")`);
+          root.dataset.splashImage = "";
         })
         .catch(() => {});
     }

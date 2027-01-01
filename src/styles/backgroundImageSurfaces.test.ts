@@ -167,6 +167,16 @@ it("shows the background image on the start-up splash and project opening screen
   expect(splash).toContain("--splash-background-image");
   expect(splash).toContain("--splash-image-tint");
   expect(splash).toContain("--splash-frame-tint");
+  expect(splash).toContain("--splash-border-size: var(--h-titlebar, 40px);");
+  expect(splash).toContain("--splash-island-radius: var(--island-radius, 10px);");
+  expect(splash).toContain("--splash-border-size: var(--h-titlebar, 32px);");
+  expect(splash).toContain("--splash-island-radius: var(--island-radius, 8px);");
+  const island = ruleBody(splash, ":root[data-splash-image] .splash-island");
+  expect(island).toContain("inset: var(--splash-border-size, 40px);");
+  expect(island).toContain("border-radius: var(--splash-island-radius, 10px);");
+  const glass = ruleBody(splash, ":root[data-glass][data-splash-image] .splash-island");
+  expect(glass).toContain("background-color: var(--glass-ui-tint");
+  expect(glass).toContain("backdrop-filter: var(--glass-filter");
   expect(ruleBody(readCss("workbench/Workbench.module.css"), ".opening")).toContain(
     'composes: surface glassClear from "../styles/BackgroundImage.module.css";',
   );

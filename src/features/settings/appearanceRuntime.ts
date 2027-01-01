@@ -76,16 +76,18 @@ export function applyThemeAppearance(
   const activeGlass = { ...glass, enabled: glass.enabled && !!image.path };
   applyBackgroundImage(image, root);
   applyGlassAppearance(activeGlass, root);
-  rememberStartupAppearance(image, activeGlass);
+  rememberStartupAppearance(image, activeGlass, root);
 }
 
 /** localStorage key read by public/boot.js to paint the start-up splash before settings load. */
 export const STARTUP_APPEARANCE_KEY = "openidea.startupAppearance";
 
-function rememberStartupAppearance(image: BackgroundImageValid, glass: GlassSettingsValid): void {
+function rememberStartupAppearance(image: BackgroundImageValid, glass: GlassSettingsValid, root: HTMLElement): void {
   try {
+    const compact = root.dataset.compact !== undefined;
     if (!image.path || image.opacity === 0) {
-      localStorage.removeItem(STARTUP_APPEARANCE_KEY);
+      if (compact) localStorage.setItem(STARTUP_APPEARANCE_KEY, JSON.stringify({ compact: true }));
+      else localStorage.removeItem(STARTUP_APPEARANCE_KEY);
       return;
     }
     localStorage.setItem(
@@ -104,6 +106,7 @@ function rememberStartupAppearance(image: BackgroundImageValid, glass: GlassSett
               saturation: glass.saturation,
             }
           : null,
+        ...(compact ? { compact: true } : {}),
       }),
     );
   } catch {

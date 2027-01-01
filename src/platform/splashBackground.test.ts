@@ -10,6 +10,8 @@ const originalCreateObjectURL = URL.createObjectURL;
 beforeEach(() => {
   localStorage.clear();
   document.documentElement.removeAttribute("data-glass");
+  document.documentElement.removeAttribute("data-splash-image");
+  document.documentElement.removeAttribute("data-compact");
   for (const name of [
     "--splash-background-image",
     "--splash-background-image-opacity",
@@ -53,6 +55,7 @@ it("restores the background image and glass on the splash before settings load",
   expect(invoke).toHaveBeenCalledWith("fs_read_image", { path: "/pics/bg.jpg" });
   const root = document.documentElement;
   expect(root.dataset.glass).toBe("");
+  expect(root.dataset.splashImage).toBe("");
   expect(root.style.getPropertyValue("--splash-background-image-opacity")).toBe("0.4");
   expect(root.style.getPropertyValue("--splash-background-image-size")).toBe("auto");
   expect(root.style.getPropertyValue("--splash-background-image-repeat")).toBe("repeat");
@@ -64,10 +67,17 @@ it("restores the background image and glass on the splash before settings load",
   expect(root.style.getPropertyValue("--background-image")).toBe("");
 });
 
+it("restores compact mode on the splash without a background image", () => {
+  localStorage.setItem(STARTUP_APPEARANCE_KEY, JSON.stringify({ compact: true }));
+  start();
+  expect(document.documentElement.dataset.compact).toBe("");
+});
+
 it("ignores a missing or malformed saved splash appearance", () => {
   localStorage.setItem(STARTUP_APPEARANCE_KEY, JSON.stringify({ path: "", opacity: 40 }));
   expect(() => start()).not.toThrow();
   expect(document.documentElement.style.getPropertyValue("--splash-background-image-opacity")).toBe("");
+  expect(document.documentElement.dataset.splashImage).toBeUndefined();
   localStorage.setItem(STARTUP_APPEARANCE_KEY, "not json");
   expect(() => start()).not.toThrow();
 });

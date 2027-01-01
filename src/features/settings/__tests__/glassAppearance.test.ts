@@ -5,7 +5,12 @@ import {
   effectiveGlass,
   validateAppearanceExtras,
 } from "@/features/settings/model/behaviorSchema";
-import { applyGlassAppearance, applyThemeAppearance, STARTUP_APPEARANCE_KEY } from "../appearanceRuntime";
+import {
+  applyAppearanceOptions,
+  applyGlassAppearance,
+  applyThemeAppearance,
+  STARTUP_APPEARANCE_KEY,
+} from "../appearanceRuntime";
 import { validateSettings } from "../model/schema";
 
 const enabled = { enabled: true, uiSolidity: 25, popupSolidity: 75, blur: 20, saturation: 160 };
@@ -111,6 +116,15 @@ describe("glass appearance", () => {
       glass: { enabled: true, uiSolidity: 25, popupSolidity: 75, blur: 20, saturation: 160 },
     });
     applyThemeAppearance(validateSettings({}), undefined, root);
+    expect(localStorage.getItem(STARTUP_APPEARANCE_KEY)).toBeNull();
+  });
+
+  it("remembers compact mode for the start-up splash", () => {
+    localStorage.removeItem(STARTUP_APPEARANCE_KEY);
+    const root = document.createElement("div");
+    applyAppearanceOptions(validateSettings({ appearance: { compactMode: true } }), root);
+    expect(JSON.parse(localStorage.getItem(STARTUP_APPEARANCE_KEY)!)).toEqual({ compact: true });
+    applyAppearanceOptions(validateSettings({}), root);
     expect(localStorage.getItem(STARTUP_APPEARANCE_KEY)).toBeNull();
   });
 });
