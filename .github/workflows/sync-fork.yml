@@ -1,0 +1,42 @@
+name: Sync fork
+
+on:
+  schedule:
+    - cron: "3-58/5 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: sync-fork-main
+
+jobs:
+  sync:
+    if: >-
+      github.event.repository.fork && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || vars.OPENIDEA_SYNC_FORK == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Fast-forward main from l0ng-ai/openidea
+        env:
+          GH_TOKEN: ${{ secrets.OPENIDEA_SYNC_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          upstream=$(gh api repos/l0ng-ai/openidea/git/ref/heads/main --jq .object.sha)
+          if [[ "$upstream" == "$GITHUB_SHA" ]]; then
+            echo "Already up to date at $upstream"
+            exit 0
+          fi
+
+          repo="repos/$GITHUB_REPOSITORY"
+          status=$(gh api "$repo/compare/$GITHUB_SHA...$upstream?per_page=1" --jq .status)
+          if [[ "$status" != ahead ]]; then
+            echo "::notice::Upstream is $status relative to this fork. Leaving main unchanged."
+            exit 0
+          fi
+
+          # GitHub checks the live ref again in case main moved during the run.
+          gh api --method PATCH "$repo/git/refs/heads/main" -f sha="$upstream" -F force=false --jq .object.sha
