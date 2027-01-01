@@ -282,6 +282,33 @@ export function mapToWorkingCopy(pane: Text, working: string, offset: number): {
   return best;
 }
 
+/** Reads the pane alignment geometry for one diff editor and returns its CSS write. */
+type AlignStep = () => (() => void) | null;
+const pendingAligns = new Set<AlignStep>();
+let alignQueued = false;
+/**
+ * Batches the alignment of every diff editor that mounted or resized in one task: all
+ * geometry is read first, then all custom properties are written. Interleaving those across
+ * editors forces a synchronous layout per editor, which dominates a multi-file diff. A
+ * microtask runs after every editor's effect/observer callback and before the next paint.
+ */
+function scheduleAlign(step: AlignStep) {
+  pendingAligns.add(step);
+  if (alignQueued) return;
+  alignQueued = true;
+  queueMicrotask(() => {
+    alignQueued = false;
+    const steps = [...pendingAligns];
+    pendingAligns.clear();
+    const writes: Array<() => void> = [];
+    for (const run of steps) {
+      const write = run();
+      if (write) writes.push(write);
+    }
+    for (const write of writes) write();
+  });
+}
+
 /** `chunks` seen from the right side (B ↔ A swapped), for `mapLine` from right to left. */
 const swapped = (chunks: readonly Chunk[]) =>
   chunks.map((c) => ({ fromA: c.fromB, toA: c.toB, fromB: c.fromA, toB: c.toA }) as unknown as Chunk);
@@ -1521,13 +1548,20 @@ function TwoPaneDiff({
     if (root && typeof ResizeObserver !== "undefined") {
       const paneB = views.b.dom;
       const align = () => {
-        const icons = paneB.querySelector<HTMLElement>(".cm-include-gutter");
-        const scale = root.getBoundingClientRect().width / root.offsetWidth || 1;
-        const paneLeft = paneB.getBoundingClientRect().left;
-        if (views.a)
-          root.style.setProperty("--diff-b-start", `${(paneLeft - root.getBoundingClientRect().left) / scale}px`);
-        if (icons)
-          root.style.setProperty("--diff-icon-start", `${(icons.getBoundingClientRect().left - paneLeft) / scale}px`);
+        scheduleAlign(() => {
+          if (!root.isConnected) return null;
+          const icons = paneB.querySelector<HTMLElement>(".cm-include-gutter");
+          const rootRect = root.getBoundingClientRect();
+          const scale = rootRect.width / root.offsetWidth || 1;
+          const paneLeft = paneB.getBoundingClientRect().left;
+          const iconLeft = icons?.getBoundingClientRect().left;
+          return () => {
+            if (!root.isConnected) return;
+            if (views.a) root.style.setProperty("--diff-b-start", `${(paneLeft - rootRect.left) / scale}px`);
+            if (icons && iconLeft !== undefined)
+              root.style.setProperty("--diff-icon-start", `${(iconLeft - paneLeft) / scale}px`);
+          };
+        });
       };
       const observer = new ResizeObserver(align);
       observer.observe(root);

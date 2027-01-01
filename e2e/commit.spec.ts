@@ -277,6 +277,40 @@ test("the Commit window focuses changes first and Commit action focuses the mess
   await expect(message).toBeFocused();
 });
 
+test("the Commit Changes dialog selects its draft only when it opens", async ({ workbench: page }) => {
+  await stubRepository(page);
+  await page.evaluate(async () => {
+    const projectModule = "/src/platform/project.ts";
+    const { useProject } = await import(/* @vite-ignore */ projectModule);
+    const { settings } = useProject.getState();
+    useProject.setState({
+      settings: { ...settings, vcs: { ...settings?.vcs, commit: { ...settings?.vcs?.commit, nonModal: false } } },
+    });
+  });
+  const dialog = page.getByRole("dialog", { name: "Commit Changes", exact: true });
+  const message = dialog.getByRole("textbox", { name: "Commit message" });
+  await page.keyboard.press("Meta+k");
+  await expect(message).toBeFocused();
+  await page.keyboard.type("Update parser");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Handle empty input");
+  const draft = "Update parser\nHandle empty input";
+  await expect.poll(() => fieldText(message)).toBe(draft);
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  await page.keyboard.press("Meta+k");
+  await expect(message).toBeFocused();
+  await expect.poll(() => fieldText(message)).toBe(draft);
+  await page.keyboard.type("New draft");
+  await expect.poll(() => fieldText(message)).toBe("New draft");
+  await dialog.getByRole("tree", { name: "Changes" }).focus();
+  await message.focus();
+  await page.keyboard.type("!");
+  await expect.poll(() => fieldText(message)).toBe("New draft!");
+  expect(await ipcCalls(page, "vcs_commit")).toEqual([]);
+});
+
 test("continuing a resolved revert reviews staged changes and keeps the draft for a retry", async ({
   workbench: page,
 }) => {

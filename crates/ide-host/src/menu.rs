@@ -1245,15 +1245,22 @@ pub struct RecentItem {
 }
 
 fn parse_remote_recent(r: &RemoteRecent) -> (RecentSection, String) {
-    const SCHEMES: [(&str, &str, &str); 3] =
-        [("ssh://", "ssh", "SSH"), ("wsl://", "wsl", "WSL"), ("devcontainer://", "devContainer", "Dev Container")];
+    const SCHEMES: [(&str, &str, &str); 4] = [
+        ("ssh://", "ssh", "SSH"),
+        ("wsl://", "wsl", "WSL"),
+        ("devcontainer://", "devContainer", "Dev Container"),
+        ("ssh-devcontainer://", "sshDevContainer", "Dev Container"),
+    ];
     for (prefix, kind, kind_label) in SCHEMES {
         if let Some(rest) = r.location.strip_prefix(prefix)
             && let Some(slash) = rest.find('/')
             && slash > 0
         {
             let remote_path = &rest[slash..];
+            // An SSH dev container shows its folder on the host, not the one in the container.
+            let source = r.detail.find(":/").filter(|_| kind == "sshDevContainer").map(|at| r.detail.split_at(at));
             let (host, shown_path) = match r.detail.strip_suffix(remote_path).and_then(|h| h.strip_suffix(':')) {
+                _ if let Some((host, folder)) = source => (host, &folder[1..]),
                 Some(host) if !host.is_empty() => (host, remote_path),
                 _ => r.detail.split_once(':').unwrap_or((&rest[..slash], remote_path)),
             };
@@ -1372,6 +1379,18 @@ pub enum MenuNode {
         label: String,
     },
     Separator,
+}
+
+#[test]
+fn an_ssh_dev_container_is_listed_with_its_folder_on_the_host() {
+    let recent = RemoteRecent {
+        location: "ssh-devcontainer://box:%2Fsrv%2Fapi:/workspaces/api".into(),
+        name: "api".into(),
+        detail: "me@box:22:/srv/api".into(),
+        opened_at_ms: 0.0,
+    };
+    let (section, label) = parse_remote_recent(&recent);
+    assert_eq!((section.label.as_str(), label.as_str()), ("Dev Container · me@box:22", "api  —  /srv/api"));
 }
 
 #[test]

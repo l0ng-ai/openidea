@@ -22368,6 +22368,11 @@ export type RemoteTarget =
  *  `config` is its `devcontainer.json`, relative to the folder (empty = the default one).
  */
 { kind: "devContainer"; folder: string; config: string } | 
+/**
+ *  A dev container built from `folder` on SSH configuration `ssh`. Its in-container
+ *  workspace path is learned from the Dev Containers CLI, just like a local one.
+ */
+{ kind: "sshDevContainer"; ssh: string; folder: string; config: string } | 
 /**  A paired remote `openidea-server` host reachable over iroh P2P (`host`: its EndpointId). */
 { kind: "iroh"; host: string };
 

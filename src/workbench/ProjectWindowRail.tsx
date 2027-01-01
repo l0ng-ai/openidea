@@ -13,7 +13,13 @@ import { ProjectAvatar } from "./ProjectBadge";
 import { subscribeTabColors, tabColorOverride, tabColorVars, tabColorsVersion } from "./tabColors";
 import styles from "./ProjectWindowRail.module.css";
 
-const REMOTE_KIND_LABEL = { ssh: "SSH", wsl: "WSL", devContainer: "Dev Container", iroh: "P2P" } as const;
+const REMOTE_KIND_LABEL = {
+  ssh: "SSH",
+  wsl: "WSL",
+  devContainer: "Dev Container",
+  sshDevContainer: "Dev Container",
+  iroh: "P2P",
+} as const;
 
 /** The project window's tooltip: its path, or where a remote workspace points. */
 function tabTooltip(tab: WindowTab, sleepingLabel: string): string {
