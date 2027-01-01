@@ -1857,7 +1857,7 @@ export function CommitMessageField({
   legend?: readonly LegendChunk[];
   chooseAmendTarget?: boolean;
   onOpenToolWindow?: () => void;
-  /** 提交弹窗打开时全选已有消息，方便直接输入替换。 */
+  /** Select the saved message when the field first shows, so typing replaces it. */
   selectOnOpen?: boolean;
   /** Take the activation focus only when Commit… asked for the message (the Commit window focuses its tree). */
   focusOnRequest?: boolean;
@@ -1879,7 +1879,7 @@ export function CommitMessageField({
 
   useLayoutEffect(() => {
     if (!selectOnOpen) return;
-    // 只在弹窗初始化时选中，编辑消息或重新聚焦时保留用户的光标位置。
+    // Only then: coming back to the field keeps the caret where it was.
     const view = field.current?.view();
     if (view?.state.doc.length) view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
   }, [selectOnOpen]);
