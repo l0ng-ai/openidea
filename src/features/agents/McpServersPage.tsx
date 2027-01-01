@@ -53,7 +53,7 @@ import {
 } from "./AgentMasterDetail";
 import { formatArgs, parseArgs } from "./agentArgs";
 import { formatEnvLines, parseEnvLines } from "./agentEnv";
-import { useMcpErrorText } from "./mcpErrorText";
+import { useAgentErrorText } from "./agentErrorText";
 import { defaultMcpBackend, useMcpCatalog, type McpBackend } from "./mcpModel";
 import { McpRegistryBrowse } from "./McpRegistryBrowse";
 import { McpSignInSection, takesSignIn, useMcpSignIns } from "./McpSignIn";
@@ -167,7 +167,7 @@ function ToolsPanel({
   tools?: readonly McpToolSummary[];
 }) {
   const tx = useTx();
-  const errorText = useMcpErrorText();
+  const errorText = useAgentErrorText();
   const visibleTools = tools ?? probe?.tools ?? [];
   return (
     <div className={styles.toolsPanel}>
@@ -351,7 +351,7 @@ export function IdeMcpServerPage({ backend = defaultMcpBackend }: { backend?: Mc
 
 export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpBackend }) {
   const tx = useTx();
-  const errorText = useMcpErrorText();
+  const errorText = useAgentErrorText();
   const hasProject = useProject((s) => !!s.project?.root);
   const providers = useAgents((s) => s.providers);
   const settingsScope = useSettingsMcpScope();
@@ -1332,7 +1332,7 @@ function McpServerModal({
   onSaved: (servers: McpServer[]) => void;
 }) {
   const tx = useTx();
-  const errorText = useMcpErrorText();
+  const errorText = useAgentErrorText();
   const id = useId();
   const [editorTab, setEditorTab] = useState<"form" | "json">(backend.saveJson ? initialEditorTab : "form");
   const [name, setName] = useState(server?.name ?? "");
