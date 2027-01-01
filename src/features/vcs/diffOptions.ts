@@ -9,10 +9,12 @@ import { compareTexts, type ComparisonPolicy, type LineFragment } from "./compar
 import { DiffTooBigError } from "./comparison/lcs";
 import { findMovedBlocks, type MovedBlock } from "./comparison/moves";
 import { stripSpaces } from "./comparison/text";
+import { tx } from "@/platform/i18n";
 
 export type DiffMode = "split" | "unified";
 export type IgnorePolicy = "none" | "trim" | "whitespace" | "whitespaceAndLines";
 export type HighlightPolicy = "words" | "lines" | "none";
+export type DiffSoftWrapMode = "follow-editor" | "wrap" | "no-wrap";
 /**
  * How the image diff compares revisions: side by side, a swipe divider over both,
  * the after revision faded over the before one, or the two plus a changed-pixels pane.
@@ -31,8 +33,8 @@ export interface DiffViewOptions {
    * keeps its own height and a curved divider joins the changes (IDEA's default).
    */
   alignChanges: boolean;
-  /** Long lines wrap; null follows Settings › Editor › General › Soft-wrap files for the file. */
-  softWrap: boolean | null;
+  /** Whether long lines wrap, follow editor file patterns, or never wrap. */
+  softWrap: DiffSoftWrapMode;
   /**
    * The image diff's comparison mode: the last choice is remembered.
    */
@@ -59,6 +61,12 @@ export const IMAGE_DIFF_MODES: ReadonlyArray<{ value: ImageDiffMode; label: stri
   { value: "difference", label: "Difference" },
 ];
 
+export const SOFT_WRAP_MODES: ReadonlyArray<{ value: DiffSoftWrapMode; label: string }> = [
+  { value: "follow-editor", label: tx("Follow Editor Settings") },
+  { value: "wrap", label: tx("Wrap") },
+  { value: "no-wrap", label: tx("Don't Wrap") },
+];
+
 export const DEFAULT_DIFF_OPTIONS: DiffViewOptions = {
   mode: "split",
   ignore: "none",
@@ -66,7 +74,7 @@ export const DEFAULT_DIFF_OPTIONS: DiffViewOptions = {
   collapse: true,
   syncScroll: true,
   alignChanges: false,
-  softWrap: null,
+  softWrap: "follow-editor",
   imageMode: "sideBySide",
 };
 
@@ -100,7 +108,12 @@ export function parseDiffOptions(raw: unknown): DiffViewOptions {
     collapse: typeof o.collapse === "boolean" ? o.collapse : d.collapse,
     syncScroll: typeof o.syncScroll === "boolean" ? o.syncScroll : d.syncScroll,
     alignChanges: typeof o.alignChanges === "boolean" ? o.alignChanges : d.alignChanges,
-    softWrap: typeof o.softWrap === "boolean" ? o.softWrap : d.softWrap,
+    softWrap:
+      typeof o.softWrap === "boolean"
+        ? o.softWrap
+          ? "wrap"
+          : "no-wrap"
+        : oneOf(o.softWrap, SOFT_WRAP_MODES, d.softWrap),
     imageMode: parseImageMode(o),
   };
 }

@@ -475,13 +475,25 @@ describe("Diff toolbar", () => {
       { name: "the file matches, unified viewer", softWrap: true, files: "*.ts", mode: "unified", expected: true },
       { name: "the file is not in Soft-wrap files", softWrap: true, files: undefined, mode: "split", expected: false },
       { name: "soft wraps are off in the editor", softWrap: false, files: "*.ts", mode: "split", expected: false },
-    ] as const)("follow the editor's setting when $name", async ({ softWrap, files, mode, expected }) => {
+    ] as const)("follows the editor's setting when $name", async ({ softWrap, files, mode, expected }) => {
       editorSettings(softWrap, files);
-      localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode }));
+      localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode, softWrap: "follow-editor" }));
       render(<DiffEditor input={input} />);
       const panes = mode === "split" ? 2 : 1;
       await waitFor(() => expect(document.querySelectorAll(".cm-editor")).toHaveLength(panes));
       expect(wrapped()).toEqual(Array(panes).fill(expected));
+      useProject.setState({ settings: null as never });
+    });
+
+    it.each([
+      { softWrap: "wrap", expected: true },
+      { softWrap: "no-wrap", expected: false },
+    ] as const)("honors an explicit $softWrap mode", async ({ softWrap, expected }) => {
+      editorSettings(!expected, "*");
+      localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ softWrap }));
+      render(<DiffEditor input={input} />);
+      await waitFor(() => expect(document.querySelectorAll(".cm-editor")).toHaveLength(2));
+      expect(wrapped()).toEqual([expected, expected]);
       useProject.setState({ settings: null as never });
     });
 
@@ -505,15 +517,15 @@ describe("Diff toolbar", () => {
       );
       for (const view of views) view.dispatch({ selection: { anchor: 1 } });
       expect(wrapped()).toEqual(Array(count).fill(true));
-      // Settings changes still apply until an explicit viewer override is made.
+      // Follow Editor Settings remains live until an explicit mode is selected.
       editorSettings(false);
       await waitFor(() => expect(wrapped()).toEqual(Array(count).fill(false)));
       editorSettings(true, "*.ts");
       await waitFor(() => expect(wrapped()).toEqual(Array(count).fill(true)));
       fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-      fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Use Soft Wraps" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Don't Wrap" }));
       await waitFor(() => expect(wrapped()).toEqual(Array(count).fill(false)));
-      expect(JSON.parse(localStorage.getItem("openidea.vcs.diffOptions")!).softWrap).toBe(false);
+      expect(JSON.parse(localStorage.getItem("openidea.vcs.diffOptions")!).softWrap).toBe("no-wrap");
       editorSettings(true, "*");
       await waitFor(() => expect(wrapped()).toEqual(Array(count).fill(false)));
       for (const view of views) {
@@ -540,11 +552,10 @@ describe("Diff toolbar", () => {
       await waitFor(() => expect(document.querySelectorAll(".cm-mergeViewEditor .cm-editor")).toHaveLength(2));
       expect(wrapped()).toEqual([false, false]);
       (await screen.findByRole("button", { name: "Settings" })).click();
-      const item = await screen.findByRole("menuitemcheckbox", { name: "Use Soft Wraps" });
-      expect(item.getAttribute("aria-checked")).toBe("false");
+      const item = await screen.findByRole("menuitem", { name: "Wrap" });
       item.click();
       await waitFor(() => expect(wrapped()).toEqual([true, true]));
-      expect(JSON.parse(localStorage.getItem("openidea.vcs.diffOptions")!).softWrap).toBe(true);
+      expect(JSON.parse(localStorage.getItem("openidea.vcs.diffOptions")!).softWrap).toBe("wrap");
       // The next diff opens wrapped although the editor would not wrap this file.
       mounted.unmount();
       render(<DiffEditor input={input} />);

@@ -41,7 +41,7 @@ describe("diff options", () => {
         collapse: false,
         syncScroll: false,
         alignChanges: false,
-        softWrap: true,
+        softWrap: "wrap",
       }),
     ).toEqual({
       mode: "split",
@@ -50,14 +50,14 @@ describe("diff options", () => {
       collapse: false,
       syncScroll: false,
       alignChanges: false,
-      softWrap: true,
+      softWrap: "wrap",
       imageMode: "sideBySide",
     });
     expect(parseDiffOptions({ ignore: "bogus", highlight: 3, collapse: "x", softWrap: "yes" })).toEqual(
       DEFAULT_DIFF_OPTIONS,
     );
     // Options saved before soft wraps existed follow the editor's setting.
-    expect(parseDiffOptions({ mode: "unified" }).softWrap).toBeNull();
+    expect(parseDiffOptions({ mode: "unified" }).softWrap).toBe("follow-editor");
   });
 
   it.each(["sideBySide", "swipe", "onion", "difference"] as const)(
@@ -83,9 +83,16 @@ describe("diff options", () => {
     expect(parseDiffOptions({ imageHighlight: true, imageMode: "swipe" }).imageMode).toBe("swipe");
   });
 
-  it.each([true, false, null])("round-trips the soft-wrap override %s", (softWrap) => {
+  it.each(["follow-editor", "wrap", "no-wrap"] as const)("round-trips the soft-wrap mode %s", (softWrap) => {
     const options = { ...DEFAULT_DIFF_OPTIONS, softWrap };
     expect(parseDiffOptions(JSON.parse(JSON.stringify(options)))).toEqual(options);
+  });
+
+  it.each([
+    [true, "wrap"],
+    [false, "no-wrap"],
+  ] as const)("migrates a saved soft-wrap override %s to %s", (softWrap, expected) => {
+    expect(parseDiffOptions({ softWrap }).softWrap).toBe(expected);
   });
 
   it("ignore whitespace policies", () => {

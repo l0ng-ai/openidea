@@ -95,6 +95,7 @@ import {
 } from "./diffControls";
 import {
   HIGHLIGHT_OPTIONS,
+  SOFT_WRAP_MODES,
   IGNORE_OPTIONS,
   ideaDiffConfig,
   chunkLines,
@@ -899,7 +900,7 @@ function TwoPaneDiff({
 
   // Soft wraps follow the editor's (Settings › Editor › General) unless toggled in the viewer settings.
   const editorSoftWrap = useProject((s) => softWrapActive(s.settings?.editor?.softWrap, editorPrefs(s.settings), path));
-  const softWrap = opts.softWrap ?? editorSoftWrap;
+  const softWrap = opts.softWrap === "follow-editor" ? editorSoftWrap : opts.softWrap === "wrap";
   // Wrapped parts hang at the line's indent, as in the editor ("Use original line's indent for wrapped parts").
   const softWrapIndent = useProject((s) => editorPrefs(s.settings).general.softWrapIndent);
   const wrapSlot = useMemo(() => new Compartment(), []);
@@ -908,7 +909,7 @@ function TwoPaneDiff({
   const softWrapIndentRef = useRef(softWrapIndent);
   softWrapIndentRef.current = softWrapIndent;
   const toggleSoftWrapRef = useRef(() => {});
-  toggleSoftWrapRef.current = () => setOpts({ softWrap: !softWrapRef.current });
+  toggleSoftWrapRef.current = () => setOpts({ softWrap: softWrapRef.current ? "no-wrap" : "wrap" });
 
   useEffect(() => {
     const host = hostRef.current;
@@ -1958,12 +1959,12 @@ function TwoPaneDiff({
         checked: opts.collapse,
         run: () => setOpts({ collapse: !opts.collapse }),
       },
-      {
-        id: "softWrap",
-        label: "Use Soft Wraps",
-        checked: softWrap,
-        run: () => setOpts({ softWrap: !softWrap }),
-      },
+      ...SOFT_WRAP_MODES.map((mode) => ({
+        id: `softWrap-${mode.value}`,
+        label: mode.label,
+        checked: opts.softWrap === mode.value,
+        run: () => setOpts({ softWrap: mode.value }),
+      })),
       {
         id: "sync",
         label: "Synchronize Scrolling",
