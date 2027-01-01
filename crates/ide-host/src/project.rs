@@ -428,6 +428,7 @@ impl Host {
             let sink = sink.clone();
             let trust_store = self.trust.clone();
             let formatter_problem = std::sync::Mutex::new(None);
+            let analyzer_formatter_problem = std::sync::Mutex::new(None);
             lsp.set_config_hook(Box::new(move |cfg, server_root| {
                 // A loose file's folder isn't a project: its workspace and settings files don't count.
                 let member = if loose {
@@ -665,6 +666,22 @@ impl Host {
                 ide_sdk::php::configure_intelephense_storage(cfg, &data_dir);
                 let java = effective.editor.code_style.languages.get("java");
                 ide_sdk::apply::configure_java_analyzer_hard_wrap(cfg, java.and_then(|s| s.hard_wrap_at));
+                if cfg.name == "java-analyzer" {
+                    let problem = java
+                        .and_then(|style| ide_lsp::jdtls::configure_java_analyzer_profile(cfg, style, root).err())
+                        .map(|err| err.to_string());
+                    let mut previous = analyzer_formatter_problem.lock().unwrap();
+                    if problem != *previous {
+                        if let Some(body) = &problem {
+                            sink.emit(IdeEvent::Notify {
+                                level: ide_core::event::NotifyLevel::Warning,
+                                title: "Java formatter configuration unavailable".into(),
+                                body: Some(body.clone()),
+                            });
+                        }
+                        *previous = problem;
+                    }
+                }
                 if cfg.name == "java-analyzer" && !loose {
                     let detected = detected_roots.read().clone();
                     let window = java_import_exclusions(window_root, &settings.effective(), &detected, false);
