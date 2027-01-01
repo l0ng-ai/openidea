@@ -1097,7 +1097,7 @@ static JOINING_GROUP: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// group takes the group's frame instead; auxiliary windows store logical sizes in
 /// `auxiliary-windows.json` and place themselves over their parent, avoiding physical-pixel
 /// scale drift and async restore races across mixed-DPI displays.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 pub fn keeps_window_state(label: &str) -> bool {
     #[cfg(target_os = "macos")]
     if JOINING_GROUP.lock().iter().any(|l| l == label) {
@@ -1527,8 +1527,8 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
     }
     #[cfg(target_os = "linux")]
     let show_after_build = crate::linux_window_state::prepare(app, &mut config);
-    // Windows opens a project window at the configured size (window-state restores only the
-    // maximized flag there), which Restore Down returns to, on the display last worked on.
+    // Windows opens a project window at the remembered restored size when there is one
+    // (window-state also restores maximized and full screen), on the display last worked on.
     #[cfg(windows)]
     if let Some(monitor) = crate::window_display::place(app, &mut config) {
         let area = monitor.work_area().size.to_logical::<f64>(monitor.scale_factor());

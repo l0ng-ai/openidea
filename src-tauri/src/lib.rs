@@ -208,10 +208,19 @@ pub fn run() {
     // `OPENIDEA_CONFIG_DIR` instead.
     #[cfg(not(target_os = "linux"))]
     let window_state = match ide_host::data_dirs::config_dir(&context.config().identifier) {
-        Ok(dir) => window_state.with_filename(dir.join(tauri_plugin_window_state::DEFAULT_FILENAME).to_string_lossy()),
+        Ok(dir) => {
+            let path = dir.join(tauri_plugin_window_state::DEFAULT_FILENAME);
+            // Older Windows sessions stored maximized/fullscreen without a size (0×0).
+            #[cfg(windows)]
+            {
+                let (width, height) = default_window_physical_size(&context.config());
+                window_display::fill_missing_sizes(&path, width, height);
+            }
+            window_state.with_filename(path.to_string_lossy())
+        }
         Err(_) => window_state,
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let window_state = window_state.with_filter(windows::keeps_window_state);
     #[cfg(not(target_os = "linux"))]
     let app = app.plugin(window_state.build());
@@ -532,22 +541,37 @@ pub fn run() {
     });
 }
 
-#[cfg(not(target_os = "linux"))]
-fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
+/// Size, maximized and full screen on Windows; size, position and maximized on macOS.
+#[cfg(any(test, not(target_os = "linux")))]
+fn desktop_window_state_flags(windows: bool) -> tauri_plugin_window_state::StateFlags {
     use tauri_plugin_window_state::StateFlags;
-    #[cfg(target_os = "windows")]
-    {
-        // Start at the configured size, centered, instead of restoring geometry after the
-        // window is visible (Windows briefly showed the default position before that move).
-        StateFlags::MAXIMIZED | StateFlags::FULLSCREEN
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
+    if windows {
+        // Position stays with `window_display`: restoring it after the window is visible
+        // briefly showed the default placement.
+        StateFlags::SIZE | StateFlags::MAXIMIZED | StateFlags::FULLSCREEN
+    } else {
         // No FULLSCREEN on macOS: state is kept per window label, and `project-N` labels are reused
         // by other projects, so a stale flag put later windows into full screen, each claiming a
         // Space, some while still hidden and blank. A full-screen window comes back maximized.
         StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
+    desktop_window_state_flags(cfg!(target_os = "windows"))
+}
+
+/// Default project-window size in physical pixels, used to replace a missing saved size.
+#[cfg(windows)]
+fn default_window_physical_size(config: &tauri::Config) -> (u32, u32) {
+    let window = config.app.windows.iter().find(|w| w.label == "main").or_else(|| config.app.windows.first());
+    let (width, height) = window.map(|w| (w.width, w.height)).unwrap_or((1440.0, 900.0));
+    let scale = {
+        let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForSystem() };
+        if dpi == 0 { 1.0 } else { f64::from(dpi) / 96.0 }
+    };
+    (((width * scale).round() as u32).max(1), ((height * scale).round() as u32).max(1))
 }
 
 /// Routes IDE menu items to the focused window's frontend (`executeAction`).
@@ -712,4 +736,28 @@ fn run_headless_scheduler(identifier: &str) -> i32 {
         host.mcp.stop(&host);
         0
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::desktop_window_state_flags;
+    use tauri_plugin_window_state::StateFlags;
+
+    #[test]
+    fn windows_restores_size_maximized_and_fullscreen() {
+        let flags = desktop_window_state_flags(true);
+        assert!(flags.contains(StateFlags::SIZE));
+        assert!(flags.contains(StateFlags::MAXIMIZED));
+        assert!(flags.contains(StateFlags::FULLSCREEN));
+        assert!(!flags.contains(StateFlags::POSITION));
+    }
+
+    #[test]
+    fn macos_window_state_flags_are_unchanged() {
+        let flags = desktop_window_state_flags(false);
+        assert!(flags.contains(StateFlags::SIZE));
+        assert!(flags.contains(StateFlags::POSITION));
+        assert!(flags.contains(StateFlags::MAXIMIZED));
+        assert!(!flags.contains(StateFlags::FULLSCREEN));
+    }
 }
