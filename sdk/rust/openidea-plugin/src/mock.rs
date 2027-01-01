@@ -2002,6 +2002,10 @@ pub mod current {
         Ok(with(|s| s.answers.pop_front().flatten()).and_then(|a| a.into_iter().next()))
     }
 
+    pub fn prompt_at(_range: Range, _placeholder: &str) -> Result<Option<String>, Error> {
+        Ok(with(|s| s.answers.pop_front().flatten()).and_then(|a| a.into_iter().next()))
+    }
+
     pub fn read_key() -> Result<Option<String>, Error> {
         with(|s| require(s, "events.input"))?;
         Ok(with(|s| s.answers.pop_front().flatten()).and_then(|a| a.into_iter().next()))

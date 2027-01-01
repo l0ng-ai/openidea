@@ -274,7 +274,8 @@ pub struct ProgramChange {
 }
 
 /// What a plugin asks the user (`ui.pick`, `ui.pick-many`, `ui.input`,
-/// `ui.input-multiline`, `ui.confirm`, `ui.message`, `ui.read-key`).
+/// `ui.input-multiline`, `ui.confirm`, `ui.message`, `ui.read-key`,
+/// `editor.prompt-at`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Prompt {
@@ -296,6 +297,11 @@ pub enum Prompt {
         prompt: String,
         value: Option<String>,
         multiline: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    EditorPrompt {
+        range: ide_core::Range,
+        placeholder: String,
     },
     #[serde(rename_all = "camelCase")]
     Confirm {

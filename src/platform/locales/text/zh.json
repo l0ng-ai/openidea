@@ -17437,5 +17437,6 @@
   "In Conversations": "对话内容",
   "Indexing conversations…": "正在索引对话…",
   "Indexing…": "正在索引…",
-  "+{extraMatches} more": "还有 {extraMatches} 条"
+  "+{extraMatches} more": "还有 {extraMatches} 条",
+  "Plugin prompt": "插件提示"
 }

@@ -10721,5 +10721,6 @@
   "In Conversations": "In Conversations",
   "Indexing conversations…": "Indexing conversations…",
   "Indexing…": "Indexing…",
-  "+{extraMatches} more": "+{extraMatches} more"
+  "+{extraMatches} more": "+{extraMatches} more",
+  "Plugin prompt": "Plugin prompt"
 }

@@ -1873,6 +1873,13 @@ impl editor::Host for StoreData {
     fn open_as_text(&mut self, path: String, selection: Option<wit::Range>) -> Fallible<()> {
         self.open_editor(path, selection, true)
     }
+    fn prompt_at(&mut self, range: wit::Range, placeholder: String) -> Fallible<Option<String>> {
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        let prompt = Prompt::EditorPrompt { range: core_range(range), placeholder: clip(placeholder, MAX_TITLE) };
+        Ok(self.ask(prompt).map(|answer| answer.and_then(|text| text.into_iter().next())))
+    }
 }
 
 fn core_range(r: wit::Range) -> ide_core::Range {

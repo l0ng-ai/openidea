@@ -190,6 +190,12 @@ interface editor {
     /// without an `inlay-hints` provider declaration.
     refresh-inlay-hints: func(project: borrow<project>, path: option<string>) -> result<_, error>;
 
+    /// A free-text input bar above the line containing `range.start` in the
+    /// invoking window's editor. Enter submits the text, Escape, focus loss
+    /// or dismissal returns `none`. Only from commands/events of a window.
+    /// Needs no capability.
+    prompt-at: func(range: range, placeholder: string) -> result<option<string>, error>;
+
     /// A file open in an editor.
     resource text-editor {
         /// Absolute path of the file.

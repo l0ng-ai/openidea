@@ -117,6 +117,7 @@ import { resolveReportTarget } from "./reportIssue";
 import { openPluginIssueReport } from "./reportIssueStore";
 import { isLive, runPluginCommand, usePlugins } from "./store";
 import { gutterButtonRect } from "./gutterAnchor";
+import { showEditorPrompt } from "./editorPrompt";
 
 // --- status bar items ---------------------------------------------------------
 
@@ -925,6 +926,12 @@ async function askUser(
       const pluginName = usePlugins.getState().plugins.find((p) => p.id === pluginId)?.name ?? pluginId;
       const key = await readEditorKey(pluginName, signal);
       return key === null ? null : [key];
+    }
+    case "editorPrompt": {
+      const view = activeEditor()?.view;
+      if (!view || signal.aborted) return null;
+      const text = await showEditorPrompt(view, prompt.range, prompt.placeholder, signal);
+      return text === null ? null : [text];
     }
     case "confirm":
       return (await confirm({ title: prompt.title, message: prompt.message, ok: tx("OK"), signal, verbatim: true }))

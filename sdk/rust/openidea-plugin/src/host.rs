@@ -510,6 +510,9 @@ mod imp {
     pub fn editor_reveal(e: &EditorRes, range: Range) -> Result<(), Error> {
         e.reveal(range_out(range)).map_err(error)
     }
+    pub fn prompt_at(range: Range, placeholder: &str) -> Result<Option<String>, Error> {
+        wit::editor::prompt_at(range_out(range), placeholder).map_err(error)
+    }
     pub fn project_search_text(p: &ProjectRes, q: &TextQuery, limit: u32) -> Result<TextSearch, Error> {
         let q = wit::workspace::TextQuery {
             pattern: q.pattern.clone(),
@@ -3666,6 +3669,13 @@ pub fn open_editor(path: &str, selection: Option<Range>) -> Result<(), Error> {
 /// the file, as the IDE's own "Open as Text" does (API 1.19).
 pub fn open_editor_as_text(path: &str, selection: Option<Range>) -> Result<(), Error> {
     imp::editor_open_as_text(path, selection)
+}
+/// Shows a free-text input bar above the line containing `range.start` in the
+/// invoking window's editor, with `placeholder` as its placeholder text.
+/// Enter submits the text; Escape, focus loss or dismissal returns `None`.
+/// Only available in commands/events of a window; needs no capability.
+pub fn prompt_at(range: Range, placeholder: &str) -> Result<Option<String>, Error> {
+    imp::prompt_at(range, placeholder)
 }
 /// The invoking window's project Problems view. Requires project.read. Empty for remote projects.
 pub fn problems(path: Option<&str>) -> Result<Vec<FileProblems>, Error> {
