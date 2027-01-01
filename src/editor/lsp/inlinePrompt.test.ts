@@ -123,6 +123,36 @@ describe("inline prompting", () => {
     expect(view.state.field(promptField, false)).toBeNull();
   });
 
+  it("keeps text typed at the preview's end outside it, so rejecting keeps it", async () => {
+    const view = editor("fn main() {\n}", { from: 12, to: 12 });
+    mockModel("    let x = 1;");
+    await submit(view, "declare x");
+    const p = view.state.field(previewField)!;
+    expect([p.from, p.to]).toEqual([12, 26]);
+    view.dispatch({
+      changes: { from: 26, insert: "!" },
+      selection: EditorSelection.cursor(27),
+      userEvent: "input.type",
+    });
+    expect(view.state.doc.toString()).toBe("fn main() {\n    let x = 1;!}");
+    expect([view.state.field(previewField)!.from, view.state.field(previewField)!.to]).toEqual([12, 26]);
+    expect(rejectPreview(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe("fn main() {\n!}");
+  });
+
+  it("accepts the preview when the user edits inside it", async () => {
+    const view = editor("fn main() {\n}", { from: 12, to: 12 });
+    mockModel("    let x = 1;");
+    await submit(view, "declare x");
+    view.dispatch({
+      changes: { from: 15, insert: " " },
+      selection: EditorSelection.cursor(16),
+      userEvent: "input.type",
+    });
+    expect(view.state.field(previewField, false)).toBeNull();
+    expect(view.state.doc.toString()).toBe("fn main() {\n     let x = 1;}");
+  });
+
   it("cancels the bar on Escape without asking the model", () => {
     const view = editor("x");
     openInlinePrompt(view);

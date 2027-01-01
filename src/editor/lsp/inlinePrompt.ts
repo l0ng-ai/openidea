@@ -70,7 +70,18 @@ export const promptField = StateField.define<PromptSession | null>({
 const previewMark = Decoration.mark({ class: "cm-inline-prompt-preview" });
 
 function mapRange(r: Preview, changes: ChangeSet): Preview {
-  return { ...r, from: changes.mapPos(r.from, -1), to: Math.max(changes.mapPos(r.to, 1), changes.mapPos(r.from, -1)) };
+  // `to` maps with assoc -1: text typed at the preview's end stays outside it,
+  // so rejecting the preview does not delete what the user typed there.
+  return { ...r, from: changes.mapPos(r.from, -1), to: Math.max(changes.mapPos(r.to, -1), changes.mapPos(r.from, -1)) };
+}
+
+/** The edit overlaps the preview's interior (an insertion at either edge is outside it). */
+function editsInside(r: Preview, changes: ChangeSet): boolean {
+  let inside = false;
+  changes.iterChanges((fromA, toA) => {
+    if (!inside && fromA < r.to && toA > r.from) inside = true;
+  });
+  return inside;
 }
 
 export const previewField = StateField.define<Preview | null>({
@@ -80,8 +91,11 @@ export const previewField = StateField.define<Preview | null>({
       if (e.is(showPreview)) return e.value;
       if (e.is(clearPreview)) return null;
     }
-    if (value && tr.docChanged) return mapRange(value, tr.changes);
-    return value;
+    if (!value || !tr.docChanged) return value;
+    // Editing inside the preview accepts it: the user is taking over the
+    // generated text, so it is no longer a proposal to reject.
+    if (editsInside(value, tr.changes)) return null;
+    return mapRange(value, tr.changes);
   },
   provide: (f) => [
     EditorView.decorations.from(f, (p) =>
