@@ -1481,27 +1481,37 @@ async function startRunIn(
     });
     return null;
   }
-  if (
-    !options.launch &&
-    !options.prepared &&
-    !(await prepareLaunch(config, options.chain, options.show, check?.signal))
-  )
-    return null;
-  check?.signal.throwIfAborted();
-  if (options.unattended && !options.unattended()) return null;
-  const state = useRun.getState();
   const busy = (s: RunSession) => isLive(s);
-  let session = reuse ? state.sessions.find((s) => s.id === reuse) : undefined;
+  const runningConflicts = () => {
+    const cur = useRun.getState();
+    const curSession = reuse ? cur.sessions.find((s) => s.id === reuse) : undefined;
+    const others = config.allowParallel
+      ? []
+      : cur.sessions.filter((s) => sameRunInstance(s.config, config) && busy(s) && s.id !== curSession?.id);
+    const debugging = config.allowParallel || options.debuggerWaiting ? [] : liveDebugSessions(config.id, config);
+    return { curSession, others, debugging };
+  };
   // As in IDEA, a configuration that doesn't allow parallel
   // runs asks before stopping its running instances; rerunning a tab restarts it without asking.
-  const others = config.allowParallel
-    ? []
-    : state.sessions.filter((s) => sameRunInstance(s.config, config) && busy(s) && s.id !== session?.id);
-  const debugging = config.allowParallel || options.debuggerWaiting ? [] : liveDebugSessions(config.id, config);
+  let confirmed = false;
+  if (!options.launch && !options.prepared) {
+    const pre = runningConflicts();
+    if (pre.others.length || pre.debugging.length) {
+      if (check || options.unattended) return null;
+      const instances = pre.others.length + pre.debugging.length + (pre.curSession && busy(pre.curSession) ? 1 : 0);
+      if (workflowSettings().run.confirmRerun && !(await confirmRerun(config.name, instances))) return null;
+      confirmed = true;
+    }
+    if (!(await prepareLaunch(config, options.chain, options.show, check?.signal))) return null;
+  }
+  check?.signal.throwIfAborted();
+  if (options.unattended && !options.unattended()) return null;
+  const { curSession, others, debugging } = runningConflicts();
+  let session = curSession;
   if (others.length || debugging.length) {
     if (check || options.unattended) return null;
     const instances = others.length + debugging.length + (session && busy(session) ? 1 : 0);
-    if (workflowSettings().run.confirmRerun && !(await confirmRerun(config.name, instances))) return null;
+    if (!confirmed && workflowSettings().run.confirmRerun && !(await confirmRerun(config.name, instances))) return null;
     session ??= others.find((item) => !item.backgroundCheck);
   }
   const stopping = session && busy(session) && !others.includes(session) ? [...others, session] : others;
