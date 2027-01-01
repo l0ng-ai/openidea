@@ -17,10 +17,13 @@ pub mod daemon;
 pub mod data_dirs;
 pub mod devcontainer;
 pub mod devcontainer_built;
+pub mod devcontainer_ssh;
 pub mod diagnostics_store;
 mod direnv;
 pub mod environment;
 mod formatter;
+#[cfg(target_os = "linux")]
+pub mod forward_socket;
 pub mod github_auth;
 mod go_fix;
 mod java_runtime;

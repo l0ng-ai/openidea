@@ -15,6 +15,7 @@ const TRAILER_RE = /^(?:BREAKING CHANGE|[A-Za-z][A-Za-z0-9-]*)(?::\s|\s#)/;
 /** The line `git cherry-pick -x` adds, which git reads as a trailer. */
 const CHERRY_PICK_RE = /^\(cherry picked from commit [0-9a-f]+\)$/;
 const TABLE_ROW_RE = /^\|.*\|\s*$/;
+const TABLE_DIVIDER_RE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/;
 /** A link in a reference list, alone on its line: `[1] https://…`, `[docs]: https://… "title"`. */
 const LINK_REFERENCE_RE =
   /^\[(?:\^?\d+\]\s+<?[a-z][a-z0-9+.-]*:\/\/\S+|[^\]]+\]:\s+(?:<[^<>]+>|[^\s<>]+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*$/i;
@@ -90,8 +91,19 @@ export function reformatCommitMessage(message: string, limit: number): string {
     paragraph = [];
   };
 
-  const isTableRow = (i: number) =>
-    TABLE_ROW_RE.test(lines[i]!) && (TABLE_ROW_RE.test(lines[i - 1]!) || TABLE_ROW_RE.test(lines[i + 1] ?? ""));
+  // Without outer pipes, only a divider distinguishes a table from prose containing pipes.
+  let tableEnd = 0;
+  const isTableRow = (i: number) => {
+    if (i <= tableEnd) return true;
+    const line = lines[i] ?? "";
+    if (!line.includes("|")) return false;
+    if (TABLE_DIVIDER_RE.test(lines[i + 1] ?? "")) {
+      tableEnd = i + 1;
+      while (lines[tableEnd + 1]?.includes("|")) tableEnd++;
+      return true;
+    }
+    return TABLE_ROW_RE.test(line) && (TABLE_ROW_RE.test(lines[i - 1]!) || TABLE_ROW_RE.test(lines[i + 1] ?? ""));
+  };
   // A link with more prose below it is part of a sentence.
   const isLinkEntry = (i: number) => {
     if (!LINK_REFERENCE_RE.test(lines[i]!)) return false;

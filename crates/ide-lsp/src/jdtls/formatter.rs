@@ -150,6 +150,113 @@ fn style_profile_xml(settings: &[(&'static str, String)]) -> String {
     xml
 }
 
+/// Use the indentation and line width of the selected Eclipse profile as fallbacks.
+/// java-analyzer applies its per-file .editorconfig after these server settings.
+pub fn configure_java_analyzer_profile(
+    cfg: &mut LanguageServerConfig,
+    style: &LanguageCodeStyle,
+    project_root: &Path,
+) -> IdeResult<()> {
+    if cfg.name != "java-analyzer" || cfg.settings.as_ref().is_some_and(|settings| !settings.is_object()) {
+        return Ok(());
+    }
+    let custom;
+    let xml = match style.formatter.as_deref() {
+        Some("intellij") => XML,
+        Some("custom") => {
+            let path = style.formatter_path.as_deref().unwrap_or_default().trim();
+            if path.is_empty() {
+                return Err(ide_core::IdeError::invalid("Choose an Eclipse formatter XML file."));
+            }
+            let path = project_root.join(path);
+            if !path.is_file() {
+                return Err(ide_core::IdeError::invalid(format!("Not a formatter XML file: {}", path.display())));
+            }
+            custom = std::fs::read_to_string(path)?;
+            &custom
+        }
+        _ => return Ok(()),
+    };
+    let mut defaults = java_analyzer_profile_settings(xml)?;
+    if style.formatter.as_deref() == Some("intellij") {
+        if let Some(use_tab) = style.use_tab {
+            defaults.insert("indent_style".into(), json!(if use_tab { "tab" } else { "space" }));
+        }
+        if let Some(size) = style.indent.or(style.tab_size) {
+            defaults.insert("indent_size".into(), json!(size));
+        }
+        if let Some(size) = style.tab_size {
+            defaults.insert("tab_width".into(), json!(size));
+        }
+    }
+    let inherited = crate::handler::all_settings(cfg);
+    if let Some(format) = inherited.get("format") {
+        let Some(explicit) = format.as_object() else { return Ok(()) };
+        for key in explicit.keys() {
+            let key = key.trim().to_ascii_lowercase();
+            // Both width keys can change the effective indent size in java-analyzer.
+            if matches!(key.as_str(), "indent_size" | "tab_width") {
+                defaults.remove("indent_size");
+                defaults.remove("tab_width");
+            } else {
+                defaults.remove(&key);
+            }
+        }
+    }
+    if !defaults.is_empty() {
+        let settings = cfg.settings.get_or_insert_with(|| json!({}));
+        let format = settings.as_object_mut().unwrap().entry("format").or_insert_with(|| json!({}));
+        if let Some(format) = format.as_object_mut() {
+            format.extend(defaults);
+        }
+    }
+    Ok(())
+}
+
+fn java_analyzer_profile_settings(xml: &str) -> IdeResult<serde_json::Map<String, serde_json::Value>> {
+    let document = roxmltree::Document::parse(xml)
+        .map_err(|err| ide_core::IdeError::invalid(format!("Invalid Eclipse formatter XML: {err}")))?;
+    let root = document.root_element();
+    let profile = if root.has_tag_name("profile") {
+        Some(root)
+    } else {
+        root.children().find(|node| {
+            node.has_tag_name("profile") && node.attribute("kind").is_none_or(|kind| kind == "CodeFormatterProfile")
+        })
+    }
+    .ok_or_else(|| ide_core::IdeError::invalid("No Eclipse formatter profile found."))?;
+    let mut options = std::collections::HashMap::new();
+    for node in profile.children().filter(|node| node.has_tag_name("setting")) {
+        if let (Some(id), Some(value)) = (node.attribute("id"), node.attribute("value")) {
+            options.insert(id, value);
+        }
+    }
+    let number = |id: &str| options.get(id)?.trim().parse::<u32>().ok().filter(|size| *size > 0);
+    let mut result = serde_json::Map::new();
+    let tab = options.get(TAB_CHAR).map(|value| value.trim());
+    if let Some(style) = match tab {
+        Some("space") => Some("space"),
+        // java-analyzer supports tabs, but not Eclipse's mixed indentation mode.
+        Some("tab") => Some("tab"),
+        _ => None,
+    } {
+        result.insert("indent_style".into(), json!(style));
+    }
+    let tab_width = number(TAB_SIZE);
+    if let Some(width) = tab_width {
+        result.insert("tab_width".into(), json!(width));
+    }
+    // JDT uses tabulation.size as the indent width except in mixed mode.
+    let indent = if tab == Some("mixed") { number(INDENT_SIZE) } else { tab_width };
+    if let Some(indent) = indent {
+        result.insert("indent_size".into(), json!(indent));
+    }
+    if let Some(width) = number(LINE_SPLIT) {
+        result.insert("max_line_length".into(), json!(width));
+    }
+    Ok(result)
+}
+
 /// Protocol settings only: switching profiles reaches a running jdtls through
 /// didChangeConfiguration. Explicit language-server settings are applied later.
 pub fn configure_formatter(
@@ -260,6 +367,65 @@ mod tests {
 
     fn config(name: &str) -> LanguageServerConfig {
         serde_json::from_value(json!({"name": name, "command": name})).unwrap()
+    }
+
+    #[test]
+    fn java_analyzer_reads_selected_profile_and_leaves_default_unchanged() {
+        let project = tempfile::tempdir().unwrap();
+        let mut cfg = config("java-analyzer");
+        let intellij = LanguageCodeStyle { formatter: Some("intellij".into()), ..Default::default() };
+        configure_java_analyzer_profile(&mut cfg, &intellij, project.path()).unwrap();
+        assert_eq!(
+            cfg.settings.unwrap()["format"],
+            json!({
+                "indent_style": "space", "indent_size": 4, "tab_width": 4, "max_line_length": 120,
+            })
+        );
+
+        let xml = format!(
+            r#"<profiles><profile kind="CodeFormatterProfile">
+            <setting value="tab" id="{TAB_CHAR}"/>
+            <setting id="{TAB_SIZE}" value="2"/>
+            <setting id="{LINE_SPLIT}" value="88"/>
+            <setting id="org.eclipse.jdt.core.formatter.comment.format_javadoc_comments" value="true"/>
+        </profile></profiles>"#
+        );
+        std::fs::write(project.path().join("style.xml"), xml).unwrap();
+        let custom = LanguageCodeStyle {
+            formatter: Some("custom".into()),
+            formatter_path: Some("style.xml".into()),
+            ..Default::default()
+        };
+        let mut cfg = config("java-analyzer");
+        configure_java_analyzer_profile(&mut cfg, &custom, project.path()).unwrap();
+        assert_eq!(
+            cfg.settings.unwrap()["format"],
+            json!({
+                "indent_style": "tab", "indent_size": 2, "tab_width": 2, "max_line_length": 88,
+            })
+        );
+
+        let mut cfg = config("java-analyzer");
+        configure_java_analyzer_profile(&mut cfg, &LanguageCodeStyle::default(), project.path()).unwrap();
+        assert_eq!(cfg.settings, None);
+        std::fs::write(project.path().join("style.xml"), "<profiles>").unwrap();
+        assert!(configure_java_analyzer_profile(&mut cfg, &custom, project.path()).is_err());
+        assert_eq!(cfg.settings, None);
+    }
+
+    #[test]
+    fn java_analyzer_profile_does_not_override_explicit_server_settings() {
+        let mut cfg: LanguageServerConfig = serde_json::from_value(json!({
+            "name": "java-analyzer", "command": "java-analyzer",
+            "initialization-options": {"format": {" MAX_LINE_LENGTH ": "off", "indent_size": 3}},
+            "settings": {"format": {"Indent_Style": "tab", "ij_java_keep_line_breaks": false}},
+        }))
+        .unwrap();
+        let before = crate::handler::all_settings(&cfg);
+        let style = LanguageCodeStyle { formatter: Some("intellij".into()), ..Default::default() };
+        configure_java_analyzer_profile(&mut cfg, &style, Path::new(".")).unwrap();
+        assert_eq!(crate::handler::all_settings(&cfg), before);
+        assert_eq!(before["format"]["indent_size"], 3);
     }
 
     #[test]

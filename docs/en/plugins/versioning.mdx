@@ -46,6 +46,8 @@ The plugin API has one version number: the version of the WIT package in [`wit/`
 
 The unreleased 1.28.0 also adds `ui.read-key` (`host::read_key`) under `events.input`, which waits for one key press in the focused editor, shows a status-bar hint while waiting, and returns its DOM `KeyboardEvent.key`.
 
+In 1.28.0, `net:setting:<key>` can also name an `array` setting: each item of a string list, or the columns of a table marked `"format": "uri"`, holds a host.
+
 `net.fetch-with-options`, `net.fetch-stream-with-options` and `net.start-with-options` (`host::fetch_with_options` and so on) take `HttpOptions::default().follow_redirects(false)`: a `3xx` is then returned as it is, and its destination is not contacted.
 
 `fs.source-version-of` and `fs.begin-write` support [streaming replacements and Save As](/en/plugins/guides/file-actions#rewriting-large-files-api-128) without sending the whole file through the plugin.

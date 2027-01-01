@@ -19,6 +19,8 @@ async function mountMerge(
   path = "/project/demo.ts",
 ) {
   await page.goto("/");
+  // Until it has started, the workbench takes the focus, and its splash the presses.
+  await expect(page.locator("#splash")).toHaveCount(0);
   await page.evaluate(
     async ({ versions: [base, ours, theirs], failure, binary, path }) => {
       const reactPath = "/node_modules/.vite/deps/react.js";
@@ -342,7 +344,7 @@ test("per-change controls also work from the keyboard", async ({ page }) => {
   const accept = page.getByRole("region", { name: "Your version" }).locator(".cm-merge-accept");
   await accept.nth(1).focus();
   await page.keyboard.press("Enter");
-  expect(await text(result(page))).toContain("\nmine\n");
+  await expect.poll(() => text(result(page))).toContain("\nmine\n");
   await expect(accept).toHaveCount(1);
   const ignore = page.getByRole("region", { name: "Their version" }).locator(".cm-merge-ignore");
   await ignore.nth(2).focus();
@@ -409,14 +411,14 @@ test("accepts both sides of a conflict in turn, and undo brings the buttons back
   // The last conflict is the third change of the right pane and the second of the left.
   await mine.nth(1).click();
   await yours.nth(2).click();
-  expect(await text(result(page))).toContain("\nmine\nyours\n");
+  await expect.poll(() => text(result(page))).toContain("\nmine\nyours\n");
   await expect(status(page)).toHaveText("1 change, 1 conflict");
   await expect(mine).toHaveCount(1);
 
   await result(page).locator(".cm-content").click();
   await page.keyboard.press("Meta+Z");
   await expect(yours).toHaveCount(3);
-  expect(await text(result(page))).toContain("\nmine\n");
+  await expect.poll(() => text(result(page))).toContain("\nmine\n");
   expect(await text(result(page))).not.toContain("yours");
   await page.keyboard.press("Meta+Z");
   await expect(mine).toHaveCount(2);
@@ -431,7 +433,7 @@ test("the toolbar applies the non-conflicting changes of one side", async ({ pag
   await page.getByRole("button", { name: "Apply Non-Conflicting Changes from the Right Side" }).click();
   await expect(status(page)).toHaveText("No changes, 2 conflicts");
   await expect(result(page).locator(".cm-editor")).toHaveClass(/cm-focused/);
-  expect(await text(result(page))).toContain("\nC\n");
+  await expect.poll(() => text(result(page))).toContain("\nC\n");
   await expect(page.getByRole("button", { name: "Apply All Non-Conflicting Changes" })).toBeDisabled();
 });
 
@@ -530,7 +532,7 @@ test("the context menus decide the changes under the caret", async ({ page }) =>
   await expect(page.getByRole("menuitem", { name: "Resolve Automatically" })).toBeDisabled();
   await page.getByRole("menuitem", { name: "Ignore", exact: true }).click();
   await expect(status(page)).toHaveText("1 change, 1 conflict");
-  expect(await text(result(page))).toContain("\nsame\n");
+  await expect.poll(() => text(result(page))).toContain("\nsame\n");
 
   await page
     .getByRole("region", { name: "Their version" })
@@ -539,7 +541,7 @@ test("the context menus decide the changes under the caret", async ({ page }) =>
     .click({ button: "right" });
   await page.getByRole("menuitem", { name: "Resolve using Right" }).click();
   await expect(status(page)).toHaveText("No changes, 1 conflict");
-  expect(await text(result(page))).toContain("\nC\n");
+  await expect.poll(() => text(result(page))).toContain("\nC\n");
 });
 
 test("applies the non-conflicting changes on opening when asked to, and that is not a step to undo", async ({
@@ -548,10 +550,10 @@ test("applies the non-conflicting changes on opening when asked to, and that is 
   await page.addInitScript(() => localStorage.setItem("openidea.merge.autoApplyNonConflicting", "true"));
   await mountMerge(page);
   await expect(status(page)).toHaveText("No changes, 2 conflicts");
-  expect(await text(result(page))).toContain("\nC\n");
+  await expect.poll(() => text(result(page))).toContain("\nC\n");
   await result(page).locator(".cm-content").click();
   await page.keyboard.press("Meta+Z");
-  expect(await text(result(page))).toContain("\nC\n");
+  await expect.poll(() => text(result(page))).toContain("\nC\n");
 });
 
 test("Find Action runs merge commands with the editor context and clears it on external focus", async ({ page }) => {

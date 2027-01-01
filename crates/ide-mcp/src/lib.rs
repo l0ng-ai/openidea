@@ -18,17 +18,20 @@
 //!   `pid`, `version`; readable only by the user) while the server runs.
 //! - **Stdio:** `<app exe> --mcp-stdio [--project <path>]` reads the discovery
 //!   file and relays newline-delimited JSON-RPC to the server ([`stdio`]), so
-//!   persisted client configurations hold no token.
+//!   persisted client configurations hold no token. The desktop's bridge starts
+//!   `openidea mcp serve` when no server runs.
 //!
 //! The tools themselves come from a [`ToolRegistry`] (the IDE host); this
 //! crate knows nothing about plugins.
 
 mod discovery;
+mod launch;
 mod protocol;
 mod server;
 pub mod stdio;
 
 pub use discovery::{Discovery, discovery_path, kept_token, token_path};
+pub use launch::ServerCommand;
 pub use server::{McpServer, ServerOptions, local_address, new_token};
 pub use tokio_util::sync::CancellationToken;
 

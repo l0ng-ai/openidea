@@ -27,6 +27,8 @@ mod data_dirs;
 mod db_consoles;
 mod debug_jvm_memory_ipc;
 mod deployment_external;
+#[cfg(target_os = "linux")]
+mod devcontainer_ssh;
 mod directory_sync;
 mod distribution;
 #[cfg(unix)]

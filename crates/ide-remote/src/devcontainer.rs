@@ -81,7 +81,7 @@ pub fn label_value(path: &str) -> String {
 }
 
 /// The container `devcontainer up` started, as it reported it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
 pub struct Up {
     pub container: String,
     /// The user the IDE works as (`remoteUser`).
@@ -118,6 +118,17 @@ fn is_container_path(path: &str) -> bool {
     path.starts_with('/') && !path.chars().any(char::is_control)
 }
 
+impl Up {
+    /// Check both the CLI result and the result received over SSH before building exec arguments.
+    pub fn validate(&self) -> IdeResult<()> {
+        if is_container_id(&self.container) && is_user(&self.user) && is_container_path(&self.folder) {
+            Ok(())
+        } else {
+            Err(IdeError::unavailable("devcontainer up reported an unexpected container, user or folder"))
+        }
+    }
+}
+
 /// Reads the result of `devcontainer up` from its stdout (the last JSON line).
 pub fn parse_up(stdout: &str) -> IdeResult<Up> {
     let line = stdout.lines().rev().map(str::trim).find(|l| l.starts_with('{'));
@@ -128,13 +139,13 @@ pub fn parse_up(stdout: &str) -> IdeResult<Up> {
         let why = [result.message, result.description].into_iter().flatten().collect::<Vec<_>>().join(": ");
         return Err(IdeError::unavailable(format!("devcontainer up failed: {why}")));
     }
-    let container = result.container_id.filter(|id| is_container_id(id));
-    let user = result.remote_user.filter(|u| is_user(u));
-    let folder = result.remote_workspace_folder.filter(|f| is_container_path(f));
-    match (container, user, folder) {
-        (Some(container), Some(user), Some(folder)) => Ok(Up { container, user, folder }),
-        _ => Err(IdeError::unavailable("devcontainer up reported an unexpected container, user or folder")),
-    }
+    let up = Up {
+        container: result.container_id.unwrap_or_default(),
+        user: result.remote_user.unwrap_or_default(),
+        folder: result.remote_workspace_folder.unwrap_or_default(),
+    };
+    up.validate()?;
+    Ok(up)
 }
 
 /// The folders whose `devcontainer up` the MCP tools run now.

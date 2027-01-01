@@ -42,6 +42,11 @@ impl Server {
     fn client(&self, name: &str, user: &str) -> Workspace {
         let root = self.base.join(name);
         std::fs::create_dir_all(&root).unwrap();
+        self.client_at(&root, name, user)
+    }
+
+    /// The same with the client's `Root` spelled `root`.
+    fn client_at(&self, root: &Path, name: &str, user: &str) -> Workspace {
         std::fs::write(
             root.join(".p4config"),
             format!("P4PORT={}\nP4USER={user}\nP4CLIENT={name}\nP4CHARSET=none\n", self.port),
@@ -52,7 +57,7 @@ impl Server {
         let p4 = |args: &[&str]| {
             let mut cmd = Command::new("p4");
             cmd.args(["-p", &self.port, "-u", user, "-c", name, "-C", "none"]).args(args);
-            cmd.current_dir(&root).env("PWD", &root).env("P4CONFIG", ".p4config");
+            cmd.current_dir(root).env("PWD", root).env("P4CONFIG", ".p4config");
             cmd
         };
         let spec = p4(&["client", "-o"]).output().unwrap();
@@ -64,7 +69,7 @@ impl Server {
             .unwrap();
         std::io::Write::write_all(save.stdin.as_mut().unwrap(), &spec.stdout).unwrap();
         assert!(save.wait().unwrap().success());
-        let ws = Workspace::discover(&root).unwrap().expect("a workspace");
+        let ws = Workspace::discover(root).unwrap().expect("a workspace");
         assert!(ws.root().starts_with(&self.base), "the workspace of the throwaway server");
         ws
     }
@@ -403,4 +408,46 @@ fn annotate_names_who_wrote_a_line_of_a_branched_file() {
     let who: Vec<(&str, &str, &str)> =
         blame.iter().map(|l| (l.author.as_str(), l.commit.as_str(), l.summary.as_str())).collect();
     assert_eq!(who, [("ann", first.as_str(), "add a"), ("bob", second.as_str(), "bob edits")]);
+}
+
+/// `p4` refuses a path that does not start with the client's root as the client spells it,
+/// and the workspace is opened by its real path.
+#[cfg(unix)]
+#[test]
+fn a_client_root_behind_a_link_works_like_any_other() {
+    let Some(server) = server() else { return };
+    let real = server.base.join("disk/ws");
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(server.base.join("disk"), server.base.join("home")).unwrap();
+    let ws = server.client_at(&server.base.join("home/ws"), "ws", "ann");
+    assert_eq!(ws.root(), real);
+
+    let a = write(&ws, "dir/a.txt", "one\n");
+    let odd = write(&ws, "we@ird.txt", "x\n");
+    ws.files_added(&[ws.root().join("dir"), odd.clone()]).unwrap();
+    assert_eq!(kinds(&ws), [("dir/a.txt".to_owned(), ChangeKind::Added), ("we@ird.txt".to_owned(), ChangeKind::Added)]);
+    let first = submit(&ws, &[a.clone(), odd.clone()], "add");
+    assert_eq!(ws.commit_files(&first).unwrap()[0].path, "dir/a.txt");
+    assert_eq!(ws.log(&LogQuery { limit: 5, ..Default::default() }, &Default::default()).unwrap().len(), 1);
+
+    let opened = Workspace::open_for_edit(&ws, std::slice::from_ref(&a), None).unwrap();
+    assert_eq!(opened.files[0].path.as_ref().unwrap().0, a);
+    std::fs::write(&a, "two\n").unwrap();
+    assert_eq!(ws.file_at(&a, None, utf8()).unwrap().as_deref(), Some("one\n"));
+    assert_eq!(ws.line_hunks(&a, "two\n", false, utf8()).unwrap().len(), 1);
+    assert_eq!(ws.status().unwrap()[0].path.0, a);
+    submit(&ws, std::slice::from_ref(&a), "edit");
+
+    let moved = ws.root().join("moved");
+    std::fs::rename(ws.root().join("dir"), &moved).unwrap();
+    ws.file_moved(&ws.root().join("dir"), &moved).unwrap();
+    std::fs::remove_file(&odd).unwrap();
+    ws.files_deleted(std::slice::from_ref(&odd)).unwrap();
+    assert_eq!(
+        kinds(&ws),
+        [("moved/a.txt".to_owned(), ChangeKind::Renamed), ("we@ird.txt".to_owned(), ChangeKind::Deleted)]
+    );
+    ws.discard(&[moved.join("a.txt"), odd.clone()]).unwrap();
+    assert!(ws.status().unwrap().is_empty());
+    assert!(a.is_file() && odd.is_file());
 }

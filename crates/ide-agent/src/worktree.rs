@@ -2225,9 +2225,24 @@ fn snapshot_one_repo(
     Ok(snapshot_repo_rows(base, nested, roots, repo, entries))
 }
 
+#[cfg(test)]
+static FULL_SNAPSHOT_COUNTS: std::sync::LazyLock<Mutex<HashMap<PathBuf, usize>>> =
+    std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub(crate) fn full_snapshot_count(base: &Path) -> usize {
+    let key = ide_core::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+    FULL_SNAPSHOT_COUNTS.lock().get(&key).copied().unwrap_or(0)
+}
+
 fn snapshot_files(at: &TurnRepos, cancel: Option<&CancellationToken>) -> IdeResult<CheckoutSnapshot> {
     if cancel.is_some_and(CancellationToken::is_cancelled) {
         return Err(IdeError::cancelled());
+    }
+    #[cfg(test)]
+    {
+        let key = ide_core::canonicalize(&at.base).unwrap_or_else(|_| at.base.clone());
+        *FULL_SNAPSHOT_COUNTS.lock().entry(key).or_default() += 1;
     }
     // Status and stamps only: no diffs or line counts, which would read every untracked file.
     let roots: Vec<PathBuf> = at.repos.iter().map(|r| r.root().to_path_buf()).collect();
@@ -3651,6 +3666,57 @@ pub(crate) struct FullTurnDelta {
     pub all: BTreeSet<String>,
 }
 
+/// One full checkout snapshot captured for a [`TurnRepos`] set, reusable across turns and
+/// post-turn steps (`review_turn`, `review_before_prompt`, `record_turn_changes`) that observe
+/// the same repository set.
+pub(crate) struct TurnEndSnapshot {
+    base: PathBuf,
+    repo_roots: Vec<PathBuf>,
+    stamps: BTreeMap<String, Stamp>,
+}
+
+impl TurnEndSnapshot {
+    pub(crate) fn matches(&self, at: &TurnRepos) -> bool {
+        let canon = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        self.base == canon(&at.base)
+            && self.repo_roots.len() == at.repos.len()
+            && self.repo_roots.iter().zip(&at.repos).all(|(root, repo)| *root == canon(repo.root()))
+    }
+}
+
+/// Captures the current working-tree file stamps across `at` so multiple callers finishing a turn
+/// on the same checkout can reuse one scan instead of walking every nested repository repeatedly.
+pub(crate) fn snapshot_end(at: &TurnRepos, cancel: Option<&CancellationToken>) -> IdeResult<TurnEndSnapshot> {
+    let canon = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    Ok(TurnEndSnapshot {
+        base: canon(&at.base),
+        repo_roots: at.repos.iter().map(|repo| canon(repo.root())).collect(),
+        stamps: snapshot_files(at, cancel)?.before,
+    })
+}
+
+/// Computes a turn's worktree and committed changes from a previously captured [`snapshot_end`].
+pub(crate) fn changed_in_turn_from_end(
+    at: &TurnRepos,
+    start: &TurnStart,
+    end: &TurnEndSnapshot,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<(Vec<String>, BTreeSet<String>)> {
+    let mut committed = BTreeMap::new();
+    for repo in &at.repos {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(IdeError::cancelled());
+        }
+        let files = repo_committed_since(at, start, repo)?;
+        if !files.is_empty() {
+            committed.insert(root_key(repo.root()), files);
+        }
+    }
+    let worktree = changed_in_checkout(at, start, &end.stamps, &committed);
+    let all = worktree.iter().chain(committed.values().flatten()).cloned().collect();
+    Ok((worktree, all))
+}
+
 pub(crate) fn changed_in_turn_full(
     cwd: &Path,
     start: &TurnStart,
@@ -3664,7 +3730,7 @@ pub(crate) fn changed_in_turn_full(
         let all = worktree.iter().cloned().collect();
         return Ok(FullTurnDelta { end: BTreeMap::new(), committed: BTreeMap::new(), worktree, all });
     };
-    let end = snapshot_files(&at, cancel)?.before;
+    let end = snapshot_end(&at, cancel)?.stamps;
     let mut committed = BTreeMap::new();
     for repo in &at.repos {
         if cancel.is_some_and(CancellationToken::is_cancelled) {
@@ -3818,6 +3884,76 @@ pub(crate) fn changed_in_turn_scoped(
     let worktree = changed_in_checkout(&at, start, live_end, committed);
     let all = worktree.iter().chain(committed.values().flatten()).cloned().collect();
     Ok((worktree, all))
+}
+
+/// Returns the subset of `scope` that changed in `cwd` since `start` (worktree or committed),
+/// running `status_paths` and HEAD diffs only on the repositories owning `scope` paths.
+pub(crate) fn changed_in_turn_for_paths(
+    cwd: &Path,
+    start: &TurnStart,
+    scope: &BTreeSet<String>,
+) -> IdeResult<BTreeSet<String>> {
+    if scope.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let Some(at) = TurnRepos::of(cwd)? else {
+        return Ok(changed_between(&start.before, &BTreeMap::new())
+            .into_iter()
+            .filter(|rel| scope.contains(rel))
+            .collect());
+    };
+    let roots: Vec<PathBuf> = at.repos.iter().map(|r| r.root().to_path_buf()).collect();
+    let mut live_end = start.before.clone();
+    let mut committed = BTreeMap::new();
+    let mut full_repo_indices: BTreeSet<usize> = BTreeSet::new();
+    let mut scoped_by_repo: BTreeMap<usize, Vec<PathBuf>> = BTreeMap::new();
+    let mut touched_repos: BTreeSet<usize> = BTreeSet::new();
+
+    for rel in scope {
+        live_end.remove(rel);
+        let prefix = format!("{rel}/");
+        live_end.retain(|k, _| !k.starts_with(&prefix));
+        let path = at.base.join(rel);
+        let resolved = if at.owner(&path).is_some() { path } else { canonical_or_parent(&path) };
+        let Some(owner) = at.owner(&resolved) else { continue };
+        let Some(idx) = at.repos.iter().position(|r| r.root() == owner.root()) else { continue };
+        touched_repos.insert(idx);
+        if resolved == owner.root() {
+            full_repo_indices.insert(idx);
+        } else if !full_repo_indices.contains(&idx) {
+            scoped_by_repo.entry(idx).or_default().push(resolved);
+        }
+    }
+
+    for &idx in &full_repo_indices {
+        let repo = &at.repos[idx];
+        live_end.retain(|rel, _| at.owner(&at.base.join(rel)).is_none_or(|owner| owner.root() != repo.root()));
+        let rows = snapshot_one_repo(&at.base, at.nested, &roots, repo, None)?;
+        insert_snapshot_rows(&mut live_end, rows);
+    }
+
+    for (idx, mine) in scoped_by_repo {
+        if full_repo_indices.contains(&idx) {
+            continue;
+        }
+        let repo = &at.repos[idx];
+        let entries = repo.status_paths(&mine)?;
+        let rows = snapshot_repo_rows(&at.base, at.nested, &roots, repo, entries);
+        insert_snapshot_rows(&mut live_end, rows);
+    }
+
+    for idx in touched_repos {
+        let repo = &at.repos[idx];
+        let files = repo_committed_since(&at, start, repo)?;
+        if !files.is_empty() {
+            committed.insert(root_key(repo.root()), files);
+        }
+    }
+
+    let worktree = changed_in_checkout(&at, start, &live_end, &committed);
+    let mut all: BTreeSet<String> = worktree.into_iter().chain(committed.into_values().flatten()).collect();
+    all.retain(|rel| scope.contains(rel));
+    Ok(all)
 }
 
 /// The entry of `rel` as the turn `start` began (`None`: no file), its copies in `dir`.
@@ -6834,6 +6970,60 @@ mod tests {
             changed_in_turn_scoped(&workspace, &start, &mut live_end, &mut committed, &[], &[repo_b], None).unwrap();
         assert_eq!(scoped, changed_in_turn(&workspace, &start).unwrap());
         assert!(scoped.1.contains("repo-b/committed.txt"));
+    }
+
+    #[test]
+    fn changed_in_turn_from_end_and_for_paths_match_full_scan_without_extra_snapshots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = ide_core::canonicalize(tmp.path()).unwrap();
+        let repo_a = workspace.join("repo-a");
+        let repo_b = workspace.join("repo-b");
+        let repo_c = workspace.join("repo-c");
+        for repo in [&repo_a, &repo_b, &repo_c] {
+            std::fs::create_dir_all(repo).unwrap();
+            git(repo, &["init", "-q", "-b", "main"]);
+            std::fs::write(repo.join("keep.txt"), "base\n").unwrap();
+            std::fs::write(repo.join("drop.txt"), "base\n").unwrap();
+            git(repo, &["add", "."]);
+            git(repo, &["commit", "-q", "-m", "init"]);
+        }
+        std::fs::write(repo_a.join("keep.txt"), "preexisting\n").unwrap();
+
+        let turn_dir = tmp.path().join("turn");
+        let start = start_turn(&workspace, &turn_dir).unwrap();
+
+        // Modify repo-a (revert preexisting dirty), edit + commit in repo-b, delete in repo-c.
+        std::fs::write(repo_a.join("keep.txt"), "base\n").unwrap();
+        std::fs::write(repo_b.join("keep.txt"), "edited\n").unwrap();
+        std::fs::write(repo_b.join("committed.txt"), "committed\n").unwrap();
+        git(&repo_b, &["add", "committed.txt"]);
+        git(&repo_b, &["commit", "-q", "-m", "turn commit"]);
+        std::fs::remove_file(repo_c.join("drop.txt")).unwrap();
+
+        let at = TurnRepos::of(&workspace).unwrap().unwrap();
+        let before_reuse = full_snapshot_count(&workspace);
+        let end = snapshot_end(&at, None).unwrap();
+        let from_end = changed_in_turn_from_end(&at, &start, &end, None).unwrap();
+        assert_eq!(full_snapshot_count(&workspace), before_reuse + 1);
+
+        let before_paths = full_snapshot_count(&workspace);
+        assert!(changed_in_turn_for_paths(&workspace, &start, &BTreeSet::new()).unwrap().is_empty());
+        let subset: BTreeSet<String> =
+            ["repo-a/keep.txt", "repo-b/keep.txt", "repo-b/committed.txt", "repo-a/drop.txt"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+        let for_paths = changed_in_turn_for_paths(&workspace, &start, &subset).unwrap();
+        assert_eq!(full_snapshot_count(&workspace), before_paths, "path-scoped rewind must do zero full snapshots");
+
+        let full = changed_in_turn(&workspace, &start).unwrap();
+        assert_eq!(from_end, full);
+        let expected_subset: BTreeSet<String> = full.1.intersection(&subset).cloned().collect();
+        assert_eq!(for_paths, expected_subset);
+        assert!(for_paths.contains("repo-a/keep.txt"));
+        assert!(for_paths.contains("repo-b/keep.txt"));
+        assert!(for_paths.contains("repo-b/committed.txt"));
+        assert!(!for_paths.contains("repo-a/drop.txt"));
     }
 
     #[test]

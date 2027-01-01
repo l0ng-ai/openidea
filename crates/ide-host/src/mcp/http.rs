@@ -190,6 +190,12 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
                     })
                     .await?
             };
+            if let Some(configuration) = configurations.iter().find(|configuration| auth.needs_sign_in(configuration)) {
+                return Err(IdeError::invalid(format!(
+                    "auth configuration \"{}\" needs the user to sign in in the browser: ask them to run the request in the IDE first",
+                    configuration.id
+                )));
+            }
             // Getting a token sends the client's secret: ask before that too, not only before the request.
             let sources: Vec<_> = configurations
                 .iter()
@@ -203,7 +209,7 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
                 }
                 call.confirm("Get an OAuth 2.0 access token", Some(detail)).await?;
             }
-            let tokens = auth.acquire(&configurations, &call.cancel).await.map_err(|error| {
+            let tokens = auth.acquire(&configurations, None, &call.cancel).await.map_err(|error| {
                 // The server's own words can quote what it was sent.
                 if error.kind == ide_core::error::ErrorKind::Cancelled {
                     error

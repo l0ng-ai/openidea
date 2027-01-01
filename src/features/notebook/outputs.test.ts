@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { NotebookOutputEvent, NotebookSnapshot } from "@/bindings";
-import { OutputReducer } from "./outputs";
+import { cellOutputText, errorOutputText, isErrorOutput, outputCopyText, OutputReducer } from "./outputs";
 
 function notebook(): NotebookSnapshot {
   return {
@@ -189,5 +189,54 @@ describe("notebook run times", () => {
       execution: { "iopub.status.busy": "a", "shell.execute_reply": "b" },
     });
     expect(ended.snapshot.cells[0]!.outputs).toEqual(original.cells[0]!.outputs);
+  });
+});
+
+describe("notebook output copy helpers", () => {
+  it("extracts copyable text across stream, display_data, execute_result, and error outputs", () => {
+    expect(outputCopyText({ output_type: "stream", name: "stdout", text: "line 1\nline 2\n" })).toBe(
+      "line 1\nline 2\n",
+    );
+    expect(outputCopyText({ output_type: "stream", name: "stderr", text: "\x1b[33mwarn\x1b[0m\n" })).toBe("warn\n");
+    expect(outputCopyText({ output_type: "display_data", data: { "text/plain": "plain text" } })).toBe("plain text");
+    expect(
+      outputCopyText({
+        output_type: "execute_result",
+        data: { "text/html": "<b>42</b>", "text/plain": "42" },
+      }),
+    ).toBe("42");
+    expect(outputCopyText({ output_type: "display_data", data: { "text/html": "<p>only html</p>" } })).toBe(
+      "<p>only html</p>",
+    );
+    expect(
+      outputCopyText({
+        output_type: "error",
+        ename: "ValueError",
+        evalue: "bad",
+        traceback: ["\x1b[31mTraceback (most recent call last):\x1b[0m", "ValueError: bad"],
+      }),
+    ).toBe("Traceback (most recent call last):\nValueError: bad");
+    expect(outputCopyText({ output_type: "error", ename: "ZeroDivisionError", evalue: "division by zero" })).toBe(
+      "ZeroDivisionError: division by zero",
+    );
+    expect(errorOutputText({ output_type: "error", ename: "RuntimeError" })).toBe("RuntimeError");
+    expect(outputCopyText({ output_type: "display_data", data: { "image/png": "iVBORw0KGgo=" } })).toBeNull();
+    expect(outputCopyText({ output_type: "custom_unknown", data: {} })).toBeNull();
+  });
+
+  it("keeps normal and error outputs separate and preserves text beyond the preview limit", () => {
+    const longTrace = `${"frame\n".repeat(40_000)}ValueError: boom`;
+    expect(longTrace.length).toBeGreaterThan(200_000);
+    const outputs = [
+      { output_type: "stream", name: "stdout", text: "step 1\n" },
+      { output_type: "stream", name: "stderr", text: "warning\n" },
+      { output_type: "execute_result", data: { "text/plain": "99" } },
+      { output_type: "error", traceback: [longTrace] },
+    ];
+    expect(outputs.map(isErrorOutput)).toEqual([false, true, false, true]);
+    expect(cellOutputText(outputs, "normal")).toBe("step 1\n99");
+    expect(cellOutputText(outputs, "error")).toBe(`warning\n${longTrace}`);
+    expect(cellOutputText([{ output_type: "stream", name: "stdout", text: "ok" }], "error")).toBeNull();
+    expect(cellOutputText([{ output_type: "error", ename: "E", evalue: "x" }], "normal")).toBeNull();
   });
 });

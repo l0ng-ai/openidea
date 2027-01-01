@@ -44,6 +44,11 @@ test("Go routes feed the Endpoints tool window, gutter icons and .http completio
     const { editorService, toolWindowService } = await import(/* @vite-ignore */ c);
 
     window.__ipc.handlers.go_route_sources = () => sources;
+    window.__ipc.handlers.fs_read_text = ({ path }) => {
+      const backend = docBackend();
+      for (const doc of backend.docs.values()) if (doc.path === path) return doc.text;
+      return backend.files.get(String(path));
+    };
     for (const other of ["spring", "python", "php", "aspnet", "node"])
       window.__ipc.handlers[`${other}_route_sources`] = () => [];
     window.__ipc.handlers.find_files_named = () => [];
@@ -70,6 +75,7 @@ test("Go routes feed the Endpoints tool window, gutter icons and .http completio
     view.dispatch({ changes: { from: at, insert: '\tapi.DELETE("/users/:id", remove)\n' } });
   });
   await expect(gutterIcons).toHaveCount(3);
+  await expect(endpoints.getByText("/api/v1/users/{id}", { exact: true })).toHaveCount(2);
 
   await page.evaluate(async () => {
     const c = "/src/workbench/contributions.ts";
@@ -80,4 +86,49 @@ test("Go routes feed the Endpoints tool window, gutter icons and .http completio
   await page.keyboard.press("Control+Space");
   const popup = page.locator(".cm-tooltip-autocomplete");
   await expect(popup.getByText("/api/v1/users/{{id}}", { exact: true })).toBeVisible();
+});
+
+test("Go to Declaration follows a multi-segment path to its Go registration and Back restores the request", async ({
+  workbench: page,
+}) => {
+  const source = {
+    path: "/dev/acme-api/cmd/api/main.go",
+    text: `package main
+import (
+  "net/http"
+  h "example.com/acme/handlers"
+)
+func GetUser() {}
+func main() {
+  mux := http.NewServeMux()
+  mux.HandleFunc("GET /docs/{rest...}", h.GetUser)
+}`,
+  };
+  const request = "/dev/acme-api/routes.http";
+  await stubDesktop(page);
+  await page.evaluate(
+    async ({ source, request }) => {
+      const b = "/src/editor/core/backend.ts";
+      const c = "/src/workbench/contributions.ts";
+      const { docBackend } = await import(b);
+      const { editorService } = await import(c);
+      window.__ipc.handlers.go_route_sources = () => [source];
+      for (const other of ["spring", "python", "php", "aspnet", "node"])
+        window.__ipc.handlers[`${other}_route_sources`] = () => [];
+      docBackend().files.set(source.path, source.text);
+      docBackend().files.set(request, "GET {{host}}/docs/a/b/c?verbose=1");
+      await editorService().openFile(request, { selection: { line: 0, col: 16 }, focus: true });
+    },
+    { source, request },
+  );
+  const cursor = () =>
+    page.evaluate(async () => {
+      const c = "/src/workbench/contributions.ts";
+      return (await import(c)).editorService().activeCursor();
+    });
+  await expect(page.locator(".cm-content").first()).toBeFocused();
+  await page.keyboard.press("Meta+b");
+  await expect.poll(cursor).toMatchObject({ path: source.path, line: 8, col: 6 });
+  await page.keyboard.press("Meta+[");
+  await expect.poll(cursor).toMatchObject({ path: request, line: 0, col: 16 });
 });

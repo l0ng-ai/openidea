@@ -445,7 +445,7 @@
   height: 14px;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-small);
   background: none;
   color: var(--fg-muted);
 }
@@ -465,7 +465,7 @@
   width: 100%;
   padding-left: calc(var(--space-4) + var(--space-1));
   margin-left: var(--space-1);
-  border-left: 1px solid var(--border-weak);
+  border-left: 1px solid var(--border);
   color: var(--fg-muted);
 }
 .chooserChildIcon {

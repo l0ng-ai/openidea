@@ -1,10 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Anser from "anser";
+import { writeClipboardText } from "@/platform/clipboard";
 import { releaseDetached } from "@/platform/detachedDocument";
 import { tx } from "@/platform/i18n";
 import { useMarkdownSoftLineBreaks } from "@/platform/languageSettings";
 import { openExternalUrl } from "@/platform/openUrl";
 import { subscribeTheme } from "@/platform/themeWatch";
+import { IconButton } from "@/ui";
 import { editorService, notifications } from "@/workbench/contributions";
 import { resolveLink } from "@/features/viewers/markdown/render";
 import {
@@ -15,7 +17,7 @@ import {
   staticOutputDocument,
   type OutputPalette,
 } from "./security";
-import { mimeText, object, own } from "./outputs";
+import { errorOutputText, isErrorOutput, mimeText, object, outputCopyText, own } from "./outputs";
 import styles from "./Notebook.module.css";
 
 const PREVIEW_LIMIT = 200_000;
@@ -124,42 +126,78 @@ function MimeBundle({ value }: { value: unknown }) {
   );
 }
 
+const COPIED_FEEDBACK_MS = 2000;
+
+function OutputBlock({ value, index }: { value: unknown; index: number }) {
+  const output = object(value);
+  const copyValue = outputCopyText(output);
+  const error = isErrorOutput(output);
+  const [copiedText, setCopiedText] = useState<string | null>(null);
+  const copied = copyValue !== null && copiedText === copyValue;
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopiedText(null), COPIED_FEEDBACK_MS);
+    return () => clearTimeout(timer);
+  }, [copied]);
+
+  let content: ReactNode;
+  switch (output.output_type) {
+    case "stream":
+      content = <AnsiText text={mimeText(output.text)} error={output.name === "stderr"} />;
+      break;
+    case "error":
+      content = <AnsiText error text={errorOutputText(output)} />;
+      break;
+    case "display_data":
+    case "execute_result":
+      content = <MimeBundle value={output.data} />;
+      break;
+    default:
+      content = (
+        <p className={styles.notice}>
+          {tx("Unsupported output type; original data is preserved.")} {String(output.output_type ?? "unknown")}
+        </p>
+      );
+      break;
+  }
+
+  const label = error ? "Copy Error Output" : "Copy Output";
+  const handleCopy = async () => {
+    if (copyValue === null) return;
+    try {
+      await writeClipboardText(copyValue);
+      setCopiedText(copyValue);
+    } catch (err) {
+      notifications().notify({ level: "error", title: tx("Cannot copy the output"), body: String(err) });
+    }
+  };
+
+  return (
+    <div className={styles.outputBlock} data-output-index={index} data-output-kind={error ? "error" : "normal"}>
+      <div className={styles.outputContent}>{content}</div>
+      {copyValue !== null && (
+        <IconButton
+          className={styles.outputCopy}
+          icon={copied ? "check" : "copy"}
+          size="small"
+          iconSize={14}
+          title={copied ? "Copied" : label}
+          data-copied={copied || undefined}
+          onClick={() => void handleCopy()}
+        />
+      )}
+    </div>
+  );
+}
+
 export function CellOutputs({ outputs }: { outputs: unknown[] }) {
   if (!outputs.length) return null;
   return (
     <div className={styles.outputs} aria-label={tx("Cell outputs")}>
-      {outputs.map((value, index) => {
-        const output = object(value);
-        switch (output.output_type) {
-          case "stream":
-            // oxlint-disable-next-line react/no-array-index-key -- outputs repeat; position is the identity
-            return <AnsiText key={index} text={mimeText(output.text)} error={output.name === "stderr"} />;
-          case "error":
-            return (
-              <AnsiText
-                // oxlint-disable-next-line react/no-array-index-key -- outputs repeat; position is the identity
-                key={index}
-                error
-                text={
-                  Array.isArray(output.traceback)
-                    ? output.traceback.map(mimeText).join("\n")
-                    : `${mimeText(output.ename)}: ${mimeText(output.evalue)}`
-                }
-              />
-            );
-          case "display_data":
-          case "execute_result":
-            // oxlint-disable-next-line react/no-array-index-key -- outputs repeat; position is the identity
-            return <MimeBundle key={index} value={output.data} />;
-          default:
-            return (
-              // oxlint-disable-next-line react/no-array-index-key -- outputs repeat; position is the identity
-              <p key={index} className={styles.notice}>
-                {tx("Unsupported output type; original data is preserved.")} {String(output.output_type ?? "unknown")}
-              </p>
-            );
-        }
-      })}
+      {outputs.map((value, index) => (
+        // oxlint-disable-next-line react/no-array-index-key -- outputs repeat; position is the identity
+        <OutputBlock key={index} value={value} index={index} />
+      ))}
     </div>
   );
 }

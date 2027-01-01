@@ -30,11 +30,11 @@ import {
   Select,
   Spinner,
   Tree,
-  fileIconName,
   T,
   showContextMenu,
   type MenuItem,
 } from "@/ui";
+import { ChangedFileIcon } from "@/ui/ChangedFileIcon";
 import { executeAction } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
 import { choosePath, chooseSavePath } from "@/platform/choosePath";
@@ -627,7 +627,7 @@ function PatchFileRow({
         disabled={!!placement?.error || file.missingBase}
         onChange={onChange}
       />
-      <Icon name={fileIconName(name, shownPath)} size={14} />
+      <ChangedFileIcon path={file.kind === "deleted" ? null : (placement?.target ?? null)} name={name} size={14} />
       <span className={previewStyles.filePath}>
         <span
           className={previewStyles.fileName}
@@ -733,6 +733,7 @@ function PatchDirectoryRow({
 function chooseOverwrites(
   files: readonly PatchFile[],
   shownPath: (file: PatchFile) => string,
+  targetPath: (file: PatchFile) => string | null,
   rootName: string,
 ): Promise<ReadonlySet<string> | null> {
   return new Promise((resolve) => {
@@ -740,6 +741,7 @@ function chooseOverwrites(
       <OverwriteExistingFilesDialog
         files={files}
         shownPath={shownPath}
+        targetPath={targetPath}
         rootName={rootName}
         onDone={(chosen) => {
           close();
@@ -753,11 +755,13 @@ function chooseOverwrites(
 function OverwriteExistingFilesDialog({
   files,
   shownPath,
+  targetPath,
   rootName,
   onDone,
 }: {
   files: readonly PatchFile[];
   shownPath: (file: PatchFile) => string;
+  targetPath: (file: PatchFile) => string | null;
   rootName: string;
   onDone: (chosen: ReadonlySet<string> | null) => void;
 }) {
@@ -780,6 +784,7 @@ function OverwriteExistingFilesDialog({
         files={files}
         keyOf={(file) => file.path}
         relPath={shownPath}
+        filePath={targetPath}
         colorOf={() => KIND_COLOR.added}
         rootName={rootName}
         selected={chosen}
@@ -1130,7 +1135,12 @@ function ApplyPatchDialog({
         const target = placements.get(file.path)?.target;
         return target ? displayPath(target, base ?? repo ?? root) : file.path;
       };
-      const overwrite = await chooseOverwrites(existing, shown, baseName(base ?? repo ?? root ?? ""));
+      const overwrite = await chooseOverwrites(
+        existing,
+        shown,
+        (file) => placements.get(file.path)?.target ?? null,
+        baseName(base ?? repo ?? root ?? ""),
+      );
       if (!overwrite) return;
       chosen = included.filter((f) => !f.exists || overwrite.has(f.path));
       if (!chosen.length) return;

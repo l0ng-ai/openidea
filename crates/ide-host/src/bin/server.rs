@@ -36,7 +36,8 @@ usage:
   openidea-server --attach <project-path>
   openidea-server --scheduler
   openidea-server --mcp-stdio [--project <path>]
-  openidea-server --connect <host> <port>
+  openidea-server --devcontainer <request>
+  openidea-server --connect <host> <port> | <socket>
   openidea-server --version
 
 web mode options:
@@ -207,7 +208,7 @@ fn main() {
     }
     if let Some(project) = ide_mcp::stdio_request(&raw_args) {
         let base = server_home();
-        std::process::exit(ide_mcp::stdio::run(&ide_mcp::discovery_path(&base.join("data")), project));
+        std::process::exit(ide_mcp::stdio::run(&ide_mcp::discovery_path(&base.join("data")), project, None));
     }
     let args: Vec<String> = raw_args.into_iter().skip(1).collect();
     if args.iter().any(|a| a == "--version") {
@@ -219,6 +220,15 @@ fn main() {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         print_usage();
         return;
+    }
+    #[cfg(target_os = "linux")]
+    if let [mode, socket] = args.as_slice()
+        && mode == "--connect"
+    {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
+        let joined = runtime.block_on(ide_host::forward_socket::join(socket));
+        // Not waiting for a read of stdin that may never return.
+        std::process::exit(i32::from(joined.is_err()));
     }
     if args.first().is_some_and(|a| a == "--connect") {
         // One forwarded connection (see `ide_host::relay`): stdout carries its bytes.
@@ -236,6 +246,13 @@ fn main() {
     }
 
     let base = server_home();
+    if let [mode, request] = args.as_slice()
+        && mode == ide_host::devcontainer_ssh::MODE
+    {
+        init_process_env(&base);
+        ide_host::devcontainer_ssh::run(&base, request);
+        std::process::exit(1);
+    }
     if args.first().is_some_and(|a| a == "--mobile-stdio") {
         let ok = args.len() == 1 && mobile_stdio(&base).is_ok();
         std::process::exit(if ok { 0 } else { 1 });

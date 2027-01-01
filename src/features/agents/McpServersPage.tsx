@@ -23,9 +23,8 @@ import { MCP_SERVER_PAGE } from "@/features/settings/pages/mcpServer";
 import { executeAction } from "@/platform/actions";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
-import { isPhoneApp } from "@/platform/phoneApp";
 import { useProject } from "@/platform/project";
-import { isWebMode } from "@/platform/webBridge";
+import { canSignInInBrowser } from "@/platform/browserSignIn";
 import {
   Button,
   Dialog,
@@ -451,7 +450,15 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
     [backend],
   );
 
-  const signIn = useMcpSignIns(backend, servers, probes, probeServer);
+  const forgetProbe = useCallback((server: McpServer) => {
+    setProbes((prev) => {
+      const copy = { ...prev };
+      delete copy[server.id];
+      return copy;
+    });
+  }, []);
+
+  const signIn = useMcpSignIns(backend, servers, probes, { onSignedIn: probeServer, onSignedOut: forgetProbe });
 
   const toggleServer = async (server: McpServer, enabled: boolean) => {
     setBusyId(server.id);
@@ -471,11 +478,7 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
     try {
       const next = await backend.remove(server.id);
       syncCatalog(next);
-      setProbes((prev) => {
-        const copy = { ...prev };
-        delete copy[server.id];
-        return copy;
-      });
+      forgetProbe(server);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -954,7 +957,7 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
                     signIns={signIn.signIns}
                     attempt={signIn.attempts[resolvedSelected.server.id]}
                     probe={probes[resolvedSelected.server.id]}
-                    canOpenBrowser={!isWebMode() && !isPhoneApp()}
+                    canOpenBrowser={canSignInInBrowser()}
                     onSignIn={() => void signIn.signIn(resolvedSelected.server)}
                     onSignOut={() => void signIn.signOut(resolvedSelected.server)}
                   />

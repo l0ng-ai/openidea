@@ -184,8 +184,69 @@ export interface TextChange {
   base: string;
   right: string;
   kind: ChangeKind;
-  /** The word-level merge of a conflict, when the sides changed different words. */
+  /**
+   * The word-level merge of a conflict, when the sides changed different words, or the merge of
+   * another change where the sides differ in ignored whitespace.
+   */
   auto: string | null;
+}
+
+/** Which sides changed a stretch, whitespace included. */
+function exactKind(left: string, base: string, right: string): ChangeKind | null {
+  if (left === base) return right === base ? null : "right";
+  return right === base ? "left" : "both";
+}
+
+/**
+ * The lines between two clusters are equal under the ignore policy, but may differ in what it
+ * ignores. As in IntelliJ (`IgnoringChangeBuilder`) those are changes too: they never conflict,
+ * and dropping them would lose, say, the indentation of a block that one side wrapped in an `if`.
+ */
+function ignoredChanges(
+  left: readonly string[],
+  base: readonly string[],
+  right: readonly string[],
+  [l, b, r]: readonly [number, number, number],
+  count: number,
+): { cluster: Cluster; kind: ChangeKind }[] {
+  const out: { cluster: Cluster; kind: ChangeKind }[] = [];
+  let start = 0;
+  let current: ChangeKind | null = null;
+  for (let i = 0; i <= count; i++) {
+    const kind = i < count ? exactKind(left[l + i]!, base[b + i]!, right[r + i]!) : null;
+    if (kind === current) continue;
+    if (current)
+      out.push({
+        cluster: { left: [l + start, l + i], base: [b + start, b + i], right: [r + start, r + i] },
+        kind: current,
+      });
+    start = i;
+    current = kind;
+  }
+  return out;
+}
+
+/** The indentation of a line, its text, and what follows it. */
+function lineParts(line: string): [string, string, string] {
+  const end = line.trimEnd().length;
+  const start = end ? line.length - line.trimStart().length : line.replace("\n", "").length;
+  return [line.slice(0, start), line.slice(start, end), line.slice(Math.max(start, end))];
+}
+
+/**
+ * The merge of a change that is no conflict under the ignore policy, though both sides changed it:
+ * the edit of one side with the indentation of the other. Where both changed the same part of a
+ * line, `prefer` has it.
+ */
+function mergeIgnored(left: string, base: string, right: string, prefer: "left" | "right"): string | null {
+  const [ls, bs, rs] = [splitLines(left), splitLines(base), splitLines(right)];
+  if (ls.length !== bs.length || rs.length !== bs.length) return tryResolve(left, base, right);
+  return bs
+    .map((line, i) => {
+      const [l, b, r] = [lineParts(ls[i]!), lineParts(line), lineParts(rs[i]!)];
+      return b.map((part, k) => (l[k] === part || (prefer === "right" && r[k] !== part) ? r[k] : l[k])).join("");
+    })
+    .join("");
 }
 
 /** The changes between the versions line by line; `null` when the files are too different to compare. */
@@ -211,18 +272,20 @@ export function mergeChanges(
   };
   const at = [offsets(lines[0]), offsets(lines[1]), offsets(lines[2])] as const;
   const slice = (text: string, side: 0 | 1 | 2, [from, to]: Span) => text.slice(at[side][from], at[side][to]);
+  const same = (x: string, y: string) =>
+    x === y || (ignore !== "none" && splitLines(x).map(key).join("") === splitLines(y).map(key).join(""));
   const out: TextChange[] = [];
-  for (const c of clusters) {
+  const add = (c: Cluster, ignored?: ChangeKind) => {
     const l = slice(left, 0, c.left);
     const b = slice(base, 1, c.base);
     const r = slice(right, 2, c.right);
-    const kind = classify(
-      l,
-      b,
-      r,
-      (x, y) => x === y || (ignore !== "none" && splitLines(x).map(key).join("") === splitLines(y).map(key).join("")),
-    );
-    if (!kind) continue;
+    const kind = ignored ?? classify(l, b, r, same) ?? exactKind(l, b, r);
+    if (!kind) return;
+    let auto: string | null = null;
+    if (b !== "" && l !== "" && r !== "") {
+      if (kind === "conflict") auto = tryResolve(l, b, r);
+      else if (l !== b && r !== b && l !== r) auto = mergeIgnored(l, b, r, kind === "right" ? "right" : "left");
+    }
     out.push({
       baseFrom: at[1][c.base[0]]!,
       baseTo: at[1][c.base[1]]!,
@@ -234,9 +297,21 @@ export function mergeChanges(
       base: b,
       right: r,
       kind,
-      auto: kind === "conflict" && b !== "" && l !== "" && r !== "" ? tryResolve(l, b, r) : null,
+      auto,
     });
+  };
+  // Where the lines after the last cluster start.
+  let after: [number, number, number] = [0, 0, 0];
+  const unchangedTo = (baseEnd: number) => {
+    if (ignore === "none") return;
+    for (const { cluster, kind } of ignoredChanges(...lines, after, baseEnd - after[1])) add(cluster, kind);
+  };
+  for (const c of clusters) {
+    unchangedTo(c.base[0]);
+    add(c);
+    after = [c.left[1], c.base[1], c.right[1]];
   }
+  unchangedTo(lines[1].length);
   return out;
 }
 

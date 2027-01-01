@@ -56,6 +56,8 @@ export interface ChangeNode {
   warning?: string;
   /** Absolute path (files and directories). */
   path?: string;
+  /** A first-level folder of the repository around the project: ignored as a whole only when selected itself. */
+  repoTopLevel?: boolean;
   /** Repository root of a repository grouping node. */
   repository?: string;
   /** Module root path of a module grouping node. */
@@ -190,30 +192,37 @@ interface Trie {
   path?: string;
 }
 
-function dirNodes(trie: Trie, prefix: string, root: string, group: GroupId, scope: string = group): ChangeNode[] {
+function dirNodes(
+  trie: Trie,
+  keyRoot: string,
+  root: string,
+  group: GroupId,
+  scope: string = group,
+  topLevel = false,
+): ChangeNode[] {
   const out: ChangeNode[] = [];
   const dirs = [...trie.dirs.entries()].sort(([a], [b]) => a.localeCompare(b));
   for (const [name, sub] of dirs) {
     // Compact chains of directories that only contain one directory ("src/main/kotlin").
     let label = name;
     let node = sub;
-    let rel = prefix ? `${prefix}/${name}` : name;
     while (node.files.length === 0 && node.dirs.size === 1) {
       const [n, s] = [...node.dirs.entries()][0]!;
       label += `/${n}`;
-      rel += `/${n}`;
       node = s;
     }
-    const children = dirNodes(node, rel, root, group, scope);
+    const children = dirNodes(node, keyRoot, root, group, scope);
     const files = collect(node);
     out.push({
-      key: `${scope}:dir:${rel}`,
+      // Relative to the project, as in the other groupings; folders outside it by their absolute path.
+      key: `${scope}:dir:${relTo(keyRoot, node.path!)}`,
       type: "dir",
       label,
       group,
       children,
       files,
       path: node.path!,
+      ...(topLevel ? { repoTopLevel: true } : {}),
     });
   }
   const files = [...trie.files].sort((a, b) => baseName(a.path).localeCompare(baseName(b.path)));
@@ -233,18 +242,26 @@ function collect(t: Trie): FileStatus[] {
   return out;
 }
 
-function childNodes(files: readonly FileStatus[], root: string, group: GroupId, groupByDir: boolean, scope: string) {
+function childNodes(
+  files: readonly FileStatus[],
+  root: string,
+  group: GroupId,
+  groupByDir: boolean,
+  scope: string,
+  parentRepo?: string,
+) {
   if (groupByDir) {
+    const treeRoot = parentRepo ?? root;
     const trie: Trie = { dirs: new Map(), files: [] };
     for (const f of files) {
       const path = stripSlash(f.path);
-      const rel = relTo(root, path);
+      const rel = relTo(treeRoot, path);
       const parts = rel.split("/");
       parts.pop();
       // Outside the root (a repository elsewhere, not grouped by repository): from its absolute path.
       if (rel === path && parts[0] === "" && parts.length > 1) parts.splice(0, 2, `/${parts[1]}`);
       let t = trie;
-      let at = rel === path ? "" : `${root}/`;
+      let at = rel === path ? "" : `${treeRoot}/`;
       for (const p of parts) {
         at += t === trie ? p : `/${p}`;
         let next = t.dirs.get(p);
@@ -253,7 +270,7 @@ function childNodes(files: readonly FileStatus[], root: string, group: GroupId, 
       }
       t.files.push(f);
     }
-    return dirNodes(trie, "", root, group, scope);
+    return dirNodes(trie, root, treeRoot, group, scope, !!parentRepo);
   }
   return [...files]
     .sort((a, b) => baseName(a.path).localeCompare(baseName(b.path)) || a.path.localeCompare(b.path))
@@ -405,6 +422,13 @@ export function buildChangeTree(
 ): ChangeNode[] {
   const repoRoots = byRepo ? repos : [];
   const moduleList = byModule ? modules : [];
+  // Anchor the tree at the enclosing repository but keep changelist keys relative to the open project.
+  const repo = repos.length === 1 ? repos[0] : undefined;
+  const parentRepo = groupByDir && !moduleList.length && repo && root.startsWith(`${repo}/`) ? repo : null;
+  const treeNodes = (files: FileStatus[], group: GroupId, scope: string = group) =>
+    parentRepo
+      ? childNodes(files, root, group, true, scope, parentRepo)
+      : repoNodes(files, root, group, groupByDir, scope, repoRoots, heads, moduleList);
   const byGroup = new Map<GroupId, FileStatus[]>();
   for (const fs of status) {
     const kind = listedGroup(fs, byStaging);
@@ -426,7 +450,7 @@ export function buildChangeTree(
       ];
       for (const [side, own] of sides) {
         if (!own.length) continue;
-        const children = repoNodes(own, root, side, groupByDir, side, repoRoots, heads, moduleList);
+        const children = treeNodes(own, side);
         roots.push({
           key: `group:${side}`,
           type: "group",
@@ -443,7 +467,7 @@ export function buildChangeTree(
           type: "group",
           label: GROUP_LABEL.changes,
           group: g,
-          children: repoNodes(others, root, g, groupByDir, g, repoRoots, heads, moduleList),
+          children: treeNodes(others, g),
           files: others,
         });
       }
@@ -471,7 +495,7 @@ export function buildChangeTree(
           type: "group",
           label: l.name,
           group: g,
-          children: tagList(repoNodes(own, root, g, groupByDir, scope, repoRoots, heads, moduleList), l.id),
+          children: tagList(treeNodes(own, g, scope), l.id),
           files: own,
           changelist: l.id,
           active: l.id === lists.active,
@@ -481,7 +505,7 @@ export function buildChangeTree(
       continue;
     }
     if (!files.length) continue;
-    const children = repoNodes(files, root, g, groupByDir, g, repoRoots, heads, moduleList);
+    const children = treeNodes(files, g);
     roots.push({ key: `group:${g}`, type: "group", label: GROUP_LABEL[g], group: g, children, files });
   }
   if (ignored.length) {
@@ -490,7 +514,7 @@ export function buildChangeTree(
       type: "group",
       label: GROUP_LABEL.ignored,
       group: "ignored",
-      children: repoNodes(ignored, root, "ignored", groupByDir, "ignored", repoRoots, heads, moduleList),
+      children: treeNodes(ignored, "ignored"),
       files: ignored,
     });
   }
@@ -755,12 +779,13 @@ export function toggledCheck(current: CheckState): CheckState {
 export function ignoreTargets(nodes: readonly ChangeNode[], repos: readonly string[]): string[] {
   const roots = new Set(repos.map(stripSlash));
   const out = new Set<string>();
-  const add = (n: ChangeNode) => {
+  const add = (n: ChangeNode, selected: boolean) => {
     const untracked = n.files.filter((f) => f.unstaged === "untracked");
     if (!untracked.length) return;
     // A repository or module node's path is the root itself, which cannot be ignored.
     if (
       n.type === "dir" &&
+      (!n.repoTopLevel || selected) &&
       !n.repository &&
       !n.module &&
       n.path &&
@@ -770,10 +795,10 @@ export function ignoreTargets(nodes: readonly ChangeNode[], repos: readonly stri
       out.add(stripSlash(n.path));
       return;
     }
-    if (n.children?.length) n.children.forEach(add);
+    if (n.children?.length && !n.repoTopLevel) n.children.forEach((child) => add(child, false));
     else for (const f of untracked) out.add(stripSlash(f.path));
   };
-  nodes.forEach(add);
+  nodes.forEach((node) => add(node, true));
   return [...out];
 }
 

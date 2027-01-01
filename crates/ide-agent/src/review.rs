@@ -1779,20 +1779,27 @@ impl Shared {
         *self.review.store.lock() = Some(store);
     }
 
-    fn reconcile(self: &Arc<Self>, paths: &[PathBuf], full: bool, action: impl FnOnce(&mut State)) {
+    fn reconcile(
+        self: &Arc<Self>,
+        paths: &[PathBuf],
+        full: bool,
+        action: impl FnOnce(&mut State),
+    ) -> Option<worktree::TurnEndSnapshot> {
         if !crate::git_enabled(self) || !self.review_trusted() {
-            return;
+            return None;
         }
         let root = &self.paths.project_root;
         let known = crate::known_repos(self, root);
         let git = self.git_executable.read().as_ref().and_then(|hook| hook());
         ide_vcs::with_git_executable(git.as_deref(), || {
             worktree::with_known_repos(known, || {
-                let Ok(Some(at)) = worktree::TurnRepos::of(root) else { return };
+                let Ok(Some(at)) = worktree::TurnRepos::of(root) else { return None };
                 let checkout = ide_core::canonicalize(&at.base).unwrap_or_else(|_| at.base.clone());
                 self.review.state.lock().checkout = Some(checkout);
+                let mut shared_end = None;
                 let scan = (full || !paths.is_empty()).then(|| {
-                    let changed = self.review_changes(&at, paths, full);
+                    let (changed, captured_end) = self.review_changes(&at, paths, full);
+                    shared_end = captured_end;
                     Scan { at: &at, paths, full, changed }
                 });
                 let heads = at.repos.iter().map(|repo| (repo.as_ref(), None)).collect();
@@ -1808,12 +1815,21 @@ impl Shared {
                         }
                     }
                 });
+                shared_end
             })
-        });
+        })
     }
 
-    /// Reads, with the queue free, which files changed in the turns.
-    fn review_changes(&self, at: &worktree::TurnRepos, paths: &[PathBuf], full: bool) -> Changed {
+    /// Reads, with the queue free, which files changed in the turns. When a full scan is needed,
+    /// shares one checkout snapshot across all turns observing the same [`worktree::TurnRepos`] set
+    /// and returns it so the caller (`record_turn_changes` / `review_before_prompt`) can reuse it
+    /// without rescanning.
+    fn review_changes(
+        &self,
+        at: &worktree::TurnRepos,
+        paths: &[PathBuf],
+        full: bool,
+    ) -> (Changed, Option<worktree::TurnEndSnapshot>) {
         let turns: Vec<_> = {
             let state = self.review.state.lock();
             state.turns.values().map(|t| (t.order, t.task.clone(), t.start.clone())).collect()
@@ -1827,12 +1843,29 @@ impl Shared {
                 .collect();
             scoped.extend(folders.into_iter().map(|dir| dir.join(".gitignore")));
         }
+        let canon = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let canon_base = canon(&at.base);
+        let at_repo_roots: Vec<PathBuf> = at.repos.iter().map(|repo| canon(repo.root())).collect();
+        let mut shared_end: Option<worktree::TurnEndSnapshot> = None;
         let mut all_changed = Changed::new();
         for (order, task, start) in turns {
             let Some(task) = task.upgrade() else { continue };
             let (cwd, _, _) = task.last_turn();
             let changed = if full {
-                worktree::changed_in_turn(&cwd, &start)
+                let matches_at = worktree::TurnRepos::of(&cwd).ok().flatten().is_some_and(|turn_at| {
+                    canon(&turn_at.base) == canon_base
+                        && turn_at.repos.len() == at_repo_roots.len()
+                        && turn_at.repos.iter().zip(&at_repo_roots).all(|(repo, root)| canon(repo.root()) == *root)
+                });
+                if matches_at {
+                    let end_res = match &shared_end {
+                        Some(end) => Ok(end),
+                        None => worktree::snapshot_end(at, None).map(|end| shared_end.insert(end) as &_),
+                    };
+                    end_res.and_then(|end| worktree::changed_in_turn_from_end(at, &start, end, None))
+                } else {
+                    worktree::changed_in_turn(&cwd, &start)
+                }
             } else {
                 worktree::changed_in_turn_scoped(
                     &cwd,
@@ -1848,12 +1881,17 @@ impl Shared {
                 all_changed.insert(order, changed);
             }
         }
-        all_changed
+        (all_changed, shared_end)
     }
 
     /// Ends the start of a turn. The checkout is read with the queue free: what is saved
     /// meanwhile finds the turn `starting`.
-    fn review_before_prompt(self: &Arc<Self>, id: &str, cwd: &Path) {
+    fn review_before_prompt(
+        self: &Arc<Self>,
+        id: &str,
+        cwd: &Path,
+        precomputed_end: Option<&worktree::TurnEndSnapshot>,
+    ) {
         let start = {
             let state = self.review.state.lock();
             state.turns.get(id).filter(|_| state.alone(id)).map(|turn| turn.start.clone())
@@ -1862,7 +1900,17 @@ impl Shared {
         let changed = start.and_then(|start| {
             let known = crate::known_repos(self, &self.paths.project_root);
             let git = self.git_executable.read().as_ref().and_then(|hook| hook());
-            let read = || worktree::with_known_repos(known, || worktree::changed_in_turn(cwd, &start));
+            let read = || {
+                worktree::with_known_repos(known, || {
+                    if let Some(end) = precomputed_end
+                        && let Ok(Some(at)) = worktree::TurnRepos::of(cwd)
+                        && end.matches(&at)
+                    {
+                        return worktree::changed_in_turn_from_end(&at, &start, end, None);
+                    }
+                    worktree::changed_in_turn(cwd, &start)
+                })
+            };
             Some(ide_vcs::with_git_executable(git.as_deref(), read).ok()?.1)
         });
         self.review_update(|state| {
@@ -2074,12 +2122,12 @@ impl Task {
         .await
     }
 
-    pub(super) async fn review_turn(self: &Arc<Self>, start: bool) {
+    pub(super) async fn review_turn(self: &Arc<Self>, start: bool) -> Option<worktree::TurnEndSnapshot> {
         if self.state.lock().task.isolation != Isolation::Local {
-            return;
+            return None;
         }
         let task = self.clone();
-        let _ = crate::blocking(move || {
+        crate::blocking(move || {
             let (cwd, checkpoint, dir) = task.last_turn();
             let active = task.shared.review.active.load(Ordering::Acquire);
             let next = task.state.lock().snapshot();
@@ -2090,10 +2138,10 @@ impl Task {
             // recorded by `review_join` if that changes. With it on, the checkout is recorded
             // now even in a mode not reviewed: the mode may change mid-turn.
             if start && !active && !task.shared.review_option() {
-                return Ok(());
+                return Ok(None);
             }
             if !start && !active && !task.shared.review.state.lock().turns.contains_key(&task.id) {
-                return Ok(());
+                return Ok(None);
             }
             if start && (active || enabled) {
                 task.shared.review_join(Some(&task.id));
@@ -2122,20 +2170,23 @@ impl Task {
                 }
             };
             // Even a disabled turn may switch mode later or overlap another task.
-            if active || enabled {
+            let shared_end = if active || enabled {
                 // In full at the start too: what waits is read before the prompt is sent.
-                task.shared.reconcile(&[], true, update);
+                task.shared.reconcile(&[], true, update)
             } else {
                 let git = task.shared.git_executable.read().as_ref().and_then(|hook| hook());
                 ide_vcs::with_git_executable(git.as_deref(), || task.shared.review_update(update));
-            }
+                None
+            };
             if start {
-                task.shared.review_before_prompt(&task.id, &cwd);
+                task.shared.review_before_prompt(&task.id, &cwd, shared_end.as_ref());
             }
             task.shared.save_review();
-            Ok(())
+            Ok(shared_end)
         })
-        .await;
+        .await
+        .ok()
+        .flatten()
     }
 
     pub(super) fn review_background(&self) {

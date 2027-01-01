@@ -109,14 +109,15 @@ function useGitTabs() {
     hasSvn,
     svnUpdates,
   });
-  return { tabs, shown: shownTab(tab, tabs, combine) };
+  const shown = shownTab(tab, tabs, combine);
+  return { tabs, shown, canOpenLog: available && anyGit && isLogTab(shown, logTabs) };
 }
 
 /** Tool window header: [Local Changes / Stash…] Log, log tabs, Console and Worktrees content tabs. */
 export function GitTabs() {
   const available = useVcs((s) => s.available);
   const external = useGitLog((s) => s.logTabs.some((t) => t.id === s.tab && t.readOnly));
-  const { tabs, shown } = useGitTabs();
+  const { tabs, shown, canOpenLog } = useGitTabs();
   const system = useConsoleSystem();
   if (!available && !external) return null;
   return (
@@ -129,6 +130,7 @@ export function GitTabs() {
       aria-label={system === "git" ? "Git" : system === "subversion" ? "Subversion" : tx("Version Control")}
       panelIdPrefix="openidea-git"
       items={tabItems(tabs)}
+      trailing={canOpenLog && <IconButton icon="plus" size="small" action="vcs.log.newTab" actionArg={shown} />}
     />
   );
 }

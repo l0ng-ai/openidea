@@ -11,7 +11,7 @@ use specta::Type;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The server while it runs, or why it doesn't.
 #[derive(Default)]
@@ -164,6 +164,11 @@ impl McpService {
         }
         let error = self.error.lock().clone();
         Err(IdeError::unavailable(error.unwrap_or_else(|| "the MCP server is off".into())))
+    }
+
+    /// How long no client has used the server; `None` while one does or no server runs.
+    pub(crate) fn idle_for(&self) -> Option<Duration> {
+        self.server.lock().as_ref()?.idle_for()
     }
 
     /// Stops the server on exit (its discovery file goes with it).

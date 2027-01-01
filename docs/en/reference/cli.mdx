@@ -82,7 +82,7 @@ openidea                                # bring OpenIDEA to the front
 
 The command exits with `0` once OpenIDEA has accepted the request, and with `1` on an unknown option, a missing file, an SSH host without a configuration, or when the app can't be reached or doesn't start within 30 seconds. Errors are printed as `openidea: <message>`.
 
-`openidea mcp serve` exits with `0` when it is interrupted or its input ends, and with `1` when a setting keeps it from serving, the server cannot start, or the cache directory was changed while it waited.
+`openidea mcp serve` exits with `0` when it is interrupted, or its input has ended and no client is left, and with `1` when a setting keeps it from serving, the server cannot start, or the cache directory was changed while it waited.
 
 The GUI executable and the operating system's file associations keep working without the command.
 
