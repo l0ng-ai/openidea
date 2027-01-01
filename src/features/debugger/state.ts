@@ -56,6 +56,7 @@ import {
   setMuted,
 } from "./breakpoints/store";
 import { interpolateLog, logParts, suspends } from "./breakpoints/model";
+import { flushExceptionClasses } from "./breakpoints/exceptionClasses";
 import {
   flushSpecialBreakpoints,
   resetSpecialStatuses,
@@ -1230,7 +1231,7 @@ export async function startSession(
   pendingStarts++;
   try {
     forgetReachedWhenFinished();
-    await Promise.all([flushBreakpoints(), flushSpecialBreakpoints()]);
+    await Promise.all([flushBreakpoints(), flushSpecialBreakpoints(), flushExceptionClasses()]);
     options.preparation?.signal.throwIfAborted();
     const adapterStarted = performance.now();
     const pending = { name: launch.name, runConfig: options.runConfig, preparation: options.preparation?.id };

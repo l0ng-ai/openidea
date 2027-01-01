@@ -479,6 +479,56 @@ test("combined diff file actions stay visible beside a long name in a narrow pan
   await expect(page.getByRole("tab", { name: new RegExp(longName), selected: true })).toBeVisible();
 });
 
+test("combined diff paints the file header border over its sticky cover", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const inputPath = "/src/features/vcs/diffInput.ts";
+    const optionsPath = "/src/features/vcs/allInOneDiff.ts";
+    const { openDiff, withChain } = await import(inputPath);
+    const { setAllInOneDiff } = await import(optionsPath);
+    setAllInOneDiff(true);
+    const files = ["first.ts", "second.ts"].map((name) => ({
+      path: `/dev/acme-api/${name}`,
+      left: { type: "text" as const, text: "before\n".repeat(60), label: "HEAD" },
+      right: { type: "text" as const, text: "after\n".repeat(60), label: "Working tree" },
+    }));
+    await openDiff(withChain(files, 0));
+  });
+
+  const scroll = page.locator("[data-combined-scroll]");
+  const block = page.locator("[data-combined-block]").first();
+  const header = block.locator("[data-combined-header]");
+  const headerPixels = async () => {
+    const png = await header.screenshot({ scale: "css", animations: "disabled" });
+    return header.evaluate(async (_, data) => {
+      const image = new Image();
+      image.src = "data:image/png;base64," + data;
+      await image.decode();
+      const context = document.createElement("canvas").getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      const pixel = (x: number, y: number) => Array.from(context.getImageData(x, y, 1, 1).data);
+      return { top: pixel(30, 0), side: pixel(0, 20), corner: pixel(0, 0), inside: pixel(30, 3) };
+    }, png.toString("base64"));
+  };
+  await expect(block.getByRole("button", { name: "Collapse File" })).toBeVisible();
+  for (const offset of [0, 64]) {
+    await scroll.evaluate((element, y) => (element.scrollTop = y), offset);
+    await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBe(offset);
+    const edges = await headerPixels();
+    expect(edges.top).toEqual(edges.side);
+    expect(edges.top).not.toEqual(edges.corner);
+    expect(edges.top).not.toEqual(edges.inside);
+  }
+
+  await block.getByRole("button", { name: "Collapse File" }).click();
+  await expect(block).toHaveAttribute("data-collapsed", "true");
+  await scroll.evaluate((element) => (element.scrollTop = 0));
+  await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBe(0);
+  const edges = await headerPixels();
+  expect(edges.top).toEqual(edges.side);
+  expect(edges.top).not.toEqual(edges.corner);
+  expect(edges.top).not.toEqual(edges.inside);
+});
+
 test("maximizes a diff preview tab and restores its previous layout", async ({ workbench: page }) => {
   const toolbar = await openChain(page);
   const viewer = toolbar.locator("..");

@@ -72,11 +72,11 @@ agent_mcp_remove                             always             project_host bin
 agent_mcp_save                               always             project_host bindings async
 agent_mcp_save_json                          always             project_host bindings async
 agent_mcp_set_enabled                        always             project_host bindings async
-agent_mcp_sign_in_finish                     trusted            project_host bindings async
-agent_mcp_sign_in_start                      trusted            project_host bindings async
+agent_mcp_sign_in_finish                     outside_restricted project_host bindings async
+agent_mcp_sign_in_start                      outside_restricted project_host bindings async
 agent_mcp_sign_ins                           always             project_host bindings async
 agent_mcp_sign_out                           always             project_host bindings async
-agent_mcp_test                               trusted            project_host bindings async
+agent_mcp_test                               outside_restricted project_host bindings async
 agent_memory_create                          always             project_host bindings async
 agent_memory_delete                          always             project_host bindings async
 agent_memory_list                            always             project_host bindings async
@@ -1310,6 +1310,7 @@ vcs_shelves                                  always             project_host bin
 vcs_signing_config                           always             project_host bindings async
 vcs_ssh_signing_keys                         trusted            project_host bindings async
 vcs_stage                                    trusted            project_host bindings async
+vcs_stage_forced                             trusted            project_host bindings async
 vcs_stage_formatted_text                     trusted            project_host bindings async
 vcs_stage_hunks                              trusted            project_host bindings async
 vcs_stage_without_content                    trusted            project_host bindings async

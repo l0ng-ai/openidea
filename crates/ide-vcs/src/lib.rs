@@ -2111,6 +2111,11 @@ impl Repo {
         let _scope = self.execution_scope();
         write::stage(self, paths)
     }
+    /// Stages paths git would refuse as ignored; see [`write::stage_forced`].
+    pub fn stage_forced(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        let _scope = self.execution_scope();
+        write::stage_forced(self, paths)
+    }
     pub fn stage_without_content(&self, paths: &[PathBuf]) -> IdeResult<()> {
         let _scope = self.execution_scope();
         write::stage_without_content(self, paths)

@@ -15,6 +15,7 @@ use crate::env::Resolver;
 use crate::{EnvSearch, Environments, RunInput, budget, exec, parse};
 use ide_core::{CancellationToken, IdeResult};
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use std::rc::Rc;
 
 const PREFIX: &str = "$auth.";
@@ -57,7 +58,9 @@ pub fn plan(
     )?;
     let env_vars = envs.variables(input.env);
     let mentions = |text: &String| text.contains(PREFIX);
-    if !input.text.contains(PREFIX)
+    let has_template = raw.body.iter().any(|part| matches!(part, parse::BodyPart::Template(_)));
+    if !has_template
+        && !input.text.contains(PREFIX)
         && !env_vars.values().chain(globals.values()).chain(input.overrides.iter().map(|(_, v)| v)).any(mentions)
     {
         return Ok(Vec::new());
@@ -76,6 +79,16 @@ pub fn plan(
     let mut unresolved = BTreeSet::new();
     for text in exec::templates(raw) {
         resolver.substitute(text, &mut unresolved);
+    }
+    let base_dir = input.file.and_then(Path::parent).or(input.root);
+    for part in &raw.body {
+        let parse::BodyPart::Template(path) = part else { continue };
+        let path = resolver.substitute(path, &mut BTreeSet::new());
+        // `prepare_run` reports a file that can't be read.
+        let Ok(bytes) = budget.read(&exec::body_file_path(&path, base_dir)) else { continue };
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            resolver.substitute(text, &mut unresolved);
+        }
     }
     budget.check()?;
     let ids: BTreeSet<&str> = unresolved.iter().filter_map(|name| reference(name)).collect();

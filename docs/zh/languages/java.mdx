@@ -127,6 +127,12 @@ Maven 模块会编译到 Maven 自己的输出目录（`target/classes`、`targe
 
 在方法、构造函数、record 或泛型类型上方输入 `///` 后按回车，会生成 Markdown 文档注释（Java 23）：光标停在摘要行，下面按声明列出 `@param`、`@return` 和 `@throws`。可用 **Settings › Editor › General › Smart Keys** 中的 **Insert documentation comment stub** 关闭。在注释中按回车会以 `///` 续行。标签、`[链接]` 和 HTML 的高亮与 Javadoc 相同。
 
+## Groovy 字符串
+
+在 Groovy 文件、Gradle 脚本或 `Jenkinsfile` 中，将光标放在字符串内，按 `⌥⏎` / `Alt+Enter`，对 `'…'` 可选择**转换为 GString**，对 `"…"` 可选择**转换为 String**；`'''…'''` 与 `"""…"""` 之间的转换方式相同。文本保持不变：`'costs $5'` 变为 `"costs \$5"`。
+
+含有插值的字符串会变为拼接表达式：`"$group:app:${versions.app}"` 变为 `'' + group + ':app:' + versions.app`，周围代码需要时会加上括号。以下情况不提供转换：`${…}` 中含有闭包、多条语句、注释、`/正则表达式/` 或不带括号的调用；字符串用作方法名、成员名、Gradle `task` 的名称或 `plugins { }` 中的插件版本；字符串是不带括号的参数且后面还有代码，例如 `println "$a".trim()`。`/…/` 和 `$/…/$` 字符串不会转换，用 `\u0024` 等转义表示美元符号、引号或反斜杠的字符串也不会转换；`$/…/$` 字符串之后的内容以及超过 200,000 个字符的文件也不会转换。
+
 ## 检查
 
 ### 'break' 语句上多余的标签

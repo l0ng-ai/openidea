@@ -43,6 +43,7 @@ vi.mock("@/platform/ipc", async (original) => {
         return file ? ok(file) : { status: "error", error: { kind: "notFound", message: "no file" } };
       }),
       docClose: vi.fn(async () => ok(null)),
+      fsReadTexts: vi.fn(async (paths: string[]) => ok(paths.map((path) => disk.files.get(path)?.text ?? null))),
       applyWorkspaceEdit: vi.fn(async () => ok(null)),
     },
   };
@@ -57,12 +58,12 @@ const { MoveRequestsDialog } = await import("./MoveRequestsDialog");
 
 let view: EditorView;
 
-async function open(caret: string, selectTo?: string) {
+async function open(caret: string, selectTo?: string, source = SOURCE) {
   const ctx = { doc: 1, path: "/p/a.http", language: "http", uiMode: null, readOnly: false };
   view = new EditorView({
     state: EditorState.create({
-      doc: SOURCE,
-      selection: { anchor: SOURCE.indexOf(caret), head: SOURCE.indexOf(selectTo ?? caret) },
+      doc: source,
+      selection: { anchor: source.indexOf(caret), head: source.indexOf(selectTo ?? caret) },
       extensions: [lspDoc.of(ctx)],
     }),
   });
@@ -117,6 +118,19 @@ it("checks the request at the caret and moves it to a new file", async () => {
       ],
     },
   ]);
+});
+
+it("adds the variables read by the body files, and moves when one can't be read", async () => {
+  disk.files.set("/p/body.json", { id: 3, text: '{"host": "{{host}}"}' });
+  await open("/2", undefined, `${SOURCE}\n<@ ./body.json\n<@ ./gone.json\n`);
+  type("new.http");
+  fireEvent.click(refactor());
+  await waitFor(() => expect(applied()).toHaveLength(1));
+  expect(commands.fsReadTexts).toHaveBeenCalledWith(["/p/body.json", "/p/gone.json"]);
+  expect(applied()[0]!.files[1]).toMatchObject({
+    path: "/p/new.http",
+    edits: [{ new_text: "@host = a\n\n### two\nGET /2\n\n<@ ./body.json\n<@ ./gone.json\n" }],
+  });
 });
 
 it("does not check the request after whole selected lines", async () => {

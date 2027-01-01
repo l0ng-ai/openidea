@@ -19,10 +19,11 @@ import {
   indentService,
   language as languageFacet,
   syntaxTree,
+  languageDataProp,
   type StreamParser,
   type TreeIndentContext,
 } from "@codemirror/language";
-import { NodeProp, type SyntaxNode } from "@lezer/common";
+import { IterMode, NodeProp, type SyntaxNode } from "@lezer/common";
 import { styleTags, tags as t } from "@lezer/highlight";
 import { languages as languageData } from "@codemirror/language-data";
 import type { DocBackend, LanguageInfo } from "../backend";
@@ -46,6 +47,7 @@ import { docCommentTags } from "./docCommentTags";
 import { SCRIPT_RANGE_LANGUAGES, inScriptRange, scriptRangesField } from "./scriptRanges";
 import { COMMENT_HOSTS, withCommentInjections } from "./commentHosts";
 import { kotlinLanguageComments } from "./kotlinLanguageComments";
+import { frontMatterEnd } from "./markdownFrontMatter";
 import type { FencedCodeMode } from "./markdown";
 import { sqlEditorLanguage } from "../../sqlEditorLanguage";
 
@@ -1244,6 +1246,46 @@ const FLAT_BLOCK_COMMENT_LANGS = new Set([
   "vue",
 ]);
 
+interface CommentTokens {
+  line?: string;
+  block?: { open: string; close: string };
+}
+
+const FRONT_MATTER = [{ commentTokens: { line: "#" } }];
+
+/**
+ * The comments of MDX in place of those of its mode, Markdown, whose `<!-- -->` is a syntax error in MDX. Fenced
+ * code keeps the comments of its language, and front matter is YAML.
+ */
+function mdxComments(tokens: CommentTokens): Extension {
+  const own = [{ commentTokens: tokens, flatBlockComments: true }];
+  const openOf = (state: EditorState, data: Language["data"]) =>
+    state.facet(data).find((d) => d.commentTokens)?.commentTokens.block?.open;
+  return Prec.high(
+    EditorState.languageData.of((state, pos, side) => {
+      if (pos <= frontMatterEnd(state)) return FRONT_MATTER;
+      const mode = state.facet(languageFacet);
+      if (!mode) return own;
+      // The innermost embedded language at `pos`, as CodeMirror finds it for the mode's own data.
+      let data = mode.data;
+      let fence = false;
+      let inFence = false;
+      for (
+        let node: SyntaxNode | null = syntaxTree(state).topNode;
+        node;
+        node = node.enter(pos, side, IterMode.ExcludeBuffers | IterMode.EnterBracketed)
+      ) {
+        if (node.name === "FencedCode") fence = true;
+        if (!node.type.isTop) continue;
+        data = node.type.prop(languageDataProp) ?? data;
+        inFence = fence;
+      }
+      // HTML in the page has the same comments as Markdown; a `<script>` in it has others.
+      return !inFence && openOf(state, data) === openOf(state, mode.data) ? own : [];
+    }),
+  );
+}
+
 /** Comment tokens and fallback indentation from the backend definition, below the mode's own data. */
 export function commentTokens(info: LanguageInfo | undefined, language = info?.id, path?: string): Extension {
   const lang = language ?? info?.id;
@@ -1253,11 +1295,13 @@ export function commentTokens(info: LanguageInfo | undefined, language = info?.i
   const needsIndent = !!lang && !NO_INDENT_LANGS.has(lang);
   if (!hasComments && !needsIndent) return [];
   const data: Record<string, unknown> = {};
+  const out: Extension[] = [];
   if (hasComments) {
-    const tokens: { line?: string; block?: { open: string; close: string } } = {};
+    const tokens: CommentTokens = {};
     if (info!.lineComment) tokens.line = info!.lineComment;
     if (info!.blockComment) tokens.block = { open: info!.blockComment[0], close: info!.blockComment[1] };
     data.commentTokens = tokens;
+    if (lang === "mdx") out.push(mdxComments(tokens));
     if (lang && FLAT_BLOCK_COMMENT_LANGS.has(lang)) data.flatBlockComments = true;
   }
   if (needsIndent && !findLanguageDescription(info?.uiMode ?? null, path ?? "")) {
@@ -1265,7 +1309,7 @@ export function commentTokens(info: LanguageInfo | undefined, language = info?.i
     data.indentFromFallback = true;
   }
   if (needsIndent) data.indentOnInput = /^\s*[}\])]$/;
-  const out: Extension[] = [Prec.lowest(EditorState.languageData.of(scriptAwareData(lang, info, data)))];
+  out.push(Prec.lowest(EditorState.languageData.of(scriptAwareData(lang, info, data))));
   if (hasComments && lang && SCRIPT_RANGE_LANGUAGES.has(lang)) out.push(scriptRangesField);
   if (needsIndent) out.push(Prec.lowest(fallbackIndent(lang)));
   return out;

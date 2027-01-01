@@ -32,7 +32,7 @@ export function useMcpSignIns(
   servers: readonly McpServer[],
   /** A connection test can find that a sign-in is over. */
   probes: Record<string, McpProbeResult>,
-  onSignedIn: (server: McpServer) => void,
+  { onSignedIn, onSignedOut }: Record<"onSignedIn" | "onSignedOut", (server: McpServer) => void>,
 ) {
   /** `null` until the host answered; one of an older version never does. */
   const [signIns, setSignIns] = useState<readonly McpSignIn[] | null>(null);
@@ -76,12 +76,13 @@ export function useMcpSignIns(
       if (!backend.signOut) return;
       try {
         setSignIns(await backend.signOut(server.id));
+        onSignedOut(server);
       } catch (e: unknown) {
         const error = e instanceof Error ? e.message : String(e);
         setAttempts((all) => ({ ...all, [server.id]: { error } }));
       }
     },
-    [backend],
+    [backend, onSignedOut],
   );
 
   return { signIns, attempts, signIn, signOut };

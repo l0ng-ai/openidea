@@ -1,7 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TextEdit } from "@/bindings";
 import type { HttpRequestBlock } from "@/platform/ipc";
-import { destinationPath, movableRequests, moveProblem, planMove, rebasePath, shownPath } from "./moveRequests";
+import {
+  destinationPath,
+  movableRequests,
+  moveProblem,
+  planMove,
+  rebasePath,
+  shownPath,
+  templateFiles,
+} from "./moveRequests";
 
 let project: unknown = { root: "/p" };
 vi.mock("@/platform/project", async (original) => {
@@ -58,12 +66,18 @@ function apply(text: string, edits: readonly TextEdit[]): string {
   return text;
 }
 
-function move(source: string, labels: string[], target = "", paths = ["/p/api/a.http", "/p/api/b.http"]) {
+function move(
+  source: string,
+  labels: string[],
+  target = "",
+  paths = ["/p/api/a.http", "/p/api/b.http"],
+  templates: string[] = [],
+) {
   const file = (path: string, text: string) => ({ path, text, parsed: parse(text) });
   const all = movableRequests(source.split("\n"), parse(source));
   const picked = all.filter((r) => labels.includes(r.written));
   expect(picked).toHaveLength(labels.length);
-  const plan = planMove(file(paths[0]!, source), picked, file(paths[1]!, target));
+  const plan = planMove(file(paths[0]!, source), picked, file(paths[1]!, target), templates);
   return {
     source: apply(source, plan.edits.source),
     target: apply(target, plan.edits.target),
@@ -150,6 +164,24 @@ describe("move HTTP requests", () => {
     expect(moved.target).toMatch(/^@host = b\n@id = 1\n@same = s\n/);
   });
 
+  it("adds the variables that a file with substituted variables reads", () => {
+    const source = "@id = {{base}}1\n@base = 7\n@other = 1\n\n### one\nPOST /1\n\n<@ ./a.json\n";
+    expect(move(source, ["one"], "", undefined, ['{"id": "{{id}}"}']).target).toMatch(
+      /^@id = \{\{base\}\}1\n@base = 7\n\n###/,
+    );
+    expect(move(source, ["one"], "@id = 2\n", undefined, ["{{id}}"]).problems).toEqual([
+      "@id has another value in b.http: the moved requests will use that one",
+    ]);
+  });
+
+  it("finds the files with substituted variables, of the moved requests only", () => {
+    const source =
+      "### one\nPOST /1\n\n<@ ./a.json\n<@ ../b c.json\n<@ /abs.json\n<@ ./a.json\n<@ {{dir}}/x.json\n< ./raw.json\n> {%\n<@ ./script\n%}\n\n### two\nPOST /2\n\n<@ ./two.json\n";
+    const lines = source.split("\n");
+    const one = movableRequests(lines, parse(source)).filter((r) => r.written === "one");
+    expect(templateFiles("/p/api/a.http", lines, one)).toEqual(["/p/api/a.json", "/p/b c.json", "/abs.json"]);
+  });
+
   it("asks about run lines that lose their request", () => {
     const source = "### login\nGET /login\n\n### flow\nrun #login (@a=1)\nrun #list\n\n### list\nGET /list\n";
     expect(move(source, ["login"]).problems).toEqual([
@@ -193,9 +225,9 @@ describe("move HTTP requests", () => {
 
   it("rewrites relative paths for another folder, outside scripts only", () => {
     const source =
-      "### one\n< ./pre.js\nrun ../flows/x.http (@a=1)\nPOST /1\n\n< ./body one.json\n< /abs.json\n< {{file}}\n> {%\n< ./text\n%}\n> check.js\n>>! ../out.json\n<> 2026.json\n";
+      "### one\n< ./pre.js\nrun ../flows/x.http (@a=1)\nPOST /1\n\n< ./body one.json\n<@ ./template.json\n< /abs.json\n< {{file}}\n> {%\n< ./text\n%}\n> check.js\n>>! ../out.json\n<> 2026.json\n";
     expect(move(source, ["one"], "", ["/p/api/a.http", "/p/tests/http/b.http"]).target).toBe(
-      "### one\n< ../../api/pre.js\nrun ../../flows/x.http (@a=1)\nPOST /1\n\n< ../../api/body one.json\n< /abs.json\n< {{file}}\n> {%\n< ./text\n%}\n> ../../api/check.js\n>>! ../../out.json\n<> 2026.json\n",
+      "### one\n< ../../api/pre.js\nrun ../../flows/x.http (@a=1)\nPOST /1\n\n< ../../api/body one.json\n<@ ../../api/template.json\n< /abs.json\n< {{file}}\n> {%\n< ./text\n%}\n> ../../api/check.js\n>>! ../../out.json\n<> 2026.json\n",
     );
     expect(move(source, ["one"]).target).toBe(source);
   });
