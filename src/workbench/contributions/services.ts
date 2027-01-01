@@ -540,6 +540,10 @@ export interface EndpointEntry {
   framework?: string;
   handler?: string;
   pluginId?: string;
+  /** A matching pattern when the displayed URL loses routing information such as a catch-all. */
+  matchUrl?: string;
+  /** UTF-16 length of the declaration at line/col when it isn't the handler name. */
+  declarationLength?: number;
   /** Class-level and method-level mapping joined; `{var}` kept. */
   url: string;
   controller: string;
