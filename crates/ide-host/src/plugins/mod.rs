@@ -5002,6 +5002,9 @@ fn check_setting_grants(pkg: &Package) -> Result<(), String> {
                         "capability `{cap}` needs a `string` or `array` setting {key:?} in the plugin's own settings schema"
                     ));
                 };
+                if schema.kind == "array" {
+                    pkg.manifest.needs_api(&format!("`{cap}` of an array setting"), ui_points::SETTING_FORMAT_API)?;
+                }
                 api::net_setting_source(schema).map_err(|e| format!("capability `{cap}` {e}"))?;
             }
             _ => {}

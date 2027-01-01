@@ -59,7 +59,7 @@ export interface SettingSchema {
   step?: number | null;
   /** API 1.21: shown only while the page's setting `key` equals `equals` or one of `in`. */
   when?: { key: string; equals?: unknown; in?: unknown[] } | null;
-  /** `"uri"` marks a string column as a `net:setting:` host source. */
+  /** API 1.28: `"uri"` marks a string column as a `net:setting:` host source. */
   format?: string | null;
 }
 

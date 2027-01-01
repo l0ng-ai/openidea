@@ -8239,7 +8239,8 @@ fn net_setting_package(dir: &Path, name: &str, key: &str, settings: &str) -> Pat
     std::fs::write(
         &manifest,
         text.replace("net:setting:server", &format!("net:setting:{key}"))
-            .replace("net.http:setting:server", &format!("net.http:setting:{key}")),
+            .replace("net.http:setting:server", &format!("net.http:setting:{key}"))
+            .replace("^1.18", "^1.28"),
     )
     .unwrap();
     std::fs::write(pkg.join("settings.json"), settings).unwrap();
@@ -8615,6 +8616,24 @@ fn net_setting_reads_hosts_from_a_string_array() {
         f.host.approve_net_setting("netsetting", "servers", false, host).unwrap();
     }
     assert_eq!(approved_setting_hosts(&f, "netsetting"), ["a.example", "b.example"]);
+}
+
+/// Older IDEs refuse an array source, so a plugin that uses one says which API it needs.
+#[test]
+fn a_setting_grant_from_an_array_needs_api_1_28() {
+    let f = fixture(Limits::default());
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = net_setting_package(
+        dir.path(),
+        "net-setting-old",
+        "servers",
+        r#"{"properties":{"servers":{"type":"array","title":"Servers","default":[],"items":{"type":"string"}}}}"#,
+    );
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap().replace("^1.28", "^1.27");
+    std::fs::write(&manifest, text).unwrap();
+    let err = f.host.install_from_dir(&pkg, &Consent::all()).unwrap_err();
+    assert!(err.message.contains("1.28"), "{err:?}");
 }
 
 /// Object tables take hosts only from `"format": "uri"` columns; username and

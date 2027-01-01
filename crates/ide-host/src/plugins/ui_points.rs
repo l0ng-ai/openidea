@@ -765,13 +765,15 @@ pub struct SettingSchema {
     /// API 1.21: shown only while another setting of the page has one of some values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<SettingWhen>,
-    /// `"uri"` marks a string column as a `net:setting:` host source.
+    /// API 1.28: `"uri"` marks a string column as a `net:setting:` host source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
 }
 
 /// The plugin API minor that adds `presentation`, `enumOptions`, `when` and number bounds.
 const SETTING_CONTROLS_API: u64 = 21;
+/// The plugin API minor that adds `format`, and array settings as the source of a `net:setting:` grant.
+pub(super) const SETTING_FORMAT_API: u64 = 28;
 const RADIO: &str = "radio";
 const SEGMENTED: &str = "segmented";
 const SLIDER: &str = "slider";
@@ -1001,7 +1003,10 @@ fn setting_at(
     };
     let format = match o.get("format") {
         None => None,
-        Some(Value::String(f)) if f == "uri" && kind == "string" => Some(f.clone()),
+        Some(Value::String(f)) if f == "uri" && kind == "string" => {
+            needs(&format!("setting {key:?}: `format`"), SETTING_FORMAT_API)?;
+            Some(f.clone())
+        }
         Some(Value::String(_)) if kind != "string" => {
             return Err(format!("setting {key:?}: `format` is for a string setting"));
         }
