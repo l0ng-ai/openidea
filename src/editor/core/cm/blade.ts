@@ -8,7 +8,8 @@
  */
 import { LanguageSupport, StreamLanguage, StringStream, type StreamParser } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
-import { bladeBlocks } from "./bladeBlocks";
+import { EditorState } from "@codemirror/state";
+import { CompletionContext, type CompletionSource } from "@codemirror/autocomplete";
 
 /**
  * The directives of Laravel's Blade compiler, in lower case: it finds them by PHP method name, so `@endIf` and
@@ -257,7 +258,44 @@ export function bladeParser<H>(html: StreamParser<H>): StreamParser<State<H>> {
   };
 }
 
+// Reuse the highlighter to blank out server-side code without shifting offsets.
+const projection = bladeParser({
+  startState: () => null,
+  token(stream) {
+    stream.skipToEnd();
+    return "markup";
+  },
+});
+
+export function bladeMarkup(before: string): string | null {
+  if (before.length > 200_000) return null;
+  const state = projection.startState!(2);
+  const lines = before.split("\n").map((line) => {
+    const stream = new StringStream(line, 4, 2);
+    let result = "";
+    while (!stream.eol()) {
+      stream.start = stream.pos;
+      const style = projection.token(stream, state);
+      result += style === "markup" ? stream.current() : " ".repeat(stream.pos - stream.start);
+    }
+    return result;
+  });
+  if (state.mode !== "html" && state.mode !== "verbatim") return null;
+  const markup = lines.join("\n");
+  if (/\bon\w+\s*=\s*(?:"[^"]*|\x27[^\x27]*)$/i.test(markup)) return null;
+  return markup;
+}
+
 export async function blade(): Promise<LanguageSupport> {
   const { html } = await import("@codemirror/legacy-modes/mode/xml");
-  return new LanguageSupport(StreamLanguage.define(bladeParser(html)), bladeBlocks);
+  const { htmlLanguage, htmlCompletionSource } = await import("@codemirror/lang-html");
+  const { bladeBlocks } = await import("./bladeBlocks");
+  const language = StreamLanguage.define(bladeParser(html));
+  const autocomplete: CompletionSource = ({ state, pos, explicit }) => {
+    const doc = bladeMarkup(state.sliceDoc(0, pos));
+    if (doc === null) return null;
+    const projected = EditorState.create({ doc, extensions: [htmlLanguage] });
+    return htmlCompletionSource(new CompletionContext(projected, pos, explicit));
+  };
+  return new LanguageSupport(language, [bladeBlocks, language.data.of({ autocomplete })]);
 }

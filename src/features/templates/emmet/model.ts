@@ -5,6 +5,7 @@
  * editor glue lives in `./editor`.
  */
 import type { UserConfig } from "emmet";
+import { bladeMarkup } from "@/editor/core/cm/blade";
 import { razorContextAt } from "@/editor/core/cm/razor/scan";
 import { escapeSnippetText } from "@/editor/core/cm/snippetBraces";
 import { scanExpressions } from "@/editor/core/cm/svelte/scan";
@@ -31,7 +32,7 @@ export interface EmmetSyntax {
 }
 
 /** Languages with markup expansion; `<style>` / `<script>` regions are handled. */
-const MARKUP_LANGUAGES = new Set(["html", "vue", "svelte", "django-html", "jinja-html", "gohtml", "razor"]);
+const MARKUP_LANGUAGES = new Set(["html", "blade", "vue", "svelte", "django-html", "jinja-html", "gohtml", "razor"]);
 const STYLESHEET_LANGUAGES: Record<string, string> = { css: "css", scss: "scss", less: "less", sass: "sass" };
 /** Languages with JSX expansion (`.card` → `<div className="card">`); the context comes from the syntax tree. */
 export const JSX_LANGUAGES = new Set(["typescriptreact", "javascriptreact"]);
@@ -70,6 +71,10 @@ function stylesheetContext(before: string): boolean {
 
 /** The Emmet syntax at the end of `before` (text up to the caret) in a `language` file, or null for none. */
 export function syntaxAt(language: string, before: string): EmmetSyntax | null {
+  if (language === "blade") {
+    const markup = bladeMarkup(before);
+    return markup === null ? null : syntaxAt("html", markup);
+  }
   const text = before.length > CONTEXT_LIMIT ? before.slice(-CONTEXT_LIMIT) : before;
   const css = STYLESHEET_LANGUAGES[language];
   if (css) return stylesheetContext(text) ? { type: "stylesheet", syntax: css } : null;
