@@ -492,6 +492,7 @@ async fn intellij_java_formatter_preserves_manual_breaks_and_wraps_long_lines() 
                 on_save: false,
                 tool: None,
                 lsp_only: false,
+                indent_chosen: false,
             },
         )
         .await;
@@ -551,6 +552,7 @@ async fn java_formatter_follows_a_changed_hard_wrap_without_restart() {
                     on_save: false,
                     tool: None,
                     lsp_only: false,
+                    indent_chosen: false,
                 };
                 let edits = mgr.format(doc, None, options).await.ok()?;
                 let mut document = ide_text::Document::new(&source);
@@ -720,8 +722,14 @@ async fn ruff_next_to_basedpyright_end_to_end() {
     .await;
     assert!(codes.iter().any(|c| c == "F401") && codes.iter().any(|c| c == "I001"), "{codes:?}");
 
-    let options =
-        ide_lsp::types::FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None, lsp_only: false };
+    let options = ide_lsp::types::FormatOptions {
+        tab_size: 4,
+        insert_spaces: true,
+        on_save: false,
+        tool: None,
+        lsp_only: false,
+        indent_chosen: false,
+    };
     let edits = mgr.format(doc, None, options).await.unwrap();
     assert!(!edits.is_empty() && edits.iter().all(|e| e.range.start.line == 3), "{edits:?}");
 

@@ -6057,7 +6057,14 @@ async fn formatting_a_snapshot_never_changes_an_open_document() {
         "textDocument/formatting",
         json!([{ "range": { "start": { "line": 0, "character": 4 }, "end": { "line": 0, "character": 5 } }, "newText": "X" }]),
     );
-    let options = FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false };
+    let options = FormatOptions {
+        tab_size: 2,
+        insert_spaces: true,
+        on_save: false,
+        tool: None,
+        lsp_only: false,
+        indent_chosen: false,
+    };
     let edits = h.mgr.format_text(&path, &LanguageId("mock".into()), "🙂b\n", options).await.unwrap();
     assert_eq!(edits, vec![ide_core::TextEdit { range: rng(0, 2, 0, 3), new_text: "X".into() }]);
 
@@ -6718,7 +6725,14 @@ async fn navigation_rename_format_and_decorations() {
         .format(
             doc,
             None,
-            FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false },
+            FormatOptions {
+                tab_size: 2,
+                insert_spaces: true,
+                on_save: false,
+                tool: None,
+                lsp_only: false,
+                indent_chosen: false,
+            },
         )
         .await
         .unwrap();
@@ -6729,7 +6743,14 @@ async fn navigation_rename_format_and_decorations() {
             .format(
                 doc,
                 Some(rng(0, 0, 1, 0)),
-                FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false }
+                FormatOptions {
+                    tab_size: 2,
+                    insert_spaces: true,
+                    on_save: false,
+                    tool: None,
+                    lsp_only: false,
+                    indent_chosen: false
+                }
             )
             .await
             .is_err()
@@ -7358,7 +7379,14 @@ async fn features_limit_what_a_server_is_used_for() {
         .format(
             doc,
             None,
-            FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false },
+            FormatOptions {
+                tab_size: 2,
+                insert_spaces: true,
+                on_save: false,
+                tool: None,
+                lsp_only: false,
+                indent_chosen: false,
+            },
         )
         .await
         .unwrap();
@@ -11433,7 +11461,14 @@ async fn a_formatting_answer_past_the_u32_range_is_kept() {
         "textDocument/formatting",
         json!([{ "range": { "start": { "line": 0, "character": 0 }, "end": end }, "newText": "if true; then\n  echo hi\nfi\n" }]),
     );
-    let options = FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false };
+    let options = FormatOptions {
+        tab_size: 2,
+        insert_spaces: true,
+        on_save: false,
+        tool: None,
+        lsp_only: false,
+        indent_chosen: false,
+    };
     let edits = h.mgr.format(doc, None, options).await.unwrap();
     // Applying it clamps the end to the document's.
     assert_eq!(edits.len(), 1);
@@ -14273,7 +14308,14 @@ async fn razor_snapshot_formatting_follows_the_selectors_for_the_snapshot_sent()
     let registrations = json!({ "registrations": [{ "id": "1", "method": "textDocument/formatting",
         "registerOptions": { "documentSelector": [{ "pattern": "**/Index.cshtml" }] } }] });
     s.peer().request::<_, Value>("client/registerCapability", registrations, None).await.unwrap();
-    let options = || FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None, lsp_only: false };
+    let options = || FormatOptions {
+        tab_size: 4,
+        insert_spaces: true,
+        on_save: false,
+        tool: None,
+        lsp_only: false,
+        indent_chosen: false,
+    };
     s.respond("textDocument/formatting", json!([]));
     // The document itself is selected; a snapshot of it (`.openidea-format-…-Index.cshtml`) isn't.
     h.mgr.format(doc, None, options()).await.unwrap();
@@ -14332,7 +14374,14 @@ async fn razor_registrations_apply_to_razor_documents_and_not_to_csharp_ones_on_
         assert_eq!(s.requested("codeAction/resolve").len(), actions + usize::from(resolves));
     }
 
-    let options = || FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None, lsp_only: false };
+    let options = || FormatOptions {
+        tab_size: 4,
+        insert_spaces: true,
+        on_save: false,
+        tool: None,
+        lsp_only: false,
+        indent_chosen: false,
+    };
     let razor_language = LanguageId::new("razor");
     assert!(h.mgr.can_format_text(&razor_path, &razor_language).await);
     assert!(!h.mgr.can_format_text(&cs_path, &csharp_language).await);
@@ -17504,7 +17553,14 @@ async fn lsp_only_range_format_uses_ready_server_and_does_not_wait_for_startup()
     let (doc, _) = h.open("a.mk", "if (ok) {\ndoIt();\n}\n");
     eventually(|| gate.entered()).await;
 
-    let options = FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None, lsp_only: true };
+    let options = FormatOptions {
+        tab_size: 4,
+        insert_spaces: true,
+        on_save: false,
+        tool: None,
+        lsp_only: true,
+        indent_chosen: false,
+    };
     let range = Some(rng(0, 0, 2, 1));
 
     // While the server is still starting, lsp_only returns immediately rather than waiting START_WAIT.

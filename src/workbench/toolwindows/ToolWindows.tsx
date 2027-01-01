@@ -15,6 +15,7 @@ import {
 import clsx from "clsx";
 import { create } from "zustand";
 import { toolWindowApplies, useToolWindowAvailability } from "./availability";
+import { executeActionFrom } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
@@ -54,12 +55,11 @@ import {
   removeFromStripe,
   setToolWindowSize,
   setToolWindowSplit,
-  showToolWindow,
   SLOTS,
   slotAnchor,
   slotOf,
+  TOGGLE_TOOL_WINDOW,
   toggleMaximizeToolWindow,
-  toggleToolWindow,
   useToolWindowLayout,
   viewModeOf,
   type SlotRecord,
@@ -442,7 +442,7 @@ function StripeButton({
       onPointerEnter={() => preloadLazy(tw.component)}
       onPointerDown={(e) => startStripeDrag(e, tw.id)}
       onClick={() => {
-        if (!dragEnded) toggleToolWindow(tw.id);
+        if (!dragEnded) void executeActionFrom("toolbar", `toolwindow.${tw.id}`, TOGGLE_TOOL_WINDOW);
       }}
       onKeyDown={(e) => {
         if (!openInEnabled() || !(e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) return;
@@ -481,12 +481,11 @@ function StripeMore({ side, windows }: { side: StripeSide; windows: ToolWindowCo
       [...windows]
         .sort((a, b) => a.title.localeCompare(b.title))
         .map((w) => ({
-          id: w.id,
+          kind: "action",
+          action: `toolwindow.${w.id}`,
           label: w.title,
           verbatim: w.verbatim,
           icon: w.icon,
-          shortcut: shortcutLabel(`toolwindow.${w.id}`),
-          run: () => showToolWindow(w.id, true),
         })),
     [windows],
   );

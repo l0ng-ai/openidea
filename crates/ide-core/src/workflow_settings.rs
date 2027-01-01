@@ -490,6 +490,12 @@ pub struct DatabaseSettings {
     pub table_color_mapping_scope: TableColorMappingScope,
     /// Table Color Mapping also shades the cells of boolean columns (IDEA's Color Boolean Columns).
     pub color_boolean_columns: bool,
+    /// SQL INSERT and UPDATE exports leave out the columns the database computes from an expression
+    /// (IDEA's Skip Computed Columns).
+    pub skip_computed_columns: bool,
+    /// They also leave out the columns the database fills when no value is given, such as an identity
+    /// (IDEA's Skip Generated Columns).
+    pub skip_generated_columns: bool,
     /// A console's result sets show under the statements that produced them, in the editor,
     /// instead of in the output window's result tabs.
     pub in_editor_results: bool,
@@ -510,6 +516,8 @@ impl Default for DatabaseSettings {
             table_color_mapping: TableColorMapping::default(),
             table_color_mapping_scope: TableColorMappingScope::default(),
             color_boolean_columns: true,
+            skip_computed_columns: true,
+            skip_generated_columns: false,
             in_editor_results: false,
             output_destination: DatabaseOutputDestination::default(),
             resolution_scopes: Vec::new(),

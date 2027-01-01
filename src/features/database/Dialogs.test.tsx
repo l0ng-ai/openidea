@@ -8,6 +8,13 @@ const backend = vi.hoisted(() => ({
   sshSecret: vi.fn(),
   sources: vi.fn(),
   connected: vi.fn(),
+  applyEdits: vi.fn(),
+  fileText: vi.fn(),
+}));
+vi.mock("@/platform/dialog", () => ({ open: async () => "/tmp/orders.csv" }));
+vi.mock("@/platform/desktopFiles", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/platform/desktopFiles")>()),
+  readDesktopText: backend.fileText,
 }));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/platform/ipc")>();
@@ -20,11 +27,12 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       dbSetSshSecret: backend.sshSecret,
       dbSources: backend.sources,
       dbConnected: backend.connected,
+      dbApplyEdits: backend.applyEdits,
     },
   };
 });
 import { DatabaseDialogs } from "./Dialogs";
-import { useDatabase } from "./store";
+import { detailsKey, useDatabase } from "./store";
 
 const ok = <T,>(data: T) => ({ status: "ok" as const, data });
 const mysql: DataSource = { id: "my", name: "MySQL", driver: "mysql", user: "manage" };
@@ -88,4 +96,56 @@ describe("connect-time secret prompts", () => {
     expect(backend.save).toHaveBeenCalledWith([{ ...tunnelled, ssh: { ...tunnelled.ssh, saveSecret: true } }]);
     expect(backend.sshSecret).toHaveBeenCalledWith("my", "ssh-secret", true);
   });
+});
+
+it.each([
+  ["with a header", "id,price,doubled,note\n3,8,16,new", false],
+  ["without a header", "3,8,new", true],
+])("imports a file %s into every column but the computed one", async (_name, text, headerless) => {
+  const column = { dataType: "INT", nullable: true, default: null, primaryKey: false };
+  backend.fileText.mockResolvedValue(text);
+  backend.applyEdits.mockResolvedValue(ok(1));
+  useDatabase.setState({
+    sources: [{ id: "shop", driver: "sqlite" }],
+    details: {
+      [detailsKey("shop", "main", "orders")]: {
+        status: "ok",
+        value: {
+          columns: [
+            { ...column, name: "id", primaryKey: true },
+            { ...column, name: "price" },
+            { ...column, name: "doubled", generation: "computed" },
+            { ...column, name: "note" },
+          ],
+          indexes: [],
+          foreignKeys: [],
+          triggers: [],
+        },
+      },
+    },
+    dialog: { kind: "import", id: "shop", schema: "main", table: "orders" },
+  });
+  render(<DatabaseDialogs />);
+  fireEvent.click(await screen.findByRole("button", { name: "Choose File…" }));
+  if (headerless) fireEvent.click(screen.getByRole("checkbox", { name: /First row is header/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Import 1 Rows" }));
+  await waitFor(() =>
+    expect(backend.applyEdits.mock.calls).toEqual([
+      [
+        "shop",
+        "main",
+        "orders",
+        [
+          {
+            kind: "insert",
+            values: [
+              { column: "id", value: "3" },
+              { column: "price", value: "8" },
+              { column: "note", value: "new" },
+            ],
+          },
+        ],
+      ],
+    ]),
+  );
 });

@@ -390,6 +390,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           primaryKey: !!pk?.includes(c.name),
           nullable: d?.nullable,
           default: d?.default ?? null,
+          generation: d?.generation,
         };
       }),
     [columns, pk, detailsValue, sources, eq],
@@ -450,11 +451,14 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     }
   };
 
+  /** Whether an edit can write this column: one of the table, and not one the database computes. */
+  const writable = (col: number) => !!sources[col] && gridColumns[col]!.generation !== "computed";
+
   const editRows = (left: number, rows: GridEditRow[]) => {
     if (!editable || busy || !r) return;
     const columnName = (displayCol: number) => {
       const col = order?.[displayCol] ?? displayCol;
-      return sources[col] ? resultNames[col]! : null;
+      return writable(col) ? resultNames[col]! : null;
     };
     setEdits((e) =>
       stageGridEdits(e, loaded, left, rows, columnName, (row, col) => cellOf(r, row, order?.[col] ?? col)),
@@ -484,7 +488,9 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   // Duplicate Row selects the first copy, scrolling to it: the copies go to the end of the page.
   const [revealCell, setRevealCell] = useState<{ row: number; col: number } | null>(null);
   const duplicateSelected = async (rows: number[]) => {
-    const copy = resultNames.flatMap((name, index) => (sources[index] && !pk?.includes(name) ? [{ name, index }] : []));
+    const copy = resultNames.flatMap((name, index) =>
+      writable(index) && !pk?.includes(name) ? [{ name, index }] : [],
+    );
     if (!rows.length || !r) return;
     // The page carries only the start of a long value, and a copy of that would be submitted.
     const cut = rows.flatMap((row) =>
@@ -586,7 +592,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
       }
     }
     return {
-      columns: displayColumns.map((c) => ({ name: c.name, type: c.type, primaryKey: c.primaryKey })),
+      columns: displayColumns.map(({ name, type, primaryKey, generation }) => ({ name, type, primaryKey, generation })),
       rows: order ? rowsOf(r).map((row) => order.map((i) => row[i]!)) : rowsOf(r),
       driver,
       rowNumber: (row) => firstRowNumber + row,

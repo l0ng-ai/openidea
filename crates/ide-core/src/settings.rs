@@ -3448,6 +3448,20 @@ mod tests {
     }
 
     #[test]
+    fn skipped_columns_have_ideas_defaults_in_older_settings_and_round_trip() {
+        let old: Settings = serde_json::from_str(r#"{"database":{"inEditorResults":true}}"#).unwrap();
+        let old = serde_json::to_value(&old).unwrap();
+        assert_eq!(old["database"]["skipComputedColumns"], true);
+        assert_eq!(old["database"]["skipGeneratedColumns"], false);
+
+        let set: Settings =
+            serde_json::from_str(r#"{"database":{"skipComputedColumns":false,"skipGeneratedColumns":true}}"#).unwrap();
+        let set = serde_json::to_value(&set).unwrap();
+        assert_eq!(set["database"]["skipComputedColumns"], false);
+        assert_eq!(set["database"]["skipGeneratedColumns"], true);
+    }
+
+    #[test]
     fn database_output_destination_defaults_and_round_trips() {
         let old: Settings = serde_json::from_str(r#"{"database":{"inEditorResults":true}}"#).unwrap();
         assert_eq!(old.database.output_destination, DatabaseOutputDestination::DatabaseOutput);

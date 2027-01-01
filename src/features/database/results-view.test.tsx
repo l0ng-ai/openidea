@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { mockGridClipboard } from "./gridClipboardTestUtils";
 import userEvent from "@testing-library/user-event";
 import { ChangeSet, Text } from "@codemirror/state";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   ChannelFrame,
   DbDriver,
@@ -1019,6 +1019,92 @@ describe("SQL copied from a result", () => {
     await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Copy as SQL Inserts" })));
     expect(writeText.mock.lastCall?.[0]).toMatch(new RegExp(`^INSERT INTO ${target.replaceAll(".", "\\.")} \\(`));
   });
+});
+
+it.each([
+  ["SELECT id, total FROM orders", "INSERT INTO orders (id) VALUES (1);"],
+  // An expression is not the table's column, also when it has its name.
+  ["SELECT id, id + 4 AS total FROM orders", "INSERT INTO orders (id, total) VALUES (1, 5);"],
+])("leaves the computed column of its table out of the INSERT of %s", async (text, insert) => {
+  const writeText = vi.fn((_text: string) => Promise.resolve());
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const column = { dataType: "integer", nullable: true, default: null, primaryKey: false };
+  backend.details.mockResolvedValue({
+    status: "ok",
+    data: {
+      columns: [
+        { ...column, name: "id", primaryKey: true },
+        { ...column, name: "total", generation: "computed" },
+      ],
+      indexes: [],
+      foreignKeys: [],
+      triggers: [],
+    },
+  });
+  const tab = show(text, [{ name: "id" }, { name: "total" }], [["1", "5"]]);
+  for (const c of tab.outcome.result!.columns) c.typeName = "INT4";
+  await act(async () =>
+    render(
+      <>
+        <ResultsView />
+        <ContextMenuHost />
+      </>,
+    ),
+  );
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Export Data" })));
+  await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Copy as SQL Inserts" })));
+  expect(writeText.mock.calls).toEqual([[insert]]);
+});
+
+it("leaves the computed column of its table out of a duplicated row and of a pasted block", async () => {
+  onTestFinished(installTableEditorFocus());
+  const column = { dataType: "integer", nullable: true, default: null, primaryKey: false };
+  backend.driver = "sqlite";
+  backend.details.mockResolvedValue({
+    status: "ok",
+    data: {
+      columns: [
+        { ...column, name: "id", primaryKey: true },
+        { ...column, name: "price" },
+        { ...column, name: "doubled", generation: "computed" },
+        { ...column, name: "note", dataType: "text" },
+      ],
+      indexes: [],
+      foreignKeys: [],
+      triggers: [],
+    },
+  });
+  show(
+    "SELECT * FROM orders",
+    [{ name: "id" }, { name: "price" }, { name: "doubled" }, { name: "note" }],
+    [
+      ["1", "5", "10", "new"],
+      ["2", "6", "12", "paid"],
+    ],
+  );
+  await act(async () => render(<ResultsView />));
+  fireEvent.mouseDown(screen.getAllByRole("gridcell")[1]!, { button: 0 });
+  fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => "7\t99\tsent" } });
+  act(() => screen.getByRole("grid").focus());
+  await act(async () => activeTableEditor()!.commands!.duplicateRows!.run([1]));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Submit" })));
+  expect(backend.applyEdits.mock.lastCall?.[3]).toEqual([
+    {
+      kind: "update",
+      key: [{ column: "id", value: "1" }],
+      values: [
+        { column: "price", value: "7" },
+        { column: "note", value: "sent" },
+      ],
+    },
+    {
+      kind: "insert",
+      values: [
+        { column: "price", value: "6" },
+        { column: "note", value: "paid" },
+      ],
+    },
+  ]);
 });
 
 it("names the row as its page numbers it when a cell to export cannot be written as XML", async () => {
