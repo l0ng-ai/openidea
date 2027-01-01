@@ -1,13 +1,61 @@
 //! `openidea mcp serve`: runs [`ide_host::mcp::serve`] in a process of its own, before Tauri
-//! starts, until the program that started it closes its stdin or a signal stops it.
+//! starts, until a signal stops it, or the program that started it has closed its stdin and no
+//! client is left.
 
 use crate::AppDirs;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_host::Host;
 use ide_host::mcp::Progress;
 use ide_host::plugins::{PluginEvent, PluginHost};
+use ide_workspace::SettingsStore;
 use std::io::{IsTerminal, Write};
+use std::path::Path;
+use std::process::Command;
 use std::sync::Arc;
+
+/// The command a stdio bridge starts when no OpenIDEA runs, or which setting keeps it from
+/// serving. The process gets a session of its own: other clients use it too, and Ctrl+C in the
+/// terminal of the one that started it must not reach it.
+pub fn command(identifier: &str) -> Result<Command, String> {
+    let settings = SettingsStore::load(&ide_host::data_dirs::config_dir(identifier)?, None);
+    settings.reload_checked().map_err(|e| e.message)?;
+    if let Some(reason) = ide_host::mcp::cannot_serve(&settings.effective().mcp_server) {
+        return Err(format!("OpenIDEA is not running, and it cannot serve without a window: {reason}"));
+    }
+    #[cfg(windows)]
+    keep_standard_handles();
+    Ok(command_of(&crate::cli::executable()?))
+}
+
+/// A child process gets every inheritable handle. The pipes of the client that started this
+/// bridge would stay open in the server, and the client would wait for them to close.
+#[cfg(windows)]
+fn keep_standard_handles() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    for handle in
+        [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()]
+    {
+        // SAFETY: a standard handle of this process, open for as long as it runs; the call only
+        // clears a flag of it, and refuses a handle that is not valid.
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+    }
+}
+
+fn command_of(exe: &Path) -> Command {
+    let mut command = Command::new(exe);
+    command.args([crate::cli::CLI_FLAG, "mcp", "serve"]);
+    if let Some(home) = dirs::home_dir() {
+        command.current_dir(home);
+    }
+    // They belong to the session of the client that starts it.
+    for name in [ide_mcp::SESSION_NONCE_ENV, ide_mcp::SWARM_PORT_ENV, ide_mcp::SWARM_TOKEN_ENV] {
+        command.env_remove(name);
+    }
+    ide_core::process::prepare(&mut command);
+    ide_core::process::own_session(&mut command);
+    command
+}
 
 pub fn run(identifier: &str) -> Result<(), String> {
     crate::logging::init_file_only(identifier);
@@ -23,11 +71,11 @@ pub fn run(identifier: &str) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| format!("cannot start the MCP server: {e}"))?;
-    let caller_gone = CancellationToken::new();
+    let (caller_gone, stop) = (CancellationToken::new(), CancellationToken::new());
     follow_stdin(caller_gone.clone());
-    runtime.spawn(follow_signals(caller_gone.clone()));
+    runtime.spawn(follow_signals(stop.clone()));
     let build = || build(identifier, &dirs, runtime.handle());
-    let served = runtime.block_on(ide_host::mcp::serve(&dirs.config, &dirs.data, caller_gone, report, build));
+    let served = runtime.block_on(ide_host::mcp::serve(&dirs.config, &dirs.data, caller_gone, stop, report, build));
     ide_db::stop_external_tunnels_on_exit();
     // A tool call that does not return must not keep the process.
     runtime.shutdown_background();
@@ -129,4 +177,19 @@ fn build(
     let plugins =
         ide_host::plugins::construct(crate::commands::plugin::host_config(&dirs.data, &host, Arc::new(sink)))?;
     Ok((host, plugins))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bridge_starts_mcp_serve_without_the_secrets_of_its_session() {
+        let command = command_of(Path::new("/opt/openidea"));
+        assert_eq!(command.get_program(), "/opt/openidea");
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["--cli", "mcp", "serve"]);
+        for name in ["OPENIDEA_MCP_NONCE", "OPENIDEA_SWARM_MCP_PORT", "OPENIDEA_SWARM_MCP_TOKEN"] {
+            assert!(command.get_envs().any(|(key, value)| key == name && value.is_none()), "{name}");
+        }
+    }
 }

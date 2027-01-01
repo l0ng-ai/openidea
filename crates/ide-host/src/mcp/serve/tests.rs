@@ -21,6 +21,8 @@ struct Computer {
     /// How long an app that closed has to start again.
     restart_time: Duration,
     check_every: Duration,
+    /// How long the server stays once no client uses it.
+    linger: Duration,
     /// Another process stops serving without a window just as a host is built.
     turned_off_during_build: bool,
     /// Processes that serve right now, and the most there were at once.
@@ -31,6 +33,7 @@ struct Computer {
 /// One `openidea mcp serve`.
 struct Process {
     caller: CancellationToken,
+    stop: CancellationToken,
     progress: Arc<Mutex<Vec<Progress>>>,
     hosts: Arc<Mutex<Vec<Weak<Host>>>>,
     ended: tokio::task::JoinHandle<IdeResult<()>>,
@@ -64,6 +67,7 @@ impl Computer {
             another: Arc::default(),
             restart_time: Duration::ZERO,
             check_every: CHECK_EVERY,
+            linger: Duration::ZERO,
             turned_off_during_build: false,
             serving: Arc::default(),
             base,
@@ -92,15 +96,19 @@ impl Computer {
 
     fn start_for(&self, caller: CancellationToken) -> Process {
         let (progress, hosts) = (Arc::<Mutex<Vec<_>>>::default(), Arc::<Mutex<Vec<_>>>::default());
+        let stop = CancellationToken::new();
         let (another, reported, built) = (self.another.clone(), progress.clone(), hosts.clone());
         let turns = Turns {
             settings: SettingsStore::load(&self.base.join("config"), None),
             lock: self.base.join("data").join(LOCK_FILE),
+            discovery: self.discovery(),
             another_serves: move || another.load(Ordering::Acquire),
             caller_gone: caller.clone(),
+            stop: stop.clone(),
             report: move |now| reported.lock().push(now),
             check_every: self.check_every,
             restart_time: self.restart_time,
+            linger: self.linger,
         };
         let turned_off = self.turned_off_during_build;
         let (base, serving) = (self.base.clone(), self.serving.clone());
@@ -124,10 +132,12 @@ impl Computer {
             built.lock().push(Arc::downgrade(&host));
             let plugins =
                 Arc::new(PluginHost::new(base.join("plugins"), Arc::new(|_: Option<&str>, _| {}), Default::default())?);
+            // Its tool changes are what a client's event stream carries.
+            host.set_plugin_host(&plugins);
             Ok((host, plugins))
         };
         let ended = tokio::spawn(async move { turns.serve(build).await });
-        Process { caller, progress, hosts, ended }
+        Process { caller, stop, progress, hosts, ended }
     }
 
     /// The text `search_text` finds in the project `name`, or the error, through the stdio bridge.
@@ -171,6 +181,11 @@ impl Process {
     /// Ends it as its caller does, and waits until nothing of it is left.
     async fn leave(self) {
         self.caller.cancel();
+        self.end().await;
+    }
+
+    /// Waits until it has ended and nothing of it is left.
+    async fn end(self) {
         tokio::time::timeout(Duration::from_secs(30), self.ended).await.expect("it ends").unwrap().unwrap();
         // The tasks of its connections let go of the host a moment after the server stopped.
         wait_until("every host is dropped", || self.hosts.lock().iter().all(|host| host.strong_count() == 0)).await;
@@ -339,19 +354,73 @@ async fn a_caller_that_is_gone_at_the_start_still_hears_which_setting_is_off() {
     assert!(failure.contains("Enable MCP server"), "{failure}");
 }
 
+/// The entry of an app's server, which goes when the app quits.
+struct App(PathBuf);
+
+impl App {
+    fn start(computer: &Computer) -> Self {
+        let entry = computer.discovery().with_file_name("servers").join("app.json");
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(&entry, "").unwrap();
+        computer.another.store(true, Ordering::Release);
+        Self(entry)
+    }
+
+    fn quit(self, computer: &Computer) {
+        std::fs::remove_file(self.0).unwrap();
+        computer.another.store(false, Ordering::Release);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_app_that_restarts_finds_its_port_free() {
     let mut computer = Computer::new();
-    computer.restart_time = 3 * A_MOMENT;
-    computer.another.store(true, Ordering::Release);
-    let process = computer.start();
-    wait_until("it waits", || *process.progress.lock() == [Progress::Waiting]).await;
-    computer.another.store(false, Ordering::Release);
+    computer.restart_time = Duration::from_secs(2);
+    // Port 0 stands for a free one, so the test takes no port of this computer's OpenIDEA.
+    computer.set("port", json!(0));
+    computer.set("fixedPort", json!(true));
+    let app = App::start(&computer);
+    let waits = computer.start();
+    wait_until("it waits", || *waits.progress.lock() == [Progress::Waiting]).await;
+    app.quit(&computer);
+    // One that a client starts now has never seen the app.
+    let new = computer.start();
     tokio::time::sleep(A_MOMENT).await;
-    computer.another.store(true, Ordering::Release);
-    tokio::time::sleep(3 * A_MOMENT).await;
-    assert_eq!(*process.progress.lock(), [Progress::Waiting], "the app came back in time");
-    computer.another.store(false, Ordering::Release);
+    let app = App::start(&computer);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for process in [&waits, &new] {
+        assert_eq!(*process.progress.lock(), [Progress::Waiting], "the app came back in time");
+    }
+    new.leave().await;
+    app.quit(&computer);
+    waits.serves(1).await;
+    waits.leave().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_server_ever_waits_for_an_app_that_restarts_too() {
+    let mut computer = Computer::new();
+    computer.restart_time = Duration::from_secs(600);
+    computer.set("port", json!(0));
+    computer.set("fixedPort", json!(true));
+    App::start(&computer).quit(&computer);
+    let process = computer.start();
+    wait_until("it waits", || !process.progress.lock().is_empty()).await;
+    assert_eq!(*process.progress.lock(), [Progress::Waiting]);
+    process.leave().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_is_waited_for_without_a_fixed_port_or_after_a_server_without_a_window() {
+    let mut computer = Computer::new();
+    computer.restart_time = Duration::from_secs(600);
+    App::start(&computer).quit(&computer);
+    let process = computer.start();
+    process.serves(1).await;
+    process.leave().await;
+    computer.set("port", json!(0));
+    computer.set("fixedPort", json!(true));
+    let process = computer.start();
     process.serves(1).await;
     process.leave().await;
 }
@@ -371,4 +440,88 @@ async fn the_server_outlives_its_last_project_so_the_last_answer_arrives() {
     assert!(answer.contains("another OpenIDEA"), "{answer}");
     wait_until("it leaves", || process.progress.lock().last() == Some(&Progress::Waiting)).await;
     process.leave().await;
+}
+
+/// An agent's stdio bridge in the project `name`, which has said hello and calls nothing.
+struct Agent {
+    input: tokio::io::DuplexStream,
+    output: tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
+    bridge: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+impl Agent {
+    async fn connect(computer: &Computer, name: &str) -> Self {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let (mut input, bridge_input) = tokio::io::duplex(1 << 16);
+        let (bridge_output, output) = tokio::io::duplex(1 << 16);
+        let (discovery, folder) = (computer.discovery(), computer.base.join(name));
+        let bridge = tokio::spawn(async move {
+            ide_mcp::stdio::bridge(&discovery, &folder, tokio::io::BufReader::new(bridge_input), bridge_output).await
+        });
+        let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}});
+        input.write_all(format!("{hello}\n").as_bytes()).await.unwrap();
+        let mut output = tokio::io::BufReader::new(output).lines();
+        let answer = tokio::time::timeout(Duration::from_secs(30), output.next_line()).await.expect("an answer");
+        assert!(answer.unwrap().unwrap().contains("listChanged"));
+        Self { input, output, bridge }
+    }
+
+    /// Closes its input, as an agent that quits does.
+    async fn quit(self) {
+        drop(self.input);
+        self.bridge.await.unwrap().unwrap();
+        drop(self.output);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_server_outlives_its_caller_until_the_last_client_has_gone() {
+    let computer = Computer::new();
+    let process = computer.start();
+    drop(process.serves(1).await);
+    let (quits, crashes) = (Agent::connect(&computer, "inventory").await, Agent::connect(&computer, "billing").await);
+    process.caller.cancel();
+    quits.quit().await;
+    tokio::time::sleep(A_MOMENT).await;
+    assert!(!process.ended.is_finished(), "a client that calls nothing is still there");
+    assert!(computer.search("inventory").await.contains("forty crates"));
+    // Its connections close without a goodbye.
+    crashes.bridge.abort();
+    process.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_reconnects_soon_finds_the_projects_loaded() {
+    let mut computer = Computer::new();
+    computer.linger = Duration::from_secs(4);
+    let process = computer.start();
+    let host = process.serves(1).await;
+    let agent = Agent::connect(&computer, "inventory").await;
+    drop(host.mcp_background.open(&host, &computer.base.join("inventory")).unwrap());
+    process.caller.cancel();
+    agent.quit().await;
+    tokio::time::sleep(A_MOMENT).await;
+    let agent = Agent::connect(&computer, "inventory").await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(loaded(&host), ["inventory"]);
+    drop(host);
+    agent.quit().await;
+    process.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_signal_ends_the_server_whoever_uses_it() {
+    let computer = Computer::new();
+    let process = computer.start();
+    drop(process.serves(1).await);
+    let agent = Agent::connect(&computer, "inventory").await;
+    process.stop.cancel();
+    process.end().await;
+    agent.quit().await;
+
+    computer.another.store(true, Ordering::Release);
+    let waiting = computer.start();
+    wait_until("it waits", || *waiting.progress.lock() == [Progress::Waiting]).await;
+    waiting.stop.cancel();
+    waiting.end().await;
 }

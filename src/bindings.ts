@@ -4245,6 +4245,8 @@ export const commands = {
 	/**  Lists SSH public keys from ssh-agent and `~/.ssh` for SSH commit signing. */
 	vcsSshSigningKeys: (repo: string, request: RequestId) => typedError<SshSigningKey[], IdeError>(__TAURI_INVOKE("vcs_ssh_signing_keys", { repo, request })),
 	vcsStage: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_stage", { paths })),
+	/**  Adds paths `.gitignore` hides: an explicit Add names them, so git's refusal is not the answer. */
+	vcsStageForced: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_stage_forced", { paths })),
 	vcsStageFormattedText: (path: string, before: string, after: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_stage_formatted_text", { path, before, after })),
 	/**
 	 *  Stages only the selected hunks of a file's working-tree changes.
