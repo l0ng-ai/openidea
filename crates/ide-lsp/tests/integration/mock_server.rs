@@ -16399,6 +16399,22 @@ async fn a_classpath_request_waits_for_the_java_analyzer_that_takes_over() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_classpath_request_answers_nothing_when_the_server_has_no_module_for_the_path() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.root_markers = vec!["pom.xml".into()];
+    });
+    let module = h.root.join("service-a-boot");
+    java_projects(std::slice::from_ref(&module), 1);
+    let state = h.launcher.state("java-analyzer");
+    let message = format!("{} does not belong to any module of the project", module.display());
+    state.errors.lock().insert("java-analyzer/projectClasspath".into(), (-32803, message));
+    let found = h.mgr.java_server_classpath(&module, false, &Default::default()).await.unwrap();
+    assert_eq!(state.requested("java-analyzer/projectClasspath").len(), 1);
+    assert_eq!(found, None);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_classpath_request_ends_when_the_opened_folder_is_gone() {
     let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
         cfg.root_markers = vec!["pom.xml".into()];

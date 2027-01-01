@@ -54,6 +54,21 @@ describe("dateFormat", () => {
     expect(formatPattern(d, "MMMM MMM dd.MM.yyyy")).toBe("November Nov 05.11.2026");
   });
 
+  it.each([
+    ["d 'de' MMMM yyyy", "5 de November 2026"],
+    ["yyyy'y'M'm'd'd'", "2026y11m5d"],
+    ["d MMM ''yy", "5 Nov '26"],
+    ["'day''s' d", "day's 5"],
+    ["'''d' d''", "'d 5'"],
+    ["d ''''", "5 ''"],
+  ])("reads the quotes in %s as SimpleDateFormat does", (pattern, text) => {
+    expect(formatPattern(d, pattern)).toBe(text);
+  });
+
+  it("still formats the fields after a quote that is not closed", () => {
+    expect(formatPattern(d, "d 'M yyyy")).toBe("5 '11 2026");
+  });
+
   it("keeps the time of dates before yesterday, as IDEA's pretty date-time does", () => {
     const now = new Date(2026, 10, 13, 12, 0).getTime();
     const pretty = { ...system, pretty: true };

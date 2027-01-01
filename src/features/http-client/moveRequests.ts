@@ -29,8 +29,8 @@ const SEPARATOR = /^\s*###/;
 const COMMENT = /^\s*(?:#|\/\/)/;
 const FILE_VARIABLE = /^\s*@\s*([\p{L}\p{N}_.-]+)\s*=(.*)$/u;
 const VARIABLE = /\{\{\s*([^{}\s]+)\s*\}\}/g;
-/** `< file`, `> file`, `>> file` and `>>! file`. A `<> file` is not relative to the request file. */
-const FILE_LINE = /^(\s*(?:>>!?|<|>)\s+)(\S(?:.*\S)?)(\s*)$/;
+/** `< file`, `<@ file`, `> file`, `>> file` and `>>! file`. A `<> file` is not relative to the request file. */
+const FILE_LINE = /^(\s*(?:>>!?|<@?|>)\s+)(\S(?:.*\S)?)(\s*)$/;
 
 /** A `###` block with a request or `run` lines: what the dialog lists and moves. */
 export interface MovableRequest {
@@ -217,8 +217,27 @@ export interface RequestMove {
   problems: string[];
 }
 
-/** The edit that moves `blocks` of `source` to the end of `target`. */
-export function planMove(source: HttpFileText, blocks: readonly MovableRequest[], target: HttpFileText): RequestMove {
+/** The files whose variables the requests read: `<@ file`, unless the path has variables itself. */
+export function templateFiles(source: string, lines: readonly string[], blocks: readonly MovableRequest[]): string[] {
+  const paths = new Set<string>();
+  for (const { first, end, script } of blocks)
+    for (let n = first; n < end; n++) {
+      const written = script.has(n)
+        ? undefined
+        : /^\s*<@\s+(\S(?:.*\S)?)\s*$/.exec(lines[n]!)?.[1]!.replace(/\\/g, "/");
+      if (!written || written.includes("{{")) continue;
+      paths.add(normalize(isAbsolutePath(written) ? written : `${dirname(source)}/${written}`).join("/"));
+    }
+  return [...paths];
+}
+
+/** The edit that moves `blocks` of `source`, which read `templates`, to the end of `target`. */
+export function planMove(
+  source: HttpFileText,
+  blocks: readonly MovableRequest[],
+  target: HttpFileText,
+  templates: readonly string[] = [],
+): RequestMove {
   const lines = source.text.split("\n");
   const targetLines = target.text.split("\n");
   const [from, to] = [dirname(source.path), dirname(target.path)];
@@ -243,7 +262,7 @@ export function planMove(source: HttpFileText, blocks: readonly MovableRequest[]
       visit(variable.value);
     }
   };
-  moved.forEach(visit);
+  [...moved, ...templates].forEach(visit);
   const copied: { line: number; name: string }[] = [];
   for (const name of needed) {
     const { line, value } = defined.get(name)!;
@@ -511,11 +530,15 @@ export async function moveRequests(
       unreadable = errorText(e);
       return [];
     });
-    const plan = planMove({ path, text: text.toString(), parsed: request.parsed }, blocks, {
-      path: target,
-      text: targetText,
-      parsed: targetParsed,
-    });
+    const sourceText = text.toString();
+    const included = templateFiles(path, sourceText.split("\n"), blocks);
+    const templates = included.length ? await call(commands.fsReadTexts(included)) : [];
+    const plan = planMove(
+      { path, text: sourceText, parsed: request.parsed },
+      blocks,
+      { path: target, text: targetText, parsed: targetParsed },
+      templates.filter((template) => template !== null),
+    );
     if (unreadable) {
       const file = basename(target);
       plan.problems.unshift(tx`${file} has an error, so its requests cannot run: ${unreadable}`);

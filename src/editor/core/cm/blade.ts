@@ -8,6 +8,7 @@
  */
 import { LanguageSupport, StreamLanguage, StringStream, type StreamParser } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
+import { bladeBlocks } from "./bladeBlocks";
 
 /**
  * The directives of Laravel's Blade compiler, in lower case: it finds them by PHP method name, so `@endIf` and
@@ -258,5 +259,5 @@ export function bladeParser<H>(html: StreamParser<H>): StreamParser<State<H>> {
 
 export async function blade(): Promise<LanguageSupport> {
   const { html } = await import("@codemirror/legacy-modes/mode/xml");
-  return new LanguageSupport(StreamLanguage.define(bladeParser(html)));
+  return new LanguageSupport(StreamLanguage.define(bladeParser(html)), bladeBlocks);
 }

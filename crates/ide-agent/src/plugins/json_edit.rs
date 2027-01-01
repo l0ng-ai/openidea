@@ -113,34 +113,47 @@ pub(super) fn insert_json_object_member(text: &mut String, object: &JsonObject, 
     let line_indent: String = text[line_start..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
     let child_indent = format!("{line_indent}  ");
     let value = indent_continuation_lines(value, &child_indent, newline);
-    let insertion = if object.members.is_empty() {
+    let member = format!("{}: {value}", json_string(key));
+    let Some(last) = object.members.last() else {
         // An empty object (a new file's `{}` included) opens onto its own lines.
         let before_close = text[..close].trim_end_matches([' ', '\t']).len();
         text.replace_range(before_close..close, "");
         let close = before_close;
-        let insertion = format!("{newline}{child_indent}{}: {value}{newline}{line_indent}", json_string(key));
-        let insertion = if text[..close].ends_with(['\n', '\r']) {
-            format!("{child_indent}{}: {value}{newline}{line_indent}", json_string(key))
-        } else {
-            insertion
-        };
-        text.insert_str(close, &insertion);
+        let opening = if text[..close].ends_with(['\n', '\r']) { "" } else { newline };
+        text.insert_str(close, &format!("{opening}{child_indent}{member}{newline}{line_indent}"));
         return;
-    } else {
-        // Insert right after the last member (and its trailing comma), so the closing brace and
-        // any comments before it stay where they are.
-        let last_end = object.members.last().map_or(close, |member| member.end);
-        let after = skip_json_trivia(text, last_end);
-        let (at, comma) = if text.as_bytes().get(after) == Some(&b',') { (after + 1, "") } else { (last_end, ",") };
-        let multiline = text[object.members[0].start..close].contains('\n');
-        let insertion = if multiline {
-            format!("{comma}{newline}{child_indent}{}: {value}", json_string(key))
-        } else {
-            format!("{comma} {}: {value}", json_string(key))
-        };
-        (at, insertion)
     };
-    text.insert_str(insertion.0, &insertion.1);
+    let multiline = text[object.members[0].start..close].contains('\n');
+    let separator = if multiline { format!("{newline}{child_indent}") } else { " ".to_owned() };
+    insert_json_item_after(text, last.end, &separator, &member);
+}
+
+/// Inserts `item` after the last item of an object or array, which ends at `last_end`. Comments
+/// on the last item's line stay with it, and any later ones stay before the closing bracket.
+pub(super) fn insert_json_item_after(text: &mut String, last_end: usize, separator: &str, item: &str) {
+    let after = skip_json_trivia(text, last_end);
+    if text.as_bytes().get(after) == Some(&b',') {
+        text.insert_str(line_comments_end(text, after + 1), &format!("{separator}{item}"));
+    } else if separator.contains('\n') {
+        text.insert(last_end, ',');
+        text.insert_str(line_comments_end(text, last_end + 1), &format!("{separator}{item}"));
+    } else {
+        text.insert_str(line_comments_end(text, last_end), &format!(",{separator}{item}"));
+    }
+}
+
+/// End of the comments that follow byte `at` on its line, or `at` when there are none.
+fn line_comments_end(text: &str, at: usize) -> usize {
+    let mut end = at;
+    loop {
+        let next = end + text[end..].len() - text[end..].trim_start_matches([' ', '\t']).len();
+        let rest = &text[next..];
+        if rest.starts_with("//") {
+            return next + rest.lines().next().unwrap_or_default().len();
+        }
+        let Some(length) = rest.strip_prefix("/*").and_then(|body| body.find("*/")) else { return end };
+        end = next + length + 4;
+    }
 }
 
 /// Leading whitespace of the line containing byte `at`.

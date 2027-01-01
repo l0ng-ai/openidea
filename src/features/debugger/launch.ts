@@ -1,3 +1,4 @@
+import { cargoArguments } from "@/features/run/testing/cargoRerun";
 import { parseArgs, formatArgs } from "@/platform/commandLine";
 import { dotnetLaunchArgs } from "@/platform/dotnet";
 /** Run configuration → DAP launch configuration, per adapter. */
@@ -51,18 +52,32 @@ export async function withEnvFiles(rc: RunConfig, root: string): Promise<RunConf
 }
 
 function cargoLaunch(rc: RunConfig, cwd: string, adapter: string): LaunchConfig {
-  const [cargoArgs, programArgs] = splitAtDashDash(rc.args);
+  const [cargoArgs, trailing] = splitAtDashDash(rc.args);
   const [sub, ...rest] = cargoArgs;
+  const parsed = cargoArguments(rest);
+  let programArgs = trailing;
   let args: string[];
   let filter: { name?: string; kind?: string } | undefined;
-  if (sub === "test" || sub === "nextest") {
-    args = ["test", "--no-run", ...rest.filter((a) => a !== "--no-run")];
+  if (sub === "test" || sub === "t" || sub === "nextest") {
+    const options = parsed.filter(([a]) => a!.startsWith("-") && a !== "--no-run").flat();
+    const names = parsed.filter(([a]) => !a!.startsWith("-")).flat();
+    // Any name keeps the examples out of the build. For nextest that is its `run`: it takes several names, cargo one.
+    args = ["test", "--no-run", ...options, ...names.slice(0, 1)];
+    if (sub === "nextest") names.shift();
+    programArgs = [...names, ...trailing];
   } else {
-    args = ["build", ...rest];
-    const bin = rest.indexOf("--bin");
-    if (bin >= 0 && rest[bin + 1]) filter = { name: rest[bin + 1], kind: "bin" };
-    const example = rest.indexOf("--example");
-    if (example >= 0 && rest[example + 1]) filter = { name: rest[example + 1], kind: "example" };
+    let options = rest;
+    const positional = parsed.findIndex(([a]) => !a!.startsWith("-"));
+    if ((sub === "run" || sub === "r") && positional >= 0) {
+      // `cargo run` gives the program everything from the first positional argument on, `--` included.
+      options = parsed.slice(0, positional).flat();
+      programArgs = rc.args.slice(1 + options.length);
+    }
+    args = ["build", ...options];
+    const bin = options.indexOf("--bin");
+    if (bin >= 0 && options[bin + 1]) filter = { name: options[bin + 1], kind: "bin" };
+    const example = options.indexOf("--example");
+    if (example >= 0 && options[example + 1]) filter = { name: options[example + 1], kind: "example" };
     if (!filter) filter = { kind: "bin" };
   }
   return {

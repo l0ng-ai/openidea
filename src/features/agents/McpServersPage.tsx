@@ -451,7 +451,15 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
     [backend],
   );
 
-  const signIn = useMcpSignIns(backend, servers, probes, probeServer);
+  const forgetProbe = useCallback((server: McpServer) => {
+    setProbes((prev) => {
+      const copy = { ...prev };
+      delete copy[server.id];
+      return copy;
+    });
+  }, []);
+
+  const signIn = useMcpSignIns(backend, servers, probes, { onSignedIn: probeServer, onSignedOut: forgetProbe });
 
   const toggleServer = async (server: McpServer, enabled: boolean) => {
     setBusyId(server.id);
@@ -471,11 +479,7 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
     try {
       const next = await backend.remove(server.id);
       syncCatalog(next);
-      setProbes((prev) => {
-        const copy = { ...prev };
-        delete copy[server.id];
-        return copy;
-      });
+      forgetProbe(server);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

@@ -3726,6 +3726,25 @@ fn add_to_vcs_annotate_and_history() {
     assert!(diff.contains("+b"), "{diff}");
 }
 
+/// An ignored path stays out of the Changes list and git refuses a plain Add of it; the forced
+/// Add — what the menu runs once the user names an ignored file — puts it in the index anyway.
+#[test]
+fn add_to_vcs_of_an_ignored_path_needs_the_forced_stage() {
+    let fx = Fixture::new();
+    fx.write("a.txt", "1\n");
+    fx.commit_all("first");
+    fx.write(".gitignore", "build/\n");
+    fx.write("build/sub/app.js", "compiled\n");
+    let repo = fx.repo();
+    let changes = repo.status().unwrap();
+    assert!(status_of(&changes, "build/sub/app.js").is_none());
+    assert_eq!(status_of(&repo.ignored_files().unwrap(), "build/").unwrap().unstaged, Some(ChangeKind::Ignored));
+    assert!(repo.stage(&[fx.path("build/sub/app.js")]).is_err());
+    assert!(status_of(&repo.status().unwrap(), "build/sub/app.js").is_none());
+    repo.stage_forced(&[fx.path("build/sub/app.js")]).unwrap();
+    assert_eq!(status_of(&repo.status().unwrap(), "build/sub/app.js").unwrap().staged, Some(ChangeKind::Added));
+}
+
 #[test]
 fn compare_with_branch_lists_files() {
     let fx = Fixture::new();

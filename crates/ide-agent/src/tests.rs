@@ -178,6 +178,12 @@ struct FakeAgent {
     observe_file_on_stop: Option<PathBuf>,
     /// Advertises `sessionCapabilities.close` / `session.close` when true.
     advertise_close: bool,
+    /// Advertises `sessionCapabilities.delete` and answers `session/delete` when true.
+    advertise_delete: bool,
+    /// Refuses `session/delete`, as an agent whose store is read-only does.
+    refuse_delete: bool,
+    /// The ids passed to `session/delete`, in order.
+    deleted: Mutex<Vec<String>>,
     /// Leaves `session/close` unanswered for longer than the client waits.
     hold_close: bool,
     /// Advertises `sessionCapabilities.options` / `session.options` when true.
@@ -470,6 +476,9 @@ impl Handler for FakeAgent {
                     if self.advertise_close {
                         session_caps.insert("close".into(), json!({}));
                     }
+                    if self.advertise_delete {
+                        session_caps.insert("delete".into(), json!({}));
+                    }
                     if self.advertise_options {
                         session_caps.insert("options".into(), json!({}));
                     }
@@ -496,6 +505,9 @@ impl Handler for FakeAgent {
                 if self.advertise_close {
                     session_caps.insert("close".into(), json!({}));
                 }
+                if self.advertise_delete {
+                    session_caps.insert("delete".into(), json!({}));
+                }
                 if self.advertise_options {
                     session_caps.insert("options".into(), json!({}));
                 }
@@ -521,6 +533,13 @@ impl Handler for FakeAgent {
                 if self.hold_close {
                     std::thread::sleep(SESSION_CLOSE_TIMEOUT * 2);
                 }
+                Ok(json!({}))
+            }
+            "session/delete" if self.advertise_delete => {
+                if self.refuse_delete {
+                    return Err((codes::INTERNAL_ERROR, "cannot delete a session".into()));
+                }
+                self.deleted.lock().push(session.clone());
                 Ok(json!({}))
             }
             "session/options" if self.advertise_options => Ok(json!({ "configOptions": self.options_for("big") })),
@@ -10455,7 +10474,9 @@ async fn a_task_that_ends_with_opencode_children_at_work_is_never_reported_ready
             let events = watch(&mgr);
             match end {
                 "archive" => mgr.archive(&id).unwrap(),
-                "delete" => mgr.delete(&id, false, false).await.unwrap(),
+                "delete" => {
+                    mgr.delete(&id, false, false).await.unwrap();
+                }
                 _ => mgr.prompt(&id, text("limit"), false).await.unwrap(),
             }
             until(|| reported(&events).last().copied() == last).await;
@@ -18642,6 +18663,155 @@ async fn task_with_a_subagent(mgr: &AgentManager, provider: &str) -> AgentTask {
     mgr.respond(&task.id, id, Some("yes".into())).unwrap();
     wait_for(mgr, &task.id, AgentStatus::Ready).await;
     task
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_task_deletes_its_subagent_sessions_before_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { advertise_delete: true, ..Default::default() });
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = task_with_a_subagent(&mgr, "opencode").await;
+
+    let outcome = mgr.delete(&task.id, false, true).await.unwrap();
+    assert_eq!(outcome.history, AgentDeleteHistory::Removed { sessions: 2 });
+    assert_eq!(
+        *agent.deleted.lock(),
+        ["c1".to_owned(), "s1".to_owned()],
+        "the subagent's session goes before the task's own"
+    );
+    assert!(mgr.tasks.read().get(&task.id).is_none(), "the record is gone");
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_task_after_a_restart_deletes_its_subagent_sessions_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { advertise_delete: true, ..Default::default() });
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = task_with_a_subagent(&mgr, "opencode").await;
+    mgr.shutdown();
+
+    let mgr = manager(tmp.path(), agent.clone());
+    let outcome = mgr.delete(&task.id, false, true).await.unwrap();
+    assert_eq!(outcome.history, AgentDeleteHistory::Removed { sessions: 2 });
+    assert_eq!(*agent.deleted.lock(), ["c1".to_owned(), "s1".to_owned()]);
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_task_keeps_the_subagent_sessions_its_copy_uses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { advertise_delete: true, ..Default::default() });
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = task_with_a_subagent(&mgr, "opencode").await;
+    let copy = mgr.fork(&task.id, None).await.unwrap().id;
+
+    mgr.delete(&task.id, false, true).await.unwrap();
+    assert_eq!(*agent.deleted.lock(), ["s1".to_owned()], "the copy still shows the subagent");
+    assert!(mgr.tasks.read().get(&copy).is_some());
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_task_whose_agent_cannot_delete_sessions_still_deletes_the_task() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = task_with_a_subagent(&mgr, "opencode").await;
+
+    let outcome = mgr.delete(&task.id, false, true).await.unwrap();
+    let AgentDeleteHistory::Left { reason, sessions } = outcome.history else {
+        panic!("nothing was deleted, so the history is left: {:?}", outcome.history);
+    };
+    assert_eq!(sessions, 2);
+    assert!(reason.contains("does not delete"), "{reason}");
+    assert!(agent.deleted.lock().is_empty(), "no request was sent");
+    assert!(mgr.tasks.read().get(&task.id).is_none(), "the task still goes");
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_task_whose_agent_refuses_reports_the_sessions_it_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { advertise_delete: true, refuse_delete: true, ..Default::default() });
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = task_with_a_subagent(&mgr, "opencode").await;
+
+    let outcome = mgr.delete(&task.id, false, true).await.unwrap();
+    let AgentDeleteHistory::Left { reason, sessions } = outcome.history else {
+        panic!("the refusal must be reported: {:?}", outcome.history);
+    };
+    assert_eq!(sessions, 2);
+    assert!(reason.contains("cannot delete"), "{reason}");
+    assert!(mgr.tasks.read().get(&task.id).is_none(), "the task still goes");
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_recorded_agents_sessions_removes_the_parent_and_the_subagents_transcripts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    plant_claude_session(&mgr, tmp.path(), "s1");
+    plant_claude_session(&mgr, tmp.path(), "c1");
+    let task = task_with_a_subagent(&mgr, "claude").await;
+
+    let outcome = mgr.delete(&task.id, false, true).await.unwrap();
+    assert_eq!(outcome.history, AgentDeleteHistory::Removed { sessions: 2 });
+    for session in ["s1", "c1"] {
+        assert!(mgr.agent_session_files("claude", session, &task.cwd.0).iter().all(|f| !f.exists()), "{session}");
+    }
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_task_leaves_its_worktree_and_branch_alone() {
+    let checkout = Checkout::new(Eol::Lf);
+    checkout.write("a.txt", "a\n");
+    checkout.commit("first");
+    let mgr = manager(&checkout.dir, Arc::new(FakeAgent::default()));
+    let task = mgr
+        .create(NewAgentTask {
+            project_root: None,
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            isolation: Isolation::Worktree,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+    let branches = || {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&checkout.dir)
+            .args(["branch", "--list", "agent/*"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    assert!(!branches().is_empty());
+
+    let outcome = mgr.delete(&task.id, false, true).await.unwrap();
+    assert_eq!(outcome.history, AgentDeleteHistory::NotApplicable, "nothing was recorded for it yet");
+    assert!(task.cwd.0.exists(), "the worktree stays");
+    assert!(!branches().is_empty(), "the branch stays for the user to merge or remove");
+    assert!(mgr.tasks.read().get(&task.id).is_none());
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_the_record_only_keeps_every_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { advertise_delete: true, ..Default::default() });
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = task_with_a_subagent(&mgr, "opencode").await;
+
+    let outcome = mgr.delete(&task.id, false, false).await.unwrap();
+    assert_eq!(outcome.history, AgentDeleteHistory::NotApplicable);
+    assert!(agent.deleted.lock().is_empty(), "the setting kept the history: no request is sent");
+    assert!(mgr.tasks.read().get(&task.id).is_none());
+    mgr.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -267,6 +267,7 @@ describe("inspections tree", () => {
       "builtin:java-missorted-modifiers",
       "builtin:java-text-label-in-switch-statement",
       "builtin:java-c-style-array-declaration",
+      "builtin:java-unnecessary-semicolon",
     ]);
     // A server of several languages appears under each, as the same inspection.
     expect(find(tree, "JavaScript/lsp:typescript-language-server")!.description).toContain("TypeScript, JavaScript");

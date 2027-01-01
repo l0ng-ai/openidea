@@ -550,6 +550,14 @@ impl Conversation {
             .collect()
     }
 
+    /// Every reachable subagent's session id, in start order: parents precede their children.
+    /// Deleting the task's own session must delete these too, children first, or the agent keeps
+    /// them as sessions with no parent.
+    pub fn subagent_session_ids(&self) -> Vec<String> {
+        let visible = self.reachable_subagents(self.main.entries.len());
+        self.subagents.iter().filter(|sub| visible.contains(&sub.id)).map(|sub| sub.id.clone()).collect()
+    }
+
     /// Links for restoring the driver's subagents. A fork or rollback keeps only the first
     /// `len` main entries, so children of discarded cards have no session to return to.
     pub fn agent_links(&self, len: usize) -> Vec<Value> {
