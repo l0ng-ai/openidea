@@ -6,6 +6,8 @@ export type BodyKind = "json" | "xml" | "html" | "text";
 
 const mediaType = (contentType: string | null | undefined) => (contentType ?? "").split(";", 1)[0]!.toLowerCase();
 
+const OPEN_TAG = /^<[\p{L}_:][\p{L}\p{M}\p{N}_.:·-]*[\s>/]/u;
+
 export function bodyKind(contentType: string | null | undefined, body: string): BodyKind {
   const ct = mediaType(contentType);
   if (ct.includes("json")) return "json";
@@ -21,7 +23,7 @@ export function bodyKind(contentType: string | null | undefined, body: string): 
     }
   }
   if (/^<!doctype html|^<html[\s>]/i.test(t)) return "html";
-  if (t.startsWith("<?xml") || /^<[A-Za-z][\w:.-]*[\s>/]/.test(t)) return "xml";
+  if (t.startsWith("<?xml") || OPEN_TAG.test(t)) return "xml";
   return "text";
 }
 
@@ -139,7 +141,7 @@ export function prettyMarkup(body: string, html = false, indent = "  ", impliedE
   const out: string[] = [];
   const stack: string[] = [];
   const pad = () => indent.repeat(stack.length);
-  const nameOf = (t: string) => /^<\/?\s*([\w:.-]+)/.exec(t)?.[1]?.toLowerCase() ?? "";
+  const nameOf = (t: string) => /^<\/?\s*([^\s/>]+)/.exec(t)?.[1]?.toLowerCase() ?? "";
   const optional = (name: string) => impliedEnds && OPTIONAL_END_HTML.has(name);
   /** Any heading's end tag ends the open heading: `<h1>Title</h2>`. */
   const sameElement = (a: string, b: string) => a === b || (impliedEnds && /^h[1-6]$/.test(a) && /^h[1-6]$/.test(b));
@@ -158,7 +160,7 @@ export function prettyMarkup(body: string, html = false, indent = "  ", impliedE
     const found = closed.map((target) => indexOf(target, false)).filter((i) => i >= 0);
     return found.length ? Math.min(...found) : -1;
   };
-  const isTag = (t: string | undefined) => !!t && /^<[!?/\w]/.test(t);
+  const isTag = (t: string | undefined) => !!t && (/^<[!?/]/.test(t) || OPEN_TAG.test(t));
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i]!;
     if (!isTag(tok)) {
@@ -198,7 +200,7 @@ export function prettyMarkup(body: string, html = false, indent = "  ", impliedE
       while (open && i + 1 < tokens.length) {
         const child = tokens[++i]!;
         if (child.startsWith("</")) open--;
-        else if (/^<[\w:.-]/.test(child) && !child.endsWith("/>")) open++;
+        else if (OPEN_TAG.test(child) && !child.endsWith("/>")) open++;
       }
       out.push(pad() + tokens.slice(start, i + 1).join(""));
       continue;
