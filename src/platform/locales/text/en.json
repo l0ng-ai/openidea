@@ -6267,6 +6267,7 @@
   "Run Maven Goal": "Run Maven Goal",
   "Run Now": "Run Now",
   "Run Once At": "Run Once At",
+  "Build Plugin Configuration": "Build Plugin Configuration",
   "Run Plugin Configuration": "Run Plugin Configuration",
   "Run Plugin Maven Goal": "Run Plugin Maven Goal",
   "Run Python tests with python -m unittest": "Run Python tests with python -m unittest",
