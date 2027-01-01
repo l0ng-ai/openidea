@@ -21,8 +21,8 @@ const NUMBER = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i;
 
 /** Numbers are right-aligned (IDEA): by type, else when every sampled value is one. */
 export function isNumericColumn(type: string, sample: readonly Cell[]): boolean {
-  // ENUM contains "num", but even digit-only labels are strings.
-  if (/^enum(?:8|16)?\b/i.test(type)) return false;
+  // ENUM contains "num", and wrappers such as Nullable(Enum8(…)) keep it, but even digit-only labels are strings.
+  if (/\benum(?:8|16)?\b/i.test(type)) return false;
   if (type && !/^(null|unknown)?$/i.test(type)) return NUMERIC_TYPE.test(type) && !/point|interval/i.test(type);
   const values = sample.filter((v): v is string => v !== null);
   return values.length > 0 && values.every((v) => NUMBER.test(v));
@@ -180,7 +180,11 @@ export function importEdits(
   header: boolean,
   emptyAsNull: boolean,
 ): { edits: DbRowEdit[]; mapped: string[] } {
-  const target = (h: string) => columns.find((c) => c.toLowerCase() === h.trim().toLowerCase()) ?? null;
+  // The exact name first: a table can have both `name` and `Name`.
+  const target = (h: string) => {
+    const name = h.trim();
+    return columns.find((c) => c === name) ?? columns.find((c) => c.toLowerCase() === name.toLowerCase()) ?? null;
+  };
   const map: Array<string | null> = header
     ? (rows[0] ?? []).map(target)
     : columns.slice(

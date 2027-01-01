@@ -253,6 +253,13 @@ describe("the exported page", () => {
     expect(lost).toEqual(["#nowhere"]);
   });
 
+  it("prefers the plain heading slug when another heading starts with the preview prefix", async () => {
+    const { attribute } = await exported(
+      "# Setup\n\n# User Content Setup\n\n[First](#Setup) [Second](#user-content-setup)",
+    );
+    expect(attribute("a[href]", "href")).toEqual(["#setup", "#user-content-setup"]);
+  });
+
   it("keeps an anchor of the file apart from a heading of the same name", async () => {
     const { attribute, doc } = await exported('<a id="setup"></a>\n\n# Setup\n\n[x](#setup)');
     expect(attribute("a[href]", "href")).toEqual(["#setup"]);
