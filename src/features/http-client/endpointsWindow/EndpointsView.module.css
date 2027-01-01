@@ -182,6 +182,7 @@
   flex-direction: column;
 }
 .request {
+  composes: glassClear from "../../../styles/BackgroundImage.module.css";
   flex: 1;
   min-height: 0;
   overflow: auto;

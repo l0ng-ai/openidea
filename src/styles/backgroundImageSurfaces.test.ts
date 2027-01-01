@@ -51,3 +51,71 @@ it.each([
   expect(body).toContain("background-color: var(--background-image-surface);");
   expect(body).not.toMatch(/\bbackground\s*:/);
 });
+
+it.each([
+  ["features/terminal/Terminal.module.css", ".root", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/terminal/Terminal.module.css", ".pane", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/run/Run.module.css", ".console", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/run/Run.module.css", ".terminalConsole", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Composer.module.css", ".composer", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Agents.module.css", ".taskSearch", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Session.module.css", ".activityBar", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Session.module.css", ".activityDrawer", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Session.module.css", ".output", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Session.module.css", ".terminalBlock", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Session.module.css", ".toolCardHeader", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Session.module.css", ".toolCardOutput", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Session.module.css", ".inlineDiff", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Session.module.css", ".inlineDiffHunk", 'from "../../styles/BackgroundImage.module.css"'],
+  [
+    "features/http-client/endpointsWindow/EndpointsView.module.css",
+    ".request",
+    'from "../../../styles/BackgroundImage.module.css"',
+  ],
+  ["features/http-client/HttpClient.module.css", ".toolbar", 'from "../../styles/BackgroundImage.module.css"'],
+])("keeps %s %s clear over a glass surface", (relPath, selector, from) => {
+  const body = ruleBody(readCss(relPath), selector);
+  expect(body).toContain(`composes: glassClear ${from};`);
+});
+
+it("keeps the agent user message bubble and tool cards clear over glass", () => {
+  const css = readCss("features/agents/Session.module.css");
+  for (const selector of [".user", ".toolCard"]) {
+    expect(css).toContain(`\n${selector} {\n  composes: glassClear from "../../styles/BackgroundImage.module.css";`);
+  }
+});
+
+it("lets the commit message field show the glass surface behind its margin guide", () => {
+  const css = readCss("features/vcs/CommitView.module.css");
+  expect(ruleBody(css, ".message")).toContain("background-color: var(--bg-editor);");
+  expect(ruleBody(css, ":global(:root[data-glass]) .message")).toContain("background-color: transparent;");
+});
+
+it("styles the chat file hover card as a glass popup", () => {
+  const css = readCss("features/agents/ReferenceChip.module.css");
+  const card = ruleBody(css, ":global(:root[data-glass]) .card");
+  expect(card).toContain("background: var(--glass-popup-tint);");
+  expect(card).toContain("backdrop-filter: var(--glass-filter);");
+  expect(ruleBody(css, ":global(:root[data-glass]) .cardCode")).toContain("background: transparent;");
+});
+
+it("lets the settings window title bar show its glass frame", () => {
+  const css = readCss("workbench/TitleBar.module.css");
+  expect(ruleBody(css, ":global(:root[data-glass]) .dialogBar")).toContain("background: transparent;");
+});
+
+it("gives the settings window body a glass surface over its frame", () => {
+  const css = readCss("features/settings/dialog/SettingsDialog.module.css");
+  expect(ruleBody(css, ":global(:root[data-glass]) .window")).toContain("background: var(--glass-frame-tint);");
+  expect(ruleBody(css, ":global(:root[data-glass]) .window")).not.toContain("backdrop-filter");
+  const body = ruleBody(css, ":global(:root[data-glass]) .windowBody");
+  expect(body).toContain("background: var(--glass-ui-tint);");
+  expect(body).toContain("backdrop-filter: var(--glass-filter);");
+});
+
+it("gives the observability table headers the glass surface", () => {
+  const css = readCss("features/agents/Observability.module.css");
+  const header = ruleBody(css, ":global(:root[data-glass]) .table th");
+  expect(header).toContain("background: transparent;");
+  expect(header).toContain("backdrop-filter: var(--glass-filter);");
+});

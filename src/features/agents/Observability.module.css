@@ -157,6 +157,11 @@
   color: var(--fg-secondary);
   font-weight: 500;
 }
+:global(:root[data-glass]) .table th {
+  background: transparent;
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+}
 
 .table tr:not(.groupRow):hover td {
   background: var(--bg-tree-hover);

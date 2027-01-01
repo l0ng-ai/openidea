@@ -64,6 +64,12 @@
   background: var(--scrollbar-thumb-hover) content-box;
 }
 
+.xterm,
+.xterm .xterm-viewport,
+.xterm .xterm-scrollable-element {
+  background-color: var(--xterm-surface, var(--bg-console)) !important;
+}
+
 /* Without OffscreenCanvas text metrics (WebKit before Safari 16.4) xterm measures the cell with a
    span of 32 "W"s in its helpers. xterm 6's stylesheet no longer hides it, so it was drawn over
    the first row of every terminal. */

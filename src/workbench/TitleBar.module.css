@@ -39,6 +39,9 @@
   background: var(--bg-dialog, var(--bg-elev));
   box-shadow: none;
 }
+:global(:root[data-glass]) .dialogBar {
+  background: transparent;
+}
 .overlay.dialogBar {
   --h-titlebar: var(--h-dialog-titlebar);
 }

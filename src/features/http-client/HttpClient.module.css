@@ -34,6 +34,7 @@
 
 /* Toolbar panel above `.http` files. */
 .toolbar {
+  composes: glassClear from "../../styles/BackgroundImage.module.css";
   display: flex;
   align-items: center;
   gap: var(--space-1);
