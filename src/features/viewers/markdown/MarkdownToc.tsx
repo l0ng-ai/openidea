@@ -28,6 +28,8 @@ import {
   activeHeadingIndex,
   extractHeadings,
   headingScrollOffset,
+  initMarkdownTocTab,
+  isMarkdownTocPinned,
   openAncestorDetails,
   sameHeadings,
   toggleMarkdownTocPinned,
@@ -41,6 +43,10 @@ const HOVER_CLOSE_DELAY_MS = 180;
 const DENSE_TICK_THRESHOLD = 28;
 
 export interface MarkdownTocProps {
+  /** Owning editor tab ID (isolates pin state per open tab). */
+  tabId: string;
+  /** File path used to persist the pin decision across reopens (omitted/empty for drafts). */
+  filePath?: string;
   /** Outer flex pane wrapping the TOC and scroll container (measured for responsive hide/dock). */
   paneRef: RefObject<HTMLElement | null>;
   /** Scrollable document element whose `scrollTop` tracks reading position. */
@@ -68,9 +74,20 @@ function keepChildVisible(container: HTMLElement, child: HTMLElement): void {
   }
 }
 
-export function MarkdownToc({ paneRef, scrollRef, contentRef, shown, revision, onSelectHeading }: MarkdownTocProps) {
+export function MarkdownToc({
+  tabId,
+  filePath,
+  paneRef,
+  scrollRef,
+  contentRef,
+  shown,
+  revision,
+  onSelectHeading,
+}: MarkdownTocProps) {
   const visiblePref = useMarkdownToc((s) => s.visible);
-  const pinnedPref = useMarkdownToc((s) => s.pinned);
+  const pinnedPref = useMarkdownToc((s) => isMarkdownTocPinned(s, tabId, filePath));
+
+  useEffect(() => initMarkdownTocTab(tabId, filePath), [tabId, filePath]);
 
   const [headings, setHeadings] = useState<TocHeading[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -371,7 +388,7 @@ export function MarkdownToc({ paneRef, scrollRef, contentRef, shown, revision, o
   const handleTogglePin = () => {
     clearTimers();
     suppressHoverRef.current = false;
-    toggleMarkdownTocPinned();
+    toggleMarkdownTocPinned(tabId, filePath);
     setPopoverOpen(false);
   };
 

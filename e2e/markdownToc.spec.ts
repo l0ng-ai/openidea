@@ -259,3 +259,62 @@ test("provides floating and pinnable TOC sidebar in Preview Only and Live Previe
     await page.screenshot({ path: `${EVIDENCE}/08-narrow-hidden-light.png`, animations: "disabled" });
   }
 });
+
+test("pins TOC individually per tab and persists each Markdown file's pin state across reopen", async ({
+  workbench: page,
+}) => {
+  await loadReadme(page, LONG_DOC);
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+
+  // Open a second Markdown file in another tab.
+  await page.evaluate(async (doc) => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendPath);
+    const { editorService } = await import(/* @vite-ignore */ servicePath);
+    const notesPath = "/dev/acme-api/NOTES.md";
+    docBackend().files.set(notesPath, doc);
+    await editorService().openFile(notesPath);
+  }, LONG_DOC);
+
+  // Ensure NOTES.md is in Preview Only and starts unpinned (rail).
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  await expect(page.locator('[data-markdown-toc="rail"]:visible')).toHaveCount(1);
+
+  // Switch back to README.md and pin its TOC.
+  await page.getByRole("tab", { name: /README\.md/ }).click();
+  await page.locator('[data-markdown-toc="rail"]:visible button[aria-label="Table of Contents"]').click();
+  await page.locator('[data-markdown-toc-popover]:visible button[aria-label="Pin Table of Contents"]').click();
+  await expect(page.locator('[data-markdown-toc="pinned"]:visible')).toHaveCount(1);
+
+  // Switching to NOTES.md confirms its TOC stayed unpinned (per-tab isolation).
+  await page.getByRole("tab", { name: /NOTES\.md/ }).click();
+  await expect(page.locator('[data-markdown-toc="rail"]:visible')).toHaveCount(1);
+  await expect(page.locator('[data-markdown-toc="pinned"]:visible')).toHaveCount(0);
+
+  // Close README.md tab and reopen it — README.md remembers its pinned TOC!
+  await page.getByRole("tab", { name: /README\.md/ }).click();
+  await page.keyboard.press("Meta+W");
+  await expect(page.getByRole("tab", { name: /README\.md/ })).toHaveCount(0);
+
+  await page.evaluate(async () => {
+    const servicePath = "/src/workbench/contributions.ts";
+    const { editorService } = await import(/* @vite-ignore */ servicePath);
+    await editorService().openFile("/dev/acme-api/README.md");
+  });
+  await expect(page.locator('[data-markdown-toc="pinned"]:visible')).toHaveCount(1);
+
+  // Unpin README.md, close and reopen it — README.md remembers it was unpinned!
+  await page.locator('[data-markdown-toc="pinned"]:visible button[aria-label="Unpin Table of Contents"]').click();
+  await expect(page.locator('[data-markdown-toc="rail"]:visible')).toHaveCount(1);
+  await page.keyboard.press("Meta+W");
+  await expect(page.getByRole("tab", { name: /README\.md/ })).toHaveCount(0);
+
+  await page.evaluate(async () => {
+    const servicePath = "/src/workbench/contributions.ts";
+    const { editorService } = await import(/* @vite-ignore */ servicePath);
+    await editorService().openFile("/dev/acme-api/README.md");
+  });
+  await expect(page.locator('[data-markdown-toc="rail"]:visible')).toHaveCount(1);
+  await expect(page.locator('[data-markdown-toc="pinned"]:visible')).toHaveCount(0);
+});

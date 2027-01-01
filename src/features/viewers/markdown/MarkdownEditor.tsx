@@ -126,7 +126,7 @@ import { create } from "zustand";
 import { isMarkdownPath, isMdxPath } from "../fileKinds";
 import { PreviewFind } from "./PreviewFind";
 import { MarkdownToc } from "./MarkdownToc";
-import { headingScrollOffset, type TocHeading } from "./toc";
+import { headingScrollOffset, initMarkdownTocTab, releaseMarkdownTocTab, type TocHeading } from "./toc";
 import { attachPanZoom } from "../panZoom";
 import { createPreviewImageLoader, imageUrl, isPlaceholder, placeholderUrl, type ImageSize } from "../previewImages";
 import { mediaBlobUrl, resolveDocsRootAssetPath, resolveDocsRootDocLink } from "../previewMedia";
@@ -231,6 +231,8 @@ export function MarkdownEditor({
   const filePath = draftView ? "" : path;
   useEffect(() => pinMarkdownMode(tabId, path), [tabId, path]);
   useEffect(() => () => releaseMarkdownMode(tabId), [tabId]);
+  useEffect(() => initMarkdownTocTab(tabId, filePath), [tabId, filePath]);
+  useEffect(() => () => releaseMarkdownTocTab(tabId), [tabId]);
   const ref = useRef<HTMLDivElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
 
@@ -2177,6 +2179,8 @@ function MarkdownPreview({
         <div ref={tableColHandleRef} {...tableColHandleProps} />
         {!sync && (
           <MarkdownToc
+            tabId={tabId}
+            filePath={filePath}
             paneRef={previewPaneRef}
             scrollRef={ref}
             shown={shown}

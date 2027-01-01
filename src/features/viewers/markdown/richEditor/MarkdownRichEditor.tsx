@@ -823,6 +823,8 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
           </div>
           <div ref={tableColHandleRef} {...tableColHandleProps} />
           <MarkdownToc
+            tabId={tabId}
+            filePath={filePath}
             paneRef={editorPaneRef}
             scrollRef={scrollRef}
             contentRef={proseHostRef}

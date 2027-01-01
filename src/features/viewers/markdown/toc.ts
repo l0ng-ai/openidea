@@ -3,6 +3,7 @@
  * for the Markdown Table of Contents sidebar (Preview Only and Live Preview).
  */
 import { create } from "zustand";
+import { isVirtualUri } from "@/platform/virtualDocs";
 
 export const TOC_MIN_HEADINGS = 2;
 export const TOC_MIN_PANE_WIDTH = 480;
@@ -10,7 +11,8 @@ export const TOC_MIN_PINNED_PANE_WIDTH = 640;
 export const TOC_MAX_DEPTH = 4;
 
 const VISIBLE_STORAGE_KEY = "openidea.markdown.toc.visible";
-const PINNED_STORAGE_KEY = "openidea.markdown.toc.pinned";
+const PINNED_FILES_STORAGE_KEY = "openidea.markdown.toc.pinnedFiles";
+const MAX_STORED_PINNED_FILES = 200;
 
 export interface TocHeading {
   /** Unique key within the current snapshot (handles duplicate heading titles). */
@@ -44,15 +46,90 @@ function writeStoredBool(key: string, value: boolean): void {
   }
 }
 
+function persistablePath(filePath?: string): string | null {
+  if (!filePath || isVirtualUri(filePath)) return null;
+  return filePath;
+}
+
+function readStoredPinnedFiles(): Record<string, true> {
+  try {
+    const raw = localStorage.getItem(PINNED_FILES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return {};
+    const out: Record<string, true> = {};
+    for (const item of parsed) {
+      if (typeof item === "string" && item.length > 0) {
+        delete out[item];
+        out[item] = true;
+      }
+    }
+    const keys = Object.keys(out);
+    while (keys.length > MAX_STORED_PINNED_FILES) {
+      const oldest = keys.shift()!;
+      delete out[oldest];
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredPinnedFiles(files: Record<string, true>): void {
+  const keys = Object.keys(files);
+  while (keys.length > MAX_STORED_PINNED_FILES) {
+    const oldest = keys.shift()!;
+    delete files[oldest];
+  }
+  try {
+    if (keys.length === 0) localStorage.removeItem(PINNED_FILES_STORAGE_KEY);
+    else localStorage.setItem(PINNED_FILES_STORAGE_KEY, JSON.stringify(keys));
+  } catch {
+    // Storage unavailable.
+  }
+}
+
 interface MarkdownTocState {
   visible: boolean;
-  pinned: boolean;
+  /** Per-tab pin state for currently open tabs (`tabId -> boolean`). */
+  pinnedByTab: Record<string, boolean>;
+  /** Persisted file paths whose TOC was last left pinned (MRU order, newest last). */
+  pinnedFiles: Record<string, true>;
 }
 
 export const useMarkdownToc = create<MarkdownTocState>(() => ({
   visible: readStoredBool(VISIBLE_STORAGE_KEY, true),
-  pinned: readStoredBool(PINNED_STORAGE_KEY, false),
+  pinnedByTab: {},
+  pinnedFiles: readStoredPinnedFiles(),
 }));
+
+export function isMarkdownTocPinned(state: MarkdownTocState, tabId: string, filePath?: string): boolean {
+  if (tabId in state.pinnedByTab) return state.pinnedByTab[tabId]!;
+  const key = persistablePath(filePath);
+  return Boolean(key && state.pinnedFiles[key]);
+}
+
+/** Captures a tab's initial pin state from its file's persisted preference so other open tabs stay independent. */
+export function initMarkdownTocTab(tabId: string, filePath?: string): void {
+  const state = useMarkdownToc.getState();
+  if (tabId in state.pinnedByTab) return;
+  const key = persistablePath(filePath);
+  const initial = Boolean(key && state.pinnedFiles[key]);
+  useMarkdownToc.setState((s) =>
+    tabId in s.pinnedByTab ? s : { pinnedByTab: { ...s.pinnedByTab, [tabId]: initial } },
+  );
+}
+
+/** Clears per-tab in-memory state when a Markdown tab closes (persisted file pin state is kept). */
+export function releaseMarkdownTocTab(tabId: string): void {
+  if (!(tabId in useMarkdownToc.getState().pinnedByTab)) return;
+  useMarkdownToc.setState((s) => {
+    if (!(tabId in s.pinnedByTab)) return s;
+    const next = { ...s.pinnedByTab };
+    delete next[tabId];
+    return { pinnedByTab: next };
+  });
+}
 
 export function toggleMarkdownTocVisible(): void {
   const next = !useMarkdownToc.getState().visible;
@@ -60,20 +137,30 @@ export function toggleMarkdownTocVisible(): void {
   useMarkdownToc.setState({ visible: next });
 }
 
-export function setMarkdownTocPinned(pinned: boolean): void {
-  writeStoredBool(PINNED_STORAGE_KEY, pinned);
-  useMarkdownToc.setState({ pinned });
+export function setMarkdownTocPinned(tabId: string, pinned: boolean, filePath?: string): void {
+  const key = persistablePath(filePath);
+  useMarkdownToc.setState((s) => {
+    const nextByTab = { ...s.pinnedByTab, [tabId]: pinned };
+    if (!key) return { pinnedByTab: nextByTab };
+    const nextFiles: Record<string, true> = { ...s.pinnedFiles };
+    delete nextFiles[key];
+    if (pinned) nextFiles[key] = true;
+    writeStoredPinnedFiles(nextFiles);
+    return { pinnedByTab: nextByTab, pinnedFiles: nextFiles };
+  });
 }
 
-export function toggleMarkdownTocPinned(): void {
-  setMarkdownTocPinned(!useMarkdownToc.getState().pinned);
+export function toggleMarkdownTocPinned(tabId: string, filePath?: string): void {
+  const current = isMarkdownTocPinned(useMarkdownToc.getState(), tabId, filePath);
+  setMarkdownTocPinned(tabId, !current, filePath);
 }
 
 /** Syncs the TOC store from `localStorage` (used when storage is reset between tests). */
 export function syncMarkdownTocFromStorage(): void {
   useMarkdownToc.setState({
     visible: readStoredBool(VISIBLE_STORAGE_KEY, true),
-    pinned: readStoredBool(PINNED_STORAGE_KEY, false),
+    pinnedByTab: {},
+    pinnedFiles: readStoredPinnedFiles(),
   });
 }
 

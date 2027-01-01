@@ -4,8 +4,11 @@ import {
   extractHeadingText,
   extractHeadings,
   headingScrollOffset,
+  initMarkdownTocTab,
   isInsideClosedDetails,
+  isMarkdownTocPinned,
   openAncestorDetails,
+  releaseMarkdownTocTab,
   sameHeadings,
   setMarkdownTocPinned,
   syncMarkdownTocFromStorage,
@@ -150,24 +153,48 @@ describe("Markdown TOC helpers", () => {
     expect(headingScrollOffset(target, scrollEl, 16)).toBe(0);
   });
 
-  it("persists visibility and pin preferences safely in localStorage", () => {
-    expect(useMarkdownToc.getState()).toEqual({ visible: true, pinned: false });
+  it("persists visibility globally and isolates/persists TOC pin state per tab and file", () => {
+    expect(useMarkdownToc.getState()).toEqual({ visible: true, pinnedByTab: {}, pinnedFiles: {} });
 
     toggleMarkdownTocVisible();
     expect(useMarkdownToc.getState().visible).toBe(false);
     expect(localStorage.getItem("openidea.markdown.toc.visible")).toBe("false");
 
-    toggleMarkdownTocPinned();
-    expect(useMarkdownToc.getState().pinned).toBe(true);
-    expect(localStorage.getItem("openidea.markdown.toc.pinned")).toBe("true");
+    // Two different tabs + files start unpinned.
+    initMarkdownTocTab("tab-a", "/p/a.md");
+    initMarkdownTocTab("tab-b", "/p/b.md");
+    initMarkdownTocTab("tab-a-split", "/p/a.md");
 
-    setMarkdownTocPinned(false);
-    expect(useMarkdownToc.getState().pinned).toBe(false);
+    // Pinning tab-a pins ONLY tab-a, leaving tab-b AND a second split tab of /p/a.md unpinned.
+    toggleMarkdownTocPinned("tab-a", "/p/a.md");
+    expect(isMarkdownTocPinned(useMarkdownToc.getState(), "tab-a", "/p/a.md")).toBe(true);
+    expect(isMarkdownTocPinned(useMarkdownToc.getState(), "tab-b", "/p/b.md")).toBe(false);
+    expect(isMarkdownTocPinned(useMarkdownToc.getState(), "tab-a-split", "/p/a.md")).toBe(false);
+    expect(JSON.parse(localStorage.getItem("openidea.markdown.toc.pinnedFiles")!)).toEqual(["/p/a.md"]);
+
+    // Closing tab-a and reopening /p/a.md (even after reloading storage) restores pinned state.
+    releaseMarkdownTocTab("tab-a");
+    syncMarkdownTocFromStorage();
+    initMarkdownTocTab("tab-a-reopen", "/p/a.md");
+    initMarkdownTocTab("tab-b-reopen", "/p/b.md");
+    expect(isMarkdownTocPinned(useMarkdownToc.getState(), "tab-a-reopen", "/p/a.md")).toBe(true);
+    expect(isMarkdownTocPinned(useMarkdownToc.getState(), "tab-b-reopen", "/p/b.md")).toBe(false);
+
+    // Unpinning removes /p/a.md from storage so next open starts unpinned.
+    setMarkdownTocPinned("tab-a-reopen", false, "/p/a.md");
+    expect(isMarkdownTocPinned(useMarkdownToc.getState(), "tab-a-reopen", "/p/a.md")).toBe(false);
+    expect(localStorage.getItem("openidea.markdown.toc.pinnedFiles")).toBeNull();
+
+    // Virtual revision URIs stay per-tab without polluting persisted pinnedFiles.
+    initMarkdownTocTab("tab-rev", "git:/p/a.md?rev=abc");
+    toggleMarkdownTocPinned("tab-rev", "git:/p/a.md?rev=abc");
+    expect(isMarkdownTocPinned(useMarkdownToc.getState(), "tab-rev", "git:/p/a.md?rev=abc")).toBe(true);
+    expect(localStorage.getItem("openidea.markdown.toc.pinnedFiles")).toBeNull();
 
     // Corrupted values fall back to defaults.
     localStorage.setItem("openidea.markdown.toc.visible", "unexpected");
-    localStorage.setItem("openidea.markdown.toc.pinned", "unexpected");
+    localStorage.setItem("openidea.markdown.toc.pinnedFiles", "{not-an-array");
     syncMarkdownTocFromStorage();
-    expect(useMarkdownToc.getState()).toEqual({ visible: true, pinned: false });
+    expect(useMarkdownToc.getState()).toEqual({ visible: true, pinnedByTab: {}, pinnedFiles: {} });
   });
 });

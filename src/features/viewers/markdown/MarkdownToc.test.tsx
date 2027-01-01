@@ -313,7 +313,7 @@ describe("MarkdownToc integration (Preview Only and Live Preview)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Table of Contents" }));
     fireEvent.click(screen.getByRole("button", { name: "Pin Table of Contents" }));
     expect(container.querySelector('[data-markdown-toc="pinned"]')).toBeInTheDocument();
-    expect(localStorage.getItem("openidea.markdown.toc.pinned")).toBe("true");
+    expect(JSON.parse(localStorage.getItem("openidea.markdown.toc.pinnedFiles")!)).toEqual([PATH]);
 
     // Medium pane (540px) falls back from pinned dock to floating rail and omits the Pin button.
     width = 540;
@@ -335,7 +335,91 @@ describe("MarkdownToc integration (Preview Only and Live Preview)", () => {
     // Unpinning returns to the compact rail.
     fireEvent.click(screen.getByRole("button", { name: "Unpin Table of Contents" }));
     expect(container.querySelector('[data-markdown-toc="rail"]')).toBeInTheDocument();
-    expect(localStorage.getItem("openidea.markdown.toc.pinned")).toBe("false");
+    expect(localStorage.getItem("openidea.markdown.toc.pinnedFiles")).toBeNull();
+  });
+
+  it("pins only the active tab individually and remembers the pin decision when reopening that file", () => {
+    const otherPath = "/p/notes.md";
+    const otherCtx: EditorDocContext = { doc: 2, path: otherPath, language: "markdown", uiMode: null, readOnly: false };
+    disposers.push(registerMarkdownLiveSource());
+    const live = editorContributions().find((c) => c.id === "viewers.markdownLive")!;
+    view = new EditorView({
+      state: EditorState.create({ doc: MULTI_HEADING_DOC, extensions: [live.extensions(CTX)] }),
+    });
+    const otherView = new EditorView({
+      state: EditorState.create({ doc: MULTI_HEADING_DOC, extensions: [live.extensions(otherCtx)] }),
+    });
+    try {
+      act(() =>
+        useMarkdownModes.setState((s) => ({
+          byTab: { ...s.byTab, "tab-guide": "preview", "tab-notes": "preview", "tab-guide-split": "preview" },
+        })),
+      );
+      const { container, unmount } = render(
+        <div>
+          <div data-tab-box="guide">
+            <MarkdownEditor path={PATH} tabId="tab-guide">
+              <div />
+            </MarkdownEditor>
+          </div>
+          <div data-tab-box="notes">
+            <MarkdownEditor path={otherPath} tabId="tab-notes">
+              <div />
+            </MarkdownEditor>
+          </div>
+          <div data-tab-box="guide-split">
+            <MarkdownEditor path={PATH} tabId="tab-guide-split">
+              <div />
+            </MarkdownEditor>
+          </div>
+        </div>,
+      );
+
+      const guideBox = container.querySelector('[data-tab-box="guide"]')!;
+      const notesBox = container.querySelector('[data-tab-box="notes"]')!;
+      const splitBox = container.querySelector('[data-tab-box="guide-split"]')!;
+
+      // Pin TOC in tab-guide only.
+      fireEvent.click(guideBox.querySelector('button[aria-label="Table of Contents"]')!);
+      fireEvent.click(guideBox.querySelector('button[aria-label="Pin Table of Contents"]')!);
+
+      expect(guideBox.querySelector('[data-markdown-toc="pinned"]')).toBeInTheDocument();
+      expect(notesBox.querySelector('[data-markdown-toc="rail"]')).toBeInTheDocument();
+      expect(notesBox.querySelector('[data-markdown-toc="pinned"]')).toBeNull();
+      // Even a second open split tab of the same file stays unpinned.
+      expect(splitBox.querySelector('[data-markdown-toc="rail"]')).toBeInTheDocument();
+      expect(splitBox.querySelector('[data-markdown-toc="pinned"]')).toBeNull();
+
+      // Close tabs, simulate fresh reload from localStorage, and reopen guide.md & notes.md under new tab IDs.
+      unmount();
+      syncMarkdownTocFromStorage();
+      act(() =>
+        useMarkdownModes.setState((s) => ({
+          byTab: { ...s.byTab, "tab-guide-reopened": "preview", "tab-notes-reopened": "preview" },
+        })),
+      );
+      const reopened = render(
+        <div>
+          <div data-tab-box="guide">
+            <MarkdownEditor path={PATH} tabId="tab-guide-reopened">
+              <div />
+            </MarkdownEditor>
+          </div>
+          <div data-tab-box="notes">
+            <MarkdownEditor path={otherPath} tabId="tab-notes-reopened">
+              <div />
+            </MarkdownEditor>
+          </div>
+        </div>,
+      );
+
+      expect(
+        reopened.container.querySelector('[data-tab-box="guide"] [data-markdown-toc="pinned"]'),
+      ).toBeInTheDocument();
+      expect(reopened.container.querySelector('[data-tab-box="notes"] [data-markdown-toc="rail"]')).toBeInTheDocument();
+    } finally {
+      otherView.destroy();
+    }
   });
 
   it("hides and restores the TOC via toggleMarkdownTocVisible", () => {
