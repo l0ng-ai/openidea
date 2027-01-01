@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 
 const ipc = vi.hoisted(() => ({
@@ -8,6 +8,7 @@ const ipc = vi.hoisted(() => ({
       data: { id: 9, configId: "c", name: "c", pid: 1, running: true, pty: false },
     }),
   ),
+  runStop: vi.fn((_id: unknown) => Promise.resolve({ status: "ok" as const, data: null })),
   runStdin: vi.fn((_id: unknown, _data: unknown) => Promise.resolve({ status: "ok" as const, data: null })),
 }));
 
@@ -22,15 +23,24 @@ vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
   },
 }));
 
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({ listen: async () => () => undefined }),
+}));
+
+import { executeAction } from "@/platform/actions";
+import { setContext } from "@/platform/context";
 import type { RunConfig } from "@/platform/ipc";
 import {
+  provideEditorService,
   provideNotificationService,
   provideToolWindowService,
+  type EditorService,
   type ToolWindowService,
 } from "@/workbench/contributions";
 import { useFlutterRunApps } from "@/workbench/flutterRunApps";
 import { hotReloadSession, supportsHotReload, syncFlutterRunApps } from "./flutterHotReload";
 import { machineLine } from "./flutterMachine";
+import { activate } from "./index";
 import { SessionPanel } from "./RunView";
 import { resetRuns, runtime, startRun, useRun } from "./store";
 
@@ -79,6 +89,7 @@ const button = (name: string) => screen.queryByRole("button", { name: new RegExp
 beforeEach(() => {
   resetRuns();
   ipc.runStart.mockClear();
+  ipc.runStop.mockClear();
   ipc.runStdin.mockClear();
   useFlutterRunApps.setState({}, true);
   provideToolWindowService({ show: vi.fn(), isVisible: () => true } as unknown as ToolWindowService);
@@ -180,5 +191,67 @@ describe("Flutter hot reload in the Run tool window", () => {
     expect(button("Stop")).not.toBeNull();
     expect(button("Hot Reload")).toBeNull();
     expect(button("Hot Restart")).toBeNull();
+  });
+});
+
+describe("Run on a running Flutter app", () => {
+  const saveAll = vi.fn(async () => {});
+  let dispose: () => void;
+
+  beforeEach(() => {
+    saveAll.mockClear();
+    provideEditorService({ saveAll } as unknown as EditorService);
+    setContext("projectOpen", true);
+    dispose = activate();
+    select(flutter(["--machine"]));
+  });
+  afterEach(() => dispose());
+
+  const select = (config: RunConfig) => useRun.setState({ configs: [config], selectedId: config.id, loaded: true });
+  const relaunched = () => vi.waitFor(() => expect(ipc.runStop).toHaveBeenCalledWith(9));
+
+  it("saves and hot restarts the app without a new process", async () => {
+    await startedApp();
+    saveAll.mockClear();
+    ipc.runStdin.mockImplementationOnce((_id, _data) => {
+      expect(saveAll).toHaveBeenCalledOnce();
+      return Promise.resolve({ status: "ok" as const, data: null });
+    });
+    await executeAction("run.run");
+    await vi.waitFor(() => expect(ipc.runStdin).toHaveBeenCalledOnce());
+    expect(JSON.parse(ipc.runStdin.mock.calls[0]![1] as string)[0]).toMatchObject({
+      method: "app.restart",
+      params: { appId: "A1", fullRestart: true },
+    });
+    expect(ipc.runStop).not.toHaveBeenCalled();
+    expect(ipc.runStart).toHaveBeenCalledOnce();
+  });
+
+  it.each<[string, RunConfig]>([
+    ["arguments", flutter(["--machine", "--dart-define=ENV=staging"])],
+    ["environment", flutter(["--machine"], { env: { ENV: "staging" } })],
+    ["working directory", flutter(["--machine"], { cwd: "/other" })],
+  ])("relaunches the app when the configuration's %s changed", async (_what, changed) => {
+    await startedApp();
+    select(changed);
+    await executeAction("run.run");
+    await relaunched();
+    expect(ipc.runStdin).not.toHaveBeenCalled();
+  });
+
+  it("relaunches an app that has not started yet", async () => {
+    await startRun(flutter(["--machine"]));
+    await vi.waitFor(() => expect(useRun.getState().sessions[0]?.status).toBe("running"));
+    await executeAction("run.run");
+    await relaunched();
+    expect(ipc.runStdin).not.toHaveBeenCalled();
+  });
+
+  it("still relaunches from Rerun in the Run tool window", async () => {
+    const session = await startedApp();
+    render(<SessionPanel session={current(session.id)} />);
+    fireEvent.click(button("Rerun")!);
+    await relaunched();
+    expect(ipc.runStdin).not.toHaveBeenCalled();
   });
 });

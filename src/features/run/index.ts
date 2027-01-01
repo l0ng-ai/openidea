@@ -126,7 +126,7 @@ import {
   updateTargetConfigId,
   updatableSessions,
 } from "./applicationUpdate";
-import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
+import { hotReload, hotReloadSession, hotRestart, hotRestartOnRun, syncFlutterRunApps } from "./flutterHotReload";
 import { registerAndroidBuildActions } from "./androidBuild";
 import { registerFlutterBuildActions } from "./flutterBuild";
 import { selectAndroidVariant, toggleAndroidVariants } from "./AndroidVariantChooser";
@@ -308,6 +308,7 @@ async function runSelected(arg?: unknown) {
     ? null
     : selectedTarget(config.id, useRun.getState().sessions, useDebugRunSessions.getState().sessions, config);
   if (target) {
+    if (target.runSession && (await hotRestartOnRun(target.runSession))) return;
     target.rerun?.();
     return;
   }
