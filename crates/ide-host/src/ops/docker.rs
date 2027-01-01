@@ -8,8 +8,8 @@ use ide_core::settings::{ContainerEngine, DockerCliSettings};
 use ide_core::{CancellationToken, IdeError, IdeResult, RequestId};
 use ide_docker::{
     ComposeOp, ComposeService, ContainerOp, DockerContainer, DockerContainerStats, DockerContainerStatsSample,
-    DockerEndpoint, DockerEvent, DockerImageLayer, DockerLogLine, DockerObject, DockerProcessList, DockerRegistry,
-    DockerSettings, DockerSnapshot, PruneTarget,
+    DockerEndpoint, DockerEnvVar, DockerEvent, DockerImageLayer, DockerLogLine, DockerObject, DockerProcessList,
+    DockerRegistry, DockerSettings, DockerSnapshot, PruneTarget,
 };
 use ide_ssh::Tunnel;
 use std::collections::{BTreeMap, HashMap};
@@ -171,6 +171,27 @@ pub async fn docker_inspect(
 ) -> IdeResult<String> {
     let endpoint = resolve(host, endpoint).await?;
     host.blocking(move || ide_docker::inspect(&endpoint, object, &id)).await
+}
+
+/// Rebuilds a container with edited environment variables while preserving its runtime config.
+/// Compose-managed containers use a temporary service override; other containers are cloned
+/// under a temporary name and swapped only after startup and environment verification.
+#[command(trust = trusted)]
+pub async fn docker_recreate_container(
+    host: &Host,
+    request: RequestId,
+    endpoint: DockerEndpoint,
+    id: String,
+    environment: Vec<DockerEnvVar>,
+    on_output: Channel<String>,
+) -> IdeResult<String> {
+    let endpoint = resolve(host, endpoint).await?;
+    cancellable(host, request, move |cancel| {
+        ide_docker::recreate_container(&endpoint, &id, &environment, cancel, &|line| {
+            let _ = on_output.send(line);
+        })
+    })
+    .await
 }
 
 /// Layers of an image (`docker image history`).
@@ -519,6 +540,7 @@ ide_command::domain!(
     docker_prune,
     docker_pull,
     docker_push,
+    docker_recreate_container,
     docker_registry_login,
     docker_remove,
     docker_run_env,

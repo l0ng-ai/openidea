@@ -201,6 +201,12 @@ export interface RunConfigTypeContribution {
       signal?: AbortSignal;
     },
   ): Promise<RunConfig>;
+  /** An explicit action that applies the edited configuration to an existing target. */
+  applyConfig?: {
+    label: string;
+    visible?(config: RunConfig): boolean;
+    run(config: RunConfig): Promise<void>;
+  };
   /**
    * Called once the run's process ended with `code`. Docker uses it for what outlives the
    * command line: a detached container keeps running, so its log is shown in the Services

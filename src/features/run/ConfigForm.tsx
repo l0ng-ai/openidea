@@ -515,6 +515,8 @@ export function ConfigForm({
   );
 
   const CustomForm = type?.customForm;
+  const applyConfig =
+    !template && type?.applyConfig && (type.applyConfig.visible?.(config) ?? true) ? type.applyConfig : null;
 
   return (
     <div className={clsx(styles.configFields, fullCustomForm && styles.configFieldsTomcat)}>
@@ -635,29 +637,40 @@ export function ConfigForm({
               />
             )
           ) : params && type ? (
-            type.fields
-              .filter((f) => f.visible?.(params) ?? true)
-              .map((f) => (
-                <Field
-                  key={f.key}
-                  // A checkbox carries its own label; a second one on the left would repeat it.
-                  label={f.control === "checkbox" ? "" : f.label}
-                  error={errors[f.key]}
-                  hint={f.hint}
-                  top={f.control === "textarea" || f.control === "output"}
-                >
-                  <TypeField
-                    field={f}
-                    value={params[f.key] ?? ""}
-                    params={params}
-                    all={all}
-                    invalid={!!errors[f.key]}
-                    onChange={(v) =>
-                      f.set ? onChange(withParams(config, f.set(v, params), type)) : setParam(f.key, v)
-                    }
-                  />
+            <>
+              {type.fields
+                .filter((f) => f.visible?.(params) ?? true)
+                .map((f) => (
+                  <Field
+                    key={f.key}
+                    // A checkbox carries its own label; a second one on the left would repeat it.
+                    label={f.control === "checkbox" ? "" : f.label}
+                    error={errors[f.key]}
+                    hint={f.hint}
+                    top={f.control === "textarea" || f.control === "output"}
+                  >
+                    <TypeField
+                      field={f}
+                      value={params[f.key] ?? ""}
+                      params={params}
+                      all={all}
+                      invalid={!!errors[f.key]}
+                      onChange={(v) =>
+                        f.set ? onChange(withParams(config, f.set(v, params), type)) : setParam(f.key, v)
+                      }
+                    />
+                  </Field>
+                ))}
+              {applyConfig && (
+                <Field label="">
+                  <div className={styles.inputWithButton}>
+                    <Button size="small" onClick={() => void applyConfig.run(config)}>
+                      <T>{applyConfig.label}</T>
+                    </Button>
+                  </div>
                 </Field>
-              ))
+              )}
+            </>
           ) : (
             <>
               {type && (

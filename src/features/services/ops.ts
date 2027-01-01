@@ -459,6 +459,12 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
       },
       { label: "Show Processes", icon: "list", disabled: !running, run: () => showDetail("processes") },
       { label: "Inspect", icon: "info", run: () => showDetail("inspect") },
+      {
+        label: "Edit Environment Variables",
+        icon: "edit",
+        disabled: !!targetBusy(t) || !!useServices.getState().task,
+        run: () => void executeAction("docker.editEnvironment", { conn, container: n.container }),
+      },
       { label: "Create Terminal", icon: "terminal", disabled: !running, run: () => execShell(t) },
       { label: "Create Terminal as Root", icon: "terminal", disabled: !running, run: () => execShell(t, true) },
       { label: "Exec…", icon: "terminal", disabled: !running, run: () => void execPrompt(t) },

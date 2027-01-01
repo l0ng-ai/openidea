@@ -14,6 +14,7 @@
  * by unchecking the option, which runs `docker stop` on Stop).
  */
 import { parseArgs } from "@/platform/commandLine";
+import { executeAction } from "@/platform/actions";
 import { call, commands, type RunConfig } from "@/platform/ipc";
 import { registerRunConfigType, showServiceView, type RunConfigTypeContribution } from "@/workbench/contributions";
 import { hostOs } from "@/platform/remote";
@@ -33,6 +34,10 @@ export const DOCKER_COMPOSE = "docker-compose";
 const GROUP = "Docker";
 const on = (v: string | undefined) => v === "true";
 const isWindows = () => hostOs() === "windows";
+
+const applyEnvironment = async (config: RunConfig) => {
+  await executeAction("docker.applyRunConfig", config);
+};
 
 /** One word for the platform shell the run executes the line with (`/bin/sh -c` or `cmd /D /S /C`). */
 export function shellQuote(word: string, windows = isWindows()): string {
@@ -351,6 +356,11 @@ export const dockerfileType: ContainerRunType = {
   },
   prepareLaunch: withConnection,
   prepareImport: prepareDockerImport((p) => dockerfileType.commandLine(p)),
+  applyConfig: {
+    label: "Apply & Rebuild Container…",
+    visible: (config) => on(config.params?.runImage) && on(config.params?.detach),
+    run: applyEnvironment,
+  },
   exited: showStartedContainer,
 };
 
@@ -382,6 +392,11 @@ export const dockerImageType: ContainerRunType = {
   },
   prepareLaunch: withConnection,
   prepareImport: prepareDockerImport((p) => dockerImageType.commandLine(p)),
+  applyConfig: {
+    label: "Apply & Rebuild Container…",
+    visible: (config) => on(config.params?.detach),
+    run: applyEnvironment,
+  },
   exited: showStartedContainer,
 };
 

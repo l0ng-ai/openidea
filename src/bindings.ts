@@ -1296,6 +1296,12 @@ export const commands = {
 	 */
 	dockerPush: (request: RequestId, endpoint: DockerEndpoint, source: string, target: string, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_push", { request, endpoint, source, target, onOutput })),
 	/**
+	 *  Rebuilds a container with edited environment variables while preserving its runtime config.
+	 *  Compose-managed containers use a temporary service override; other containers are cloned
+	 *  under a temporary name and swapped only after startup and environment verification.
+	 */
+	dockerRecreateContainer: (request: RequestId, endpoint: DockerEndpoint, id: string, environment: DockerEnvVar[], onOutput: Channel<string>) => typedError<string, IdeError>(__TAURI_INVOKE("docker_recreate_container", { request, endpoint, id, environment, onOutput })),
+	/**
 	 *  Tests `registry`: with a username, logs in with `password` (else the saved one) through
 	 *  `endpoint`'s daemon; with an empty username, checks anonymous `/v2/` access and otherwise
 	 *  runs `docker login <registry>` with the Docker CLI's own configuration through the selected
@@ -12687,6 +12693,12 @@ export type DockerEndpoint =
  *  pointed at an address it rejects rather than at another daemon.
  */
 { kind: "ssh"; config: string };
+
+/**  One environment variable sent by the editor. */
+export type DockerEnvVar = {
+	key: string,
+	value: string,
+};
 
 /**  One relevant `docker events` entry. */
 export type DockerEvent = {

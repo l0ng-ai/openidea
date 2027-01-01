@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { formParams, withParams } from "@/features/run/types";
+import { registerAction } from "@/platform/actions";
 import { hostOs } from "@/platform/remote";
 import { dockerComposeType, dockerfileType, dockerImageType, startedContainer, typedConfig } from "./runTypes";
 
@@ -149,6 +150,29 @@ describe("Docker detach setting", () => {
 });
 
 describe("Docker run containers in the Services tool window", () => {
+  it("offers an explicit apply action only when the run starts a detached container", async () => {
+    const applied = vi.fn();
+    const dispose = registerAction({
+      id: "docker.applyRunConfig",
+      title: "Apply & Rebuild Container…",
+      run: ({ arg }) => applied(arg),
+    });
+    try {
+      const image = typedConfig(dockerImageType, "c", "c", { ...imageParams, detach: "true" });
+      const buildOnly = typedConfig(dockerfileType, "b", "b", {
+        ...dockerfileParams,
+        runImage: "false",
+        detach: "true",
+      });
+      expect(dockerImageType.applyConfig?.visible?.(image)).toBe(true);
+      expect(dockerfileType.applyConfig?.visible?.(buildOnly)).toBe(false);
+      await dockerImageType.applyConfig!.run(image);
+      expect(applied).toHaveBeenCalledWith(image);
+    } finally {
+      dispose();
+    }
+  });
+
   it("names the container a Dockerfile run starts, as docker run --name does", () => {
     expect(startedContainer(typedConfig(dockerfileType, "c", "c", { ...dockerfileParams, detach: "true" }))).toEqual({
       conn: "default",

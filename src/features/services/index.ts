@@ -72,7 +72,7 @@ import {
 import { SERVICES_TREE_VIEW, indexTree, useServicesTree } from "./tree";
 import { selectedServices, selectionActions } from "./selection";
 import { isRunning, parseTreeKey } from "./model";
-import type { PruneTarget } from "@/platform/ipc";
+import type { DockerContainer, PruneTarget, RunConfig } from "@/platform/ipc";
 import { useDialogs } from "./dialogStack";
 
 const ServicesDialogHost = lazyWhen(
@@ -90,6 +90,8 @@ const ServicesTreeView = lazyComponent(() => import("./ServicesTree").then((m) =
 
 const openCreateContainerDialog = lazyFunction(() => import("./createContainer"), "openCreateContainerDialog");
 const openCreateObjectDialog = lazyFunction(() => import("./createObject"), "openCreateObjectDialog");
+const openContainerEnvEditor = lazyFunction(() => import("./containerEnvDialog"), "openContainerEnvEditor");
+const applyRunConfigEnvironment = lazyFunction(() => import("./containerEnvDialog"), "applyRunConfigEnvironment");
 
 const PROJECT = "projectOpen";
 
@@ -139,6 +141,34 @@ export function activate(): () => void {
     () => provideServicesActionService(undefined),
     registerActions([
       { id: "docker.offerRestart", title: "Restart to Apply the Container Engine", hidden: true, run: offerRestart },
+      {
+        id: "docker.editEnvironment",
+        title: "Edit Environment Variables",
+        description: "Edit a container's environment, preview the result, and rebuild it safely",
+        category: "Docker",
+        icon: "edit",
+        when: PROJECT,
+        run: ({ arg }) => {
+          const explicit = (arg ?? {}) as { conn?: string; container?: DockerContainer };
+          const selected = selectedTarget();
+          const conn = explicit.conn ?? selected?.conn;
+          const container =
+            explicit.container ?? (selected?.node.kind === "container" ? selected.node.container : undefined);
+          if (conn && container) return openContainerEnvEditor(conn, container);
+        },
+      },
+      {
+        id: "docker.applyRunConfig",
+        title: "Apply & Rebuild Container…",
+        category: "Docker",
+        icon: "rerun",
+        when: PROJECT,
+        hidden: true,
+        run: ({ arg }) => {
+          const config = arg as RunConfig | undefined;
+          if (config?.params) return applyRunConfigEnvironment(config);
+        },
+      },
       {
         id: "docker.setComposeFileOverride",
         title: "Set Docker Compose File Detection",
