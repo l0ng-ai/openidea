@@ -29,7 +29,8 @@ export async function openProjectDialog() {
   }
   const target = useRemote.getState().session?.target;
   // A dev container's window stays with the folder its container was built for.
-  if (target && target.kind !== "devContainer") return openRemoteFolderDialog(target);
+  if (target && target.kind !== "devContainer" && target.kind !== "sshDevContainer")
+    return openRemoteFolderDialog(target);
   const { open } = await import("@/platform/dialog");
   const defaultPath = useProject.getState().settings?.general?.defaultProjectDirectory?.trim() || undefined;
   const picked = await open({ directory: true, multiple: false, title: "Open Folder", defaultPath });

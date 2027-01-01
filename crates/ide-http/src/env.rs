@@ -17,7 +17,7 @@
 //! `$random.float(from, to)`, `$random.alphabetic(length)`, `$random.alphanumeric(length)`,
 //! `$random.hexadecimal(length)`, `$random.email`) are cached only for requests with pre-request
 //! scripts. `$env.NAME` is a variable of the operating system. `$auth.token("id")` is an access
-//! token fetched beforehand ([`crate::auth`]).
+//! token (`$auth.idToken("id")`: an ID token) fetched beforehand ([`crate::auth`]).
 
 use ide_core::{IdeError, IdeResult, IpcPath};
 use serde::{Deserialize, Serialize};

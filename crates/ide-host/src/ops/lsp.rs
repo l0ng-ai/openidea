@@ -67,11 +67,22 @@ async fn prepare_actions(
 /// How long the language server may take before the plugins' items are shown without its own.
 const EARLY_COMPLETION: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// Trigger characters the language servers for `doc` support, so the completion popup follows
-/// what a server declares (for example Lua's `:`), not only the editor's fixed set.
+/// Trigger characters the language servers and completion plugins for `doc` declare, so the
+/// completion popup follows them (for example Lua's `:` or XIDL's quote), not only the editor's fixed set.
 #[command(trust = trusted_file)]
 pub async fn lsp_completion_triggers(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<String>> {
-    host.project(window)?.lsp.completion_triggers(doc).await
+    let project = host.project(window)?;
+    let mut triggers = match project.lsp.completion_triggers(doc).await {
+        Ok(triggers) => triggers,
+        Err(error) if matches!(error.kind, ErrorKind::NotFound | ErrorKind::Unavailable) => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    if let (Some(plugins), Ok(language)) = (crate::plugins::editor_plugin_host(), project.documents.language(doc)) {
+        triggers.extend(plugins.completion_triggers(&language.0));
+        triggers.sort();
+        triggers.dedup();
+    }
+    Ok(triggers)
 }
 
 /// `on_early` receives the plugins' items when the language server is slower than they are; the

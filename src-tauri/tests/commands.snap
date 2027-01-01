@@ -72,11 +72,11 @@ agent_mcp_remove                             always             project_host bin
 agent_mcp_save                               always             project_host bindings async
 agent_mcp_save_json                          always             project_host bindings async
 agent_mcp_set_enabled                        always             project_host bindings async
-agent_mcp_sign_in_finish                     trusted            project_host bindings async
-agent_mcp_sign_in_start                      trusted            project_host bindings async
+agent_mcp_sign_in_finish                     outside_restricted project_host bindings async
+agent_mcp_sign_in_start                      outside_restricted project_host bindings async
 agent_mcp_sign_ins                           always             project_host bindings async
 agent_mcp_sign_out                           always             project_host bindings async
-agent_mcp_test                               trusted            project_host bindings async
+agent_mcp_test                               outside_restricted project_host bindings async
 agent_memory_create                          always             project_host bindings async
 agent_memory_delete                          always             project_host bindings async
 agent_memory_list                            always             project_host bindings async
@@ -563,6 +563,7 @@ http_history_get                             trusted            project_host bin
 http_requests                                trusted            project_host bindings sync
 http_run_steps                               trusted            project_host bindings async
 http_save_response                           trusted            project_host bindings async
+http_sign_in_answer                          trusted            project_host bindings async
 http_variable_definitions                    trusted            project_host bindings async
 index_file_extensions                        always             project_host bindings sync
 index_set_paused                             always             project_host bindings sync

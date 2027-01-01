@@ -97,6 +97,10 @@ A few commands are always local even if the server knows them: `open_project` an
 
 Forwarded ports go through the SSH connection. In a dev container, each connection to a forwarded port runs `openidea-server --connect localhost <port>` inside the container (via `docker exec`) and pipes the connection through its stdin/stdout, so the container's network is reachable the same way on every Docker setup.
 
+In the dev container of an SSH project the host does all of this. After checking its own trust decision, the desktop runs `openidea-server --devcontainer <request>` on the host, on one channel of the SSH session. That process checks the host's trust, finds the container the window was open in still running or starts it (one run of the Dev Containers CLI per project at a time), copies itself into the container and reports each step on a line. It then runs the container's backend with `docker exec`, whose protocol follows on the same channel (`crates/ide-host/src/devcontainer_ssh.rs`).
+
+An SSH server allows only a few sessions on a connection, so forwarded ports don't take one each. The process listens on a Unix socket of its own next to the daemon's (`~/.openidea/run/forward-<pid>.sock`), the desktop opens an SSH stream to it for each connection, and the process runs the relay in the container (`crates/ide-host/src/forward_socket.rs`). The process ends with the backend or the SSH channel, a start included, and takes the socket and the relays with it; the reconnect starts another one. Where the SSH server forbids stream forwarding, each connection takes a session that runs `openidea-server --connect <socket>`, four at a time for all windows on the SSH connection.
+
 ## Trust
 
 Restricted mode works the same in remote windows: before forwarding a command whose trust class isn't `always`, the desktop checks its own decision about the remote project, and the server authorizes every `invoke` again with `Host::authorize` and the class the command declares. For a dev container of a folder the user already trusts, the desktop starts the server with that project folder marked trusted (`OPENIDEA_TRUSTED_ROOT`, never persisted).

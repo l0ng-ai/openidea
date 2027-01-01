@@ -1,7 +1,9 @@
-//! `{{$auth.token("id")}}`: the token request, and the request that carries the token.
+//! `{{$auth.token("id")}}`: the sign-in, the token request and the request that carries the token.
 
 use ide_core::CancellationToken;
-use ide_http::{AuthConfiguration, AuthTokens, RunInput, TokenStore, auth, prepare_run};
+use ide_http::{
+    AuthConfiguration, AuthTokens, HttpResponse, HttpSignIn, HttpSignInAnswer, RunInput, TokenStore, auth, prepare_run,
+};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -95,7 +97,7 @@ impl Project {
     async fn tokens(&self, text: &str) -> Result<(Vec<AuthConfiguration>, AuthTokens), String> {
         let (file, cancel) = (self.dir.path().join("a.http"), CancellationToken::new());
         let configurations = auth::plan(&self.input(text, &file), &HashMap::new(), &cancel).map_err(|e| e.message)?;
-        let tokens = self.store.acquire(&configurations, &cancel).await.map_err(|e| e.message)?;
+        let tokens = self.store.acquire(&configurations, None, &cancel).await.map_err(|e| e.message)?;
         Ok((configurations, tokens))
     }
 
@@ -245,7 +247,7 @@ async fn stopping_ends_the_wait_and_the_next_run_asks_again() {
         tokio::time::sleep(Duration::from_millis(50)).await;
         cancel.cancel();
     };
-    let (stopped, ()) = tokio::join!(project.store.acquire(&configurations, &cancel), stop);
+    let (stopped, ()) = tokio::join!(project.store.acquire(&configurations, None, &cancel), stop);
     assert_eq!(stopped.err().unwrap().kind, ide_core::error::ErrorKind::Cancelled);
     assert!(project.store.needs_request(&configurations[0]));
     assert_eq!(project.prepare(REQUEST).await.unwrap().headers[0].1, "Bearer t1");
@@ -274,4 +276,243 @@ async fn failures_say_why_without_the_secret() {
         assert_eq!(error, format!("auth configuration \"api\": {}", expected.replace("URL", &server.url)));
         assert_eq!(server.requests().len(), 1);
     }
+}
+
+/// A project whose `dev` environment has the configuration `api`, which signs a user in.
+fn sign_in_project(server: &Server, more: &str) -> Project {
+    Project::new(&format!(
+        r#"{{"dev":{{"Security":{{"Auth":{{"api":{{"Grant Type":"Authorization Code","Auth URL":"https://a.test/authorize?tenant=1","Token URL":"{}","Client ID":"my client","Scope":"openid api"{more}}}}}}}}}}}"#,
+        server.url
+    ))
+}
+
+const REDIRECT: &str = "http://127.0.0.1:5000/callback";
+
+fn returned(query: String) -> HttpSignInAnswer {
+    HttpSignInAnswer::Returned { redirect_uri: REDIRECT.into(), query }
+}
+
+impl Project {
+    /// The tokens for `text`, with `user` answering the sign-ins; how many there were.
+    async fn signed_in(
+        &self,
+        text: &str,
+        user: impl Fn(&HttpSignIn) -> HttpSignInAnswer + Send + Sync,
+    ) -> (Result<(Vec<AuthConfiguration>, AuthTokens), String>, usize) {
+        let (file, cancel) = (self.dir.path().join("a.http"), CancellationToken::new());
+        let configurations = auth::plan(&self.input(text, &file), &HashMap::new(), &cancel).unwrap();
+        let shown = Mutex::new(0);
+        let show = |sign_in: HttpSignIn| {
+            *shown.lock().unwrap() += 1;
+            self.store.answer(&sign_in.state, user(&sign_in)).unwrap();
+        };
+        let tokens = self.store.acquire(&configurations, Some(&show), &cancel).await.map_err(|e| e.message);
+        let shown = *shown.lock().unwrap();
+        (tokens.map(|tokens| (configurations, tokens)), shown)
+    }
+
+    /// The `Authorization` that `text` is sent with, and the number of sign-ins.
+    async fn authorization(&self, text: &str) -> (String, usize) {
+        let (tokens, shown) = self.signed_in(text, |s| returned(format!("code=c1&state={}", s.state))).await;
+        let (_, tokens) = tokens.unwrap();
+        let file = self.dir.path().join("a.http");
+        let input = RunInput { auth: Some(&tokens), ..self.input(text, &file) };
+        let run = prepare_run(&input, &HashMap::new(), &CancellationToken::new()).unwrap();
+        (run.request.headers[0].1.clone(), shown)
+    }
+
+    /// The API refuses the kept token.
+    async fn refuse(&self) {
+        let (tokens, shown) = self.signed_in(REQUEST, |_| unreachable!()).await;
+        assert_eq!(shown, 0);
+        let (configurations, tokens) = tokens.unwrap();
+        self.store.forget_refused(&configurations, &tokens, Some(&unauthorized()));
+    }
+}
+
+fn unauthorized() -> HttpResponse {
+    serde_json::from_value(serde_json::json!({
+        "status": 401, "statusText": "", "version": "HTTP/1.1", "headers": [], "contentType": null, "redirects": [],
+        "body": null, "size": 0.0, "truncated": false, "stopped": false, "ttfbMs": 0.0, "totalMs": 0.0,
+    }))
+    .unwrap()
+}
+
+fn query(text: &str) -> HashMap<String, String> {
+    reqwest::Url::parse(&format!("http://x/?{text}")).unwrap().query_pairs().into_owned().collect()
+}
+
+#[tokio::test]
+async fn a_sign_in_exchanges_the_code_with_the_proof_of_this_run() {
+    let server = Server::new(&[(OK, r#"{"access_token":"t1","expires_in":3600}"#)]).await;
+    let project = sign_in_project(
+        &server,
+        r#","Custom Request Parameters":{"prompt":{"Value":"login","Use":"In Auth Request"}}"#,
+    );
+    let page = Mutex::new(None);
+    let (tokens, shown) = project
+        .signed_in(REQUEST, |sign_in| {
+            *page.lock().unwrap() = Some(sign_in.clone());
+            returned(format!("code=c%2B1&state={}", sign_in.state))
+        })
+        .await;
+    assert!(tokens.is_ok() && shown == 1);
+    let page = page.into_inner().unwrap().unwrap();
+    assert_eq!((page.port, page.path.as_str(), page.redirect_uri), (0, "/callback", None));
+    let (address, asked) = page.url.split_once('?').unwrap();
+    let asked = query(asked);
+    assert_eq!(address, "https://a.test/authorize");
+    let expected = [
+        ("tenant", "1"),
+        ("response_type", "code"),
+        ("client_id", "my client"),
+        ("scope", "openid api"),
+        ("state", &page.state),
+        ("code_challenge_method", "S256"),
+        ("prompt", "login"),
+    ];
+    for (name, value) in expected {
+        assert_eq!(asked[name], value, "{name}");
+    }
+    assert_eq!(asked.len(), expected.len() + 1);
+
+    let sent = server.requests().remove(0);
+    assert_eq!(header(&sent, "authorization"), None);
+    let sent = query(body(&sent));
+    let verifier = &sent["code_verifier"];
+    assert_eq!(ide_http::oauth::challenge(verifier), asked["code_challenge"]);
+    assert_eq!(sent["code"], "c+1");
+    assert_eq!(sent["redirect_uri"], REDIRECT);
+    assert_eq!(sent["client_id"], "my client");
+    assert_eq!(sent.len(), 5, "{sent:?}");
+
+    // Kept: no second sign-in.
+    assert_eq!(project.authorization(REQUEST).await, ("Bearer t1".into(), 0));
+}
+
+#[tokio::test]
+async fn the_configured_redirect_url_is_sent_as_written() {
+    let server = Server::new(&[(OK, r#"{"access_token":"t1"}"#)]).await;
+    let project = sign_in_project(&server, r#","Redirect URL":"http://localhost:8080/a","PKCE":false"#);
+    let (tokens, _) = project
+        .signed_in(REQUEST, |s| {
+            assert_eq!((s.port, s.path.as_str()), (8080, "/a"));
+            assert_eq!(s.redirect_uri.as_deref(), Some("http://localhost:8080/a"));
+            assert!(!s.url.contains("code_challenge"), "{}", s.url);
+            returned(format!("code=c1&state={}", s.state))
+        })
+        .await;
+    tokens.unwrap_or_else(|e| panic!("{e}"));
+    let sent = query(body(&server.requests()[0]));
+    assert_eq!(sent["redirect_uri"], "http://localhost:8080/a");
+    assert!(!sent.contains_key("code_verifier"));
+}
+
+#[tokio::test]
+async fn a_sign_in_that_gives_no_code_sends_nothing() {
+    let server = Server::new(&[(OK, "{}")]).await;
+    let project = sign_in_project(&server, "");
+    type User = fn(&HttpSignIn) -> HttpSignInAnswer;
+    let cases: [(User, &str); 4] = [
+        (
+            |s| returned(format!("error=access_denied&error_description=The+user%0Asaid+no&state={}", s.state)),
+            "the sign-in failed: access_denied: The user said no",
+        ),
+        (|_| returned("code=c1&state=other".into()), "the browser came back with the answer of another sign-in"),
+        (|s| returned(format!("state={}", s.state)), "the sign-in gave no authorization code"),
+        (|_| HttpSignInAnswer::Failed { message: "port 1 is taken".into() }, "port 1 is taken"),
+    ];
+    for (user, expected) in cases {
+        let (tokens, _) = project.signed_in(REQUEST, user).await;
+        assert_eq!(tokens.err().unwrap(), format!("auth configuration \"api\": {expected}"));
+    }
+    // Nobody to show the page to: an agent, or a request without a response pane.
+    let error = project.tokens(REQUEST).await.err().unwrap();
+    assert!(error.contains("sign in first"), "{error}");
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn stopping_ends_the_sign_in() {
+    let server = Server::new(&[(OK, "{}")]).await;
+    let project = sign_in_project(&server, "");
+    let (file, cancel) = (project.dir.path().join("a.http"), CancellationToken::new());
+    let configurations = auth::plan(&project.input(REQUEST, &file), &HashMap::new(), &cancel).unwrap();
+    let state = Mutex::new(String::new());
+    let show = |sign_in: HttpSignIn| {
+        *state.lock().unwrap() = sign_in.state;
+        cancel.cancel();
+    };
+    let stopped = project.store.acquire(&configurations, Some(&show), &cancel).await;
+    assert_eq!(stopped.err().unwrap().kind, ide_core::error::ErrorKind::Cancelled);
+    let state = state.into_inner().unwrap();
+    let late = project.store.answer(&state, returned(format!("code=c1&state={state}"))).unwrap_err();
+    assert!(late.message.contains("over"), "{}", late.message);
+}
+
+#[tokio::test]
+async fn an_expired_token_is_refreshed_without_a_sign_in() {
+    let server = Server::new(&[
+        (OK, r#"{"access_token":"t1","expires_in":0,"refresh_token":"r1"}"#),
+        // No new refresh token: the old one stays.
+        (OK, r#"{"access_token":"t2","expires_in":0}"#),
+        ("503 Busy", "{}"),
+        (OK, r#"{"access_token":"t3","expires_in":0,"refresh_token":"r2"}"#),
+        ("400 Bad Request", r#"{"error":"invalid_grant"}"#),
+        (OK, r#"{"access_token":"t4"}"#),
+    ])
+    .await;
+    let project = sign_in_project(&server, "");
+    assert_eq!(project.authorization(REQUEST).await, ("Bearer t1".into(), 1));
+    assert_eq!(project.authorization(REQUEST).await, ("Bearer t2".into(), 0));
+    // A server that is down is no reason to sign in again.
+    let (tokens, shown) = project.signed_in(REQUEST, |_| unreachable!()).await;
+    assert!(tokens.err().unwrap().contains("503") && shown == 0);
+    assert_eq!(project.authorization(REQUEST).await, ("Bearer t3".into(), 0));
+    // The refresh token is no longer good.
+    assert_eq!(project.authorization(REQUEST).await, ("Bearer t4".into(), 1));
+    let grants: Vec<_> = server
+        .requests()
+        .iter()
+        .map(|sent| {
+            let sent = query(body(sent));
+            sent.get("refresh_token").unwrap_or(&sent["grant_type"]).clone()
+        })
+        .collect();
+    assert_eq!(grants, ["authorization_code", "r1", "r1", "r1", "r2", "authorization_code"]);
+}
+
+#[tokio::test]
+async fn a_refused_token_is_refreshed_once_and_then_needs_a_sign_in() {
+    let answer = r#"{"access_token":"t","refresh_token":"r"}"#;
+    let server = Server::new(&[(OK, answer)]).await;
+    let project = sign_in_project(&server, "");
+    assert_eq!(project.authorization(REQUEST).await.1, 1);
+    project.refuse().await;
+    assert_eq!(project.authorization(REQUEST).await.1, 0);
+    assert_eq!(server.requests().len(), 2);
+    project.refuse().await;
+    assert_eq!(project.authorization(REQUEST).await.1, 1);
+    assert_eq!(server.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn an_id_token_can_stand_in_for_the_access_token() {
+    let text = "GET http://api.test/\nAuthorization: Bearer {{$auth.idToken(\"api\")}}\n";
+    let server = Server::new(&[(OK, r#"{"access_token":"t1","id_token":"i1"}"#)]).await;
+    assert_eq!(sign_in_project(&server, "").authorization(text).await.0, "Bearer i1");
+    assert_eq!(sign_in_project(&server, r#","Use ID Token":true"#).authorization(REQUEST).await.0, "Bearer i1");
+    assert_eq!(sign_in_project(&server, "").authorization(REQUEST).await.0, "Bearer t1");
+
+    let server = Server::new(&[(OK, r#"{"access_token":"t1"}"#)]).await;
+    let (tokens, _) =
+        sign_in_project(&server, "").signed_in(text, |s| returned(format!("code=c&state={}", s.state))).await;
+    let error = tokens.err().unwrap();
+    assert!(error.contains("no id_token in the response") && error.contains("openid"), "{error}");
+
+    let mock = |more: &str| {
+        Project::new(&format!(r#"{{"dev":{{"Security":{{"Auth":{{"api":{{"Type":"Mock","Token":"t"{more}}}}}}}}}}}"#))
+    };
+    assert_eq!(mock(r#","ID Token":"i""#).prepare(text).await.unwrap().headers[0].1, "Bearer i");
+    assert!(mock("").prepare(text).await.unwrap_err().contains(r#""ID Token" is missing"#));
 }

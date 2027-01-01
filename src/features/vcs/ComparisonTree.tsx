@@ -1,14 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import {
-  HighlightedText,
-  Icon,
-  Tree,
-  fileIconName,
-  lazyComponent,
-  showContextMenu,
-  type MenuItem,
-  type TreeHandle,
-} from "@/ui";
+import { HighlightedText, Icon, Tree, lazyComponent, showContextMenu, type MenuItem, type TreeHandle } from "@/ui";
+import { ChangedFileIcon } from "@/ui/ChangedFileIcon";
 import { diffInput, openVcsDiff, withChain, type DiffData } from "./diffInput";
 import { useDiffSource } from "./diffSource";
 import { dirKeys, type FileTreeNode } from "./fileTree";
@@ -55,7 +47,7 @@ export function ComparisonTree<F>({
   onSelect,
   followCurrent = false,
   diffFor,
-  renderFileIcon,
+  filePath,
   fileMenu,
   selectionMenu,
   onSelectFiles,
@@ -82,7 +74,8 @@ export function ComparisonTree<F>({
   selectionMenu?: (selection: F[]) => MenuItem[];
   /** Reports the files of the selected rows, those under selected directories included. */
   onSelectFiles?: (selection: F[]) => void;
-  renderFileIcon?: (file: F) => ReactNode;
+  /** Where the file is in the working tree, for its icon; null when it isn't there. */
+  filePath?: (file: F) => string | null;
   renderDetails: (node: FileTreeNode<F>) => ReactNode;
   ariaLabel: string;
   /** The comparison window's initial focus. */
@@ -202,7 +195,11 @@ export function ComparisonTree<F>({
         className={styles.comparisonTree}
         renderNode={(n, st) => (
           <span className={styles.fileRow} style={{ flex: 1, padding: 0 }}>
-            {(n.file && renderFileIcon?.(n.file)) ?? <Icon name={n.file ? fileIconName(n.name) : "folder"} size={14} />}
+            {n.file ? (
+              <ChangedFileIcon path={filePath?.(n.file) ?? null} name={n.name} size={14} />
+            ) : (
+              <Icon name="folder" size={14} />
+            )}
             {/* Speed-search matches light up as you type (IDEA's speed search);
                 without a query the plain span keeps the row's original DOM. */}
             {st.matches?.length ? (
