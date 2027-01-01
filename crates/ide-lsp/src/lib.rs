@@ -6267,7 +6267,7 @@ impl LspManager {
         opened.hold(&path_to_snapshot, language, text);
         let params = json!({
             "textDocument": { "uri": opened.files[0].1 },
-            "options": { "tabSize": options.tab_size, "insertSpaces": options.insert_spaces },
+            "options": jdtls::format_request_options(&target.server.effective_config(), &options),
         });
         let edits: Option<Vec<lsp::TextEdit>> =
             self.call(target, "textDocument/formatting", params, None, DEFAULT_TIMEOUT).await?;
@@ -6296,7 +6296,7 @@ impl LspManager {
         let t = &targets[0];
         let mut params = json!({
             "textDocument": snap.ident(),
-            "options": { "tabSize": options.tab_size, "insertSpaces": options.insert_spaces },
+            "options": jdtls::format_request_options(&t.server.effective_config(), &options),
         });
         if let Some(r) = range {
             params["range"] = json!(snap.range(t, r));
