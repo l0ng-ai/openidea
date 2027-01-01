@@ -180,7 +180,11 @@ export function importEdits(
   header: boolean,
   emptyAsNull: boolean,
 ): { edits: DbRowEdit[]; mapped: string[] } {
-  const target = (h: string) => columns.find((c) => c.toLowerCase() === h.trim().toLowerCase()) ?? null;
+  // The exact name first: a table can have both `name` and `Name`.
+  const target = (h: string) => {
+    const name = h.trim();
+    return columns.find((c) => c === name) ?? columns.find((c) => c.toLowerCase() === name.toLowerCase()) ?? null;
+  };
   const map: Array<string | null> = header
     ? (rows[0] ?? []).map(target)
     : columns.slice(
