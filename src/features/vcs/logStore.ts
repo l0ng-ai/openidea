@@ -636,6 +636,14 @@ function historyRepo(target: string): string | null {
   return logPathRepository(target, useVcs.getState().roots);
 }
 
+export function openNewLogTab(location: LogTab["location"], source?: string | null) {
+  const targets = new Set(useGitLog.getState().logTabs.map((tab) => tab.target));
+  let number = 1;
+  while (targets.has(String(number))) number++;
+  if (source && isLogTab(source)) focusLogView(source);
+  openLogTab("log", String(number), location);
+}
+
 /**
  * Opens (or selects) a log tab of its own, leaving the main Log and its filters as
  * they are: Show History for a file, Show Git Log for a branch. With `revision` a file's
@@ -679,7 +687,8 @@ export function openLogTab(
   const reveal = (id: string) => {
     if (location === "editor" && maybeEditorService()) {
       showLogView(id);
-      void maybeEditorService()!.openInput({ kind: "git-log", key: `git-log:${id}`, data: { id, label: target } });
+      const label = kind === "log" ? tx`Log: ${target}` : target;
+      void maybeEditorService()!.openInput({ kind: "git-log", key: `git-log:${id}`, data: { id, label } });
     } else selectGitTab(id);
   };
   const existing =
