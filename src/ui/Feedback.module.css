@@ -16,15 +16,14 @@
 }
 .indeterminate .bar {
   width: 40%;
-  transform: none;
   animation: slide 1.1s var(--ease) infinite;
 }
 @keyframes slide {
   from {
-    left: -40%;
+    transform: translateX(-100%);
   }
   to {
-    left: 100%;
+    transform: translateX(250%);
   }
 }
 
