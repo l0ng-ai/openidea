@@ -1,7 +1,7 @@
 //! `Security.Auth.<id>` of the environment files, with the names IntelliJ's HTTP Client uses.
 
 use crate::env::{Environments, Resolver};
-use crate::oauth::display_url;
+use crate::oauth::{Client, ClientAuth, display_url};
 use ide_core::{IdeError, IdeResult};
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -33,9 +33,7 @@ pub(super) enum Source {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct TokenRequest {
     pub url: String,
-    pub client_id: String,
-    pub client_secret: Option<String>,
-    pub client_auth: ClientAuth,
+    pub client: Client,
     pub scope: Option<String>,
     /// `Custom Request Parameters` and `Custom Request Headers` of the requests to `url`.
     pub parameters: Vec<(String, String)>,
@@ -75,14 +73,6 @@ pub(super) enum Pkce {
     Off,
     Plain(Option<String>),
     Sha256(Option<String>),
-}
-
-/// `Client Credentials`: where the client's id and secret go.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum ClientAuth {
-    None,
-    Body,
-    Basic,
 }
 
 impl AuthConfiguration {
@@ -258,7 +248,7 @@ fn token_request(fields: &Fields<'_>, verify_certificate: bool) -> IdeResult<Tok
         Some("none") => ClientAuth::None,
         Some(other) => return Err(fields.unknown("Client Credentials", other)),
     };
-    let (client_auth, client_secret) = match (client_auth, &grant) {
+    let (auth, secret) = match (client_auth, &grant) {
         (ClientAuth::None, _) => (ClientAuth::None, None),
         (_, Grant::ClientCredentials) => (client_auth, Some(fields.required("Client Secret")?)),
         // An app without a secret names itself in the body.
@@ -269,9 +259,7 @@ fn token_request(fields: &Fields<'_>, verify_certificate: bool) -> IdeResult<Tok
     };
     Ok(TokenRequest {
         url,
-        client_id: fields.required("Client ID")?,
-        client_secret,
-        client_auth,
+        client: Client { id: fields.required("Client ID")?, secret, auth },
         scope: fields.text("Scope")?,
         parameters: fields.custom("Custom Request Parameters", TOKEN_REQUEST)?,
         headers: fields.custom("Custom Request Headers", TOKEN_REQUEST)?,
@@ -348,9 +336,9 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(request.url, "https://a.test/token?k=v");
-        assert_eq!(request.client_id, "me");
-        assert_eq!(request.client_secret.as_deref(), Some("s3cret"));
-        assert!(request.client_auth == ClientAuth::Body);
+        assert_eq!(request.client.id, "me");
+        assert_eq!(request.client.secret.as_deref(), Some("s3cret"));
+        assert!(request.client.auth == ClientAuth::Body);
         assert!(request.verify_certificate);
         assert_eq!(request.scope.as_deref(), Some("read write"));
     }
@@ -481,9 +469,9 @@ mod tests {
     #[test]
     fn a_client_without_a_secret_is_a_public_one_only_when_a_user_signs_in() {
         let request = resolved(&format!("{{{SIGN_IN}}}"), "{}").unwrap_or_else(|e| panic!("{e}"));
-        assert!(request.client_auth == ClientAuth::None && request.client_secret.is_none());
+        assert!(request.client.auth == ClientAuth::None && request.client.secret.is_none());
         let request =
             resolved(&format!(r#"{{{SIGN_IN},"Client Secret":"s"}}"#), "{}").unwrap_or_else(|e| panic!("{e}"));
-        assert!(request.client_auth == ClientAuth::Basic && request.client_secret.is_some());
+        assert!(request.client.auth == ClientAuth::Basic && request.client.secret.is_some());
     }
 }
