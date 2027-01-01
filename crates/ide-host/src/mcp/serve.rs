@@ -1,6 +1,6 @@
 //! `openidea mcp serve`: the MCP server in a process without windows. It serves the background
-//! projects while its caller needs them and no other OpenIDEA's server runs. It makes way for
-//! one that starts, project by project, and serves again when that one is gone.
+//! projects while its caller or a client needs them and no other OpenIDEA's server runs. It makes
+//! way for one that starts, project by project, and serves again when that one is gone.
 
 #[cfg(test)]
 mod tests;
@@ -15,7 +15,7 @@ use std::fs::{File, TryLockError};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 /// How often the settings, the trust decisions and the other servers are looked at.
 const CHECK_EVERY: Duration = Duration::from_secs(2);
@@ -24,7 +24,12 @@ const CHECK_EVERY: Duration = Duration::from_secs(2);
 /// takes a few seconds, after an update too.
 const RESTART_TIME: Duration = Duration::from_secs(10);
 
-/// Held by the one process that serves this way, relative to the app data directory.
+/// How long the server stays after its caller and its last client have gone: an agent that
+/// restarts or reconnects finds its projects loaded.
+const LINGER: Duration = Duration::from_secs(30);
+
+/// Held by the one process that serves this way, relative to the app data directory. Its time of
+/// change is when the last of them ended.
 const LOCK_FILE: &str = "mcp/serve.lock";
 
 /// What [`serve`] is doing.
@@ -53,12 +58,14 @@ fn refuse(settings: &McpServerSettings) -> IdeResult<()> {
     cannot_serve(settings).map_or(Ok(()), |reason| Err(IdeError::unavailable(reason)))
 }
 
-/// Serves the background projects until `caller_gone`, or fails when the settings don't let it.
-/// `build` makes the host, anew each time it is this process's turn to serve.
+/// Serves the background projects until `stop`, or until `caller_gone` and no client is left;
+/// fails when the settings don't let it. `build` makes the host, anew each time it is this
+/// process's turn to serve.
 pub async fn serve(
     config_dir: &Path,
     data_dir: &Path,
     caller_gone: CancellationToken,
+    stop: CancellationToken,
     report: impl Fn(Progress),
     build: impl FnMut() -> IdeResult<(Arc<Host>, Arc<PluginHost>)>,
 ) -> IdeResult<()> {
@@ -66,11 +73,14 @@ pub async fn serve(
     let turns = Turns {
         settings: SettingsStore::load(config_dir, None),
         lock: data_dir.join(LOCK_FILE),
+        discovery: discovery.clone(),
         another_serves: || Discovery::elsewhere(&discovery).is_some(),
         caller_gone,
+        stop,
         report,
         check_every: CHECK_EVERY,
         restart_time: RESTART_TIME,
+        linger: LINGER,
     };
     turns.serve(build).await
 }
@@ -79,17 +89,21 @@ pub async fn serve(
 struct Turns<A, R> {
     settings: SettingsStore,
     lock: PathBuf,
+    discovery: PathBuf,
     /// Whether the server of another process runs.
     another_serves: A,
     caller_gone: CancellationToken,
+    stop: CancellationToken,
     report: R,
     check_every: Duration,
     restart_time: Duration,
+    linger: Duration,
 }
 
 /// Why a turn ended.
 enum End {
-    CallerGone,
+    /// It was stopped, or nobody needs it any more.
+    Done,
     /// Another server took the last project over.
     HandedOver,
 }
@@ -103,8 +117,11 @@ impl<A: Fn() -> bool, R: Fn(Progress)> Turns<A, R> {
             stop(&host, &plugins).await;
             // Before the lock: whoever takes it next finds the projects closed.
             drop((host, plugins));
+            if let Err(error) = lock.set_modified(SystemTime::now()) {
+                tracing::warn!(%error, "MCP server: the next one waits for an app to restart");
+            }
             drop(lock);
-            if let End::CallerGone = end? {
+            if let End::Done = end? {
                 break;
             }
         }
@@ -112,29 +129,24 @@ impl<A: Fn() -> bool, R: Fn(Progress)> Turns<A, R> {
     }
 
     /// Waits for this process's turn, which lasts as long as the returned lock is held.
-    /// `None` when the caller has gone.
+    /// `None` when it was stopped or the caller has gone: no client uses a server that waits.
     async fn next(&self) -> IdeResult<Option<File>> {
         let mut readable = true;
         let mut waiting = false;
-        let mut app_seen: Option<Instant> = None;
         loop {
             let lock = Host::in_place(|| -> IdeResult<Option<File>> {
                 // A host built on settings that cannot be read would serve nothing.
                 if !reload(&self.settings, &mut readable) {
                     return Ok(None);
                 }
-                refuse(&self.settings.effective().mcp_server)?;
-                // Another process that serves this way holds it: no app to wait for after that one.
+                let settings = self.settings.effective().mcp_server;
+                refuse(&settings)?;
                 let Some(lock) = try_lock(&self.lock)? else { return Ok(None) };
-                if (self.another_serves)() {
-                    app_seen = Some(Instant::now());
-                    return Ok(None);
-                }
-                let restarting = app_seen.is_some_and(|seen| seen.elapsed() < self.restart_time);
-                Ok((!restarting).then_some(lock))
+                let wait = (self.another_serves)() || (settings.fixed_port && self.app_may_restart(&lock));
+                Ok((!wait).then_some(lock))
             })?;
             // After the look at the settings: they are the reason to name if both hold.
-            if self.caller_gone.is_cancelled() {
+            if self.stop.is_cancelled() || self.caller_gone.is_cancelled() {
                 return Ok(None);
             }
             if lock.is_some() {
@@ -144,8 +156,22 @@ impl<A: Fn() -> bool, R: Fn(Progress)> Turns<A, R> {
                 waiting = true;
                 (self.report)(Progress::Waiting);
             }
-            self.pause().await;
+            tokio::select! {
+                () = self.caller_gone.cancelled() => {}
+                () = self.pause() => {}
+            }
         }
+    }
+
+    /// Whether an app's server ended so recently that the app may be restarting. It takes no wait
+    /// after a server without a window, which marks its end on the lock.
+    fn app_may_restart(&self, lock: &File) -> bool {
+        let (Ok(changed), Ok(ended)) =
+            (Discovery::servers_changed(&self.discovery), lock.metadata().and_then(|lock| lock.modified()))
+        else {
+            return false;
+        };
+        changed > ended && changed.elapsed().is_ok_and(|since| since < self.restart_time)
     }
 
     /// Runs the server of `host` until the turn ends.
@@ -161,8 +187,9 @@ impl<A: Fn() -> bool, R: Fn(Progress)> Turns<A, R> {
         let mut handed_over = false;
         loop {
             self.pause().await;
-            if self.caller_gone.is_cancelled() {
-                return Ok(End::CallerGone);
+            let unused = || host.mcp.idle_for().is_some_and(|idle| idle >= self.linger);
+            if self.stop.is_cancelled() || (self.caller_gone.is_cancelled() && unused()) {
+                return Ok(End::Done);
             }
             Host::in_place(|| reload(&host.global_settings, &mut readable));
             let wanted = host.global_settings.effective().mcp_server;
@@ -190,10 +217,10 @@ impl<A: Fn() -> bool, R: Fn(Progress)> Turns<A, R> {
         }
     }
 
-    /// Returns when it is time for the next check, or as soon as the caller has gone.
+    /// Returns when it is time for the next check, or as soon as it is stopped.
     async fn pause(&self) {
         tokio::select! {
-            () = self.caller_gone.cancelled() => {}
+            () = self.stop.cancelled() => {}
             () = tokio::time::sleep(self.check_every) => {}
         }
     }
@@ -229,7 +256,12 @@ fn try_lock(path: &Path) -> IdeResult<Option<File>> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    let new = !path.exists();
     let lock = File::options().create(true).truncate(false).read(true).write(true).open(path)?;
+    if new {
+        // No server without a window has ended yet.
+        lock.set_modified(SystemTime::UNIX_EPOCH)?;
+    }
     match lock.try_lock() {
         Ok(()) => Ok(Some(lock)),
         Err(TryLockError::WouldBlock) => Ok(None),
