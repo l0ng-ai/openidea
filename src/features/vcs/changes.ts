@@ -56,9 +56,7 @@ export interface ChangeNode {
   warning?: string;
   /** Absolute path (files and directories). */
   path?: string;
-  /** Folder summary for a project nested in a repository. Actions still target only the grouped files. */
-  repoFolder?: boolean;
-  /** 父仓库视图补出的顶层目录，只有直接选中时才能按目录忽略。 */
+  /** A first-level folder of the repository around the project: ignored as a whole only when selected itself. */
   repoTopLevel?: boolean;
   /** Repository root of a repository grouping node. */
   repository?: string;
@@ -200,7 +198,7 @@ function dirNodes(
   root: string,
   group: GroupId,
   scope: string = group,
-  keepLevel = false,
+  topLevel = false,
 ): ChangeNode[] {
   const out: ChangeNode[] = [];
   const dirs = [...trie.dirs.entries()].sort(([a], [b]) => a.localeCompare(b));
@@ -208,7 +206,7 @@ function dirNodes(
     // Compact chains of directories that only contain one directory ("src/main/kotlin").
     let label = name;
     let node = sub;
-    while (!keepLevel && node.files.length === 0 && node.dirs.size === 1) {
+    while (node.files.length === 0 && node.dirs.size === 1) {
       const [n, s] = [...node.dirs.entries()][0]!;
       label += `/${n}`;
       node = s;
@@ -216,7 +214,7 @@ function dirNodes(
     const children = dirNodes(node, keyRoot, root, group, scope);
     const files = collect(node);
     out.push({
-      // 切换分组时保持目录标识稳定，项目外的同名目录使用绝对路径。
+      // Relative to the project, as in the other groupings; folders outside it by their absolute path.
       key: `${scope}:dir:${relTo(keyRoot, node.path!)}`,
       type: "dir",
       label,
@@ -224,7 +222,7 @@ function dirNodes(
       children,
       files,
       path: node.path!,
-      ...(keepLevel ? { repoTopLevel: true } : {}),
+      ...(topLevel ? { repoTopLevel: true } : {}),
     });
   }
   const files = [...trie.files].sort((a, b) => baseName(a.path).localeCompare(baseName(b.path)));
@@ -427,7 +425,6 @@ export function buildChangeTree(
   // Anchor the tree at the enclosing repository but keep changelist keys relative to the open project.
   const repo = repos.length === 1 ? repos[0] : undefined;
   const parentRepo = groupByDir && !moduleList.length && repo && root.startsWith(`${repo}/`) ? repo : null;
-  // Keep top-level folders distinct and compact single-child paths below them.
   const treeNodes = (files: FileStatus[], group: GroupId, scope: string = group) =>
     parentRepo
       ? childNodes(files, root, group, true, scope, parentRepo)
@@ -493,27 +490,12 @@ export function buildChangeTree(
         // Empty lists are shown once the user has more than the default one.
         if (!own.length && lists.lists.length < 2) continue;
         const scope = `changes@${l.id}`;
-        let children = treeNodes(own, g, scope);
-        if (parentRepo && own.length) {
-          // Limit actions to this changelist instead of targeting the entire repository.
-          children = [
-            {
-              key: `${scope}:root`,
-              type: "dir",
-              label: baseName(parentRepo),
-              group: g,
-              repoFolder: true,
-              children,
-              files: own,
-            },
-          ];
-        }
         roots.push({
           key: `group:cl:${l.id}`,
           type: "group",
           label: l.name,
           group: g,
-          children: tagList(children, l.id),
+          children: tagList(treeNodes(own, g, scope), l.id),
           files: own,
           changelist: l.id,
           active: l.id === lists.active,
@@ -813,16 +795,8 @@ export function ignoreTargets(nodes: readonly ChangeNode[], repos: readonly stri
       out.add(stripSlash(n.path));
       return;
     }
-    // 父仓库分组只按文件收集，不能从下级展示目录推导整目录忽略规则。
-    if (n.children?.length && !n.repoTopLevel) {
-      n.children.forEach((child) => add(child, false));
-      return;
-    }
-    for (const f of untracked) {
-      // Git 在未跟踪文件过多时用 dir/ 代表整棵子树，需用户直接选中该行。
-      if ((f.dir || f.relPath.endsWith("/")) && !(selected && n.type === "file")) continue;
-      out.add(stripSlash(f.path));
-    }
+    if (n.children?.length && !n.repoTopLevel) n.children.forEach((child) => add(child, false));
+    else for (const f of untracked) out.add(stripSlash(f.path));
   };
   nodes.forEach((node) => add(node, true));
   return [...out];

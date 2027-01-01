@@ -200,7 +200,7 @@ describe("Changes tree diffs follow the commit interface setting (#1863)", () =>
 
       const tree = screen.getByRole("tree", { name: "Changes" });
       expect(tree).not.toHaveTextContent("D:");
-      expect(screen.getAllByText("3 files")).toHaveLength(mode === "local" ? 2 : 1);
+      expect(screen.getAllByText("3 files")).toHaveLength(1);
       const grid = screen.getByText("datagrid").closest('[role="treeitem"]')!;
       const note = screen.getByText("note").closest('[role="treeitem"]')!;
       expect(grid).toHaveTextContent("1 file");

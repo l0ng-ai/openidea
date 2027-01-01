@@ -226,12 +226,12 @@ describe("a project opened below its Git root", () => {
     ]);
   });
 
-  it("keeps sibling folders separate from compacted paths even when only one subtree changed", () => {
+  it("compacts a chain of folders from the Git root", () => {
     const relPath = "datagrid/src/main/grid.ts";
     const change = { ...files[0]!, relPath, path: `${repo}/${relPath}` };
     const tree = buildChangeTree([change], project, true, undefined, [repo], true);
-    expect(shape(tree)).toEqual(["Unstaged Changes", "  datagrid", "    src/main", "      grid.ts"]);
-    expect(tree[0]!.children![0]!.path).toBe(`${repo}/datagrid`);
+    expect(shape(tree)).toEqual(["Unstaged Changes", "  datagrid/src/main", "    grid.ts"]);
+    expect(tree[0]!.children![0]!.path).toBe(`${repo}/datagrid/src/main`);
   });
 
   it("keeps flat mode project-relative and does not match a sibling by string prefix", () => {

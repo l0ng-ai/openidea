@@ -84,20 +84,18 @@ describe("Add to .gitignore in the changes view", () => {
       ],
     });
 
-    const folder = group.children!.find((node) => node.path === "/p/datagrid")!;
+    const folder = group.children!.find((node) => node.path === "/p/datagrid/out")!;
     expect(item(nodeMenu([folder], ["/p"]), "Add to .gitignore")).toMatchObject({
-      submenu: [{ arg: ["/p/datagrid"] }, { arg: ["/p/datagrid"] }],
+      submenu: [{ arg: ["/p/datagrid/out"] }, { arg: ["/p/datagrid/out"] }],
     });
   });
 
-  it("requires an explicit selection for folders reported as single untracked entries", () => {
+  it("ignores the folders Git reports as single untracked entries", () => {
     const status = [...file("note/out/", "untracked").files, ...file("tmp/", "untracked").files];
     const [group] = buildChangeTree(status, "/p/note", true, undefined, ["/p"]);
-    expect(item(nodeMenu([group!], ["/p"]), "Add to .gitignore")).toBeUndefined();
-
-    const folder = group!.children!.find((node) => node.label === "tmp")!;
-    expect(item(nodeMenu([folder], ["/p"]), "Add to .gitignore")).toMatchObject({
-      submenu: [{ arg: ["/p/tmp"] }, { arg: ["/p/tmp"] }],
+    const paths = ["/p/note/out", "/p/tmp"];
+    expect(item(nodeMenu([group!], ["/p"]), "Add to .gitignore")).toMatchObject({
+      submenu: [{ arg: paths }, { arg: paths }],
     });
   });
 
