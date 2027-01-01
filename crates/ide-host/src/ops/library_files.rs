@@ -250,10 +250,17 @@ mod tests {
         std::fs::create_dir(site.join("redis")).unwrap();
         std::fs::write(site.join("redis").join("client.py"), "").unwrap();
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
-        // Windows doesn't open a folder as a file; there the new entry alone changes its time.
-        if let Ok(folder) = std::fs::File::open(&site) {
-            folder.set_modified(later).ok();
+        // Set, not left to the new entry: both can fall into the same tick of the clock.
+        let mut options = std::fs::File::options();
+        #[cfg(not(windows))]
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            options.write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
         }
+        options.open(&site).unwrap().set_modified(later).unwrap();
         assert_eq!(find(&cache, &roots, "redis/client", 10).len(), 1);
     }
 

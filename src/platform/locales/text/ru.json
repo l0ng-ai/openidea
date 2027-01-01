@@ -5368,7 +5368,6 @@
   "One-time verification code": "Одноразовый код подтверждения",
   "Only Python, Node.js and Go can be debugged on SSH run targets": "На целях запуска по SSH можно отлаживать только Python, Node.js и Go",
   "Only affects the local changes count in the Project view. Untracked files stay in the Commit window.": "Влияет только на число локальных изменений в дереве проекта. Неотслеживаемые файлы остаются в окне «Коммит».",
-  "Only applies to projects with several Git repositories and when the branch is shown.": "Действует только в проектах с несколькими репозиториями Git, когда показывается ветка.",
   "Only downloads from github.com (most language servers, debuggers, plugin packages, coding agents and OpenIDEA updates) are accelerated. Eclipse JDT LS, Open VSX and Maven Central are not affected — reach them through System Settings › HTTP Proxy instead. A public proxy such as https://gh-proxy.com/ works as the prefix.": "Ускоряются только загрузки с github.com (большинство языковых серверов, отладчиков, пакетов плагинов, агентов и обновления OpenIDEA). На Eclipse JDT LS, Open VSX и Maven Central это не влияет: для них настройте «Системные настройки › HTTP-прокси». В качестве префикса подойдёт публичный прокси, например https://gh-proxy.com/.",
   "Only this item (empty)": "Только сам элемент (empty)",
   "Open Agent Observability": "Открыть наблюдаемость агентов",

@@ -1126,6 +1126,18 @@ impl MockHost {
         Some(provider.completion_list(&document, at, trigger))
     }
 
+    /// Asks a provider for definition at `at` in the mock editor's document, as the host
+    /// does: [`Providers::definition_origin`](crate::providers::Providers::definition_origin).
+    /// `None` without an editor.
+    pub fn definition_origin(
+        &self,
+        provider: &mut impl crate::providers::Providers,
+        at: crate::Position,
+    ) -> Option<crate::providers::DefinitionOrigin> {
+        let document = self.provider_document()?;
+        Some(provider.definition_origin(&document, at))
+    }
+
     /// Asks a provider for ghost text at `at` in the mock editor's document, as the host
     /// does: [`Providers::inline_completions`](crate::providers::Providers::inline_completions),
     /// keeping the first 8. `None` without an editor.

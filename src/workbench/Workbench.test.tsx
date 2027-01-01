@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { onActionExecuted } from "@/platform/actions";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
@@ -25,6 +26,7 @@ import {
   isToolWindowVisible,
   loadToolWindowLayout,
   showToolWindow,
+  slotOfId,
   toggleMaximizeToolWindow,
   useToolWindowLayout,
   type SlotRecord,
@@ -332,6 +334,7 @@ describe("tool window stripe", () => {
   it("renders left + bottom windows on the left stripe and toggles on click", () => {
     const C = () => null;
     const disposers = [
+      installToolWindowActions(),
       registerToolWindow({ id: "project", title: "Project", icon: "folder", anchor: "left", component: C }),
       registerToolWindow({ id: "terminal", title: "Terminal", icon: "terminal", anchor: "bottom", component: C }),
     ];
@@ -384,6 +387,76 @@ describe("tool window stripe", () => {
     expect(document.querySelectorAll('[data-stripe-side="left"] [data-stripe-separator]')).toHaveLength(1);
     expect(document.querySelectorAll('[data-stripe-side="right"] [data-stripe-separator]')).toHaveLength(0);
     unmount();
+  });
+});
+
+describe("actions run from the tool window stripe", () => {
+  const executed = vi.fn();
+  let disposers: Array<() => void> = [];
+
+  beforeEach(() => {
+    executed.mockReset();
+    localStorage.clear();
+    const common = { icon: "folder", anchor: "left", requiresProject: false, component: () => null } as const;
+    disposers = [
+      installToolWindowActions(),
+      registerToolWindow({ ...common, id: "project", title: "Project" }),
+      registerToolWindow({ ...common, id: "hidden-tool", title: "Hidden Tool", stripe: "onUse" }),
+      onActionExecuted(executed),
+    ];
+    loadToolWindowLayout("/stripe-actions");
+    render(
+      <>
+        <ToolWindowLayout editor={null} />
+        <ContextMenuHost />
+      </>,
+    );
+  });
+
+  afterEach(() => {
+    hideContextMenu();
+    disposers.forEach((dispose) => dispose());
+    Reflect.deleteProperty(document, "elementFromPoint");
+  });
+
+  const projectButton = () => screen.getByRole("button", { name: "Project" });
+
+  it("a click toggles the window through its action", () => {
+    fireEvent.click(projectButton());
+    expect(executed.mock.calls).toEqual([["toolwindow.project", "toggle", "toolbar"]]);
+    expect(isToolWindowVisible("project")).toBe(false);
+
+    fireEvent.click(projectButton());
+    expect(executed).toHaveBeenCalledTimes(2);
+    expect(isToolWindowVisible("project")).toBe(true);
+    expect(useToolWindowLayout.getState().focusRequest?.id).toBe("project");
+  });
+
+  it("picking a window from More Tool Windows runs its action", () => {
+    fireEvent.click(screen.getByRole("button", { name: "More Tool Windows" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Hidden Tool" }));
+    expect(executed.mock.calls).toEqual([["toolwindow.hidden-tool", undefined, "menu"]]);
+    expect(isToolWindowVisible("hidden-tool")).toBe(true);
+    expect(useToolWindowLayout.getState().focusRequest?.id).toBe("hidden-tool");
+  });
+
+  it("dragging a button moves it without running its action", () => {
+    const button = projectButton();
+    const stripe = button.closest("[data-stripe-side]");
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => stripe });
+    fireEvent.pointerDown(button, { button: 0, buttons: 1, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 10, clientY: 60 });
+    fireEvent.pointerUp(window, { clientX: 10, clientY: 60 });
+    fireEvent.click(projectButton());
+    expect(slotOfId("project")).toBe("bottom");
+    expect(executed).not.toHaveBeenCalled();
+  });
+
+  it("a right-click opens the button's menu without running its action", () => {
+    fireEvent.contextMenu(projectButton());
+    expect(screen.getByRole("menuitem", { name: "Hide" })).toBeInTheDocument();
+    expect(executed).not.toHaveBeenCalled();
+    expect(isToolWindowVisible("project")).toBe(true);
   });
 });
 

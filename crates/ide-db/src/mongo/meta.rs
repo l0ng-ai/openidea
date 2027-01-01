@@ -173,6 +173,7 @@ impl Fields {
                     default: None,
                     comment: None,
                     default_constraint: None,
+                    generation: None,
                 }
             })
             .collect()

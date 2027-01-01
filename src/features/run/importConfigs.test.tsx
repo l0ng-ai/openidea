@@ -174,6 +174,27 @@ describe("Run/Debug Configurations › Import from .vscode/launch.json", () => {
     await waitFor(() => expect(ipc.runSaveConfigs).toHaveBeenCalledWith([cfg({})], []));
   });
 
+  it("replaces a detected configuration an imported one overrides", async () => {
+    const override = cfg({
+      id: detected.id,
+      name: detected.name,
+      command: "python3",
+      args: ["manage.py", "runserver", "--noreload"],
+    });
+    ipc.runImportConfigs.mockImplementation(async () =>
+      ok(result({ imported: [{ config: override, ignored: [] }], skipped: [] })),
+    );
+    render(<EditConfigsOverlay />);
+    fireEvent.click(await screen.findByRole("button", { name: "Import from .vscode/launch.json" }));
+    expect(await screen.findByRole("treeitem", { name: /^manage\.py runserveruser$/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getAllByRole("treeitem", { name: /^manage\.py runserver/ })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(ipc.runSaveConfigs).toHaveBeenCalledWith([override], []));
+  });
+
   it("offers no import without the file, and reports a file it can't read", async () => {
     ipc.runImportSources.mockImplementation(async () => ok([]));
     render(<EditConfigsOverlay />);

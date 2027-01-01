@@ -140,6 +140,7 @@ pub(crate) async fn table_details(pool: &SnowflakePool, schema: &str, table: &st
                 primary_key: yes(r.get("primary key")),
                 comment: r.get("comment").filter(|c| !c.is_empty()).map(str::to_owned),
                 default_constraint: None,
+                generation: None,
             })
         })
         .collect();
