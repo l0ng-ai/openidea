@@ -256,7 +256,7 @@ The status line shows up to 200 characters of the first output line, preserving 
 
 An HTTP or SSE server that uses OAuth has **Sign In…** on its page in **External Servers**. It opens the sign-in page in your web browser; once you confirm there, the server shows **Signed in** and new sessions get it with your access token. This also works in remote development: the browser opens on your computer, and the token is used where the agent runs.
 
-- The sign-in is kept in the OS credential store, never in settings files or copied JSON, and is refreshed before a session starts and before **Test Connection**. When the server no longer accepts it, the page shows **Sign-in expired**.
+- The sign-in is kept in the OS credential store, never in settings files or copied JSON, and is refreshed before a session starts and before **Test Connection**. When the token of a running session is about to expire, your next message first restarts the agent with a new one and resumes the conversation. When the server no longer accepts it, the page shows **Sign-in expired**.
 - It counts for the address you signed in at. After a change of the URL, sign in again.
 - A server with its own `Authorization` header uses that header and has no sign-in. A project server has to be approved first.
 - **Sign Out** and deleting the server forget the sign-in and ask the authorization server to end it.
