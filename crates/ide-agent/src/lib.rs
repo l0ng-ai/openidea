@@ -409,6 +409,30 @@ impl FsChangeLog {
     }
 }
 
+/// Whether `path` can alter Git ignore rules or repository metadata beyond a single worktree file.
+fn is_git_or_ignore_path(path: &Path) -> bool {
+    path.components().any(|c| c.as_os_str() == ".git")
+        || path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| matches!(name, ".gitignore" | ".gitmodules" | ".gitattributes" | ".ignore"))
+}
+
+/// How turn-end change detection (`review_turn(false)` / `record_turn_changes`) can scan a Git checkout.
+pub(crate) enum TurnEndScanPlan {
+    /// Watched local checkout with no unreported writers, no watched changes, and an unchanged cursor.
+    CleanEmpty,
+    /// Watched local checkout where only `paths` and `repo_roots` need incremental Git status.
+    Scoped {
+        live_end: BTreeMap<String, worktree::Stamp>,
+        committed: BTreeMap<String, BTreeSet<String>>,
+        paths: Vec<PathBuf>,
+        repo_roots: Vec<PathBuf>,
+    },
+    /// Fall back to a full checkout scan across all repositories.
+    Full,
+}
+
 /// Incremental working-tree snapshot state for the currently running turn's live previews.
 struct PreviewCursor {
     turn: Arc<worktree::TurnStart>,
@@ -7245,13 +7269,24 @@ impl AgentManager {
             ));
         };
         let dir = task.turn_dir();
+        if let Some(touched) = &touched {
+            let scope = dropped_changed.as_ref().unwrap_or(touched);
+            if scope.is_empty() {
+                return Ok((Vec::new(), Vec::new()));
+            }
+        }
         checkout(&self.shared, cwd.clone(), move |wc| {
             if wc.is_none() && is_external_cwd_untrusted(&project_root, &cwd, trust.as_deref()) {
                 return Err(IdeError::invalid("Git repository is not trusted"));
             }
             let mut changed = match wc {
                 Some(wc) => backend_changes::changed_in_turn(wc, &start)?.1,
-                None => worktree::changed_in_turn(&cwd, &start)?.1,
+                None => match touched.as_ref().map(|t| dropped_changed.as_ref().unwrap_or(t)) {
+                    Some(scope) if scope.len() <= SCOPED_PREVIEW_PATH_LIMIT => {
+                        worktree::changed_in_turn_for_paths(&cwd, &start, scope)?
+                    }
+                    _ => worktree::changed_in_turn(&cwd, &start)?.1,
+                },
             };
             // In the project's own checkout, only files the rolled-back turns changed are put back.
             if let Some(touched) = &touched {
@@ -8902,9 +8937,120 @@ impl Task {
         (touched_add, attributed_all, ide_saves)
     }
 
+    /// Decides whether turn-end change detection on `cwd` can reuse the watcher-gated
+    /// [`PreviewCursor`] instead of scanning every nested Git repository.
+    ///
+    /// Only turns that invoked at least one tool and had no unreported writer (`execute`, `other`,
+    /// pathless edits, active/opaque subagents, or background tasks) qualify; any turn that could
+    /// have written arbitrary files without reporting paths, or touched ignore/Git metadata files,
+    /// falls back to [`TurnEndScanPlan::Full`].
+    pub(crate) fn turn_end_scan_plan(&self, cwd: &Path, start: &Arc<worktree::TurnStart>) -> TurnEndScanPlan {
+        if !is_watched_local_root(&self.shared.paths.project_root, cwd) {
+            return TurnEndScanPlan::Full;
+        }
+        let cursor_snap = {
+            let guard = self.preview_cursor.lock();
+            guard
+                .as_ref()
+                .filter(|c| Arc::ptr_eq(&c.turn, start))
+                .map(|c| (c.last_fs_seq, c.live_end.clone(), c.committed.clone()))
+        };
+        let Some((last_seq, live_end, committed)) = cursor_snap else {
+            return TurnEndScanPlan::Full;
+        };
+
+        let (has_tools, has_unreported_writer, reported_paths, turn_start_seq) = {
+            let s = self.state.lock();
+            if !s.background_tasks.is_empty() {
+                return TurnEndScanPlan::Full;
+            }
+            let conv = &s.history.conversation;
+            let Some(turn_idx) = turn_starts(&conv.main.entries).last().copied() else {
+                return TurnEndScanPlan::Full;
+            };
+            let subagents_by_id: HashMap<&str, &[AgentEntry]> = conv.subagent_entries().collect();
+            let mut has_tools = false;
+            let mut has_unreported_writer = false;
+            let mut reported_paths = Vec::new();
+            let mut seen = HashSet::new();
+            walk_turn_entries(conv, turn_idx, |entry| match entry {
+                AgentEntry::Tool { kind, locations, diffs, .. } => {
+                    has_tools = true;
+                    if matches!(kind.as_str(), "execute" | "other") && diffs.is_empty() {
+                        has_unreported_writer = true;
+                    }
+                    for diff in diffs {
+                        let abs = worktree::normalize_lexical(&cwd.join(&diff.path.0));
+                        if seen.insert(abs.clone()) {
+                            reported_paths.push(abs);
+                        }
+                    }
+                    if is_edit_tool_kind(kind) {
+                        if diffs.is_empty() && locations.is_empty() {
+                            has_unreported_writer = true;
+                        }
+                        for loc in locations {
+                            let abs = worktree::normalize_lexical(&cwd.join(&loc.0));
+                            if seen.insert(abs.clone()) {
+                                reported_paths.push(abs);
+                            }
+                        }
+                    }
+                }
+                AgentEntry::Subagent { id, ended_ms, .. }
+                    if ended_ms.is_none() || subagents_by_id.get(id.as_str()).is_none_or(|e| e.is_empty()) =>
+                {
+                    has_unreported_writer = true;
+                }
+                _ => {}
+            });
+            (has_tools, has_unreported_writer, reported_paths, s.turn_start_seq)
+        };
+
+        if !has_tools || has_unreported_writer || reported_paths.iter().any(|p| is_git_or_ignore_path(p)) {
+            return TurnEndScanPlan::Full;
+        }
+
+        let delta = self.shared.fs_changes.lock().since(last_seq);
+        let has_ide_writes =
+            self.shared.local_ide_writes.lock().get(&turn_start_seq).is_some_and(|writes| !writes.is_empty());
+        match delta {
+            WatchedDelta::Unwatched | WatchedDelta::FullRescan { .. } => TurnEndScanPlan::Full,
+            WatchedDelta::Clean => {
+                // If an IDE save ran during the turn and the watcher hasn't flushed it yet, fall back.
+                if has_ide_writes {
+                    return TurnEndScanPlan::Full;
+                }
+                if reported_paths.is_empty() && live_end == start.before && committed.is_empty() {
+                    TurnEndScanPlan::CleanEmpty
+                } else if reported_paths.len() > SCOPED_PREVIEW_PATH_LIMIT {
+                    TurnEndScanPlan::Full
+                } else {
+                    TurnEndScanPlan::Scoped { live_end, committed, paths: reported_paths, repo_roots: Vec::new() }
+                }
+            }
+            WatchedDelta::Scoped { mut paths, repo_roots, .. } => {
+                let mut seen: HashSet<PathBuf> = paths.iter().cloned().collect();
+                for path in reported_paths {
+                    if seen.insert(path.clone()) {
+                        paths.push(path);
+                    }
+                }
+                if paths.len() > SCOPED_PREVIEW_PATH_LIMIT {
+                    return TurnEndScanPlan::Full;
+                }
+                TurnEndScanPlan::Scoped { live_end, committed, paths, repo_roots }
+            }
+        }
+    }
+
     /// Records the files that changed in the checkout while the turn ran: the turn's, and in
     /// the project's own checkout also the task's.
-    async fn record_turn_changes(self: &Arc<Self>, epoch: u64) {
+    async fn record_turn_changes(
+        self: &Arc<Self>,
+        epoch: u64,
+        precomputed_end: Option<(PathBuf, BTreeMap<String, worktree::Stamp>)>,
+    ) {
         let (cwd, turn, dir, before, handed, is_local, my_start_seq) = {
             let mut s = self.state.lock();
             let current_turn = (s.turn_checkpoint_seq == s.turn_start_seq)
@@ -8932,12 +9078,38 @@ impl Task {
         // A fork reads its source's copies until it has some of its own to add.
         let handed = handed.filter(|name| *name != kept_in).map(|name| self.shared.paths.store_dir.join(name));
         let forked = handed.is_some();
+        let scan_plan =
+            if precomputed_end.is_some() { TurnEndScanPlan::Full } else { self.turn_end_scan_plan(&cwd, &start) };
         let checkout_cwd = cwd.clone();
         let read = checkout(&self.shared, cwd.clone(), move |wc| {
             let base_root =
                 wc.map(|w| w.root().to_path_buf()).unwrap_or_else(|| worktree::baseline_root(&checkout_cwd));
             let Some(wc) = wc else {
-                let (in_worktree, all) = worktree::changed_in_turn(&checkout_cwd, &start)?;
+                if let Some((snap_base, end)) = &precomputed_end
+                    && let Ok(Some(at)) = worktree::TurnRepos::of(&checkout_cwd)
+                {
+                    let canon_at = ide_core::canonicalize(&at.base).unwrap_or_else(|_| at.base.clone());
+                    let canon_snap = ide_core::canonicalize(snap_base).unwrap_or_else(|_| snap_base.clone());
+                    if canon_at == canon_snap {
+                        let (in_worktree, all) = worktree::changed_in_turn_from_end(&at, &start, end, None)?;
+                        return Ok((base_root, in_worktree, all, Vec::new()));
+                    }
+                }
+                let (in_worktree, all) = match scan_plan {
+                    TurnEndScanPlan::CleanEmpty => (Vec::new(), BTreeSet::new()),
+                    TurnEndScanPlan::Scoped { mut live_end, mut committed, paths, repo_roots } => {
+                        worktree::changed_in_turn_scoped(
+                            &checkout_cwd,
+                            &start,
+                            &mut live_end,
+                            &mut committed,
+                            &paths,
+                            &repo_roots,
+                            None,
+                        )?
+                    }
+                    TurnEndScanPlan::Full => worktree::changed_in_turn(&checkout_cwd, &start)?,
+                };
                 return Ok((base_root, in_worktree, all, Vec::new()));
             };
             let (in_worktree, all) = backend_changes::changed_in_turn(wc, &start)?;
@@ -10054,8 +10226,8 @@ impl Task {
             if self.shared.shut_down_since(epoch) {
                 return;
             }
-            self.review_turn(false).await;
-            self.record_turn_changes(epoch).await;
+            let review_snapshot = self.review_turn(false).await;
+            self.record_turn_changes(epoch, review_snapshot).await;
             drop(local_turn);
             self.refresh_turn_previews(epoch).await;
             if self.shared.shut_down_since(epoch) {

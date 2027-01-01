@@ -7245,7 +7245,7 @@ async fn local_task_with_enter_worktree_reads_nested_changes_while_rollback_only
     std::fs::write(root.join("README.md"), "after\n").unwrap();
     std::fs::write(wt.join("tests/test_web_x.py"), "wt-after\n").unwrap();
 
-    handle.record_turn_changes(mgr.shared.shutdown_epoch()).await;
+    handle.record_turn_changes(mgr.shared.shutdown_epoch(), None).await;
     handle.persist();
     {
         let s = handle.state.lock();
@@ -7289,6 +7289,175 @@ async fn local_task_with_enter_worktree_reads_nested_changes_while_rollback_only
     mgr2.rollback_changes(&created.id, None, AgentChangesView::SinceStart).await.unwrap();
     assert_eq!(std::fs::read_to_string(root.join("README.md")).unwrap(), "before\n");
     assert_eq!(std::fs::read_to_string(wt.join("tests/test_web_x.py")).unwrap(), "wt-after\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn watched_turn_end_and_rollback_avoid_redundant_full_snapshots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace = ide_core::canonicalize(tmp.path()).unwrap();
+    let repo_a = workspace.join("repo-a");
+    let repo_b = workspace.join("repo-b");
+    let init_repo = |dir: &Path| {
+        std::fs::create_dir_all(dir).unwrap();
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("git").current_dir(dir).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        run(&["init", "-q", "-b", "main"]);
+        run(&["config", "user.name", "Test"]);
+        run(&["config", "user.email", "test@example.invalid"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("a.txt"), "base\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "init"]);
+    };
+    init_repo(&repo_a);
+    init_repo(&repo_b);
+
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(&workspace, agent.clone());
+    let _down = ShutDown(&mgr);
+    mgr.set_review_setting_hook(|| true);
+    mgr.set_fs_watcher_attached(true);
+
+    let set_accept_edits = |task_id: &str| {
+        mgr.task(task_id).unwrap().on_update(
+            None,
+            &json!({"sessionUpdate":"config_option_update", "configOptions":[{
+                "id":"mode","category":"mode","type":"select","currentValue":"acceptEdits",
+                "options":[{"value":"default"},{"value":"acceptEdits"}]
+            }]}),
+        );
+    };
+
+    // 1) Read-only turn with Review actively tracking this turn: turn-end + rollback do zero full snapshots.
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("wait"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let id = &task.id;
+    let handle = mgr.task(id).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.preview_cursor.lock().is_none() || !handle.prompt_sent.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    set_accept_edits(id);
+    assert!(mgr.observing_review(), "review must be active for the turn");
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"r1", "kind":"read",
+        "title":"Read a.txt", "status":"completed"}),
+    );
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"s1", "kind":"search",
+        "title":"Grep", "status":"completed"}),
+    );
+    let scans_before_readonly_end = worktree::full_snapshot_count(&workspace);
+    mgr.cancel(id, None).unwrap();
+    wait_for(&mgr, id, AgentStatus::Ready).await;
+    assert_eq!(
+        worktree::full_snapshot_count(&workspace),
+        scans_before_readonly_end,
+        "watched read-only turn cancelled with Review active must finish without full-workspace git snapshots"
+    );
+
+    // 2) Explicit-edit turn without watcher flush yet: scopes to reported diff path (zero full snapshots),
+    //    and rollback restores repo-a/a.txt with zero full snapshots.
+    agent.calls.lock().clear();
+    mgr.prompt(id, text("wait"), false).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.state.lock().history.turns.len() < 2 || !handle.prompt_sent.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    std::fs::write(repo_a.join("a.txt"), "edited\n").unwrap();
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"e1", "kind":"edit",
+        "title":"Edit a.txt", "status":"completed",
+        "content":[{"type":"diff","path":"repo-a/a.txt","oldText":"base\n","newText":"edited\n"}]}),
+    );
+    let scans_before_edit_end = worktree::full_snapshot_count(&workspace);
+    mgr.cancel(id, None).unwrap();
+    wait_for(&mgr, id, AgentStatus::Ready).await;
+    assert_eq!(
+        worktree::full_snapshot_count(&workspace),
+        scans_before_edit_end,
+        "watched explicit-edit turn must finish via path-scoped status without full snapshots"
+    );
+    assert!(
+        handle.state.lock().touched.as_deref().is_some_and(|t| t.contains("repo-a/a.txt")),
+        "explicit-edit turn must still record repo-a/a.txt even before watcher notification"
+    );
+    mgr.rollback(id, 1, true).await.unwrap();
+    assert_eq!(std::fs::read_to_string(repo_a.join("a.txt")).unwrap(), "base\n");
+    assert_eq!(
+        worktree::full_snapshot_count(&workspace),
+        scans_before_edit_end,
+        "rollback of recorded turn must use path-scoped status without full snapshots"
+    );
+
+    // 3) Shell (`execute`) turn with Review active AND a concurrent sibling task in the same checkout:
+    //    review_turn(false) across both turns + record_turn_changes must share ONE full snapshot (not 3).
+    agent.calls.lock().clear();
+    let sibling = mgr
+        .create(NewAgentTask {
+            prompt: text("sibling shell"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &sibling.id, AgentStatus::NeedsInput).await;
+    set_accept_edits(&sibling.id);
+    mgr.task(&sibling.id).unwrap().on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"sib1", "kind":"execute",
+        "title":"Sibling cmd", "status":"in_progress"}),
+    );
+
+    mgr.prompt(id, text("wait"), false).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.state.lock().history.turns.len() < 2 || !handle.prompt_sent.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    set_accept_edits(id);
+    assert!(mgr.observing_review());
+    std::fs::write(repo_b.join("a.txt"), "shell-edited\n").unwrap();
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"x1", "kind":"execute",
+        "title":"Run script", "status":"completed"}),
+    );
+    let scans_before_shell_end = worktree::full_snapshot_count(&workspace);
+    mgr.cancel(id, None).unwrap();
+    wait_for(&mgr, id, AgentStatus::Ready).await;
+    assert_eq!(
+        worktree::full_snapshot_count(&workspace),
+        scans_before_shell_end + 1,
+        "review_turn(false) across concurrent turns + record_turn_changes must share one full snapshot"
+    );
+    assert!(
+        handle.state.lock().touched.as_deref().is_some_and(|t| t.contains("repo-b/a.txt")),
+        "shell turn must still detect unreported writes via shared full snapshot"
+    );
+    mgr.cancel(&sibling.id, None).unwrap();
+    wait_for(&mgr, &sibling.id, AgentStatus::Ready).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
