@@ -180,7 +180,7 @@ export function importEdits(
   header: boolean,
   emptyAsNull: boolean,
 ): { edits: DbRowEdit[]; mapped: string[] } {
-  // 1.1 Exact-case match first, so `name` and `Name` in the same table map separately.
+  // The exact name first: a table can have both `name` and `Name`.
   const target = (h: string) => {
     const name = h.trim();
     return columns.find((c) => c === name) ?? columns.find((c) => c.toLowerCase() === name.toLowerCase()) ?? null;
