@@ -80,6 +80,12 @@ describe("response bodies", () => {
     );
   });
 
+  it("detects and formats XML with Unicode element names (#16122)", () => {
+    const body = "<订单><编号>42</编号><état>ok</état></订单>";
+    expect(bodyKind(null, body)).toBe("xml");
+    expect(prettyBody("xml", body)).toBe(["<订单>", "  <编号>42</编号>", "  <état>ok</état>", "</订单>"].join("\n"));
+  });
+
   it("does not end a verbatim HTML element at a longer tag name", () => {
     for (const element of [
       '<script>const tag = "</scripture>";</script>',
