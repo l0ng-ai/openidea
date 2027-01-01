@@ -485,6 +485,7 @@ function CopyDialog({ request }: { request: Extract<FileRefactorRequest, { kind:
   const [overwrite, setOverwrite] = useState(false);
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  useEffect(() => setOverwrite(false), [name, dest]);
   useEffect(() => {
     const el = input.current;
     if (!el) return;

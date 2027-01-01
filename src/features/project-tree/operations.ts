@@ -3,6 +3,7 @@
  * internal copy-cut-paste, drag & drop moves and OS file imports.
  */
 import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard";
+import type { FileEntry } from "@/bindings";
 import { createElement, Fragment } from "react";
 import { askUsagesDetected, fileUsages, showFileUsages, viewUsages } from "@/editor/refactor";
 import { executeAction, getAction } from "@/platform/actions";
@@ -18,7 +19,7 @@ import { ask, confirm, confirmChecked } from "@/workbench/messages";
 import { osClipboard } from "./clipboard";
 import { lastFileRefactoring, nextFileOperation, runFileRefactoring, undoFileRefactoring } from "./fileRefactor";
 import { openFileRefactorDialog, rememberedOptions } from "./FileRefactorDialogs";
-import { beginLocalImport, projectFs } from "./fs";
+import { beginLocalImport, projectFs, type ProjectFs } from "./fs";
 import { renameCopiedJavaType } from "./javaCopy";
 import { javaPackageAt, pastedJavaClass, withJavaPackage } from "./javaPaste";
 import { currentRoots } from "@/platform/projectRoots";
@@ -842,7 +843,8 @@ async function copyDialogPaths(
       if (skipped.length) return false;
       copied = true;
     }
-    if (copied === undefined || copied === null) return transfer(paths, target, "copy", name ?? undefined);
+    if (copied === undefined || copied === null)
+      return transfer(paths, target, "copy", name ?? undefined, "project", overwrite);
     if (!copied) return false;
     notifyFileOperation({ kind: "created", paths: [to] });
     // Preserve the Copy dialog's Java class rename for buffer-backed copies too.
@@ -886,9 +888,9 @@ type ConflictChoice = "overwrite" | "skip" | "copy";
 
 /**
  * A file or folder dropped or pasted from outside the project whose name is taken in `target`:
- * replace the existing one, skip it, or keep both under a new name (`Foo copy.kt`). Overwriting
- * a folder replaces it with the incoming one; the old one goes to the Trash and comes back when
- * the copy fails. `null` cancels the rest of the import.
+ * replace the existing one, skip it, or keep both under a new name (`Foo copy.kt`). The question
+ * only comes up when the two entries are of different kinds: a folder copied onto a folder
+ * merges without one. `null` cancels the rest of the import.
  */
 async function askNameConflict(
   name: string,
@@ -913,13 +915,146 @@ async function askNameConflict(
     : null;
 }
 
+/** The kind of the entry at `path`, or null when the folder holding it cannot be read. */
+async function kindAt(fs: ProjectFs, path: string): Promise<"file" | "dir" | null> {
+  try {
+    const entry = (await fs.readDir(parentOf(path))).find((e) => e.name === nameOf(path));
+    return entry ? (entry.kind === "dir" ? "dir" : "file") : null;
+  } catch {
+    return null;
+  }
+}
+
+/** File-level conflicts a merge into `to` asks about: entries that exist in both trees. */
+async function countMergeConflicts(fs: ProjectFs, from: string, to: string): Promise<number> {
+  let n = 0;
+  const pairs: [string, string][] = [[from, to]];
+  while (pairs.length) {
+    const [f, t] = pairs.pop()!;
+    let entries: FileEntry[];
+    let existing: FileEntry[];
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- folders are compared pair by pair
+      [entries, existing] = await Promise.all([fs.readDir(f), fs.readDir(t)]);
+    } catch {
+      continue;
+    }
+    const there = new Map(existing.map((e) => [e.name, e]));
+    for (const entry of entries) {
+      const other = there.get(entry.name);
+      if (!other) continue;
+      if (entry.kind === "dir" && other.kind === "dir") pairs.push([joinPath(f, entry.name), joinPath(t, entry.name)]);
+      else n++;
+    }
+  }
+  return n;
+}
+
+/** The merge conflict of one file that exists in both trees: replace it or keep the copy there. */
+async function askMergeConflict(
+  name: string,
+  target: string,
+  more: boolean,
+  remaining: { left: number },
+): Promise<{ choice: "overwrite" | "skip"; all: boolean } | null> {
+  const folder = nameOf(target) || target;
+  const r = await ask({
+    title: "File Already Exists",
+    body: tx`${name} already exists in ${folder}.`,
+    icon: "warning",
+    buttons: [
+      { id: "overwrite", label: "Overwrite" },
+      { id: "skip", label: "Skip" },
+    ],
+    checkbox: more ? "Do this for the other conflicts" : undefined,
+  });
+  remaining.left--;
+  return r.button === "overwrite" || r.button === "skip" ? { choice: r.button, all: r.checked } : null;
+}
+
+interface MergeInto {
+  fs: ProjectFs;
+  /** The folder the merged tree hangs under; conflict dialogs name it. */
+  target: string;
+  /** Conflicts left to answer in this merge: whether another question is worth the checkbox. */
+  remaining: { left: number };
+  /** The answer given for the other conflicts, shared with the import the merge belongs to. */
+  forAll: { choice: ConflictChoice | null };
+  touched: Set<string>;
+  upload?: { readonly cancelled: boolean };
+  importChild(from: string, to: string): Promise<unknown>;
+}
+
+/**
+ * Copies `from` into the existing folder `to`, keeping the files only `to` has: new entries come
+ * in, folders of the same name recurse, and each entry that exists in both is a conflict answered
+ * with Overwrite or Skip — the first answer applies to the rest when the checkbox says so. Returns
+ * the copy errors; a conflicting file that cannot be replaced comes back on its own. Throws before
+ * touching anything when `from` itself cannot be read (a client path of a remote project), so the
+ * caller can fall back to replacing wholesale.
+ */
+async function mergeTree(from: string, to: string, o: MergeInto): Promise<string[]> {
+  const errors: string[] = [];
+  const entries = await o.fs.readDir(from);
+  let existing: FileEntry[];
+  try {
+    existing = await o.fs.readDir(to);
+  } catch {
+    existing = [];
+  }
+  const there = new Map(existing.map((e) => [e.name, e]));
+  o.touched.add(to);
+  for (const entry of entries) {
+    if (o.upload?.cancelled) break;
+    const name = entry.name;
+    const fromChild = joinPath(from, name);
+    const toChild = joinPath(to, name);
+    const other = there.get(name);
+    try {
+      if (!other) {
+        // oxlint-disable-next-line no-await-in-loop -- cancellation is checked per entry
+        await o.importChild(fromChild, toChild);
+        continue;
+      }
+      if (entry.kind === "dir" && other.kind === "dir") {
+        // oxlint-disable-next-line no-await-in-loop -- folders merge in order
+        errors.push(...(await mergeTree(fromChild, toChild, o)));
+        continue;
+      }
+      let choice = o.forAll.choice;
+      if (!choice) {
+        // oxlint-disable-next-line no-await-in-loop -- one question per conflicting file, in order
+        const answer = await askMergeConflict(name, o.target, o.remaining.left > 1, o.remaining);
+        if (!answer) break;
+        choice = answer.choice;
+        if (answer.all) o.forAll.choice = answer.choice;
+      } else {
+        o.remaining.left--;
+      }
+      if (choice === "skip") continue;
+      const write = async () => {
+        await o.importChild(fromChild, toChild);
+        return [];
+      };
+      // oxlint-disable-next-line no-await-in-loop -- conflicts are replaced in order
+      await replaceFile(toChild, write);
+    } catch (e) {
+      if (isCancelled(e)) break;
+      errors.push(`${name}: ${errorMessage(e)}`);
+    }
+  }
+  return errors;
+}
+
 /**
  * Moves or copies `paths` into `target`. Copies take `name` (a single item) or
  * get a non-conflicting name (`Foo copy.kt`); moves refuse to overwrite. Files
  * from outside the project (`local`) whose name is taken ask first: overwrite,
  * skip or keep both; one that is already in `target` just gets a copy there.
- * `overwrite` replaces a taken destination name instead of renaming the copy.
- * Returns whether anything changed (for copies: the first copy's path).
+ * `overwrite` replaces a taken destination name instead of renaming the copy;
+ * a folder copied onto a folder merges into it, and only the files that exist
+ * in both are conflicts. Returns whether anything changed (for copies: the
+ * first copy's path).
  */
 export async function transfer(
   paths: string[],
@@ -955,7 +1090,17 @@ export async function transfer(
       }),
     );
   let conflictsLeft = conflicts.length - own.size;
-  let forAll: ConflictChoice | null = null;
+  const forAll: { choice: ConflictChoice | null } = { choice: null };
+  const mergeInto = async (from: string, dest: string) =>
+    mergeTree(from, dest, {
+      fs,
+      target,
+      remaining: { left: await countMergeConflicts(fs, from, dest) },
+      forAll,
+      touched,
+      upload,
+      importChild: source === "local" ? (f, t) => fs.importLocal(f, t, upload) : (f, t) => fs.copy(f, t),
+    }).catch(() => null);
   try {
     for (const src of paths) {
       if (upload?.cancelled) break;
@@ -973,6 +1118,7 @@ export async function transfer(
         get().listings.has(src) || currentModel().byKey.get(currentModel().keyOfPath.get(src) ?? src)?.dir === true;
       let finalName = paths.length === 1 && newName ? newName : uniqueName(name, isTaken, srcIsDir);
       let replace = false;
+      let incomingDir = srcIsDir;
       if (ask && isTaken(name) && !own.has(src)) {
         conflictsLeft--;
         // A dropped folder isn't in the listings: what decides is the entry already there.
@@ -980,23 +1126,46 @@ export async function transfer(
           caseInsensitive ? e.name.toLowerCase() === name.toLowerCase() : e.name === name,
         );
         const folder = existing?.kind !== "file";
-        let choice: ConflictChoice | null = forAll;
-        if (!choice) {
-          // oxlint-disable-next-line no-await-in-loop -- one question per conflicting file, in order
-          const answer = await askNameConflict(name, target, folder, conflictsLeft > 0);
-          if (!answer) break;
-          choice = answer.choice;
-          if (answer.all) forAll = choice;
+        // oxlint-disable-next-line no-await-in-loop -- the incoming kind decides merge against question
+        incomingDir = srcIsDir || (folder && (await kindAt(fs, src)) === "dir");
+        const mergeable =
+          folder &&
+          incomingDir &&
+          // oxlint-disable-next-line no-await-in-loop -- an unreadable source asks before replacing wholesale
+          (await fs.readDir(src).then(
+            () => true,
+            () => false,
+          ));
+        if (mergeable) {
+          replace = true;
+          finalName = name;
+        } else {
+          let choice: ConflictChoice | null = forAll.choice;
+          if (!choice) {
+            // oxlint-disable-next-line no-await-in-loop -- one question per conflicting file, in order
+            const answer = await askNameConflict(name, target, folder, conflictsLeft > 0);
+            if (!answer) break;
+            choice = answer.choice;
+            if (answer.all) forAll.choice = choice;
+          }
+          if (choice === "skip") continue;
+          replace = choice === "overwrite";
+          if (replace) finalName = name;
         }
-        if (choice === "skip") continue;
-        replace = choice === "overwrite";
-        if (replace) finalName = name;
       } else if (overwrite && isTaken(finalName)) {
         replace = true;
+        // oxlint-disable-next-line no-await-in-loop -- the incoming kind decides merge against replace
+        incomingDir = srcIsDir || (await kindAt(fs, src)) === "dir";
       }
       const to = joinPath(target, finalName);
+      // oxlint-disable-next-line no-await-in-loop -- the destination kind decides merge against replace
+      const overwritesFolder = replace && incomingDir && (await kindAt(fs, to)) === "dir";
+      // oxlint-disable-next-line no-await-in-loop -- one source at a time; an unreadable source replaces wholesale
+      const merged = overwritesFolder ? await mergeInto(src, to) : null;
       try {
-        if (source === "local") {
+        if (merged) {
+          errors.push(...merged);
+        } else if (source === "local") {
           const write = () => fs.importLocal(src, to, upload);
           // oxlint-disable-next-line no-await-in-loop -- cancellation is checked per source; each import feeds the taken-name set
           const skipped = await (replace ? replaceFile(to, write) : write());
