@@ -16290,6 +16290,8 @@ export type InlayHintsSettings = {
 	other?: boolean,
 	/**  The Dart server's closing labels (`// Column` after a widget's closing bracket). */
 	closingLabels?: boolean,
+	/**  The globe before the URL path of a request mapping, with the actions for it. */
+	urlPaths?: boolean,
 	disabledLanguages?: string[],
 	/**  Code vision as a whole (usages, author and language-server lenses); the switches below apply while it is on. */
 	codeVision?: boolean,

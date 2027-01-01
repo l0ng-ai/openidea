@@ -489,6 +489,8 @@ pub struct InlayHintsSettings {
     pub other: bool,
     /// The Dart server's closing labels (`// Column` after a widget's closing bracket).
     pub closing_labels: bool,
+    /// The globe before the URL path of a request mapping, with the actions for it.
+    pub url_paths: bool,
     pub disabled_languages: Vec<String>,
     /// Code vision as a whole (usages, author and language-server lenses); the switches below apply while it is on.
     pub code_vision: bool,
@@ -527,6 +529,7 @@ impl Default for InlayHintsSettings {
             parameters: true,
             other: true,
             closing_labels: true,
+            url_paths: true,
             disabled_languages: Vec::new(),
             code_vision: true,
             code_vision_usages: true,

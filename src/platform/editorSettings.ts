@@ -348,6 +348,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     parameters: true,
     other: true,
     closingLabels: true,
+    urlPaths: true,
     disabledLanguages: [] as string[],
     codeVision: true,
     codeVisionUsages: true,
