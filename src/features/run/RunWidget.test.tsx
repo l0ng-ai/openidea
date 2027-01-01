@@ -126,6 +126,25 @@ it("reruns the selected configuration among several running sessions and lists t
   expect(useRun.getState().sessions.map((s) => !!s.stopped)).toEqual([true, false]);
 });
 
+it("keeps the Debug slot visible while a run session is active, like IDEA", () => {
+  useRun.setState({ sessions: [run(app)] });
+  render(<RunWidget />);
+  expect(screen.getByRole("button", { name: `Rerun '${app.name}'` })).toBeEnabled();
+  expect(screen.getByRole("button", { name: `Debug '${app.name}'` })).toBeEnabled();
+});
+
+it("keeps the Run slot visible while debugging, and Resume replaces it while paused", () => {
+  const session = debug(app);
+  useDebugRunSessions.setState({ sessions: [session] });
+  render(<RunWidget />);
+  expect(screen.getByRole("button", { name: `Run '${app.name}'` })).toBeEnabled();
+  expect(screen.getByRole("button", { name: `Restart Debug '${app.name}'` })).toBeEnabled();
+  act(() => useDebugRunSessions.setState({ sessions: [{ ...session, paused: true }] }));
+  expect(screen.queryByRole("button", { name: `Run '${app.name}'` })).toBeNull();
+  expect(screen.getByRole("button", { name: "Resume Program" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: `Restart Debug '${app.name}'` })).toBeEnabled();
+});
+
 it("offers Run for another instance of a running configuration that allows multiple instances", () => {
   const parallel = { ...app, allowParallel: true };
   useRun.setState({ configs: [parallel, npm], sessions: [run(parallel)] });
@@ -272,7 +291,7 @@ it("targets the selected debug session while npm runs, and Stop lists both", asy
   useRun.setState({ sessions: [run(npm, 3)] });
   useDebugRunSessions.setState({ sessions: [session] });
   render(<RunWidget />);
-  fireEvent.click(screen.getByRole("button", { name: `Rerun '${app.name}'` }));
+  fireEvent.click(screen.getByRole("button", { name: `Restart Debug '${app.name}'` }));
   await vi.waitFor(() => expect(session.rerun).toHaveBeenCalledOnce());
   await executeAction("run.run");
   expect(session.rerun).toHaveBeenCalledTimes(2);
@@ -401,7 +420,7 @@ it("does not replay startup feedback when selecting an already running debugger"
   render(<RunWidget />);
   act(() => useRun.setState({ selectedId: npm.id }));
   expect(screen.queryByRole("status", { name: "Starting…" })).toBeNull();
-  expect(screen.getByRole("button", { name: `Rerun '${npm.name}'` })).toBeEnabled();
+  expect(screen.getByRole("button", { name: `Restart Debug '${npm.name}'` })).toBeEnabled();
 });
 
 it("stops the selected starting process while other Run and Debug sessions remain live", async () => {
