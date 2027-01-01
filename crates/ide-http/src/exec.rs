@@ -363,7 +363,7 @@ pub(crate) fn prepare_with(
 /// The parts of a request whose variables [`prepare_with`] substitutes.
 pub(crate) fn templates(raw: &RawRequest) -> impl Iterator<Item = &str> {
     let headers = raw.headers.iter().map(|(_, value)| value);
-    let body = raw.body.iter().map(|(BodyPart::Text(text) | BodyPart::File(text))| text);
+    let body = raw.body.iter().map(|(BodyPart::Text(text) | BodyPart::File(text) | BodyPart::Template(text))| text);
     let redirect = raw.response_redirect.iter().map(|redirect| &redirect.path);
     std::iter::once(&raw.block.url).chain(headers).chain(body).chain(redirect).map(String::as_str)
 }
@@ -520,11 +520,7 @@ fn fill_body(
             }
             BodyPart::File(p) | BodyPart::Template(p) => {
                 let written = resolver.substitute(p, missing);
-                let path = match base_dir {
-                    Some(d) if Path::new(&written).is_relative() => d.join(&written),
-                    _ => PathBuf::from(&written),
-                };
-                let bytes = resolver.budget.read(&path)?;
+                let bytes = resolver.budget.read(&body_file_path(&written, base_dir))?;
                 if matches!(part, BodyPart::Template(_)) {
                     let Some(text) = std::str::from_utf8(&bytes).ok().filter(|text| !text.contains('\0')) else {
                         return Err(IdeError::invalid(format!(
@@ -548,6 +544,14 @@ fn fill_body(
         }
     }
     Ok(body)
+}
+
+/// Where the file of a `< path` or `<@ path` line is; a relative path starts at the request file's folder.
+pub(crate) fn body_file_path(written: &str, base_dir: Option<&Path>) -> PathBuf {
+    match base_dir {
+        Some(dir) if Path::new(written).is_relative() => dir.join(written),
+        _ => PathBuf::from(written),
+    }
 }
 
 /// `Basic user password` encoded for the wire, as IntelliJ's HTTP Client does. Split before
