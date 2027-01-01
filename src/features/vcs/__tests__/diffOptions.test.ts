@@ -56,7 +56,7 @@ describe("diff options", () => {
     expect(parseDiffOptions({ ignore: "bogus", highlight: 3, collapse: "x", softWrap: "yes" })).toEqual(
       DEFAULT_DIFF_OPTIONS,
     );
-    // Options saved before soft wraps existed follow the editor's setting.
+    // Options saved before the soft-wrap mode existed follow the editor's setting.
     expect(parseDiffOptions({ mode: "unified" }).softWrap).toBe("follow-editor");
   });
 

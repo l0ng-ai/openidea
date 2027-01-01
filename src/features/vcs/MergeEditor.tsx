@@ -337,18 +337,18 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     },
     isOpen: () => findOpen.current,
   }));
-  // Shared with the diff viewer's "Use Soft Wraps"; unset follows the editor's soft-wrap setting.
+  // Shared with the diff viewer's soft-wrap mode; follow-editor uses the editor's file patterns.
   const editorSoftWrap = useProject((s) => softWrapActive(s.settings?.editor?.softWrap, editorPrefs(s.settings), path));
   const softWrapIndent = useProject((s) => editorPrefs(s.settings).general.softWrapIndent);
   const [savedSoftWrap, setSavedSoftWrap] = useState(() => loadDiffOptions().softWrap);
-  const softWrap = savedSoftWrap ?? editorSoftWrap;
+  const softWrap = savedSoftWrap === "follow-editor" ? editorSoftWrap : savedSoftWrap === "wrap";
   const wrapRef = useRef({ on: softWrap, indent: softWrapIndent });
   useEffect(() => {
     wrapRef.current = { on: softWrap, indent: softWrapIndent };
   }, [softWrap, softWrapIndent]);
   const [wrapSlot] = useState(() => new Compartment());
   const toggleSoftWrap = useCallback(() => {
-    const next = !wrapRef.current.on;
+    const next = wrapRef.current.on ? "no-wrap" : "wrap";
     saveDiffOptions({ ...loadDiffOptions(), softWrap: next });
     setSavedSoftWrap(next);
   }, []);
