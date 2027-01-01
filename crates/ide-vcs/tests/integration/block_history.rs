@@ -142,6 +142,23 @@ fn selection_history_preserves_real_b_directories_and_spaces() {
 }
 
 #[test]
+fn selection_history_keeps_utf8_paths_with_legacy_file_contents() {
+    let fx = Fixture::new();
+    let name = "商店 notes.txt";
+    let path = fx.path(name);
+    std::fs::write(&path, b"caf\xe9\n").unwrap();
+    fx.commit("Add notes");
+    let repo = fx.repo();
+    let cancel = CancellationToken::new();
+    let full = repo.block_history(&path, None, (0, 0), encoding_rs::WINDOWS_1252, &cancel).unwrap();
+    let summary = repo.block_history_summary(&path, None, (0, 0), encoding_rs::WINDOWS_1252, &cancel).unwrap();
+    for rev in [&full.revisions[0], &summary.diffs[0]] {
+        assert_eq!(rev.path, name);
+        assert_eq!(rev.after, "café\n");
+    }
+}
+
+#[test]
 fn keeps_added_lines_that_look_like_file_headers() {
     let fx = Fixture::new();
     fx.write("counter.cpp", "void bump(int& count) {\n-- count;\n}\n");

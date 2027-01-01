@@ -333,6 +333,7 @@ describe("Python insert documentation string stub", () => {
     "def f():\n    'Already documented.'\n    pass\n",
     'def f():\n    # explanation\n    """Already documented."""\n    pass\n',
     'def f():\n    ("Already " "documented.")\n    pass\n',
+    'def f():\n    (\n        "Already documented."  # note\n    )\n',
     'def f(): "Already documented."\n',
   ])("does not offer the intention for an existing docstring: %s", (doc) => {
     expect(pythonDocstringIntentions(mount(doc))).toEqual([]);

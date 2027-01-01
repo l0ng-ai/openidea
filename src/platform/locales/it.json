@@ -490,6 +490,7 @@
   "menu.build.rebuildProject": "Ricompila progetto",
   "menu.build.buildArtifacts": "Compila artefatti",
   "menu.build.flutter": "Flutter",
+  "menu.build.android": "Android",
   "menu.build.xcode": "Xcode",
   "menu.build.cmake": "CMake",
   "menu.toolwindow.build": "Compilazione",

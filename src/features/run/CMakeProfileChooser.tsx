@@ -2,7 +2,7 @@ import { useRef } from "react";
 import { create } from "zustand";
 import type { CMakeProfile_Serialize as CMakeProfile } from "@/bindings";
 import { BarButton, Icon, Menu, type MenuItem } from "@/ui";
-import { executeAction } from "@/platform/actions";
+import { executeAction, executeActionFrom } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -85,7 +85,7 @@ function Chooser({ active }: { active: string }) {
         aria-label={tx`CMake profile: ${active}`}
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={() => void executeAction("run.cmakeChooseProfile")}
+        onClick={() => void executeActionFrom("toolbar", "run.cmakeChooseProfile")}
       >
         <Icon name="settings" size={16} />
         <span className={styles.widgetName} data-toolbar-label="">

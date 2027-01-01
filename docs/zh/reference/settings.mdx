@@ -137,6 +137,7 @@ exclude = ["**/.git", "**/node_modules", "**/target", "**/dist"]
 | `onlyMonospacedFonts`                    | `true`                           | **仅显示等宽字体**（编辑器 › 字体和终端字体的选择列表）。                          |
 | `fallbackFont`                           | `""`                             | **备用字体**。                                                                     |
 | `fontWeight` / `boldFontWeight`          | `400` / `700`                    | **主字重**、**粗体字重**。                                                         |
+| `wholePixelWidth`                        | `false`                          | **字符宽度取整像素**（IDEA 的整数字体度量）。                                      |
 | `colorScheme`                            | `"theme-default"`                | 编辑器配色方案；`theme-default` 跟随界面主题，也可以是主题 id 或导入的方案。       |
 | `semanticHighlighting`                   | `false`                          | **语义高亮**（配色方案 › 语言默认值）。                                            |
 | `rainbowBrackets`                        | `false`                          | **彩虹括号**（配色方案 › 语言默认值）。                                            |
@@ -163,7 +164,7 @@ exclude = ["**/.git", "**/node_modules", "**/target", "**/dist"]
 
 文件自身的条目优先于 `.editorconfig`。文件夹的条目在 `.editorconfig` 未设置 `charset` 时生效，并优先于项目编码；最近的文件夹优先。编码未知或路径在项目之外的条目会被忽略。
 
-非 UTF-8 的 XML 文件按其 `<?xml … encoding="…"?>` 声明的编码读取和保存，除非其字节在该编码中无效；只有文件自身的条目优先于该声明。
+非 UTF-8 的 XML 文件按其 `<?xml … encoding="…"?>` 声明的编码读取和保存，HTML 页面按其 `<meta charset="…">` 指定的编码读取和保存，除非其字节在该编码中无效；只有文件自身的条目优先于该声明。
 
 ### `[files]`
 

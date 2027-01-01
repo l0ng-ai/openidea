@@ -25,8 +25,6 @@ import {
   MergeView,
   getChunks,
   getOriginalDoc,
-  goToNextChunk,
-  goToPreviousChunk,
   originalDocChangeEffect,
   unifiedMergeView,
   uncollapseUnchanged,
@@ -61,6 +59,7 @@ import { tx } from "@/platform/i18n";
 import { DiffFilesPopup } from "./DiffFilesPopup";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
+import { isClassFile } from "@/platform/classFiles";
 import { hasMachineRoute } from "@/platform/tauriCore";
 import { isRemoteWindow } from "@/platform/remote";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
@@ -122,6 +121,7 @@ import {
   chainPosition,
   diffTitle,
   detectLineEnding,
+  gitRevisionUri,
   hasGitlink,
   liveSideText,
   lineEndingBadge,
@@ -382,15 +382,15 @@ function revisionUri(side: DiffSide, path: string): string | null {
   if (side.type !== "rev" || isIndex(side)) return null;
   const target = side.path ?? path;
   const repo = repoOf(target);
-  if (!repo) return null;
-  const bytes = new TextEncoder().encode(JSON.stringify({ repo, revision: side.rev, path: target }));
-  const encoded = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  return `git-revision:${encoded}/${encodeURIComponent(target.split("/").at(-1)!)}`;
+  return repo ? gitRevisionUri(repo, side.rev, target) : null;
 }
 
 /** Joins the open document of a side: a file's for the working file / Compare Files, a revision's own for a revision. */
 async function attachSide(side: DiffSide, path: string): Promise<DocumentAttachment | null> {
-  const file = sideFile(side, path) ?? revisionUri(side, path);
+  const working = sideFile(side, path);
+  // A class file on disk has no text document of its own: its side is read as decompiled Java.
+  if (working && isClassFile(working)) return null;
+  const file = working ?? revisionUri(side, path);
   if (!file) return null;
   try {
     return await attachDocument(file);
@@ -619,6 +619,17 @@ export function ResolvedDiffEditor({
   );
 }
 
+/** The change Next (1) or Previous (-1) Difference goes to from the caret of `v`, the old side with `onA`. */
+function chunkFromCaret(v: EditorView, onA: boolean, dir: 1 | -1): Chunk | undefined {
+  const { doc, selection } = v.state;
+  const chunks = getChunks(v.state)?.chunks ?? [];
+  if (dir === 1) return chunks.find((c) => Math.min(onA ? c.fromA : c.fromB, doc.length) > selection.main.head);
+  // From inside a change to the one before it. A change with no lines on this side is at the line
+  // below it, whatever the caret's column.
+  const line = doc.lineAt(selection.main.head).from;
+  return chunks.findLast((c) => (onA ? c.endA : c.endB) < line);
+}
+
 function TwoPaneDiff({
   input,
   tabInput,
@@ -671,7 +682,9 @@ function TwoPaneDiff({
   const sidesKey = JSON.stringify([path, leftKey, rightKey]);
   const indexSide = gitlink || metadataLoading ? null : isIndex(left) ? "a" : isIndex(right) ? "b" : null;
   const indexRev = indexSide === "a" ? left : right;
-  const indexPath = isIndex(indexRev) ? (indexRev.path ?? path) : null;
+  const stagedPath = isIndex(indexRev) ? (indexRev.path ?? path) : null;
+  // Decompiled Java is never written back, neither to the index nor as a part of a commit.
+  const indexPath = stagedPath && isClassFile(stagedPath) ? null : stagedPath;
   const transient = !!data.embedded || auxiliaryWindow()?.kind === "diff";
   const documentId = useId();
   const indexDoc = useStagedDiffDocument(
@@ -730,9 +743,11 @@ function TwoPaneDiff({
   const viewMode: DiffMode = single ? "unified" : opts.mode;
   /** Side-by-side panes padded to line up; a fitted block always is (its host scrolls, not the panes). */
   const aligned = fit || opts.alignChanges;
+  // Decompiled classes are shown as Java, not under their `.class` extension.
+  const languagePath = isClassFile(path) ? path.replace(/\.class$/i, ".java") : path;
   const [lang, setLang] = useState<Extension | null>(() => {
     if (gitlink) return NO_LANGUAGE;
-    const cached = cachedLanguageFor(path);
+    const cached = cachedLanguageFor(languagePath);
     return cached === undefined ? null : (cached ?? NO_LANGUAGE);
   });
   const [chunkInfo, setChunkInfo] = useState({ count: 0, current: -1, moves: 0, whitespaceOnly: false });
@@ -840,7 +855,8 @@ function TwoPaneDiff({
     }
     const ticket = ++reloadTicket.current;
     try {
-      const paths = [sideFile(left, path), sideFile(right, path)].filter((p): p is string => !!p);
+      // A class file is compared as decompiled Java, so its bytes on disk don't make the diff binary.
+      const paths = [sideFile(left, path), sideFile(right, path)].filter((p): p is string => !!p && !isClassFile(p));
       let dir = false;
       const [a, b, modeA, modeB, probes] = await Promise.all([
         attached.a ? null : loadSide(path, left),
@@ -918,7 +934,7 @@ function TwoPaneDiff({
       return;
     }
     let alive = true;
-    void languageFor(path, firstLine).then((l) => {
+    void languageFor(languagePath, firstLine).then((l) => {
       if (!alive) return;
       const next = l ?? NO_LANGUAGE;
       setLang((prev) => (prev === next ? prev : next));
@@ -926,7 +942,7 @@ function TwoPaneDiff({
     return () => {
       alive = false;
     };
-  }, [path, firstLine, gitlink]);
+  }, [languagePath, firstLine, gitlink]);
 
   const onChunksChangeRef = useRef(onChunksChange);
   onChunksChangeRef.current = onChunksChange;
@@ -1059,6 +1075,7 @@ function TwoPaneDiff({
       return hasIndex(path, s) && !!fs && groupOf(fs) === "changes" && effectiveKind(fs) === "modified";
     }) &&
     !staging &&
+    !isClassFile(path) &&
     left.type === "rev" &&
     left.rev === "HEAD" &&
     !left.path &&
@@ -1874,17 +1891,7 @@ function TwoPaneDiff({
           targetChunk = dir === 1 ? chunks[0] : chunks[chunks.length - 1];
         }
       } else {
-        const head = v.state.selection.main.head;
-        if (dir === 1) {
-          targetChunk = chunks.find((c) => start(c) > head);
-        } else {
-          for (let i = chunks.length - 1; i >= 0; i--) {
-            if (start(chunks[i]!) < head) {
-              targetChunk = chunks[i]!;
-              break;
-            }
-          }
-        }
+        targetChunk = chunkFromCaret(v, onA, dir);
       }
       if (!targetChunk) return false;
       const pos = start(targetChunk);
@@ -1963,11 +1970,8 @@ function TwoPaneDiff({
       // Navigate in the focused pane of a side-by-side diff.
       const v = focusedSide.current === "a" && views.a ? views.a : views.b;
       const onA = v !== views.b;
-      const chunks = getChunks(v.state)?.chunks ?? [];
-      const head = v.state.selection.main.head;
-      const start = (c: Chunk) => (onA ? c.fromA : c.fromB);
-      const more = dir === 1 ? chunks.some((c) => start(c) > head) : chunks.some((c) => start(c) < head);
-      if (!more) {
+      const target = chunkFromCaret(v, onA, dir);
+      if (!target) {
         const neighbour = chainNeighbour(input_, dir);
         if (!neighbour) return;
         if (pendingFile.current === dir) {
@@ -1982,33 +1986,25 @@ function TwoPaneDiff({
       }
       pendingFile.current = 0;
       setNavHint(null);
-      (dir === 1 ? goToNextChunk : goToPreviousChunk)({
-        state: v.state,
-        dispatch: (tr) => {
-          const selection = tr.selection ?? v.state.selection;
-          // No scrollIntoView effect: it would cut off the smooth scroll below, which centres the caret.
-          v.dispatch({ selection, userEvent: "select.byChunk" });
-          // CodeMirror draws the caret only in a focused editor, so a difference reached from
-          // the toolbar, a menu or F7 pressed after those would move an invisible caret.
-          v.focus();
-          const scroll = (follow?: () => void) =>
-            smoothScrollIntoView(v, selection.main.head, {
-              scroller: views.merge && !views.panes ? views.merge.dom : v.scrollDOM,
-              step: follow,
-              smooth: !reducedMotion(),
-            });
-          stopJump.current();
-          stopJump.current = () => {};
-          if (views.panes) views.panes.lead(onA ? "a" : "b", scroll);
-          else stopJump.current = scroll();
-        },
-      });
+      const pos = Math.min(onA ? target.fromA : target.fromB, v.state.doc.length);
+      // No scrollIntoView effect: it would cut off the smooth scroll below, which centres the caret.
+      v.dispatch({ selection: { anchor: pos }, userEvent: "select.byChunk" });
+      // CodeMirror draws the caret only in a focused editor, so a difference reached from
+      // the toolbar, a menu or F7 pressed after those would move an invisible caret.
+      v.focus();
+      const scroll = (follow?: () => void) =>
+        smoothScrollIntoView(v, pos, {
+          scroller: views.merge && !views.panes ? views.merge.dom : v.scrollDOM,
+          step: follow,
+          smooth: !reducedMotion(),
+        });
+      stopJump.current();
+      stopJump.current = () => {};
+      if (views.panes) views.panes.lead(onA ? "a" : "b", scroll);
+      else stopJump.current = scroll();
       if (v !== views.b) {
         // Mirror the caret into the right pane so the counter follows.
-        const chunks = getChunks(v.state)?.chunks ?? [];
-        const head = v.state.selection.main.head;
-        const c = chunks.find((ch) => ch.fromA <= head && head <= Math.max(ch.fromA, ch.endA));
-        if (c) views.b.dispatch({ selection: { anchor: Math.min(c.fromB, views.b.state.doc.length) } });
+        views.b.dispatch({ selection: { anchor: Math.min(target.fromB, views.b.state.doc.length) } });
       }
       updateChunkInfo();
     },

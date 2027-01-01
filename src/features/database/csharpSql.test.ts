@@ -220,10 +220,11 @@ describe("SQL in C# strings", () => {
       [...v.contentDOM.querySelectorAll<HTMLElement>(".cm-embedded-sql-band")].find((l) =>
         l.textContent!.includes(text),
       )?.style;
-    expect(band("SELECT")?.getPropertyValue("--sql-from")).toBe("12ch");
+    const cols = (n: number) => `calc(${n} * 1ch + ${n} * var(--openidea-editor-letter-spacing, 0px))`;
+    expect(band("SELECT")?.getPropertyValue("--sql-from")).toBe(cols(12));
     expect(band("SELECT")?.getPropertyValue("--sql-to")).toBe("100%");
-    expect(band("WHERE")?.getPropertyValue("--sql-to")).toBe(`${"            WHERE u.id = @id".length}ch`);
-    expect(band("DELETE")?.getPropertyValue("--sql-from")).toBe(`${'    void Drop() => Run("'.length}ch`);
+    expect(band("WHERE")?.getPropertyValue("--sql-to")).toBe(cols("            WHERE u.id = @id".length));
+    expect(band("DELETE")?.getPropertyValue("--sql-from")).toBe(cols('    void Drop() => Run("'.length));
     expect(band("new { id }")).toBeUndefined();
   });
 
@@ -280,8 +281,9 @@ describe("SQL in C# strings", () => {
     const line = [...v.contentDOM.querySelectorAll<HTMLElement>(".cm-embedded-sql-band")].find((l) =>
       l.textContent!.includes("SELECT"),
     );
-    expect(line?.style.getPropertyValue("--sql-from")).toBe("8ch");
-    expect(line?.style.getPropertyValue("--sql-to")).toBe(`${8 + "SELECT id FROM users".length}ch`);
+    const cols = (n: number) => `calc(${n} * 1ch + ${n} * var(--openidea-editor-letter-spacing, 0px))`;
+    expect(line?.style.getPropertyValue("--sql-from")).toBe(cols(8));
+    expect(line?.style.getPropertyValue("--sql-to")).toBe(cols(8 + "SELECT id FROM users".length));
   });
 
   it("takes prose starting with a statement word for no SQL, so it is not checked", () => {

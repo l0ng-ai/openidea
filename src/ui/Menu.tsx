@@ -325,6 +325,26 @@ interface MenuListProps {
   speedSearch?: boolean;
 }
 
+let pointerAt: MenuPointer | null = null;
+let keyPressed = false;
+if (typeof window !== "undefined") {
+  window.addEventListener(
+    "pointermove",
+    ({ clientX: x, clientY: y }) => {
+      // A layout change repeats the event where the pointer already is.
+      if (pointerAt?.x === x && pointerAt.y === y) return;
+      pointerAt = { x, y };
+      keyPressed = false;
+    },
+    { capture: true, passive: true },
+  );
+  window.addEventListener("pointerdown", () => (keyPressed = false), true);
+  window.addEventListener("keydown", () => (keyPressed = true), true);
+}
+
+/** Where the pointer rests if a key was pressed since it moved: a menu opening there by key is not hovered. */
+const restingPointer = () => (keyPressed ? pointerAt : null);
+
 export function MenuList({
   items,
   iconColumn = true,
@@ -377,8 +397,9 @@ export function MenuList({
   const pointerHover = useRef(false);
   // Row the pointer last entered: pointerenter and mouseenter both report it.
   const hovered = useRef(-1);
+  const [openedAt] = useState(restingPointer);
   /** Set by a key until the pointer moves: where it rests and the row under it. */
-  const keyboard = useRef<{ at: MenuPointer | null; row: number } | null>(null);
+  const keyboard = useRef<{ at: MenuPointer | null; row: number } | null>(openedAt && { at: openedAt, row: -1 });
   // Key of the row active when typing began: clearing the query returns to it.
   const activeBeforeSearch = useRef<string | null>(null);
   // Width when typing began: the menu keeps it while filtering, so rows don't jump as matches go.

@@ -48,17 +48,17 @@ Content-Type: application/json
 < ./payload.json
 ```
 
-| Element       | Rules                                                                                                                                                                                 |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Separator     | A line starting with `###`. Text after it names the request.                                                                                                                          |
-| Name          | `# @name createUser` or `// @name createUser` (overrides the separator text).                                                                                                         |
-| Comments      | Lines starting with `#` or `//` before the request line and among the headers. Lines in the body are sent as written.                                                                 |
-| Request line  | `METHOD URL [HTTP/version]`, or just a URL for `GET`. Methods: `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`, `TRACE`, `CONNECT`.                                        |
-| Long URLs     | Indented lines starting with `?`, `&` or `/` continue the URL, and so does any indented line after one that ends in `?` or `&`.                                                       |
-| Relative URLs | `GET /path` needs a `Host:` header. A URL without a scheme gets `http://`.                                                                                                            |
-| Headers       | `Name: value` lines up to the first blank line. `Authorization: Basic user password` is sent Base64-encoded.                                                                          |
-| Body          | Everything after the blank line, except a `< {% … %}` block, which is not part of the body and is not run. `< ./file` sends a file's bytes as they are, relative to the `.http` file. |
-| Multipart     | With a `multipart/*` `Content-Type`, body lines are joined with CRLF. Write the boundaries yourself.                                                                                  |
+| Element       | Rules                                                                                                                                                                                                                                                                         |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Separator     | A line starting with `###`. Text after it names the request.                                                                                                                                                                                                                  |
+| Name          | `# @name createUser` or `// @name createUser` (overrides the separator text).                                                                                                                                                                                                 |
+| Comments      | Lines starting with `#` or `//` before the request line and among the headers. Lines in the body are sent as written.                                                                                                                                                         |
+| Request line  | `METHOD URL [HTTP/version]`, or just a URL for `GET`. Methods: `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`, `TRACE`, `CONNECT`.                                                                                                                                |
+| Long URLs     | Indented lines starting with `?`, `&` or `/` continue the URL, and so does any indented line after one that ends in `?` or `&`.                                                                                                                                               |
+| Relative URLs | `GET /path` needs a `Host:` header. A URL without a scheme gets `http://`.                                                                                                                                                                                                    |
+| Headers       | `Name: value` lines up to the first blank line. `Authorization: Basic user password` is sent Base64-encoded.                                                                                                                                                                  |
+| Body          | Everything after the blank line, except a `< {% … %}` block, which is not part of the body and is not run. `< ./file` sends a file's bytes as they are, relative to the `.http` file. `<@ ./file` substitutes `{{variables}}` in the file first; the file must be UTF-8 text. |
+| Multipart     | With a `multipart/*` `Content-Type`, body lines are joined with CRLF. Write the boundaries yourself.                                                                                                                                                                          |
 
 To break a long query or form body into lines, press <kbd>Alt</kbd>+<kbd>Enter</kbd> in it:
 
@@ -137,6 +137,52 @@ The setting is ignored in `http-client.env.json`. Under `$shared` it applies to 
 
 When more than one folder along the ancestor chain has environment files, an **Environment file** selector appears next to **Run with:** showing each source's relative path so you can pick the file and then an environment from that file. Both choices are remembered per request file and apply to Run, Run All, Copy as cURL, and variable navigation. Click **Reload Environments** after editing the files.
 
+### OAuth 2.0
+
+Describe how to get an access token under `Security` › `Auth` of an environment, and write `{{$auth.token("<name>")}}` where the token goes. Configurations written for the JetBrains HTTP Client work as they are when their grant type is supported.
+
+```json http-client.env.json
+{
+  "dev": {
+    "Security": {
+      "Auth": {
+        "my-api": {
+          "Type": "OAuth2",
+          "Grant Type": "Client Credentials",
+          "Token URL": "https://auth.example.com/oauth/token",
+          "Client ID": "my-client",
+          "Client Secret": "{{clientSecret}}",
+          "Scope": "read write"
+        }
+      }
+    }
+  }
+}
+```
+
+```http
+GET https://api.example.com/v1/orders
+Authorization: Bearer {{$auth.token("my-api")}}
+```
+
+OpenIDEA gets the token before it sends the request, keeps it in memory while the project is open, and gets a new one when it expires. If the API answers `401`, the token is dropped: run the request again to use a new one. The token request uses the IDE's proxy settings and the environment's certificate check, and is not in the response history.
+
+| Field                       | Value                                                                                                                                                                       |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Type`                      | `OAuth2`, or `Mock` to use the value of `Token` without a server                                                                                                            |
+| `Grant Type`                | `Client Credentials`                                                                                                                                                        |
+| `Token URL`                 | The server's token endpoint. Redirects are not followed                                                                                                                     |
+| `Client ID`                 | The client's id                                                                                                                                                             |
+| `Client Secret`             | The client's secret                                                                                                                                                         |
+| `Client Credentials`        | Where the id and secret go: `basic` (the `Authorization` header, the default), `in body`, or `none` (the id in the body, no secret)                                         |
+| `Scope`                     | Optional. Scopes separated by spaces                                                                                                                                        |
+| `Custom Request Parameters` | Optional. More form parameters, such as `{ "audience": "orders" }`. A value is a string, an array to repeat the parameter, or `{ "Value": "…", "Use": "In Token Request" }` |
+| `Custom Request Headers`    | Optional. More headers, written the same way                                                                                                                                |
+
+Fields are looked up like variables: the selected environment in the private file, then in the public file, then `$shared` in each. So you can keep only `Client Secret` in `http-client.private.env.json`. Values can use the environment's variables and `{{$env.NAME}}`.
+
+If a token can't be fetched, the request is not sent and the error says why. **Convert to cURL and Copy** uses the token of an earlier run and never fetches one.
+
 ## Run requests
 
 | Action                        | macOS    | Windows/Linux |
@@ -162,7 +208,7 @@ Authorization: Bearer {{token}}
 ```
 
 - The request line is `GRPC host:port/package.Service/Method`. Without a scheme, or with `grpc://` or `http://`, the connection is plaintext; `grpcs://` and `https://` use TLS.
-- Headers are sent as metadata. The body is the request message as JSON, with the field names of the `.proto` file or their camelCase form; an empty body sends an empty message. Variables and `< ./file` work as in HTTP requests. `>>` / `>>!` saves the JSON response to a file. Saved cookies are not sent, and `# @timeout` and `# @connection-timeout` do not apply.
+- Headers are sent as metadata. The body is the request message as JSON, with the field names of the `.proto` file or their camelCase form; an empty body sends an empty message. Variables, `< ./file` and `<@ ./file` work as in HTTP requests. `>>` / `>>!` saves the JSON response to a file. Saved cookies are not sent, and `# @timeout` and `# @connection-timeout` do not apply.
 - Message types come from the server's reflection service. When the server has none, the IDE reads the `.proto` file in the project that declares the service; its imports resolve against the file's folder and each folder above it, up to the project root.
 - The response shows the gRPC status (`OK`, `NOT_FOUND: message`) in place of the HTTP status, and the message as JSON. A server-streaming method shows its messages as a JSON array once the stream ends; **Stop Request** cancels a stream that does not end. Trailers are listed after the headers under **Headers**.
 - **Convert to cURL and Copy** copies a `grpcurl` command.
@@ -467,7 +513,7 @@ Environment files are looked up from the destination's folder, so requests moved
 
 - `<>` references to previous responses (skipped).
 - Referring to another request's response, such as `{{login.response.body.token}}`. Pass the value through `client.global` in a response handler.
-- `$auth` and `Security` blocks.
+- OAuth 2.0 grant types other than `Client Credentials`, `$auth.idToken`, and `$auth` as a JavaScript variable in a script.
 - Searching for a `run #name` in the imports of an imported file. Import the file that defines the name.
 - WebSocket and GraphQL requests in `.http` files. GraphQL has its own support in `.graphql` files.
 - gRPC methods that take a stream of messages (client and bidirectional streaming), and showing a server stream while it runs.

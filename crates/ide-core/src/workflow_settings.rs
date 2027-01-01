@@ -701,8 +701,11 @@ pub struct DebuggerSettings {
     pub flutter_hot_reload_on_save: bool,
     /// Java: whether to reload changed classes into running debug sessions after compilation.
     pub hot_swap_after_compile: HotSwapPolicy,
+    /// Built-in Server: whether it listens at all. Browser previews don't need it.
+    pub built_in_server_enabled: bool,
     /// Built-in Server: starting loopback port for `/api/file/<path>:<line>` requests.
     pub built_in_server_port: u16,
+    pub allow_external_links: bool,
     pub python: PythonDebuggerSettings,
     pub cpp: CppDebuggerSettings,
 }
@@ -728,7 +731,9 @@ impl Default for DebuggerSettings {
             debug_server_page: false,
             flutter_hot_reload_on_save: true,
             hot_swap_after_compile: HotSwapPolicy::Ask,
+            built_in_server_enabled: true,
             built_in_server_port: 63342,
+            allow_external_links: true,
             python: PythonDebuggerSettings::default(),
             cpp: CppDebuggerSettings::default(),
         }

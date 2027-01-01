@@ -66,6 +66,7 @@ openidea-server --stdio | --attach <project-path> | --mcp-stdio [--project <path
 | 通知 `channelEnd`    | 服务端 → 客户端 | `{ id }`：命令已放下该流式参数（或从未取用），之后不会再有值                                                      |
 | 通知 `plugin`        | 服务端 → 客户端 | `{ window, event }`：远程项目中代码插件发出的事件                                                                 |
 | 请求 `plugin_secret` | 服务端 → 客户端 | `{ plugin, name }` → `string` 或 `null`：从桌面端钥匙串取密钥                                                     |
+| 请求 `host_secret`   | 服务端 → 客户端 | `{ service, key }` → `string` 或 `null`：远程主机没有凭据库时取已保存的密码；`host_secret_write` 保存或删除       |
 
 协议版本是 `rpc.rs` 中的 `PROTOCOL_VERSION`；桌面端会拒绝使用其他版本协议的服务端。已有命令的参数或结果形态改变时要修改它。二进制参数使用 `IpcBytes`（JSON 中是 base64 字符串，绑定中是 `string`），不要用 `Vec<u8>`——它会变成体积约 3.6 倍的数字数组。错误是以 JSON 形式放在 JSON-RPC 错误消息里的 `IdeError`，所以前端看到的 `kind` / `message` 与本地命令完全一样。
 
@@ -77,7 +78,7 @@ openidea-server --stdio | --attach <project-path> | --mcp-stdio [--project <path
 2. 在远程窗口中，`src/platform/remote.ts` 安装一个路由：会话 `commands` 列表中的命令发给 `remote_invoke`，其余的在本地运行。
 3. `remote_invoke` 把每个 `Channel` 参数替换成 `{ "$channel": id }`，以 `invoke` 请求转发，再把 `channel` 通知送回对应的 `Channel`，收到 `channelEnd` 时释放它。`event` 通知则通过普通的事件 sink 重新发给窗口。
 
-少数命令即使服务端认识，也始终在本地运行：`open_project` 和 `close_project`（打开本地文件夹即离开远程项目；关闭会断开连接）、系统字体列表，以及客户端 UI 设置。客户端设置（keymap、外观、编辑器字体和配色等）列在 `src/platform/clientSettings.ts` 中；全局的工具类设置会同时作用于两端。
+少数命令即使服务端认识，也始终在本地运行：`open_project` 和 `close_project`（打开本地文件夹即离开远程项目；关闭会断开连接）、系统字体列表，以及客户端 UI 设置。客户端设置（keymap、外观、编辑器字体和配色等）列在 `src/platform/clientSettings.ts` 中；全局的工具类设置会同时作用于两端，属于主机的设置除外（`remoteRouting`）。SSH 配置绝不会从一端复制到另一端：**设置 › 工具 › SSH 配置** 分别列出本机和主机的配置，每项都在其所属的机器上保存、测试并存放密码（`SshMachine`）。
 
 ### 什么在哪里运行
 
@@ -87,6 +88,7 @@ openidea-server --stdio | --attach <project-path> | --mcp-stdio [--project <path
 | 语言服务器、索引、搜索                       | 客户端 UI 设置、keymap、主题 |
 | Git、终端、运行、调试适配器、内置 MCP 服务器 | SSH 连接和端口转发           |
 | 项目的代码插件及其进程和网络请求             | 插件密钥（钥匙串）           |
+| 已保存的密码（有凭据库时）                   | 没有时，其已保存的密码       |
 
 ## 端口转发
 

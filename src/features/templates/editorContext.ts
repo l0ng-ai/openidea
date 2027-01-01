@@ -5,6 +5,7 @@
  */
 import { language as languageFacet, syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
+import { untitledTitle } from "@/platform/virtualDocs";
 import { C_LANGS, TS_LANGS } from "./live/builtins";
 import { camelCase, decapitalize, snakeCase, type TemplateFunctions } from "./live/model";
 
@@ -321,7 +322,8 @@ function unusedVariable(state: EditorState, pos: number, expr: string, names: st
 
 /** Variable functions bound to an editor position. */
 export function templateFunctions(input: TemplateEnvInput): TemplateFunctions {
-  const { state, pos, path, language } = input;
+  const { state, pos, language } = input;
+  const path = untitledTitle(input.path);
   const file = path.slice(path.lastIndexOf("/") + 1);
   const dot = file.lastIndexOf(".");
   const tokens = () => commentTokens(state, pos);

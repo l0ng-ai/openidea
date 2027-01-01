@@ -1,7 +1,17 @@
 import { Channel } from "@tauri-apps/api/core";
 import { parseArgs, parseWindowsArgs } from "./commandLine";
 import { helperRun } from "./helperRun";
-import { call, commands, ideEventsReady, onIdeEvent, type OutputChunk, type RunConfig, type RunId } from "./ipc";
+import { hostSupports } from "./hostCommands";
+import {
+  call,
+  commands,
+  ideEventsReady,
+  nextRequestId,
+  onIdeEvent,
+  type OutputChunk,
+  type RunConfig,
+  type RunId,
+} from "./ipc";
 import { dirname, useProject } from "./project";
 import { tx } from "./i18n";
 
@@ -393,6 +403,39 @@ export async function evaluateProject(
   };
 }
 
+const WORKSPACE_FILE = /\.(?:(?:cs|fs|vb)proj|slnx?)$/i;
+const SKIPPED_DIRS = ["bin", "obj", "node_modules", "target", "packages"];
+
+/** The solutions and .NET language projects under `root`, nearest folders first. */
+async function projectFiles(root: string, signal?: AbortSignal): Promise<string[]> {
+  signal?.throwIfAborted();
+  if (hostSupports("fs_find_by_extension")) {
+    const request = nextRequestId();
+    const cancel = () => void commands.cancelRequest(request).catch(() => {});
+    signal?.addEventListener("abort", cancel);
+    try {
+      const extensions = ["csproj", "fsproj", "vbproj", "sln", "slnx"];
+      return await call(commands.fsFindByExtension(root, extensions, SKIPPED_DIRS, request));
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
+  }
+  // An earlier version of the server: a request per folder.
+  const found: string[] = [];
+  const queue = [root];
+  while (queue.length) {
+    signal?.throwIfAborted();
+    // oxlint-disable-next-line no-await-in-loop -- BFS enumeration; cancellation and the growing queue make each read sequential
+    for (const entry of await call(commands.fsReadDir(queue.shift()!))) {
+      if (entry.kind === "dir") {
+        if (!entry.excluded && !entry.name.startsWith(".") && !SKIPPED_DIRS.includes(entry.name))
+          queue.push(entry.path);
+      } else if (WORKSPACE_FILE.test(entry.name)) found.push(entry.path);
+    }
+  }
+  return found;
+}
+
 /** MSBuild evaluations run side by side: one at a time, a solution of 100 projects took half a minute. */
 const EVALUATION_CONCURRENCY = 4;
 
@@ -408,28 +451,18 @@ export async function dotnetWorkspace(
 ): Promise<DotnetWorkspace> {
   const paths = new Set<string>();
   const solutions: DotnetSolution[] = [];
-  const queue = [root];
-  while (queue.length) {
+  for (const path of await projectFiles(root, signal)) {
     signal?.throwIfAborted();
-    const dir = queue.shift()!;
-    // oxlint-disable-next-line no-await-in-loop -- BFS enumeration; cancellation and the growing queue make each read sequential
-    for (const entry of await call(commands.fsReadDir(dir))) {
-      if (
-        entry.kind === "dir" &&
-        !entry.excluded &&
-        !/^(?:\.|bin$|obj$|node_modules$|target$|packages$)/.test(entry.name)
-      )
-        queue.push(entry.path);
-      else if (LANGUAGE_PROJECT.test(entry.name)) paths.add(entry.path);
-      else if (/\.slnx?$/i.test(entry.name)) {
-        // oxlint-disable-next-line no-await-in-loop -- solution projects feed the shared `paths` set in traversal order
-        const solution = parseSolution(entry.path, await call(commands.fsReadText(entry.path)));
-        const { projects } = solution;
-        if (isNativeSolution(projects)) continue;
-        solutions.push(solution);
-        projects.filter((p) => LANGUAGE_PROJECT.test(p)).forEach((p) => paths.add(p));
-      }
+    if (LANGUAGE_PROJECT.test(path)) {
+      paths.add(path);
+      continue;
     }
+    // oxlint-disable-next-line no-await-in-loop -- solution projects feed the shared `paths` set in traversal order
+    const solution = parseSolution(path, await call(commands.fsReadText(path)));
+    const { projects } = solution;
+    if (isNativeSolution(projects)) continue;
+    solutions.push(solution);
+    projects.filter((p) => LANGUAGE_PROJECT.test(p)).forEach((p) => paths.add(p));
   }
   if (solutions.length) onSolutions?.(solutions);
   // Results keep the discovery order of `paths`, which grows with the references found.

@@ -90,9 +90,19 @@ const RESUME_INTERRUPTED_OPTIONS = [
   { value: "window", label: "Auto-resume within recovery window" },
   { value: "off", label: "Never auto-resume" },
 ];
+const DELETE_AGENT_SESSIONS_OPTIONS = [
+  { value: "ask", label: "Ask every time" },
+  { value: "recordAndHistory", label: "Delete the record and the agent's history" },
+  { value: "record", label: "Delete the record only" },
+];
 const TOOL_CALL_OPTIONS = [
   { value: "grouped", label: "Grouped by what they did" },
   { value: "each", label: "One per line" },
+];
+const CONVERSATION_WIDTH_OPTIONS = [
+  { value: "normal", label: "Normal" },
+  { value: "wide", label: "Wide" },
+  { value: "full", label: "Full" },
 ];
 const THINKING_OPTIONS = [
   { value: "auto", label: "Open while it streams" },
@@ -1276,6 +1286,10 @@ export const TOOLS_PAGES: PageSpec[] = [
       "resume",
       "interrupted",
       "recovery",
+      "delete",
+      "history",
+      "session",
+      "trash",
       "idle",
       "timeout",
       "release",
@@ -1323,6 +1337,18 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "agents.confirmTerminateOnClose",
             label: "Confirm before closing window with running agent tasks",
+          },
+        ],
+      },
+      {
+        title: "Deleting",
+        options: [
+          {
+            kind: "select",
+            key: "agents.deleteAgentSessions",
+            label: "When deleting an agent task",
+            options: DELETE_AGENT_SESSIONS_OPTIONS,
+            hint: "The agent's own session records are what its CLI shows and what Import Sessions lists. Deleting them cannot be undone for agents that keep no trash (OpenCode). The dialog's worktree box removes the worktree as before; the branch and the files the agent changed always stay.",
           },
         ],
       },
@@ -1403,9 +1429,11 @@ export const TOOLS_PAGES: PageSpec[] = [
             hint: "Text appears at a steady pace instead of in bursts.",
           },
           {
-            kind: "toggle",
-            key: "agents.fitWindowWidth",
-            label: "Fit conversation to the window width",
+            kind: "select",
+            key: "agents.conversationWidth",
+            label: "Conversation width",
+            options: CONVERSATION_WIDTH_OPTIONS,
+            hint: "Wide and Full fit more on each line, which helps with larger text.",
           },
           {
             kind: "toggle",

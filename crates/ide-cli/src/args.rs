@@ -7,12 +7,14 @@ pub const USAGE: &str = "\
 Usage: openidea [options] [[--line <n>] [--column <n>] path[:line[:column]] ...]
        openidea diff <left> <right> [<base>]
        openidea ssh://<host>/<folder>
+       openidea mcp serve
 
 Opens folders as projects and files in the editor of the running OpenIDEA,
 starting it if needed. Without paths, brings OpenIDEA to the front.
 Lines and columns start at 1; --line and --column apply to the next path.
 With a third file, diff compares left and right against it as their common base.
 With ssh://, opens a folder on a host of Settings > Tools > SSH Configurations.
+mcp serve runs the MCP server without a window until its input ends or it is interrupted.
 
 Options:
   --new-window   Open the files in a window of their own, not in an open project's
@@ -29,6 +31,8 @@ pub enum Command {
     Open(Vec<Target>),
     OpenInNewWindow(Vec<Target>),
     Diff(Vec<Target>),
+    /// Runs the MCP server without a window, in this process.
+    McpServe,
     /// A link to a remote project or a local file, as given ([`link::parse`]).
     Link(String),
 }
@@ -47,6 +51,15 @@ fn parse_with(args: &[String], cwd: &Path, exists: &dyn Fn(&Path) -> bool) -> Re
             Command::Open(targets) if matches!(targets.len(), 2 | 3) => Ok(Command::Diff(targets)),
             Command::Help => Ok(Command::Help),
             _ => Err("diff needs two or three files".into()),
+        };
+    }
+    if let [first, second, rest @ ..] = args
+        && (first.as_str(), second.as_str()) == ("mcp", "serve")
+    {
+        return match rest {
+            [] => Ok(Command::McpServe),
+            [help] if matches!(help.as_str(), "-h" | "--help") => Ok(Command::Help),
+            _ => Err("mcp serve takes no arguments".into()),
         };
     }
     parse_paths(args, cwd, exists)
@@ -238,6 +251,25 @@ mod tests {
         assert_eq!(parse_in(&["--version"], &[]), Ok(Command::Version));
         assert!(parse_in(&["--nope"], &[]).is_err());
         assert_eq!(parse_in(&["--", "-h"], &["/work/-h"]), Ok(Command::Open(vec![at("/work/-h", None, None)])));
+    }
+
+    #[test]
+    fn mcp_serve_is_a_command_only_as_the_first_two_arguments() {
+        let folders = ["/work/mcp", "/work/serve"];
+        assert_eq!(parse_in(&["mcp", "serve"], &folders), Ok(Command::McpServe));
+        for help in ["-h", "--help"] {
+            assert_eq!(parse_in(&["mcp", "serve", help], &[]), Ok(Command::Help));
+        }
+        assert!(parse_in(&["mcp", "serve", "mcp"], &folders).is_err());
+        assert!(parse_in(&["mcp", "serve", "--port=1"], &folders).is_err());
+        // Folders of these names still open.
+        let both = vec![at("/work/mcp", None, None), at("/work/serve", None, None)];
+        assert_eq!(parse_in(&["mcp"], &folders), Ok(Command::Open(both[..1].to_vec())));
+        assert_eq!(parse_in(&["--", "mcp", "serve"], &folders), Ok(Command::Open(both)));
+        assert_eq!(
+            parse_in(&["--new-window", "mcp"], &folders),
+            Ok(Command::OpenInNewWindow(vec![at("/work/mcp", None, None)]))
+        );
     }
 
     #[test]

@@ -213,15 +213,15 @@ export class ModifiedRanges {
   }
 
   map(changes: ChangeSet) {
-    this.left = this.left
-      .filter(([, b]) => b <= changes.length)
-      .map(([a, b]) => [changes.mapPos(a, 1), changes.mapPos(b, -1)]);
+    // Read once: a change set adds up its length each time.
+    const { length } = changes;
+    this.left = this.left.filter(([, b]) => b <= length).map(([a, b]) => [changes.mapPos(a, 1), changes.mapPos(b, -1)]);
     if (this.all) return;
     // A range past the end belongs to another version of the text; mapping it would throw out of the
     // edit (before the document is marked dirty, so the edit would never be saved). Drop it instead.
-    const kept = this.ranges.filter(([, b]) => b <= changes.length);
+    const kept = this.ranges.filter(([, b]) => b <= length);
     if (kept.length < this.ranges.length)
-      console.warn(`modified ranges past the end (${changes.length}) dropped`, this.ranges.length - kept.length);
+      console.warn(`modified ranges past the end (${length}) dropped`, this.ranges.length - kept.length);
     this.ranges = kept.map(([a, b]): [number, number] => [changes.mapPos(a, -1), changes.mapPos(b, 1)]);
   }
 
@@ -714,8 +714,9 @@ export class DocModel {
     const prevOverLimit = this.overInsightLimit;
     this.sync.local(changes);
     let end = false;
+    const { length } = changes;
     changes.iterChangedRanges((_fromA, toA) => {
-      if (toA === changes.length) end = true;
+      if (toA === length) end = true;
     });
     if (end) this.endRestored = restored;
     this.changeCounter++;

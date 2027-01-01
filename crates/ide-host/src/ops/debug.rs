@@ -793,7 +793,7 @@ pub async fn debug_threads(host: &Host, session: DebugSessionId) -> IdeResult<Ve
     host.debugger.threads(session).await
 }
 
-/// Downloads a frame's Source Link file into the source cache (once) and returns its path;
+/// Gets the file of a frame's `sourceUrl` (once) and returns its path;
 /// cancellable with `cancel_request(request)`.
 #[command(trust = trusted)]
 pub async fn debug_fetch_source(
@@ -801,11 +801,11 @@ pub async fn debug_fetch_source(
     window: &str,
     request: ide_core::RequestId,
     url: String,
-) -> IdeResult<PathBuf> {
+) -> IdeResult<ide_core::IpcPath> {
     let token = host.begin_project_request(window, request);
     let result = tokio::select! {
         _ = token.cancelled() => Err(ide_core::IdeError::cancelled()),
-        r = ide_dap::fetch_source(&url) => r,
+        r = host.debugger.fetch_source(&url) => r.map(ide_core::IpcPath),
     };
     host.end_request(request);
     result

@@ -9,6 +9,7 @@ mod agent_mcp;
 mod agent_model_refresh;
 #[cfg(unix)]
 mod agent_review;
+mod agent_search;
 #[cfg(unix)]
 mod android_problems;
 #[cfg(unix)]
@@ -79,6 +80,7 @@ mod plugin_input_method;
 mod plugin_install_set;
 mod plugin_language_features;
 mod plugin_merge_editor;
+mod plugin_net_redirects;
 mod plugin_net_start;
 mod plugin_problems_changed;
 mod plugin_project_structure;
@@ -146,6 +148,7 @@ mod trust_vcs_sweep;
 mod unity;
 mod vcs_backends;
 mod vcs_blame_watch;
+mod vcs_class_revision;
 mod vcs_delete_added;
 mod vcs_documents;
 mod vcs_encoding;

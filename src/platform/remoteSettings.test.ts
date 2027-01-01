@@ -38,7 +38,7 @@ const local = {
   appearance: { theme: "dark" },
   editor: { fontSize: 19, tabSize: 8 },
   terminal: { fontSize: 18, shellPath: "/local" },
-  agents: { fitWindowWidth: true, newTaskApprovals: "ask" },
+  agents: { conversationWidth: "wide", newTaskApprovals: "ask" },
 };
 const remote = {
   keymap: "intellij-linux",
@@ -48,7 +48,7 @@ const remote = {
   appearance: { theme: "light" },
   editor: { fontSize: 13, tabSize: 2 },
   terminal: { fontSize: 13, shellPath: "/remote" },
-  agents: { fitWindowWidth: false, newTaskApprovals: "bypass", mcpServers: { docs: { command: "npx" } } },
+  agents: { conversationWidth: "normal", newTaskApprovals: "bypass", mcpServers: { docs: { command: "npx" } } },
 };
 const served = new Set(["settings_get", "settings_set", "project_current", "project_rename", "workspace_update"]);
 let invoke: ReturnType<typeof vi.fn>;
@@ -188,6 +188,10 @@ describe("remote client settings", () => {
       expect.objectContaining({ cmd: "settings_set", args: JSON.stringify({ scope: "global", key: "docker", value }) }),
       undefined,
     );
+  });
+  it("never writes the host's SSH configurations to this computer (#15775)", async () => {
+    await call(commands.settingsSet("global", "ssh.configs", "[]"));
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "settings_set")).toEqual([]);
   });
   it("writes the backend idle timeout only on the remote host, regardless of MCP support", async () => {
     const args = { scope: "global", key: "remoteDevelopment.idleTimeoutMinutes", value: "45" };
@@ -547,7 +551,7 @@ describe("remote client settings", () => {
       ...local,
       editor: { fontSize: 19, tabSize: 2 },
       terminal: { fontSize: 18, shellPath: "/remote" },
-      agents: { fitWindowWidth: true, newTaskApprovals: "bypass", mcpServers: { docs: { command: "npx" } } },
+      agents: { conversationWidth: "wide", newTaskApprovals: "bypass", mcpServers: { docs: { command: "npx" } } },
     });
     expect(invoke).toHaveBeenCalledWith("settings_get_global", {}, undefined);
   });
@@ -557,6 +561,28 @@ describe("remote client settings", () => {
       editor: { fontSize: 19, tabSize: 8 },
     });
   });
+  it("uses only the desktop external link switch in remote projects", async () => {
+    const key = "debugger.allowExternalLinks";
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === "remote_invoke"
+        ? JSON.stringify({ ...remote, debugger: { allowExternalLinks: true, builtInServerPort: 63343 } })
+        : { ...local, debugger: { allowExternalLinks: false, builtInServerPort: 63342 } },
+    );
+    await loadSettings();
+    expect(useProject.getState().settings?.debugger).toMatchObject({
+      allowExternalLinks: false,
+      builtInServerPort: 63343,
+    });
+    const settings = await call(commands.settingsSet("global", key, "false"));
+    expect(invoke).toHaveBeenCalledWith("settings_set", { scope: "global", key, value: "false" }, undefined);
+    expect(invoke).not.toHaveBeenCalledWith(
+      "remote_invoke",
+      expect.objectContaining({ cmd: "settings_set" }),
+      undefined,
+    );
+    expect(settings.debugger.allowExternalLinks).toBe(false);
+  });
+
   it("keeps Inheritors off for SSH projects without overwriting the host's editor preferences", async () => {
     const key = "editor.inlay.codeVisionInheritors";
     const inlay = { codeVision: true, codeVisionUsages: true, codeVisionAuthor: true, codeVisionInheritors: false };

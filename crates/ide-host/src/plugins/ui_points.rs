@@ -171,6 +171,8 @@ const DATABASE_TABLE_MENU: &str = "database.table.context";
 const DATABASE_SOURCE_MENU: &str = "database.source.context";
 const DATABASE_SCHEMA_MENU: &str = "database.schema.context";
 const DATABASE_COLUMN_MENU: &str = "database.column.context";
+/// Toolbar of the Database tool window: the command gets the selected nodes (API 1.28).
+const DATABASE_TOOLBAR_MENU: &str = "database.toolbar";
 /// Toolbar of the Run and Debug consoles (API 1.21).
 const RUN_CONSOLE_TOOLBAR_MENU: &str = "runConsole.toolbar";
 /// Toolbar above the text editor of a split/preview custom editor (API 1.21).
@@ -188,7 +190,7 @@ const RENDERED_DOC_MENU: &str = "renderedDoc.context";
 const BUILD_TOOL_MENUS: [&str; 4] = ["maven.context", "maven.toolbar", "gradle.context", "gradle.toolbar"];
 /// Action buttons on fenced code blocks rendered in Markdown Live Preview and Preview Only (API 1.28).
 const MARKDOWN_CODE_BLOCK_MENU: &str = "markdown.codeBlock";
-const MENU_IDS: [&str; 30] = [
+const MENU_IDS: [&str; 31] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -206,6 +208,7 @@ const MENU_IDS: [&str; 30] = [
     DATABASE_SOURCE_MENU,
     DATABASE_SCHEMA_MENU,
     DATABASE_COLUMN_MENU,
+    DATABASE_TOOLBAR_MENU,
     RUN_CONSOLE_TOOLBAR_MENU,
     CUSTOM_EDITOR_TOOLBAR_MENU,
     GIT_BRANCHES_POPUP_MENU,
@@ -395,6 +398,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     }
     if d.menu == CUSTOM_EDITOR_TOOLBAR_MENU {
         pkg.manifest.needs_api(&format!("contributes.menus: {CUSTOM_EDITOR_TOOLBAR_MENU}"), 21)?;
+    }
+    if d.menu == DATABASE_TOOLBAR_MENU {
+        pkg.manifest.needs_api(&format!("contributes.menus: {DATABASE_TOOLBAR_MENU}"), 28)?;
     }
     if d.menu == MARKDOWN_CODE_BLOCK_MENU {
         pkg.manifest.needs_api(&format!("contributes.menus: {MARKDOWN_CODE_BLOCK_MENU}"), 28)?;
@@ -1317,7 +1323,7 @@ fn frame_origins(pkg: &Package, frames: &[String], web: bool, what: &str) -> Res
     let mut origins = Vec::new();
     for frame in frames {
         let origin = frame_origin(frame).map_err(|e| format!("{what}: frames: {frame:?}: {e}"))?;
-        let cap = ide_plugin::net_capability(&origin).map_err(|e| format!("{what}: frames: {frame:?}: {e}"))?;
+        let cap = frame_net_capability(&origin).map_err(|e| format!("{what}: frames: {frame:?}: {e}"))?;
         if !pkg.manifest.capabilities.all().any(|c| c.covers(&cap)) {
             return Err(format!("{what}: frames: {frame:?} needs the `{cap}` capability (required or optional)"));
         }
@@ -1328,8 +1334,27 @@ fn frame_origins(pkg: &Package, frames: &[String], web: bool, what: &str) -> Res
     Ok(origins)
 }
 
-/// `https://host[:port]` (or `http://` to a loopback host) with nothing after it.
+// A CSP port wildcard is not a URL port. Accept only these literal sources.
+fn wildcard_frame_host(frame: &str) -> Option<&str> {
+    match frame {
+        "http://localhost:*" => Some("localhost"),
+        "http://127.0.0.1:*" => Some("127.0.0.1"),
+        _ => None,
+    }
+}
+
+pub(super) fn frame_net_capability(origin: &str) -> Result<ide_extension::Capability, String> {
+    if let Some(host) = wildcard_frame_host(origin) {
+        return Ok(ide_extension::Capability::Net(host.into()));
+    }
+    ide_plugin::net_capability(origin)
+}
+
+/// One HTTP(S) origin, or a supported CSP source with a loopback port wildcard.
 fn frame_origin(frame: &str) -> Result<String, String> {
+    if wildcard_frame_host(frame).is_some() {
+        return Ok(frame.to_owned());
+    }
     let url = url::Url::parse(frame).map_err(|e| format!("not a URL ({e})"))?;
     let loopback = matches!(
         url.host(),
@@ -2743,9 +2768,10 @@ command='picker'"#;
     }
 
     #[test]
-    fn build_tool_menus_require_api26_and_group_only_context_entries() {
-        for location in BUILD_TOOL_MENUS {
-            for (api, valid) in [("^1.25", false), ("^1.26", true)] {
+    fn tool_window_menus_require_api26_and_group_only_context_entries() {
+        let menus = BUILD_TOOL_MENUS.map(|location| (location, ["^1.25", "^1.26"]));
+        for (location, [before, since]) in menus.into_iter().chain([(DATABASE_TOOLBAR_MENU, ["^1.27", "^1.28"])]) {
+            for (api, valid) in [(before, false), (since, true)] {
                 let source = format!(
                     "id='checks'\nname='Checks'\nversion='1.0.0'\nengines.openidea='{api}'\n[[contributes.commands]]\nid='check'\ntitle='Check'"
                 );
@@ -3510,6 +3536,23 @@ web = "web/view.html"
     }
 
     #[test]
+    fn wildcard_frame_ports_are_only_for_exact_http_loopback_hosts() {
+        for origin in ["http://localhost:*", "http://127.0.0.1:*"] {
+            assert_eq!(frame_origin(origin).as_deref(), Ok(origin));
+        }
+        for origin in [
+            "https://example.com:*",
+            "https://localhost:*",
+            "http://127.0.0.2:*",
+            "http://*.localhost:*",
+            "http://localhost.example.com:*",
+            "http://localhost:*/path",
+        ] {
+            assert!(frame_origin(origin).is_err(), "{origin}");
+        }
+    }
+
+    #[test]
     fn web_pages_declare_frames_their_net_capabilities_cover() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("web")).unwrap();
@@ -3558,6 +3601,7 @@ web = "web/view.html"
 
         for (frames, error) in [
             (r#"["https://other.com"]"#, "`net:other.com` capability"),
+            (r#"["http://127.0.0.1:*"]"#, "`net:127.0.0.1` capability"),
             (r#"["https://games.test"]"#, "`net:games.test` capability"),
             (r#"["http://example.com"]"#, "https://, or http:// to localhost"),
             (r#"["ftp://example.com"]"#, "https://, or http:// to localhost"),

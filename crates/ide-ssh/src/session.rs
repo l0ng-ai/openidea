@@ -411,6 +411,7 @@ impl Session {
         *stopped = true;
     }
 
+    /// The `user@host:port` it connected to, whatever `~/.ssh/config` says since.
     pub fn label(&self) -> &str {
         &self.label
     }

@@ -12,6 +12,7 @@
       "/@xterm/",
       "/@tiptap/",
       "src/features/agents/AgentsView",
+      "src/features/run/EditConfigsDialog.tsx",
       "src/features/vcs/GitLog.tsx",
       "src/features/settings/pages/registry",
       "src/features/debugger/ui/VariablesView.tsx",

@@ -3,6 +3,7 @@ import type { Extension } from "@codemirror/state";
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 import { activeEditor, registerEditorContribution, type EditorDocContext } from "@/editor/api";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
+import { aiFeaturesEnabled } from "@/platform/aiPolicy";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useFormFactor } from "@/platform/formFactor";
 import { tx } from "@/platform/i18n";
@@ -74,6 +75,7 @@ class SelectionButton {
   private wanted(): boolean {
     const action = getAction(ACTION);
     return (
+      aiFeaturesEnabled() &&
       editorPrefs().appearance.agentSelectionButton &&
       useFormFactor.getState().formFactor !== "phone" &&
       this.view.hasFocus &&

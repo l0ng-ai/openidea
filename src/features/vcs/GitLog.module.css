@@ -101,6 +101,7 @@
 
 /* filters */
 .filters {
+  composes: toolWindowToolbar from "../../ui/Toolbar.module.css";
   height: auto;
   min-height: 32px;
   flex-wrap: wrap;
@@ -120,6 +121,7 @@
   min-width: 0;
 }
 .filterActions {
+  gap: var(--toolbar-button-gap, var(--space-1));
   flex-wrap: wrap;
   justify-content: flex-end;
   max-width: 100%;
@@ -129,7 +131,15 @@
   max-width: 260px;
   min-width: min(100px, 60%);
 }
+/* With 24px buttons the text field gives up its spare width before a filter moves into More Filters.
+   `:where` keeps this as weak as the rule above, so that a narrow pane's rule below still wins. */
+:global(:where(:root:not([data-compact], [data-form-factor="phone"]))) .textFilter {
+  flex-basis: 100px;
+}
 .filterGroup {
+  /* The clear button belongs to its filter, not to the toolbar. */
+  --size-icon-button-small: 20px;
+  --radius-small: 4px;
   position: relative;
   flex: 0 1 auto;
   min-width: 0;
@@ -149,6 +159,11 @@
   .textFilter {
     flex: 1 0 100%;
     max-width: none;
+  }
+  /* A docked log has no room for 24px buttons: they would need more rows. */
+  :global(:root:not([data-form-factor="phone"])) :is(.filterControls, .filterActions) {
+    --size-icon-button-small: 20px;
+    --radius-small: 4px;
   }
   /* Keep the filters measurable for the overflow menu. */
   .filterGroup {
@@ -570,6 +585,7 @@
 
 /* details */
 .details {
+  container: git-log-details / inline-size;
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -582,10 +598,18 @@
   min-height: 0;
 }
 .detailsBar {
+  composes: toolWindowToolbar from "../../ui/Toolbar.module.css";
   height: auto;
   min-height: 32px;
   flex-wrap: wrap;
   padding-block: var(--space-0-5);
+}
+/* As with the filters: where 24px buttons do not fit on one row. */
+@container git-log-details (max-width: 230px) {
+  :global(:root:not([data-form-factor="phone"])) .detailsBar > * {
+    --size-icon-button-small: 20px;
+    --radius-small: 4px;
+  }
 }
 .detailsCount {
   min-width: 0;

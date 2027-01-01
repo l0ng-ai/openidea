@@ -4,10 +4,12 @@
 //! runs one on a remote machine and serves it over JSON-RPC ([`rpc`]).
 
 pub mod agent_secrets;
+pub mod ai_policy;
 pub mod android_env;
 pub mod automations;
 mod build_problems;
 pub mod catalogue;
+pub mod client_secrets;
 pub mod clients;
 pub(crate) mod clone;
 pub mod coalesce;
@@ -24,6 +26,7 @@ mod go_fix;
 mod java_runtime;
 mod kotlin_bridge;
 pub mod mcp;
+pub mod mcp_oauth;
 pub mod menu;
 mod metals;
 pub mod notebook;
@@ -187,6 +190,8 @@ pub struct Host {
     proxy_session_password: Mutex<Option<String>>,
     /// Values of agents' and MCP servers' environment variables and headers (see `agent_secrets.rs`).
     pub agent_secrets: Arc<agent_secrets::AgentSecrets>,
+    /// Sign-ins to remote MCP servers (see `mcp_oauth.rs`).
+    pub mcp_sign_ins: Arc<mcp_oauth::McpSignIns>,
     pub(crate) sink_for: SinkFactory,
     /// A window's own sink, without the diagnostics recording [`Self::sink_for`] adds: a project
     /// records once for all its windows ([`ProjectViews`]).
@@ -200,6 +205,8 @@ pub struct Host {
     pub(crate) requests: Arc<requests::Requests>,
     pub(crate) clone_tasks: Arc<clone::CloneTasks>,
     project_requests: RwLock<HashMap<String, Vec<RequestId>>>,
+    /// Requests that run until they are cancelled, under the window showing what they stream.
+    watch_requests: parking_lot::Mutex<HashMap<String, Vec<RequestId>>>,
     /// Shutdowns of projects closed with [`Host::close_project_detached`].
     closing: parking_lot::Mutex<Vec<DetachedClose>>,
     /// Why this host's agents are shutting down when [`Host::shutdown`] runs.
@@ -349,6 +356,7 @@ impl Host {
         let boot_override = if cfg!(test) { Some(data_dir.join("boot-services-test")) } else { None };
         let automations = automations::AutomationService::new(&data_dir, boot_override);
         let global_sink = (sink_for)("main");
+        let agent_secrets = Arc::new(agent_secrets::AgentSecrets::new(&data_dir));
         let host = Self {
             plugin_host: Arc::default(),
             this: std::sync::Weak::new(),
@@ -375,7 +383,8 @@ impl Host {
             settings_sync_session_password: Mutex::default(),
             jupyter_tokens: ide_ssh::secrets::SecretFile::new(data_dir.join("jupyter-tokens.json")),
             proxy_session_password: Mutex::default(),
-            agent_secrets: Arc::new(agent_secrets::AgentSecrets::new(&data_dir)),
+            mcp_sign_ins: Arc::new(mcp_oauth::McpSignIns::new(agent_secrets.clone())),
+            agent_secrets,
             remote: Arc::new(ide_remote::RemoteService::new(ssh.clone(), data_dir.join("remote"))),
             ssh,
             docker_tunnels: Default::default(),
@@ -421,6 +430,7 @@ impl Host {
             requests: Arc::default(),
             clone_tasks: Arc::new(clone::CloneTasks::new(global_sink)),
             project_requests: RwLock::default(),
+            watch_requests: Default::default(),
             closing: Default::default(),
             agent_shutdown_reason: parking_lot::Mutex::new(ide_agent::AgentShutdownReason::Quit),
             open_locks: Default::default(),
@@ -1124,10 +1134,29 @@ impl Host {
         token
     }
 
+    /// Ends the request `id`, which streams to `window` until it is cancelled, with that window
+    /// too: an auxiliary window closes while its project stays open, and the web view of a closed
+    /// window is kept for as long as a request of it is unanswered.
+    pub fn watch_until_closed(&self, window: &str, id: RequestId) {
+        self.watch_requests.lock().entry(window.to_owned()).or_default().push(id);
+    }
+
+    /// `window` is gone: stops what only streamed to it. Other work it started goes on.
+    pub fn window_closed(&self, window: &str) {
+        let requests = self.watch_requests.lock().remove(window).unwrap_or_default();
+        for request in requests {
+            self.cancel_request(request);
+        }
+    }
+
     pub fn end_request(&self, id: RequestId) {
         for ids in self.project_requests.write().values_mut() {
             ids.retain(|entry| *entry != id);
         }
+        self.watch_requests.lock().retain(|_, ids| {
+            ids.retain(|entry| *entry != id);
+            !ids.is_empty()
+        });
         self.requests.end(id);
     }
 
@@ -1607,6 +1636,24 @@ mod tests {
         host.clients_left(&|w| w.starts_with("first|"), &|w| w.starts_with("second|"), false);
         assert!(first.is_cancelled());
         assert!(!second.is_cancelled());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_closed_window_stops_only_its_own_watches() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = Host::new(HostConfig { owner: |_| "main", ..HostConfig::for_test(temp.path()) });
+        let begin = |window: &str, id| host.begin_window_request(window, RequestId(id));
+        let (watch, other, work) = (begin("diff-main-0", 1), begin("diff-main-1", 2), begin("diff-main-0", 3));
+        host.watch_until_closed("diff-main-0", RequestId(1));
+        host.watch_until_closed("diff-main-1", RequestId(2));
+
+        host.window_closed("diff-main-0");
+        assert!(watch.is_cancelled());
+        assert!(!other.is_cancelled(), "another window still shows its stream");
+        assert!(!work.is_cancelled(), "work the window started goes on");
+
+        host.end_request(RequestId(2));
+        assert!(host.watch_requests.lock().is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -286,9 +286,10 @@ pub(crate) struct Substitution<'a> {
     pub request_vars: &'a HashMap<String, String>,
     pub dynamic: &'a Rc<RefCell<HashMap<String, String>>>,
     pub overrides: &'a [(String, String)],
+    pub auth: Option<&'a crate::AuthTokens>,
 }
 
-/// Substitutes variables and reads `< file` includes (relative to the request
+/// Substitutes variables and reads `< file` and `<@ file` includes (relative to the request
 /// file's folder). Fails on unresolved variables.
 pub fn prepare(
     raw: &RawRequest,
@@ -312,6 +313,7 @@ pub fn prepare(
             request_vars: &request_vars,
             dynamic: &dynamic,
             overrides: &[],
+            auth: None,
         },
     )?
     .0)
@@ -331,7 +333,14 @@ pub(crate) fn prepare_with(
     resolver.budget.check()?;
     if !missing.is_empty() {
         let names: Vec<_> = missing.into_iter().collect();
-        let hint = if sub.env.is_none() { " (no environment selected)" } else { "" };
+        let hint = if names.iter().any(|name| crate::auth::reference(name).is_some()) {
+            // `auth::plan` finds every reference but those a script makes.
+            " ($auth.token works in the request and in environment files, not in variables a script sets)"
+        } else if sub.env.is_none() {
+            " (no environment selected)"
+        } else {
+            ""
+        };
         return Err(IdeError::invalid(format!("unresolved variable(s): {}{hint}", names.join(", "))));
     }
     let url = finalize_url(&url, &headers)?;
@@ -351,12 +360,20 @@ pub(crate) fn prepare_with(
     ))
 }
 
+/// The parts of a request whose variables [`prepare_with`] substitutes.
+pub(crate) fn templates(raw: &RawRequest) -> impl Iterator<Item = &str> {
+    let headers = raw.headers.iter().map(|(_, value)| value);
+    let body = raw.body.iter().map(|(BodyPart::Text(text) | BodyPart::File(text) | BodyPart::Template(text))| text);
+    let redirect = raw.response_redirect.iter().map(|redirect| &redirect.path);
+    std::iter::once(&raw.block.url).chain(headers).chain(body).chain(redirect).map(String::as_str)
+}
+
 /// Infers `Content-Type: application/json` for a headerless inline JSON object or array body
 /// that parses as valid JSON; invalid bodies and explicit headers are always sent as written.
 fn infer_json_content_type(raw: &RawRequest, headers: &mut Vec<(String, String)>, body: &RequestBody) {
     if headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
         || raw.block.method.eq_ignore_ascii_case("GRAPHQL")
-        || raw.body.iter().any(|p| matches!(p, BodyPart::File(_)))
+        || raw.body.iter().any(|p| !matches!(p, BodyPart::Text(_)))
     {
         return;
     }
@@ -377,6 +394,7 @@ fn resolver_for<'a>(sub: &'a Substitution<'_>, raw: &RawRequest) -> Resolver<'a>
         env_first: sub.env.is_some(),
         dynamic: (!raw.pre_scripts.is_empty()).then(|| Rc::clone(sub.dynamic)),
         overrides: sub.overrides,
+        auth: sub.auth,
         budget: Rc::clone(&sub.budget),
     }
 }
@@ -500,13 +518,20 @@ fn fill_body(
                 resolver.budget.check()?;
                 body.push_text(&text);
             }
-            BodyPart::File(p) => {
+            BodyPart::File(p) | BodyPart::Template(p) => {
                 let written = resolver.substitute(p, missing);
-                let path = match base_dir {
-                    Some(d) if Path::new(&written).is_relative() => d.join(&written),
-                    _ => PathBuf::from(&written),
-                };
-                let bytes = resolver.budget.read(&path)?;
+                let bytes = resolver.budget.read(&body_file_path(&written, base_dir))?;
+                if matches!(part, BodyPart::Template(_)) {
+                    let Some(text) = std::str::from_utf8(&bytes).ok().filter(|text| !text.contains('\0')) else {
+                        return Err(IdeError::invalid(format!(
+                            "body file `{written}` is not UTF-8 text; send it as it is with `< {written}`"
+                        )));
+                    };
+                    let text = resolver.substitute(text, missing);
+                    resolver.budget.check()?;
+                    body.push_template(&written, text);
+                    continue;
+                }
                 if lossy_files {
                     let text = String::from_utf8_lossy(&bytes);
                     resolver.budget.charge(text.len() - bytes.len());
@@ -519,6 +544,14 @@ fn fill_body(
         }
     }
     Ok(body)
+}
+
+/// Where the file of a `< path` or `<@ path` line is; a relative path starts at the request file's folder.
+pub(crate) fn body_file_path(written: &str, base_dir: Option<&Path>) -> PathBuf {
+    match base_dir {
+        Some(dir) if Path::new(written).is_relative() => dir.join(written),
+        _ => PathBuf::from(written),
+    }
 }
 
 /// `Basic user password` encoded for the wire, as IntelliJ's HTTP Client does. Split before

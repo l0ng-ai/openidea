@@ -19,17 +19,24 @@ pub const LOG_ENV: &str = "OPENIDEA_LOG_DIR";
 /// in the environment wins; a relative value is taken from the file's folder.
 pub const PROPERTIES_FILE: &str = "openidea.properties";
 
+/// The AppImage file `exe` runs from.
+pub fn app_image(exe: &Path) -> Option<PathBuf> {
+    let var = |name| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    image_of(exe, var("APPIMAGE"), var("APPDIR"))
+}
+
+/// `APPIMAGE` is inherited by everything started from inside one, so it is trusted only for an
+/// executable in the directory it mounted.
+fn image_of(exe: &Path, image: Option<PathBuf>, mounted: Option<PathBuf>) -> Option<PathBuf> {
+    image.filter(|_| mounted.is_some_and(|dir| exe.starts_with(dir)))
+}
+
 /// The folder `openidea.properties` is read from: the executable's, the AppImage file's when run
 /// from one, the folder holding the `.app` bundle on macOS.
 fn install_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    // `APPIMAGE` is inherited by everything started from inside one; only trust it for the
-    // executable it mounted.
-    let appdir = std::env::var_os("APPDIR").filter(|v| !v.is_empty());
-    if let (Some(image), Some(appdir)) = (std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()), appdir)
-        && exe.starts_with(appdir)
-    {
-        return PathBuf::from(image).parent().map(Path::to_path_buf);
+    if let Some(image) = app_image(&exe) {
+        return image.parent().map(Path::to_path_buf);
     }
     let dir = exe.parent()?;
     if cfg!(target_os = "macos")
@@ -682,6 +689,17 @@ fn relative_wrapper(text: &str, source: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_image_of_another_application_is_not_this_ones() {
+        let (image, mounted) =
+            (Some(PathBuf::from("/home/me/OpenIDEA.AppImage")), Some(PathBuf::from("/tmp/.mount_a")));
+        let ours = Path::new("/tmp/.mount_a/usr/bin/openidea");
+        assert_eq!(image_of(ours, image.clone(), mounted.clone()), image);
+        // Started from inside another application's image.
+        assert_eq!(image_of(Path::new("/usr/bin/openidea"), image.clone(), mounted), None);
+        assert_eq!(image_of(ours, image, None), None);
+    }
 
     #[test]
     fn the_webview_profile_moves_into_a_custom_local_directory_once() {

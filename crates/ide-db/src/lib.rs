@@ -36,6 +36,7 @@ pub use agent_queries::validate_agent_query;
 pub use catalog::{CatalogDatabase, CatalogSchema, SourceCatalog};
 pub use conn::{Held, Pool, QueryResult, ResultColumn, TruncatedCell};
 pub use history::HistoryEntry;
+pub use manual_session::DbTransactionOutcome;
 pub use plan::{PlanNode, PlanProperty};
 pub use source::{
     DataSource, DbAuth, DbColor, DbDriver, DbDuckLake, DbDuckLakeKind, DbExternalTunnel, DbIntrospection, DbOptions,
@@ -1024,8 +1025,12 @@ impl DbManager {
 
     /// The project's data sources, then the global ones (a project one wins on the same id).
     pub fn sources(&self) -> IdeResult<Vec<DataSource>> {
+        self.sources_with(self.global_sources())
+    }
+
+    fn sources_with(&self, global: Vec<DataSource>) -> IdeResult<Vec<DataSource>> {
         let mut all = source::load(&self.root)?;
-        let global: Vec<_> = self.global_sources().into_iter().filter(|g| all.iter().all(|s| s.id != g.id)).collect();
+        let global: Vec<_> = global.into_iter().filter(|g| all.iter().all(|s| s.id != g.id)).collect();
         all.extend(global);
         Ok(all)
     }
@@ -1049,9 +1054,13 @@ impl DbManager {
         all
     }
 
+    fn load_global_sources(&self) -> IdeResult<Vec<DataSource>> {
+        let Some((dir, _)) = &self.global else { return Ok(Vec::new()) };
+        source::load_global(dir)
+    }
+
     fn global_sources(&self) -> Vec<DataSource> {
-        let Some((dir, _)) = &self.global else { return Vec::new() };
-        source::load_global(dir).unwrap_or_else(|e| {
+        self.load_global_sources().unwrap_or_else(|e| {
             tracing::warn!("global data sources: {}", e.message);
             Vec::new()
         })
@@ -1126,7 +1135,8 @@ impl DbManager {
         }
         let old = {
             let _guard = plugin::EDIT.lock();
-            let old = self.sources().unwrap_or_default();
+            // Validate both files before replacing either list or cleaning up folder membership.
+            let old = self.sources_with(self.load_global_sources()?)?;
             for source in sources.iter_mut().filter(|s| s.driver == DbDriver::Jdbc && s.duck_lake.is_none()) {
                 // Retain the credential scope even when URL-only settings supplied the old authenticator.
                 if let Some(settings) = old.iter().find(|s| s.id == source.id).and_then(Self::non_password_snowflake) {
@@ -1343,7 +1353,7 @@ impl DbManager {
         // The OS may wait for the user to unlock the credential store. A cancelled connection
         // must be able to stop waiting without starting its helper when the prompt is answered.
         let store = Arc::clone(self.store_of(source));
-        tokio::task::spawn_blocking(move || store.get(&key)).await.ok().flatten()
+        tokio::task::spawn_blocking(ide_ssh::secrets::for_caller(move || store.get(&key))).await.ok().flatten()
     }
 
     async fn password(&self, source: &DataSource) -> Option<String> {
@@ -3264,7 +3274,7 @@ impl DbManager {
     }
 
     /// Commits (or rolls back) the open transaction of a manual-commit data source.
-    pub async fn finish_transaction(&self, id: &str, commit: bool) -> IdeResult<()> {
+    pub async fn finish_transaction(&self, id: &str, commit: bool) -> IdeResult<DbTransactionOutcome> {
         if self.source(id).is_ok_and(|s| s.driver == DbDriver::Clickhouse) {
             return Err(IdeError::invalid("ClickHouse manual transactions are unsupported"));
         }
@@ -3272,7 +3282,7 @@ impl DbManager {
             return Err(IdeError::invalid("Custom JDBC manual transactions are unsupported"));
         }
         let session = self.sessions.lock().get(id).cloned();
-        let Some(session) = session else { return Ok(()) };
+        let Some(session) = session else { return Ok(DbTransactionOutcome::NoTransaction) };
         session.finish(commit).await
     }
 
@@ -3299,7 +3309,7 @@ impl DbManager {
         id: &str,
         console: ConsoleId<'_>,
         commit: bool,
-    ) -> IdeResult<()> {
+    ) -> IdeResult<DbTransactionOutcome> {
         let session =
             self.opened_connection(id).and_then(|connection| connection.console_transactions.session(console));
         match session {
@@ -3764,6 +3774,29 @@ mod tests {
         assert_eq!(files_containing(tmp.path(), "other-pw"), Vec::<PathBuf>::new());
         let other = SecretStore::new(tmp.path().join("data/db-passwords.json"), Path::new("/other"));
         assert_eq!(other.get("s2").as_deref(), Some("other-pw"));
+    }
+
+    #[tokio::test]
+    async fn invalid_data_source_file_blocks_saves_in_both_scopes() -> IdeResult<()> {
+        let tmp = tempfile::tempdir()?;
+        let app = tmp.path().join("app");
+        let db = manager(tmp.path()).with_global_sources(app.clone());
+        let local = db.root.join(".openidea").join(source::FILE);
+        let global = app.join(source::FILE);
+        let new_source = DataSource { id: "new".into(), name: "New".into(), global: true, ..Default::default() };
+        std::fs::create_dir_all(local.parent().unwrap())?;
+        std::fs::create_dir_all(&app)?;
+        let valid = "[[data-source]]\nid = 'old'\nname = 'Old'\ndriver = 'postgres'\n";
+        let broken = "<<<<<<< HEAD\n";
+        for (project_text, global_text) in [(broken, valid), (valid, broken)] {
+            std::fs::write(&local, project_text)?;
+            std::fs::write(&global, global_text)?;
+            let result = db.save_sources(vec![new_source.clone()]).await;
+            assert_eq!(std::fs::read_to_string(&local)?, project_text);
+            assert_eq!(std::fs::read_to_string(&global)?, global_text);
+            assert!(result.unwrap_err().message.contains(source::FILE));
+        }
+        Ok(())
     }
 
     #[tokio::test]

@@ -22,7 +22,7 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { Checkbox, Dialog, Icon, lockDragCursor, Popup, SelectListbox, showContextMenu, T, type MenuItem } from "@/ui";
-import { exportData } from "./export";
+import { exportData, exportOrReport, type ExportFormat, type SqlFormat } from "./export";
 import { isNumericColumn, parseGridPaste, toCsv, toOneRow, toTsv, type Cell, type GridEditRow } from "./model";
 import { columnIcon } from "./nodes";
 import { parseInsertPaste } from "./pasteInsert";
@@ -48,6 +48,7 @@ import {
 } from "./cellEditors";
 import {
   cellGridChanged,
+  COPY_AS,
   copyAggregate,
   registerCellGrid,
   type CellActions,
@@ -83,7 +84,7 @@ const HEAT_CLASS: Record<Heat["end"], string | undefined> = {
 };
 
 /** The grid's own copy formats (the extractor drop-down chooses one for plain ⌘C). */
-export type CopyFormat = "tsv" | "csv" | "tsvHeader" | "csvHeader" | "onerow" | "json" | "markdown" | "html";
+export type CopyFormat = Exclude<ExportFormat, SqlFormat> | "tsvHeader" | "csvHeader";
 
 /** SQL extractors format a selection using table metadata supplied by the data view. */
 export type SelectionFormatter = (rows: number[], cols: number[]) => Promise<string | null>;
@@ -168,6 +169,8 @@ export interface GridProps {
   onHorizontalScroll?: (left: number) => void;
   /** Fired when the user scrolls near the bottom of the grid (partial preview auto-loading). */
   onReachEnd?: () => void;
+  /** Empty height after the last row, for a control that floats over the bottom of the grid (`useFloatingPager`). */
+  endRoom?: number;
   "aria-label"?: string;
 }
 
@@ -511,6 +514,7 @@ export function Grid(props: GridProps) {
     onSelectionChange?.(sel ? { ...norm(sel), lead: { row: sel.r1, col: sel.c1 }, rows: sel.rows } : null);
   }, [sel, onSelectionChange]);
 
+  const endRoom = props.endRoom ?? 0;
   const virtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => scrollRef.current,
@@ -518,7 +522,8 @@ export function Grid(props: GridProps) {
     overscan: 12,
     // Rows are drawn one header row lower than the virtualizer places them, and a horizontal
     // scrollbar takes the bottom of the viewport: keep a revealed row clear of both.
-    scrollPaddingEnd: rowH + (scrollRef.current ? scrollRef.current.offsetHeight - scrollRef.current.clientHeight : 0),
+    scrollPaddingEnd:
+      rowH + endRoom + (scrollRef.current ? scrollRef.current.offsetHeight - scrollRef.current.clientHeight : 0),
   });
   useLayoutEffect(() => {
     virtualizer.measure();
@@ -642,7 +647,10 @@ export function Grid(props: GridProps) {
     return (r: number) => rows.has(r);
   })();
 
-  const copy = async (format: CopyFormat | SelectionFormatter, wholeRows = false) => {
+  const copy = (format: CopyFormat | SelectionFormatter, wholeRows = false) =>
+    exportOrReport(() => copyCells(format, wholeRows));
+
+  const copyCells = async (format: CopyFormat | SelectionFormatter, wholeRows: boolean) => {
     if (!sel) return;
     const n = norm(sel);
     const cols =
@@ -653,7 +661,9 @@ export function Grid(props: GridProps) {
     const rows = picked.map((r) => cols.map((c) => value(r, c)));
     // A cut cell copies as its whole value.
     const cut = picked.flatMap((row, i) =>
-      cols.flatMap((col, j) => (props.truncated?.(row, col) != null ? [{ row, col, i, j }] : [])),
+      cols.flatMap((col, j) =>
+        !props.isModified?.(row, col) && props.truncated?.(row, col) != null ? [{ row, col, i, j }] : [],
+      ),
     );
     if (cut.length) {
       const full = await props.loadFull?.(cut);
@@ -667,12 +677,19 @@ export function Grid(props: GridProps) {
       return;
     }
     // Use the grid snapshot to keep row order, pending edits and full values without loading the entire page.
-    if (format === "json" || format === "markdown" || format === "html") {
+    if (
+      format !== "tsv" &&
+      format !== "tsvHeader" &&
+      format !== "csv" &&
+      format !== "csvHeader" &&
+      format !== "onerow"
+    ) {
       const text = exportData(format, {
         columns: cols.map((col) => columns[col]!),
         rows,
         table: "",
         driver: props.driver ?? "sqlite",
+        rowNumber: (i) => shownRowNumber(picked[i]!),
       });
       await write(text);
       return;
@@ -761,6 +778,8 @@ export function Grid(props: GridProps) {
     const text = displayedCell(cell, liveCols[col]!.type, props.driver) ?? "";
     // JSON cells (type or content) edit in the JSON value editor when the dialog opens (#2333).
     const json = isJsonValue(liveCols[col]?.type ?? "", cell);
+    // A row drawn partly under a floating pager is edited clear of it.
+    virtualizer.scrollToIndex(row, { align: "auto" });
     setEditing({
       row,
       col,
@@ -888,7 +907,7 @@ export function Grid(props: GridProps) {
           current.columns === columns &&
           cellActions.current.canPaste()
         )
-          pasteText(text);
+          await pasteText(text);
       },
       copy: (kind) => {
         if (!actions.hasSelection()) return;
@@ -1021,14 +1040,20 @@ export function Grid(props: GridProps) {
     const text = e.clipboardData.getData("text/plain");
     if (!text) return;
     e.preventDefault();
-    pasteText(text);
+    void pasteText(text, e.clipboardData);
   };
 
-  const pasteText = (text: string) => {
+  const pasteText = async (text: string, transfer?: DataTransfer) => {
     if (editing || !editable || !onEdit || !sel) return;
     const { top, bottom: selectionBottom, left, right: selectionRight } = norm(sel);
-    const copied = props.onPasteRows ? gridClipboardRows(text) : null;
-    let allowMultiRowCsv = !!props.onPasteRows;
+    const snapshot = props.onPasteRows ? gridClipboardRows(text, transfer) : null;
+    const copied = snapshot instanceof Promise ? await snapshot : snapshot;
+    if (snapshot instanceof Promise) {
+      const current = liveEditRef.current;
+      if (!scrollRef.current || current.sel !== sel || current.columns !== columns || !cellActions.current.canPaste())
+        return;
+    }
+    let selectedColumns = selectionRight - left + 1;
     if (
       !copied &&
       props.pasteInsertTarget &&
@@ -1050,10 +1075,10 @@ export function Grid(props: GridProps) {
         return;
       }
       // Rejected INSERT statements contain commas too. Keep each statement as text.
-      if (insert.kind === "invalid") allowMultiRowCsv = false;
+      if (insert.kind === "invalid") selectedColumns = 1;
     }
     const available = columns.length - left;
-    const rows = copied ?? parseGridPaste(text, selectionRight - left + 1, allowMultiRowCsv);
+    const rows = copied ?? parseGridPaste(text, selectedColumns);
     if (props.onPasteRows && rows.some((cells) => cells.length > available)) {
       notifications().notify({
         level: "warning",
@@ -1062,6 +1087,20 @@ export function Grid(props: GridProps) {
         suppressGroupAction: false,
         system: false,
       });
+      return;
+    }
+    if (props.onPasteRows && rows.length === 1 && rows[0]!.length === 1) {
+      // A scalar fills the selection. Ctrl-selected whole rows may start before the lead block.
+      const scalar = rows[0]![0]!;
+      const batches = new Map<number, GridEditRow[]>();
+      for (const { r, left: start, right: end } of editableRows()) {
+        const values = columns.slice(start, end + 1).map((column) => writtenCell(scalar, column.type, props.driver));
+        const batch = batches.get(start) ?? [];
+        batch.push({ row: r, values });
+        batches.set(start, batch);
+      }
+      if (batches.size) notifications().expire?.("db-grid-paste-width");
+      for (const [start, batch] of batches) props.onPasteRows(start, batch);
       return;
     }
     let bottom = top;
@@ -1116,15 +1155,11 @@ export function Grid(props: GridProps) {
       {
         label: "Copy as",
         submenu: [
-          { kind: "action", action: "db.copyAsTsv", label: "TSV", arg: cellActions.current },
-          { kind: "action", action: "db.copyWithHeader", label: "TSV with header", arg: cellActions.current },
-          { kind: "action", action: "db.copyAsCsv", label: "CSV", arg: cellActions.current },
-          { kind: "action", action: "db.copyAsCsvHeader", label: "CSV with header", arg: cellActions.current },
-          { kind: "separator" },
-          { kind: "action", action: "db.copyAsJson", label: "JSON", arg: cellActions.current },
-          { kind: "action", action: "db.copyAsMarkdown", label: "Markdown", arg: cellActions.current },
-          { kind: "action", action: "db.copyAsHtml", label: "HTML", arg: cellActions.current },
-          { kind: "action", action: "db.copyAsOneRow", label: "One-Row", arg: cellActions.current },
+          ...Object.entries(COPY_AS).flatMap(([format, { id, label }]): MenuItem[] => [
+            // Delimited text comes first; the other formats start at JSON.
+            ...(format === "json" ? [{ kind: "separator" } as const] : []),
+            { kind: "action", action: id, label, arg: cellActions.current },
+          ]),
           ...(() => {
             const more = props.copyAs?.(copy) ?? [];
             return more.length ? [{ kind: "separator" } as const, ...more] : [];
@@ -1361,7 +1396,10 @@ export function Grid(props: GridProps) {
           />
         </Dialog>
       )}
-      <div className={styles.gridInner} style={{ width: totalWidth, height: virtualizer.getTotalSize() + rowH }}>
+      <div
+        className={styles.gridInner}
+        style={{ width: totalWidth, height: virtualizer.getTotalSize() + rowH + endRoom }}
+      >
         <div
           className={clsx(styles.gridRow, styles.gridHeader)}
           style={{ gridTemplateColumns: template, height: rowH }}
@@ -1538,7 +1576,9 @@ export function Grid(props: GridProps) {
                 const isSelected = selected(r, c);
                 const isMatch = !!props.isMatch?.(r, c);
                 const isModified = !!props.isModified?.(r, c);
-                const heat = isSelected || isMatch || isModified || state !== null ? null : heatOfCell(c, val);
+                // A selected, matched or edited cell keeps that colour: no wash and no NULL colours of the scheme.
+                const plain = !isSelected && !isMatch && !isModified && state === null;
+                const heat = plain ? heatOfCell(c, val) : null;
                 const cut = props.truncated?.(r, c) ?? null;
                 const [shown, total] = [val?.length ?? 0, cut ?? 0];
                 // Boolean cells show a checkbox while the grid is editable (DataGrip); Space toggles too.
@@ -1556,6 +1596,7 @@ export function Grid(props: GridProps) {
                       columnClass(c),
                       numeric[c] && styles.cellNumber,
                       heat && HEAT_CLASS[heat.end],
+                      plain && val === null && styles.cellNull,
                       isMatch && styles.cellMatch,
                       currentMatch?.row === r && currentMatch.col === c && styles.cellMatchCurrent,
                       isSelected && styles.cellSelected,

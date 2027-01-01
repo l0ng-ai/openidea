@@ -55,6 +55,10 @@ proxy is used for the first connection (the host, or its first `ProxyJump`) and 
 
 Saved passwords and passphrases go to the macOS Keychain, Windows Credential Manager or the Secret Service on Linux,
 never to a settings file. The **+**, **−** and copy buttons above the list add, remove and duplicate configurations.
+In a remote window, those of this computer's configurations stay on this computer and those of the host's own are saved
+on the remote host; when the host has no credential store (plain WSL, a server without a desktop), this computer's keeps
+them for that host. In a dev container without a credential store they are
+kept only for the session.
 
 Older versions stored saved credentials in plaintext in `ssh-passwords.json`. On startup, OpenIDEA moves them into
 the OS credential store. If the file still contains passwords, unlock the store and choose **Retry migration**, or
@@ -163,6 +167,9 @@ The Windows installer, the macOS app bundle and the Linux packages register the 
   `~/.openidea/data`.
 - Your keymap, appearance, editor font and colour scheme stay on the desktop. Project and tool settings live on the
   host.
+- **Settings › Tools › SSH Configurations** shows two lists: the ones on this computer, which Remote Development and
+  **Start SSH Session…** use, and the host's own, which this project's data source tunnels, deployment servers and run
+  targets use. Each is saved on its own machine; **+** asks where to add a configuration.
 - Your code plugins are synced to the server and run next to the project.
 - **Keep Project Running** when closing a remote window, or **File › Disconnect from Remote Host**, leaves the remote IDE backend and its workloads running. Reopen the project to reattach.
 - **Stop Project** when closing the window, or **File › Stop Project**, stops the project and everything running in it. See [Stopping a remote backend](/en/guide/remote/server#closing-or-stopping-a-remote-backend) for idle timeout and manual cleanup.

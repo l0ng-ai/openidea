@@ -21,10 +21,11 @@ import type {
   RequestId,
 } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
+import { formatArgs } from "@/platform/commandLine";
 import { tx } from "@/platform/i18n";
 import { call, commands, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { useRemote } from "@/platform/remote";
+import { hostOs, useRemote } from "@/platform/remote";
 import { notifications } from "@/workbench/contributions";
 import { DEFAULT_DOCKER_FILTERS, type DockerFilters } from "./model";
 
@@ -484,13 +485,53 @@ function closeEndpoint(id: string, endpoint: DockerEndpoint) {
 // ---------------------------------------------------------------------------
 // Operations
 
+/** The Podman machine a backend message says is not up (`ide-docker` `machine.rs`), with its name as it is. */
+export function machineOff(message: string) {
+  // The names Podman allows, which are one plain word to every shell.
+  const match = /^The Podman machine '([A-Za-z0-9][\w.-]*)' is (not running|starting)$/.exec(message);
+  if (!match) return;
+  const name = match[1]!;
+  return match[2] === "starting"
+    ? { name, starting: true, text: tx`The Podman machine '${name}' is starting` }
+    : { name, starting: false, text: tx`The Podman machine '${name}' is not running` };
+}
+
+/** The Podman a connection uses now, as a terminal can run it; undefined when it has none. */
+export function podmanOf(connId: string): string | undefined {
+  // Each shell of Windows quotes a path its own way, and Podman's installer puts it on PATH.
+  return hostOs() === "windows" ? "podman" : (connectionState(connId).snapshot?.executable ?? undefined);
+}
+
+/**
+ * Starts it from a shell tab on the window's host: Podman shows its progress there and Ctrl+C stops it. Not as
+ * the tab's own program: that program's end hangs up all it started, the machine too.
+ */
+export function startMachine(podman: string, name: string) {
+  void executeAction("terminal.runLines", {
+    lines: [formatArgs([podman, "machine", "start", name])],
+    name: `podman machine start ${name}`,
+  });
+}
+
 async function guarded(connId: string, title: string, run: () => Promise<unknown>): Promise<boolean> {
+  // Start belongs to the client and the host that failed, whatever the connection is by then.
+  const podman = podmanOf(connId);
+  const epoch = sessionEpoch;
   try {
     await run();
     return true;
   } catch (e) {
-    if (!isCancelled(e))
-      notifications().notify({ group: "run", level: "error", title, body: errorMessage(e), key: "docker-op" });
+    if (isCancelled(e)) return false;
+    const machine = machineOff(errorMessage(e));
+    const canStart = machine && !machine.starting && podman && epoch === sessionEpoch;
+    notifications().notify({
+      group: "run",
+      level: "error",
+      title,
+      body: machine?.text ?? errorMessage(e),
+      key: "docker-op",
+      actions: canStart ? [{ label: "Start", run: () => startMachine(podman, machine.name) }] : undefined,
+    });
     return false;
   } finally {
     refreshSoon(connId);
@@ -584,7 +625,13 @@ async function task(
   };
   useServices.setState({ task: { title, line: "", request } });
   try {
-    return await guarded(connId, failure, () => run(request, out));
+    return await guarded(connId, failure, () =>
+      run(request, out).catch((e) => {
+        // Podman's raw error was its last line.
+        if (machineOff(errorMessage(e))) last = "";
+        throw e;
+      }),
+    );
   } finally {
     useServices.setState({ task: null });
     if (last)

@@ -459,6 +459,21 @@ pub enum IdeEvent {
     AskpassDone {
         id: u64,
     },
+    /// Ask each project for matching handlers without running plugin code.
+    UrlApiProbe {
+        id: u64,
+        root: crate::IpcPath,
+        url: String,
+    },
+    /// Choose one (project root, handler) pair for this link, or cancel.
+    UrlApiConfirm {
+        id: u64,
+        url: String,
+        choices: Vec<(crate::IpcPath, String)>,
+    },
+    UrlApiConfirmDone {
+        id: u64,
+    },
     /// An external `/api/file` request asks the target project window to confirm opening a file;
     /// answered with `web_file_api_confirm`.
     FileApiConfirm {

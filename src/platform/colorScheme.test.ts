@@ -61,6 +61,24 @@ describe("color schemes", () => {
       expect(resolvedAttribute("custom-old", id, customs)).toEqual(resolvedAttribute(parent, id));
   });
 
+  it("gives a scheme saved without data grid colours the defaults (#11741)", () => {
+    const customs = {
+      "custom-old": { name: "Old", parent: "light" as const, attributes: { caretRow: { background: "#eeeeee" } } },
+    };
+    expect(resolvedAttribute("custom-old", "dbNull", customs)).toEqual({
+      foreground: "#6c707e",
+      bold: false,
+      italic: true,
+    });
+    // The stripes follow the scheme's caret row, as they did before the scheme could set them.
+    expect(resolvedAttribute("custom-old", "dbRowStripe", customs)).toEqual({ background: "#eeeeee" });
+    // So they do after the user's own change of the caret row.
+    const mine = { caretRow: { background: "#ffe0e0" } };
+    expect(resolvedAttribute("custom-old", "dbRowStripe", customs, false, undefined, mine)).toEqual({
+      background: "#ffe0e0",
+    });
+  });
+
   it("gives PHP variables and function calls their own colours, as PhpStorm (#1532)", () => {
     expect(schemeTokens("dark").get("--syn-php-variable")).toBe("#c77dbb");
     expect(schemeTokens("dark").get("--syn-php-function-call")).toBe("#56a8f5");
@@ -928,6 +946,40 @@ describe("color schemes", () => {
     ]);
     dispose();
     expect(root.style.getPropertyValue("--fw-code")).toBe("");
+  });
+
+  it("sets whole-pixel letter spacing on the root when enabled and removes it when disabled", () => {
+    const root = document.documentElement;
+    const previous = useProject.getState().settings;
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+      () =>
+        ({
+          font: "",
+          measureText: (text: string) => ({ width: text.length * 7.6171875 }),
+        }) as unknown as CanvasRenderingContext2D,
+    );
+    Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1.25 });
+    let dispose: (() => void) | null = null;
+    try {
+      useProject.setState({
+        settings: { editor: { fontSize: 13, wholePixelWidth: true } } as unknown as Settings,
+      });
+      dispose = installColorScheme();
+      expect(root.style.getPropertyValue("--openidea-editor-letter-spacing")).toBe(
+        "calc(round(down, 1ch + 0.01px, 1px / 1.25) - 1ch)",
+      );
+
+      useProject.setState({
+        settings: { editor: { fontSize: 13, wholePixelWidth: false } } as unknown as Settings,
+      });
+      expect(root.style.getPropertyValue("--openidea-editor-letter-spacing")).toBe("0px");
+      expect(validateEditorExtras({ wholePixelWidth: "yes" }).wholePixelWidth).toBe(false);
+    } finally {
+      dispose?.();
+      vi.restoreAllMocks();
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1 });
+      useProject.setState({ settings: previous });
+    }
   });
 
   it("validates Typography Settings weights", () => {

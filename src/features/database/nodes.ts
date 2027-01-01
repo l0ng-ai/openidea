@@ -20,6 +20,7 @@ import type {
 } from "@/platform/ipc";
 import type { DbObjectRef } from "./objects";
 import type { TableRef } from "./tableInput";
+import type { ListedVirtualKey } from "./virtualKeys";
 
 export type Group =
   | "columns"
@@ -169,7 +170,7 @@ type InTable = TableRef & { underSchema?: boolean };
 /** What a table has beside its columns. */
 export type ElementNode = { key: string } & (
   | ({ kind: "key"; columns: string[] } & InTable)
-  | ({ kind: "foreignKey"; fk: DbForeignKey; virtual?: boolean } & InTable)
+  | ({ kind: "foreignKey"; fk: DbForeignKey; virtual?: ListedVirtualKey } & InTable)
   | ({ kind: "index"; index: DbIndexInfo } & InTable)
   | ({ kind: "check"; check: DbCheckInfo } & InTable)
   | ({ kind: "trigger"; trigger: DbTriggerInfo } & InTable)

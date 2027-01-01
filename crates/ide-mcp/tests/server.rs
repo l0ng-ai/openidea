@@ -1,7 +1,9 @@
 //! The server over real HTTP, and the stdio bridge in front of it, with a
 //! registry standing in for the IDE host.
 
-use ide_mcp::{Discovery, McpServer, ServerOptions, Tool, ToolCallError, ToolRegistry, discovery_path, stdio};
+use ide_mcp::{
+    Discovery, McpServer, ServerCommand, ServerOptions, Tool, ToolCallError, ToolRegistry, discovery_path, stdio,
+};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -790,11 +792,20 @@ struct Client {
 
 impl Client {
     fn start(discovery: &Path, folder: &Path) -> Self {
+        Self::start_with(discovery, folder, None)
+    }
+
+    /// A bridge that starts the server of `launch` when it finds none.
+    fn start_with(discovery: &Path, folder: &Path, launch: Option<ServerCommand>) -> Self {
         let (input, bridge_input) = tokio::io::duplex(1 << 16);
         let (bridge_output, output) = tokio::io::duplex(1 << 16);
         let (discovery, folder) = (discovery.to_owned(), folder.to_owned());
         let bridge = tokio::spawn(async move {
-            stdio::bridge(&discovery, &folder, tokio::io::BufReader::new(bridge_input), bridge_output).await
+            let input = tokio::io::BufReader::new(bridge_input);
+            match launch {
+                Some(launch) => stdio::launching_bridge(&discovery, launch, &folder, input, bridge_output).await,
+                None => stdio::bridge(&discovery, &folder, input, bridge_output).await,
+            }
         });
         Self { input, output: tokio::io::BufReader::new(output).lines(), bridge, id: 0 }
     }
@@ -1146,23 +1157,25 @@ async fn an_older_ide_without_serves_folder_is_probed_with_tools_list() {
     }
 }
 
+/// A project whose tools change.
+struct Dynamic(PathBuf, tokio::sync::watch::Sender<()>);
+impl ToolRegistry for Dynamic {
+    fn projects(&self) -> Vec<PathBuf> {
+        vec![self.0.clone()]
+    }
+    fn tool_changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        Some(self.1.subscribe())
+    }
+    fn tools(&self, _: &Path) -> Result<Vec<Tool>, String> {
+        Ok(vec![named("live")])
+    }
+    fn call(&self, _: &Path, _: &str, _: &str, _: ide_mcp::CancellationToken) -> Result<String, ToolCallError> {
+        unreachable!()
+    }
+}
+
 #[tokio::test]
 async fn stdio_relays_tool_changes_from_the_authenticated_http_stream_until_eof() {
-    struct Dynamic(PathBuf, tokio::sync::watch::Sender<()>);
-    impl ToolRegistry for Dynamic {
-        fn projects(&self) -> Vec<PathBuf> {
-            vec![self.0.clone()]
-        }
-        fn tool_changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
-            Some(self.1.subscribe())
-        }
-        fn tools(&self, _: &Path) -> Result<Vec<Tool>, String> {
-            Ok(vec![named("live")])
-        }
-        fn call(&self, _: &Path, _: &str, _: &str, _: ide_mcp::CancellationToken) -> Result<String, ToolCallError> {
-            unreachable!()
-        }
-    }
     let (_tmp, base, discovery) = layout(&["project"]);
     let project = base.join("project");
     let changes = tokio::sync::watch::Sender::new(());
@@ -1186,4 +1199,132 @@ async fn stdio_relays_tool_changes_from_the_authenticated_http_stream_until_eof(
     })
     .await
     .expect("the stream delivers changes and ends with the bridge");
+}
+
+/// An idle client keeps the server it was moved to, although it calls nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_bridge_opens_its_event_stream_on_the_server_that_runs_next() {
+    let (_tmp, base, discovery) = layout(&["project"]);
+    let project = base.join("project");
+    let changes = tokio::sync::watch::Sender::new(());
+    let server = start_in(&discovery, Dynamic(project.clone(), changes.clone()));
+    let mut client = Client::start(&discovery, &project);
+    client.ask("initialize", json!({})).await;
+    assert_eq!(server.idle_for(), None);
+    server.stop();
+    let server = start_in(&discovery, Dynamic(project, changes));
+    assert!(server.idle_for().is_some());
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while server.idle_for().is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the bridge comes back by itself");
+    client.close().await;
+    server.stop();
+}
+
+/// The bridge starts a server for a request, not for a notification, and again once that
+/// server has gone. One that cannot start answers with its reason.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_finds_no_server_starts_one() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (_tmp, base, discovery) = layout(&["project"]);
+    let project = base.join("project");
+    let (starts, server) = (Arc::new(AtomicUsize::new(0)), Arc::new(std::sync::Mutex::new(None)));
+    let launch = {
+        let (starts, server) = (starts.clone(), server.clone());
+        let (discovery, project, runtime) = (discovery.clone(), project.clone(), tokio::runtime::Handle::current());
+        move || {
+            if starts.fetch_add(1, Ordering::AcqRel) == 2 {
+                return Err("the MCP server is off".to_owned());
+            }
+            let registry = Arc::new(Registry { project: project.clone() });
+            let started = McpServer::start_with(registry, Some(discovery.clone()), &runtime, ServerOptions::default());
+            *server.lock().unwrap() = Some(started.unwrap());
+            // Any process does: the server runs in this one.
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command.arg("--list");
+            Ok(command)
+        }
+    };
+    let mut client = Client::start_with(&discovery, &project, Some(Box::new(launch)));
+    client.notify(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await;
+    client.notify(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 9 } })).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(starts.load(Ordering::Acquire), 0);
+    let echo = || json!({ "name": "echo", "arguments": { "text": "hello" } });
+    for started in 1..=2 {
+        for _ in 0..2 {
+            let answer = client.ask("tools/call", echo()).await;
+            let text = answer["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned();
+            assert!(text.starts_with("hello in"), "{answer}");
+            assert_eq!(starts.load(Ordering::Acquire), started);
+        }
+        drop(server.lock().unwrap().take());
+    }
+    let answer = client.ask("tools/call", echo()).await;
+    assert_eq!(answer["error"]["message"], "the MCP server is off", "{answer}");
+    client.close().await;
+}
+
+/// A call cancelled before the server it starts is ready is cancelled there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancellation_waits_for_the_server_that_its_call_starts() {
+    let (_tmp, base, discovery) = layout(&["window", "project"]);
+    let (window, project) = (base.join("window"), base.join("project"));
+    let server = Arc::new(std::sync::Mutex::new(None));
+    let (begun, starting) = std::sync::mpsc::channel();
+    let launch = {
+        let (server, discovery, project) = (server.clone(), discovery.clone(), project.clone());
+        let (runtime, begun) = (tokio::runtime::Handle::current(), std::sync::Mutex::new(begun));
+        move || {
+            begun.lock().unwrap().send(()).unwrap();
+            // The message sent meanwhile is read before the server runs.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let holding = Arc::new(Holding { open: window.clone(), background: project.clone() });
+            let started = McpServer::start_with(holding, Some(discovery.clone()), &runtime, ServerOptions::default());
+            *server.lock().unwrap() = Some(started.unwrap());
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command.arg("--list");
+            Ok(command)
+        }
+    };
+    let mut client = Client::start_with(&discovery, &project, Some(Box::new(launch)));
+    let call = client.send("tools/call", json!({ "name": "hold", "arguments": {} })).await;
+    tokio::task::spawn_blocking(move || starting.recv()).await.unwrap().unwrap();
+    client
+        .notify(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": call } }))
+        .await;
+    let answer = client.answer(call).await;
+    assert_eq!(answer["result"]["isError"], true, "{answer}");
+    client.close().await;
+}
+
+/// A client without an event stream uses the server while a call of its runs, however long.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_call_uses_the_server_until_it_is_answered() {
+    let s = setup();
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "sleep", "arguments": { "ms": 2000 } } });
+    let (token, project) = (bearer(&s), format!("X-OpenIDEA-Project: {}", s.project.display()));
+    let headers = [token.as_str(), project.as_str()];
+    assert!(s.server().idle_for().is_some());
+    let answered = post(&s, "/mcp", &headers, &call);
+    let looked = async {
+        // By now it is answered on an event stream.
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        s.server().idle_for()
+    };
+    let ((status, body), meanwhile) = tokio::join!(answered, looked);
+    assert_eq!((status, meanwhile), (200, None), "{body}");
+    assert!(body.contains("slept"), "{body}");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while s.server().idle_for().is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the client has left");
 }

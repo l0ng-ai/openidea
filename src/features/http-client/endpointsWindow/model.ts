@@ -1,7 +1,7 @@
 /** Framework-neutral rows of the Endpoints tool window over the shared endpoint model. */
 import type { ProjectInfo } from "@/platform/ipc";
-import { projectFolder } from "@/platform/project";
 import type { EndpointEntry } from "@/workbench/contributions";
+import { routeFolder } from "../routeSources";
 
 export interface EndpointRow {
   /** Stable within one refresh. */
@@ -29,7 +29,7 @@ export interface EndpointRow {
 
 export function endpointRow(e: EndpointEntry, index: number, project: ProjectInfo | null): EndpointRow {
   const target = e.handler ?? [e.controller, e.methodName].filter(Boolean).join(".");
-  const module = projectFolder(project, e.path)?.name ?? project?.name ?? "";
+  const module = routeFolder(project, e.path)?.name ?? project?.name ?? "";
   return {
     id: `${e.path}:${e.line}:${e.col}:${e.method}:${e.url}:${index}`,
     entry: e,
@@ -83,7 +83,7 @@ export function moduleDir(path: string, project: ProjectInfo | null): string {
   const genAt = norm.search(/\/(?:target\/generated-sources|build\/generated)\//);
   if (genAt >= 0) return norm.slice(0, genAt);
   const at = norm.lastIndexOf("/src/main/");
-  return at >= 0 ? norm.slice(0, at) : (projectFolder(project, path)?.root ?? "").replaceAll("\\", "/");
+  return at >= 0 ? norm.slice(0, at) : (routeFolder(project, path)?.root ?? "").replaceAll("\\", "/");
 }
 
 /** Where "jump to source" goes: the declaration (already 0-based in the shared model). */

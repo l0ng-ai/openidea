@@ -85,6 +85,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["settingsSync"],
     &["editor", "customSchemes"],
     // A project must not let the IDE connect again.
+    &["debugger", "allowExternalLinks"],
+    &["debugger", "builtInServerEnabled"],
     &["general", "blockBackgroundRequests"],
     &["agentSecurity", "allowedCommands"],
     &["agents", "defaults"],
@@ -93,6 +95,7 @@ const USER_ONLY: &[&[&str]] = &[
     &["agents", "reviewEdits"],
     &["agents", "observability"],
     &["agents", "resumeInterrupted"],
+    &["agents", "deleteAgentSessions"],
     &["agents", "confirmTerminateOnClose"],
     &["agents", "idleReleaseMinutes"],
     // Where MCP servers are listed and installed from.
@@ -272,6 +275,23 @@ fn normalize_navigation_bar(mut layer: Json) -> Json {
     layer
 }
 
+/// Older settings stored the width of agent conversations as a boolean (`fitWindowWidth`,
+/// `true` = the whole pane). Remap it into `conversationWidth`, unless the layer has that too.
+fn normalize_conversation_width(mut layer: Json) -> Json {
+    let Some(agents) = layer.get_mut("agents").and_then(Json::as_object_mut) else {
+        return layer;
+    };
+    if let Some(fit) = agents.remove("fitWindowWidth").and_then(|v| v.as_bool()) {
+        agents.entry("conversationWidth").or_insert_with(|| if fit { "full" } else { "normal" }.into());
+    }
+    layer
+}
+
+/// `layer` with the keys of older versions replaced by the current ones.
+fn normalize_legacy_keys(layer: Json) -> Json {
+    normalize_conversation_width(normalize_navigation_bar(layer))
+}
+
 /// Reads one layer; `None` when missing or invalid (logged).
 fn read_layer(file: &Path) -> Option<Json> {
     parse_layer_text(file, &read_layer_text(file)?)
@@ -315,7 +335,7 @@ fn removed_theme_in(file: &Path) -> Option<String> {
 
 /// Merges `layer` onto `merged` if the result still deserializes, into the returned settings.
 fn try_merge(merged: &mut Json, layer: Json) -> Result<Settings, String> {
-    let (candidate, settings) = merged_onto(merged, &normalize_navigation_bar(layer))?;
+    let (candidate, settings) = merged_onto(merged, &normalize_legacy_keys(layer))?;
     *merged = candidate;
     Ok(settings)
 }
@@ -402,7 +422,7 @@ fn remove_nested(node: &mut Json, path: &[String]) {
 /// Reuse the successful merge on the normal path. Only probe individual settings on failure.
 /// If removing the identifiable bad values isn't sufficient, ignore the entire layer.
 fn sanitize_layer(below: &Json, layer: Json) -> (Option<(Json, Settings)>, Vec<InvalidSetting>) {
-    let mut layer = normalize_navigation_bar(layer);
+    let mut layer = normalize_legacy_keys(layer);
     let mut invalid = Vec::new();
     let mut result = merged_onto(below, &layer);
     if result.is_err() {
@@ -3018,6 +3038,42 @@ servers = [{ id = "dev", name = "Preview", sshConfig = "ci" }]
     }
 
     #[test]
+    fn fit_window_width_migrates_to_the_conversation_width() {
+        use ide_core::settings::ConversationWidth::{Full, Normal, Wide};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        let global_file = tmp.path().join("settings.toml");
+        let project_file = project.join(".openidea/settings.toml");
+        let store = SettingsStore::load(tmp.path(), Some(&project));
+        assert_eq!(store.effective().agents.conversation_width, Normal);
+        for (global, own, expected) in [
+            ("fitWindowWidth = true", "", Full),
+            ("fitWindowWidth = false", "", Normal),
+            ("fitWindowWidth = \"yes\"", "", Normal),
+            ("fitWindowWidth = true\nconversationWidth = \"wide\"", "", Wide),
+            ("conversationWidth = \"wide\"", "showCost = true", Wide),
+            ("conversationWidth = \"wide\"", "fitWindowWidth = true", Full),
+            ("fitWindowWidth = true", "fitWindowWidth = false", Normal),
+        ] {
+            std::fs::write(&global_file, format!("[agents]\n{global}\n")).unwrap();
+            std::fs::write(&project_file, format!("[agents]\n{own}\n")).unwrap();
+            assert_eq!(store.reload().agents.conversation_width, expected, "{global} / {own}");
+        }
+
+        // Choosing a width leaves the old key for older versions; the new one wins.
+        std::fs::remove_file(&project_file).unwrap();
+        let legacy = "# mine\n[agents]\nfitWindowWidth = true\n";
+        std::fs::write(&global_file, legacy).unwrap();
+        let updated =
+            store.set(SettingsScope::Global, "agents.conversationWidth", serde_json::json!("normal")).unwrap();
+        assert_eq!(updated.agents.conversation_width, Normal);
+        assert!(std::fs::read_to_string(&global_file).unwrap().starts_with(legacy));
+        assert_eq!(SettingsStore::load(tmp.path(), None).effective().agents.conversation_width, Normal);
+    }
+
+    #[test]
     fn mcp_server_is_default_off_and_cannot_be_enabled_by_a_project() {
         let tmp = tempfile::tempdir().unwrap();
         let config = tmp.path().join("config");
@@ -3347,7 +3403,7 @@ servers = [{ id = "dev", name = "Preview", sshConfig = "ci" }]
 
     #[test]
     fn session_recovery_policies_are_user_settings() {
-        use ide_core::settings::{NetworkRetryWindow, ResumeInterruptedPolicy};
+        use ide_core::settings::{DeleteAgentSessions, NetworkRetryWindow, ResumeInterruptedPolicy};
 
         let tmp = tempfile::tempdir().unwrap();
         let config = tmp.path().join("config");
@@ -3355,17 +3411,19 @@ servers = [{ id = "dev", name = "Preview", sshConfig = "ci" }]
         std::fs::create_dir_all(project.join(".openidea")).unwrap();
         std::fs::write(
             project.join(".openidea/settings.toml"),
-            "[agents]\nresumeInterrupted = \"window\"\nconfirmTerminateOnClose = false\nnetworkRetryWindow = \"4h\"\n",
+            "[agents]\nresumeInterrupted = \"window\"\ndeleteAgentSessions = \"recordAndHistory\"\nconfirmTerminateOnClose = false\nnetworkRetryWindow = \"4h\"\n",
         )
         .unwrap();
         let settings = SettingsStore::load(&config, Some(&project));
         assert_eq!(settings.effective().agents.resume_interrupted, ResumeInterruptedPolicy::Ask);
+        assert_eq!(settings.effective().agents.delete_agent_sessions, DeleteAgentSessions::Ask);
         assert!(settings.effective().agents.confirm_terminate_on_close);
         assert_eq!(settings.effective().agents.network_retry_window, NetworkRetryWindow::Hours4);
 
         // Project scope cannot force auto-resume or disable close warnings.
         assert!(settings.set(SettingsScope::Project, "agents.resumeInterrupted", json!("window")).is_err());
         assert!(settings.set(SettingsScope::Project, "agents.confirmTerminateOnClose", json!(false)).is_err());
+        assert!(settings.set(SettingsScope::Project, "agents.deleteAgentSessions", json!("recordAndHistory")).is_err());
 
         // Global user scope updates USER_ONLY settings; project layer still overrides networkRetryWindow until cleared.
         let s = settings.set(SettingsScope::Global, "agents.resumeInterrupted", json!("restart")).unwrap();
@@ -3396,6 +3454,26 @@ servers = [{ id = "dev", name = "Preview", sshConfig = "ci" }]
         assert!(updated.agents.show_claude_status_line);
         let again = SettingsStore::load(&config, Some(&project));
         assert!(again.effective().agents.show_claude_status_line);
+    }
+
+    #[test]
+    fn external_links_are_user_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::write(config.join("settings.toml"), "[debugger]\nbuiltInServerPort = 63343\n").unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        assert!(settings.effective().debugger.allow_external_links);
+        let key = "debugger.allowExternalLinks";
+        assert!(settings.set(SettingsScope::Project, key, json!(true)).is_err());
+        assert!(settings.set(SettingsScope::Project, "debugger", json!({"allowExternalLinks":true})).is_err());
+        settings.set(SettingsScope::Global, key, json!(false)).unwrap();
+        std::fs::write(project.join(".openidea/settings.toml"), "[debugger]\nallowExternalLinks = true\n").unwrap();
+        let loaded = SettingsStore::load(&config, Some(&project));
+        assert!(!loaded.effective().debugger.allow_external_links);
+        assert_eq!(loaded.effective().debugger.built_in_server_port, 63343);
     }
 
     #[test]
