@@ -9,10 +9,10 @@ import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
 import { formatBinding, hostBinding } from "@/platform/keymap";
-import { Dialog, Select, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
+import { Dialog, Icon, Select, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { activeList, useChangelists } from "./changelists";
 import { CommitOptionsBody } from "./CommitOptions";
-import { useCommit } from "./commitStore";
+import { setDialogDiffPreview, useCommit } from "./commitStore";
 import {
   ChangesTree,
   CommitMessageField,
@@ -192,6 +192,15 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
                 <CommitOptionsBody />
               </div>
             </div>
+            <button
+              type="button"
+              className={styles.diffToggle}
+              aria-expanded={diff}
+              onClick={() => setDialogDiffPreview(!diff)}
+            >
+              <Icon name={diff ? "chevron-down" : "chevron-right"} size={12} />
+              {tx("Diff")}
+            </button>
           </SplitPanel>
           {diff && (
             <>
