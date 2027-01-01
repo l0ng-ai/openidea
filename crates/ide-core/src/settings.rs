@@ -186,6 +186,11 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = ResumeInterruptedPolicy)]
     pub resume_interrupted: ResumeInterruptedPolicy,
+    /// What deleting an agent task does with the agent's own session records (the task's session
+    /// and every subagent's). User settings only.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = DeleteAgentSessions)]
+    pub delete_agent_sessions: DeleteAgentSessions,
     /// Warn before closing a local window whose project still has running agent tasks.
     /// User settings only.
     pub confirm_terminate_on_close: bool,
@@ -271,6 +276,7 @@ impl Default for AgentSettings {
             review_edits: false,
             network_retry_window: NetworkRetryWindow::Hour1,
             resume_interrupted: ResumeInterruptedPolicy::Ask,
+            delete_agent_sessions: DeleteAgentSessions::Ask,
             confirm_terminate_on_close: true,
             idle_release_minutes: DEFAULT_AGENT_IDLE_RELEASE_MINUTES,
             defaults: BTreeMap::new(),
@@ -790,6 +796,21 @@ pub enum ResumeInterruptedPolicy {
     Window,
     /// Settle quietly to Ready with no Interrupted markers or balloons.
     Off,
+}
+
+/// What deleting an agent task does with the agent's own session records.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DeleteAgentSessions {
+    /// Ask in the delete dialog: the history option starts unticked, so the task alone goes unless
+    /// the user says otherwise, and the branch, the worktree and the files are the dialog's own.
+    #[default]
+    Ask,
+    /// Delete the record only; keep the agent's sessions.
+    Record,
+    /// Delete the record and the agent's session records for the task and every subagent, with no
+    /// question asked.
+    RecordAndHistory,
 }
 
 /// Which built-in IDE tools the MCP server exposes before per-tool `disabled_tools` overrides.
@@ -3259,6 +3280,16 @@ mod tests {
         assert_eq!(serde_json::to_value(SettingsSyncBackend::Webdav).unwrap(), "webdav");
         let password: Settings = serde_json::from_str(r#"{"settingsSync":{"webdavPassword":"s3cret"}}"#).unwrap();
         assert_eq!(password.settings_sync.webdav_password, "s3cret");
+    }
+
+    #[test]
+    fn deleting_an_agent_task_asks_about_its_sessions_by_default() {
+        assert_eq!(Settings::default().agents.delete_agent_sessions, DeleteAgentSessions::Ask);
+        // A settings file written before the setting existed asks too.
+        let old: Settings = serde_json::from_str(r#"{"agents":{}}"#).unwrap();
+        assert_eq!(old.agents.delete_agent_sessions, DeleteAgentSessions::Ask);
+        assert_eq!(serde_json::to_value(DeleteAgentSessions::RecordAndHistory).unwrap(), "recordAndHistory");
+        assert_eq!(serde_json::to_value(DeleteAgentSessions::Record).unwrap(), "record");
     }
 
     #[test]

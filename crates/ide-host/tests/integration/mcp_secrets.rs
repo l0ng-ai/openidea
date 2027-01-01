@@ -280,3 +280,44 @@ async fn a_sign_in_to_a_remote_server_stays_out_of_files_and_goes_with_the_serve
     assert!(pulled.unwrap_err().message.contains("Enable this workspace MCP server first"));
     host.close_project("main");
 }
+
+/// Settings opened from the Welcome screen show the user's own servers with no project to trust.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_users_server_is_signed_in_to_without_a_project_but_not_in_restricted_mode() {
+    use ide_host::ops::agent;
+    use_memory_store();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = project(&tmp);
+    let host = host(tmp.path());
+    let base = signing_in_server().await;
+    let remote =
+        McpServerInput { url: Some(format!("{base}/mcp")), headers: vec![], ..input("tracker", McpScope::User) };
+    agent::agent_mcp_save(&host, "main", remote).await.unwrap();
+    let id = || "user::tracker".to_owned();
+    let redirect = || "http://127.0.0.1:4321/callback".to_owned();
+    let dispatcher = ide_host::rpc::Dispatcher::standard();
+    let allowed = || {
+        ["agent_mcp_sign_in_start", "agent_mcp_sign_in_finish", "agent_mcp_test"]
+            .map(|command| host.authorize("main", dispatcher.trust(command).unwrap()).is_ok())
+    };
+
+    assert_eq!(allowed(), [true; 3]);
+    let page = agent::agent_mcp_sign_in_start(&host, "main", id(), redirect()).await.unwrap();
+    let answer = format!("code=c&state={}", page.state);
+    let signed_in = agent::agent_mcp_sign_in_finish(&host, "main", id(), answer).await.unwrap();
+    assert_eq!((signed_in[0].id.as_str(), signed_in[0].expired), ("user::tracker", false));
+    let probe = agent::agent_mcp_test(&host, "main", id()).await.unwrap();
+    assert!(probe.ok, "{probe:?}");
+    let project_server = agent::agent_mcp_sign_in_start(&host, "main", "workspace::tracker".into(), redirect()).await;
+    assert!(project_server.unwrap_err().message.contains("not found"));
+    assert_eq!(agent::agent_mcp_sign_out(&host, "main", id()).await.unwrap(), []);
+
+    // A project that is open has to be trusted, for the user's servers too.
+    host.trust.decide(&root, false, false).unwrap();
+    host.open_project("main", &root).unwrap();
+    assert_eq!(allowed(), [false; 3]);
+    let refused = agent::agent_mcp_sign_in_start(&host, "main", id(), redirect()).await.unwrap_err();
+    assert!(refused.message.contains("Restricted Mode"), "{}", refused.message);
+    assert!(agent::agent_mcp_test(&host, "main", id()).await.is_err());
+    host.close_project("main");
+}

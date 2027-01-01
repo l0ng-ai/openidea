@@ -328,6 +328,11 @@
 .pendingMethod {
   font-weight: 600;
 }
+.pendingActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
 
 .match {
   border-radius: 2px;

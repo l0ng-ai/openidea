@@ -1074,8 +1074,6 @@
   "Also delete the local tracking branches {list}": "Elimina anche i branch di tracciamento locali {list}",
   "Also expand in comments and strings": "Espandi anche in commenti e stringhe",
   "Also linked in": "Collegato anche in",
-  "Also move the agent's own session history to the Trash": "Sposta nel cestino anche la cronologia delle sessioni dell'agente",
-  "Also move the agents' own session histories to the Trash": "Sposta nel cestino anche le cronologie delle sessioni degli agenti",
   "Also pairs <> for generics where the syntax says a type starts.": "Abbina anche <> per i generics dove la sintassi indica l'inizio di un tipo.",
   "Also recognized by its first line:": "Riconosciuto anche dalla prima riga:",
   "Also remove its worktree folder": "Rimuovi anche la cartella del worktree",

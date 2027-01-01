@@ -120,7 +120,9 @@ pub fn run() {
     let context = dev::configure(context);
     if let Some(project) = ide_mcp::stdio_request(&std::env::args().collect::<Vec<_>>()) {
         let app_data = ide_host::data_dirs::data_dir(&context.config().identifier).unwrap_or_default();
-        std::process::exit(ide_mcp::stdio::run(&ide_mcp::discovery_path(&app_data), project));
+        let identifier = context.config().identifier.clone();
+        let launch: ide_mcp::ServerCommand = Box::new(move || mcp_serve::command(&identifier));
+        std::process::exit(ide_mcp::stdio::run(&ide_mcp::discovery_path(&app_data), project, Some(launch)));
     }
     if std::env::args().skip(1).any(|a| a == "--scheduler") {
         std::process::exit(run_headless_scheduler(&context.config().identifier));

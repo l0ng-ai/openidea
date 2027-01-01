@@ -2715,6 +2715,22 @@ kinds = ["definition", "line-markers", "completion"]  # also "inline-completion"
 languages = ["java", "xml"]                           # editor language ids; "*" for any
 ```
 
+Completion providers can open the lookup on extra characters with `triggerCharacters` (API 1.28):
+
+```toml
+[[contributes.providers]]
+kinds = ["completion"]
+languages = ["xidl"]
+triggerCharacters = ['"']          # up to 16 single ASCII punctuation characters
+```
+
+Each entry is one ASCII punctuation character other than `_` or `$`; letters, digits and whitespace are
+rejected. The editor adds them to the characters a language server declares for completion and asks
+for them in the languages where it already consults declared extra triggers (for example Lua's `:`).
+The character only starts the completion request: the plugin's `completion` result still decides
+whether any item appears at the caret. Characters that an older IDE does not recognize make the
+manifest invalid, so a plugin using this field needs `engines.openidea = "^1.28"`.
+
 Completion built from what has been typed (GORM's dynamic finders:
 `findByTitle`, `findByTitleAndAuthor`, …) can't be listed up front. With API
 1.16 a plugin returns it from `Providers::completion_list` with

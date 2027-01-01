@@ -172,7 +172,7 @@ Tasks open in editor tabs by default. To keep your code in view, choose **Chat i
 
 At the right end of the tabs, **+** starts a new draft and the clock (**Agent Session History**) lets you find and reopen conversations. Closing a tab leaves the task running and keeps its history. Closing the last tab brings back the task list. To return to editor tabs, choose **Chat in Editor** or drag a conversation into the editor.
 
-A task's context menu has **Open**, **Rename…**, **Open in Terminal**, **Copy to a New Task**, **Pin** / **Unpin**, **Move to Group**, **Archive** / **Unarchive** and **Delete…**. Deleting a worktree task also removes its worktree.
+A task's context menu has **Open**, **Rename…**, **Open in Terminal**, **Copy to a New Task**, **Pin** / **Unpin**, **Move to Group**, **Archive** / **Unarchive** and **Delete…**. Deleting a worktree task also removes its worktree; what happens to the agent's own session records is set separately (see [Deleting a task](#deleting-a-task)).
 
 Pinned tasks sit above every group. **Move to Group** puts a task in a group of your own, and so does dropping it on a group header; **New Group…** in the tool window's options menu (⋯) creates an empty one, and a group's own menu renames or removes it. Groups and pins are kept per project.
 
@@ -181,6 +181,18 @@ A task that started subagents lists the ones still working under it, indented be
 Tasks are saved per project and survive restarts. When the agent supports resuming sessions, the conversation continues where it left off on the next message; such an agent is also stopped after five idle minutes by default and started again when you send the next message. Adjust **Settings › Agents › General › Stop idle resumable agents after** (`agents.idleReleaseMinutes` in global `settings.toml`, 0 to 1440; `0` disables idle release) to keep idle agents running longer.
 
 To continue a session you started outside OpenIDEA, for example in a terminal, choose **Import Sessions…** in the menu of the Agents tool window. **This project** lists sessions that ran in the project's folder or in a project attached to it, **This repository** those of every Git worktree of its repository, with the branch checked out there, and **All projects** every session on the machine. An imported session continues in the folder it ran in. If that folder is missing, a session listed under **This repository** can be neither imported nor forked. A session that started subagents lists their sessions under it, dimmed and not selectable; importing it does not bring them.
+
+### Deleting a task
+
+**Delete…** removes the task from OpenIDEA. Its worktree is the dialog's checkbox, ticked for a worktree task as before; the branch and the files the agent changed always stay, so you can merge or cherry-pick the branch, or remove the worktree, with the Git tools when you are done with it.
+
+What happens to the agent's own session records — what its CLI shows and what **Import Sessions** lists — is set in **Settings › Agents › General › When deleting an agent task**:
+
+- **Ask every time** (the default) asks. It offers to remove the records too, unticked, so the task alone goes unless you say otherwise.
+- **Delete the record and the agent's history** deletes the records without asking.
+- **Delete the record only** keeps them, so you can carry on in the agent's CLI.
+
+The choice covers the task and every subagent it started; when there are any, the dialog says how many subagent sessions it includes. Files an agent keeps on disk go to the Trash; OpenCode keeps no trash of its sessions, so its records are deleted permanently, and the dialog says so before you confirm. If the agent refuses or cannot be reached, the records are kept and OpenIDEA says so. Deleting a session another task still uses keeps it.
 
 ## Manage agents
 
