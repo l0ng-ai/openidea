@@ -181,6 +181,10 @@ Reports a statement label written directly inside a `switch` statement, such as 
 
 Reports array brackets written after a variable name or a method's parameter list, such as `String args[]` or `int sizes()[]`. **Replace with Java-style array declaration** (Alt+Enter) moves them after the type: `String[] args`, `int[] sizes()`. Variables declared together share the type: `int a[], b[];` becomes `int[] a, b;`, while `int a[], b;` is split into `int[] a;` and `int b;`. Turn on **Ignore C-style declarations in variables** under **Settings › Editor › Inspections** to report only methods. Record components and varargs parameters, where such brackets don't compile, and incomplete code are left alone. While it is on, java-analyzer's own `c-style-array` check shows only in Inspect Code. The check reads only the syntax tree.
 
+### Unnecessary semicolon
+
+Reports a semicolon that ends nothing: the second one in `foo();;`, one after the closing brace of a class, method or block, one after the last resource of `try (…)`, and one after the constants of an enum that has no other members. The semicolon is shown dimmed, and **Remove unnecessary semicolon** (Alt+Enter) deletes it, together with its line when nothing else is there. With **Ignore unnecessary semicolons after enum constants** on, the enum case is not reported. An empty statement that is the body of an `if`, a loop or a label, a semicolon between imports, and incomplete code are left alone. So is a semicolon after code the editor's own Java parser can't read, such as a class with a `switch` expression in it. The check reads only the syntax tree.
+
 ## Run and test
 
 | What                              | How it runs                                                                                                                      |

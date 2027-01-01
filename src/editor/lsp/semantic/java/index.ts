@@ -29,6 +29,7 @@ import {
   javaUnnecessaryLabelOnBreakStatementFixes,
   javaUnnecessaryLabelOnBreakStatementIntentions,
 } from "./unnecessaryLabelOnBreakStatement";
+import { javaUnnecessarySemicolonFixes, javaUnnecessarySemicolonIntentions } from "./unnecessarySemicolon";
 import { javaUnterminatedLiteralRanges } from "./unterminated";
 
 const TYPE_TOKENS = new Set(["class", "interface", "enum", "record", "annotation", "type", "typeParameter"]);
@@ -154,6 +155,7 @@ const javaSemantics: LanguageSemantics = {
     ...javaMultipleVariablesInDeclarationIntentions(view),
     ...javaDefaultNotLastCaseInSwitchIntentions(view),
     ...javaMissortedModifiersIntentions(view),
+    ...javaUnnecessarySemicolonIntentions(view),
   ],
   quickFixes: (view, from, to, problem) => [
     ...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to),
@@ -165,6 +167,7 @@ const javaSemantics: LanguageSemantics = {
     ...javaMultipleVariablesInDeclarationFixes(view, from, to),
     ...javaDefaultNotLastCaseInSwitchFixes(view, from, to),
     ...javaMissortedModifiersFixes(view, from, to),
+    ...javaUnnecessarySemicolonFixes(view, from, to, problem),
   ],
 };
 
