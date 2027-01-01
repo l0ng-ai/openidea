@@ -1867,6 +1867,8 @@ export const commands = {
 } | null, options: FormatOptions) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("lsp_format", { doc, range, options })),
 	lspFormatText: (path: string, text: string, options: FormatOptions) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("lsp_format_text", { path, text, options })),
 	lspGoto: (doc: DocId, pos: Pos, kind: GotoKind, exact: boolean | null) => typedError<Location[], IdeError>(__TAURI_INVOKE("lsp_goto", { doc, pos, kind, exact })),
+	/**  Like [`lsp_goto`] for definition, and the plugin origin range when one was returned. */
+	lspGotoDefinition: (doc: DocId, pos: Pos, exact: boolean | null) => typedError<DefinitionGoto, IdeError>(__TAURI_INVOKE("lsp_goto_definition", { doc, pos, exact })),
 	/**
 	 *  Go to Implementation of the symbol at `pos`. Implementations found before a
 	 *  slower search for the rest arrive on `on_partial`; the result has them all.
@@ -10818,6 +10820,16 @@ export type DatabaseSettings_Deserialize = {
 	/**  Table Color Mapping also shades the cells of boolean columns (IDEA's Color Boolean Columns). */
 	colorBooleanColumns?: boolean,
 	/**
+	 *  SQL INSERT and UPDATE exports leave out the columns the database computes from an expression
+	 *  (IDEA's Skip Computed Columns).
+	 */
+	skipComputedColumns?: boolean,
+	/**
+	 *  They also leave out the columns the database fills when no value is given, such as an identity
+	 *  (IDEA's Skip Generated Columns).
+	 */
+	skipGeneratedColumns?: boolean,
+	/**
 	 *  A console's result sets show under the statements that produced them, in the editor,
 	 *  instead of in the output window's result tabs.
 	 */
@@ -10844,6 +10856,16 @@ export type DatabaseSettings_Serialize = {
 	tableColorMappingScope: TableColorMappingScope,
 	/**  Table Color Mapping also shades the cells of boolean columns (IDEA's Color Boolean Columns). */
 	colorBooleanColumns: boolean,
+	/**
+	 *  SQL INSERT and UPDATE exports leave out the columns the database computes from an expression
+	 *  (IDEA's Skip Computed Columns).
+	 */
+	skipComputedColumns: boolean,
+	/**
+	 *  They also leave out the columns the database fills when no value is given, such as an identity
+	 *  (IDEA's Skip Generated Columns).
+	 */
+	skipGeneratedColumns: boolean,
 	/**
 	 *  A console's result sets show under the statements that produced them, in the editor,
 	 *  instead of in the output window's result tabs.
@@ -10907,6 +10929,17 @@ export type DbCheckInfo = {
 /**  IDEA's data source colours (tree node and console tab tint), e.g. red for production. */
 export type DbColor = "red" | "orange" | "yellow" | "green" | "blue" | "violet";
 
+/**  A column whose value the database makes. */
+export type DbColumnGeneration = 
+/**  Computed from an expression; the database refuses a written value. */
+"computed" | 
+/**
+ *  Filled when no value is given: an identity, an auto-increment or, on PostgreSQL only, a default
+ *  of a sequence's next number (`nextval(`). Oracle's `seq.nextval` and SQL Server's
+ *  `NEXT VALUE FOR` defaults are not marked.
+ */
+"generated";
+
 export type DbColumnInfo = {
 	name: string,
 	dataType: string,
@@ -10917,6 +10950,8 @@ export type DbColumnInfo = {
 	comment?: string | null,
 	/**  The constraint that holds the default, which SQL Server drops by name. `None` on the other engines. */
 	defaultConstraint?: string | null,
+	/**  How the database fills the column by itself; `None` when it doesn't, and on engines that don't tell. */
+	generation?: DbColumnGeneration | null,
 };
 
 /**  The schema model SQL completion and resolution work from. */
@@ -11989,6 +12024,13 @@ export type Decoration_Serialize = {
 export type DefaultPushTarget = {
 	selection: PushSelection,
 	setUpstream: boolean,
+};
+
+/**  Go to Declaration with an optional plugin source range for the hover underline. */
+export type DefinitionGoto = {
+	targets: Location[],
+	/**  Source range in the queried document when a plugin named one. */
+	origin: Range | null,
 };
 
 /**  What deleting an agent task does with the agent's own session records. */
@@ -14298,6 +14340,8 @@ export type FormatOptions = {
 	tool?: ExternalFormatter | null,
 	/**  Run only the language server (skip external and plugin formatters), without waiting for startup. */
 	lspOnly?: boolean,
+	/**  The indent was chosen for the file in the status bar: a formatting profile doesn't replace it. */
+	indentChosen?: boolean,
 };
 
 export type FormatterChoice = {
@@ -16290,6 +16334,8 @@ export type InlayHintsSettings = {
 	other?: boolean,
 	/**  The Dart server's closing labels (`// Column` after a widget's closing bracket). */
 	closingLabels?: boolean,
+	/**  The globe before the URL path of a request mapping, with the actions for it. */
+	urlPaths?: boolean,
 	disabledLanguages?: string[],
 	/**  Code vision as a whole (usages, author and language-server lenses); the switches below apply while it is on. */
 	codeVision?: boolean,

@@ -407,8 +407,9 @@ fn get_database_object_description() -> Tool {
     Tool::new(
         "get_database_object_description",
         "Describes a table, foreign table, view or materialized view: columns (type, nullability, default, primary
-key and comment), indexes, foreign keys, triggers and the object's comment, plus the owner, tablespace,
-access method, storage options and partitioning when the database reports them.
+key, comment and `generation`), indexes, foreign keys, triggers and the object's comment, plus the owner,
+tablespace, access method, storage options and partitioning when the database reports them.
+`generation` is `computed` (from an expression; takes no value) or `generated` (filled when no value is given).
 Describing routines, packages and sequences is not supported yet. Needs a trusted project; in
 Restricted Mode the call is refused.",
         |call| async move {

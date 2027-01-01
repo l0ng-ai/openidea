@@ -565,6 +565,19 @@ are always available. Calling a gated function without its capability returns
 
 ### API 1.28
 
+A `definition` provider can name the ⌘-hover source range (API 1.28). Override
+`Providers::definition_origin` and register `definition_origin`. When `origin`
+is set, the underline and ⌘-click hit area use that range, and moving the
+pointer inside it does not ask the plugin again. Omit the export to keep the
+editor's word tokenization. Find Usages and Rename are unchanged.
+
+```rust
+fn definition_origin(&mut self, doc: &Document, at: Position) -> DefinitionOrigin {
+    DefinitionOrigin { targets: self.definition(doc, at), origin: class_range(doc, at) }
+}
+register_plugin!(MyPlugin, providers, definition_origin);
+```
+
 Plugins can add [settings actions](#settings-actions-api-128) to a single schema
 and place buttons beside individual fields on any settings page.
 
@@ -598,7 +611,7 @@ application loses focus (unlike `popup = true`). Cannot be combined with `modele
 `host::language_for_path(path)` (`editor.language-for-path`, API 1.28) resolves the language id
 the IDE would assign to a path by file name and extension only: `site.yml` → `yaml`,
 `app.service` → `ini`, `Cargo.lock` → `toml`, and plugin-contributed languages are included.
-Matching is case-insensitive, includes the user's File Types associations, never reads the
+Names match as they do for the editor. It includes the user's File Types associations, never reads the
 file or touches the filesystem, and returns `None` for plain text and unknown paths. It needs
 no capability and works from providers, commands, activation and background/timer calls. See
 _Embedded languages_ for using it to choose an injection's language.
@@ -1521,7 +1534,7 @@ then run `openidea-plugin check`.
 | `McpProvider::call(tool, arguments, ctx)`                                                                      | export `mcp-provider.call`                   | API 1.4: declared tools under plugin grants and command budget. See _Plugin MCP tools_.                                                                                                                                                                                                                                                                                                                                                     |
 | `host::open_editors()`                                                                                         | `editor.open-editors`                        | API 1.4: invoking window's path/language/dirty/active snapshots; requires `editor.read`. Commands/events of a window only.                                                                                                                                                                                                                                                                                                                  |
 | `host::open_editor(path, selection)`                                                                           | `editor.open`                                | API 1.4: open/select a project file (`project.read`), plugin-dir file, or install-directory file (read-only); same path rules as `views.open-location`. Commands/events of a window only.                                                                                                                                                                                                                                                   |
-| `host::language_for_path(path)`                                                                                | `editor.language-for-path`                   | API 1.28: language id for an arbitrary path by file name and extension only, or `None` for plain text and unknown paths. Case-insensitive, includes user file type associations and languages from enabled plugins; never reads the file, touches the filesystem or requires trust. Available from any call, including providers, activation and timers. No capability.                                                                     |
+| `host::language_for_path(path)`                                                                                | `editor.language-for-path`                   | API 1.28: language id for an arbitrary path by file name and extension only, or `None` for plain text and unknown paths. Includes user file type associations and languages from enabled plugins; never reads the file, touches the filesystem or requires trust. Available from any call, including providers, activation and timers. No capability.                                                                                       |
 | `Project::refresh_line_markers(path)`                                                                          | `editor.refresh-line-markers`                | API 1.24: ask again for line markers in a trusted project, for a project-relative file or all declared languages (`None`). No extra capability.                                                                                                                                                                                                                                                                                             |
 | `Project::refresh_rendered_docs(path)`                                                                         | `editor.refresh-rendered-docs`               | API 1.25: ask again for rendered documentation in a trusted project, for a project-relative file or all open editors of the declared languages (`None`). No extra capability; requires a `rendered-doc` provider declaration.                                                                                                                                                                                                               |
 | `Project::refresh_inlay_hints(path)`                                                                           | `editor.refresh-inlay-hints`                 | API 1.27: ask again for inlay hints in a trusted project, for a project-relative file or all open editors of the declared languages (`None`). No extra capability; requires an `inlay-hints` provider declaration.                                                                                                                                                                                                                          |

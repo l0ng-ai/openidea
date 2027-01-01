@@ -175,6 +175,7 @@ import {
 } from "./hunkInclusion";
 import { unifiedCommitLines, unifiedCommitSelection } from "./unifiedCommitLines";
 import { boundaryLine, unifiedLineNumbers } from "./unifiedLineNumbers";
+import { useFragment } from "./fragmentSide";
 import { hunksOverlapping } from "./hunks";
 import { requireDisplayedText, staleDiff, writeIndexChunk } from "./stagingDiffEdits";
 import {
@@ -466,6 +467,14 @@ function isStrokeOf(e: KeyboardEvent, actionId: string): boolean {
   return !!stroke && bindingsFor(actionId).some((b) => normalizeBinding(b) === stroke);
 }
 
+function warnFragmentLost() {
+  notifications().notify({
+    group: "vcs",
+    level: "warning",
+    title: tx("The compared selection no longer exists in the file. Select the text and compare again."),
+  });
+}
+
 /**
  * The typed text of editable text sides (by the request's side), per diff request: it outlives
  * rebuilt views and the editor unmounting while its tab is hidden.
@@ -722,6 +731,13 @@ function TwoPaneDiff({
   const indexState = useStore(indexDoc?.status ?? emptyStagedStatus);
   const indexReady = !!indexState.base;
   const edited = typedSidesOf(input_);
+  // A selection compared with the clipboard: the request's right side, edited in its file.
+  const { fragment, readOnly: fragmentReadOnly } = useFragment(
+    path,
+    isClassFile(path) ? undefined : input_.selection,
+    warnFragmentLost,
+  );
+  const fragmentSide = !fragment ? null : swapped ? "a" : "b";
   const needsAttach = !gitlink && (!!sideFile(left, path) || !!sideFile(right, path));
   const emptyAttached = useMemo<Attached>(() => ({ key: sidesKey, a: null, b: null }), [sidesKey]);
   const [attachedFor, setAttached] = useState<Attached | null>(null);
@@ -1107,8 +1123,24 @@ function TwoPaneDiff({
     left.rev === "HEAD" &&
     !left.path &&
     isWorktree(right);
-  const editableA = !binary && (indexSide === "a" ? indexReady : attached?.a ? !readOnlyA : isEditableText(left));
-  const editableB = !binary && (indexSide === "b" ? indexReady : attached?.b ? !readOnlyB : isEditableText(right));
+  const editableA =
+    !binary &&
+    (indexSide === "a"
+      ? indexReady
+      : attached?.a
+        ? !readOnlyA
+        : fragmentSide === "a"
+          ? !fragmentReadOnly
+          : isEditableText(left));
+  const editableB =
+    !binary &&
+    (indexSide === "b"
+      ? indexReady
+      : attached?.b
+        ? !readOnlyB
+        : fragmentSide === "b"
+          ? !fragmentReadOnly
+          : isEditableText(right));
   const unifiedOnLeft = viewMode === "unified" && indexSide === "a" && editableA && !editableB;
   flippedKindsRef.current = deletedOneSided || unifiedOnLeft;
   const canStageIndex = indexReady && !binary && indexSide === "a" && !!attached?.b;
@@ -1155,7 +1187,7 @@ function TwoPaneDiff({
     const host = hostRef.current;
     if (!host || !attached || staticA === undefined || staticB === undefined || lang === null) return;
     const builtKey = inputKey.current;
-    const typed = (s: Side) => edited[originOf(s, swapped)]?.toString();
+    const typed = (s: Side) => (s === fragmentSide ? fragment?.text : edited[originOf(s, swapped)])?.toString();
     const stage = indexReady ? indexDoc : null;
     const stagedText = stage?.status.getState().text;
     const textA = typed("a") ?? attached.a?.text() ?? (indexSide === "a" ? stagedText : undefined) ?? staticA ?? "";
@@ -1263,6 +1295,7 @@ function TwoPaneDiff({
       lang,
       blameSlot(),
       att?.extension ?? [],
+      (key === fragmentSide && fragment?.extension) || [],
       // The file's open document: quick docs and ⌘/Ctrl-click navigation, as in its editor.
       att ? [diffSideExtensions(att.context()), documentTooltips] : [],
       // Editable panes edit the document as its editor does: completion, live templates…
@@ -1515,7 +1548,9 @@ function TwoPaneDiff({
         ? attached.b?.subscribeExternalChanges(updateOriginal)
         : indexSide === "a"
           ? stage?.subscribeChanges(updateOriginal)
-          : attached.a?.subscribeExternalChanges(updateOriginal);
+          : fragmentSide === "a"
+            ? fragment?.subscribeChanges(updateOriginal)
+            : attached.a?.subscribeExternalChanges(updateOriginal);
       views = {
         key: builtKey,
         unifiedOnLeft,
@@ -1622,6 +1657,8 @@ function TwoPaneDiff({
     breadcrumbsSlot,
     editableA,
     editableB,
+    fragment,
+    fragmentSide,
     canRevert,
     canReplaceA,
     canStageIndex,
@@ -2668,8 +2705,8 @@ function TwoPaneDiff({
   // Each keystroke and selection used to re-derive both whole texts. A live document's Text
   // snapshot changes identity with each edit, so it versions these memos: an unchanged side is
   // not rebuilt, rescanned or compared again.
-  const editedA = edited[originOf("a", swapped)];
-  const editedB = edited[originOf("b", swapped)];
+  const editedA = fragmentSide === "a" ? fragment?.text : edited[originOf("a", swapped)];
+  const editedB = fragmentSide === "b" ? fragment?.text : edited[originOf("b", swapped)];
   const contentsA = attached?.a?.contents();
   const contentsB = attached?.b?.contents();
   // Through the documents' store: a side's line separator can change without its text (the host

@@ -192,7 +192,7 @@ interface editor {
 
     /// The language id the IDE assigns to `path` by file name and extension only
     /// (API 1.28): exact file names, file-name patterns, then the longest matching
-    /// compound extension, case-insensitively. Includes the user's file type
+    /// compound extension, as for the editor. Includes the user's file type
     /// associations and languages contributed by enabled plugins. Does not read the
     /// file, touch the filesystem or require project trust, and works from any
     /// call. Returns `none` for unknown paths, plain text and empty or invalid

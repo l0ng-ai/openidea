@@ -1166,6 +1166,15 @@ async fn revision_references(
     Ok(result)
 }
 
+/// Go to Declaration with an optional plugin source range for the hover underline.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DefinitionGoto {
+    pub targets: Vec<Location>,
+    /// Source range in the queried document when a plugin named one.
+    pub origin: Option<Range>,
+}
+
 #[command(trust = trusted_file)]
 pub async fn lsp_goto(
     host: &Host,
@@ -1175,17 +1184,41 @@ pub async fn lsp_goto(
     kind: GotoKind,
     exact: Option<bool>,
 ) -> IdeResult<Vec<Location>> {
+    Ok(lsp_goto_with_origin(host, window, doc, pos, kind, exact).await?.0)
+}
+
+/// Like [`lsp_goto`] for definition, and the plugin origin range when one was returned.
+#[command(trust = trusted_file)]
+pub async fn lsp_goto_definition(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    pos: Pos,
+    exact: Option<bool>,
+) -> IdeResult<DefinitionGoto> {
+    let (targets, origin) = lsp_goto_with_origin(host, window, doc, pos, GotoKind::Definition, exact).await?;
+    Ok(DefinitionGoto { targets, origin })
+}
+
+async fn lsp_goto_with_origin(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    pos: Pos,
+    kind: GotoKind,
+    exact: Option<bool>,
+) -> IdeResult<(Vec<Location>, Option<Range>)> {
     let exact = exact.unwrap_or(false);
     if kind == GotoKind::Definition
         && let Some(uri) = is_revision_document(host, window, doc)
     {
-        return revision_targets(host, window, &uri, pos, exact).await;
+        return Ok((revision_targets(host, window, &uri, pos, exact).await?, None));
     }
     // `R.string.x` and `@string/x` are declared in `res/`, not in a generated class.
     if kind == GotoKind::Definition
         && let Some(found) = super::android_resources::definition(host, window, doc, pos).await
     {
-        return Ok(found);
+        return Ok((found, None));
     }
     let target = position_document(host, window, doc, pos).await?;
     // ⌘B on a declaration shows its usages, also when a plugin's index links the name elsewhere
@@ -1203,7 +1236,7 @@ pub async fn lsp_goto(
                 project.documents.by_path(p).and_then(|id| project.documents.version(id).ok())
             })
         {
-            return Ok(found.targets);
+            return Ok((found.targets, None));
         }
     }
     let project = host.project(window)?;
@@ -1218,7 +1251,7 @@ pub async fn lsp_goto(
         if exact {
             project.lsp.restore_revision_path(&path, false, None);
         } else {
-            return mapped_working_goto(&project, target, &path, pos).await;
+            return Ok((mapped_working_goto(&project, target, &path, pos).await?, None));
         }
     }
     let mut result = project.lsp.goto(target, pos, kind).await;
@@ -1232,7 +1265,7 @@ pub async fn lsp_goto(
         let k =
             if kind == GotoKind::Implementation { ProviderKind::Implementation } else { ProviderKind::TypeDefinition };
         let Some((plugins, d)) = plugin_providers(host, window, doc, k) else {
-            return result;
+            return Ok((result?, None));
         };
         let locations = plugin_call(move || {
             if kind == GotoKind::Implementation {
@@ -1243,29 +1276,30 @@ pub async fn lsp_goto(
         })
         .await
         .unwrap_or_default();
-        return Ok(merge_language_locations(provider_server(result)?, locations));
+        return Ok((merge_language_locations(provider_server(result)?, locations), None));
     }
     if kind != GotoKind::Definition {
-        return result;
+        return Ok((result?, None));
     }
     // A Maven placeholder (`@profileActive@` in `application.yml` or `.properties`) navigates to its pom.
     let maven = super::maven_placeholder::definition(host, window, doc, pos).await;
     let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Definition) else {
         return match maven {
-            None => result,
+            None => Ok((result?, None)),
             Some(found) => {
                 let in_string = in_string_literal(host, window, doc, pos).await;
-                definition_targets(result, vec![found], in_string)
+                Ok((definition_targets(result, vec![found], in_string)?, None))
             }
         };
     };
-    let found = plugin_call(move || plugins.provide_definition(&d, pos)).await.unwrap_or_default();
+    let (found, origin) =
+        plugin_call(move || plugins.provide_definition_with_origin(&d, pos)).await.unwrap_or_default();
     let found: Vec<Location> = maven
         .into_iter()
         .chain(found.into_iter().map(|l| Location { path: l.path.into(), range: l.range, uri: None }))
         .collect();
     let in_string = !found.is_empty() && in_string_literal(host, window, doc, pos).await;
-    definition_targets(result, found, in_string)
+    Ok((definition_targets(result, found, in_string)?, origin))
 }
 
 /// Whether the syntax tree puts the identifier at `pos` as a declaration's name (`int f()`'s `f`).
@@ -5279,6 +5313,7 @@ ide_command::domain!(
     lsp_snapshot_diagnostics,
     lsp_source_action_text,
     lsp_goto,
+    lsp_goto_definition,
     lsp_goto_implementation,
     lsp_gotos,
     lsp_hierarchy_members,

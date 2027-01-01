@@ -20,6 +20,10 @@
 //! Ghost text with several variants (API 1.26) overrides
 //! [`Providers::inline_completions`] and registers it too:
 //! `register_plugin!(T, providers, inline_completions)`.
+//!
+//! Definition that names the hover source range (API 1.28) overrides
+//! [`Providers::definition_origin`] and registers it too:
+//! `register_plugin!(T, providers, definition_origin)`.
 
 use crate::types::{Location, Position, Range, TextEdit};
 
@@ -225,9 +229,26 @@ pub trait Providers {
         Vec::new()
     }
 
+    /// [`Providers::definition`] plus an optional source range (API 1.28).
+    /// Called instead of `definition` once registered with
+    /// `register_plugin!(T, providers, definition_origin)`; by default it
+    /// returns `definition`'s targets and no origin, so the editor tokenizes
+    /// the word.
+    fn definition_origin(&mut self, doc: &Document, at: Position) -> DefinitionOrigin {
+        DefinitionOrigin { targets: self.definition(doc, at), origin: None }
+    }
+
     fn line_markers(&mut self, _doc: &Document) -> Vec<LineMarker> {
         Vec::new()
     }
+}
+
+/// Targets of Go to Declaration, and the source range the ⌘-hover underline
+/// and ⌘-click hit area use when `origin` is set (API 1.28).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DefinitionOrigin {
+    pub targets: Vec<Location>,
+    pub origin: Option<Range>,
 }
 
 /// Completion item carrying an opaque token resolved lazily on focus (API 1.21).

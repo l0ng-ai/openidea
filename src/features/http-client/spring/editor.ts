@@ -27,6 +27,7 @@ import { applyHostVariable } from "../hostVariable";
 import { requestUrlAt } from "../urlIntention";
 import { executeAction } from "@/platform/actions";
 import { writeClipboardText } from "@/platform/clipboard";
+import { editorPrefs } from "@/platform/editorSettings";
 import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -322,6 +323,13 @@ const urlsField = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
+/** Settings › Editor › Inlay Hints › URL paths, for a file of `language`. */
+function urlIconsOn(language: string): boolean {
+  const { inlay } = editorPrefs();
+  const shown = useProject.getState().settings?.editor?.inlayHints !== false;
+  return shown && inlay.urlPaths && !inlay.disabledLanguages.includes(language);
+}
+
 function computeUrls(state: EditorState, controllers: Controller[]): DecorationSet {
   const offsets = controllers.flatMap((c) => [...c.urls, ...c.endpoints.flatMap((e) => e.urls)]);
   return Decoration.set(
@@ -424,6 +432,7 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
       timer: ReturnType<typeof setTimeout> | undefined;
       unsubscribeEndpoints: () => void;
       unsubscribeProject: () => void;
+      urlIcons = urlIconsOn(ctx.language);
       constructor(readonly view: EditorView) {
         this.unsubscribeEndpoints = onEndpointsChanged(() => {
           const text = this.view.state.doc.toString();
@@ -432,7 +441,8 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
           if (this.view.state.field(marksField).length || mayHaveJaxrsOrMicronaut(root, path, text)) this.schedule(0);
         });
         this.unsubscribeProject = useProject.subscribe((state, previous) => {
-          if (state.project?.root !== previous.project?.root) this.schedule(0);
+          if (state.project?.root !== previous.project?.root || urlIconsOn(ctx.language) !== this.urlIcons)
+            this.schedule(0);
         });
         this.schedule(0);
       }
@@ -451,7 +461,8 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
           const apply = (jaxrs: Controller[]) => {
             if (this.destroyed || seq !== this.seq || this.view.state.doc !== doc) return;
             const found = computeMarks(this.view.state, spring, jaxrs);
-            const urls = computeUrls(this.view.state, [...spring, ...jaxrs]);
+            this.urlIcons = urlIconsOn(ctx.language);
+            const urls = this.urlIcons ? computeUrls(this.view.state, [...spring, ...jaxrs]) : Decoration.none;
             if (!RangeSet.eq([this.view.state.field(urlsField)], [urls]))
               this.view.dispatch({ effects: setUrls.of(urls) });
             const cur = this.view.state.field(marksField);

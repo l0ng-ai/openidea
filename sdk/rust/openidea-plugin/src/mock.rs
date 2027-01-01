@@ -169,7 +169,7 @@ struct State {
     capabilities: Vec<String>,
     root: Option<String>,
     other_projects: Vec<String>,
-    /// Lower-cased path or file name → language id, for `host::language_for_path`.
+    /// File name → language id, for `host::language_for_path`.
     language_for_path: BTreeMap<String, String>,
     symbols: BTreeMap<String, Vec<SymbolInfo>>,
     files: BTreeMap<String, String>,
@@ -1128,6 +1128,18 @@ impl MockHost {
         Some(provider.completion_list(&document, at, trigger))
     }
 
+    /// Asks a provider for definition at `at` in the mock editor's document, as the host
+    /// does: [`Providers::definition_origin`](crate::providers::Providers::definition_origin).
+    /// `None` without an editor.
+    pub fn definition_origin(
+        &self,
+        provider: &mut impl crate::providers::Providers,
+        at: crate::Position,
+    ) -> Option<crate::providers::DefinitionOrigin> {
+        let document = self.provider_document()?;
+        Some(provider.definition_origin(&document, at))
+    }
+
     /// Asks a provider for ghost text at `at` in the mock editor's document, as the host
     /// does: [`Providers::inline_completions`](crate::providers::Providers::inline_completions),
     /// keeping the first 8. `None` without an editor.
@@ -1422,21 +1434,15 @@ impl MockHost {
         self.state.borrow_mut().locale = Some(tag.into());
     }
 
-    /// Adds or replaces a language id returned by [`crate::host::language_for_path`]
-    /// for a path or file name (case-insensitive; only the file name matters, as on
-    /// the host), such as a plugin-contributed language; `None` removes the entry.
-    /// The mock knows common built-in names and extensions on its own.
+    /// The language id [`crate::host::language_for_path`] returns for files with this name;
+    /// `None` by default. Folders in `path` are ignored, as on the host.
     pub fn set_language_for_path(&self, path: &str, language: Option<&str>) {
-        let mut s = self.state.borrow_mut();
-        let key = path.rsplit(['/', '\\']).next().unwrap_or(path).to_ascii_lowercase();
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
+        let languages = &mut self.state.borrow_mut().language_for_path;
         match language {
-            Some(language) => {
-                s.language_for_path.insert(key, language.to_owned());
-            }
-            None => {
-                s.language_for_path.remove(&key);
-            }
-        }
+            Some(language) => languages.insert(name, language.to_owned()),
+            None => languages.remove(&name),
+        };
     }
 
     /// Input source returned by the mock desktop; `None` by default.
@@ -2547,157 +2553,8 @@ pub mod current {
     }
 
     pub fn language_for_path(path: &str) -> Option<String> {
-        if path.is_empty() || path.contains('\0') {
-            return None;
-        }
-        let file_name = path.rsplit(['/', '\\']).next().unwrap_or_default();
-        if file_name.is_empty() || file_name == "." || file_name == ".." {
-            return None;
-        }
-        with(|s| {
-            let lower_name = file_name.to_ascii_lowercase();
-            if let Some(language) = s.language_for_path.get(&lower_name) {
-                return Some(language.clone());
-            }
-            builtin_language_for_name(&lower_name).map(str::to_owned)
-        })
-    }
-
-    fn builtin_language_for_name(lower: &str) -> Option<&'static str> {
-        if lower.ends_with(".dockerignore") || lower.ends_with(".containerignore") {
-            return Some("ignore");
-        }
-        if lower.starts_with("dockerfile.") || lower.starts_with("containerfile.") {
-            return Some("dockerfile");
-        }
-        if lower.starts_with(".env.") {
-            return Some("dotenv");
-        }
-        match lower {
-            "cargo.lock" | "cargo.toml" | "pipfile" | "poetry.lock" | "uv.lock" | "pdm.lock" | "gopkg.lock" => {
-                Some("toml")
-            }
-            ".editorconfig" | ".gitconfig" | ".gitmodules" | ".npmrc" | ".yarnrc" | ".pypirc" | ".flake8"
-            | ".pylintrc" | "pylintrc" | "setup.cfg" | "tox.ini" | "pytest.ini" | "mypy.ini" | ".coveragerc"
-            | "php.ini" | ".hgrc" | "hgrc" | "credentials" => Some("ini"),
-            "dockerfile" | "containerfile" => Some("dockerfile"),
-            "makefile" | "gnumakefile" | "bsdmakefile" | "makefile.am" | "makefile.in" | "kbuild" => Some("makefile"),
-            "cmakelists.txt" => Some("cmake"),
-            "gemfile" | "rakefile" => Some("ruby"),
-            "jenkinsfile" => Some("groovy"),
-            ".envrc" | ".bashrc" | ".zshrc" | ".profile" => Some("shellscript"),
-            ".gitignore" | ".dockerignore" => Some("ignore"),
-            ".gitattributes" => Some("gitattributes"),
-            ".env" | ".flaskenv" => Some("dotenv"),
-            "package.json" => Some("json"),
-            "tsconfig.json" => Some("jsonc"),
-            _ => {
-                for (extension, language) in [
-                    ("d.ts", "typescript"),
-                    ("html.tmpl", "html"),
-                    ("html.erb", "erb"),
-                    ("blade.php", "blade"),
-                    ("html.twig", "twig"),
-                    ("html.j2", "jinja-html"),
-                    ("html.jinja", "jinja-html"),
-                    ("html.jinja2", "jinja-html"),
-                    ("html.gotmpl", "gohtml"),
-                    ("yaml.tmpl", "gotmpl"),
-                    ("yaml.j2", "jinja"),
-                    ("gotmpl", "gotmpl"),
-                    ("gohtml", "gohtml"),
-                    ("tmpl", "gotmpl"),
-                    ("env", "dotenv"),
-                    ("dockerfile", "dockerfile"),
-                    ("containerfile", "dockerfile"),
-                    ("yml", "yaml"),
-                    ("yaml", "yaml"),
-                    ("jsonc", "jsonc"),
-                    ("json", "json"),
-                    ("toml", "toml"),
-                    ("ini", "ini"),
-                    ("cfg", "ini"),
-                    ("conf", "ini"),
-                    ("service", "ini"),
-                    ("socket", "ini"),
-                    ("timer", "ini"),
-                    ("properties", "properties"),
-                    ("xml", "xml"),
-                    ("xsd", "xml"),
-                    ("plist", "xml"),
-                    ("svg", "xml"),
-                    ("html", "html"),
-                    ("htm", "html"),
-                    ("css", "css"),
-                    ("scss", "scss"),
-                    ("less", "less"),
-                    ("md", "markdown"),
-                    ("markdown", "markdown"),
-                    ("mdx", "mdx"),
-                    ("rs", "rust"),
-                    ("ts", "typescript"),
-                    ("tsx", "typescriptreact"),
-                    ("js", "javascript"),
-                    ("mjs", "javascript"),
-                    ("cjs", "javascript"),
-                    ("jsx", "javascriptreact"),
-                    ("py", "python"),
-                    ("pyi", "python"),
-                    ("java", "java"),
-                    ("kt", "kotlin"),
-                    ("kts", "kotlin"),
-                    ("go", "go"),
-                    ("cs", "csharp"),
-                    ("cpp", "cpp"),
-                    ("cc", "cpp"),
-                    ("cxx", "cpp"),
-                    ("hpp", "cpp"),
-                    ("hh", "cpp"),
-                    ("hxx", "cpp"),
-                    ("cu", "cpp"),
-                    ("cuh", "cpp"),
-                    ("c", "c"),
-                    ("h", "c"),
-                    ("rb", "ruby"),
-                    ("php", "php"),
-                    ("swift", "swift"),
-                    ("dart", "dart"),
-                    ("lua", "lua"),
-                    ("zig", "zig"),
-                    ("sh", "shellscript"),
-                    ("bash", "shellscript"),
-                    ("zsh", "shellscript"),
-                    ("ps1", "powershell"),
-                    ("bat", "bat"),
-                    ("cmd", "bat"),
-                    ("sql", "sql"),
-                    ("proto", "proto"),
-                    ("graphql", "graphql"),
-                    ("gql", "graphql"),
-                    ("tf", "terraform"),
-                    ("tfvars", "terraform-vars"),
-                    ("hcl", "hcl"),
-                    ("nix", "nix"),
-                    ("mk", "makefile"),
-                    ("diff", "diff"),
-                    ("patch", "diff"),
-                    ("log", "log"),
-                    ("feature", "gherkin"),
-                    ("prisma", "prisma"),
-                    ("vue", "vue"),
-                    ("svelte", "svelte"),
-                    ("astro", "astro"),
-                ] {
-                    if lower.len() > extension.len() + 1
-                        && lower.ends_with(extension)
-                        && lower.as_bytes()[lower.len() - extension.len() - 1] == b'.'
-                    {
-                        return Some(language);
-                    }
-                }
-                None
-            }
-        }
+        let name = path.rsplit(['/', '\\']).next()?;
+        with(|s| s.language_for_path.get(name).cloned())
     }
 
     pub fn editor_document(_: &EditorRes) -> Result<Document, Error> {
