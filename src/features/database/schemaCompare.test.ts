@@ -88,6 +88,67 @@ describe("Compare Structure", () => {
     expect(some).toBe("drop table public.legacy;\nalter table public.users add column age int default 0;\n");
   });
 
+  it("pairs key indexes by kind and columns, ignoring server-given constraint names", () => {
+    const snapshot = (pk: string, uk: string): TableSnapshot => ({
+      name: "orders",
+      kind: "table",
+      columns: [col("id", "int", { nullable: false, primaryKey: true }), col("code", "varchar(10)")],
+      indexes: [
+        { name: pk, unique: true, columns: ["id"], key: "primary" },
+        { name: uk, unique: true, columns: ["code"], key: "unique" },
+      ],
+      foreignKeys: [],
+    });
+    const diffs = diffSchemas(
+      [snapshot("orders_pkey", "orders_code_key")],
+      [snapshot("PK__orders__A", "UQ__orders__B")],
+    );
+    expect(diffs[0]!.indexes.map((i) => `${i.name}:${i.state}`)).toEqual(["orders_pkey:same", "orders_code_key:same"]);
+    expect(migrationSql("sqlServer", "dbo", diffs, differenceKeys(diffs))).toBe("");
+  });
+
+  it("adds a primary key as a key rather than an index", () => {
+    const source = [
+      users(
+        [col("id", "int", { nullable: false, primaryKey: true }), col("note", "text")],
+        [{ name: "users_pkey", unique: true, columns: ["id"], key: "primary" }],
+      ),
+    ];
+    const target = [users([col("note", "text")])];
+    const diffs = diffSchemas(source, target);
+    expect(migrationSql("postgres", "public", diffs, differenceKeys(diffs))).toBe(
+      [
+        "alter table public.users add column id int not null;",
+        "alter table public.users add constraint users_pkey primary key (id);",
+        "",
+      ].join("\n"),
+    );
+    expect(migrationSql("mysql", "app", diffs, differenceKeys(diffs))).toBe(
+      ["alter table app.users add column id int not null;", "alter table app.users add primary key (id);", ""].join(
+        "\n",
+      ),
+    );
+  });
+
+  it("adds and drops unique keys as constraints", () => {
+    const withKey = users(
+      [col("email", "text")],
+      [{ name: "users_email_key", unique: true, columns: ["email"], key: "unique" }],
+    );
+    const withoutKey = users([col("email", "text")]);
+    const added = diffSchemas([withKey], [withoutKey]);
+    expect(migrationSql("postgres", "public", added, differenceKeys(added))).toBe(
+      "alter table public.users add constraint users_email_key unique (email);\n",
+    );
+    const removed = diffSchemas([withoutKey], [withKey]);
+    expect(migrationSql("postgres", "public", removed, differenceKeys(removed))).toBe(
+      "alter table public.users drop constraint users_email_key;\n",
+    );
+    expect(migrationSql("mysql", "app", removed, differenceKeys(removed))).toBe(
+      "alter table app.users drop index users_email_key;\n",
+    );
+  });
+
   it("compares defaults with string literals kept exact", () => {
     const status = (d: string) => [users([col("status", "varchar(10)", { default: d })])];
     const changes = (a: string, b: string) => diffSchemas(status(a), status(b))[0]!.columns[0]!.changes;

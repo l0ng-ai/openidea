@@ -9,6 +9,7 @@ import type {
   DbDriver,
   DbForeignKey,
   DbIndexInfo,
+  DbKeyKind,
   DbPersistence,
   DbReferentialAction,
   DbTableDetails,
@@ -607,6 +608,36 @@ export function createIndexSql(
 /** `drop index` of `table`'s index `name`. */
 export function dropIndexSql(driver: DbDriver, schema: string, table: string, name: string): string {
   return dropSql(driver, { kind: "index", schema, name, table }, { ifExists: false, cascade: false });
+}
+
+/** `alter table … add` of a key-enforcing index (Compare Structure's migration). */
+export function addKeySql(
+  driver: DbDriver,
+  schema: string,
+  table: string,
+  key: DbKeyKind,
+  name: string,
+  columns: readonly string[],
+): string {
+  const q = qualifiedName(driver, schema, table);
+  if (key === "primary" && driver === "mysql")
+    return `alter table ${q} add primary key (${columnList(driver, columns)});`;
+  const constraint = ident(driver, name || keyName(driver, table, key === "primary" ? "pk" : "uk"));
+  return key === "primary"
+    ? `alter table ${q} add constraint ${constraint} primary key (${columnList(driver, columns)});`
+    : `alter table ${q} add constraint ${constraint} unique (${columnList(driver, columns)});`;
+}
+
+/** `alter table … drop` of the constraint behind a key-enforcing index (`name` is its constraint's). */
+export function dropKeySql(driver: DbDriver, schema: string, table: string, key: DbKeyKind, name: string): string {
+  const q = qualifiedName(driver, schema, table);
+  if (key === "primary")
+    return dropsKeyByName(driver)
+      ? `alter table ${q} drop constraint ${ident(driver, name)};`
+      : `alter table ${q} drop primary key;`;
+  return driver === "mysql"
+    ? `alter table ${q} drop index ${ident(driver, name)};`
+    : `alter table ${q} drop constraint ${ident(driver, name)};`;
 }
 
 function primaryKeyChanged(columns: readonly ColumnDraft[]): boolean {
