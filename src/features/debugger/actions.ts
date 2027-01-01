@@ -1,6 +1,6 @@
 /** Debugger actions (ids match `keymaps/intellij-macos.ts`). */
 import { closeHoverTooltips } from "@codemirror/view";
-import { executeAction, getAction, registerActions, type Action } from "@/platform/actions";
+import { executeAction, executeActionOrThrow, getAction, registerActions, type Action } from "@/platform/actions";
 import {
   call,
   commands,
@@ -164,6 +164,13 @@ function withExtra(launch: LaunchConfig, more: Record<string, unknown> | undefin
   if (!more) return launch;
   const extra = launch.extraJson ? (JSON.parse(launch.extraJson) as Record<string, unknown>) : {};
   return { ...launch, extraJson: JSON.stringify({ ...extra, ...more }) };
+}
+
+/** The host supplies a build plan only for the launch-built debugger kind. */
+async function buildPluginDebugTarget(config: RunConfig, show?: boolean) {
+  if (!config.params?.["plugin.launchBuilt"]) return;
+  await maybeEditorService()?.saveAll();
+  await executeActionOrThrow("run.pluginBuildBeforeDebug", { config, show });
 }
 
 function withPluginRun(launch: LaunchConfig, config: RunConfig, program: string): LaunchConfig {
@@ -532,6 +539,7 @@ async function startConfig(arg: unknown) {
   const sessionOrigin = origin ?? config;
   if (pluginConfig) {
     config = await call(commands.pluginPrepareDebugRun(pluginConfig));
+    await buildPluginDebugTarget(config, show);
   }
   const dotnet = config.kind === "dotnet" && config.debugAdapter === "netcoredbg";
   const prepared = dotnet ? await call(commands.runDotnetResolve(config, true)) : config;
@@ -664,6 +672,7 @@ export function registerDebugActions(): () => void {
       run: async ({ arg }) => {
         const a = arg as { config: RunConfig; onExit: (code: number | null, stopped: boolean) => void };
         const config = await call(commands.pluginPrepareDebugRun(a.config));
+        await buildPluginDebugTarget(config);
         const root = useProject.getState().project?.root;
         if (!root) throw new Error("No project");
         const templates = config.debugAdapter === "debugpy" ? await templateBreakpoints() : undefined;

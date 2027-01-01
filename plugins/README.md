@@ -4853,6 +4853,31 @@ register_plugin!(Functions, launch_configurations);
 A component exporting both uses `launch-configurations`. Plugins that call
 `run.start(config, args, true)` on such a configuration get the same Debug.
 
+For a native executable produced by a separate compiler, use
+`Debugger::LaunchBuilt`:
+
+```rust
+debugger: Some(Debugger::LaunchBuilt {
+    build: DebugBuildCommand {
+        program: "c3c".into(),
+        args: vec!["build".into(), "app".into()],
+    },
+    program: "build/app".into(),
+    args: vec![],
+}),
+```
+
+Run still starts the configuration's own command (for example, `c3c run app`).
+Debug first runs the build command in the Run window, using the plugin's
+approved `process:` grant, and only launches the executable under CodeLLDB
+if the build succeeds. The executable path is relative to the project root
+(not the configuration's working directory), including any platform-specific
+suffix or custom output name. Paths escaping the root, including through
+symlinks created by the build, are rejected. The project must be trusted.
+The SDK encodes this as `debugger.other` with kind `launch-built` and data
+`{"build":{"program":"c3c","args":["build","app"]},"program":"build/app","args":[],"debugger":"native"}`;
+an older host ignores the unknown extension kind.
+
 #### Output transport: pipes or PTY (API 1.18)
 
 Plugins targeting API 1.18+ can request either piped console output (`Pipes`, the

@@ -143,6 +143,8 @@ pub struct PluginRunDetection {
 pub const DEBUG_LANGUAGE: &str = "debugLanguage";
 pub const DEBUG_ATTACH: &str = "debugAttach";
 pub const DEBUG_ATTACH_CONTAINS: &str = "debugAttachContains";
+pub const DEBUG_BUILD: &str = "plugin.launchBuilt";
+pub const DEBUG_BUILD_SUFFIX: &str = ":launch-built-build";
 
 pub(super) fn config_id(plugin: &str, detector: &str) -> String {
     format!("{EXTERNAL_PREFIX}{plugin}:{detector}")
@@ -233,6 +235,12 @@ impl ExternalDetection for PluginRunDetection {
                         config.extras.params.insert(DEBUG_ATTACH.into(), kind.clone());
                         if let Some(text) = command_contains {
                             config.extras.params.insert(DEBUG_ATTACH_CONTAINS.into(), text.clone());
+                        }
+                    }
+                    Some(ide_plugin::PluginDebugger::LaunchBuilt { build, .. }) => {
+                        if program_pinned(&self.pins, &self.project_pins, plugin, &build.program, project) {
+                            config.debug_adapter = Some("codelldb".into());
+                            config.extras.params.insert(DEBUG_BUILD.into(), "true".into());
                         }
                     }
                     None => {}
