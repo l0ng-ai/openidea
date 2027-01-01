@@ -1747,10 +1747,7 @@ impl PluginHost {
             return Err(IdeError::invalid(format!("plugin {id:?} does not declare {cap}")));
         }
         let api = api::PluginApi { pkg: plugin.pkg.clone(), shared: self.shared.clone() };
-        let value = api
-            .setting_value(setting)
-            .ok_or_else(|| IdeError::invalid(format!("setting {setting:?} holds no value")))?;
-        let current = api::setting_hosts(&value).map_err(IdeError::invalid)?;
+        let current = api.current_setting_hosts(setting).map_err(IdeError::invalid)?;
         if !current.contains(expected) {
             let hosts = current.iter().cloned().collect::<Vec<_>>().join(" ");
             return Err(IdeError::invalid(format!(
@@ -1786,8 +1783,9 @@ impl PluginHost {
         self.info_of(id)
     }
 
-    /// The host a `net:setting:<key>` grant derives from `value` (a bare host
-    /// or a URL), for the approval dialog; an error refuses the value.
+    /// The hosts a `net:setting:<key>` grant derives from `value` (a string
+    /// setting's text, or a JSON array), for the approval dialog; an error
+    /// refuses the value.
     pub fn net_setting_host(&self, id: &str, setting: &str, value: &str) -> IdeResult<String> {
         let plugin = self.get(id)?;
         let cap = Capability::NetSetting { http: false, key: setting.to_owned() };
@@ -1796,7 +1794,17 @@ impl PluginHost {
         {
             return Err(IdeError::invalid(format!("plugin {id:?} does not declare a setting grant for {setting:?}")));
         }
-        let hosts = api::setting_hosts(value).map_err(IdeError::invalid)?;
+        let api = api::PluginApi { pkg: plugin.pkg.clone(), shared: self.shared.clone() };
+        let hosts = match api.setting_schema(setting) {
+            Some(schema) if schema.kind == "array" => {
+                let parsed: serde_json::Value =
+                    serde_json::from_str(value).map_err(|_| IdeError::invalid("setting is not an array"))?;
+                api::hosts_from_setting(&schema, &parsed).map_err(IdeError::invalid)?
+            }
+            Some(schema) => api::hosts_from_setting(&schema, &serde_json::Value::String(value.to_owned()))
+                .map_err(IdeError::invalid)?,
+            None => api::setting_hosts(value).map_err(IdeError::invalid)?,
+        };
         if hosts.is_empty() {
             return Err(IdeError::invalid("setting holds no host"));
         }
@@ -1814,7 +1822,7 @@ impl PluginHost {
         let mut keep = std::collections::BTreeSet::new();
         if let Some(host) = target {
             let api = api::PluginApi { pkg: plugin.pkg.clone(), shared: self.shared.clone() };
-            keep = api.setting_value(setting).and_then(|v| api::setting_hosts(&v).ok()).unwrap_or_default();
+            keep = api.current_setting_hosts(setting).unwrap_or_default();
             keep.remove(host);
         }
         {
@@ -4955,9 +4963,10 @@ fn agent_jar_grant(manifest: &Manifest, dir: &Path) -> Option<BinaryGrant> {
     Some(BinaryGrant { path, hash, info: None })
 }
 
-/// `net:setting:<key>` and `fs.read:setting:<key>` grants name a `string`
-/// setting of the plugin's own settings schema; checked like the other manifest
-/// checks, at install and start (#3809, #13621).
+/// `net:setting:<key>` grants name a `string` or `array` setting of the
+/// plugin's own settings schema; `fs.read:setting:<key>` still names a
+/// `string`. Checked like the other manifest checks, at install and start
+/// (#3809, #13621, #15245).
 fn check_setting_grants(pkg: &Package) -> Result<(), String> {
     let derived: Vec<&Capability> = pkg
         .manifest
@@ -4968,26 +4977,37 @@ fn check_setting_grants(pkg: &Package) -> Result<(), String> {
     if derived.is_empty() {
         return Ok(());
     }
-    let mut strings = BTreeSet::new();
+    let mut schemas = std::collections::BTreeMap::new();
     for decl in pkg.manifest.declarations(ui_points::SETTINGS) {
         let decl = ui_points::settings(pkg, decl)?;
-        for property in decl.json.get("properties").and_then(|p| p.as_array()).into_iter().flatten() {
-            if property.get("type").and_then(|t| t.as_str()) == Some("string")
-                && let Some(key) = property.get("key").and_then(|k| k.as_str())
-            {
-                strings.insert(key.to_owned());
-            }
+        let properties: Vec<ui_points::SettingSchema> =
+            serde_json::from_value(decl.json.get("properties").cloned().unwrap_or_else(|| serde_json::json!([])))
+                .map_err(|e| e.to_string())?;
+        for property in properties {
+            schemas.insert(property.key.clone(), property);
         }
     }
     for cap in derived {
-        let key = match cap {
-            Capability::NetSetting { http: _, key } | Capability::FsReadSetting(key) => key,
-            _ => continue,
-        };
-        if !strings.contains(key.as_str()) {
-            return Err(format!(
-                "capability `{cap}` needs a `string` setting {key:?} in the plugin's own settings schema"
-            ));
+        match cap {
+            Capability::FsReadSetting(key) => {
+                if schemas.get(key).is_none_or(|schema| schema.kind != "string") {
+                    return Err(format!(
+                        "capability `{cap}` needs a `string` setting {key:?} in the plugin's own settings schema"
+                    ));
+                }
+            }
+            Capability::NetSetting { key, .. } => {
+                let Some(schema) = schemas.get(key) else {
+                    return Err(format!(
+                        "capability `{cap}` needs a `string` or `array` setting {key:?} in the plugin's own settings schema"
+                    ));
+                };
+                if schema.kind == "array" {
+                    pkg.manifest.needs_api(&format!("`{cap}` of an array setting"), ui_points::SETTING_FORMAT_API)?;
+                }
+                api::net_setting_source(schema).map_err(|e| format!("capability `{cap}` {e}"))?;
+            }
+            _ => {}
         }
     }
     Ok(())

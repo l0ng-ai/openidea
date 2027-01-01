@@ -43,6 +43,8 @@ description: "engines.openidea、插件 API 从 1.0 到 1.28 的各个版本，�
 
 尚未发布的 1.28.0 还新增需要 `events.input` 的 `ui.read-key`（`host::read_key`），等待焦点编辑器中的下一次按键，等待期间在状态栏显示提示，并返回其 DOM `KeyboardEvent.key`。
 
+在 1.28.0 中，`net:setting:<key>` 也可以指定 `array` 设置：字符串列表的每一项，或表格中标了 `"format": "uri"` 的列，各填一个主机。
+
 `net.fetch-with-options`、`net.fetch-stream-with-options` 和 `net.start-with-options`（`host::fetch_with_options` 等）接受 `HttpOptions::default().follow_redirects(false)`：此时原样返回 `3xx` 响应，不会访问重定向目标。
 
 `fs.source-version-of` 和 `fs.begin-write` 支持[流式替换和另存为](/zh/plugins/guides/file-actions)，无需将整个文件传给插件。

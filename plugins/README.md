@@ -496,8 +496,8 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `net:<host>`             | medium | `host::fetch` over HTTPS (also loopback HTTP); `*.example.com` matches subdomains                                                                                                                                                      |
 | `net:ask`                | medium | Ask the user at the first request to an HTTPS (or loopback) host that is not declared; one answer per host, revocable; API 1.5                                                                                                         |
 | `net.http:<host>`        | medium | Unencrypted HTTP to that host; API 1.4, same wildcard rules as `net:`                                                                                                                                                                  |
-| `net:setting:<key>`      | medium | API 1.18: the host of the plugin's `string` setting `<key>` over HTTPS (also loopback HTTP), approved when the user applies the value in Settings; bare host or URL                                                                    |
-| `net.http:setting:<key>` | medium | API 1.18: the same setting's host over unencrypted HTTP, approved the same way                                                                                                                                                         |
+| `net:setting:<key>`      | medium | API 1.18: the hosts of the plugin's `string` setting `<key>` (API 1.28: or `array`) over HTTPS (also loopback HTTP), approved when the user applies the value in Settings                                                              |
+| `net.http:setting:<key>` | medium | API 1.18: the same setting's hosts over unencrypted HTTP, approved the same way                                                                                                                                                        |
 | `ipc:<path>`             | high   | Local Unix sockets or Windows named pipes on the project machine; API 1.4                                                                                                                                                              |
 | `secrets`                | medium | `{{secret:<name>}}` in request headers, `host::secret_is_set`, `secret_set`, `secret_delete`                                                                                                                                           |
 | `clipboard`              | medium | `host::copy_to_clipboard` and the clipboard API in the plugin's web views                                                                                                                                                              |
@@ -3425,23 +3425,27 @@ so the plugin should tell the user to run the action once interactively. Plain H
 to other hosts never goes through this flow: declare `net.http:<host>`. A
 manifest using `net:ask` declares `engines.openidea = "^1.5"`.
 
-A setting-derived grant, `net:setting:<key>` (API 1.18), names a `string` setting of
-the plugin's own schema instead of a host; `net.http:setting:<key>` is the same
-over plain HTTP. The key is checked at install like the other manifest checks, and
-the manifest declares `engines.openidea = "^1.18"`. When the user applies the
-setting's value in Settings, separate bare hosts or HTTP(S) URLs with whitespace
-(spaces or newlines). An invalid item rejects the whole value. Each transport's
-dialog lists the distinct pending hosts and states plainly that a `net.http:` connection
-is unencrypted. **Deny is the default**: only an explicit approval materializes the
-host, which then behaves exactly like a `net:<host>` (or `net.http:<host>`) grant —
-all ports, no subdomains, `*` refused, redirects unchanged. A value that reaches the
-plugin any other way (a hand-edited settings file, a project settings file, a value
-written by the plugin itself) is not approved: the plugin's permissions show the host
-as pending with an **Approve** action. Reordering addresses or editing paths retains approvals.
-Removing a host drops its approval; adding it back requires new consent. The approved hosts are
-listed next to the `net:ask` ones and revocable. Unattended calls to a pending or
-revoked host return `denied` without a dialog, like `net:ask`; on remote hosts the
-approval is kept for the session only.
+A setting-derived grant, `net:setting:<key>` (API 1.18), names a `string` or
+`array` setting of the plugin's own schema instead of a host; `net.http:setting:<key>`
+is the same over plain HTTP. The key is checked at install like the other manifest
+checks, and the manifest declares `engines.openidea = "^1.18"`, or `"^1.28"` for an `array`. A `string` setting
+lists bare hosts or HTTP(S) URLs separated by whitespace (spaces or newlines). A
+string array parses each item as one host. An object table takes hosts only from
+columns whose schema is `"format": "uri"`; username, password and other columns
+are never hosts. An array table with no such column fails the install check. An
+invalid item rejects the whole value. Each transport's dialog lists the distinct
+pending hosts and states plainly that a `net.http:` connection is unencrypted.
+**Deny is the default**: only an explicit approval materializes the host, which
+then behaves exactly like a `net:<host>` (or `net.http:<host>`) grant — all ports,
+no subdomains, `*` refused, redirects unchanged. A value that reaches the plugin
+any other way (a hand-edited settings file, a project settings file, a value
+written by the plugin itself) is not approved: the plugin's permissions show the
+host as pending with an **Approve** action. Reordering addresses or rows, editing
+paths, or changing a non-URI column retains approvals. Removing a host drops its
+approval; adding it back requires new consent. The approved hosts are listed next
+to the `net:ask` ones and revocable. Unattended calls to a pending or revoked host
+return `denied` without a dialog, like `net:ask`; on remote hosts the approval is
+kept for the session only.
 
 A host answer covers all ports of that host, like `net:<host>`, and never
 covers subdomains or wildcard patterns. IDNs are shown in ASCII (punycode);
@@ -5261,9 +5265,11 @@ For a model-profile table, use:
 
 Table cells support scalar types, including enums. Rows edit inline; new rows
 use each column's default. Nested collections are unsupported. Arrays default
-to `[]` and contain at most 1,000 entries. A plugin can declare at most 32 pages,
-200 settings across pages, and 32 actions per page. Field and table-column order
-follows the schema; duplicate property keys are rejected, including table columns.
+to `[]` and contain at most 1,000 entries. A string column may set
+`"format": "uri"` (API 1.28) so a `net:setting:` grant can take hosts from that column.
+A plugin can declare at most 32 pages, 200 settings across pages, and 32
+actions per page. Field and table-column order follows the schema; duplicate
+property keys are rejected, including table columns.
 
 Edits use the normal Apply/OK/Cancel flow. Reset discards only the current page’s
 edits, including when several pages edit one plugin. Invalid collection edits
