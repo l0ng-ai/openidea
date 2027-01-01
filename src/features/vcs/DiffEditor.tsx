@@ -2568,7 +2568,8 @@ function TwoPaneDiff({
       const offset = originalRow ? (oldLine === undefined ? null : aDoc.line(oldLine + 1).from) : pos;
       const chunkSide = split ? main : originalRow ? "a" : "b";
       const chunks = getChunks(hit.view.state)?.chunks ?? [];
-      const chunkIndex = offset === null ? -1 : chunkAt(chunks, chunkSide, offset, (chunkSide === "a" ? aDoc : bDoc).length);
+      const chunkIndex =
+        offset === null ? -1 : chunkAt(chunks, chunkSide, offset, (chunkSide === "a" ? aDoc : bDoc).length);
       const chunk = chunks[chunkIndex];
       const hunk = chunk ? chunkLines(chunk, aDoc, bDoc) : null;
       return analyzeDiffItems(
