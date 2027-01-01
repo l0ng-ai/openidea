@@ -461,7 +461,7 @@ export function applyLspCompletion(
   const insertText = reference ?? completionInsertText(item, req.languageId, state.doc, start, end);
   let insertedParens: ReturnType<typeof callParens> = null;
   let bareCall: number | null = null;
-  if (item.isSnippet && reference === undefined) {
+  if (insertsSnippet(item) && reference === undefined) {
     if (req.fstring) {
       // The conversion edits and the snippet must be one transaction (one undo step); like snippets
       // at several carets, insert its plain text at the first stop.
@@ -515,7 +515,7 @@ export function applyLspCompletion(
         ? callParens(item, req.languageId, state.doc.lineAt(start), start, end)
         : null;
     insertedParens = parens;
-    let insert = insertText + (parens ? "()" : "");
+    let insert = insertText + (parens ? parensSuffix(item.kind, insertText) : "");
     let mergedClose = false;
     const closeChanges = [...fstringChanges];
     if (fstringCloseAt !== null) {
@@ -542,7 +542,9 @@ export function applyLspCompletion(
     reference === undefined && item.isSnippet && CALLABLE.has(item.kind ?? "") && /\(\$\{?\d/.test(item.insertText);
   // Unless the item's command asks for it itself (other commands, like jdtls's
   // `java.completion.onDidSelect`, are bookkeeping).
-  if ((insertedParens === "inside" || callSnippet) && !hintsCommand) setTimeout(() => triggerSignatureHelp(view), 0);
+  // A completed control keyword gets `()` too, but has no parameters to show.
+  if (((insertedParens === "inside" && item.kind !== "keyword") || callSnippet) && !hintsCommand)
+    setTimeout(() => triggerSignatureHelp(view), 0);
   else if (bareCall !== null) void parameterInfoOrLeave(view, bareCall);
   if (reference === undefined || !hintsCommand) runCommand(view, item);
 }
@@ -599,11 +601,11 @@ function applyAtCarets(
     const reference = javaReferenceName(item, languageId, state, site.from);
     if (reference !== undefined) return { text: reference, caret: reference.length };
     const insertText = completionInsertText(item, languageId, state.doc, site.from, site.to);
-    if (item.isSnippet) return lspSnippetToPlainWithCaret(insertText, snippetVariables(path));
+    if (insertsSnippet(item)) return lspSnippetToPlainWithCaret(insertText, snippetVariables(path));
     const parens = editorPrefs().completion.insertParentheses
       ? callParens(item, languageId, state.doc.lineAt(site.from), site.from, site.to)
       : null;
-    const text = insertText + (parens ? "()" : "");
+    const text = insertText + (parens ? parensSuffix(item.kind, insertText) : "");
     return { text, caret: text.length - (parens === "inside" ? 1 : 0) };
   };
   const texts = sites.map(textAt);
@@ -677,6 +679,53 @@ function detailParams(detail: string, named: boolean): string | null {
   return close >= 0 && /^\s*=>/.test(text.slice(close + 1)) ? text.slice(open + 1, close) : null;
 }
 
+/** Control-flow keywords whose condition a language writes in parentheses. */
+const KEYWORD_PARENS = new Set(["if", "while", "for", "foreach", "switch", "catch"]);
+
+/** Java servers mark every item as a snippet, also one that is only a keyword. */
+const insertsSnippet = (item: Pick<CompletionItem, "kind" | "insertText" | "isSnippet">) =>
+  item.isSnippet && !(item.kind === "keyword" && KEYWORD_PARENS.has(item.insertText.trim()));
+
+/**
+ * Languages whose `if` / `while` / `for` / `switch` / `catch` take their condition in
+ * parentheses. Go, Rust, Swift and Python write them without, so a completed keyword gets none.
+ */
+const KEYWORD_PARENS_LANGUAGES = new Set([
+  "c",
+  "cpp",
+  "csharp",
+  "dart",
+  "groovy",
+  "java",
+  "javascript",
+  "javascriptreact",
+  "kotlin",
+  "objective-c",
+  "objective-cpp",
+  "php",
+  "scala",
+  "typescript",
+  "typescriptreact",
+]);
+
+/** What follows a completed keyword or callable: ` ()` for a keyword, `()` for a call. */
+function parensSuffix(kind: string | null | undefined, insertText: string): string {
+  return kind === "keyword" && !/\s$/.test(insertText) ? " ()" : "()";
+}
+
+/** `()` after a completed control-flow keyword where the language writes its condition in parentheses. */
+function keywordParens(
+  item: Pick<CompletionItem, "insertText">,
+  language: string | undefined,
+  line: { from: number; text: string },
+  end: number,
+): "inside" | null {
+  if (!language || !KEYWORD_PARENS_LANGUAGES.has(language)) return null;
+  if (!KEYWORD_PARENS.has(item.insertText.trim())) return null;
+  // `while| (ready)`: the condition is there already.
+  return /^(?:\s*\(|[\p{L}\p{N}_$'"`])/u.test(line.text.slice(end - line.from)) ? null : "inside";
+}
+
 /** Languages that write a call as `f x`, or `\f{x}` in LaTeX. The .NET methods F# and PowerShell call take parentheses. */
 const CALLS_WITHOUT_PARENS = new Set([
   "clojure",
@@ -697,8 +746,9 @@ const CALLS_WITHOUT_PARENS = new Set([
  * method name inserted as plain text (snippets bring their own), with the
  * caret `inside` unless the signature shows no parameters. A variable or
  * property counts when its detail shows a function type: TypeScript lists an
- * imported function as a variable. Null when the name is followed by `(` or an
- * identifier, or names an import.
+ * imported function as a variable. A control-flow keyword (`if`, `while`, `for`,
+ * `foreach`, `switch`, `catch`) gets ` ()` in a language that puts the condition in
+ * parentheses. Null when the name is followed by `(` or an identifier, or names an import.
  */
 export function callParens(
   item: Pick<CompletionItem, "kind" | "insertText" | "isSnippet" | "labelDetail" | "detail">,
@@ -707,6 +757,7 @@ export function callParens(
   start: number,
   end: number,
 ): "inside" | "after" | null {
+  if (item.kind === "keyword") return keywordParens(item, language, line, end);
   if (item.kind !== "method" && CALLS_WITHOUT_PARENS.has(language ?? "")) return null;
   // An empty text is inserted by the item's server command (kotlin-lsp), parentheses included.
   if (item.isSnippet || !item.kind || !item.insertText || /[(<[{]/.test(item.insertText)) return null;
@@ -1876,6 +1927,11 @@ const lookupKeys = Prec.highest(
         e.key === "(" &&
         (view.state.sliceDoc(head - 1, head) === "(" || view.state.sliceDoc(head - 2, head) === "()")
       ) {
+        e.preventDefault();
+        return true;
+      }
+      // `if ()` has the space already.
+      if (e.key === " " && view.state.sliceDoc(head - 2, head + 1) === " ()") {
         e.preventDefault();
         return true;
       }
