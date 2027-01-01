@@ -207,7 +207,7 @@ fn main() {
     }
     if let Some(project) = ide_mcp::stdio_request(&raw_args) {
         let base = server_home();
-        std::process::exit(ide_mcp::stdio::run(&ide_mcp::discovery_path(&base.join("data")), project));
+        std::process::exit(ide_mcp::stdio::run(&ide_mcp::discovery_path(&base.join("data")), project, None));
     }
     let args: Vec<String> = raw_args.into_iter().skip(1).collect();
     if args.iter().any(|a| a == "--version") {

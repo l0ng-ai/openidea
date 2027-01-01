@@ -1597,6 +1597,14 @@ pub async fn vcs_stage(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeRes
     blocking(move || per_backend(&project, &paths, None, |r, paths| r.stage(paths))).await
 }
 
+/// Adds paths `.gitignore` hides: an explicit Add names them, so git's refusal is not the answer.
+#[command(trust = trusted)]
+pub async fn vcs_stage_forced(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || per_repo(&project, &paths, None, Repo::stage_forced)).await
+}
+
 #[command(trust = trusted)]
 pub async fn vcs_stage_without_content(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<()> {
     let project = host.project(window)?;
@@ -4269,6 +4277,7 @@ ide_command::domain!(
     vcs_shelve,
     vcs_shelves,
     vcs_stage,
+    vcs_stage_forced,
     vcs_stage_without_content,
     vcs_stage_formatted_text,
     vcs_staged_text,

@@ -81,6 +81,72 @@ async fn a_file_body_is_sent_byte_for_byte() {
     }
 }
 
+#[tokio::test]
+async fn a_template_file_is_sent_with_its_variables_substituted() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.json"), "{\"id\": \"{{id}}\",\r\n \"name\": \"{{ name }} é {x}\"}\n").unwrap();
+    std::fs::create_dir(dir.path().join("7")).unwrap();
+    std::fs::copy(dir.path().join("a.json"), dir.path().join("7/a.json")).unwrap();
+    let sent = "{\"id\": \"7\",\r\n \"name\": \"n7 é {x}\"}\n";
+    for (body, expected) in [
+        ("<@ ./a.json", sent.to_owned()),
+        ("  <@ ./{{id}}/a.json", sent.to_owned()),
+        ("[\n<@ ./a.json\n]", format!("[\n{sent}\n]")),
+        ("<@./a.json", "<@./a.json".to_owned()),
+    ] {
+        let (_, seen) =
+            run(dir.path(), &format!("@id = 7\n@name = n{{{{id}}}}\nPOST {{{{url}}}}/\n\n{body}\n"), vec![OK]).await;
+        assert_eq!(String::from_utf8_lossy(&seen[0].1), expected, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_multipart_part_can_be_a_template_file() {
+    let (dir, _) = multipart_dir();
+    std::fs::write(dir.path().join("a.log"), "hi {{name}}\n").unwrap();
+    let text = format!("@name = Ada\n{}", MULTIPART.replace("< ./a.log", "<@ ./a.log"));
+    let (_, seen) = run(dir.path(), &text, vec![OK]).await;
+    assert!(contains(&seen[0].1, b"filename=\"a.log\"\r\n\r\nhi Ada\n\r\n--xyz"));
+    assert!(contains(&seen[0].1, &png()));
+}
+
+#[test]
+fn a_template_file_reports_unknown_variables_and_binary_content() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.json"), "{\"id\": \"{{nope}}\"}").unwrap();
+    std::fs::write(dir.path().join("a.png"), png()).unwrap();
+    std::fs::write(dir.path().join("nul.txt"), "a\0b").unwrap();
+    let prepare = |body: &str| {
+        let text = format!("POST http://h/\n\n{body}\n");
+        ide_http::prepare(&RunInput::new(&text, 0, None, Some(dir.path()), None), &Default::default())
+            .map_err(|e| e.message)
+    };
+    let unresolved = prepare("<@ ./a.json").unwrap_err();
+    assert!(unresolved.contains("unresolved variable(s): nope"), "{unresolved}");
+    assert!(prepare("< ./a.json").is_ok());
+    for file in ["a.png", "nul.txt"] {
+        let binary = prepare(&format!("<@ ./{file}")).unwrap_err();
+        assert!(binary.contains("is not UTF-8 text"), "{binary}");
+        assert!(prepare(&format!("< ./{file}")).is_ok());
+    }
+    assert!(prepare("<@ ./missing.json").is_err());
+}
+
+#[test]
+fn scripts_curl_and_the_project_check_see_a_template_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.json"), "{{id}}").unwrap();
+    let text = "@id = 7\n< {% request.variables.set(\"raw\", request.body.getRaw());\n\
+        request.variables.set(\"sent\", request.body.tryGetSubstituted()); %}\n\
+        POST http://h/\nX-Raw: {{raw}}\nX-Sent: {{sent}}\n\n<@ ./a.json\n";
+    let input = RunInput::new(text, 0, None, Some(dir.path()), None);
+    let request = ide_http::prepare(&input, &Default::default()).unwrap();
+    assert_eq!(request.headers[0].1, "<@ ./a.json");
+    assert_eq!(request.headers[1].1, "7");
+    assert!(to_curl(dir.path(), "@id = 7\nPOST http://h/\n\n<@ ./a.json\n").ends_with("--data-raw '7'"));
+    assert_eq!(ide_http::body_files(text, 0), ["./a.json"]);
+}
+
 const MULTIPART: &str = "POST {{url}}/\nContent-Type: multipart/form-data; boundary=xyz\n\n\
     --xyz\nContent-Disposition: form-data; name=\"note\"\n\nhi {{name}}\n\
     --xyz\nContent-Disposition: form-data; name=\"log\"; filename=\"a.log\"\n\n< ./a.log\n\
@@ -163,7 +229,7 @@ fn curl_reads_a_binary_file_by_its_path() {
     // Text stays inline, so the command works without the file.
     assert_eq!(
         to_curl(dir.path(), "POST http://h/\n\n< ./a.json\n"),
-        "curl -X POST 'http://h/' \\\n  --data-raw '{}\n'"
+        "curl -X POST 'http://h/' \\\n  -H 'Content-Type:' \\\n  --data-raw '{}\n'"
     );
 }
 

@@ -202,7 +202,6 @@ import { rerunFailedConfigs } from "./testing/rerun";
 import { recentTests, useRecentTests } from "./recentTests";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
 import { startAgentRun, trimAgentArchive, type AgentRunRequest } from "./agentRuns";
-import { selectedTarget } from "./sessionTargets";
 import { withChosenVariant } from "./androidVariantRun";
 import { loadDeviceProviders, onDevice } from "./devices";
 import { tx } from "@/platform/i18n";
@@ -300,15 +299,6 @@ async function runSelected(arg?: unknown) {
   const config = selectedConfig();
   if (!config) {
     useRun.setState({ chooserOpen: true, chooserMode: "run" });
-    return;
-  }
-  // As in IDEA, Run starts another instance of a configuration that allows multiple instances;
-  // otherwise it restarts the running one.
-  const target = config.allowParallel
-    ? null
-    : selectedTarget(config.id, useRun.getState().sessions, useDebugRunSessions.getState().sessions, config);
-  if (target) {
-    target.rerun?.();
     return;
   }
   await startRun(config);

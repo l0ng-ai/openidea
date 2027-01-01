@@ -9,7 +9,7 @@ import { useProject } from "./project";
 
 export interface DateFormatOptions {
   overrideSystem: boolean;
-  /** `yyyy`, `yy`, `MMMM`, `MMM`, `MM`, `M`, `dd`, `d` placeholders. */
+  /** `yyyy`, `yy`, `MMMM`, `MMM`, `MM`, `M`, `dd`, `d` placeholders; text in single quotes is kept. */
   pattern: string;
   use24Hour: boolean;
   pretty: boolean;
@@ -44,7 +44,7 @@ function formatter(locale: string | undefined, options: Intl.DateTimeFormatOptio
   return f;
 }
 
-/** Formats the date part with a `dd.MM.yyyy`-style pattern. */
+/** Formats the date part with a `dd.MM.yyyy`-style pattern. Quotes work as in `SimpleDateFormat`: `'text'`, `''` for `'`. */
 export function formatPattern(d: Date, pattern: string): string {
   const tokens: Record<string, () => string> = {
     yyyy: () => String(d.getFullYear()),
@@ -56,7 +56,10 @@ export function formatPattern(d: Date, pattern: string): string {
     dd: () => pad(d.getDate()),
     d: () => String(d.getDate()),
   };
-  return pattern.replace(/yyyy|yy|MMMM|MMM|MM|M|dd|d/g, (m) => tokens[m]!());
+  return pattern.replace(/''|'((?:[^']|'')+)'|yyyy|yy|MMMM|MMM|MM|M|dd|d/g, (m, quoted?: string) => {
+    if (m === "''") return "'";
+    return quoted?.replaceAll("''", "'") ?? tokens[m]!();
+  });
 }
 
 export function formatClock(d: Date, o: DateFormatOptions = dateFormatOptions()): string {

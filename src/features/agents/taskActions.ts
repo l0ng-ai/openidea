@@ -178,9 +178,11 @@ async function confirmDelete(tasks: AgentTask[]) {
   for (const t of tasks) {
     try {
       // oxlint-disable-next-line no-await-in-loop -- records go one at a time, in selection order
-      const { history } = await deleteTask(t.id, t.isolation === "worktree" && r.removeWorktree, r.deleteSession);
+      const outcome = await deleteTask(t.id, t.isolation === "worktree" && r.removeWorktree, r.deleteSession);
+      // A host of an earlier version answers without one.
+      const history = (outcome as typeof outcome | null)?.history;
       // One notice for the whole selection: what the agent kept, and why, is the same reason often.
-      if (history.kind === "left") {
+      if (history?.kind === "left") {
         left.push(
           history.sessions > 0
             ? tx`${t.title}: ${history.sessions} session records were kept — ${history.reason}`
