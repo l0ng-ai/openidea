@@ -445,11 +445,11 @@
 }
 .widgetFilledRun,
 .widgetFilledRun:hover:not(:disabled) {
-  background: var(--success);
+  background: var(--bg-run-active);
 }
 .widgetFilledStop,
 .widgetFilledStop:hover:not(:disabled) {
-  background: var(--danger);
+  background: var(--bg-run-stop);
 }
 .stopButton {
   position: relative;
@@ -465,7 +465,7 @@
   font-weight: 600;
   line-height: 1;
   color: var(--fg-on-accent, white);
-  background: var(--danger);
+  background: var(--bg-run-stop);
   pointer-events: none;
 }
 .stopButton:hover .stopCount {
