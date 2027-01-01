@@ -1628,7 +1628,7 @@ export function sortByNearest(result: CompletionResult, typed: string, state?: E
   };
 }
 
-// 首次按字母排序时创建，连续输入时复用。忽略大小写和重音后同序的名称仍按默认规则细分。
+// Kept between sorts: `localeCompare` with options sets its rules up on every call.
 let completionNameOrder: Intl.Collator | undefined;
 
 /** IDEA sorts start matches and other matches separately by their displayed names. */

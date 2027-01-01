@@ -40,7 +40,7 @@ export function namespaceOf(name: string): string {
 /** The global namespace's row, as ILSpy shows it. */
 export const GLOBAL_NAMESPACE = "-";
 
-// 首次构建程序集树时创建，仅类型名按数字顺序比较，命名空间沿用默认排序。
+// Kept between trees: `localeCompare` with options sets its rules up on every call.
 let typeNameOrder: Intl.Collator | undefined;
 
 export function buildTree(types: readonly AssemblyType[]): AssemblyNode[] {
