@@ -506,6 +506,25 @@ describe("commit inclusion", () => {
     expect(aggregateCheck([status[1]!], checks)).toMatchObject({ checked: false, indeterminate: true });
   });
 
+  it("resolves a stored staged part by the sides the file has now", () => {
+    const cases: [FileStatus["staged"], FileStatus["unstaged"], CheckState][] = [
+      ["modified", "modified", "staged"],
+      ["modified", null, "all"],
+      [null, "modified", "none"],
+      [null, "untracked", "none"],
+      // Removed from the index only, a new file edited after Add to Git, an unresolved conflict.
+      ["deleted", "untracked", "staged"],
+      ["added", "modified", "staged"],
+      ["conflicted", "conflicted", "staged"],
+    ];
+    for (const [staged, unstaged, resolved] of cases) {
+      const file = fs("a.ts", staged, unstaged);
+      expect([staged, unstaged, checkOf(file, new Map([[file.path, "staged"]]))]).toEqual([staged, unstaged, resolved]);
+    }
+    expect(checkOf(fs("a.ts", "added", "modified"), new Map())).toBe("all");
+    expect(checkOf(fs("a.ts", "conflicted", "conflicted"), new Map())).toBe("none");
+  });
+
   it("keeps the changes left out of a commit excluded after it", () => {
     const files = Array.from({ length: 20 }, (_, i) => fs(`src/f${i}.kt`, null, "modified"));
     const leftOut = files.slice(5);

@@ -121,6 +121,15 @@ describe("commit inclusion between a project window and its diff windows", () =>
     await vi.waitFor(() => expect(sent()).toEqual(changes));
   });
 
+  it("sends a stored staged part as it is while the file lacks one of its sides", async () => {
+    label.current = "main";
+    useCommit.setState({ checks: new Map([["/p/a.ts", "staged"]]) });
+    uninstall = installInclusionSync(null);
+    await vi.waitFor(() => expect(listeners.has(INCLUSION_REQUEST)).toBe(true));
+    listeners.get(INCLUSION_REQUEST)!({ payload: { from: "diff-main-1" } });
+    expect((emitTo.mock.lastCall![2] as InclusionMessage).entries.map((e) => e.check)).toEqual(["staged"]);
+  });
+
   it("asks its project window when a diff window opens and reports its own changes", async () => {
     label.current = "diff-main-1";
     uninstall = installInclusionSync("main");

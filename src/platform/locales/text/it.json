@@ -9914,7 +9914,7 @@
   "Reformat with oxfmt": "Riformatta con oxfmt",
   "Reformat {length} files?": "Riformattare {length} file?",
   "Reformatted {formatted} of {length} files": "Riformattati {formatted} file su {length}",
-  "Refresh Imported Session": "Aggiorna sessione importata",
+  "Refresh Session": "Aggiorna sessione",
   "Couldn't refresh the session": "Impossibile aggiornare la sessione",
   "Refresh": "Aggiorna",
   "Refresh Central Package Management": "Aggiorna gestione centralizzata dei pacchetti",
