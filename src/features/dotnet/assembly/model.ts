@@ -40,11 +40,15 @@ export function namespaceOf(name: string): string {
 /** The global namespace's row, as ILSpy shows it. */
 export const GLOBAL_NAMESPACE = "-";
 
+// 首次构建程序集树时创建，仅类型名按数字顺序比较，命名空间沿用默认排序。
+let typeNameOrder: Intl.Collator | undefined;
+
 export function buildTree(types: readonly AssemblyType[]): AssemblyNode[] {
   const namespaces = new Map<string, AssemblyNode & { kind: "namespace" }>();
   const byName = new Map<string, AssemblyNode & { kind: "type" }>();
   // Numeric, so `Action`2` comes before `Action`10`.
-  const sorted = [...types].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  const nameOrder = (typeNameOrder ??= new Intl.Collator(undefined, { numeric: true }));
+  const sorted = [...types].sort((a, b) => nameOrder.compare(a.name, b.name));
   for (const type of sorted) {
     const segments = type.name.split("+");
     const own = segments[segments.length - 1]!;

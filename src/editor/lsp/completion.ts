@@ -1628,6 +1628,9 @@ export function sortByNearest(result: CompletionResult, typed: string, state?: E
   };
 }
 
+// 首次按字母排序时创建，连续输入时复用。忽略大小写和重音后同序的名称仍按默认规则细分。
+let completionNameOrder: Intl.Collator | undefined;
+
 /** IDEA sorts start matches and other matches separately by their displayed names. */
 export function sortAlphabetically(result: CompletionResult, typed: string, state?: EditorState): CompletionResult {
   if (result.filter === false) return result;
@@ -1642,10 +1645,11 @@ export function sortAlphabetically(result: CompletionResult, typed: string, stat
     if (start === 0 || (start !== undefined && /^_+$/.test(o.label.slice(0, start)))) starts.add(o);
   }
   const name = (c: Completion) => c.displayLabel ?? c.label;
+  const nameOrder = (completionNameOrder ??= new Intl.Collator(undefined, { sensitivity: "base" }));
   const options = [...matched.keys()].sort(
     (a, b) =>
       Number(starts.has(b)) - Number(starts.has(a)) ||
-      name(a).localeCompare(name(b), undefined, { sensitivity: "base" }) ||
+      nameOrder.compare(name(a), name(b)) ||
       name(a).localeCompare(name(b)),
   );
   const { validFor } = result;
