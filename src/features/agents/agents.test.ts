@@ -526,6 +526,14 @@ describe("agent composer", () => {
     expect(commandArgHintAt("run /review ", 12, cmds)).toBeNull();
   });
 
+  it("keeps a file mention before a sentence-ending period", () => {
+    const files = [{ path: "/w/a.ts", rel: "a.ts" }];
+    const paths = (text: string) => toPrompt({ text, files, images: [] }).files;
+    expect(paths("Check @a.ts.")).toEqual(["/w/a.ts"]);
+    expect(paths("Check @a.ts. Then report back.")).toEqual(["/w/a.ts"]);
+    expect(paths("Check @a.ts.bak.")).toEqual([]);
+  });
+
   it("sends only the files still mentioned", () => {
     const prompt = toPrompt({
       text: " look at @src/a.rs:3-5 and @b.rs ",
