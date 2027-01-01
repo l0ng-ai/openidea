@@ -1427,7 +1427,7 @@
 
 /* Allow room for all three groups. The popup shrinks and scrolls in smaller windows. */
 .extractorList.extractorList {
-  max-height: calc(22 * var(--h-list-row));
+  max-height: calc(24 * var(--h-list-row));
 }
 
 /* Result views: grid + Record / Value / Aggregates panel. */
