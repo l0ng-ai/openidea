@@ -50,7 +50,12 @@ function argPaths(arg: unknown): string[] {
 }
 
 /** Clipboard ↔ the file (editable) or ↔ the editor selection. */
-export function clipboardDiffData(path: string, clipboard: string, selection: string | null): DiffData {
+export function clipboardDiffData(
+  path: string,
+  clipboard: string,
+  selection: string | null,
+  range?: NonNullable<DiffData["clipboard"]>["selection"],
+): DiffData {
   const file = baseName(path);
   const label = selection !== null ? tx`Selection from ${file}` : file;
   const labelDetail = dirName(displayPath(path));
@@ -58,6 +63,7 @@ export function clipboardDiffData(path: string, clipboard: string, selection: st
     path,
     swappable: true,
     title: selection !== null ? tx`Clipboard ↔ ${file} (selection)` : tx`Clipboard ↔ ${file}`,
+    clipboard: selection === null ? {} : range ? { selection: range } : undefined,
     left: { type: "text", text: clipboard, label: tx("From Clipboard"), editable: true },
     right:
       selection !== null
@@ -530,9 +536,12 @@ export function registerCompareActions(): () => void {
           return info("The clipboard could not be read");
         }
         const ed = activeEditor();
-        const sel = ed && ed.ctx.path === path ? ed.view.state.selection.main : null;
-        const selection = sel && !sel.empty ? ed!.view.state.sliceDoc(sel.from, sel.to) : null;
-        await openVcsDiff(clipboardDiffData(path, clipboard, selection));
+        const state = ed?.ctx.path === path ? ed.view.state : null;
+        const sel = state?.selection.main;
+        const range =
+          state && sel && !sel.empty ? { from: sel.from, to: sel.to, document: state.doc.toString() } : undefined;
+        const selection = range ? range.document.slice(range.from, range.to) : null;
+        await openVcsDiff(clipboardDiffData(path, clipboard, selection, range));
       },
     },
     {

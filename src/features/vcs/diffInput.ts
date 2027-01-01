@@ -109,6 +109,8 @@ export interface DiffData {
   mode?: "split" | "unified";
   /** The user picked both sides (Compare Files, with Clipboard, blank diff): they can be swapped. */
   swappable?: boolean;
+  /** Clipboard comparisons always target the original right side, even after swapping. */
+  clipboard?: { selection?: { from: number; to: number; document: string } };
 }
 
 export const DIFF_KIND = "diff";
@@ -169,6 +171,8 @@ const diffKey = (data: DiffData) => {
   if (proposed !== null) return proposedEditKey(proposed);
   const key = (side: DiffSide) => sideKey(diffSideSource(side));
   const ends = `diff:${data.path}:${key(data.left)}:${key(data.right)}`;
+  const selection = data.clipboard?.selection;
+  if (selection) return `${ends}:selection:${selection.from}:${selection.to}:${textHash(selection.document)}`;
   return data.middle ? `${ends}:middle:${key(data.middle)}` : ends;
 };
 
@@ -207,7 +211,7 @@ export function diffInput(data: DiffData): EditorInput {
     key: diffKey(data),
     path: data.path,
     data,
-    ...(isReviewDiff(data) && { skipReopen: true }),
+    ...((isReviewDiff(data) || !!data.clipboard?.selection) && { skipReopen: true }),
   };
 }
 

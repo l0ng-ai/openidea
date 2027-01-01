@@ -126,20 +126,29 @@ for (const fragment of [false, true]) {
     await sides.first().press("Meta+z");
     await expect(sides.first()).not.toContainText("const estimate = 4;");
 
-    if (fragment) {
-      await applyLeft.click();
-      await expect(sides.first()).toContainText("const estimate = 4;");
-    } else {
-      await expect(sides.last()).toHaveAttribute("contenteditable", "true");
-      await viewer.getByTitle("Apply change to the right (Replace ›››)").first().click();
-      await expect(sides.last()).toContainText("const estimate = 3;");
-    }
+    await expect(sides.last()).toHaveAttribute("contenteditable", "true");
+    await viewer.getByTitle("Apply change to the right (Replace ›››)").first().click();
+    await expect(sides.last()).toContainText("const estimate = 3;");
+    if (fragment) await expect(remainingLine).toBeHidden();
     await toolbar.getByRole("button", { name: "Swap Sides", exact: true }).click();
     await expect(caption).toBeVisible();
     expect((await caption.boundingBox())!.x).toBeLessThan((await clipboard.boundingBox())!.x);
-    await expect(sides.last()).toContainText(fragment ? "const estimate = 4;" : "const estimate = 3;");
+    await expect(sides.last()).toContainText("const estimate = 3;");
     await toolbar.getByRole("button", { name: "Viewer", exact: true }).click();
     await page.getByRole("option", { name: "Unified viewer", exact: true }).click();
     await expect(viewer.getByTitle(`${file} src → From Clipboard`, { exact: true })).toBeVisible();
+    await toolbar.getByRole("button", { name: "Apply All from Clipboard", exact: true }).click();
+    const documentText = await page.evaluate(async () => {
+      const api = "/src/editor/api.ts";
+      const attachment = await (await import(/* @vite-ignore */ api)).attachDocument("/dev/acme-api/src/estimate.ts");
+      try {
+        return attachment.contents().toString();
+      } finally {
+        attachment.release();
+      }
+    });
+    expect(documentText).toBe(
+      fragment ? "const estimate = 3;\n\nconst total = estimate + 1;\n" : "const estimate = 3;\n",
+    );
   });
 }
