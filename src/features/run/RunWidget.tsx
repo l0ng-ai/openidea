@@ -144,7 +144,8 @@ export function RunWidget() {
           </>
         ) : active && !selected?.allowParallel ? (
           <>
-            {target?.paused && (
+            {target?.paused ? (
+              // Paused: Resume takes the other executor's slot, as in IDEA.
               <IconButton
                 icon="resume"
                 size="large"
@@ -154,17 +155,48 @@ export function RunWidget() {
                 shortcut={shortcutLabel("debug.resume")}
                 onClick={() => target.resume()}
               />
+            ) : (
+              debugging && (
+                // Running in Debug mode keeps the Run slot visible, as in IDEA.
+                <IconButton
+                  icon="run"
+                  size="large"
+                  iconSize={iconSize}
+                  className={clsx(styles.widgetButton, styles.widgetRun)}
+                  title={selected ? tx`Run '${selectedName}'` : "Run"}
+                  shortcut={shortcutLabel("run.run")}
+                  disabled={debugOnly}
+                  onClick={() => void launch("run.run")}
+                />
+              )
             )}
             <IconButton
               icon={debugging ? "restart-debug-filled" : "rerun-filled"}
               size="large"
               iconSize={16}
               className={clsx(styles.widgetButton, styles.widgetFilled, styles.widgetFilledRun)}
-              title={tx`Rerun '${selected?.name ?? target?.name ?? ""}'`}
+              title={
+                debugging
+                  ? tx`Restart Debug '${selected?.name ?? target?.name ?? ""}'`
+                  : tx`Rerun '${selected?.name ?? target?.name ?? ""}'`
+              }
               shortcut={shortcutLabel(debugging ? "run.debug" : "run.run")}
               disabled={!!target && (!target.rerun || targetStopping)}
               onClick={() => void launch(debugging ? "run.debug" : "run.run")}
             />
+            {!debugging && (
+              // Running in Run mode keeps the Debug slot visible, as in IDEA.
+              <IconButton
+                icon="debug"
+                size="large"
+                iconSize={iconSize}
+                className={styles.widgetButton}
+                title={selected ? tx`Debug '${selectedName}'` : "Debug"}
+                shortcut={shortcutLabel("run.debug")}
+                disabled={debugUnavailable}
+                onClick={() => void launch("run.debug")}
+              />
+            )}
           </>
         ) : (
           <>
