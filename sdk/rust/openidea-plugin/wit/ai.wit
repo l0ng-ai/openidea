@@ -1,0 +1,18 @@
+package openidea:plugin@1.28.0;
+
+/// Asking a model the user configured in Settings, Model Services (API 1.28).
+/// The host resolves the service's endpoint and key; a plugin never sees them.
+interface ai {
+    use types.{error};
+    enum ai-protocol {
+        responses,
+        chat-completions,
+        anthropic,
+        anthropic-bearer,
+        gemini,
+    }
+    /// The text `model` of service `service` answers `prompt` with, using
+    /// `protocol`. The service, model and protocol must match an enabled model
+    /// of that service, as the user configured it. No capability.
+    complete: func(service: string, model: string, protocol: ai-protocol, prompt: string) -> result<string, error>;
+}

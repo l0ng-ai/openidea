@@ -354,12 +354,25 @@ struct State {
     agent_tasks: Vec<NewTask>,
     /// Cached usage limits by provider id (API 1.24).
     agent_limits: BTreeMap<String, Vec<AgentUsageLimit>>,
+    /// Each `ai::complete` call (API 1.28).
+    ai_calls: Vec<AiCompletionCall>,
+    /// The reply `ai::complete` returns when one is set (API 1.28).
+    ai_reply: Option<String>,
     log_tabs: Vec<MockLogTab>,
     locations: Vec<(String, u32, u32)>,
     settings: BTreeMap<String, String>,
     locale: Option<String>,
     appearance: Appearance,
     http_environments: BTreeMap<String, String>,
+}
+
+/// An `ai::complete` call (API 1.28).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AiCompletionCall {
+    pub service: String,
+    pub model: String,
+    pub protocol: crate::ai::AiProtocol,
+    pub prompt: String,
 }
 
 /// A call the plugin made to another plugin's API.
@@ -1273,6 +1286,14 @@ impl MockHost {
     /// Clears cached usage-limit windows for `provider` (API 1.24).
     pub fn clear_agent_usage_limits(&self, provider: &str) {
         self.state.borrow_mut().agent_limits.remove(provider);
+    }
+    /// Recorded `ai::complete` calls (API 1.28).
+    pub fn ai_calls(&self) -> Vec<AiCompletionCall> {
+        self.state.borrow().ai_calls.clone()
+    }
+    /// The reply `ai::complete` returns, instead of the default `mock reply` (API 1.28).
+    pub fn set_ai_reply(&self, reply: &str) {
+        self.state.borrow_mut().ai_reply = Some(reply.into());
     }
     /// Makes the language server `server` run and answer `method` with `result` (JSON).
     /// A server with no answer set is not running: requests to it are not-found.
@@ -4513,6 +4534,25 @@ pub mod current {
                 return Err(Error::Invalid("provider must not be empty".into()));
             }
             Ok(s.agent_limits.get(provider).cloned().unwrap_or_default())
+        })
+    }
+    pub fn complete(
+        service: &str,
+        model: &str,
+        protocol: crate::ai::AiProtocol,
+        prompt: &str,
+    ) -> Result<String, Error> {
+        with(|s| {
+            if service.is_empty() || model.is_empty() || prompt.is_empty() {
+                return Err(Error::Invalid("ai.complete needs a service, model and prompt".into()));
+            }
+            s.ai_calls.push(AiCompletionCall {
+                service: service.into(),
+                model: model.into(),
+                protocol,
+                prompt: prompt.into(),
+            });
+            Ok(s.ai_reply.clone().unwrap_or_else(|| "mock reply".to_owned()))
         })
     }
 

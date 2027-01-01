@@ -430,7 +430,7 @@ pub(crate) mod views_bindings {
 }
 
 use bindings::openidea::plugin::{
-    build, call_budget, commit, detail_types, diagnostics, editor, events, fs, invocation, ipc, log, net, process,
+    ai, build, call_budget, commit, detail_types, diagnostics, editor, events, fs, invocation, ipc, log, net, process,
     secrets, settings, storage, tasks, types as wit, ui, vcs, views, workspace,
 };
 
@@ -2777,6 +2777,29 @@ fn call_budget_at(caller: CallerDeadline, deadline: Instant, now: Instant) -> ca
         _ => deadline,
     };
     call_budget::Budget { answer_ms: caller.answer_by().map(ms), interrupt_ms: ms(interrupt) }
+}
+
+fn ai_protocol(protocol: ai::AiProtocol) -> crate::AiProtocol {
+    use crate::AiProtocol as P;
+    use ai::AiProtocol as W;
+    match protocol {
+        W::Responses => P::Responses,
+        W::ChatCompletions => P::ChatCompletions,
+        W::Anthropic => P::Anthropic,
+        W::AnthropicBearer => P::AnthropicBearer,
+        W::Gemini => P::Gemini,
+    }
+}
+
+#[test]
+fn ai_protocol_maps_every_wit_variant() {
+    use crate::AiProtocol as P;
+    use ai::AiProtocol as W;
+    assert_eq!(ai_protocol(W::Responses), P::Responses);
+    assert_eq!(ai_protocol(W::ChatCompletions), P::ChatCompletions);
+    assert_eq!(ai_protocol(W::Anthropic), P::Anthropic);
+    assert_eq!(ai_protocol(W::AnthropicBearer), P::AnthropicBearer);
+    assert_eq!(ai_protocol(W::Gemini), P::Gemini);
 }
 
 #[test]
@@ -6339,6 +6362,35 @@ impl bindings::openidea::plugin::agents::Host for StoreData {
                     .collect()
             })
             .map_err(to_wit))
+    }
+}
+
+impl ai::Host for StoreData {
+    fn complete(
+        &mut self,
+        service: String,
+        model: String,
+        protocol: ai::AiProtocol,
+        prompt: String,
+    ) -> Fallible<String> {
+        if let Err(e) = self.host.require_api("ai.complete", 28) {
+            return Ok(Err(to_wit(e)));
+        }
+        if service.is_empty() || model.is_empty() || prompt.is_empty() {
+            return Ok(Err(wit::Error::Invalid("ai.complete needs a service, model and prompt".into())));
+        }
+        let result = self.host.ai_complete(
+            &service,
+            &model,
+            ai_protocol(protocol),
+            &prompt,
+            &self.cancel.token(),
+            self.io_timeout(),
+        );
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result.map_err(to_wit))
     }
 }
 
