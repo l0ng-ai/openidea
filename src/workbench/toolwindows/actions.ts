@@ -36,9 +36,11 @@ import {
   resizeActiveToolWindow,
   setToolWindowOpenIn,
   setToolWindowViewMode,
+  TOGGLE_TOOL_WINDOW,
   toolWindowsRestorable,
   useToolWindowLayout,
   toggleMaximizeToolWindow,
+  toggleToolWindow,
   viewModeOf,
   type ToolWindowSlot,
 } from "./store";
@@ -205,7 +207,7 @@ export function installToolWindowActions(): () => void {
         category: "Tool Windows",
         icon: tw.icon,
         keywords: ["tool window", "show", "hide"],
-        run: () => activateToolWindow(id),
+        run: ({ arg }) => (arg === TOGGLE_TOOL_WINDOW ? toggleToolWindow(id) : activateToolWindow(id)),
       });
       perWindow.set(id, { title: tw.title, icon: tw.icon, dispose });
     }

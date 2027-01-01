@@ -438,8 +438,14 @@ async fn editor_ops_merge_the_fixture_format_selection_and_execute_owned_command
             serde_json::json!({doc.language.as_str():ID}),
         )
         .unwrap();
-    let options =
-        ide_lsp::types::FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false };
+    let options = ide_lsp::types::FormatOptions {
+        tab_size: 2,
+        insert_spaces: true,
+        on_save: false,
+        tool: None,
+        lsp_only: false,
+        indent_chosen: false,
+    };
     let formatted =
         ops::lsp::lsp_format(&host, "main", doc.id, Some(Range::new(Pos::default(), Pos::new(0, 5))), options.clone())
             .await

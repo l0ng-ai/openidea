@@ -796,8 +796,8 @@ describe("commit details", () => {
     fireEvent.pointerOut(subject, { relatedTarget: document.body, clientX: 150, clientY: 122 });
     await new Promise((resolve) => setTimeout(resolve, 180));
     expect(screen.getByRole("tooltip")).toBe(tip);
-    // Moving away from both the subject and the card closes it.
-    fireEvent.pointerMove(document.body, { clientX: 700, clientY: 400 });
+    // The card is wider than the subject. Moving sideways onto the row leaves both.
+    fireEvent.pointerMove(document.body, { clientX: 400, clientY: 110 });
     await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
   });
 

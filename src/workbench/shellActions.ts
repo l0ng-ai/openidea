@@ -33,12 +33,14 @@ export async function openProjectDialog() {
     return openRemoteFolderDialog(target);
   const { open } = await import("@/platform/dialog");
   const defaultPath = useProject.getState().settings?.general?.defaultProjectDirectory?.trim() || undefined;
-  const picked = await open({ directory: true, multiple: false, title: "Open Folder", defaultPath });
+  const openPath = getAction("file.openProjectPath");
+  const multiple = !!openPath && !import.meta.env.VITE_OPENIDEA_PHONE;
+  const picked = await open({ directory: true, multiple, title: "Open Folder", defaultPath });
   const path = Array.isArray(picked) ? picked[0] : picked;
   if (!path) return;
-  // The app feature applies "Open project in" (new / this window / ask).
-  if (getAction("file.openProjectPath")) {
-    await executeAction("file.openProjectPath", path);
+  if (openPath) {
+    // A single folder still follows "Open project in".
+    await executeAction(openPath.id, Array.isArray(picked) && picked.length > 1 ? picked : path);
     return;
   }
   try {

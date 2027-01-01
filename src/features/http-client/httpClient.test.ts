@@ -46,6 +46,14 @@ describe("response bodies", () => {
     );
   });
 
+  it("recognizes and indents XML with non-ASCII element names", () => {
+    const body = "<订单><编号>42</编号><état>ok</état></订单>";
+    expect(bodyKind(null, body)).toBe("xml");
+    expect(prettyBody("xml", body)).toBe("<订单>\n  <编号>42</编号>\n  <état>ok</état>\n</订单>");
+    const kept = '<a xml:space="preserve"><名> x </名>  y  </a>';
+    expect(prettyMarkup(kept + "<b/>")).toBe(kept + "\n<b/>");
+  });
+
   it("preserves text and nested markup in xml:space regions while formatting siblings", () => {
     const kept = '<code xml:space="preserve">  007  </code>';
     const nested = "<p xml:space = 'preserve'> one <b>  two  </b> three </p>";

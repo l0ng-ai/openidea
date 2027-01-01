@@ -199,6 +199,13 @@ pub(crate) fn finish(source: RunImportSource, entries: Vec<Entry>, existing: &[R
                         adopted.id = config.id.clone();
                         if adopted.extras.module.is_none() && !adopted.extras.params.contains_key("module") {
                             adopted.extras.module = config.extras.module.clone();
+                            // The stored params are the whole form, as the importer writes them.
+                            if let Some(module) = &adopted.extras.module
+                                && !adopted.extras.params.is_empty()
+                            {
+                                let module = if module.is_empty() { "." } else { module.as_str() };
+                                adopted.extras.params.insert("module".to_owned(), module.to_owned());
+                            }
                         }
                         origins.insert(e.name.clone(), found.origin);
                         run_steps.insert(i, found.run_steps);

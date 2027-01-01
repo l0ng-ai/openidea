@@ -963,11 +963,28 @@ impl PluginHost {
     }
 
     pub fn provide_definition(&self, doc: &ProviderDocument, at: ide_core::Pos) -> Vec<Location> {
+        self.provide_definition_with_origin(doc, at).0
+    }
+
+    /// Definition targets from every matching plugin, and the first usable
+    /// source range a `definition-origin` export returned.
+    pub fn provide_definition_with_origin(
+        &self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+    ) -> (Vec<Location>, Option<ide_core::Range>) {
         let d = Arc::new(doc.clone());
-        self.navigation_calls(ProviderKind::Definition, doc, move |rt, timeout| rt.provide_definition(&d, at, timeout))
-            .into_iter()
-            .flat_map(|(_, locations)| locations)
-            .collect()
+        let mut locations = Vec::new();
+        let mut origin = None;
+        for (_, (found, found_origin)) in self.navigation_calls(ProviderKind::Definition, doc, move |rt, timeout| {
+            rt.provide_definition_with_origin(&d, at, timeout)
+        }) {
+            locations.extend(found);
+            if origin.is_none() {
+                origin = found_origin.filter(|range| usable_origin(doc, *range, at));
+            }
+        }
+        (locations, origin)
     }
 
     pub fn has_rename_policy_for(&self, doc: &ProviderDocument) -> bool {
@@ -1415,6 +1432,19 @@ impl PluginHost {
         }
         None
     }
+}
+
+/// Keep a plugin origin only when it is a non-empty half-open range that
+/// contains `at` and sits inside the document (UTF-16 columns).
+fn usable_origin(doc: &ProviderDocument, origin: ide_core::Range, at: ide_core::Pos) -> bool {
+    if origin.is_empty() || origin.start >= origin.end {
+        return false;
+    }
+    if at < origin.start || at >= origin.end {
+        return false;
+    }
+    let lines = doc.text.bytes().filter(|&b| b == b'\n').count() as u32 + 1;
+    origin.start.line < lines && origin.end.line < lines
 }
 
 #[cfg(test)]

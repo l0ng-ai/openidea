@@ -8496,7 +8496,6 @@
   "Only VCS changed text": "Solo testo modificato nel VCS",
   "Only affects the local changes count in the Project view. Untracked files stay in the Commit window.": "Influisce solo sul conteggio delle modifiche locali nella vista Progetto. I file non tracciati restano nella finestra Commit.",
   "Only applies to projects with several Git repositories.": "Si applica solo ai progetti con più repository Git.",
-  "Only applies to projects with several Git repositories and when the branch is shown.": "Si applica solo ai progetti con più repository Git e quando il branch è mostrato.",
   "Only attaching to a host and port is supported": "È supportato solo il collegamento a un host e una porta",
   "Only build.zig and build.zig.zon, without sample code.": "Solo build.zig e build.zig.zon, senza codice di esempio.",
   "Only daemons on this machine can mount the project.": "Solo i daemon su questo computer possono montare il progetto.",
