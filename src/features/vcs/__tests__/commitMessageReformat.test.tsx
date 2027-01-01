@@ -166,6 +166,7 @@ describe("reformatCommitMessage", () => {
       "link definitions with titles",
       ['[1]: https://example.com/a "The first page"', "[2]: https://example.com/b (Second)"],
     ],
+    ["table without outer pipes", ["Case | After", "--- | ---:", "warm | 10 ms", "cold | 20 ms"]],
     ["table rows", ["| Case | Before | After |", "| --- | ---: | ---: |", "| cold start | 1.2 s | 0.4 s |"]],
     [
       "cherry-pick lines",
@@ -180,6 +181,13 @@ describe("reformatCommitMessage", () => {
       ["Subject", "", "A paragraph that needs", "wrapping above the block", "", ...block].join("\n"),
     );
     expect(reformatCommitMessage(["Subject", "", ...block].join("\n"), 200)).toBe(["Subject", "", ...block].join("\n"));
+  });
+
+  it("still reflows prose containing pipes outside a table", () => {
+    const text = "Subject\n\nRun a | b\nthen c | d\nName | Count\n:--- | ---:\nmain | 2\nMore\ntext";
+    expect(reformatCommitMessage(text, 72)).toBe(
+      "Subject\n\nRun a | b then c | d\nName | Count\n:--- | ---:\nmain | 2\nMore text",
+    );
   });
 
   it("leaves links and table rows right below a paragraph alone", () => {
