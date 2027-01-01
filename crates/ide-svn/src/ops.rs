@@ -834,7 +834,9 @@ impl WorkingCopy {
         let out = self.remote(&argv, Some(cancel))?;
         let mut revs: Vec<u64> = String::from_utf8_lossy(&out)
             .lines()
-            .filter_map(|line| line.trim().trim_start_matches(['r', 'R']).parse::<u64>().ok())
+            // `r7*`: merged into a part of the target only (from a sparse checkout), so the rest of it
+            // is still to be merged.
+            .filter_map(|line| line.trim().trim_start_matches(['r', 'R']).trim_end_matches('*').parse::<u64>().ok())
             .filter(|&r| r > 0)
             .collect();
         revs.sort_unstable_by(|a, b| b.cmp(a));
