@@ -1,4 +1,5 @@
 import type { NotebookSnapshot, NotebookOutputEvent } from "@/bindings";
+import { stripAnsi } from "@/ui/ansi";
 
 export type JsonObject = Record<string, unknown>;
 export function object(value: unknown): JsonObject {
@@ -15,6 +16,72 @@ export function mimeText(value: unknown): string {
     : Array.isArray(value)
       ? value.filter((v) => typeof v === "string").join("")
       : "";
+}
+
+/** Whether an output block represents stderr or an execution error. */
+export function isErrorOutput(value: unknown): boolean {
+  const output = object(value);
+  return output.output_type === "error" || (output.output_type === "stream" && output.name === "stderr");
+}
+
+/** Full error text (traceback lines or `ename: evalue`) before preview truncation. */
+export function errorOutputText(value: unknown): string {
+  const output = object(value);
+  if (Array.isArray(output.traceback) && output.traceback.length > 0) {
+    return output.traceback.map(mimeText).join("\n");
+  }
+  const ename = mimeText(output.ename);
+  const evalue = mimeText(output.evalue);
+  if (ename && evalue) return `${ename}: ${evalue}`;
+  return ename || evalue;
+}
+
+/** Plain text copied for one output block, with ANSI escapes removed and without truncation. */
+export function outputCopyText(value: unknown): string | null {
+  const output = object(value);
+  switch (output.output_type) {
+    case "stream": {
+      const text = stripAnsi(mimeText(output.text));
+      return text || null;
+    }
+    case "error": {
+      const text = stripAnsi(errorOutputText(output));
+      return text || null;
+    }
+    case "display_data":
+    case "execute_result": {
+      const bundle = object(output.data);
+      const plain = mimeText(bundle["text/plain"]);
+      if (plain) {
+        const text = stripAnsi(plain);
+        if (text) return text;
+      }
+      const hasImage =
+        !!mimeText(bundle["image/png"]) || !!mimeText(bundle["image/jpeg"]) || !!mimeText(bundle["image/svg+xml"]);
+      if (!hasImage) {
+        const html = mimeText(bundle["text/html"]);
+        if (html) return html;
+        const javascript = mimeText(bundle["application/javascript"]) || mimeText(bundle["text/javascript"]);
+        if (javascript) return javascript;
+      }
+      return null;
+    }
+    default:
+      return null;
+  }
+}
+
+/** Concatenates either the normal outputs or the error outputs of a cell for copying. */
+export function cellOutputText(outputs: readonly unknown[], kind: "normal" | "error"): string | null {
+  let joined = "";
+  for (const value of outputs) {
+    if ((kind === "error") !== isErrorOutput(value)) continue;
+    const text = outputCopyText(value);
+    if (!text) continue;
+    if (joined && !joined.endsWith("\n") && !text.startsWith("\n")) joined += "\n";
+    joined += text;
+  }
+  return joined || null;
 }
 
 /** Transient protocol state belongs to an execution, never to persisted MIME bundles. */

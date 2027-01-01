@@ -100,6 +100,12 @@ pub fn paths_for(base: &Path, home: &Path, raw_project_path: &str) -> io::Result
     paths_in(base, "s", hasher.finalize().to_hex()[..16].to_owned())
 }
 
+/// The folder of the user's private sockets, short enough for the socket `name` in it.
+#[cfg(target_os = "linux")]
+pub(crate) fn run_dir(base: &Path, name: &str) -> io::Result<PathBuf> {
+    platform::run_dir(base, name)
+}
+
 fn paths_in(base: &Path, kind: &str, key: String) -> io::Result<DaemonPaths> {
     let sock_name = format!("{kind}-{key}.sock");
     let lock_name = format!("{kind}-{key}.lock");

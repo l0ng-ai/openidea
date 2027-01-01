@@ -5,9 +5,10 @@
 //! the Windows side; only fixed scripts reach `sh -c` inside the distro and everything variable
 //! (paths, versions) is passed as positional arguments, never spliced into the script.
 
-use crate::remote_dev::{PROBE_MARK, Progress, RemoteStage, SERVER_BIN, SERVER_DIR};
+use crate::remote_dev::{PROBE_MARK, Progress, RemoteStage, SERVER_BIN};
 use ide_core::{IdeError, IdeResult};
 use ide_jsonrpc::{Handler, Peer};
+use ide_remote::server_install::{Probe, install_script, parse_probe, probe_script, version_dir};
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::process::Stdio;
@@ -21,16 +22,6 @@ const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
 const UPLOAD_CHUNK: usize = 256 * 1024;
 /// Output lines of the server kept for the error shown when it dies early.
 const KEPT_LINES: usize = 20;
-
-/// What the probe learned about a distro.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Probe {
-    pub home: String,
-    /// `uname -sm`.
-    pub uname: String,
-    /// Installed builds of this version (paths of `openidea-server`).
-    pub installed: Vec<String>,
-}
 
 fn checked(distro: &str) -> IdeResult<&str> {
     if ide_core::wsl::is_valid_distro(distro) {
@@ -71,27 +62,6 @@ async fn output(distro: &str, mut cmd: tokio::process::Command, limit: Duration)
     if out.status.success() { Ok(out) } else { Err(failure(distro, &out)) }
 }
 
-/// Prints [`PROBE_MARK`], `$HOME`, `uname -sm` and the installed builds of version `$1`.
-pub(crate) fn probe_script() -> String {
-    format!(
-        r#"echo {PROBE_MARK}; echo "$HOME"; uname -sm; ls -d "$HOME/{SERVER_DIR}/$1"/*/{SERVER_BIN} 2>/dev/null; true"#
-    )
-}
-
-/// Splits the probe output (after its marker) into [`Probe`].
-pub(crate) fn parse_probe(text: &str) -> IdeResult<Probe> {
-    // Between markers: `wsl.exe` may print notices to stdout before the script runs.
-    let text = text.split_once(PROBE_MARK).map_or("", |(_, rest)| rest);
-    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
-    let home = lines.next().unwrap_or_default().to_owned();
-    // The path is spliced into nothing, but it must be one clean absolute path.
-    if !home.starts_with('/') || home.chars().any(char::is_control) {
-        return Err(IdeError::unavailable("cannot find the home directory in the WSL distribution"));
-    }
-    let uname = lines.next().unwrap_or_default().to_owned();
-    Ok(Probe { home, uname, installed: lines.map(str::to_owned).collect() })
-}
-
 /// Home directory, platform and installed server builds of `distro` (starts it if stopped).
 pub(crate) async fn probe(distro: &str, version: &str) -> IdeResult<Probe> {
     let out = output(distro, sh(distro, &probe_script(), &[version])?, PROBE_TIMEOUT).await?;
@@ -114,11 +84,6 @@ fn parse_user(text: &str) -> IdeResult<String> {
     user.map(str::to_owned).ok_or_else(|| IdeError::unavailable("cannot find the user of the WSL distribution"))
 }
 
-/// Where the builds of `version` live in a distro whose home is `home`.
-pub(crate) fn version_dir(home: &str, version: &str) -> String {
-    format!("{}/{SERVER_DIR}/{version}", home.trim_end_matches('/'))
-}
-
 /// Streams `data` into `<version_dir>/<build>/openidea-server` of `distro` and removes the other
 /// builds of the version. Returns the installed path.
 pub(crate) async fn install(
@@ -134,14 +99,6 @@ pub(crate) async fn install(
         .await
         .map_err(|_| IdeError::unavailable(format!("installing {SERVER_BIN} in '{distro}' timed out")))??;
     if out.status.success() { Ok(format!("{build_dir}/{SERVER_BIN}")) } else { Err(failure(distro, &out)) }
-}
-
-/// Reads the server from stdin into `$1/openidea-server` and removes the builds of version folder
-/// `$2` other than `$3`. Per install file: another window may be installing the same build.
-pub(crate) fn install_script() -> String {
-    format!(
-        r#"set -e; mkdir -p "$1"; p="$1/{SERVER_BIN}.part.$$"; trap 'rm -f "$p"' EXIT; cat > "$p"; chmod 755 "$p"; mv -f "$p" "$1/{SERVER_BIN}"; find "$2" -mindepth 1 -maxdepth 1 ! -name "$3" -exec rm -rf {{}} +"#
-    )
 }
 
 /// Runs `cmd` (an [`install_script`]) with `data` on its stdin, reporting the upload. `Err` when it
@@ -263,17 +220,6 @@ pub(crate) async fn ensure_server(
 mod tests {
     use super::*;
 
-    const HOME: &str = "/home/me";
-    const UNAME: &str = "Linux x86_64";
-
-    #[test]
-    fn probe_output_is_read_after_the_marker() {
-        let installed = format!("{}/ab/{SERVER_BIN}", version_dir(HOME, "1"));
-        let text = format!("wsl: notice\n{PROBE_MARK}\n{HOME}\n{UNAME}\n{installed}\n");
-        let p = parse_probe(&text).unwrap();
-        assert_eq!(p, Probe { home: HOME.into(), uname: UNAME.into(), installed: vec![installed] });
-    }
-
     #[test]
     fn the_user_is_read_after_the_marker() {
         assert_eq!(parse_user(&format!("wsl: notice\n{PROBE_MARK}\nme\n")).unwrap(), "me");
@@ -282,23 +228,11 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_without_a_clean_home_is_refused() {
-        assert!(parse_probe(&format!("{HOME}\n{UNAME}\n")).is_err(), "no marker");
-        assert!(parse_probe(&format!("{PROBE_MARK}\nrelative\n{UNAME}\n")).is_err());
-        assert!(parse_probe(&format!("{PROBE_MARK}\n")).is_err());
-    }
-
-    #[test]
     fn invalid_distro_names_never_reach_wsl_exe() {
         for bad in ["", "--exec", "a b", "a;b"] {
             assert!(sh(bad, "true", &[]).is_err(), "{bad}");
         }
         assert!(sh("Ubuntu-24.04", "true", &[]).is_ok());
-    }
-
-    #[test]
-    fn version_dir_ignores_a_trailing_slash() {
-        assert_eq!(version_dir(&format!("{HOME}/"), "1.2.3"), format!("{HOME}/{SERVER_DIR}/1.2.3"));
     }
 
     struct Silent;

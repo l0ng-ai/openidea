@@ -79,6 +79,9 @@ struct Base {
 /// and `p4 set` values apply as they do in a terminal there.
 pub struct Workspace {
     root: PathBuf,
+    /// The same folder as the client spells it. `p4` compares names, not folders, so behind
+    /// a link it takes and reports only this one.
+    client_root: PathBuf,
     connection: Connection,
     run: Invocation,
     bases: Mutex<HashMap<PathBuf, Base>>,
@@ -99,8 +102,8 @@ impl Workspace {
         if client.is_empty() || client == "*unknown*" || root.is_empty() || root == "null" {
             return Ok(None);
         }
-        let root = PathBuf::from(root);
-        let root = ide_core::canonicalize(&root).unwrap_or(root);
+        let client_root = PathBuf::from(root);
+        let root = ide_core::canonicalize(&client_root).unwrap_or_else(|_| client_root.clone());
         if !start.starts_with(&root) {
             return Ok(None);
         }
@@ -116,7 +119,7 @@ impl Workspace {
         };
         // The folder the client was found from keeps supplying the server address and charset.
         let run = Invocation { exe, cwd: start, globals: args(["-u", &user, "-c", &client]) };
-        Ok(Some(Self { root, connection, run, bases: Mutex::default() }))
+        Ok(Some(Self { root, client_root, connection, run, bases: Mutex::default() }))
     }
 
     pub fn root(&self) -> &Path {
@@ -152,14 +155,29 @@ impl Workspace {
         Ok(all)
     }
 
+    /// A workspace path with the client root spelled as the client does.
+    pub(crate) fn client_path(&self, path: &Path) -> PathBuf {
+        rebase(path, &self.root, &self.client_root)
+    }
+
+    /// A local path `p4` reported, below [`root`](Self::root).
+    pub(crate) fn reported_path(&self, path: &str) -> PathBuf {
+        rebase(Path::new(path), &self.client_root, &self.root)
+    }
+
+    /// One local file as a file argument.
+    pub(crate) fn local_arg(&self, path: &Path) -> String {
+        escape(&self.client_path(path))
+    }
+
     /// The whole workspace as a file argument.
     pub(crate) fn everything(&self) -> String {
-        format!("{}/...", escape(&self.root))
+        format!("{}/...", self.local_arg(&self.root))
     }
 
     /// `path` as a file argument; a folder stands for everything below it.
     pub(crate) fn file_arg(&self, path: &Path) -> String {
-        if path.is_dir() { format!("{}/...", escape(path)) } else { escape(path) }
+        if path.is_dir() { format!("{}/...", self.local_arg(path)) } else { self.local_arg(path) }
     }
 
     pub(crate) fn file_args(&self, paths: &[PathBuf]) -> Vec<String> {
@@ -207,7 +225,7 @@ impl Workspace {
         let mut files: Vec<(OpenedFile, Option<String>)> = Vec::new();
         for r in &out.records {
             let (Some(local), Some(action)) = (r.get("path"), r.get("action")) else { continue };
-            let path = PathBuf::from(local);
+            let path = self.reported_path(local);
             if !self.inside(&path) {
                 tracing::warn!("p4 fstat reported {} outside the workspace {}", path.display(), self.root.display());
                 continue;
@@ -274,7 +292,7 @@ impl Workspace {
         };
         for r in out.records.iter().filter(|r| !r.has("unmap")) {
             if let (Some(depot), Some(path)) = (r.get("depotFile"), r.get("path")) {
-                let path = PathBuf::from(unescape(path));
+                let path = self.reported_path(&unescape(path));
                 if self.inside(&path) {
                     map.insert(unescape(depot), path);
                 }
@@ -287,7 +305,7 @@ impl Workspace {
     /// for the synced revision; a change number (`120`, or `120^` for the state
     /// before it); `shelved:120`; or Perforce's own `#n`, `#head`, `@label`.
     pub fn revision_arg(&self, path: &Path, rev: Option<&str>) -> String {
-        format!("{}{}", escape(path), revision_suffix(rev))
+        format!("{}{}", self.local_arg(path), revision_suffix(rev))
     }
 
     /// The bytes of a file argument; `None` when no such revision exists (or it is a deletion).
@@ -336,7 +354,7 @@ impl Workspace {
         {
             return Ok(base.bytes.clone());
         }
-        let have = match self.tagged(&args(["fstat", "-T", "depotFile,haveRev", &escape(path)])) {
+        let have = match self.tagged(&args(["fstat", "-T", "depotFile,haveRev", &self.local_arg(path)])) {
             Ok(out) => out.records.first().and_then(|r| r.num("haveRev")),
             Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
@@ -350,7 +368,9 @@ impl Workspace {
         }
         drop(bases);
         let bytes = match have {
-            Some(rev) => self.raw(&args(["print", "-q", &format!("{}#{rev}", escape(path))])).ok().map(Arc::new),
+            Some(rev) => {
+                self.raw(&args(["print", "-q", &format!("{}#{rev}", self.local_arg(path))])).ok().map(Arc::new)
+            }
             None => None,
         };
         self.bases.lock().insert(path.to_path_buf(), Base { have, bytes: bytes.clone(), checked: Instant::now() });
@@ -367,6 +387,16 @@ impl Workspace {
             ))),
             None => Ok(()),
         }
+    }
+}
+
+/// `path` with its leading `from` replaced by `to`; any other path as it is.
+fn rebase(path: &Path, from: &Path, to: &Path) -> PathBuf {
+    match path.strip_prefix(from) {
+        // Joining an empty path would add a separator.
+        Ok(rest) if rest.as_os_str().is_empty() => to.to_path_buf(),
+        Ok(rest) => to.join(rest),
+        Err(_) => path.to_path_buf(),
     }
 }
 

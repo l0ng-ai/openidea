@@ -272,10 +272,12 @@ describe("completion helpers", () => {
     expect(triggerCharacter('"@string/', "java")).toBeNull();
     expect(triggerCharacter("a::")).toBe(":");
     expect(triggerCharacter("a:")).toBeNull();
-    // A server-declared trigger (Lua's `:`) opens completion on that character.
+    // A declared extra trigger (Lua's `:` or a plugin's quote) opens completion on that character.
     expect(triggerCharacter("obj:", "lua", [":", "."])).toBe(":");
     expect(triggerCharacter("obj:", "lua")).toBeNull();
     expect(triggerCharacter("obj", "lua", ["j"])).toBeNull();
+    expect(triggerCharacter('include { "', "xidl")).toBeNull();
+    expect(triggerCharacter('include { "', "xidl", ['"'])).toBe('"');
     expect(triggerCharacter("a->")).toBe(">");
     expect(triggerCharacter("a>")).toBeNull();
     expect(triggerCharacter(" @")).toBe("@");
@@ -758,6 +760,7 @@ describe("applying completions", () => {
   it.each([
     { doc: "    @Over|\n", label: "Override", kind: "interface" as const, expected: "    @Override\n" },
     { doc: "for (;;) { brea|\n}", label: "break", kind: "keyword" as const, expected: "for (;;) { break;\n}" },
+    { doc: "    whi|\n", label: "while", kind: "keyword" as const, expected: "    while ()\n" },
   ])("applies Java-specific text for $label in a Java editor", async ({ doc, label, kind, expected }) => {
     const { view } = setup(doc);
     setInvokeRoute((cmd) => {
@@ -781,6 +784,37 @@ describe("applying completions", () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       expect(acceptCompletion(view)).toBe(true);
       expect(view.state.doc.toString()).toBe(expected);
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
+  it.each(["(", " "])("takes %j as part of the parentheses a keyword already got", async (key) => {
+    const { view } = setup("    whi|\n", "", [java()]);
+    setInvokeRoute((cmd) =>
+      Promise.resolve(
+        cmd === "lsp_completion"
+          ? { isIncomplete: false, items: [item({ label: "while", kind: "keyword", insertText: "while" })] }
+          : null,
+      ),
+    );
+    try {
+      view.dispatch({
+        effects: StateEffect.appendConfig.of([
+          lspDoc.of({ doc: 7235, path: "/p/Demo.java", language: "java", uiMode: "Java", readOnly: false }),
+          completionExtension(),
+        ]),
+      });
+      startCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(1));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      // ↓ focuses the lookup, so a commit character accepts the item.
+      view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      view.contentDOM.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(view.state.doc.toString()).toBe("    while ()\n");
+      expect(view.state.selection.main.head).toBe("    while (".length);
     } finally {
       setInvokeRoute(null);
     }
@@ -1261,6 +1295,35 @@ describe("applying completions", () => {
     expect(view.state.selection.main.head).toBe(8);
   });
 
+  it("adds parentheses to a completed control-flow keyword where the language uses them", () => {
+    const { view, req, pos } = setup("i|");
+    const keyword = item({ label: "if", kind: "keyword", insertText: "if" });
+    apply(view, makeCompletion(keyword, { ...req, languageId: "java" }), pos - 1);
+    expect(view.state.doc.toString()).toBe("if ()");
+    expect(view.state.selection.main.head).toBe(4);
+  });
+
+  it("leaves a completed control-flow keyword alone in a language written without parentheses", () => {
+    const { view, req, pos } = setup("i|");
+    const keyword = item({ label: "if", kind: "keyword", insertText: "if" });
+    apply(view, makeCompletion(keyword, { ...req, languageId: "swift" }), pos - 1);
+    expect(view.state.doc.toString()).toBe("if");
+    expect(view.state.selection.main.head).toBe(2);
+  });
+
+  it("keeps control-flow keyword parentheses off when the setting is off", () => {
+    useProject.setState({ settings: { editor: { completion: { insertParentheses: false } } } as unknown as Settings });
+    try {
+      const { view, req, pos } = setup("i|");
+      const keyword = item({ label: "if", kind: "keyword", insertText: "if" });
+      apply(view, makeCompletion(keyword, { ...req, languageId: "java" }), pos - 1);
+      expect(view.state.doc.toString()).toBe("if");
+      expect(view.state.selection.main.head).toBe(2);
+    } finally {
+      useProject.setState({ settings: null });
+    }
+  });
+
   it("expands snippets with fields", () => {
     const { view, req } = setup("pri|");
     apply(view, makeCompletion(item({ insertText: "println!(${1:arg})$0", isSnippet: true }), req), 0);
@@ -1287,6 +1350,47 @@ describe("insert parentheses", () => {
     expect(callParens(item(), "typescript", line('cr"'), 0, 2)).toBeNull();
     expect(callParens(item(), "typescript", line("import { cr"), 9, 11)).toBeNull();
     expect(callParens(item(), "rust", line("use crate::cr"), 11, 13)).toBeNull();
+  });
+
+  it("adds parentheses to control-flow keywords in languages whose syntax requires them", () => {
+    for (const [language, keyword] of [
+      ["java", "if"],
+      ["typescript", "while"],
+      ["javascript", "for"],
+      ["php", "foreach"],
+      ["kotlin", "catch"],
+      ["csharp", "switch"],
+    ] as const) {
+      expect(
+        callParens(
+          item({ label: keyword, kind: "keyword", insertText: keyword }),
+          language,
+          line(keyword),
+          0,
+          keyword.length,
+        ),
+      ).toBe("inside");
+    }
+  });
+
+  it("leaves control-flow keywords alone in languages written without parentheses", () => {
+    const keyword = item({ label: "if", kind: "keyword", insertText: "if" });
+    for (const language of ["swift", "python", "go", "rust", "ruby", undefined])
+      expect(callParens(keyword, language, line("if"), 0, 2)).toBeNull();
+    expect(
+      callParens(
+        item({ label: "if", kind: "keyword", insertText: "if (${1:condition})", isSnippet: true }),
+        "java",
+        line("if"),
+        0,
+        2,
+      ),
+    ).toBeNull();
+    expect(
+      callParens(item({ label: "iffy", kind: "keyword", insertText: "iffy" }), "java", line("iffy"), 0, 4),
+    ).toBeNull();
+    for (const text of ["if(", "if (ready) {"]) expect(callParens(keyword, "java", line(text), 0, 2)).toBeNull();
+    expect(callParens(keyword, "java", line("if {"), 0, 2)).toBe("inside");
   });
 
   it("leaves a LaTeX command alone (TexLab lists every command with the function kind)", () => {
@@ -2237,13 +2341,19 @@ describe("`(` completion trigger", () => {
   });
 });
 
-describe("server-declared completion triggers", () => {
+describe("declared completion triggers", () => {
   afterEach(() => {
     setInvokeRoute(null);
     clearBackoffs();
   });
 
-  async function colonTypedInto(language: string, triggers: string[], doc: number): Promise<number> {
+  async function triggerTypedInto(
+    language: string,
+    triggers: string[],
+    before: string,
+    typed: string,
+    doc: number,
+  ): Promise<number> {
     let completionCalls = 0;
     setInvokeRoute((cmd) => {
       if (cmd === "cancel_request") return Promise.resolve(null);
@@ -2263,14 +2373,18 @@ describe("server-declared completion triggers", () => {
     };
     const view = new EditorView({
       state: EditorState.create({
-        doc: "obj",
-        selection: { anchor: 3 },
+        doc: before,
+        selection: { anchor: before.length },
         extensions: [lspDoc.of(ctx), completionExtension()],
       }),
       parent: document.body,
     });
     try {
-      view.dispatch({ changes: { from: 3, insert: ":" }, selection: { anchor: 4 }, userEvent: "input.type" });
+      view.dispatch({
+        changes: { from: before.length, insert: typed },
+        selection: { anchor: before.length + typed.length },
+        userEvent: "input.type",
+      });
       await new Promise((r) => setTimeout(r, 150));
       return completionCalls;
     } finally {
@@ -2278,15 +2392,23 @@ describe("server-declared completion triggers", () => {
     }
   }
 
-  it("asks the server when it declares the typed character", async () => {
+  async function colonTypedInto(language: string, triggers: string[], doc: number): Promise<number> {
+    return triggerTypedInto(language, triggers, "obj", ":", doc);
+  }
+
+  it("asks for completion when the typed character is declared", async () => {
     expect(await colonTypedInto("lua", [".", ":"], 907)).toBe(1);
+  });
+
+  it("asks for completion when a plugin declares a quote in XIDL", async () => {
+    expect(await triggerTypedInto("xidl", ['"'], "include { ", '"', 910)).toBe(1);
   });
 
   it("keeps the usual triggers of a language that has its own", async () => {
     expect(await colonTypedInto("rust", [".", ":"], 909)).toBe(0);
   });
 
-  it("does not ask the server when it does not declare the character", async () => {
+  it("does not ask when no declaration includes the character", async () => {
     expect(await colonTypedInto("lua", ["."], 908)).toBe(0);
   });
 });

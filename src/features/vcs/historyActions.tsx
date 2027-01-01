@@ -27,6 +27,7 @@ import {
   goToRef,
   goToRefRepositories,
   openLogTab,
+  openNewLogTab,
   selectedCommits,
   toggleCommitBookmark,
   useGitLog,
@@ -380,6 +381,17 @@ export function registerHistoryActions(): () => void {
     },
 
     // --- Git Log toolbar ---
+    {
+      id: "vcs.log.newTab",
+      title: "Open New Git Log Tab",
+      category: "Git Log",
+      icon: "plus",
+      when: "(vcsAvailable && vcsAnyGit != false) || vcsLogFocus",
+      run: ({ arg }) => {
+        openNewLogTab("toolWindow", typeof arg === "string" ? arg : undefined);
+        toolWindowService().show("git", true);
+      },
+    },
     {
       id: "vcs.log.openExternal",
       title: "Open External Git Log…",

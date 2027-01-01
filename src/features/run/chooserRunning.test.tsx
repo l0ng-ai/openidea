@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 vi.mock("@/platform/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/platform/ipc")>()),
@@ -7,9 +7,18 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
 }));
 
 import type { RunConfig } from "@/platform/ipc";
+import { registerAction } from "@/platform/actions";
 import { useDebugRunSessions } from "@/workbench/contributions";
 import { ConfigChooserOverlay } from "./ConfigChooser";
 import { resetRuns, useRun, type RunSession } from "./store";
+
+const confirm = vi.hoisted(() => vi.fn(async () => false));
+vi.mock("./dialogs", () => ({
+  confirmRerun: confirm,
+  confirmTerminate: vi.fn(async () => true),
+  promptValue: vi.fn(),
+  RunDialogsOverlay: () => null,
+}));
 
 const config = (id: string, name: string): RunConfig => ({
   id,
@@ -30,6 +39,8 @@ const idle = config("npm:idle", "idle");
 const rerun = vi.fn();
 const stop = vi.fn();
 beforeEach(() => {
+  confirm.mockClear();
+  confirm.mockResolvedValue(false);
   resetRuns();
   const session = { id: "s1", config: server, runId: null, status: "running", startedAt: 1 } as RunSession;
   useRun.setState({
@@ -70,16 +81,28 @@ it("marks running and debugged configurations", () => {
   expect([marked("server"), marked("worker"), marked("idle")]).toEqual([true, true, false]);
 });
 
-it("offers Rerun and Stop for a running configuration instead of Run and Debug", () => {
-  render(<ConfigChooserOverlay />);
-  fireEvent.pointerMove(row("worker"));
-  expect(screen.queryByRole("button", { name: "Run 'worker'" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Stop 'worker'" }));
-  expect(stop).toHaveBeenCalledOnce();
-  expect(useRun.getState().chooserOpen).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "Rerun 'worker'" }));
-  expect(rerun).toHaveBeenCalledOnce();
-  expect(useRun.getState().chooserOpen).toBe(false);
+it("offers Rerun and Stop for a running configuration instead of Run and Debug", async () => {
+  const debugConfig = vi.fn();
+  const unreg = registerAction({ id: "run.debugConfig", title: "Debug", run: ({ arg }) => debugConfig(arg) });
+  try {
+    render(<ConfigChooserOverlay />);
+    fireEvent.pointerMove(row("worker"));
+    expect(screen.queryByRole("button", { name: "Run 'worker'" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Stop 'worker'" }));
+    expect(stop).toHaveBeenCalledOnce();
+    expect(useRun.getState().chooserOpen).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Rerun 'worker'" }));
+    expect(debugConfig).toHaveBeenCalledWith(worker);
+    expect(useRun.getState().chooserOpen).toBe(false);
+
+    act(() => useRun.setState({ chooserOpen: true }));
+    fireEvent.pointerMove(row("server"));
+    fireEvent.click(screen.getByRole("button", { name: "Rerun 'server'" }));
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith("server", 1));
+    expect(useRun.getState().chooserOpen).toBe(false);
+  } finally {
+    unreg();
+  }
 });
 
 it("keeps Run and Debug for a configuration that isn't running", () => {

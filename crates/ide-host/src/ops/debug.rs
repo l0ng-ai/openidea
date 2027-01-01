@@ -1011,9 +1011,10 @@ pub async fn debug_set_exception_breakpoints(
 #[command(trust = trusted)]
 pub async fn debug_set_exception_class_breakpoints(
     host: &Host,
+    window: &str,
     breakpoints: Vec<ExceptionClassBreakpoint>,
 ) -> IdeResult<()> {
-    host.debugger.set_exception_class_breakpoints(breakpoints).await;
+    host.debugger.set_exception_class_breakpoints(host.owner_window(window), breakpoints).await;
     Ok(())
 }
 

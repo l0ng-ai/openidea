@@ -1387,16 +1387,106 @@ pub(super) fn setting_hosts(value: &str) -> Result<BTreeSet<String>, String> {
     value
         .split_whitespace()
         .enumerate()
-        .map(|(index, item)| {
-            let host = if item.contains("://") {
-                ide_plugin::net_host(item)
-            } else {
-                Ok(item.trim_end_matches('.').to_owned())
-            };
-            host.and_then(|h| ide_extension::manifest_host(&h))
-                .map_err(|_| format!("item {} is not a host or HTTP(S) URL", index + 1))
-        })
+        .map(|(index, item)| setting_host(item).map_err(|_| format!("item {} is not a host or HTTP(S) URL", index + 1)))
         .collect()
+}
+
+fn setting_host(item: &str) -> Result<String, ()> {
+    let host =
+        if item.contains("://") { ide_plugin::net_host(item) } else { Ok(item.trim_end_matches('.').to_owned()) };
+    host.and_then(|h| ide_extension::manifest_host(&h)).map_err(|_| ())
+}
+
+/// Hosts a `net:setting:` grant derives from a setting value and its schema.
+/// String settings keep the whitespace-separated list. String arrays parse
+/// each item as one host. Object tables take only `"format": "uri"` columns.
+pub(super) fn hosts_from_setting(
+    schema: &super::ui_points::SettingSchema,
+    value: &serde_json::Value,
+) -> Result<BTreeSet<String>, String> {
+    match schema.kind.as_str() {
+        "string" => setting_hosts(value.as_str().unwrap_or("")),
+        "array" => {
+            let items = value.as_array().ok_or_else(|| "setting is not an array".to_string())?;
+            let item = schema.items.as_deref().ok_or_else(|| "array setting has no items".to_string())?;
+            let mut hosts = BTreeSet::new();
+            match item.kind.as_str() {
+                "string" => {
+                    for (index, entry) in items.iter().enumerate() {
+                        insert_setting_host(&mut hosts, entry.as_str().unwrap_or(""), index)?;
+                    }
+                }
+                "object" => {
+                    let uri_columns: Vec<&str> = item
+                        .properties
+                        .iter()
+                        .filter(|column| column.kind == "string" && column.format.as_deref() == Some("uri"))
+                        .map(|column| column.key.as_str())
+                        .collect();
+                    if uri_columns.is_empty() {
+                        return Err("array setting has no `uri` column".into());
+                    }
+                    for (index, entry) in items.iter().enumerate() {
+                        let row = entry.as_object().ok_or_else(|| format!("item {} is not a table row", index + 1))?;
+                        for column in &uri_columns {
+                            insert_setting_host(
+                                &mut hosts,
+                                row.get(*column).and_then(|v| v.as_str()).unwrap_or(""),
+                                index,
+                            )?;
+                        }
+                    }
+                }
+                _ => return Err("array setting items must be strings or objects".into()),
+            }
+            Ok(hosts)
+        }
+        _ => Err("setting is not a host source".into()),
+    }
+}
+
+fn insert_setting_host(hosts: &mut BTreeSet<String>, raw: &str, index: usize) -> Result<(), String> {
+    let item = raw.trim();
+    if item.is_empty() {
+        return Ok(());
+    }
+    if item.chars().any(char::is_whitespace) {
+        return Err(format!("item {} is not a host or HTTP(S) URL", index + 1));
+    }
+    hosts.insert(setting_host(item).map_err(|_| format!("item {} is not a host or HTTP(S) URL", index + 1))?);
+    Ok(())
+}
+
+/// Whether a settings schema can supply hosts for `net:setting:<key>`.
+pub(super) fn net_setting_source(schema: &super::ui_points::SettingSchema) -> Result<(), String> {
+    match schema.kind.as_str() {
+        "string" => Ok(()),
+        "array" => {
+            let item = schema.items.as_deref().ok_or_else(|| {
+                format!("needs a `string` or `array` setting {:?} in the plugin's own settings schema", schema.key)
+            })?;
+            match item.kind.as_str() {
+                "string" => Ok(()),
+                "object"
+                    if item
+                        .properties
+                        .iter()
+                        .any(|column| column.kind == "string" && column.format.as_deref() == Some("uri")) =>
+                {
+                    Ok(())
+                }
+                "object" => Err(format!(
+                    "array setting {:?} needs a column with `\"format\": \"uri\"` in the plugin's own settings schema",
+                    schema.key
+                )),
+                _ => Err(format!(
+                    "needs a `string` or `array` setting {:?} in the plugin's own settings schema",
+                    schema.key
+                )),
+            }
+        }
+        _ => Err(format!("needs a `string` or `array` setting {:?} in the plugin's own settings schema", schema.key)),
+    }
 }
 
 /// Log tabs a plugin's code may have open in one window; opening more forgets
@@ -2648,6 +2738,48 @@ impl PluginApi {
         serde_json::from_str::<String>(&raw).ok()
     }
 
+    fn setting_schemas(&self) -> Arc<SettingSchemaMap> {
+        let revision = self.shared.ui.revision();
+        let cached = self.shared.setting_schemas.read();
+        if let Some((_, map)) = cached.get(self.id()).filter(|(rev, _)| *rev == revision) {
+            return map.clone();
+        }
+        drop(cached);
+        let parsed: SettingSchemaMap = self
+            .shared
+            .ui
+            .items(super::ui_points::SETTINGS, Some(self.id()))
+            .into_iter()
+            .find_map(|item| {
+                serde_json::from_value::<Vec<super::ui_points::SettingSchema>>(item.decl.get("properties")?.clone())
+                    .ok()
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .map(|setting| (setting.key.clone(), setting))
+            .collect();
+        let parsed = Arc::new(parsed);
+        self.shared.setting_schemas.write().insert(self.id().to_owned(), (revision, parsed.clone()));
+        parsed
+    }
+
+    pub(super) fn setting_schema(&self, key: &str) -> Option<super::ui_points::SettingSchema> {
+        self.setting_schemas().get(key).cloned()
+    }
+
+    /// The JSON value of `key` (`None` when the plugin has no such setting).
+    pub(super) fn setting_json(&self, key: &str) -> Option<serde_json::Value> {
+        let raw = self.setting(None, key)?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    /// Hosts the plugin's `net:setting:<key>` grant derives from the stored value.
+    pub(super) fn current_setting_hosts(&self, key: &str) -> Result<BTreeSet<String>, String> {
+        let schema = self.setting_schema(key).ok_or_else(|| format!("setting {key:?} is missing"))?;
+        let value = self.setting_json(key).ok_or_else(|| format!("setting {key:?} holds no value"))?;
+        hosts_from_setting(&schema, &value)
+    }
+
     /// The plugin's `net:setting:` grants whose host is approved, each with the `net:` one
     /// it stands for.
     pub(super) fn approved_setting_hosts(&self, subject: &Subject) -> Vec<(Capability, Capability)> {
@@ -2679,8 +2811,7 @@ impl PluginApi {
         }
         let mut rows = Vec::new();
         for cap in derived {
-            let current =
-                self.setting_value(&setting_key(&cap)).and_then(|v| setting_hosts(&v).ok()).unwrap_or_default();
+            let current = self.current_setting_hosts(&setting_key(&cap)).unwrap_or_default();
             let key = cap.to_string();
             let mut ledger = self.shared.ledger.lock();
             // Prune as soon as a changed setting is observed, even outside Settings.
@@ -4995,10 +5126,7 @@ impl HostApi for PluginApi {
         // dialog (#3809).
         if self.pkg.manifest.capabilities.all().any(|cap| {
             matches!(cap, Capability::NetSetting { http: false, key: _ })
-                && self
-                    .setting_value(&setting_key(cap))
-                    .and_then(|v| setting_hosts(&v).ok())
-                    .is_some_and(|hosts| hosts.contains(host.as_str()))
+                && self.current_setting_hosts(&setting_key(cap)).is_ok_and(|hosts| hosts.contains(host.as_str()))
         }) {
             return Ok(None);
         }
@@ -5961,34 +6089,7 @@ impl HostApi for PluginApi {
     }
 
     fn setting(&self, root: Option<&Path>, key: &str) -> Option<String> {
-        let revision = self.shared.ui.revision();
-        let schema = {
-            let cached = self.shared.setting_schemas.read();
-            cached.get(self.id()).filter(|(rev, _)| *rev == revision).map(|(_, map)| map.clone())
-        };
-        let schema = match schema {
-            Some(cached) => cached,
-            None => {
-                let parsed: SettingSchemaMap = self
-                    .shared
-                    .ui
-                    .items(super::ui_points::SETTINGS, Some(self.id()))
-                    .into_iter()
-                    .find_map(|item| {
-                        serde_json::from_value::<Vec<super::ui_points::SettingSchema>>(
-                            item.decl.get("properties")?.clone(),
-                        )
-                        .ok()
-                    })
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|setting| (setting.key.clone(), setting))
-                    .collect();
-                let parsed = Arc::new(parsed);
-                self.shared.setting_schemas.write().insert(self.id().to_owned(), (revision, parsed.clone()));
-                parsed
-            }
-        };
+        let schema = self.setting_schemas();
         let setting = schema.get(key)?;
         let user = self.shared.workspace().and_then(|workspace| workspace.plugin_setting(self.id(), root, key));
         let value = user.as_ref().filter(|v| setting.accepts(v)).unwrap_or(&setting.default);

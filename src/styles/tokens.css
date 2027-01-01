@@ -143,6 +143,9 @@ html[data-os="windows"] {
   --danger: #f57e84;
   --warning: #d59637;
   --success: #6db083;
+  /* The Run and Stop buttons of a running configuration: darker than the text colours above. */
+  --bg-run-active: #338555;
+  --bg-run-stop: #c54e58;
   /* Database tree: the dot on a connected data source (IDEA paints it vivid green with a thin ring). */
   --db-connected: #2fe02f;
   --db-connected-ring: #1d6b1d;
@@ -734,6 +737,8 @@ html[data-os="windows"] {
   --danger: #c54e58;
   --warning: #a56906;
   --success: #338555;
+  --bg-run-active: var(--success);
+  --bg-run-stop: var(--danger);
   --db-connected: #00ff00;
   --db-connected-ring: #5b995b;
   --info: #3871e1;
@@ -1095,6 +1100,8 @@ html[data-os="windows"] {
   --danger: #ff9b9f;
   --warning: #f2c55c;
   --success: #8ec39d;
+  --bg-run-active: var(--success);
+  --bg-run-stop: var(--danger);
   --db-connected: #5cf05c;
   --db-connected-ring: #2b7a2b;
   --info: #92b7ff;
@@ -1505,6 +1512,7 @@ html[data-os="windows"] {
   --syn-link: var(--palette-blue);
   --link-hover: var(--palette-cyan);
   --danger: var(--palette-red);
+  --bg-run-stop: var(--palette-red);
   --vcs-untracked: var(--palette-red);
   --vcs-conflict: var(--palette-red);
   --gutter-deleted: var(--palette-red);
@@ -1519,6 +1527,7 @@ html[data-os="windows"] {
   --fg-bulb: var(--palette-yellow);
   --vcs-ignored: var(--palette-yellow);
   --success: var(--palette-green);
+  --bg-run-active: var(--palette-green);
   --vcs-added: var(--palette-green);
   --vcs-log-ref-remote: var(--palette-violet);
   --gutter-added: var(--palette-green);
@@ -1889,6 +1898,7 @@ html[data-os="windows"] {
   --gutter-added: #3f7fd0;
   --gutter-modified: #a37a2c;
   --success: #6aa6f0;
+  --bg-run-active: #366acf;
   --db-connected: var(--success);
   --db-connected-ring: var(--success);
   /* The low end in the blue of IDEA's earlier gradients (54,106,207; light 88,140,243), apart from the red high end. */
@@ -1900,6 +1910,7 @@ html[data-os="windows"] {
   --gutter-added: #7aaaf2;
   --gutter-modified: #e0b45a;
   --success: #1f66cc;
+  --bg-run-active: var(--success);
   --db-connected: var(--success);
   --db-connected-ring: var(--success);
   --db-heatmap-low: #588cf399;
