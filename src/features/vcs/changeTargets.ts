@@ -65,3 +65,29 @@ export function addToVcsTargets(paths: readonly string[], status: readonly FileS
   }
   return [...new Set(bySelection.flat())];
 }
+
+/**
+ * Selected paths the Changes list says nothing about: no row for the path itself, below it
+ * (a selected folder), or above it (an untracked folder git reports as one entry). These are
+ * the clean-tracked ones, and the git-ignored ones that no status row carries.
+ */
+export function unlistedSelections(paths: readonly string[], status: readonly FileStatus[]): string[] {
+  const entries = status.map((f) => stripSlash(f.path));
+  return paths.filter((p) => {
+    const path = stripSlash(p);
+    return !entries.some((e) => e === path || e.startsWith(`${path}/`) || path.startsWith(`${e}/`));
+  });
+}
+
+/**
+ * The git-ignored paths among `selection`, matched against the ignored list, which reports an
+ * ignored directory as one entry. Only a directory the user named is force-added: one that merely
+ * contains ignored children keeps them out, as `git add` itself does.
+ */
+export function ignoredAddTargets(selection: readonly string[], ignored: readonly FileStatus[]): string[] {
+  const entries = ignored.map((f) => stripSlash(f.path));
+  return selection.filter((p) => {
+    const path = stripSlash(p);
+    return entries.some((e) => path === e || path.startsWith(`${e}/`));
+  });
+}

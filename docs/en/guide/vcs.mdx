@@ -128,7 +128,7 @@ For modified lines, the popup highlights the old words and the editor highlights
 ## Roll back, add and ignore
 
 - **Rollback…** opens **Rollback Changes**: pick the files, optionally **Delete local copies of added files**.
-- **Add to VCS** adds untracked files. When you create or delete files, OpenIDEA asks whether to add or remove them in Git; change this under **Settings › Version Control › Confirmation**.
+- **Add to VCS** adds untracked files. A path that `.gitignore` hides is not in the Changes list: naming it asks whether to add it anyway, and accepting force-adds it. When you create or delete files, OpenIDEA asks whether to add or remove them in Git; change this under **Settings › Version Control › Confirmation**.
 - **Add to .gitignore** writes a rule to the nearest `.gitignore` or to `.git/info/exclude`.
 
 ## Diff viewer
