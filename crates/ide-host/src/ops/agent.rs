@@ -2335,9 +2335,9 @@ fn configured_mcp_server(
 }
 
 /// Tests an MCP server by connecting (`initialize`) and listing its tools (`tools/list`).
-#[command(trust = trusted)]
+#[command(trust = outside_restricted)]
 pub async fn agent_mcp_test(host: &Arc<Host>, window: &str, id: String) -> IdeResult<McpProbeResult> {
-    host.require_trust(window)?;
+    host.require_trust_if_project(window)?;
     let (host_for_maps, window) = (host.clone(), window.to_owned());
     let (mut server, key, cwd) = blocking(move || {
         let (scope, name, server, project) = configured_mcp_server(&host_for_maps, &window, &id)?;
@@ -2387,7 +2387,7 @@ fn mcp_sign_ins(host: &Host, window: &str) -> Vec<McpSignIn> {
 
 /// The remote server `id` as a place to sign in to.
 async fn mcp_sign_in_target(host: &Arc<Host>, window: &str, id: String) -> IdeResult<crate::mcp_oauth::Target> {
-    host.require_trust(window)?;
+    host.require_trust_if_project(window)?;
     let (host, window) = (host.clone(), window.to_owned());
     blocking(move || {
         let (scope, name, server, project) = configured_mcp_server(&host, &window, &id)?;
@@ -2406,7 +2406,7 @@ async fn mcp_sign_in_target(host: &Arc<Host>, window: &str, id: String) -> IdeRe
 
 /// Starts the sign-in to a remote MCP server; the page to open in the user's browser, which comes
 /// back to `redirect_uri` on the user's computer.
-#[command(trust = trusted)]
+#[command(trust = outside_restricted)]
 pub async fn agent_mcp_sign_in_start(
     host: &Arc<Host>,
     window: &str,
@@ -2418,7 +2418,7 @@ pub async fn agent_mcp_sign_in_start(
 }
 
 /// Finishes a sign-in with the query the browser came back with. Sessions use it from their next start.
-#[command(trust = trusted)]
+#[command(trust = outside_restricted)]
 pub async fn agent_mcp_sign_in_finish(
     host: &Arc<Host>,
     window: &str,
@@ -2428,7 +2428,7 @@ pub async fn agent_mcp_sign_in_finish(
     let target = mcp_sign_in_target(host, window, id).await?;
     let kept = host.mcp_sign_ins.finish(&target.key, &target.url, &query).await?;
     if kept == Kept::LocalFile {
-        host.agent_secrets.notify_kept_locally(&host.project(window)?.sink);
+        host.agent_secrets.notify_kept_locally(&host.window_sink(window));
     }
     mcp_sign_ins_changed(host);
     agent_mcp_sign_ins(host, window).await
