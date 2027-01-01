@@ -78,11 +78,12 @@ it.each([
   expect(body).toContain(`composes: glassClear ${from};`);
 });
 
-it("keeps the agent user message bubble and tool cards clear over glass", () => {
+it("keeps the agent tool cards clear over glass and the user bubble visible", () => {
   const css = readCss("features/agents/Session.module.css");
-  for (const selector of [".user", ".toolCard"]) {
-    expect(css).toContain(`\n${selector} {\n  composes: glassClear from "../../styles/BackgroundImage.module.css";`);
-  }
+  expect(css).toContain('\n.toolCard {\n  composes: glassClear from "../../styles/BackgroundImage.module.css";');
+  const bubble = ruleBody(css, ":global(:root[data-glass]) .user");
+  expect(bubble).toContain("background: color-mix(in srgb, var(--bg-hover) 78%, transparent);");
+  expect(bubble).toContain("border: 1px solid var(--border-strong);");
 });
 
 it("lets the commit message field show the glass surface behind its margin guide", () => {

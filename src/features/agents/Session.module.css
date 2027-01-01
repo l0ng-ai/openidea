@@ -779,7 +779,6 @@
 }
 
 .user {
-  composes: glassClear from "../../styles/BackgroundImage.module.css";
   width: 100%;
   box-sizing: border-box;
   padding: var(--agent-chat-bubble-padding-y) var(--agent-chat-bubble-padding-x);
@@ -792,6 +791,11 @@
   /* Each line takes the direction of its first strong character (Persian, Arabic, Hebrew). */
   unicode-bidi: plaintext;
   text-align: start;
+}
+/* Glass: keep a bubble around user messages without hiding the glass behind them. */
+:global(:root[data-glass]) .user {
+  background: color-mix(in srgb, var(--bg-hover) 78%, transparent);
+  border: 1px solid var(--border-strong);
 }
 
 /* In-place bubble editor wrapper: preserves the replaced bubble's width on open. */
