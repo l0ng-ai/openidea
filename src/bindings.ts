@@ -990,10 +990,10 @@ export const commands = {
 	debugEvaluateIn: (session: DebugSessionId, frameId: number | null, expression: string, context: string | null) => typedError<Variable_Serialize, IdeError>(__TAURI_INVOKE("debug_evaluate_in", { session, frameId, expression, context })),
 	debugExceptionFilters: () => typedError<SessionExceptionFilters[], IdeError>(__TAURI_INVOKE("debug_exception_filters")),
 	/**
-	 *  Downloads a frame's Source Link file into the source cache (once) and returns its path;
+	 *  Gets the file of a frame's `sourceUrl` (once) and returns its path;
 	 *  cancellable with `cancel_request(request)`.
 	 */
-	debugFetchSource: (request: RequestId, url: string) => typedError<string, IdeError>(__TAURI_INVOKE("debug_fetch_source", { request, url })),
+	debugFetchSource: (request: RequestId, url: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("debug_fetch_source", { request, url })),
 	/**  Force Step Over: step over with every breakpoint suspended until the step ends. */
 	debugForceStepOver: (session: DebugSessionId, threadId: number) => typedError<null, IdeError>(__TAURI_INVOKE("debug_force_step_over", { session, threadId })),
 	/**  A loopback port that is free right now, for a debug agent the launch line starts. */
@@ -24401,7 +24401,10 @@ export type StackFrame_Deserialize = {
 	presentationHint: string | null,
 	/**  The frame's program counter, for [`DebugManager::disassemble`] (DAP `instructionPointerReference`). */
 	instructionPointerReference?: string | null,
-	/**  `path` is a cache file to download from this Source Link URL first (`debug_fetch_source`). */
+	/**
+	 *  Where `debug_fetch_source` gets the source: a Source Link URL to download into `path`, or a Java
+	 *  library caller's source in the debug adapter (no `path`).
+	 */
 	sourceUrl?: string | null,
 	/**
 	 *  Why the frame has no source to show: `symbols` (none loaded for its module) or
@@ -24427,7 +24430,10 @@ export type StackFrame_Serialize = {
 	presentationHint: string | null,
 	/**  The frame's program counter, for [`DebugManager::disassemble`] (DAP `instructionPointerReference`). */
 	instructionPointerReference?: string | null,
-	/**  `path` is a cache file to download from this Source Link URL first (`debug_fetch_source`). */
+	/**
+	 *  Where `debug_fetch_source` gets the source: a Source Link URL to download into `path`, or a Java
+	 *  library caller's source in the debug adapter (no `path`).
+	 */
 	sourceUrl?: string | null,
 	/**
 	 *  Why the frame has no source to show: `symbols` (none loaded for its module) or

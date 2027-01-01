@@ -100,7 +100,10 @@ export function frameSourceNote(session: DebugSession): string | null {
   const frame = session.frames.find((f) => f.id === session.selectedFrame);
   if (!frame) return null;
   const error = session.sourceError?.frame === frame.id ? session.sourceError.message : null;
-  if (error) return tx`Could not download the source: ${error}`;
+  if (error)
+    return frame.path
+      ? tx`Could not download the source: ${error}`
+      : tx`The debugger did not provide the source: ${error}`;
   const module = frame.module ?? tx("this module");
   if (frame.decompiled) return tx`Decompiled from ${module} by ILSpy: it has no symbols or source.`;
   if (frame.missingSource === "symbols")
