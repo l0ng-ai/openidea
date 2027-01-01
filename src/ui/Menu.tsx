@@ -65,8 +65,6 @@ export type MenuItem =
       /** Overrides the action's icon; `null` shows the row without one. */
       icon?: IconName | (string & {}) | null;
       disabled?: boolean;
-      /** Hide the action's shortcut in this menu row. */
-      hideShortcut?: boolean;
       /** Context keys the row is shown and enabled in, laid over the current ones. */
       context?: Partial<ContextKeys>;
       /** Runs before the action (e.g. selects the repository the row is for). */
@@ -167,8 +165,8 @@ export function resolveMenuItems(items: MenuItem[]): Resolved[] {
         key: typeof item.arg === "string" ? `${item.action}|${item.arg}` : item.action,
         label: (item.verbatim ? item.label : tx(item.label)) ?? a.title,
         icon: item.icon === null ? undefined : (item.icon ?? a.icon),
-        shortcut: item.hideShortcut ? undefined : shortcutLabel(item.action),
-        shortcutAction: item.hideShortcut ? undefined : item.action,
+        shortcut: shortcutLabel(item.action),
+        shortcutAction: item.action,
         disabled: !!item.disabled || !isActionEnabled(a, ctx, item.arg),
         checked: item.checked ?? actionToggled(a),
         // A failed `before` (selecting a repository whose server is down) still runs the action.
