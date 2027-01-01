@@ -48,9 +48,13 @@ The unreleased 1.28.0 also adds `ui.read-key` (`host::read_key`) under `events.i
 
 In 1.28.0, `net:setting:<key>` can also name an `array` setting: each item of a string list, or the columns of a table marked `"format": "uri"`, holds a host.
 
+Optional `definition-origin-provider` export (`Providers::definition_origin`, `register_plugin!(T, providers, definition_origin)`): Go to Declaration can name the source range of the symbol. When the plugin returns that range, ⌘-hover underlines it and ⌘-click uses it as the hit area; moving the pointer inside the range does not ask the plugin again. Plugins that omit the export keep the editor's word tokenization. Find Usages and Rename are unchanged.
+
 `net.fetch-with-options`, `net.fetch-stream-with-options` and `net.start-with-options` (`host::fetch_with_options` and so on) take `HttpOptions::default().follow_redirects(false)`: a `3xx` is then returned as it is, and its destination is not contacted.
 
 `fs.source-version-of` and `fs.begin-write` support [streaming replacements and Save As](/en/plugins/guides/file-actions#rewriting-large-files-api-128) without sending the whole file through the plugin.
+
+`editor.language-for-path` (`host::language_for_path`) returns the language id the IDE assigns to an arbitrary path by file name and extension only (including user File Types and enabled plugins), or `None` for plain text and unknown paths, without reading the file or requiring trust. See [Embedded languages](/en/plugins/guides/language-features#embedded-languages-injections).
 
 The full list of what each version added is in [`plugins/README.md`](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md).
 
@@ -96,6 +100,9 @@ engines.openidea = "^1.4"
 | `[[contributes.settings.actions]]` and `key` on settings actions                                                                                                                                                                                                                                                                                                      | `^1.28`  |
 | `markdown.codeBlock` menu                                                                                                                                                                                                                                                                                                                                             | `^1.28`  |
 | `dismissOnOutsideClick` on `[[contributes.dialogs]]`                                                                                                                                                                                                                                                                                                                  | `^1.28`  |
+| optional `definition-origin-provider` export                                                                                                                                                                                                                                                                                                                          | `^1.28`  |
+| `editor.language-for-path` (`host::language_for_path`)                                                                                                                                                                                                                                                                                                                | `^1.28`  |
+| `Debugger::LaunchBuilt` (Debug builds first, then starts the program)                                                                                                                                                                                                                                                                                                 | `^1.28`  |
 
 ## The component's own version
 

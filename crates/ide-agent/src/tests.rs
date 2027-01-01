@@ -147,6 +147,8 @@ struct FakeAgent {
     session_steering: bool,
     /// Records the `mcpServers` array passed to `session/new`, `session/load`, and `session/fork`.
     mcp_calls: Mutex<Vec<(String, Vec<String>)>>,
+    /// The `Authorization` headers of the remote ones among them.
+    mcp_access: Mutex<Vec<mcp::Access>>,
     /// The params of every `session/fork`, in order.
     forks: Mutex<Vec<Value>>,
     /// Cuts a fork at `_meta.openidea.forkTurns` itself, as the native agents do.
@@ -443,6 +445,7 @@ impl Handler for FakeAgent {
                 self.swarm_entries.lock().push(entry.clone());
             }
             self.mcp_calls.lock().push((method.to_owned(), names));
+            self.mcp_access.lock().push(mcp::access(params["mcpServers"].as_array().map_or(&[], Vec::as_slice)));
             self.memory_calls.lock().push((method.to_owned(), params.pointer("/_meta/openidea/memory").cloned()));
             if params.pointer("/_meta/openidea/ephemeral") == Some(&json!(true)) {
                 self.calls.lock().push("ephemeral".into());
@@ -15137,6 +15140,67 @@ async fn a_session_waits_for_its_mcp_servers_to_be_ready() {
     assert_eq!(method, "session/new");
     assert!(servers.contains(&"github".to_string()), "{servers:?}");
     mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_is_loaded_again_when_an_mcp_servers_token_was_renewed() {
+    for no_load in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = Arc::new(FakeAgent { mcp_http: true, no_load, ..Default::default() });
+        let mgr = manager(tmp.path(), agent.clone());
+        // The token at hand, and the one the server gives when it is asked for a new one.
+        let (token, next) = (Arc::new(Mutex::new(Some("a"))), Arc::new(Mutex::new(None)));
+        let (at_hand, fresh) = (token.clone(), next.clone());
+        mgr.set_mcp_prepare_hook(Box::new(move || {
+            let (at_hand, fresh) = (at_hand.clone(), fresh.clone());
+            Box::pin(async move {
+                if let Some(next) = fresh.lock().take() {
+                    *at_hand.lock() = next;
+                }
+            })
+        }));
+        mgr.set_mcp_servers_hook(Box::new(move || {
+            let headers = token.lock().iter().map(|t| ("Authorization".to_owned(), format!("Bearer {t}"))).collect();
+            let url = Some("https://example.com/mcp".to_owned());
+            let config = AgentMcpServer { transport: McpTransport::Http, url, headers, ..Default::default() };
+            mcp::servers_from_settings(&BTreeMap::from([("tracker".to_owned(), config)]), &BTreeMap::new())
+        }));
+        let task = idle_task(&mgr, "tracker").await;
+        let turn = async || {
+            mgr.prompt(&task.id, text("again"), false).await.unwrap();
+            wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+            let given = agent.mcp_access.lock().iter().map(|servers| servers["tracker"].clone()).collect::<Vec<_>>();
+            given.into_iter().map(|header| header.unwrap_or_default()).collect::<Vec<_>>()
+        };
+
+        assert_eq!(turn().await, ["Bearer a"]);
+        assert_eq!(turn().await, ["Bearer a"], "the token is still the same");
+        *next.lock() = Some(Some("b"));
+        if no_load {
+            assert_eq!(turn().await, ["Bearer a"], "starting anew would lose the conversation");
+            mgr.shutdown();
+            continue;
+        }
+        assert_eq!(turn().await, ["Bearer a", "Bearer b"]);
+        assert_eq!(agent.mcp_calls.lock().last().unwrap().0, "session/load");
+
+        // Background work goes on in the agent's process.
+        let handle = mgr.task(&task.id).unwrap();
+        let working = || !handle.state.lock().background_tasks.is_empty();
+        let job = json!([{"task_id": "job", "task_type": "local_bash"}]);
+        agent.update("s1", json!({"sessionUpdate": BACKGROUND_TASKS_UPDATE, "tasks": job}));
+        until(working).await;
+        *next.lock() = Some(Some("c"));
+        assert_eq!(turn().await, ["Bearer a", "Bearer b"]);
+        agent.update("s1", json!({"sessionUpdate": BACKGROUND_TASKS_UPDATE, "tasks": []}));
+        until(|| !working()).await;
+        assert_eq!(turn().await, ["Bearer a", "Bearer b", "Bearer c"]);
+
+        // The sign-in expired: there is nothing better to give.
+        *next.lock() = Some(None);
+        assert_eq!(turn().await, ["Bearer a", "Bearer b", "Bearer c"]);
+        mgr.shutdown();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

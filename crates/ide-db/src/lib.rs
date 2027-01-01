@@ -290,6 +290,50 @@ pub struct ColumnInfo {
     #[serde(default)]
     #[specta(optional)]
     pub default_constraint: Option<String>,
+    /// How the database fills the column by itself; `None` when it doesn't, and on engines that don't tell.
+    #[serde(default)]
+    #[specta(optional)]
+    pub generation: Option<DbColumnGeneration>,
+}
+
+impl ColumnInfo {
+    /// A row of [`sql::columns`], or of the JDBC bridge's `columns`, which ends at the comment.
+    fn from_row(row: Vec<Option<String>>) -> Option<Self> {
+        let mut it = row.into_iter();
+        Some(Self {
+            name: it.next().flatten()?,
+            data_type: it.next().flatten().unwrap_or_default(),
+            nullable: flag(&it.next().flatten()),
+            default: it.next().flatten(),
+            primary_key: flag(&it.next().flatten()),
+            comment: it.next().flatten().filter(|c| !c.is_empty()),
+            generation: DbColumnGeneration::from_catalog(it.next().flatten().as_deref()),
+            default_constraint: it.next().flatten(),
+        })
+    }
+}
+
+/// A column whose value the database makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DbColumnGeneration {
+    /// Computed from an expression; the database refuses a written value.
+    Computed,
+    /// Filled when no value is given: an identity, an auto-increment or, on PostgreSQL only, a default
+    /// of a sequence's next number (`nextval(`). Oracle's `seq.nextval` and SQL Server's
+    /// `NEXT VALUE FOR` defaults are not marked.
+    Generated,
+}
+
+impl DbColumnGeneration {
+    /// The [`sql::columns`] mark: `c` (computed), `g` (generated).
+    fn from_catalog(v: Option<&str>) -> Option<Self> {
+        match v {
+            Some("c") => Some(Self::Computed),
+            Some("g") => Some(Self::Generated),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -2018,20 +2062,7 @@ impl DbManager {
             },
             _ => pool.rows(&sql::columns(driver, schema, table), MAX_META_ROWS).await?,
         };
-        let columns = rows
-            .into_iter()
-            .filter_map(|r| {
-                let mut it = r.into_iter();
-                let name = it.next().flatten()?;
-                let data_type = it.next().flatten().unwrap_or_default();
-                let nullable = flag(&it.next().flatten());
-                let default = it.next().flatten();
-                let primary_key = flag(&it.next().flatten());
-                let comment = it.next().flatten().filter(|c| !c.is_empty());
-                let default_constraint = it.next().flatten();
-                Some(ColumnInfo { name, data_type, nullable, default, primary_key, comment, default_constraint })
-            })
-            .collect();
+        let columns = rows.into_iter().filter_map(ColumnInfo::from_row).collect();
         if driver == DbDriver::Jdbc {
             return Ok(TableDetails { columns, ..Default::default() });
         }
@@ -3570,6 +3601,26 @@ mod tests {
         assert_eq!(size.data_bytes, 3072);
         assert_eq!(size.index_bytes, Some(1024));
         assert_eq!(size.total_bytes, 4096);
+    }
+
+    #[test]
+    fn a_column_row_tells_what_the_database_fills() {
+        let column = |cells: &[Option<&str>]| {
+            ColumnInfo::from_row(cells.iter().map(|c| c.map(str::to_owned)).collect()).unwrap()
+        };
+        let base = [Some("total"), Some("int"), Some("YES"), None, Some("0")];
+        // Every driver's query ends in the same mark after the comment; SQL Server adds the constraint.
+        let computed = column(&[base.as_slice(), &[Some("in cents"), Some("c"), None]].concat());
+        assert_eq!(computed.comment.as_deref(), Some("in cents"));
+        assert_eq!(computed.generation, Some(DbColumnGeneration::Computed));
+        assert_eq!(computed.default_constraint, None);
+        let generated = column(&[base.as_slice(), &[None, Some("g")]].concat());
+        assert_eq!(generated.generation, Some(DbColumnGeneration::Generated));
+        let plain = column(&[base.as_slice(), &[None, None, Some("df_total")]].concat());
+        assert_eq!(plain.generation, None);
+        assert_eq!(plain.default_constraint.as_deref(), Some("df_total"));
+        // JDBC and ClickHouse rows end at the comment, Snowflake's at the key.
+        assert_eq!(column(&base).generation, None);
     }
 
     fn manager(dir: &Path) -> DbManager {

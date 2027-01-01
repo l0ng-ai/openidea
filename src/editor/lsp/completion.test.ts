@@ -1474,6 +1474,17 @@ describe("sort suggestions alphabetically", () => {
     expect(sortAlphabetically(result(["zeta", "Alpha", "beta"]), "al").options.map((o) => o.label)).toEqual(["Alpha"]);
   });
 
+  it("breaks case and accent ties by display name while keeping each option's highlight", () => {
+    const names = ["getÉ", "getE", "gete", "getEA", "get2", "get10"];
+    const options = names.map((displayLabel, index) => ({ label: "get" + index, displayLabel }));
+    const expected = [...names].sort(
+      (a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }) || a.localeCompare(b),
+    );
+    const sorted = sortAlphabetically({ from: 0, options }, "get");
+    expect(sorted.options.map((option) => option.displayLabel)).toEqual(expected);
+    for (const option of sorted.options) expect(sorted.getMatch?.(option)).toEqual([0, 3]);
+  });
+
   it("lists names that start with what was typed before matches in their middle", () => {
     const sorted = sortAlphabetically(
       result(["audio", "bdi", "datalist", "details", "dialog", "div", "linearGradient"]),

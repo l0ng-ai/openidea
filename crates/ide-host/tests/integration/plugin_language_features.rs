@@ -438,8 +438,14 @@ async fn editor_ops_merge_the_fixture_format_selection_and_execute_owned_command
             serde_json::json!({doc.language.as_str():ID}),
         )
         .unwrap();
-    let options =
-        ide_lsp::types::FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false };
+    let options = ide_lsp::types::FormatOptions {
+        tab_size: 2,
+        insert_spaces: true,
+        on_save: false,
+        tool: None,
+        lsp_only: false,
+        indent_chosen: false,
+    };
     let formatted =
         ops::lsp::lsp_format(&host, "main", doc.id, Some(Range::new(Pos::default(), Pos::new(0, 5))), options.clone())
             .await
@@ -702,6 +708,157 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
     for peer in peers.lock().drain(..) {
         peer.kill();
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn host_language_for_path_resolves_builtins_user_types_and_plugin_languages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let host =
+        Arc::new(Host::new(HostConfig { local_data_dir: tmp.path().join("local"), ..common::host_config(tmp.path()) }));
+
+    let query_pkg = tmp.path().join("query");
+    std::fs::create_dir_all(query_pkg.join("dist")).unwrap();
+    std::fs::copy(fixture().join("dist/plugin.wasm"), query_pkg.join("dist/plugin.wasm")).unwrap();
+    std::fs::write(
+        query_pkg.join("plugin.toml"),
+        r#"id = 'test.language-features'
+name = 'Language features fixture'
+version = '0.1.0'
+engines.openidea = '^1.28'
+wasm = 'dist/plugin.wasm'
+capabilities.optional = []
+
+[[contributes.commands]]
+id = 'language-for-path'
+title = 'Language for path'
+"#,
+    )
+    .unwrap();
+
+    let language_pkg = tmp.path().join("ansible-language");
+    std::fs::create_dir_all(language_pkg.join("languages")).unwrap();
+    std::fs::write(
+        language_pkg.join("languages/ansible.toml"),
+        r#"id = "ansible-sources"
+name = "Ansible sources"
+extensions = ["sources"]
+filenames = ["hosts", "inventory"]
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        language_pkg.join("plugin.toml"),
+        r#"id = 'test.ansible-language'
+name = 'Ansible language'
+version = '0.1.0'
+engines.openidea = '^1.28'
+
+[[contributes.languages]]
+path = 'languages/ansible.toml'
+"#,
+    )
+    .unwrap();
+
+    let p = Arc::new(
+        PluginHost::new(
+            tmp.path().join("plugins"),
+            Arc::new(|_: Option<&str>, _| {}),
+            Limits { edit_soft: Duration::from_secs(3), edit_hard: Duration::from_secs(5), ..Default::default() },
+        )
+        .unwrap(),
+    );
+    p.install_from_dir(&query_pkg, &Consent::all()).unwrap();
+    p.install_from_dir(&language_pkg, &Consent::all()).unwrap();
+    host.languages.attach_plugins(p.language_store().clone());
+    p.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(&host)))));
+    host.set_plugin_host(&p);
+    let second = ide_core::canonicalize(tmp.path()).unwrap().join("second");
+    std::fs::create_dir(&second).unwrap();
+    host.open_project("main", &root).unwrap();
+    host.open_project("second", &second).unwrap();
+
+    let project = host.project("main").unwrap();
+    let types = ide_language::FileTypes {
+        associations: [(
+            "ansible-sources".to_owned(),
+            ide_core::settings::FileTypeAssociation { patterns: vec!["*.ansible".into()], ..Default::default() },
+        )]
+        .into(),
+        ..Default::default()
+    };
+    project.languages.set_file_types(types);
+
+    let inv = Invocation { client: Some("main".into()), workspace_root: Some(root.clone()), ..Default::default() };
+    let language = |path: &str| p.run_command(ID, "language-for-path", Some(path), inv.clone()).unwrap();
+    for (path, expected) in [
+        ("site.yml", Some("yaml")),
+        ("SITE.YML", Some("yaml")),
+        ("daemon.json", Some("json")),
+        ("app.service", Some("ini")),
+        ("config.toml", Some("toml")),
+        ("index.d.ts", Some("typescript")),
+        ("page.html.tmpl", Some("html")),
+        ("Cargo.lock", Some("toml")),
+        (".gitconfig", Some("ini")),
+        ("foo.sources", Some("ansible-sources")),
+        ("hosts", Some("ansible-sources")),
+        ("inventory", Some("ansible-sources")),
+        ("foo.ansible", Some("ansible-sources")),
+        ("foo.unknown", None),
+        ("notes.txt", None),
+        ("", None),
+        ("/", None),
+        ("foo/..", None),
+    ] {
+        assert_eq!(language(path), expected.map(str::to_owned), "{path}");
+    }
+
+    // Works without a project (activation/timer context), including plugin languages.
+    let windowless = |path: &str| p.run_command(ID, "language-for-path", Some(path), Invocation::default()).unwrap();
+    assert_eq!(windowless("app.service"), Some("ini".into()));
+    assert_eq!(windowless("foo.sources"), Some("ansible-sources".into()));
+
+    // A project override that disables the language plugin hides its language there only.
+    let key = ide_host::plugins::local_project_key(&root);
+    let second_inv =
+        Invocation { client: Some("second".into()), workspace_root: Some(second.clone()), ..Default::default() };
+    p.set_enabled_for_project("test.ansible-language", &key, Some(false), false).unwrap();
+    assert_eq!(language("foo.sources"), None);
+    assert_eq!(language("site.yml"), Some("yaml".into()));
+    assert_eq!(windowless("foo.sources"), Some("ansible-sources".into()));
+    assert_eq!(
+        p.run_command(ID, "language-for-path", Some("foo.sources"), second_inv.clone()).unwrap(),
+        Some("ansible-sources".into())
+    );
+    p.set_enabled_for_project("test.ansible-language", &key, None, false).unwrap();
+    assert_eq!(language("foo.sources"), Some("ansible-sources".into()));
+
+    // Disabled globally: absent from the windowless/global registry too.
+    p.set_enabled("test.ansible-language", false).unwrap();
+    assert_eq!(windowless("foo.sources"), None);
+    assert_eq!(windowless("site.yml"), Some("yaml".into()));
+}
+
+#[test]
+fn language_for_path_requires_api_1_28_in_the_manifest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = plugin_with_manifest(
+        tmp.path(),
+        r#"id = 'test.language-features'
+name = 'Language features fixture'
+version = '0.1.0'
+engines.openidea = '^1.27'
+wasm = 'dist/plugin.wasm'
+capabilities.optional = []
+
+[[contributes.commands]]
+id = 'language-for-path'
+title = 'Language for path'
+"#,
+    );
+    assert_eq!(p.run_command(ID, "language-for-path", Some("site.yml"), Invocation::default()).unwrap(), None);
 }
 
 /// Two open projects, one inside the other.

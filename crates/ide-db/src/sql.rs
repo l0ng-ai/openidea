@@ -197,9 +197,10 @@ pub(crate) fn table_sizes(driver: DbDriver, schema: &str) -> Option<String> {
     }
 }
 
-/// Rows: `name, type, nullable (YES/NO or 0/1), default, is_pk (0/1)`, and the column's
-/// comment on the engines that keep one (PostgreSQL, MySQL, Oracle, ClickHouse). SQL Server adds,
-/// after an empty comment, the name of the default's constraint.
+/// Rows: `name, type, nullable (YES/NO or 0/1), default, is_pk (0/1)`, and on the engines that tell:
+/// the column's comment (empty on SQLite and SQL Server), `c` for a column the database computes or
+/// `g` for one it fills when no value is given (not on ClickHouse and Snowflake), and the name of the
+/// default's constraint (SQL Server).
 pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
     let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
     match driver {
@@ -211,24 +212,42 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
              if(default_kind = '', NULL, default_expression), is_in_primary_key, comment \
              FROM system.columns WHERE database = {s} AND table = {t} ORDER BY position"
         ),
+        // `table_info` leaves the generated columns out; `hidden` 1 is one of a virtual table that
+        // `SELECT *` leaves out too. Only the table's text tells AUTOINCREMENT, and a name or comment
+        // there can hold the word too, so the key must be one SQLite allows it on: a single INTEGER
+        // column of a table with a rowid.
         DbDriver::Sqlite => format!(
             "SELECT name, type, CASE WHEN \"notnull\" = 0 THEN 'YES' ELSE 'NO' END, dflt_value, \
-             CASE WHEN pk > 0 THEN 1 ELSE 0 END FROM pragma_table_info({t}, {s}) ORDER BY cid"
+             CASE WHEN pk > 0 THEN 1 ELSE 0 END, NULL, \
+             CASE WHEN hidden IN (2, 3) THEN 'c' WHEN pk > 0 AND upper(type) = 'INTEGER' \
+               AND (SELECT count(*) FROM pragma_table_info({t}, {s}) k WHERE k.pk > 0) = 1 \
+               AND EXISTS (SELECT 1 FROM {}.sqlite_master m WHERE m.type = 'table' \
+               AND m.name = {t} COLLATE NOCASE AND m.sql LIKE '%AUTOINCREMENT%' \
+               AND m.sql NOT LIKE '%WITHOUT%ROWID%') THEN 'g' END \
+             FROM pragma_table_xinfo({t}, {s}) WHERE hidden != 1 ORDER BY cid",
+            quote_ident(driver, schema)
         ),
         // The key comes from `pg_constraint`: `information_schema` hides the constraints of a table
-        // the login can only read.
+        // the login can only read. The view has `is_generated` and `is_identity` on every server,
+        // unlike `pg_attribute`; CockroachDB writes `YES` in the first.
         DbDriver::Postgres => format!(
             "SELECT c.column_name, c.data_type, c.is_nullable, c.column_default, \
              CASE WHEN EXISTS (SELECT 1 FROM pg_constraint con WHERE con.contype = 'p' \
                AND con.conrelid = format('%I.%I', c.table_schema, c.table_name)::regclass \
                AND c.ordinal_position = ANY(con.conkey)) THEN 1 ELSE 0 END, \
-             col_description(format('%I.%I', c.table_schema, c.table_name)::regclass, c.ordinal_position::int) \
+             col_description(format('%I.%I', c.table_schema, c.table_name)::regclass, c.ordinal_position::int), \
+             CASE WHEN c.is_generated IN ('ALWAYS', 'YES') THEN 'c' \
+               WHEN c.is_identity = 'YES' OR c.column_default LIKE '%nextval(%' THEN 'g' END \
              FROM information_schema.columns c WHERE c.table_schema = {s} AND c.table_name = {t} \
              ORDER BY c.ordinal_position"
         ),
+        // `extra` is `VIRTUAL GENERATED` or `STORED GENERATED`, on older MariaDB `VIRTUAL` or
+        // `PERSISTENT`. MySQL's `DEFAULT_GENERATED` is a default that is an expression.
         DbDriver::Mysql => format!(
             "SELECT column_name, column_type, is_nullable, column_default, \
-             CASE WHEN column_key = 'PRI' THEN 1 ELSE 0 END, column_comment \
+             CASE WHEN column_key = 'PRI' THEN 1 ELSE 0 END, column_comment, \
+             CASE WHEN extra LIKE '%VIRTUAL%' OR extra LIKE '%STORED%' OR extra LIKE '%PERSISTENT%' THEN 'c' \
+               WHEN extra LIKE '%auto_increment%' THEN 'g' END \
              FROM information_schema.columns WHERE table_schema = {s} AND table_name = {t} \
              ORDER BY ordinal_position"
         ),
@@ -239,19 +258,25 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
                AND k.TABLE_SCHEMA = tc.TABLE_SCHEMA AND k.TABLE_NAME = tc.TABLE_NAME \
                WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY' AND tc.TABLE_SCHEMA = {s} \
                AND tc.TABLE_NAME = {t} AND k.COLUMN_NAME = c.COLUMN_NAME) THEN 1 ELSE 0 END, NULL, \
-             (SELECT dc.name FROM sys.default_constraints dc WHERE dc.parent_object_id = OBJECT_ID(N{}) \
+             CASE WHEN COLUMNPROPERTY(OBJECT_ID(N{object}), c.COLUMN_NAME, 'IsComputed') = 1 THEN 'c' \
+               WHEN COLUMNPROPERTY(OBJECT_ID(N{object}), c.COLUMN_NAME, 'IsIdentity') = 1 THEN 'g' END, \
+             (SELECT dc.name FROM sys.default_constraints dc WHERE dc.parent_object_id = OBJECT_ID(N{object}) \
                AND COL_NAME(dc.parent_object_id, dc.parent_column_id) = c.COLUMN_NAME) \
              FROM INFORMATION_SCHEMA.COLUMNS c WHERE c.TABLE_SCHEMA = {s} AND c.TABLE_NAME = {t} \
              ORDER BY c.ORDINAL_POSITION",
-            quote_literal(driver, &qualified(driver, schema, table))
+            object = quote_literal(driver, &qualified(driver, schema, table))
         ),
         DbDriver::Snowflake => format!(
             "SELECT column_name, {SNOWFLAKE_TYPE}, is_nullable, column_default, 0 \
              FROM information_schema.columns WHERE table_schema = {s} AND table_name = {t} ORDER BY ordinal_position"
         ),
+        // `all_tab_columns` has no `virtual_column`.
         DbDriver::Oracle => format!(
             "SELECT c.column_name, c.data_type, DECODE(c.nullable, 'Y', 'YES', 'NO'), c.data_default, \
-             CASE WHEN k.column_name IS NOT NULL THEN 1 ELSE 0 END, cc.comments \
+             CASE WHEN k.column_name IS NOT NULL THEN 1 ELSE 0 END, cc.comments, \
+             CASE WHEN (SELECT tc.virtual_column FROM all_tab_cols tc WHERE tc.owner = c.owner \
+               AND tc.table_name = c.table_name AND tc.column_name = c.column_name) = 'YES' THEN 'c' \
+               WHEN c.identity_column = 'YES' THEN 'g' END \
              FROM all_tab_columns c \
              LEFT JOIN all_col_comments cc ON cc.owner = c.owner AND cc.table_name = c.table_name \
              AND cc.column_name = c.column_name \
@@ -570,8 +595,9 @@ pub fn completion_columns(driver: DbDriver, scope: CompletionScope) -> String {
              CASE WHEN p.dflt_value IS NOT NULL THEN 1 \
              WHEN p.pk = 1 AND upper(p.type) = 'INTEGER' \
              AND (SELECT count(*) FROM pragma_table_info(m.name) k WHERE k.pk > 0) = 1 THEN 1 ELSE 0 END, NULL \
-             FROM sqlite_master m JOIN pragma_table_info(m.name) p \
-             WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+             FROM sqlite_master m JOIN pragma_table_xinfo(m.name) p \
+             WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+             AND p.hidden != 1",
             "'main'",
             "m.name, p.cid",
         ),
@@ -2065,6 +2091,17 @@ mod tests {
         assert!(routines(driver, "default").is_none());
         assert!(sequences(driver, "default").is_none());
         assert!(object_ddl(driver, "default", crate::DbObjectKind::Trigger, "t").is_none());
+    }
+
+    #[test]
+    fn sqlite_metadata_and_completion_include_generated_columns() {
+        for query in
+            [columns(DbDriver::Sqlite, "main", "orders"), completion_columns(DbDriver::Sqlite, CompletionScope::All)]
+        {
+            assert!(query.contains("pragma_table_xinfo"), "{query}");
+            assert!(query.contains("hidden != 1"), "{query}");
+            assert!(!query.contains("JOIN pragma_table_info("), "{query}");
+        }
     }
 
     #[test]

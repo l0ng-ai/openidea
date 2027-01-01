@@ -78,7 +78,8 @@ impl Caret {
         let module = resources::module_of(&self.modules, &self.path)?;
         let platform = self.modules[module].platform.as_deref()?;
         let sdk = crate::android_env::tools_sdk(&self.project)?;
-        let attrs = self.project.android_resources.lock().attrs(&sdk.join("platforms").join(platform), manifest)?;
+        let platform = ide_android::platform_dir(&sdk, platform);
+        let attrs = self.project.android_resources.lock().attrs(&platform, manifest)?;
         let previous: String = self.text.split_inclusive('\n').take(pos.line as usize).collect();
         let (column, found) = resources::attr_completions(&attrs, manifest, &(previous + before_line))?;
         let replace = Range::new(Pos::new(pos.line, column), pos);

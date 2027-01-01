@@ -30,19 +30,20 @@ languages = ["markdown"]          # 编辑器语言 id；"*" 表示任意语言�
 宿主只调用你声明过的类型（kind）。提供者需要代码（`wasm`），但不需要额外权限：文档会随调用一起传入。
 在提供者里调用的宿主函数仍按原有规则检查权限。
 
-| 类型（kind）                                                                                                                                                                                               | 导出（WIT）                 | Rust trait，`register_plugin!` 名称                        | API |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- | ---------------------------------------------------------- | --- |
-| `completion`                                                                                                                                                                                               | `providers`                 | `providers::Providers`，`providers`                        | 1.0 |
-| `inline-completion`                                                                                                                                                                                        | `providers`                 | `providers::Providers`，`providers`                        | 1.0 |
-| `definition`                                                                                                                                                                                               | `providers`                 | `providers::Providers`，`providers`                        | 1.0 |
-| `line-markers`                                                                                                                                                                                             | `providers`                 | `providers::Providers`，`providers`                        | 1.0 |
-| `code-actions`                                                                                                                                                                                             | `providers`、`file-actions` | 见 [诊断](/zh/plugins/guides/diagnostics)                  | 1.0 |
-| `semantic-tokens`                                                                                                                                                                                          | `semantic-tokens-provider`  | `semantic_tokens::SemanticTokens`，`semantic_tokens`       | 1.3 |
-| `hover`                                                                                                                                                                                                    | `hover-provider`            | `hover::HoverProvider`，`hover`                            | 1.3 |
-| `inlay-hints`                                                                                                                                                                                              | `inlay-hints-provider`      | `inlay_hints::InlayHints`，`inlay_hints`                   | 1.3 |
-| `diagnostics`                                                                                                                                                                                              | `diagnostics-provider`      | 见 [诊断](/zh/plugins/guides/diagnostics)                  | 1.3 |
-| `formatting`、`signature-help`、`document-highlights`、`document-links`、`code-lenses`、`selection-ranges`、`folding`、`colors`、`document-symbols`、`implementation`、`type-definition`、`gutter-actions` | `language-features`         | `language_features::LanguageFeatures`，`language_features` | 1.4 |
-| `injections`                                                                                                                                                                                               | `injections`                | `language_features::Injections`，`injections`              | 1.4 |
+| 类型（kind）                                                                                                                                                                                               | 导出（WIT）                  | Rust trait，`register_plugin!` 名称                        | API  |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- | ---------------------------------------------------------- | ---- |
+| `completion`                                                                                                                                                                                               | `providers`                  | `providers::Providers`，`providers`                        | 1.0  |
+| `inline-completion`                                                                                                                                                                                        | `providers`                  | `providers::Providers`，`providers`                        | 1.0  |
+| `definition`                                                                                                                                                                                               | `providers`                  | `providers::Providers`，`providers`                        | 1.0  |
+| 带悬停源范围的 `definition`                                                                                                                                                                                | `definition-origin-provider` | `providers::Providers`，`definition_origin`                | 1.28 |
+| `line-markers`                                                                                                                                                                                             | `providers`                  | `providers::Providers`，`providers`                        | 1.0  |
+| `code-actions`                                                                                                                                                                                             | `providers`、`file-actions`  | 见 [诊断](/zh/plugins/guides/diagnostics)                  | 1.0  |
+| `semantic-tokens`                                                                                                                                                                                          | `semantic-tokens-provider`   | `semantic_tokens::SemanticTokens`，`semantic_tokens`       | 1.3  |
+| `hover`                                                                                                                                                                                                    | `hover-provider`             | `hover::HoverProvider`，`hover`                            | 1.3  |
+| `inlay-hints`                                                                                                                                                                                              | `inlay-hints-provider`       | `inlay_hints::InlayHints`，`inlay_hints`                   | 1.3  |
+| `diagnostics`                                                                                                                                                                                              | `diagnostics-provider`       | 见 [诊断](/zh/plugins/guides/diagnostics)                  | 1.3  |
+| `formatting`、`signature-help`、`document-highlights`、`document-links`、`code-lenses`、`selection-ranges`、`folding`、`colors`、`document-symbols`、`implementation`、`type-definition`、`gutter-actions` | `language-features`          | `language_features::LanguageFeatures`，`language_features` | 1.4  |
+| `injections`                                                                                                                                                                                               | `injections`                 | `language_features::Injections`，`injections`              | 1.4  |
 
 多个导出可以一次注册：`register_plugin!(MyPlugin, providers, hover, language_features)`。
 每个 trait 方法都有返回空结果的默认实现，只实现声明过的即可。
@@ -121,6 +122,11 @@ register_plugin!(Todos, providers, hover);
   列表先放语言服务器的候选，再放每个插件的候选，重复的只留一条。语言服务器已有候选时，500 ms 后仍未返回的插件
   会被取消，慢插件不会拖住语言服务器的候选。
 - **`definition(doc, at)`** 返回 `Location` 列表，与语言服务器的结果合并，用于跳转到声明（`⌘B` / `Ctrl+B`）。
+- **`definition_origin(doc, at)`**（API 1.28）返回同样的目标，以及查询文档中可选的 `origin` 范围。
+  设置了 `origin` 时，⌘ 悬停会给该范围加下划线，在范围内任意位置 ⌘ 点击都会跳转；指针在范围内移动不会再次询问插件。
+  `none` 时仍按编辑器分词。重写它并一并注册：`register_plugin!(T, providers, definition_origin)`。
+  默认返回 `definition` 的目标且不带 origin；测试中可用 `MockHost::definition_origin` 调用。
+  查找用法和重命名的语义不变。
 - **`line_markers(doc)`** 返回行号槽图标，带 `tooltip` 和可选的点击跳转目标 `target`。
 
 ```rust
@@ -284,6 +290,18 @@ impl Injections for MyPlugin {
   保留原路径和坐标，范围外的文本替换为空白。
 - 如果嵌入语言配置了语言服务器，还会把补全、悬停、签名帮助、导航、引用、高亮和代码操作转给它；
   每个范围有一份独立的内存中同级文档（不会写入磁盘）。格式化和重命名仍由宿主语言的服务器处理。
+
+要根据模板的目标文件名选择嵌入语言（API 1.28），可以去掉模板后缀后询问宿主，不必维护硬编码的扩展名映射：
+
+```rust
+let base = doc.path.strip_suffix(".j2").unwrap_or(&doc.path);
+let Some(language) = openidea_plugin::host::language_for_path(base) else {
+    return vec![];
+};
+```
+
+`host::language_for_path` 仅按文件名和扩展名解析内置语言及已启用插件贡献的语言（包含用户的文件类型关联），不读取文件内容，对纯文本和未知路径返回 `None`。它不需要额外权限，
+可用于提供者、命令、激活以及后台/定时器调用。
 
 限制：每个文档最多 1,000 个互不重叠的范围、32 种嵌入语言；超过 2 MiB 的文档不处理；嵌入不会递归。
 

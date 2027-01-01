@@ -211,6 +211,20 @@ describe("database object SQL", () => {
     expect(scriptSql("sqlite", "delete", "main", "users", users)).toBe("delete\nfrom users\nwhere id = ?;\n");
   });
 
+  it("leaves a computed column out of the Insert and Update templates", () => {
+    const orders = [
+      col("id", "INTEGER", { primaryKey: true }),
+      col("price", "INT"),
+      col("doubled", "INT", { generation: "computed" }),
+    ];
+    expect(scriptSql("sqlite", "insert", "main", "orders", orders)).toBe(
+      "insert into orders (id, price)\nvalues (?, ?);\n",
+    );
+    expect(scriptSql("sqlite", "update", "main", "orders", orders)).toBe(
+      "update orders\nset price = ?\nwhere id = ?;\n",
+    );
+  });
+
   it("creates tables", () => {
     const drafts: ColumnDraft[] = users.map(draftOf);
     expect(createTableSql("sqlite", "main", "people", drafts)).toBe(

@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
+import { expect, ipcCalls, stubDesktop, stubSettingsWrites, test } from "./fixtures";
 
 const expected =
   '[\n  {\n    "id": 9223372036854775807,\n    "amount": 1.0000000000000000002,\n    "note": "9007199254740993",\n    "empty": null\n  }\n]';
@@ -185,6 +185,85 @@ test("the drop-down and Copy as write IDEA's Python-DataFrame and Pretty", async
       "+---------------------+----------------+-----+",
       "",
     ].join("\n"),
+  );
+});
+
+test("the drop-down's switches leave a table's computed and generated columns out of an INSERT", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  await stubSettingsWrites(page);
+  await page.evaluate(async () => {
+    const column = { primaryKey: false, nullable: true, default: null };
+    const details = {
+      columns: [
+        { ...column, name: "id", dataType: "int4", primaryKey: true, nullable: false, generation: "generated" },
+        { ...column, name: "email", dataType: "text" },
+        { ...column, name: "total", dataType: "int4", generation: "computed" },
+      ],
+      indexes: [],
+      foreignKeys: [],
+      triggers: [],
+    };
+    const result = {
+      statement: "SELECT * FROM orders",
+      columns: [
+        { name: "id", typeName: "INT4" },
+        { name: "email", typeName: "TEXT" },
+        { name: "total", typeName: "INT4" },
+      ],
+      rows: [["1", "customer-1@example.com", "20"]],
+      affected: null,
+      hasMore: false,
+      elapsedMs: 1,
+      executionMs: 1,
+      truncated: [],
+    };
+    Object.assign(window.__ipc.handlers, {
+      cancel_request: () => null,
+      clipboard_write_text: () => null,
+      db_table_page: () => ({ result, details, offset: 0 }),
+      db_table_details: () => details,
+    });
+    const storePath = "/src/features/database/store.ts";
+    const tableInputPath = "/src/features/database/tableInput.ts";
+    const contributionsPath = "/src/workbench/contributions.ts";
+    const { useDatabase } = await import(/* @vite-ignore */ storePath);
+    const { tableInput } = await import(/* @vite-ignore */ tableInputPath);
+    const { editorService } = await import(/* @vite-ignore */ contributionsPath);
+    useDatabase.setState({
+      loaded: true,
+      sources: [{ id: "shop", name: "Shop", driver: "postgres" }],
+      connected: new Set(["shop"]),
+    });
+    await editorService().openInput(tableInput("shop", "public", "orders"), { focus: true });
+  });
+  const email = page.getByRole("gridcell", { name: "customer-1@example.com" });
+  const extractor = page.getByRole("button", { name: "Data extractor", exact: true });
+  const computed = page.getByRole("option", { name: "Skip Computed Columns", exact: true });
+  const generated = page.getByRole("option", { name: "Skip Generated Columns", exact: true });
+  const copied = async (n: number) => {
+    await email.click();
+    await page.keyboard.press("Control+c");
+    await expect.poll(() => ipcCalls(page, "clipboard_write_text")).toHaveLength(n);
+    return (await ipcCalls(page, "clipboard_write_text"))[n - 1]!.text;
+  };
+
+  await expect(email).toBeVisible();
+  await extractor.click();
+  await expect(computed).toHaveAttribute("aria-checked", "true");
+  await expect(generated).toHaveAttribute("aria-checked", "false");
+  await page.getByRole("option", { name: "SQL Inserts", exact: true }).click();
+  expect(await copied(1)).toBe("INSERT INTO public.orders (id, email) VALUES (1, 'customer-1@example.com');");
+
+  // A switch leaves the list open and the chosen format as it was.
+  await extractor.click();
+  await computed.click();
+  await expect(computed).toHaveAttribute("aria-checked", "false");
+  await page.keyboard.press("Escape");
+  await expect(extractor).toHaveText("SQL Inserts");
+  expect(await copied(2)).toBe(
+    "INSERT INTO public.orders (id, email, total) VALUES (1, 'customer-1@example.com', 20);",
   );
 });
 
