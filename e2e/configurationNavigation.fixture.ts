@@ -40,6 +40,11 @@ commands.lspGoto = async () => {
     ],
   };
 };
+// Definition has its own command: the same targets, and no plugin declaration as their origin.
+commands.lspGotoDefinition = async (doc, pos, exact) => {
+  const goto = await commands.lspGoto(doc, pos, "definition", exact);
+  return goto.status === "ok" ? { status: "ok", data: { targets: goto.data, origin: null } } : goto;
+};
 commands.lspHover = async () => {
   hoverRequests++;
   return {
