@@ -1629,6 +1629,8 @@ export const commands = {
 	 *  Returns the number of bytes written.
 	 */
 	httpSaveResponse: (id: string, target: IpcPath) => typedError<number | null, IdeError>(__TAURI_INVOKE("http_save_response", { id, target })),
+	/**  What came of the sign-in `state` that [`HttpStreamEvent::SignIn`] asked the window for. */
+	httpSignInAnswer: (state: string, answer: HttpSignInAnswer) => typedError<null, IdeError>(__TAURI_INVOKE("http_sign_in_answer", { state, answer })),
 	/**
 	 *  Where `{{name}}` is defined in the environment files that apply to request file `path`
 	 *  (Navigate › Declaration on a variable), private file first. With `env`, only the key a request
@@ -15539,14 +15541,36 @@ export type HttpScriptTest = {
 	message: string | null,
 };
 
+/**  A sign-in for the window to do. It adds `redirect_uri` to `url`: the port may only be known there. */
+export type HttpSignIn = {
+	/**
+	 *  Tells the browser's answer from anything else that reaches the port, and names the sign-in
+	 *  in [`super::TokenStore::answer`].
+	 */
+	state: string,
+	url: string,
+	/**  Where to listen; 0: any free port. */
+	port: number,
+	path: string,
+	/**  The configured address; `None`: that of the listener. */
+	redirectUri: string | null,
+};
+
+/**  What came of a sign-in. */
+export type HttpSignInAnswer = 
+/**  The browser came back to `redirect_uri` with `query`. */
+{ type: "returned"; redirectUri: string; query: string } | 
+/**  The window could not listen, or nobody signed in. */
+{ type: "failed"; message: string };
+
 /**  Live progress of a single HTTP request, emitted as response headers and body chunks arrive. */
 export type HttpStreamEvent = 
 /**  Response headers arrived (after any followed redirects). */
-{ type: "head"; request: PreparedRequest; status: number; statusText: string; version: string; headers: ([string, string])[]; contentType: string | null; redirects: RedirectHop[]; ttfbMs: number | null; 
+({ type: "head"; request: PreparedRequest; status: number; statusText: string; version: string; headers: ([string, string])[]; contentType: string | null; redirects: RedirectHop[]; ttfbMs: number | null; 
 /**  True when the response `Content-Type` identifies a binary payload. */
-binary: boolean } | 
+binary: boolean }) & { elapsedMs?: never; size?: never; text?: never; truncated?: never } | 
 /**  One or more body bytes arrived. */
-{ type: "chunk"; 
+({ type: "chunk"; 
 /**
  *  Incrementally decoded text received since the last chunk event; `None` when the
  *  response is binary or once `MAX_BODY` has been reached.
@@ -15557,7 +15581,11 @@ size: number | null;
 /**  True once received bytes exceed `MAX_BODY`. */
 truncated: boolean; 
 /**  Milliseconds elapsed since the request started. */
-elapsedMs: number | null };
+elapsedMs: number | null }) & { binary?: never; contentType?: never; headers?: never; redirects?: never; request?: never; status?: never; statusText?: never; ttfbMs?: never; version?: never } | 
+/**  Before the request: the user has to sign in in the web browser for its token. */
+{
+	type: "signIn",
+} & HttpSignIn;
 
 export type HunkKind = "added" | "modified" | "deleted";
 
