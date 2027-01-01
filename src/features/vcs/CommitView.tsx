@@ -1848,6 +1848,7 @@ export function CommitMessageField({
   runner,
   chooseAmendTarget,
   onOpenToolWindow,
+  selectOnOpen,
   focusOnRequest,
   legend,
 }: {
@@ -1856,6 +1857,8 @@ export function CommitMessageField({
   legend?: readonly LegendChunk[];
   chooseAmendTarget?: boolean;
   onOpenToolWindow?: () => void;
+  /** Select the saved message when the field first shows, so typing replaces it. */
+  selectOnOpen?: boolean;
   /** Take the activation focus only when Commit… asked for the message (the Commit window focuses its tree). */
   focusOnRequest?: boolean;
 }) {
@@ -1873,6 +1876,13 @@ export function CommitMessageField({
   const { emptyError } = runner;
   const amendRoot = useVcs((s) => (s.roots.length === 1 ? s.roots[0] : null));
   const hasAvailableRepo = useVcs((s) => s.roots.length > 0 || s.unavailableRoots.length === 0);
+
+  useLayoutEffect(() => {
+    if (!selectOnOpen) return;
+    // Only then: coming back to the field keeps the caret where it was.
+    const view = field.current?.view();
+    if (view?.state.doc.length) view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+  }, [selectOnOpen]);
 
   useEffect(() => {
     if (focusTick) field.current?.focus();
