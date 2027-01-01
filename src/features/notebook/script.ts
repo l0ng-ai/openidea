@@ -10,7 +10,7 @@ export interface ScriptCell {
 
 const MARKER = /^#\s?%%(.*)$/;
 // The first line of a cell that `codeCell` commented out for its cell magic.
-const COMMENTED_MAGIC = /^# [ \t]*%%[a-z!]/i;
+const COMMENTED_MAGIC = /^# [ \t]*%%[a-z_!]/i;
 // The type at the start of a marker's text, or after the title as Jupytext writes it.
 const LEADING_TYPE = /^(?:\[(markdown|md|raw)\]|(markdown|md)(?=\s|$))/i;
 const TRAILING_TYPE = /\s\[(markdown|md|raw)\](?=$|\s+[\w.-]+=)/;
