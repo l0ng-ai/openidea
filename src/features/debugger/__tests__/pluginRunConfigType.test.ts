@@ -103,7 +103,7 @@ const builtConfig: RunConfig = {
 
 it("builds before launching the native debugger, keeping the original Run command", async () => {
   ipc.pluginPrepareDebugRun.mockResolvedValueOnce({ status: "ok", data: builtConfig });
-  const build = vi.fn(async ({ arg }: { arg: unknown }) => {
+  const build = vi.fn(async ({ arg }: { arg?: unknown }) => {
     expect(ipc.debugStart).not.toHaveBeenCalled();
     (arg as { onBuilt: (id: number) => void }).onBuilt(42);
   });
