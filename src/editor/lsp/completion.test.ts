@@ -760,6 +760,7 @@ describe("applying completions", () => {
   it.each([
     { doc: "    @Over|\n", label: "Override", kind: "interface" as const, expected: "    @Override\n" },
     { doc: "for (;;) { brea|\n}", label: "break", kind: "keyword" as const, expected: "for (;;) { break;\n}" },
+    { doc: "    whi|\n", label: "while", kind: "keyword" as const, expected: "    while ()\n" },
   ])("applies Java-specific text for $label in a Java editor", async ({ doc, label, kind, expected }) => {
     const { view } = setup(doc);
     setInvokeRoute((cmd) => {
@@ -783,6 +784,37 @@ describe("applying completions", () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       expect(acceptCompletion(view)).toBe(true);
       expect(view.state.doc.toString()).toBe(expected);
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
+  it.each(["(", " "])("takes %j as part of the parentheses a keyword already got", async (key) => {
+    const { view } = setup("    whi|\n", "", [java()]);
+    setInvokeRoute((cmd) =>
+      Promise.resolve(
+        cmd === "lsp_completion"
+          ? { isIncomplete: false, items: [item({ label: "while", kind: "keyword", insertText: "while" })] }
+          : null,
+      ),
+    );
+    try {
+      view.dispatch({
+        effects: StateEffect.appendConfig.of([
+          lspDoc.of({ doc: 7235, path: "/p/Demo.java", language: "java", uiMode: "Java", readOnly: false }),
+          completionExtension(),
+        ]),
+      });
+      startCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(1));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      // ↓ focuses the lookup, so a commit character accepts the item.
+      view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      view.contentDOM.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(view.state.doc.toString()).toBe("    while ()\n");
+      expect(view.state.selection.main.head).toBe("    while (".length);
     } finally {
       setInvokeRoute(null);
     }
@@ -1346,7 +1378,13 @@ describe("insert parentheses", () => {
     for (const language of ["swift", "python", "go", "rust", "ruby", undefined])
       expect(callParens(keyword, language, line("if"), 0, 2)).toBeNull();
     expect(
-      callParens(item({ label: "if", kind: "keyword", insertText: "if", isSnippet: true }), "java", line("if"), 0, 2),
+      callParens(
+        item({ label: "if", kind: "keyword", insertText: "if (${1:condition})", isSnippet: true }),
+        "java",
+        line("if"),
+        0,
+        2,
+      ),
     ).toBeNull();
     expect(
       callParens(item({ label: "iffy", kind: "keyword", insertText: "iffy" }), "java", line("iffy"), 0, 4),

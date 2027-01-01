@@ -461,7 +461,7 @@ export function applyLspCompletion(
   const insertText = reference ?? completionInsertText(item, req.languageId, state.doc, start, end);
   let insertedParens: ReturnType<typeof callParens> = null;
   let bareCall: number | null = null;
-  if (item.isSnippet && reference === undefined) {
+  if (insertsSnippet(item) && reference === undefined) {
     if (req.fstring) {
       // The conversion edits and the snippet must be one transaction (one undo step); like snippets
       // at several carets, insert its plain text at the first stop.
@@ -601,7 +601,7 @@ function applyAtCarets(
     const reference = javaReferenceName(item, languageId, state, site.from);
     if (reference !== undefined) return { text: reference, caret: reference.length };
     const insertText = completionInsertText(item, languageId, state.doc, site.from, site.to);
-    if (item.isSnippet) return lspSnippetToPlainWithCaret(insertText, snippetVariables(path));
+    if (insertsSnippet(item)) return lspSnippetToPlainWithCaret(insertText, snippetVariables(path));
     const parens = editorPrefs().completion.insertParentheses
       ? callParens(item, languageId, state.doc.lineAt(site.from), site.from, site.to)
       : null;
@@ -682,6 +682,10 @@ function detailParams(detail: string, named: boolean): string | null {
 /** Control-flow keywords whose condition a language writes in parentheses. */
 const KEYWORD_PARENS = new Set(["if", "while", "for", "foreach", "switch", "catch"]);
 
+/** Java servers mark every item as a snippet, also one that is only a keyword. */
+const insertsSnippet = (item: Pick<CompletionItem, "kind" | "insertText" | "isSnippet">) =>
+  item.isSnippet && !(item.kind === "keyword" && KEYWORD_PARENS.has(item.insertText.trim()));
+
 /**
  * Languages whose `if` / `while` / `for` / `switch` / `catch` take their condition in
  * parentheses. Go, Rust, Swift and Python write them without, so a completed keyword gets none.
@@ -711,12 +715,12 @@ function parensSuffix(kind: string | null | undefined, insertText: string): stri
 
 /** `()` after a completed control-flow keyword where the language writes its condition in parentheses. */
 function keywordParens(
-  item: Pick<CompletionItem, "kind" | "insertText" | "isSnippet">,
+  item: Pick<CompletionItem, "insertText">,
   language: string | undefined,
   line: { from: number; text: string },
   end: number,
 ): "inside" | null {
-  if (!language || !KEYWORD_PARENS_LANGUAGES.has(language) || item.isSnippet) return null;
+  if (!language || !KEYWORD_PARENS_LANGUAGES.has(language)) return null;
   if (!KEYWORD_PARENS.has(item.insertText.trim())) return null;
   // `while| (ready)`: the condition is there already.
   return /^(?:\s*\(|[\p{L}\p{N}_$'"`])/u.test(line.text.slice(end - line.from)) ? null : "inside";
@@ -1923,6 +1927,11 @@ const lookupKeys = Prec.highest(
         e.key === "(" &&
         (view.state.sliceDoc(head - 1, head) === "(" || view.state.sliceDoc(head - 2, head) === "()")
       ) {
+        e.preventDefault();
+        return true;
+      }
+      // `if ()` has the space already.
+      if (e.key === " " && view.state.sliceDoc(head - 2, head + 1) === " ()") {
         e.preventDefault();
         return true;
       }
