@@ -25,8 +25,6 @@ import {
   MergeView,
   getChunks,
   getOriginalDoc,
-  goToNextChunk,
-  goToPreviousChunk,
   originalDocChangeEffect,
   unifiedMergeView,
   uncollapseUnchanged,
@@ -619,6 +617,17 @@ export function ResolvedDiffEditor({
       </div>
     </>
   );
+}
+
+/** The change Next (1) or Previous (-1) Difference goes to from the caret of `v`, the old side with `onA`. */
+function chunkFromCaret(v: EditorView, onA: boolean, dir: 1 | -1): Chunk | undefined {
+  const { doc, selection } = v.state;
+  const chunks = getChunks(v.state)?.chunks ?? [];
+  if (dir === 1) return chunks.find((c) => Math.min(onA ? c.fromA : c.fromB, doc.length) > selection.main.head);
+  // From inside a change to the one before it. A change with no lines on this side is at the line
+  // below it, whatever the caret's column.
+  const line = doc.lineAt(selection.main.head).from;
+  return chunks.findLast((c) => (onA ? c.endA : c.endB) < line);
 }
 
 function TwoPaneDiff({
@@ -1882,17 +1891,7 @@ function TwoPaneDiff({
           targetChunk = dir === 1 ? chunks[0] : chunks[chunks.length - 1];
         }
       } else {
-        const head = v.state.selection.main.head;
-        if (dir === 1) {
-          targetChunk = chunks.find((c) => start(c) > head);
-        } else {
-          for (let i = chunks.length - 1; i >= 0; i--) {
-            if (start(chunks[i]!) < head) {
-              targetChunk = chunks[i]!;
-              break;
-            }
-          }
-        }
+        targetChunk = chunkFromCaret(v, onA, dir);
       }
       if (!targetChunk) return false;
       const pos = start(targetChunk);
@@ -1971,11 +1970,8 @@ function TwoPaneDiff({
       // Navigate in the focused pane of a side-by-side diff.
       const v = focusedSide.current === "a" && views.a ? views.a : views.b;
       const onA = v !== views.b;
-      const chunks = getChunks(v.state)?.chunks ?? [];
-      const head = v.state.selection.main.head;
-      const start = (c: Chunk) => (onA ? c.fromA : c.fromB);
-      const more = dir === 1 ? chunks.some((c) => start(c) > head) : chunks.some((c) => start(c) < head);
-      if (!more) {
+      const target = chunkFromCaret(v, onA, dir);
+      if (!target) {
         const neighbour = chainNeighbour(input_, dir);
         if (!neighbour) return;
         if (pendingFile.current === dir) {
@@ -1990,33 +1986,25 @@ function TwoPaneDiff({
       }
       pendingFile.current = 0;
       setNavHint(null);
-      (dir === 1 ? goToNextChunk : goToPreviousChunk)({
-        state: v.state,
-        dispatch: (tr) => {
-          const selection = tr.selection ?? v.state.selection;
-          // No scrollIntoView effect: it would cut off the smooth scroll below, which centres the caret.
-          v.dispatch({ selection, userEvent: "select.byChunk" });
-          // CodeMirror draws the caret only in a focused editor, so a difference reached from
-          // the toolbar, a menu or F7 pressed after those would move an invisible caret.
-          v.focus();
-          const scroll = (follow?: () => void) =>
-            smoothScrollIntoView(v, selection.main.head, {
-              scroller: views.merge && !views.panes ? views.merge.dom : v.scrollDOM,
-              step: follow,
-              smooth: !reducedMotion(),
-            });
-          stopJump.current();
-          stopJump.current = () => {};
-          if (views.panes) views.panes.lead(onA ? "a" : "b", scroll);
-          else stopJump.current = scroll();
-        },
-      });
+      const pos = Math.min(onA ? target.fromA : target.fromB, v.state.doc.length);
+      // No scrollIntoView effect: it would cut off the smooth scroll below, which centres the caret.
+      v.dispatch({ selection: { anchor: pos }, userEvent: "select.byChunk" });
+      // CodeMirror draws the caret only in a focused editor, so a difference reached from
+      // the toolbar, a menu or F7 pressed after those would move an invisible caret.
+      v.focus();
+      const scroll = (follow?: () => void) =>
+        smoothScrollIntoView(v, pos, {
+          scroller: views.merge && !views.panes ? views.merge.dom : v.scrollDOM,
+          step: follow,
+          smooth: !reducedMotion(),
+        });
+      stopJump.current();
+      stopJump.current = () => {};
+      if (views.panes) views.panes.lead(onA ? "a" : "b", scroll);
+      else stopJump.current = scroll();
       if (v !== views.b) {
         // Mirror the caret into the right pane so the counter follows.
-        const chunks = getChunks(v.state)?.chunks ?? [];
-        const head = v.state.selection.main.head;
-        const c = chunks.find((ch) => ch.fromA <= head && head <= Math.max(ch.fromA, ch.endA));
-        if (c) views.b.dispatch({ selection: { anchor: Math.min(c.fromB, views.b.state.doc.length) } });
+        views.b.dispatch({ selection: { anchor: Math.min(target.fromB, views.b.state.doc.length) } });
       }
       updateChunkInfo();
     },
