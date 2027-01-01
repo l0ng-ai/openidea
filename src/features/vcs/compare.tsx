@@ -29,6 +29,7 @@ import {
 import { commitLineTarget, EXCLUDE_COMMIT_LINES, INCLUDE_COMMIT_LINES, setCommitLineInclusion } from "./hunkInclusion";
 export { compareFilesData, displayPath } from "./compareData";
 import { openDiff, openVcsDiff, type DiffData } from "./diffInput";
+import type { FragmentRange } from "./fragmentSide";
 import { baseName, dirName } from "./model";
 import { tx } from "@/platform/i18n";
 import { readClipboardPlainText } from "@/platform/clipboard";
@@ -50,25 +51,21 @@ function argPaths(arg: unknown): string[] {
 }
 
 /** Clipboard ↔ the file (editable) or ↔ the editor selection. */
-export function clipboardDiffData(
-  path: string,
-  clipboard: string,
-  selection: string | null,
-  range?: NonNullable<DiffData["clipboard"]>["selection"],
-): DiffData {
+export function clipboardDiffData(path: string, clipboard: string, range: FragmentRange | null): DiffData {
   const file = baseName(path);
+  const selection = range && range.document.slice(range.from, range.to);
   const label = selection !== null ? tx`Selection from ${file}` : file;
   const labelDetail = dirName(displayPath(path));
   return {
     path,
     swappable: true,
     title: selection !== null ? tx`Clipboard ↔ ${file} (selection)` : tx`Clipboard ↔ ${file}`,
-    clipboard: selection === null ? {} : range ? { selection: range } : undefined,
     left: { type: "text", text: clipboard, label: tx("From Clipboard"), editable: true },
     right:
       selection !== null
         ? { type: "text", text: selection, label, labelDetail }
         : { type: "worktree", label, labelDetail },
+    ...(range && { selection: range }),
   };
 }
 
@@ -539,9 +536,8 @@ export function registerCompareActions(): () => void {
         const state = ed?.ctx.path === path ? ed.view.state : null;
         const sel = state?.selection.main;
         const range =
-          state && sel && !sel.empty ? { from: sel.from, to: sel.to, document: state.doc.toString() } : undefined;
-        const selection = range ? range.document.slice(range.from, range.to) : null;
-        await openVcsDiff(clipboardDiffData(path, clipboard, selection, range));
+          state && sel && !sel.empty ? { from: sel.from, to: sel.to, document: state.doc.toString() } : null;
+        await openVcsDiff(clipboardDiffData(path, clipboard, range));
       },
     },
     {

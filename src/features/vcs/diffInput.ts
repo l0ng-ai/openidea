@@ -11,6 +11,7 @@ import { PROPOSED_EDIT_KIND, proposedEditId, proposedEditKey } from "@/workbench
 import { workflowSettings } from "@/platform/workflowSettings";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { baseName, effectiveKind } from "./model";
+import type { FragmentRange } from "./fragmentSide";
 import { errorMessage, readWorkingText } from "./ops";
 import {
   changeFileNodes,
@@ -109,8 +110,8 @@ export interface DiffData {
   mode?: "split" | "unified";
   /** The user picked both sides (Compare Files, with Clipboard, blank diff): they can be swapped. */
   swappable?: boolean;
-  /** Clipboard comparisons always target the original right side, even after swapping. */
-  clipboard?: { selection?: { from: number; to: number; document: string } };
+  /** The right side is this part of `path`, and is edited there (Compare with Clipboard on a selection). */
+  selection?: FragmentRange;
 }
 
 export const DIFF_KIND = "diff";
@@ -171,8 +172,8 @@ const diffKey = (data: DiffData) => {
   if (proposed !== null) return proposedEditKey(proposed);
   const key = (side: DiffSide) => sideKey(diffSideSource(side));
   const ends = `diff:${data.path}:${key(data.left)}:${key(data.right)}`;
-  const selection = data.clipboard?.selection;
-  if (selection) return `${ends}:selection:${selection.from}:${selection.to}:${textHash(selection.document)}`;
+  const part = data.selection;
+  if (part) return `${ends}:selection:${part.from}:${part.to}:${textHash(part.document)}`;
   return data.middle ? `${ends}:middle:${key(data.middle)}` : ends;
 };
 
@@ -211,7 +212,7 @@ export function diffInput(data: DiffData): EditorInput {
     key: diffKey(data),
     path: data.path,
     data,
-    ...((isReviewDiff(data) || !!data.clipboard?.selection) && { skipReopen: true }),
+    ...((isReviewDiff(data) || data.selection) && { skipReopen: true }),
   };
 }
 

@@ -19,15 +19,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import { closeHoverTooltips, EditorView, hasHoverTooltips, keymap } from "@codemirror/view";
-import {
-  Compartment,
-  EditorState,
-  Prec,
-  Text,
-  type ChangeSet,
-  type EditorSelection,
-  type Extension,
-} from "@codemirror/state";
+import { Compartment, Prec, Text, type ChangeSet, type EditorSelection, type Extension } from "@codemirror/state";
 import { history, historyKeymap } from "@codemirror/commands";
 import {
   MergeView,
@@ -183,6 +175,7 @@ import {
 } from "./hunkInclusion";
 import { unifiedCommitLines, unifiedCommitSelection } from "./unifiedCommitLines";
 import { boundaryLine, unifiedLineNumbers } from "./unifiedLineNumbers";
+import { useFragment } from "./fragmentSide";
 import { hunksOverlapping } from "./hunks";
 import { requireDisplayedText, staleDiff, writeIndexChunk } from "./stagingDiffEdits";
 import {
@@ -474,26 +467,18 @@ function isStrokeOf(e: KeyboardEvent, actionId: string): boolean {
   return !!stroke && bindingsFor(actionId).some((b) => normalizeBinding(b) === stroke);
 }
 
+function warnFragmentLost() {
+  notifications().notify({
+    group: "vcs",
+    level: "warning",
+    title: tx("The compared selection no longer exists in the file. Select the text and compare again."),
+  });
+}
+
 /**
  * The typed text of editable text sides (by the request's side), per diff request: it outlives
  * rebuilt views and the editor unmounting while its tab is hidden.
  */
-type ClipboardRange = NonNullable<NonNullable<DiffData["clipboard"]>["selection"]>;
-const clipboardRanges = new WeakMap<ClipboardRange, ClipboardRange>();
-function currentClipboardRange(range: ClipboardRange): ClipboardRange {
-  let current = clipboardRanges.get(range);
-  if (!current) clipboardRanges.set(range, (current = { ...range }));
-  return current;
-}
-
-function warnStaleClipboard() {
-  notifications().notify({
-    group: "vcs",
-    level: "warning",
-    title: tx("The file changed. Reopen the clipboard comparison before applying changes."),
-  });
-}
-
 const typedSides = new WeakMap<DiffData, { left?: Text; right?: Text }>();
 
 function typedSidesOf(data: DiffData): { left?: Text; right?: Text } {
@@ -746,50 +731,13 @@ function TwoPaneDiff({
   const indexState = useStore(indexDoc?.status ?? emptyStagedStatus);
   const indexReady = !!indexState.base;
   const edited = typedSidesOf(input_);
-  const clipboardTarget = swapped ? "a" : "b";
-  const clipboardSelection = input_.clipboard?.selection;
-  const selectionEdit = clipboardSelection && currentClipboardRange(clipboardSelection);
-  const [selectionAttachment, setSelectionAttachment] = useState<DocumentAttachment | null>(null);
-  useEffect(() => {
-    if (!selectionEdit || isClassFile(path)) return;
-    let alive = true;
-    let attachment: DocumentAttachment | undefined;
-    void attachDocument(path)
-      .then((doc) => {
-        if (!alive) doc.release();
-        else {
-          attachment = doc;
-          setSelectionAttachment(doc);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-      attachment?.release();
-      setSelectionAttachment(null);
-    };
-  }, [path, selectionEdit]);
-  const selectionReadOnly = useAttachmentReadOnly(selectionAttachment);
-  const selectionExtension = useMemo(() => {
-    if (!selectionEdit || !selectionAttachment) return [];
-    return [
-      EditorState.transactionFilter.of((tr) => {
-        if (!tr.docChanged) return tr;
-        if (selectionAttachment.readOnly) return [];
-        if (selectionAttachment.contents().toString() === selectionEdit.document) return tr;
-        queueMicrotask(warnStaleClipboard);
-        return [];
-      }),
-      EditorView.updateListener.of((update) => {
-        if (!update.docChanged) return;
-        const text = update.state.doc.toString();
-        const { from, to, document } = selectionEdit;
-        selectionAttachment.edit({ from, to, insert: update.state.doc }, "input.clipboardDiff");
-        selectionEdit.document = document.slice(0, from) + text + document.slice(to);
-        selectionEdit.to = from + text.length;
-      }),
-    ];
-  }, [selectionAttachment, selectionEdit]);
+  // A selection compared with the clipboard: the request's right side, edited in its file.
+  const { fragment, readOnly: fragmentReadOnly } = useFragment(
+    path,
+    isClassFile(path) ? undefined : input_.selection,
+    warnFragmentLost,
+  );
+  const fragmentSide = !fragment ? null : swapped ? "a" : "b";
   const needsAttach = !gitlink && (!!sideFile(left, path) || !!sideFile(right, path));
   const emptyAttached = useMemo<Attached>(() => ({ key: sidesKey, a: null, b: null }), [sidesKey]);
   const [attachedFor, setAttached] = useState<Attached | null>(null);
@@ -1181,14 +1129,18 @@ function TwoPaneDiff({
       ? indexReady
       : attached?.a
         ? !readOnlyA
-        : isEditableText(left) || (clipboardTarget === "a" && !selectionReadOnly));
+        : fragmentSide === "a"
+          ? !fragmentReadOnly
+          : isEditableText(left));
   const editableB =
     !binary &&
     (indexSide === "b"
       ? indexReady
       : attached?.b
         ? !readOnlyB
-        : isEditableText(right) || (clipboardTarget === "b" && !selectionReadOnly));
+        : fragmentSide === "b"
+          ? !fragmentReadOnly
+          : isEditableText(right));
   const unifiedOnLeft = viewMode === "unified" && indexSide === "a" && editableA && !editableB;
   flippedKindsRef.current = deletedOneSided || unifiedOnLeft;
   const canStageIndex = indexReady && !binary && indexSide === "a" && !!attached?.b;
@@ -1235,7 +1187,7 @@ function TwoPaneDiff({
     const host = hostRef.current;
     if (!host || !attached || staticA === undefined || staticB === undefined || lang === null) return;
     const builtKey = inputKey.current;
-    const typed = (s: Side) => edited[originOf(s, swapped)]?.toString();
+    const typed = (s: Side) => (s === fragmentSide ? fragment?.text : edited[originOf(s, swapped)])?.toString();
     const stage = indexReady ? indexDoc : null;
     const stagedText = stage?.status.getState().text;
     const textA = typed("a") ?? attached.a?.text() ?? (indexSide === "a" ? stagedText : undefined) ?? staticA ?? "";
@@ -1278,7 +1230,7 @@ function TwoPaneDiff({
     const findWatch = (s: Side) => EditorView.updateListener.of((u) => findWatchers.current[s].forEach((fn) => fn(u)));
     /** Keeps what the user typed into an editable text side for the next rebuild (options, Swap Sides). */
     const keepEdits = (s: Side) =>
-      isEditableText(s === "a" ? left : right) || (s === clipboardTarget && selectionEdit)
+      isEditableText(s === "a" ? left : right)
         ? EditorView.updateListener.of((u) => {
             if (u.docChanged) edited[originOf(s, swapped)] = u.state.doc;
           })
@@ -1343,7 +1295,7 @@ function TwoPaneDiff({
       lang,
       blameSlot(),
       att?.extension ?? [],
-      key === clipboardTarget ? selectionExtension : [],
+      (key === fragmentSide && fragment?.extension) || [],
       // The file's open document: quick docs and ⌘/Ctrl-click navigation, as in its editor.
       att ? [diffSideExtensions(att.context()), documentTooltips] : [],
       // Editable panes edit the document as its editor does: completion, live templates…
@@ -1596,7 +1548,9 @@ function TwoPaneDiff({
         ? attached.b?.subscribeExternalChanges(updateOriginal)
         : indexSide === "a"
           ? stage?.subscribeChanges(updateOriginal)
-          : attached.a?.subscribeExternalChanges(updateOriginal);
+          : fragmentSide === "a"
+            ? fragment?.subscribeChanges(updateOriginal)
+            : attached.a?.subscribeExternalChanges(updateOriginal);
       views = {
         key: builtKey,
         unifiedOnLeft,
@@ -1703,7 +1657,8 @@ function TwoPaneDiff({
     breadcrumbsSlot,
     editableA,
     editableB,
-    selectionExtension,
+    fragment,
+    fragmentSide,
     canRevert,
     canReplaceA,
     canStageIndex,
@@ -2354,47 +2309,6 @@ function TwoPaneDiff({
     setSwappedFor(swapped ? null : input_);
     return true;
   };
-  const clipboardFile = clipboardTarget === "a" ? attached?.a : attached?.b;
-  const canApplyClipboard =
-    !!input_.clipboard &&
-    ready &&
-    !binary &&
-    (selectionEdit ? !selectionReadOnly : !!clipboardFile && !(clipboardTarget === "a" ? readOnlyA : readOnlyB));
-  const applyClipboard = () => {
-    const views = viewsRef.current;
-    if (!views || !canApplyClipboard) return;
-    const source = displayedDoc(views, opposite(clipboardTarget));
-    const dest = displayedDoc(views, clipboardTarget);
-    if (source.eq(dest)) return;
-    if (!selectionEdit && clipboardFile && !clipboardFile.readOnly && clipboardFile.contents().eq(dest)) {
-      clipboardFile.edit({ from: 0, to: dest.length, insert: source }, "input.clipboardDiff");
-    } else if (selectionEdit) {
-      const pane = views.a
-        ? clipboardTarget === "a"
-          ? views.a
-          : views.b
-        : clipboardTarget === mainSide(views)
-          ? views.b
-          : null;
-      if (pane)
-        pane.dispatch({ changes: { from: 0, to: dest.length, insert: source }, userEvent: "input.clipboardDiff" });
-      else if (
-        selectionAttachment &&
-        !selectionAttachment.readOnly &&
-        selectionAttachment.contents().toString() === selectionEdit.document
-      ) {
-        selectionAttachment.edit(
-          { from: selectionEdit.from, to: selectionEdit.to, insert: source },
-          "input.clipboardDiff",
-        );
-        // Rebuild the views: the original side of a unified view has no editable pane.
-        edited.right = source;
-        selectionEdit.document = selectionAttachment.contents().toString();
-        selectionEdit.to = selectionEdit.from + source.length;
-        setSwappedFor(null);
-      } else warnStaleClipboard();
-    } else warnStaleClipboard();
-  };
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.defaultPrevented) return;
     if (isStrokeOf(e, "find.inFile")) openFind(false);
@@ -2791,8 +2705,8 @@ function TwoPaneDiff({
   // Each keystroke and selection used to re-derive both whole texts. A live document's Text
   // snapshot changes identity with each edit, so it versions these memos: an unchanged side is
   // not rebuilt, rescanned or compared again.
-  const editedA = edited[originOf("a", swapped)];
-  const editedB = edited[originOf("b", swapped)];
+  const editedA = fragmentSide === "a" ? fragment?.text : edited[originOf("a", swapped)];
+  const editedB = fragmentSide === "b" ? fragment?.text : edited[originOf("b", swapped)];
   const contentsA = attached?.a?.contents();
   const contentsB = attached?.b?.contents();
   // Through the documents' store: a side's line separator can change without its text (the host
@@ -3018,11 +2932,6 @@ function TwoPaneDiff({
           </div>
           <div className={styles.group}>
             {canSwap && <IconButton icon="swap-panels" title="Swap Sides" onClick={() => void swapSides()} />}
-            {input_.clipboard && (
-              <Button size="small" disabled={!canApplyClipboard} onClick={applyClipboard}>
-                <T>Apply All from Clipboard</T>
-              </Button>
-            )}
             {toolbarActions}
           </div>
           {contribs.map((c, i) => {
