@@ -7245,13 +7245,24 @@ impl AgentManager {
             ));
         };
         let dir = task.turn_dir();
+        if let Some(touched) = &touched {
+            let scope = dropped_changed.as_ref().unwrap_or(touched);
+            if scope.is_empty() {
+                return Ok((Vec::new(), Vec::new()));
+            }
+        }
         checkout(&self.shared, cwd.clone(), move |wc| {
             if wc.is_none() && is_external_cwd_untrusted(&project_root, &cwd, trust.as_deref()) {
                 return Err(IdeError::invalid("Git repository is not trusted"));
             }
             let mut changed = match wc {
                 Some(wc) => backend_changes::changed_in_turn(wc, &start)?.1,
-                None => worktree::changed_in_turn(&cwd, &start)?.1,
+                None => match touched.as_ref().map(|t| dropped_changed.as_ref().unwrap_or(t)) {
+                    Some(scope) if scope.len() <= SCOPED_PREVIEW_PATH_LIMIT => {
+                        worktree::changed_in_turn_for_paths(&cwd, &start, scope)?
+                    }
+                    _ => worktree::changed_in_turn(&cwd, &start)?.1,
+                },
             };
             // In the project's own checkout, only files the rolled-back turns changed are put back.
             if let Some(touched) = &touched {
@@ -8904,7 +8915,7 @@ impl Task {
 
     /// Records the files that changed in the checkout while the turn ran: the turn's, and in
     /// the project's own checkout also the task's.
-    async fn record_turn_changes(self: &Arc<Self>, epoch: u64) {
+    async fn record_turn_changes(self: &Arc<Self>, epoch: u64, precomputed_end: Option<worktree::TurnEndSnapshot>) {
         let (cwd, turn, dir, before, handed, is_local, my_start_seq) = {
             let mut s = self.state.lock();
             let current_turn = (s.turn_checkpoint_seq == s.turn_start_seq)
@@ -8937,6 +8948,13 @@ impl Task {
             let base_root =
                 wc.map(|w| w.root().to_path_buf()).unwrap_or_else(|| worktree::baseline_root(&checkout_cwd));
             let Some(wc) = wc else {
+                if let Some(end) = &precomputed_end
+                    && let Ok(Some(at)) = worktree::TurnRepos::of(&checkout_cwd)
+                    && end.matches(&at)
+                {
+                    let (in_worktree, all) = worktree::changed_in_turn_from_end(&at, &start, end, None)?;
+                    return Ok((base_root, in_worktree, all, Vec::new()));
+                }
                 let (in_worktree, all) = worktree::changed_in_turn(&checkout_cwd, &start)?;
                 return Ok((base_root, in_worktree, all, Vec::new()));
             };
@@ -10054,8 +10072,8 @@ impl Task {
             if self.shared.shut_down_since(epoch) {
                 return;
             }
-            self.review_turn(false).await;
-            self.record_turn_changes(epoch).await;
+            let review_snapshot = self.review_turn(false).await;
+            self.record_turn_changes(epoch, review_snapshot).await;
             drop(local_turn);
             self.refresh_turn_previews(epoch).await;
             if self.shared.shut_down_since(epoch) {
