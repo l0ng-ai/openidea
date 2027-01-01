@@ -2243,6 +2243,10 @@ async fn a_run_is_seen_only_in_its_trusted_project() {
         assert!(refused.contains("Restricted Mode"), "{refused}");
     }
     h.host.set_project_trust(&attached, true, false).await.unwrap();
+    // Losing the trust stopped both, and their ends are recorded one after the other.
+    for run in [own, module] {
+        read_until(&h, run, |r| r["state"] != "running").await;
+    }
     assert_eq!(ids(h.call_at(&h.root, "list_runs", json!({})).await), [module_id, own_id]);
     h.host.close_project("main");
     h.host.open_project("main", &h.root).unwrap();
