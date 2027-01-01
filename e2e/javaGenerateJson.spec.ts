@@ -36,7 +36,7 @@ for (const sample of [
       },
       { source, file },
     );
-    // 首次打开 Java 或 Kotlin 文件时会异步注册操作，过早右键会得到缺少生成项的菜单。
+    // Wait for asynchronous action registration before opening the first Java or Kotlin context menu.
     await expect
       .poll(() =>
         page.evaluate(async () => {
@@ -81,7 +81,7 @@ for (const sample of [
     await expect(page.getByText(`Cannot find the selected ${sample.language} class`, { exact: true })).toBeVisible();
     expect(await ipcCalls(page, "clipboard_write_text")).toHaveLength(1);
 
-    // 从类型引用走查找操作入口，确认弹窗关闭后仍对原编辑器的选区生成示例。
+    // Verify that Find Action uses the original editor selection after the popup closes.
     await editor.getByText("Order", { exact: true }).last().dblclick();
     await findGenerate();
     await expect(generate).toHaveAttribute("aria-selected", "true");

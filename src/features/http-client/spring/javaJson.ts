@@ -24,7 +24,7 @@ export function selectedJavaType(state: EditorState): string | null {
   return null;
 }
 
-/** Kotlin 使用流式高亮，不提供 Java 的类型节点。通过完整词元和声明位置排除注释、字符串和变量名。 */
+/** Kotlin's stream highlighter lacks type nodes. Check whole tokens and their context to exclude comments, strings and variable names. */
 export function selectedKotlinType(state: EditorState): string | null {
   const { from, to } = state.selection.main;
   if (from === to || state.selection.ranges.length !== 1) return null;
@@ -40,12 +40,12 @@ export function selectedKotlinType(state: EditorState): string | null {
     const modifier = tokens[index - 2]?.text;
     return modifier === "enum" || modifier === "annotation" ? null : name;
   }
-  // @field:JsonProperty 的冒号属于注解目标，不能把注解名当作属性类型。
+  // The colon in @field:JsonProperty marks a use-site target, so the annotation name is not a property type.
   if (before === "@" || (before === ":" && tokens[index - 3]?.text === "@")) return null;
   if (before === ":" || before === "is" || before === "as") return name;
   if (before === "<" && (after === ">" || after === "," || after === "?")) return name;
   if (before === "," && (after === ">" || (after === "?" && tokens[index + 2]?.text === ">"))) return name;
-  // 构造调用和普通函数共享括号语法，避免把函数声明或成员调用识别为类。
+  // Constructors and functions share the same call syntax. Exclude function declarations and member calls.
   if (after === "(" && /^[A-Z]/.test(name) && before !== "fun" && before !== ".") return name;
   return null;
 }
@@ -112,7 +112,7 @@ async function copyJavaJson() {
   }
 }
 
-/** Java 和 Kotlin 共用原操作 ID，保留已有快捷键及查找操作入口。 */
+/** Reuse the Java action ID so Kotlin shares its shortcuts and Find Action entry. */
 export function registerJavaJson() {
   return registerActions([
     {

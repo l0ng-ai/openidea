@@ -29,9 +29,9 @@ export interface Annotation {
 }
 
 export interface Param {
-  /** Kotlin 主构造器中未声明为 val/var 的入参，仅用于初始化，不作为 JSON 字段。 */
+  /** Kotlin primary constructor parameters without val or var are initialization inputs only. Omit them from JSON. */
   constructorOnly?: boolean;
-  /** Kotlin 属性上的 @Transient 标记。 */
+  /** Whether the Kotlin property is annotated with @Transient. */
   isTransient?: boolean;
   name: string;
   /** Type as written, without spaces (`List<String>`); "" when unknown. */
@@ -380,7 +380,7 @@ class Reader {
       const colon = rest.findIndex((t) => t.kind === "p" && t.text === ":");
       if (colon >= 0) {
         // Kotlin `name: Type = default`.
-        // 冒号前的标识符是参数名，value 等 Kotlin 软关键字也可以用作属性名。
+        // The identifier before the colon names the parameter, even for soft keywords such as value.
         const name = rest[colon - 1];
         if (name?.kind !== "id") continue;
         const eq = rest.findIndex((t, k) => k > colon && t.kind === "p" && t.text === "=");
