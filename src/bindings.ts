@@ -1545,6 +1545,8 @@ export const commands = {
 	gitCredentialForget: (key: string) => __TAURI_INVOKE<void>("git_credential_forget", { key }),
 	/**  Settings › Git › Saved credentials: `scheme://host` of every saved entry. */
 	gitCredentials: () => __TAURI_INVOKE<string[]>("git_credentials"),
+	/**  Settings › Git: whether the dev container of `project` may use the Git logins (`None`: asks again). */
+	gitLoginSet: (project: string, allow: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("git_login_set", { project, allow })),
 	/**  The edits `go fix` makes to a Go text snapshot, without writing the file. */
 	goFixText: (path: string, text: string, request: RequestId) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("go_fix_text", { path, text, request })),
 	/**
@@ -8462,7 +8464,9 @@ export type AskpassKind =
 /**  User name: visible input. */
 "text" | 
 /**  Yes / no (an unknown host key); answered with `yes` or `no`. */
-"confirm";
+"confirm" | 
+/**  Allow / Don't Allow (a dev container's use of Git logins); answered with `yes` or `no`. */
+"allow";
 
 export type AssemblyMember = {
 	/**  The metadata name; constructors are `.ctor` / `.cctor`. */
@@ -14784,6 +14788,10 @@ export type GitSettings = {
 	 *  the system git reads correctly) instead of in process.
 	 */
 	cliStatus?: boolean,
+	/**  Dev containers may ask this computer for Git logins, name and email. The desktop's own setting. */
+	shareWithContainers?: boolean,
+	/**  Project folder → whether its dev container may use this computer's Git logins, as the user answered. */
+	containerLogins?: { [key in string]: boolean },
 };
 
 export type GitSigningConfig = {

@@ -104,6 +104,21 @@ Language servers and debuggers that OpenIDEA installs go into the container, und
   notification and in **Services › Docker › Dev Containers**, with an action to open the `devcontainer.json` or Compose
   file that sets the limit.
 
+### Git logins, name and email
+
+Fetch, pull and push over HTTPS use the logins of your computer, in the Commit window and in the container's terminal. This is for containers of local projects, not yet for those on an SSH host. When something in the container first needs a login, OpenIDEA asks whether this project's container may use them:
+
+- Your answer is remembered for the project. Change or forget it in **Settings › Version Control › Git**. That applies at once.
+- The container asks your computer each time and keeps no login. Your computer answers with its own Git credential helper, then with the logins saved in OpenIDEA. Once no window of the container is open, it gets nothing more.
+- While a window is open, any program in the container that runs as the same user can get your login for any Git server. Allow it only for containers you trust.
+- If you choose **Don't Allow**, don't answer within two minutes, or the connection is lost, Git goes on without your login: in a terminal it asks for a user name itself, elsewhere it fails with its usual message.
+- If the container has a credential helper of its own that may apply to the server, or the container or project sets `GIT_ASKPASS`, OpenIDEA stays out of it.
+- If your computer keeps a login per repository (`credential.useHttpPath`), set that in the container too. Otherwise it can get another repository's login for the same server.
+
+A name or email that the container doesn't have is added to the global Git config there when you open it, for the whole container. What the container says itself counts, also when it is only for some folders. Nothing is added when its system Git config has settings for some folders (`includeIf`), or when it sets `GIT_CONFIG_GLOBAL`. If two projects with different emails share a container, commits use the email of the one you opened first, unless the container or the repository sets its own.
+
+To turn this off, clear **Let dev containers use my Git logins, name and email** in **Settings › Version Control › Git**. A name or email already added stays in the container. SSH keys are not shared.
+
 ### Limits
 
 - **File › Reopen in Container** uses `.devcontainer/devcontainer.json`, then `.devcontainer.json`. To select a

@@ -533,6 +533,7 @@ gh_project_account_status                    outside_restricted project_host bin
 gh_set_project_account                       outside_restricted project_host bindings async
 git_credential_forget                        always             desktop      bindings sync
 git_credentials                              always             desktop      bindings sync
+git_login_set                                always             desktop      bindings sync
 go_fix_text                                  trusted            project_host bindings async
 go_playground_share                          always             project_host bindings async
 go_route_sources                             trusted            project_host bindings async
