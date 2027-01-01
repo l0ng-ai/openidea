@@ -225,6 +225,7 @@ build_dotnet_t4                              trusted            project_host bin
 build_model                                  trusted            project_host bindings async
 build_run                                    trusted            project_host bindings async
 build_sync                                   trusted            project_host bindings async
+build_unreal_clean                           trusted            project_host bindings async
 caches_local_data_info                       always             desktop      bindings sync
 caches_schedule_invalidation                 always             desktop      bindings sync
 caches_set_local_data_dir                    outside_restricted desktop      bindings sync
@@ -638,6 +639,7 @@ lsp_file_references                          trusted_file       project_host bin
 lsp_format                                   trusted_file       project_host bindings async
 lsp_format_text                              trusted            project_host bindings async
 lsp_goto                                     trusted_file       project_host bindings async
+lsp_goto_definition                          trusted_file       project_host bindings async
 lsp_goto_implementation                      trusted_file       project_host bindings async
 lsp_gotos                                    trusted_file       project_host bindings async
 lsp_hierarchy_members                        trusted_file       project_host bindings async

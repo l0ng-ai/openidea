@@ -187,6 +187,8 @@ pub const XCODE_BUILD_MENU: &str = "build.xcode";
 /// Build › CMake: Reload CMake Project, Reset Cache and Reload, CMake Settings, filled only when
 /// the project has CMake configurations. A submenu after Build › Xcode when it has items.
 pub const DYNAMIC_CMAKE_BUILD: &str = "cmakeBuild";
+/// Build › Clean Project of an Unreal Engine project, listed in place; empty in other projects.
+pub const DYNAMIC_UNREAL_BUILD: &str = "unrealBuild";
 /// Id (and `menu.` label key) of the Build › CMake submenu.
 pub const CMAKE_BUILD_MENU: &str = "build.cmake";
 
@@ -682,6 +684,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             act("build.buildModule", "Build Module"),
             act("build.compileFile", "Recompile"),
             act("build.rebuildProject", "Rebuild Project"),
+            Entry::Dynamic(DYNAMIC_UNREAL_BUILD),
             SEP,
             act("build.buildArtifacts", "Build Artifacts"),
         ],

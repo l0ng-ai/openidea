@@ -16,7 +16,22 @@ vi.mock("@/platform/ipc", async (orig) => {
   return {
     ...real,
     isTauri: () => true,
-    commands: { ...real.commands, lspGoto, findSymbols, navIndexDefinitions, fsReadText },
+    commands: {
+      ...real.commands,
+      lspGoto,
+      lspGotoDefinition: async (
+        doc: Parameters<typeof lspGoto>[0],
+        pos: Parameters<typeof lspGoto>[1],
+        exact: Parameters<typeof lspGoto>[3],
+      ) => {
+        const answer = await lspGoto(doc, pos, "definition", exact);
+        if (answer.status !== "ok") return answer;
+        return { status: "ok" as const, data: { targets: answer.data, origin: null } };
+      },
+      findSymbols,
+      navIndexDefinitions,
+      fsReadText,
+    },
   };
 });
 vi.mock("@tauri-apps/api/core", async (orig) => ({

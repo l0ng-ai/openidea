@@ -1411,13 +1411,11 @@ export const VCS_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "vcs.git.showBranchInProjectView",
             label: "Show the current branch beside repository roots in the Project view",
-            hint: "Only applies to projects with several Git repositories.",
           },
           {
             kind: "toggle",
             key: "vcs.git.showSyncDetailsInProjectView",
             label: "Also show incoming/outgoing commits and local changes in the Project view",
-            hint: "Only applies to projects with several Git repositories and when the branch is shown.",
           },
           {
             kind: "toggle",

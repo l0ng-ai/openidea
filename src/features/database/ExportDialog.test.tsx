@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { setMachineRoute } from "@/platform/tauriCore";
 import { writeClipboardText } from "@/platform/clipboard";
 import { commands } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
 import { ExportDialog } from "./ExportDialog";
 import { cellPreview } from "./cellPreview";
 import type { ExportData } from "./export";
@@ -10,7 +11,10 @@ import { closeDialog } from "./store";
 
 const notify = vi.hoisted(() => vi.fn());
 vi.mock("@/platform/clipboard", () => ({ writeClipboardText: vi.fn(async () => {}) }));
-vi.mock("./store", () => ({ closeDialog: vi.fn() }));
+vi.mock("./store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./store")>()),
+  closeDialog: vi.fn(),
+}));
 vi.mock("@/workbench/contributions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/workbench/contributions")>()),
   notifications: () => ({ notify }),
@@ -177,6 +181,40 @@ it.each(["SQL Inserts", "SQL-Insert-Multirow"])(
     expect(closeDialog).not.toHaveBeenCalled();
   },
 );
+
+it("offers the two column switches for an INSERT and writes what they leave", async () => {
+  const settingsSet = vi
+    .spyOn(commands, "settingsSet")
+    .mockResolvedValue({ status: "ok", data: { database: { skipComputedColumns: false } } as never });
+  const data: ExportData = {
+    columns: [
+      { name: "id", type: "integer", primaryKey: true, generation: "generated" },
+      { name: "total", type: "integer", generation: "computed" },
+    ],
+    rows: [["1", "5"]],
+    table: "orders",
+    driver: "postgres",
+  };
+  render(<ExportDialog data={data} source="public.orders" initialFormat="sql" />);
+  const computed = screen.getByRole("checkbox", { name: "Skip Computed Columns" });
+  const generated = screen.getByRole("checkbox", { name: "Skip Generated Columns" });
+  const preview = () => screen.getByLabelText("Export preview").textContent;
+  expect(computed).toBeChecked();
+  expect(generated).not.toBeChecked();
+  expect(preview()).toBe("INSERT INTO orders (id) VALUES (1);");
+
+  fireEvent.click(computed);
+  await waitFor(() => expect(preview()).toBe("INSERT INTO orders (id, total) VALUES (1, 5);"));
+  expect(computed).not.toBeChecked();
+  expect(settingsSet).toHaveBeenCalledWith("global", "database.skipComputedColumns", "false");
+
+  // A WHERE names every column it needs, so the switches do not apply.
+  fireEvent.click(screen.getByRole("button", { name: "Extractor" }));
+  fireEvent.click(screen.getByRole("option", { name: "Where Clause" }));
+  expect(computed).toBeDisabled();
+  expect(generated).toBeDisabled();
+  useProject.setState({ settings: null });
+});
 
 describe("large value export", () => {
   it("bounds preview values while exporting every row in full", async () => {

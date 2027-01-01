@@ -27,7 +27,7 @@ import {
 import { CodePreview } from "./CodePreview";
 import { SheetPreview } from "./SheetPreview";
 import { sheetOf, xlsxFile } from "./xlsx";
-import { closeDialog } from "./store";
+import { closeDialog, COLUMN_SKIPS, skippedColumns, toggleSkippedColumns } from "./store";
 import styles from "./Database.module.css";
 import { cellPreview } from "./cellPreview";
 
@@ -100,17 +100,19 @@ export function ExportDialog({
 
   const applies = (k: keyof ExportOptions) => k in (entry.options ?? {});
   const effective = useMemo(() => exportOptions(entry, options), [entry, options]);
+  const settings = useProject((s) => s.settings);
+  const skipped = useMemo(() => skippedColumns(settings), [settings]);
   const preview = useMemo(() => {
     const shown = {
       ...data,
       rows: data.rows.slice(0, PREVIEW_ROWS).map((row) => row.map((v) => (v === null ? null : cellPreview(v)))),
     };
     try {
-      return format === "xlsx" ? sheetOf(shown, effective) : exportData(format, shown, effective);
+      return format === "xlsx" ? sheetOf(shown, effective) : exportData(format, shown, effective, skipped);
     } catch (e) {
       return { failure: exportFailure(e) };
     }
-  }, [format, data, effective]);
+  }, [format, data, effective, skipped]);
   const count = data.rows.length - PREVIEW_ROWS;
   const set = (k: keyof ExportOptions) => (v: boolean) => setOptions((o) => ({ ...o, [k]: v }));
 
@@ -205,6 +207,15 @@ export function ExportDialog({
             onChange={set("rowHeader")}
             label="Add row header"
           />
+          {COLUMN_SKIPS.map((s) => (
+            <Checkbox
+              key={s.setting}
+              checked={skipped.includes(s.generation)}
+              disabled={!entry.writes}
+              onChange={() => void toggleSkippedColumns(s)}
+              label={s.label}
+            />
+          ))}
           <span className={styles.formLabel}>
             <T>Output file:</T>
           </span>

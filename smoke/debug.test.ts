@@ -18,12 +18,14 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
 import { get } from "node:http";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
+import { blake3 } from "@noble/hashes/blake3.js";
 import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
 import { Channel } from "@tauri-apps/api/core";
 import { commands, type HeapProgress, type InstallEvent, type TraceProgress } from "@/bindings";
@@ -1084,3 +1086,111 @@ async function nodeReconnect(restart: boolean) {
     node.kill();
   }
 }
+
+// Optional real native-plugin smoke: OPENIDEA_C3_SMOKE=/absolute/path/to/c3c
+// pnpm smoke smoke/debug.test.ts -t "plugin launch-built C3"
+test.skipIf(!process.env.OPENIDEA_C3_SMOKE || process.platform !== "linux")("plugin launch-built C3", async () => {
+  base = realpathSync(mkdtempSync(join(tmpdir(), "openidea-plugin-built-")));
+  const root = join(base, "c3");
+  const bin = join(base, "bin");
+  mkdirSync(root);
+  mkdirSync(bin);
+  // The existing real Wasm plugin fixture declares execution-tool run/build app.
+  symlinkSync(realpathSync(process.env.OPENIDEA_C3_SMOKE!), join(bin, "execution-tool"));
+  writeFileSync(join(root, "execution.marker"), "");
+  writeFileSync(
+    join(root, "project.json"),
+    JSON.stringify({
+      langrev: "1",
+      version: "0.1.0",
+      sources: ["main.c3"],
+      output: "build",
+      targets: { app: { type: "executable" } },
+    }),
+  );
+  const file = join(root, "main.c3");
+  writeFileSync(file, 'module app;\nimport std::io;\nfn void main() {\n    io::printfn("C3 launch-built smoke");\n}\n');
+  server = await Server.start(join(base, "home"), {
+    PATH: [bin, process.env.PATH ?? ""].join(delimiter),
+    OPENIDEA_TRUSTED_ROOT: root,
+  });
+  disconnect = connectDesktop(server);
+  await openProject(root);
+  const trusted = await commands.projectTrustSet(root, true, false);
+  expect(trusted.status).toBe("ok");
+  useProject.setState({ project: { ...useProject.getState().project!, trusted: true } });
+  const plugin = join(repoRoot, "crates/ide-plugin/tests/fixtures/execution");
+  const hash = blake3.create();
+  const payload = ["dist/plugin.wasm", "plugin.toml"].map((path) => {
+    const bytes = readFileSync(join(plugin, path));
+    // Node Buffers belong to a different realm under jsdom; noble requires Uint8Arrays.
+    hash.update(Uint8Array.from(Buffer.from(path + "\0")));
+    hash.update(Uint8Array.from(bytes));
+    hash.update(Uint8Array.of(0));
+    return { path, data: bytes.toString("base64") };
+  });
+  expect(
+    await server.invoke("plugin_sync_packages", {
+      packages: [
+        {
+          id: "execution",
+          enabled: true,
+          digest: Buffer.from(hash.digest()).toString("hex"),
+          granted: ["storage", "project.read", "process:execution-tool"],
+        },
+      ],
+      files: { execution: payload },
+    }),
+  ).toMatchObject({ installed: ["execution"], failed: [] });
+  await install("codelldb");
+  let config: import("@/bindings").RunConfig | undefined;
+  await expect
+    .poll(
+      async () => {
+        config = (await call(commands.runConfigs(null))).find((c) => c.id === "plugin:execution:built");
+        return !!config;
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+  if (!config) throw new Error("missing plugin native configuration");
+  expect(config).toMatchObject({ command: "execution-tool", args: ["run", "app"], debugAdapter: "codelldb" });
+  const run = await startRun(config);
+  expect(run, shown()).toBeTruthy();
+  const finished = await until("Run to finish", () =>
+    useRun.getState().sessions.find((s) => s.id === run!.id && s.status === "finished"),
+  );
+  expect(finished.exitCode).toBe(0);
+  expect(
+    runtime(finished.id)
+      ?.console.lines.map((line) => line.text)
+      .join(""),
+  ).toContain("C3 launch-built smoke");
+  rmSync(join(root, "build"), { recursive: true, force: true });
+  addBreakpoint(file, 3);
+  await flushBreakpoints();
+  await executeAction("run.debugConfig", config);
+  const stopped = await until("the first C3 executable line", pausedOrEnded);
+  expect(stopped.stopReason, shown()).toBe("breakpoint");
+  expect([stopped.frames[0]?.path, stopped.frames[0]?.line]).toEqual([file, 3]);
+  const build = useRun.getState().sessions.find((s) => s.config.id.endsWith(":launch-built-build"));
+  expect(build, shown()).toMatchObject({ status: "finished", exitCode: 0 });
+  console.info("C3 launch-built: Run succeeded; Debug rebuilt the missing executable and hit its first line.");
+  await executeAction("debug.resume");
+  await until(
+    "the short-lived debuggee to exit",
+    () => useDebug.getState().sessions[stopped.id]?.status === "terminated",
+  );
+  // A stale, previously built executable must not start when the next build fails.
+  writeFileSync(file, "invalid C3 source");
+  const debugCount = Object.keys(useDebug.getState().sessions).length;
+  await executeAction("run.debugConfig", config);
+  const failed = await until("failed rebuild", () =>
+    useRun
+      .getState()
+      .sessions.find((s) => s.config.id.endsWith(":launch-built-build") && s.status === "finished" && s.exitCode !== 0),
+  );
+  expect(failed.exitCode, shown()).not.toBe(0);
+  expect(Object.keys(useDebug.getState().sessions)).toHaveLength(debugCount);
+  console.info("C3 launch-built: a failed compilation did not start the stale executable.");
+});

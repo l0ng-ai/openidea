@@ -35,19 +35,20 @@ the kinds you declare. Providers need code (`wasm`) but no extra capability: the
 comes with the call. Host functions you call from a provider keep their usual capability
 checks.
 
-| Kind                                                                                                                                                                                                       | Export (WIT)                | Rust trait, `register_plugin!` name                        | API |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- | ---------------------------------------------------------- | --- |
-| `completion`                                                                                                                                                                                               | `providers`                 | `providers::Providers`, `providers`                        | 1.0 |
-| `inline-completion`                                                                                                                                                                                        | `providers`                 | `providers::Providers`, `providers`                        | 1.0 |
-| `definition`                                                                                                                                                                                               | `providers`                 | `providers::Providers`, `providers`                        | 1.0 |
-| `line-markers`                                                                                                                                                                                             | `providers`                 | `providers::Providers`, `providers`                        | 1.0 |
-| `code-actions`                                                                                                                                                                                             | `providers`, `file-actions` | see [Diagnostics](/en/plugins/guides/diagnostics)          | 1.0 |
-| `semantic-tokens`                                                                                                                                                                                          | `semantic-tokens-provider`  | `semantic_tokens::SemanticTokens`, `semantic_tokens`       | 1.3 |
-| `hover`                                                                                                                                                                                                    | `hover-provider`            | `hover::HoverProvider`, `hover`                            | 1.3 |
-| `inlay-hints`                                                                                                                                                                                              | `inlay-hints-provider`      | `inlay_hints::InlayHints`, `inlay_hints`                   | 1.3 |
-| `diagnostics`                                                                                                                                                                                              | `diagnostics-provider`      | see [Diagnostics](/en/plugins/guides/diagnostics)          | 1.3 |
-| `formatting`, `signature-help`, `document-highlights`, `document-links`, `code-lenses`, `selection-ranges`, `folding`, `colors`, `document-symbols`, `implementation`, `type-definition`, `gutter-actions` | `language-features`         | `language_features::LanguageFeatures`, `language_features` | 1.4 |
-| `injections`                                                                                                                                                                                               | `injections`                | `language_features::Injections`, `injections`              | 1.4 |
+| Kind                                                                                                                                                                                                       | Export (WIT)                 | Rust trait, `register_plugin!` name                        | API  |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- | ---------------------------------------------------------- | ---- |
+| `completion`                                                                                                                                                                                               | `providers`                  | `providers::Providers`, `providers`                        | 1.0  |
+| `inline-completion`                                                                                                                                                                                        | `providers`                  | `providers::Providers`, `providers`                        | 1.0  |
+| `definition`                                                                                                                                                                                               | `providers`                  | `providers::Providers`, `providers`                        | 1.0  |
+| `definition` with a hover source range                                                                                                                                                                     | `definition-origin-provider` | `providers::Providers`, `definition_origin`                | 1.28 |
+| `line-markers`                                                                                                                                                                                             | `providers`                  | `providers::Providers`, `providers`                        | 1.0  |
+| `code-actions`                                                                                                                                                                                             | `providers`, `file-actions`  | see [Diagnostics](/en/plugins/guides/diagnostics)          | 1.0  |
+| `semantic-tokens`                                                                                                                                                                                          | `semantic-tokens-provider`   | `semantic_tokens::SemanticTokens`, `semantic_tokens`       | 1.3  |
+| `hover`                                                                                                                                                                                                    | `hover-provider`             | `hover::HoverProvider`, `hover`                            | 1.3  |
+| `inlay-hints`                                                                                                                                                                                              | `inlay-hints-provider`       | `inlay_hints::InlayHints`, `inlay_hints`                   | 1.3  |
+| `diagnostics`                                                                                                                                                                                              | `diagnostics-provider`       | see [Diagnostics](/en/plugins/guides/diagnostics)          | 1.3  |
+| `formatting`, `signature-help`, `document-highlights`, `document-links`, `code-lenses`, `selection-ranges`, `folding`, `colors`, `document-symbols`, `implementation`, `type-definition`, `gutter-actions` | `language-features`          | `language_features::LanguageFeatures`, `language_features` | 1.4  |
+| `injections`                                                                                                                                                                                               | `injections`                 | `language_features::Injections`, `injections`              | 1.4  |
 
 Combine exports in one call: `register_plugin!(MyPlugin, providers, hover, language_features)`.
 Every trait method has a default that returns nothing, so implement only what you declared.
@@ -136,6 +137,13 @@ These are methods of `providers::Providers` (WIT `providers`):
   plugin still running 500 ms later is cancelled, so a slow plugin does not hold them back.
 - **`definition(doc, at)`** returns `Location`s, merged with the language server's for
   Go to Declaration (`⌘B` / `Ctrl+B`).
+- **`definition_origin(doc, at)`** (API 1.28) returns the same targets plus an optional
+  `origin` range in the queried document. When `origin` is set, ⌘-hover underlines that
+  range and ⌘-click anywhere in it navigates; moving the pointer inside the range does
+  not ask the plugin again. `none` keeps the editor's word tokenization. Override it and
+  register it too: `register_plugin!(T, providers, definition_origin)`. By default it
+  returns `definition`'s targets and no origin; `MockHost::definition_origin` calls it
+  in tests. Find Usages and Rename are unchanged.
 - **`line_markers(doc)`** returns gutter icons with a `tooltip` and an optional `target`
   opened on click.
 
@@ -316,6 +324,21 @@ What the host does with the ranges:
   signature help, navigation, references, highlights and code actions to it, each range in
   its own in-memory sibling document (never written to disk). Formatting and rename stay
   with the host language's server.
+
+To pick the embedded language from a template's target file name (API 1.28), strip the
+template suffix and ask the host instead of keeping a hardcoded extension map:
+
+```rust
+let base = doc.path.strip_suffix(".j2").unwrap_or(&doc.path);
+let Some(language) = openidea_plugin::host::language_for_path(base) else {
+    return vec![];
+};
+```
+
+`host::language_for_path` resolves built-in and enabled plugin languages by file name and
+extension only (including the user's File Types), never reads the file,
+and returns `None` for plain text and unknown paths. It needs no capability and works from
+providers, commands, activation and background/timer calls.
 
 Limits: at most 1,000 non-overlapping ranges and 32 embedded languages per document;
 documents over 2 MiB are skipped; injections are not recursive.

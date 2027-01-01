@@ -141,7 +141,14 @@ export function ImportDialog({ id, schema, table }: { id: string; schema: string
     // Once per table.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, schema, table]);
-  const columns = useMemo(() => (details?.status === "ok" ? details.value.columns.map((c) => c.name) : []), [details]);
+  // No database takes a value for a computed column, so a file that has one imports without it.
+  const columns = useMemo(
+    () =>
+      details?.status === "ok"
+        ? details.value.columns.flatMap((c) => (c.generation === "computed" ? [] : [c.name]))
+        : [],
+    [details],
+  );
   const rows = useMemo(() => (text ? parseDelimited(text, sep) : []), [text, sep]);
   const { edits, mapped } = useMemo(
     () => importEdits(rows, columns, header, emptyAsNull),

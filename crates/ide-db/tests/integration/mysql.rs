@@ -989,3 +989,23 @@ async fn lists_the_users_and_collations_the_login_may_read() -> IdeResult<()> {
     db.execute("m", "DROP USER oi_reader", 1, &c).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn tells_computed_and_generated_columns() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in [
+        "DROP DATABASE IF EXISTS oi_generated",
+        "CREATE DATABASE oi_generated",
+        // MySQL calls a default that is an expression `DEFAULT_GENERATED`: a value can be written there.
+        "CREATE TABLE oi_generated.orders (id INT AUTO_INCREMENT PRIMARY KEY, price INT, \
+         doubled INT AS (price * 2) VIRTUAL, total INT AS (price * 3) STORED, code VARCHAR(40) DEFAULT (uuid()), \
+         changed TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)",
+    ] {
+        db.execute("m", stmt, 10, &c).await?;
+    }
+    let orders = db.table_details("m", "oi_generated", "orders").await?;
+    assert_eq!(crate::common::computed_and_generated(&orders), (vec!["doubled", "total"], vec!["id"]));
+    Ok(())
+}

@@ -245,6 +245,7 @@ mod tests {
     use ide_remote::container_tunnel::Tunnel;
     use std::time::Duration;
 
+    #[cfg(unix)]
     const ID: &str = "3f1c2b9a7d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8";
 
     /// What opening an SSH project's container comes to when the host runs `script`.

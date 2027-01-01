@@ -38,6 +38,7 @@ import {
   Tabs,
   T,
   type MenuItem,
+  type SelectOption,
 } from "@/ui";
 import { useFloatingPager } from "./floatingPager";
 import {
@@ -76,7 +77,14 @@ import {
   type LocalSort,
   type SearchOptions,
 } from "./resultView";
-import { openDialog, TABLE_COLOR_MAPPING_SCOPES, TABLE_COLOR_MAPPINGS } from "./store";
+import {
+  COLUMN_SKIPS,
+  openDialog,
+  skippedColumns,
+  TABLE_COLOR_MAPPING_SCOPES,
+  TABLE_COLOR_MAPPINGS,
+  toggleSkippedColumns,
+} from "./store";
 import { hasLineBreak } from "./cellPreview";
 import { cellFormat, displayedCell, writtenCell } from "./cellEditors";
 import {
@@ -91,14 +99,19 @@ import { JsonValueEditor, JsonValueWindow, type JsonEditorApi } from "./JsonValu
 import styles from "./Database.module.css";
 import { tx, txNumber, txPart } from "@/platform/i18n";
 import { formatBinding } from "@/platform/keymap";
+import { useProject } from "@/platform/project";
 
 export type DataPanel = "record" | "value" | "aggregates";
 
 /** Header variants are for direct copies. File exports use the separate column headers option. */
 export type ExtractorFormat = ExportFormat | "csvHeader" | "tsvHeader";
 // Share groups so the toolbar and context menu list the same formats in the same order.
-const EXTRACTOR_GROUPS: ReadonlyArray<{ label: string; items: { id: ExtractorFormat; label: string }[] }> = [
-  { label: "SQL", items: EXPORT_FORMATS.filter((format) => SQL_FORMATS.has(format.id)) },
+const EXTRACTOR_GROUPS: ReadonlyArray<{
+  label: string;
+  items: { id: ExtractorFormat; label: string }[];
+  switches?: typeof COLUMN_SKIPS;
+}> = [
+  { label: "SQL", items: EXPORT_FORMATS.filter((format) => SQL_FORMATS.has(format.id)), switches: COLUMN_SKIPS },
   {
     label: "Delimited text",
     items: [
@@ -144,17 +157,26 @@ export function ExtractorSelect({
   value: ExtractorFormat;
   onChange: (f: ExtractorFormat) => void;
 }) {
+  const skipped = skippedColumns(useProject((s) => s.settings));
+  const switchOf = (option: string) => COLUMN_SKIPS.find(({ setting }) => setting === option);
   return (
     <Select
       variant="ghost"
       aria-label="Data extractor"
       listClassName={styles.extractorList}
       value={value}
-      options={EXTRACTOR_GROUPS.flatMap(({ label, items }) => [
+      options={EXTRACTOR_GROUPS.flatMap(({ label, items, switches = [] }): SelectOption[] => [
         { value: label, label, section: true },
         ...items.map((item) => ({ value: item.id, label: item.label })),
+        ...(switches.length ? [{ value: `${label} switches`, label: "", section: true }] : []),
+        ...switches.map((s) => ({ value: s.setting, label: s.label, checked: skipped.includes(s.generation) })),
       ])}
-      onChange={(v) => onChange(v as ExtractorFormat)}
+      keepOpen={(v) => !!switchOf(v)}
+      onChange={(v) => {
+        const columns = switchOf(v);
+        if (columns) void toggleSkippedColumns(columns);
+        else onChange(v as ExtractorFormat);
+      }}
     />
   );
 }
@@ -219,17 +241,24 @@ export function viewMenu(
     run: () => onPanelChange(panel === p ? null : p),
   }));
   if (!extractor) return items;
+  const skipped = skippedColumns();
   return [
     ...items,
     { kind: "separator" },
     {
       label: "Data Extractor",
-      submenu: EXTRACTOR_GROUPS.flatMap(({ label, items }): MenuItem[] => [
+      submenu: EXTRACTOR_GROUPS.flatMap(({ label, items, switches = [] }): MenuItem[] => [
         { kind: "header", label },
         ...items.map((item) => ({
           label: item.label,
           checked: item.id === extractor.value,
           run: () => extractor.onChange(item.id),
+        })),
+        ...(switches.length ? [{ kind: "separator" } as const] : []),
+        ...switches.map((s) => ({
+          label: s.label,
+          checked: skipped.includes(s.generation),
+          run: () => void toggleSkippedColumns(s),
         })),
       ]),
     },

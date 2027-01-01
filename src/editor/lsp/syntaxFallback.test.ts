@@ -13,6 +13,11 @@ const cmd = {
   lspDocumentLinks: vi.fn(() => ok([])),
   cancelRequest: vi.fn(() => ok(null)),
   lspGoto: vi.fn((): R<unknown> => unavailable()),
+  lspGotoDefinition: vi.fn(async (..._args: unknown[]) => {
+    const answer = await cmd.lspGoto();
+    if (answer.status !== "ok") return answer;
+    return { status: "ok" as const, data: { targets: answer.data, origin: null } };
+  }),
   lspDocumentHighlights: vi.fn((): R<unknown> => unavailable()),
   lspPrepareRename: vi.fn((): R<unknown> => unavailable()),
   lspRenamePolicy: vi.fn((): R<unknown> => ok({ applies: false, reason: null })),

@@ -92,7 +92,9 @@ impl PluginWorkspace for TestWorkspace {
     }
 
     fn run_configuration(&self, _client: &str, plugin: &str, id: &str) -> Result<ide_run::RunConfig, HostError> {
-        if !(plugin == "execution" && matches!(id, "detected" | "dynamic") || plugin == "api14" && id == "tests") {
+        if !(plugin == "execution" && matches!(id, "detected" | "dynamic" | "built")
+            || plugin == "api14" && id == "tests")
+        {
             return Err(HostError::NotFound(id.into()));
         }
         Ok(ide_run::RunConfig {
@@ -9301,6 +9303,17 @@ fn api14_stage3_configurations_test_results_and_content_actions_use_real_exports
     assert_eq!(worker.extras.params.get("debugAttach").map(String::as_str), Some("dotnet"));
     assert_eq!(worker.extras.params.get("debugAttachContains").map(String::as_str), Some("Worker.dll"));
     assert!(worker.env.is_empty() && !worker.is_test);
+    let built = configs.iter().find(|c| c.id == "plugin:execution:built").unwrap();
+    assert_eq!(built.command, "execution-tool");
+    assert_eq!(built.args, ["run", "app"]);
+    assert_eq!(built.debug_adapter.as_deref(), Some("codelldb"));
+    let prepared = f.host.prepare_debug_run("main", built.clone()).unwrap();
+    assert_eq!(prepared.command, f.project.join("build/app").to_string_lossy());
+    let plan: serde_json::Value = serde_json::from_str(&prepared.extras.params["plugin.launchBuilt"]).unwrap();
+    assert_eq!(plan["program"], "execution-tool");
+    assert_eq!(plan["args"], serde_json::json!(["build", "app"]));
+    assert!(prepared.args.is_empty());
+
     assert_eq!(
         f.host.parse_test_results("main", "plugin:execution:dynamic", "batch".into()).unwrap().unwrap().len(),
         3
