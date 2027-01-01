@@ -8724,7 +8724,8 @@ export type BeforeLaunchTask_Deserialize = {
 	 *  `run` (another configuration id) | `build` (project, or `target` = CMake build id) |
 	 *  `tool` (external tool id) |
 	 *  `command` (a shell command line) | `toolWindow` (tool window id) |
-	 *  `maven` / `gradle` (goals or tasks command line).
+	 *  `maven` / `gradle` (goals or tasks command line) |
+	 *  `dotnetBuild` / `unrealBuild` (the configuration's own project).
 	 */
 	kind: string,
 	target?: string,
@@ -8738,7 +8739,8 @@ export type BeforeLaunchTask_Serialize = {
 	 *  `run` (another configuration id) | `build` (project, or `target` = CMake build id) |
 	 *  `tool` (external tool id) |
 	 *  `command` (a shell command line) | `toolWindow` (tool window id) |
-	 *  `maven` / `gradle` (goals or tasks command line).
+	 *  `maven` / `gradle` (goals or tasks command line) |
+	 *  `dotnetBuild` / `unrealBuild` (the configuration's own project).
 	 */
 	kind: string,
 	target?: string,

@@ -358,7 +358,7 @@ export function moduleTaskError(config: RunConfig, target: string): string | nul
 }
 
 /** Before launch tasks complete without a target (`tomcatBuild` is `TOMCAT_BUILD_TASK`, Tomcat's artifact Build). */
-const TARGETLESS_TASKS = new Set(["build", "buildArtifacts", "dotnetBuild", "run", "tomcatBuild"]);
+const TARGETLESS_TASKS = new Set(["build", "buildArtifacts", "dotnetBuild", "unrealBuild", "run", "tomcatBuild"]);
 
 export function validateConfig(config: RunConfig, all: readonly RunConfig[] = []): ConfigErrors {
   const errors: ConfigErrors = {};

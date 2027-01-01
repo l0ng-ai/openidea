@@ -17591,5 +17591,7 @@
   "Delete and Rebuild": "删除并重新构建",
   "Clean completed": "清理完成",
   "Clean failed": "清理失败",
+  "Build Unreal project": "构建 Unreal 项目",
+  "Select an Unreal Engine project": "选择 Unreal Engine 项目",
   "Deletes the build output of the Unreal Engine project": "删除 Unreal Engine 项目的构建输出"
 }

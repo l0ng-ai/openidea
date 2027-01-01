@@ -10875,5 +10875,7 @@
   "Delete and Rebuild": "Delete and Rebuild",
   "Clean completed": "Clean completed",
   "Clean failed": "Clean failed",
+  "Build Unreal project": "Build Unreal project",
+  "Select an Unreal Engine project": "Select an Unreal Engine project",
   "Deletes the build output of the Unreal Engine project": "Deletes the build output of the Unreal Engine project"
 }
