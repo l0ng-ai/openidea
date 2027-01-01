@@ -29,7 +29,7 @@ A configuration that ran shows its console in the detail pane; one debugged from
 ## Docker
 
 OpenIDEA works with Docker Desktop, OrbStack, Colima, Rancher Desktop, Docker Engine and Podman.
-For Podman, choose **Docker CLI default** when you add a connection. Start your Podman machine first if you use one.
+For Podman, choose **Docker CLI default** when you add a connection. When Services can tell which Podman machine is stopped, it names the machine and offers **Start**, which runs `podman machine start <name>` in a terminal tab. On Windows, this needs `podman` on `PATH`. OpenIDEA never starts a machine by itself.
 Compose needs a provider such as Docker Compose. That provider requires a running Podman socket.
 
 In **Settings › Build, Execution, Deployment › Docker**, choose a **Container engine** for this host. A remote window saves its choice on the remote host.
@@ -208,6 +208,6 @@ Unknown host keys are confirmed before connecting, and OpenIDEA asks for a passw
 
 ## Not supported
 
-- Kubernetes, and Podman-specific features.
+- Kubernetes, and Podman-specific features other than **Start** for a stopped machine.
 - Creating volumes or networks, browsing files inside containers, pushing images.
 - FTP, FTPS and WebDAV deployment servers (only SFTP and local folders).
