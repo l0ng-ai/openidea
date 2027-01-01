@@ -1263,6 +1263,35 @@ describe("applying completions", () => {
     expect(view.state.selection.main.head).toBe(8);
   });
 
+  it("adds parentheses to a completed control-flow keyword where the language uses them", () => {
+    const { view, req, pos } = setup("i|");
+    const keyword = item({ label: "if", kind: "keyword", insertText: "if" });
+    apply(view, makeCompletion(keyword, { ...req, languageId: "java" }), pos - 1);
+    expect(view.state.doc.toString()).toBe("if ()");
+    expect(view.state.selection.main.head).toBe(4);
+  });
+
+  it("leaves a completed control-flow keyword alone in a language written without parentheses", () => {
+    const { view, req, pos } = setup("i|");
+    const keyword = item({ label: "if", kind: "keyword", insertText: "if" });
+    apply(view, makeCompletion(keyword, { ...req, languageId: "swift" }), pos - 1);
+    expect(view.state.doc.toString()).toBe("if");
+    expect(view.state.selection.main.head).toBe(2);
+  });
+
+  it("keeps control-flow keyword parentheses off when the setting is off", () => {
+    useProject.setState({ settings: { editor: { completion: { insertParentheses: false } } } as unknown as Settings });
+    try {
+      const { view, req, pos } = setup("i|");
+      const keyword = item({ label: "if", kind: "keyword", insertText: "if" });
+      apply(view, makeCompletion(keyword, { ...req, languageId: "java" }), pos - 1);
+      expect(view.state.doc.toString()).toBe("if");
+      expect(view.state.selection.main.head).toBe(2);
+    } finally {
+      useProject.setState({ settings: null });
+    }
+  });
+
   it("expands snippets with fields", () => {
     const { view, req } = setup("pri|");
     apply(view, makeCompletion(item({ insertText: "println!(${1:arg})$0", isSnippet: true }), req), 0);
@@ -1289,6 +1318,40 @@ describe("insert parentheses", () => {
     expect(callParens(item(), "typescript", line('cr"'), 0, 2)).toBeNull();
     expect(callParens(item(), "typescript", line("import { cr"), 9, 11)).toBeNull();
     expect(callParens(item(), "rust", line("use crate::cr"), 11, 13)).toBeNull();
+  });
+
+  it("adds parentheses to control-flow keywords in languages whose syntax requires them", () => {
+    for (const [language, keyword] of [
+      ["java", "if"],
+      ["typescript", "while"],
+      ["javascript", "for"],
+      ["php", "foreach"],
+      ["kotlin", "catch"],
+      ["csharp", "switch"],
+    ] as const) {
+      expect(
+        callParens(
+          item({ label: keyword, kind: "keyword", insertText: keyword }),
+          language,
+          line(keyword),
+          0,
+          keyword.length,
+        ),
+      ).toBe("inside");
+    }
+  });
+
+  it("leaves control-flow keywords alone in languages written without parentheses", () => {
+    const keyword = item({ label: "if", kind: "keyword", insertText: "if" });
+    for (const language of ["swift", "python", "go", "rust", "ruby", undefined])
+      expect(callParens(keyword, language, line("if"), 0, 2)).toBeNull();
+    expect(
+      callParens(item({ label: "if", kind: "keyword", insertText: "if", isSnippet: true }), "java", line("if"), 0, 2),
+    ).toBeNull();
+    expect(
+      callParens(item({ label: "iffy", kind: "keyword", insertText: "iffy" }), "java", line("iffy"), 0, 4),
+    ).toBeNull();
+    expect(callParens(item({ label: "if", kind: "keyword", insertText: "if" }), "java", line("if("), 0, 2)).toBeNull();
   });
 
   it("leaves a LaTeX command alone (TexLab lists every command with the function kind)", () => {
