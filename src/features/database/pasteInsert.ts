@@ -59,7 +59,7 @@ class Cursor {
       while (this.i < this.text.length) {
         const ch = this.text[this.i]!;
         if (ch === close) {
-          if (close !== "]" && this.text[this.i + 1] === close) {
+          if ((close !== "]" || this.driver === "sqlServer") && this.text[this.i + 1] === close) {
             out += close;
             this.i += 2;
             continue;
