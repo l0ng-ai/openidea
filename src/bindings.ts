@@ -10820,6 +10820,16 @@ export type DatabaseSettings_Deserialize = {
 	/**  Table Color Mapping also shades the cells of boolean columns (IDEA's Color Boolean Columns). */
 	colorBooleanColumns?: boolean,
 	/**
+	 *  SQL INSERT and UPDATE exports leave out the columns the database computes from an expression
+	 *  (IDEA's Skip Computed Columns).
+	 */
+	skipComputedColumns?: boolean,
+	/**
+	 *  They also leave out the columns the database fills when no value is given, such as an identity
+	 *  (IDEA's Skip Generated Columns).
+	 */
+	skipGeneratedColumns?: boolean,
+	/**
 	 *  A console's result sets show under the statements that produced them, in the editor,
 	 *  instead of in the output window's result tabs.
 	 */
@@ -10846,6 +10856,16 @@ export type DatabaseSettings_Serialize = {
 	tableColorMappingScope: TableColorMappingScope,
 	/**  Table Color Mapping also shades the cells of boolean columns (IDEA's Color Boolean Columns). */
 	colorBooleanColumns: boolean,
+	/**
+	 *  SQL INSERT and UPDATE exports leave out the columns the database computes from an expression
+	 *  (IDEA's Skip Computed Columns).
+	 */
+	skipComputedColumns: boolean,
+	/**
+	 *  They also leave out the columns the database fills when no value is given, such as an identity
+	 *  (IDEA's Skip Generated Columns).
+	 */
+	skipGeneratedColumns: boolean,
 	/**
 	 *  A console's result sets show under the statements that produced them, in the editor,
 	 *  instead of in the output window's result tabs.
@@ -10909,6 +10929,17 @@ export type DbCheckInfo = {
 /**  IDEA's data source colours (tree node and console tab tint), e.g. red for production. */
 export type DbColor = "red" | "orange" | "yellow" | "green" | "blue" | "violet";
 
+/**  A column whose value the database makes. */
+export type DbColumnGeneration = 
+/**  Computed from an expression; the database refuses a written value. */
+"computed" | 
+/**
+ *  Filled when no value is given: an identity, an auto-increment or, on PostgreSQL only, a default
+ *  of a sequence's next number (`nextval(`). Oracle's `seq.nextval` and SQL Server's
+ *  `NEXT VALUE FOR` defaults are not marked.
+ */
+"generated";
+
 export type DbColumnInfo = {
 	name: string,
 	dataType: string,
@@ -10919,6 +10950,8 @@ export type DbColumnInfo = {
 	comment?: string | null,
 	/**  The constraint that holds the default, which SQL Server drops by name. `None` on the other engines. */
 	defaultConstraint?: string | null,
+	/**  How the database fills the column by itself; `None` when it doesn't, and on engines that don't tell. */
+	generation?: DbColumnGeneration | null,
 };
 
 /**  The schema model SQL completion and resolution work from. */

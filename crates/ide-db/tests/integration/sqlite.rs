@@ -716,3 +716,37 @@ async fn sqlite_has_no_server_or_database_objects() -> IdeResult<()> {
     assert_eq!((objects.server, objects.database), (vec![], vec![]));
     Ok(())
 }
+
+#[tokio::test]
+async fn tells_computed_and_generated_columns() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    let c = CancellationToken::new();
+    // On the heap: in a debug build the states of this many calls overflow the test thread's stack.
+    let execute = |sql: &'static str| Box::pin(db.execute("s1", sql, 10, &c));
+    let details = |table: &'static str| Box::pin(db.table_details("s1", "main", table));
+    let create = "CREATE TABLE Orders (id INTEGER PRIMARY KEY AUTOINCREMENT, price INT, \
+                  doubled INT AS (price * 2), total INT GENERATED ALWAYS AS (price * 3) STORED, note TEXT DEFAULT 'new')";
+    execute(create).await?;
+    // SQLite compares table names without case.
+    let orders = details("orders").await?;
+    let names: Vec<_> = orders.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["id", "price", "doubled", "total", "note"]);
+    assert_eq!(crate::common::computed_and_generated(&orders), (vec!["doubled", "total"], vec!["id"]));
+    // A plain INTEGER PRIMARY KEY is not declared AUTOINCREMENT.
+    let users = details("users").await?;
+    assert_eq!(crate::common::computed_and_generated(&users), (vec![], vec![]));
+    // Tables that only name the word: SQLite fills neither key.
+    let line = "CREATE TABLE line (order_id INTEGER, product_id INTEGER, autoincrement_from INT, \
+                PRIMARY KEY (order_id, product_id))";
+    let code = "CREATE TABLE code (id INTEGER PRIMARY KEY, autoincrement_from INT) WITHOUT ROWID";
+    for (table, create) in [("line", line), ("code", code)] {
+        execute(create).await?;
+        let found = details(table).await?;
+        assert_eq!(crate::common::computed_and_generated(&found), (vec![], vec![]), "{table}");
+    }
+    // A virtual table's hidden columns, here `note_search` and `rank`, are not in `SELECT *`.
+    execute("CREATE VIRTUAL TABLE note_search USING fts5(title, body)").await?;
+    let notes = details("note_search").await?;
+    assert_eq!(notes.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["title", "body"]);
+    Ok(())
+}
