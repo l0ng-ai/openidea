@@ -10,7 +10,7 @@ import { call, commands, isCancelled, type IrohHostInfo, type RemoteEntry, type 
 import { ipcPath } from "@/platform/paths";
 import { isRemoteWindow, useRemoteProgress } from "@/platform/remote";
 import { sshLabel } from "@/platform/remoteSettings";
-import { useLocalSshConfigs } from "@/platform/sshSessions";
+import { addLocalSshConfig, useLocalSshConfigs } from "@/platform/sshSessions";
 import {
   existingSshConfig,
   loadSshConfigHosts,
@@ -117,7 +117,7 @@ export function ConnectDialog({
     const known = importedConfigs.current.get(alias);
     if (known) return known;
     const config = sshConfigFromHost(host);
-    await call(commands.settingsSet("global", "ssh.configs", JSON.stringify([...configs, config])));
+    await addLocalSshConfig(config);
     importedConfigs.current.set(alias, config.id);
     return config.id;
   };

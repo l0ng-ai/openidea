@@ -240,9 +240,17 @@ function declaratorParts(doc: Text, node: SyntaxNode): DeclaratorParts | null {
   };
 }
 
-function typeWithDims(baseType: string, dims: string): string {
+/** The end of the element type of `type`: each annotated pair of brackets nests another `ArrayType`. */
+export function elementTypeEnd(type: SyntaxNode): number {
+  let element = type;
+  while (element.name === "ArrayType" && element.firstChild) element = element.firstChild;
+  return element.to;
+}
+
+/** `baseType` with the brackets of a name, which are the outer ones, before its own from `at` on. */
+function typeWithDims(baseType: string, at: number, dims: string): string {
   if (!dims) return baseType;
-  return dims.startsWith("@") ? `${baseType} ${dims}` : `${baseType}${dims}`;
+  return `${baseType.slice(0, at)}${dims.startsWith("@") ? " " : ""}${dims}${baseType.slice(at)}`;
 }
 
 function withLeading(comments: readonly string[], text: string, indent: string): string {
@@ -342,15 +350,11 @@ function changeOf(
   if (scanComments(head).comments.length) return undefined;
   const baseType = head.trimEnd();
   if (!baseType.trim()) return undefined;
-  // Declarator dimensions precede the shared ones (JLS 10.2). Their annotations belong to that level.
-  let element = node.getChild("ArrayType");
-  while (element?.name === "ArrayType") element = element.firstChild;
-  const split = element ? element.to - node.from : baseType.length;
-  const elementType = baseType.slice(0, split);
-  const sharedDims = baseType.slice(split);
+  const arrayType = node.getChild("ArrayType");
+  const dimsAt = arrayType ? elementTypeEnd(arrayType) - node.from : baseType.length;
   const lastIndex = parts.length - 1;
   const declarationText = (part: DeclaratorParts, tailComment: string) =>
-    `${typeWithDims(elementType, part.dims)}${sharedDims} ${part.name}${part.rest}${tailComment}`;
+    `${typeWithDims(baseType, dimsAt, part.dims)} ${part.name}${part.rest}${tailComment}`;
 
   if (kind !== "for") {
     const indent = lineIndentOf(doc, node.from);

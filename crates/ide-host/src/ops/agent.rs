@@ -3,6 +3,7 @@
 use super::{Channel, blocking, blocking_value, fs::KnownText};
 use crate::Host;
 use crate::agent_secrets::{AgentSecrets, Kept};
+use crate::mcp_oauth::{McpSignIn, McpSignInPage};
 use ide_agent::file_version;
 use ide_agent::registry::{AgentRegistry, RegistryPaths};
 use ide_agent::statusline::{input, run};
@@ -77,8 +78,9 @@ pub fn agent_subscribe(
     Ok(list)
 }
 
-/// [`agent_subscribe`] for a phone link: `[tasks, commands, indices]` as gzip-compressed JSON, each
-/// distinct slash command sent once and `indices[i]` naming task `i`'s.
+/// [`agent_subscribe`] for a phone link: `[tasks, commands, commandIndices, subagents,
+/// subagentIndices]` as gzip-compressed JSON, each distinct slash command and subagent sent once
+/// and `…Indices[i]` naming task `i`'s.
 #[command(trust = always)]
 pub async fn agent_subscribe_mobile(
     host: &std::sync::Arc<Host>,
@@ -90,26 +92,33 @@ pub async fn agent_subscribe_mobile(
     let window = window.to_owned();
     blocking(move || {
         let mut tasks = agent_subscribe(&host, &window, on_event, subscriber)?;
-        // The same slash-command descriptions recur across sessions, farther apart than
-        // gzip's history window. Send each distinct command once, preserving task order.
-        let mut commands = Vec::new();
-        let mut by_value = std::collections::HashMap::new();
-        let mut indices = Vec::with_capacity(tasks.len());
-        for task in &mut tasks {
-            let mut row = Vec::with_capacity(task.commands.len());
-            for command in std::mem::take(&mut task.commands) {
-                let key = serde_json::to_string(&command).map_err(std::io::Error::other)?;
-                let index = by_value.entry(key).or_insert_with(|| {
-                    commands.push(command);
-                    commands.len() - 1
-                });
-                row.push(*index);
-            }
-            indices.push(row);
-        }
-        gzip_json(&(tasks, commands, indices))
+        // The same descriptions of commands and subagents recur across sessions, farther apart
+        // than gzip's history window. Send each distinct one once, preserving task order.
+        let (commands, command_indices) = distinct(tasks.iter_mut().map(|t| std::mem::take(&mut t.commands)))?;
+        let (subagents, subagent_indices) = distinct(tasks.iter_mut().map(|t| std::mem::take(&mut t.subagent_types)))?;
+        gzip_json(&(tasks, commands, command_indices, subagents, subagent_indices))
     })
     .await
+}
+
+/// Each distinct value of `lists` once, and for each list the indices of its values.
+fn distinct<T: serde::Serialize>(lists: impl Iterator<Item = Vec<T>>) -> IdeResult<(Vec<T>, Vec<Vec<usize>>)> {
+    let mut values = Vec::new();
+    let mut by_value = std::collections::HashMap::new();
+    let mut indices = Vec::new();
+    for list in lists {
+        let mut row = Vec::with_capacity(list.len());
+        for value in list {
+            let key = serde_json::to_string(&value).map_err(std::io::Error::other)?;
+            let index = by_value.entry(key).or_insert_with(|| {
+                values.push(value);
+                values.len() - 1
+            });
+            row.push(*index);
+        }
+        indices.push(row);
+    }
+    Ok((values, indices))
 }
 
 /// What `subscriber` of `window` is subscribed as: the windows of a shared project, a phone's
@@ -214,7 +223,9 @@ pub async fn agent_complete_prompt(
     prompt: String,
 ) -> IdeResult<String> {
     host.require_trust(window)?;
-    let agents = host.project(window)?.agents.clone();
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    let agents = project.agents.clone();
     let (service, model) = host.blocking(move || agents.model_of_service(&service, &model, protocol)).await?;
     service.complete(&model, &prompt).await
 }
@@ -1020,7 +1031,9 @@ pub async fn agent_import_session(
     session_id: String,
 ) -> IdeResult<AgentTask> {
     host.require_trust(window)?;
-    let agents = host.project(window)?.agents.clone();
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    let agents = project.agents.clone();
     blocking(move || agents.import_session(&provider, &session_id)).await
 }
 
@@ -1042,7 +1055,9 @@ pub async fn agent_fork_session(
     cwd: String,
 ) -> IdeResult<AgentTask> {
     host.require_trust(window)?;
-    let agents = host.project(window)?.agents.clone();
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    let agents = project.agents.clone();
     blocking(move || agents.fork_session(&provider, &session_id, std::path::Path::new(&cwd))).await
 }
 
@@ -1051,11 +1066,15 @@ pub async fn agent_create(host: &Host, window: &str, request: NewAgentTask) -> I
     host.require_trust(window)?;
     let mut request = request;
     let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
     let root = project.root.clone();
     let requested = request.project_root.take();
     request.project_root = Some(IpcPath(
         host.blocking(move || validate_project_root(&root, requested.as_ref().map(|p| p.0.as_path()))).await?,
     ));
+    if let Some(root) = &request.project_root {
+        crate::ai_policy::require(&root.0)?;
+    }
     project.agents.create(request).await
 }
 
@@ -1064,11 +1083,15 @@ pub async fn agent_create_batch(host: &Host, window: &str, request: NewAgentBatc
     host.require_trust(window)?;
     let mut request = request;
     let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
     let root = project.root.clone();
     let requested = request.project_root.take();
     request.project_root = Some(IpcPath(
         host.blocking(move || validate_project_root(&root, requested.as_ref().map(|p| p.0.as_path()))).await?,
     ));
+    if let Some(root) = &request.project_root {
+        crate::ai_policy::require(&root.0)?;
+    }
     project.agents.create_batch(request).await
 }
 
@@ -1081,7 +1104,9 @@ pub async fn agent_judge_batch(
     target: Option<NewAgentBatchTarget>,
 ) -> IdeResult<AgentTask> {
     host.require_trust(window)?;
-    host.project(window)?.agents.judge_batch(&batch_id, target).await
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    project.agents.judge_batch(&batch_id, target).await
 }
 
 /// Checks out (or creates and checks out) a Git branch in an idle task's working directory.
@@ -1101,6 +1126,9 @@ pub async fn agent_checkout_branch(
 #[command(trust = trusted)]
 pub async fn agent_prompt(host: &Host, window: &str, task: String, prompt: AgentPrompt, now: bool) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
+    if let Ok(project) = host.project(window) {
+        crate::ai_policy::require(&project.root)?;
+    }
     host.automations.route_prompt(host, window, task, prompt, now).await
 }
 
@@ -1114,7 +1142,9 @@ pub async fn agent_stage_attachment(
     data_base64: String,
 ) -> IdeResult<AgentStagedAttachment> {
     host.require_trust(window)?;
-    host.project(window)?.agents.stage_attachment(task.as_deref(), name, data_base64).await
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    project.agents.stage_attachment(task.as_deref(), name, data_base64).await
 }
 
 /// Runs a `!` line of the composer in the task's folder with the user's shell, without
@@ -1158,7 +1188,9 @@ pub fn agent_unqueue(host: &Host, window: &str, task: String, queued: String) ->
 #[command(trust = trusted)]
 pub async fn agent_send_queued_now(host: &Host, window: &str, task: String, queued: String) -> IdeResult<()> {
     host.require_trust(window)?;
-    host.project(window)?.agents.send_queued_now(&task, &queued).await
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    project.agents.send_queued_now(&task, &queued).await
 }
 
 #[command(trust = trusted)]
@@ -1547,7 +1579,9 @@ pub fn agent_cancel(host: &Host, window: &str, task: String, subagent: Option<St
 #[command(trust = trusted)]
 pub async fn agent_resume_task(host: &Host, window: &str, task: String) -> IdeResult<()> {
     host.require_trust(window)?;
-    let agents = host.project(window)?.agents.clone();
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    let agents = project.agents.clone();
     host.blocking(move || agents.resume(&task)).await
 }
 
@@ -1555,7 +1589,9 @@ pub async fn agent_resume_task(host: &Host, window: &str, task: String) -> IdeRe
 #[command(trust = trusted)]
 pub async fn agent_resume_all_interrupted(host: &Host, window: &str) -> IdeResult<Vec<String>> {
     host.require_trust(window)?;
-    let agents = host.project(window)?.agents.clone();
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    let agents = project.agents.clone();
     host.blocking(move || agents.resume_all_interrupted()).await
 }
 
@@ -1618,7 +1654,9 @@ pub fn agent_poke_network(host: &Host, window: &str) -> IdeResult<()> {
 #[command(trust = trusted)]
 pub async fn agent_reconcile_interrupted(host: &Host, window: &str) -> IdeResult<AgentRecoveryReport> {
     host.require_trust(window)?;
-    let agents = host.project(window)?.agents.clone();
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    let agents = project.agents.clone();
     host.blocking(move || Ok(agents.reconcile_interrupted())).await
 }
 
@@ -2005,6 +2043,13 @@ where
         if user != prev_user {
             persist_mcp_map(host, project.as_ref(), McpScope::User, &user)?;
         }
+        let mut signed_out = host.mcp_sign_ins.retain(McpScope::User, None, user.keys());
+        if let Some(root) = project_root {
+            signed_out.extend(host.mcp_sign_ins.retain(McpScope::Workspace, Some(root), workspace.keys()));
+        }
+        for revoke in signed_out {
+            host.runtime.spawn(revoke);
+        }
         (user, workspace, project)
     };
     Ok(listed(host, project.as_ref(), &user, workspace))
@@ -2093,7 +2138,15 @@ pub async fn agent_mcp_save(host: &Arc<Host>, window: &str, input: McpServerInpu
         let approve: Vec<String> =
             (input.scope == McpScope::Workspace).then(|| input.name.trim().to_owned()).into_iter().collect();
         update_mcp_maps(&host, &window, &approve, |user, workspace, project_root| {
-            ide_agent::mcp::apply_save(user, workspace, project_root.is_some(), input).map(|()| Vec::new())
+            let renamed = input.id.as_deref().and_then(ide_agent::mcp::parse_server_id).map(|(scope, name)| {
+                let key = |scope, name| crate::mcp_oauth::key(scope, project_root, name);
+                (key(scope, name), key(input.scope, input.name.trim()))
+            });
+            ide_agent::mcp::apply_save(user, workspace, project_root.is_some(), input)?;
+            if let Some((from, to)) = renamed {
+                host.mcp_sign_ins.renamed(&from, &to).map_err(|e| e.message)?;
+            }
+            Ok(Vec::new())
         })
     })
     .await
@@ -2251,37 +2304,149 @@ pub async fn agent_mcp_registry_search(
     res
 }
 
+/// A configured MCP server by its id, with the folder to start it in; a project's own only once
+/// the user turned it on.
+fn configured_mcp_server(
+    host: &Host,
+    window: &str,
+    id: &str,
+) -> IdeResult<(McpScope, String, ide_core::settings::AgentMcpServer, Option<Arc<crate::Project>>)> {
+    let (user, workspace, project) = mcp_maps(host, window);
+    let not_found = |name: &str| IdeError::not_found(format!("MCP server `{name}` not found"));
+    let (scope, name) = ide_agent::mcp::parse_server_id(id).ok_or_else(|| not_found(id))?;
+    let server = match scope {
+        McpScope::User => user.get(name),
+        McpScope::Workspace => workspace.get(name),
+    }
+    .cloned()
+    .ok_or_else(|| not_found(name))?;
+    if scope == McpScope::Workspace {
+        let p = project.as_ref().ok_or_else(|| IdeError::invalid("Open a project to use its MCP servers"))?;
+        if !host.mcp_approvals.approved(&p.root, name, &server) {
+            return Err(IdeError::invalid("Enable this workspace MCP server first"));
+        }
+    }
+    Ok((scope, name.to_owned(), server, project))
+}
+
 /// Tests an MCP server by connecting (`initialize`) and listing its tools (`tools/list`).
 #[command(trust = trusted)]
 pub async fn agent_mcp_test(host: &Arc<Host>, window: &str, id: String) -> IdeResult<McpProbeResult> {
     host.require_trust(window)?;
-    let (host_for_maps, window, id) = (host.clone(), window.to_owned(), id);
-    let (server, cwd) = blocking(move || {
-        let (user, workspace, project) = mcp_maps(&host_for_maps, &window);
-        let (scope, name) = ide_agent::mcp::parse_server_id(&id)
-            .ok_or_else(|| IdeError::not_found(format!("MCP server `{id}` not found")))?;
-        let server = match scope {
-            McpScope::User => user.get(name),
-            McpScope::Workspace => workspace.get(name),
-        }
-        .cloned()
-        .ok_or_else(|| IdeError::not_found(format!("MCP server `{name}` not found")))?;
-        if scope == McpScope::Workspace {
-            let p =
-                project.as_ref().ok_or_else(|| IdeError::invalid("Open a project to test workspace MCP servers"))?;
-            if !host_for_maps.mcp_approvals.approved(&p.root, name, &server) {
-                return Err(IdeError::invalid("Enable this workspace MCP server first before testing it"));
-            }
-        }
-        let cwd = project.as_ref().map(|p| p.root.clone()).or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
-        Ok((server, cwd))
+    let (host_for_maps, window) = (host.clone(), window.to_owned());
+    let (mut server, key, cwd) = blocking(move || {
+        let (scope, name, server, project) = configured_mcp_server(&host_for_maps, &window, &id)?;
+        let key = crate::mcp_oauth::key(scope, project.as_ref().map(|p| p.root.as_path()), &name);
+        let cwd = project.map(|p| p.root.clone()).or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
+        Ok((server, key, cwd))
     })
     .await?;
-    match server.transport {
-        McpTransport::Stdio => Ok(ide_agent::mcp::probe_stdio_server(&server, &cwd).await),
-        McpTransport::Http | McpTransport::Sse => {
-            Ok(probe_http_mcp_server(&server, &ide_core::proxy_settings::proxy()).await)
+    if server.transport == McpTransport::Stdio {
+        return Ok(ide_agent::mcp::probe_stdio_server(&server, &cwd).await);
+    }
+    let proxy = ide_core::proxy_settings::proxy();
+    let url = server.url.as_deref().unwrap_or_default().trim().to_owned();
+    if has_authorization(&server) {
+        return Ok(probe_http_mcp_server(&server, &proxy).await);
+    }
+    let token = host.mcp_sign_ins.fresh(&key, &url, None).await;
+    server.headers.extend(token.iter().map(|token| ("Authorization".to_owned(), format!("Bearer {token}"))));
+    let result = probe_http_mcp_server(&server, &proxy).await;
+    // The server may have ended the token before its time.
+    if let Some(token) = token
+        && result.error.as_deref().is_some_and(|e| e.starts_with("HTTP 401"))
+        && let Some(next) = host.mcp_sign_ins.fresh(&key, &url, Some(&token)).await
+    {
+        server.headers.insert("Authorization".into(), format!("Bearer {next}"));
+        return Ok(probe_http_mcp_server(&server, &proxy).await);
+    }
+    Ok(result)
+}
+
+fn has_authorization(server: &ide_core::settings::AgentMcpServer) -> bool {
+    server.headers.keys().any(|name| name.eq_ignore_ascii_case("authorization"))
+}
+
+/// The remote MCP servers the user signed in to.
+#[command(trust = always)]
+pub async fn agent_mcp_sign_ins(host: &Arc<Host>, window: &str) -> IdeResult<Vec<McpSignIn>> {
+    let (host, window) = (host.clone(), window.to_owned());
+    blocking(move || Ok(mcp_sign_ins(&host, &window))).await
+}
+
+fn mcp_sign_ins(host: &Host, window: &str) -> Vec<McpSignIn> {
+    let (user, workspace, project) = mcp_maps(host, window);
+    let root = project.as_ref().map(|p| p.root.as_path());
+    host.mcp_sign_ins.list(&ide_agent::mcp::servers_from_settings(&user, &workspace), root)
+}
+
+/// The remote server `id` as a place to sign in to.
+async fn mcp_sign_in_target(host: &Arc<Host>, window: &str, id: String) -> IdeResult<crate::mcp_oauth::Target> {
+    host.require_trust(window)?;
+    let (host, window) = (host.clone(), window.to_owned());
+    blocking(move || {
+        let (scope, name, server, project) = configured_mcp_server(&host, &window, &id)?;
+        let url = server.url.as_deref().unwrap_or_default().trim().to_owned();
+        if server.transport == McpTransport::Stdio || url.is_empty() {
+            return Err(IdeError::invalid("Only remote MCP servers have a sign-in"));
         }
+        if has_authorization(&server) {
+            return Err(IdeError::invalid("The server's Authorization header is used instead of a sign-in"));
+        }
+        let key = crate::mcp_oauth::key(scope, project.as_ref().map(|p| p.root.as_path()), &name);
+        Ok(crate::mcp_oauth::Target { key, url, sse: server.transport == McpTransport::Sse, headers: server.headers })
+    })
+    .await
+}
+
+/// Starts the sign-in to a remote MCP server; the page to open in the user's browser, which comes
+/// back to `redirect_uri` on the user's computer.
+#[command(trust = trusted)]
+pub async fn agent_mcp_sign_in_start(
+    host: &Arc<Host>,
+    window: &str,
+    id: String,
+    redirect_uri: String,
+) -> IdeResult<McpSignInPage> {
+    let target = mcp_sign_in_target(host, window, id).await?;
+    host.mcp_sign_ins.start(target, &redirect_uri).await
+}
+
+/// Finishes a sign-in with the query the browser came back with. Sessions use it from their next start.
+#[command(trust = trusted)]
+pub async fn agent_mcp_sign_in_finish(
+    host: &Arc<Host>,
+    window: &str,
+    id: String,
+    query: String,
+) -> IdeResult<Vec<McpSignIn>> {
+    let target = mcp_sign_in_target(host, window, id).await?;
+    let kept = host.mcp_sign_ins.finish(&target.key, &target.url, &query).await?;
+    if kept == Kept::LocalFile {
+        host.agent_secrets.notify_kept_locally(&host.project(window)?.sink);
+    }
+    mcp_sign_ins_changed(host);
+    agent_mcp_sign_ins(host, window).await
+}
+
+/// Forgets the sign-in to an MCP server and asks its authorization server to end it.
+#[command(trust = always)]
+pub async fn agent_mcp_sign_out(host: &Arc<Host>, window: &str, id: String) -> IdeResult<Vec<McpSignIn>> {
+    let (scope, name) = ide_agent::mcp::parse_server_id(&id)
+        .ok_or_else(|| IdeError::not_found(format!("MCP server `{id}` not found")))?;
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let key = crate::mcp_oauth::key(scope, project.as_ref().map(|p| p.root.as_path()), name);
+    let sign_ins = host.mcp_sign_ins.clone();
+    if let Some(revoke) = blocking_value(move || sign_ins.sign_out(&key)).await? {
+        host.runtime.spawn(revoke);
+    }
+    mcp_sign_ins_changed(host);
+    agent_mcp_sign_ins(host, window).await
+}
+
+fn mcp_sign_ins_changed(host: &Host) {
+    for p in host.projects() {
+        p.agents.notify_mcp_servers_changed();
     }
 }
 
@@ -3639,6 +3804,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn distinct_sends_each_value_once_and_names_it_by_index() {
+        let (values, indices) =
+            distinct([vec!["code-reviewer", "test-runner"], vec![], vec!["test-runner"]].into_iter()).unwrap();
+        assert_eq!(values, ["code-reviewer", "test-runner"]);
+        assert_eq!(indices, [vec![0, 1], vec![], vec![1]]);
+    }
+
+    #[test]
     fn mobile_pages_keep_pending_questions_accessible() {
         let mut entries = vec![AgentEntry::Agent { text: "reply".into(), sent_ms: None }; 100];
         entries[8] = AgentEntry::Question { id: "ask".into(), title: "choice".into(), questions: vec![], chosen: None };
@@ -4152,7 +4325,9 @@ pub fn agent_swarm_stop(host: &Host, window: &str, swarm: String) -> IdeResult<(
 #[command(trust = trusted)]
 pub fn agent_swarm_resume(host: &Host, window: &str, swarm: String) -> IdeResult<()> {
     host.require_trust(window)?;
-    host.project(window)?.agents.swarm_resume(&swarm)
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    project.agents.swarm_resume(&swarm)
 }
 
 /// Takes a member off the swarm. Its task and branch stay.
@@ -4194,7 +4369,9 @@ pub async fn agent_swarm_switch_model(
     reason: Option<String>,
 ) -> IdeResult<String> {
     host.require_trust(window)?;
-    host.project(window)?
+    let project = host.project(window)?;
+    crate::ai_policy::require(&project.root)?;
+    project
         .agents
         .swarm_switch_model(&swarm, &member, agent.as_deref(), model.as_deref(), effort.as_deref(), reason.as_deref())
         .await
@@ -4656,6 +4833,10 @@ ide_command::domain!(
     agent_mcp_save,
     agent_mcp_save_json,
     agent_mcp_set_enabled,
+    agent_mcp_sign_in_finish,
+    agent_mcp_sign_in_start,
+    agent_mcp_sign_ins,
+    agent_mcp_sign_out,
     agent_mcp_test,
     agent_memory_create,
     agent_memory_delete,

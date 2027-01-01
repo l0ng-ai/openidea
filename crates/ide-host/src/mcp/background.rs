@@ -175,7 +175,9 @@ impl Policy {
     }
 
     fn resolve(&self, path: &Path, within: Option<&Path>) -> Option<PathBuf> {
+        // A project whose root carries `.noai` is never loaded or served in the background.
         policy::resolve(self.mode, &self.listed, &self.decisions, &self.recents, self.home.as_deref(), path, within)
+            .filter(|root| !ide_core::ai_policy::project_noai(root))
     }
 }
 

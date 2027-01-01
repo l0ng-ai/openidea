@@ -627,7 +627,8 @@ pub fn configure_jdtls(
         }
     }
     let jdks = all.as_slice();
-    if cfg.launch_error.is_none() {
+    // A server that already runs somewhere needs no JDK of this machine.
+    if cfg.launch_error.is_none() && cfg.connect.is_none() {
         // A `JAVA_HOME` the config inherits (e.g. the project's JDK 8 for
         // compilation) must not run jdtls: a chosen `server_jdk`, else any
         // usable JDK, replaces it when it probes as too old or incomplete for
@@ -1034,6 +1035,18 @@ mod tests {
         assert_ne!(source, tests);
         assert_eq!(source, workspace(Some(json!(["src/main/java"]))));
         assert_eq!(inferred, workspace(None), "build-tool projects retain their existing cache key");
+    }
+
+    #[test]
+    fn a_running_jdtls_needs_no_jdk_here() {
+        let data = tempfile::tempdir().unwrap();
+        let launch_error = |toml: &str| {
+            let mut cfg: LanguageServerConfig = toml::from_str(toml).unwrap();
+            configure_jdtls(&mut cfg, Path::new("/project"), data.path(), &[], None, None, 25, &[], None);
+            cfg.launch_error
+        };
+        assert!(launch_error("name = 'jdtls'\ncommand = 'jdtls'").is_some());
+        assert_eq!(launch_error("name = 'jdtls'\ncommand = 'jdtls'\nconnect = '127.0.0.1:5036'"), None);
     }
 
     #[test]

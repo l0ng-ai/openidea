@@ -309,8 +309,7 @@ pub fn run() {
             let state = app.state::<AppState>();
             state.host.claude_ide.enable(&state.host);
             state.host.mcp.apply(&state.host);
-            let port = state.host.global_settings.effective().debugger.built_in_server_port;
-            state.built_in_server.apply(app.handle().clone(), state.host.clone(), port);
+            state.built_in_server.apply(app.handle().clone(), state.host.clone());
         }
         #[cfg(windows)]
         if let Err(error) = windows::allow_external_launches(app.handle()) {
@@ -394,6 +393,7 @@ pub fn run() {
                 // Any window can be the one a plugin is asking, an auxiliary one included:
                 // without this its prompt survives the window and the plugin waits forever.
                 state.plugins.forget_client(window.label());
+                state.built_in_server.urls.forget_window(window.label());
                 plugin_web::forget_window(window.label());
                 state.new_project_hosts.lock().remove(window.label());
             }

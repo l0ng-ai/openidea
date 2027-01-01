@@ -5417,13 +5417,13 @@ version = "1.0.0"
 engines.openidea = "^1.16"
 
 [capabilities]
-optional = ["net:example.com", "net:*.games.test"]
+optional = ["net:example.com", "net:*.games.test", "net:localhost", "net:127.0.0.1"]
 
 [[contributes.views]]
 id = "hall"
 title = "Hall"
 web = "hall/index.html"
-frames = ["https://example.com/", "https://play.games.test:8443", "https://example.com"]
+frames = ["https://example.com/", "https://play.games.test:8443", "https://example.com", "http://localhost:*", "http://127.0.0.1:*"]
 
 [[contributes.views]]
 id = "panel"
@@ -5436,19 +5436,34 @@ web = "panel/index.html"
     assert_eq!(info.status, PluginStatus::Static, "{:?}", info.error);
     assert_eq!(
         f.host.ui_items("views").iter().find(|v| v.decl["id"] == "hall").unwrap().decl["frames"],
-        serde_json::json!(["https://example.com", "https://play.games.test:8443"])
+        serde_json::json!([
+            "https://example.com",
+            "https://play.games.test:8443",
+            "http://localhost:*",
+            "http://127.0.0.1:*"
+        ])
     );
     let page = f.host.web_page("frame-demo", "hall").unwrap();
     let rev = page.path.strip_prefix("frame-demo/").unwrap().split_once('/').unwrap().0.to_owned();
     let frames = |path: &str| f.host.web_file("frame-demo", &format!("{rev}/{path}")).unwrap().frames;
-    let both = Some(vec!["https://example.com".to_owned(), "https://play.games.test:8443".to_owned()]);
+    let all = Some(
+        ["https://example.com", "https://play.games.test:8443", "http://localhost:*", "http://127.0.0.1:*"]
+            .map(str::to_owned)
+            .to_vec(),
+    );
     // Every page in the declaring view's directory, not its other files nor another view's pages.
-    assert_eq!(frames("hall/index.html"), both);
-    assert_eq!(frames("hall/rules.html"), both);
+    assert_eq!(frames("hall/index.html"), all);
+    assert_eq!(frames("hall/rules.html"), all);
     assert_eq!(frames("hall/app.js"), None);
     assert_eq!(frames("panel/index.html"), None);
 
     // Only what the user granted: declining a host takes it out of the policy.
+    f.host.set_capability("frame-demo", "net:localhost", false).unwrap();
+    assert_eq!(
+        frames("hall/index.html"),
+        Some(["https://example.com", "https://play.games.test:8443", "http://127.0.0.1:*"].map(str::to_owned).to_vec())
+    );
+    f.host.set_capability("frame-demo", "net:127.0.0.1", false).unwrap();
     f.host.set_capability("frame-demo", "net:example.com", false).unwrap();
     assert_eq!(frames("hall/index.html"), Some(vec!["https://play.games.test:8443".to_owned()]));
     f.host.set_capability("frame-demo", "net:*.games.test", false).unwrap();

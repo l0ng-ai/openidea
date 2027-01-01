@@ -3683,6 +3683,8 @@ echo finished
         // The request for TLS is the login packet without its user name.
         if read(&mut socket).await.unwrap().len() == 32 {
             let _ = socket.write_all(b"no TLS here").await;
+            // Closed with the ClientHello unread, Windows resets the connection and the answer is lost.
+            let _ = socket.read_to_end(&mut Vec::new()).await;
             return;
         }
         socket.write_all(&packet(2, OK)).await.unwrap();

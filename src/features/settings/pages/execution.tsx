@@ -36,6 +36,39 @@ const L = WORKFLOW_LIMITS;
 const gdbLabel = "GDB executable";
 const lldbDapLabel = "LLDB DAP executable";
 
+const builtInServerLabel = "Enable built-in server";
+const externalLinksLabel = "Allow external applications to open links";
+
+export function BuiltInServer() {
+  const { scope } = usePageContext();
+  const [enabled, setEnabled] = useSetting<boolean>("debugger.builtInServerEnabled", "global");
+  if (!isTauri() || scope !== "global") return null;
+  return (
+    <Toggle
+      label={builtInServerLabel}
+      checked={enabled}
+      onChange={setEnabled}
+      hint="Lets web pages and other apps on this computer open files and links in OpenIDEA. It asks for confirmation first."
+    />
+  );
+}
+
+export function ExternalLinks() {
+  const { scope } = usePageContext();
+  const [enabled, setEnabled] = useSetting<boolean>("debugger.allowExternalLinks", "global");
+  const [server] = useSetting<boolean>("debugger.builtInServerEnabled", "global");
+  if (!isTauri() || scope !== "global") return null;
+  return (
+    <Toggle
+      label={externalLinksLabel}
+      checked={enabled}
+      onChange={setEnabled}
+      disabled={!server}
+      hint="Applies to all projects. OpenIDEA asks for confirmation each time."
+    />
+  );
+}
+
 function GdbExecutable() {
   return (
     <PathInput
@@ -633,6 +666,7 @@ export const EXECUTION_PAGES: PageSpec[] = [
       {
         title: "Built-in Server",
         options: [
+          { kind: "custom", label: builtInServerLabel, component: BuiltInServer },
           {
             kind: "number",
             key: "debugger.builtInServerPort",
@@ -640,6 +674,12 @@ export const EXECUTION_PAGES: PageSpec[] = [
             min: 1024,
             max: 65535,
             hint: "Starting loopback port for the built-in server (falls back to consecutive ports if already in use).",
+          },
+          {
+            kind: "custom",
+            label: externalLinksLabel,
+            keywords: ["open-url"],
+            component: ExternalLinks,
           },
         ],
       },

@@ -17,6 +17,7 @@ import {
   commitTargetsGit,
   contributedCheckProblems,
   currentPlan,
+  followStaging,
   selectionOf,
   type CommitPress,
 } from "./commitSelection";
@@ -277,11 +278,31 @@ async function confirmAmendTargets({
   return false;
 }
 
+/** Reports that the changes could not be read, so nothing is committed from the list shown. */
+function warnStatusUnread(): boolean {
+  const { statusError } = useVcs.getState();
+  if (statusError === null) return false;
+  notifications().notify({ group: "vcs", level: "error", title: "Could not load local changes", body: statusError });
+  return true;
+}
+
 async function prepareAndCommit(
   onlyChecks: boolean,
   onEmpty: (() => void) | undefined,
   requireSyncChecks: boolean,
 ): Promise<CommittedRepository[] | undefined> {
+  if (useVcs.getState().statusError !== null) {
+    // The changes read now may differ from the old list shown at the press: they are for review first.
+    const session = projectSession();
+    await refreshNow();
+    if (session === projectSession() && !warnStatusUnread())
+      notifications().notify({
+        group: "vcs",
+        level: "warning",
+        title: "Local changes were reloaded. Review the commit selection and try again.",
+      });
+    return undefined;
+  }
   // Before anything is read: what is committed is what is there after the answer.
   const other = onlyChecks || hasSelectedApplyOperation() ? null : otherAmendTargets();
   if (other && !(await confirmAmendTargets(other))) return undefined;
@@ -330,7 +351,7 @@ async function prepareAndCommit(
       stopListening();
     }
   }
-  if (!current()) return;
+  if (!current() || warnStatusUnread()) return;
   const plan = currentPlan(press);
   if (
     requested?.stagedRepositorySelection &&
@@ -510,7 +531,8 @@ async function prepareAndCommit(
   // The commit identity is Git's (user.name / user.email); other systems have their own login.
   const gitRoots = selection.repositories.map((r) => r.root || null).filter((root) => vcsKindOf(root) === "git");
   if (gitRoots.length && !(await ensureCommitIdentity(gitRoots, amend))) return undefined;
-  if (!current()) return;
+  // A read may have failed since the plan was made. Once a repository is committed, the rest follow.
+  if (!current() || warnStatusUnread()) return;
   if (activeCommit?.cancelled) return undefined;
   const testTargets: { repo: string; id: string; replaced: string | null }[] = [];
   const title = amend ? "Amend commit" : "Commit";
@@ -535,7 +557,11 @@ async function prepareAndCommit(
         const replaced = amend && checkRoot ? (useVcs.getState().heads[checkRoot]?.headCommit ?? null) : null;
         committing = true;
         // oxlint-disable-next-line no-await-in-loop -- commits are ordered per repository: each reads its head just before committing, and results are collected in order
-        const id = await commitWithRequest(root, message, repo.options);
+        const id = await commitWithRequest(
+          root,
+          message,
+          projectIsOpen() ? followStaging(repo.options, plan) : repo.options,
+        );
         committing = false;
         commits.push({ repo: root, id });
         remaining.shift();

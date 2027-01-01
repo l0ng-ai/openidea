@@ -116,6 +116,8 @@ To continue with another installed agent, use **Choose Agent for Next Message** 
 
 An agent can start subagents of its own while it works; Claude Code, Codex and OpenCode do. OpenIDEA lists the ones still working under the task that started it in the Agents tool window, indented behind a guide line, with a status of its own and the same icons and colours as a task. A row goes away when its subagent ends; a finished subagent stays as the parent row while a subagent it started still works.
 
+To ask Claude Code for one by name, type `@` and part of the name in a message, then choose it under **Subagents**: the list holds the project's (`.claude/agents`), your own (`~/.claude/agents`), those of its plugins and the built-in ones. It works in the first message of a new task too. The name is inserted as `@agent-<name>` or `@"<name> (agent)"`, the two forms Claude Code reads; the files stay above the subagents unless a subagent's name starts with what you typed. The list comes from Claude Code and is refreshed when one of its sessions starts or with **Refresh models**, so a subagent file you just added shows up in a new task after that; an open session keeps the list it started with.
+
 A subagent is not a task of its own. It cannot be pinned, put in a group, dragged, archived, found as its own row in **Search Everywhere**, or deleted alone; it goes when its task goes. The button left of the context-window meter in the message box opens the task's subagents above the input, finished ones included; clicking one opens it in a tab when conversations open in the editor, and in place in the tool window.
 
 A subagent's page shows the conversation it had, read-only, and takes no messages: a back button at its foot returns to the conversation it came from, and out of a subagent's own tab to its task. A card in a parent's conversation opens it the same way, read-only too. Agents that keep a subagent's session inside the task's own record and those that keep it in a file of its own are both listed.
@@ -178,7 +180,7 @@ A task that started subagents lists the ones still working under it, indented be
 
 Tasks are saved per project and survive restarts. When the agent supports resuming sessions, the conversation continues where it left off on the next message; such an agent is also stopped after five idle minutes by default and started again when you send the next message. Adjust **Settings › Agents › General › Stop idle resumable agents after** (`agents.idleReleaseMinutes` in global `settings.toml`, 0 to 1440; `0` disables idle release) to keep idle agents running longer.
 
-To continue a session you started outside OpenIDEA, for example in a terminal, choose **Import Sessions…** in the menu of the Agents tool window. **This project** lists sessions that ran in the project's folder or in a project attached to it, **This repository** those of every Git worktree of its repository, with the branch checked out there, and **All projects** every session on the machine. An imported session continues in the folder it ran in. If that folder is missing, a session listed under **This repository** can be neither imported nor forked.
+To continue a session you started outside OpenIDEA, for example in a terminal, choose **Import Sessions…** in the menu of the Agents tool window. **This project** lists sessions that ran in the project's folder or in a project attached to it, **This repository** those of every Git worktree of its repository, with the branch checked out there, and **All projects** every session on the machine. An imported session continues in the folder it ran in. If that folder is missing, a session listed under **This repository** can be neither imported nor forked. A session that started subagents lists their sessions under it, dimmed and not selectable; importing it does not bring them.
 
 ## Manage agents
 
@@ -237,6 +239,17 @@ The status line shows up to 200 characters of the first output line, preserving 
 - **Project (`Workspace`)**: saved in `.openidea/settings.toml`; entries with the same name override Global servers, and servers added outside OpenIDEA stay off until approved.
 - **Agent Configs**: discovers servers already configured in `~/.copilot/mcp-config.json` (and installed Copilot CLI plugins), `~/.claude.json`, `~/.codex/config.toml`, `~/.cursor/mcp.json`, `~/.gemini/settings.json`, `~/.jetbrains/mcp/mcp.json`, `.mcp.json`, and `.vscode/mcp.json` so you can import them into Global or Project settings with one click. You can also add or edit servers via structured fields or raw `mcpServers` JSON (**Add from JSON**), and run **Test Connection** to inspect the tools a server advertises.
 - **Per-session (`MCP` / `/mcp`)**: in both **New Agent Task** and active task conversations, open **MCP** in the composer toolbar (or run `/mcp`) to enable or disable individual servers—including the built-in `openidea` server—for that task only, or click **Reset** to return to the inherited defaults.
+
+#### Sign in to a remote server
+
+An HTTP or SSE server that uses OAuth has **Sign In…** on its page in **External Servers**. It opens the sign-in page in your web browser; once you confirm there, the server shows **Signed in** and new sessions get it with your access token. This also works in remote development: the browser opens on your computer, and the token is used where the agent runs.
+
+- The sign-in is kept in the OS credential store, never in settings files or copied JSON, and is refreshed before a session starts and before **Test Connection**. When the server no longer accepts it, the page shows **Sign-in expired**.
+- It counts for the address you signed in at. After a change of the URL, sign in again.
+- A server with its own `Authorization` header uses that header and has no sign-in. A project server has to be approved first.
+- **Sign Out** and deleting the server forget the sign-in and ask the authorization server to end it.
+
+The authorization server has to register apps automatically (dynamic client registration) and support PKCE. Otherwise add an `Authorization` header with a token from the service. In a browser (`openidea-server --web`) and in the phone app you can use a sign-in, but not start one.
 
 ### Agent skills
 

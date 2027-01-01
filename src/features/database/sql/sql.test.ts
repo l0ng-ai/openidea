@@ -244,6 +244,24 @@ describe("DuckDB SQL", () => {
     expect(labels(complete(sql.replace("ÄörDER", "ÄÖrDER"), "duckdb"), "column")).toContain("total");
   });
 
+  it("takes SQLite names that differ in the case of a non-ASCII letter for two names", () => {
+    const table = (name: string, ...names: string[]) => ({
+      schema: "main",
+      name,
+      kind: "table" as const,
+      columns: names.map((n) => col(n, "TEXT")),
+    });
+    const catalog = { ...model, tables: [table("one", "Ä"), table("both", "Ä", "ä", "Name")] };
+    const problems = (sql: string, driver: SqlDriver = "sqlite") =>
+      new SqlResolver(sql, driver, catalog).problems().map((p) => p.message);
+    expect(problems("select Ä from one")).toEqual([]);
+    expect(problems("select ä from one")).toEqual(["Unable to resolve column 'ä'"]);
+    expect(problems("select Ä, ä, name, NAME from both")).toEqual([]);
+    expect(problems("select ä from one", "mysql")).toEqual([]);
+    const listed = labels(complete("select | from both", "sqlite", catalog), "column");
+    expect(listed).toEqual(expect.arrayContaining(["Ä", "ä", "Name"]));
+  });
+
   it("inserts three-part DuckDB paths and keeps columns from same-named local tables out of them", () => {
     const database = "Archive.db:1";
     const schema = "Mixed.Schema";

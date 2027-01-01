@@ -274,6 +274,16 @@ impl AutomationService {
         }
     }
 
+    /// Stops live automation agents for the project at `root` when its `.noai` marker disables
+    /// AI features. Schedules and run history stay as they are for re-enabling.
+    pub fn stop_project(&self, root: &Path) {
+        let canon = canonical(root);
+        let managers: Vec<Arc<AgentManager>> = self.headless_agents.lock().get(&canon).cloned().into_iter().collect();
+        for mgr in managers {
+            mgr.shutdown_with(ide_agent::AgentShutdownReason::Quit);
+        }
+    }
+
     /// Whether this `AutomationService` currently holds the cross-process scheduler lease.
     pub fn holds_lease(&self) -> bool {
         self.lease_file.lock().is_some()
@@ -1341,6 +1351,13 @@ impl AutomationService {
     }
 
     pub async fn run_session_schedule_now(self: &Arc<Self>, host: &Arc<Host>, id: &str) -> IdeResult<()> {
+        {
+            self.reload_from_disk();
+            let state = self.state.lock();
+            if let Some(sess) = state.session_schedules.iter().find(|s| s.id == id) {
+                crate::ai_policy::require(&sess.project_root.0)?;
+            }
+        }
         self.ensure_owner_active(host);
         let now = self.now_ms();
         let claimed = self.with_mutated_state_and_claims(|state, in_flight, delta| {
@@ -1374,6 +1391,9 @@ impl AutomationService {
     /// Manually runs automation `id` immediately. If a non-parallelizable run of `id` is
     /// already active (`Local` checkout or `SameTask`), returns that active run idempotently.
     pub async fn run_now(self: &Arc<Self>, host: &Arc<Host>, id: &str) -> IdeResult<AutomationRun> {
+        if let Some(auto) = self.get(id) {
+            crate::ai_policy::require_workspace(&auto.workspace)?;
+        }
         self.ensure_owner_active(host);
         match self.claim_manual_run(id)? {
             ManualClaimOutcome::ExistingActive(active) => Ok(*active),
@@ -1411,6 +1431,9 @@ impl AutomationService {
             let auto_len = state.automations.len();
             for idx in 0..auto_len {
                 if !state.automations[idx].enabled {
+                    continue;
+                }
+                if crate::ai_policy::workspace_disabled_reason(&state.automations[idx].workspace).is_some() {
                     continue;
                 }
                 let expired_date = state.automations[idx].disable_after_ms.is_some_and(|exp| now >= exp);
@@ -1501,6 +1524,9 @@ impl AutomationService {
                 if sess.paused || sess.claimed_occurrence_id.is_some() || sess.next_run_ms > now {
                     continue;
                 }
+                if !crate::ai_policy::enabled_for_root(&sess.project_root.0) {
+                    continue;
+                }
                 let occ_id = format!("ssched:{}:{:.0}", sess.id, sess.next_run_ms);
                 sess.claimed_occurrence_id = Some(occ_id);
                 sess.claimed_by_instance = Some(self.owner.instance_id.clone());
@@ -1547,6 +1573,10 @@ impl AutomationService {
         is_manual: bool,
     ) -> IdeResult<()> {
         let sess_id = sess.id.clone();
+        if let Some(reason) = crate::ai_policy::disabled_reason(&sess.project_root.0) {
+            self.release_session_claim_on_error(host, &sess, &reason, false);
+            return Err(IdeError::invalid(reason));
+        }
         // Re-read persisted trust right before dispatching Send Later or /loop.
         let _ = host.trust.reload();
         if !host.trust.window_trusted(&sess.project_root.0).unwrap_or(false) {
@@ -1864,6 +1894,20 @@ impl AutomationService {
 
     async fn execute_claimed_run(self: &Arc<Self>, host: &Arc<Host>, work: ClaimedRunWork) -> IdeResult<AutomationRun> {
         let ClaimedRunWork { auto, run, evicted_worktree_tasks } = work;
+        if let Some(reason) = crate::ai_policy::workspace_disabled_reason(&auto.workspace) {
+            return self.finish_run_host(
+                host,
+                &run.id,
+                AutomationRunStatus::Failed,
+                Some(reason),
+                true,
+                0,
+                0,
+                None,
+                None,
+                false,
+            );
+        }
         self.broadcast_changed(host);
 
         if !evicted_worktree_tasks.is_empty() {

@@ -35,6 +35,7 @@ pub(crate) struct PreRequestInput<'a> {
     pub overrides: &'a [(String, String)],
     /// Where `request.cookiesByName` reads from.
     pub cookies: Option<&'a Arc<CookieJar>>,
+    pub auth: Option<&'a crate::AuthTokens>,
     pub budget: Rc<Budget>,
 }
 
@@ -101,6 +102,7 @@ struct Snap {
     headers: Vec<(String, String)>,
     body: Vec<BodyPart>,
     jar: Option<Arc<CookieJar>>,
+    auth: Option<crate::AuthTokens>,
     /// The jar as first read, the same for every script of the request.
     saved: OnceCell<RequestCookies>,
 }
@@ -168,6 +170,7 @@ pub(crate) fn run_pre_request(input: &PreRequestInput<'_>) -> Result<PreRequestO
         headers: input.headers.to_vec(),
         body: input.body.to_vec(),
         jar: input.cookies.cloned(),
+        auth: input.auth.cloned(),
         saved: OnceCell::new(),
     });
     for source in input.scripts {
@@ -232,6 +235,7 @@ pub(crate) fn run_http_pre_request(
         base_dir,
         overrides: &[],
         cookies: None,
+        auth: None,
         budget: Rc::new(Budget::new(cancel)),
     })
 }
@@ -496,6 +500,7 @@ fn with_resolver<T>(
         env_first: snap.env_first,
         dynamic: Some(Rc::clone(&snap.dynamic)),
         overrides: &snap.overrides,
+        auth: snap.auth.as_ref(),
         budget: Rc::clone(&live.budget),
     };
     let out = live.budget.temporary(|| f(&resolver));
@@ -823,6 +828,7 @@ fn previews_and_digests_release_temporary_space() {
         base_dir: None,
         overrides: &[],
         cookies: None,
+        auth: None,
         budget,
     })
     .unwrap();

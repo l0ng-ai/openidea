@@ -3016,6 +3016,66 @@ async fn library_frame_without_a_breakpoint_reads_the_referenced_source_once() {
     h.manager.stop(id).await.unwrap();
 }
 
+/// Stopped at a breakpoint in the project's `App.java`, called by two frames of a class the adapter has the source of.
+async fn stopped_below_library_callers(top: Value, source_delay: Duration) -> (Harness, DebugSessionId) {
+    let source = json!({"name": "OrderBook.java", "sourceReference": 7, "presentationHint": "deemphasize"});
+    let h = harness(Script {
+        library_frame: Some(top),
+        library_callers: vec![
+            json!({"id": 12, "name": "OrderBook.place", "line": 9, "source": source}),
+            json!({"id": 13, "name": "OrderBook.batch", "line": 23, "source": source}),
+        ],
+        source_delay,
+        ..Script::default()
+    });
+    h.manager.set_breakpoints(&h.owner.key, "/p/App.java".into(), vec![bp(13)]).await.unwrap();
+    let id = h.start(LaunchConfig { adapter: "java-analyzer".into(), ..config() }).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { .. })).await;
+    (h, id)
+}
+
+/// The rest of the app takes `path` for a file it can open: a library caller only says where to get its source.
+#[tokio::test]
+async fn java_library_callers_get_a_source_url_and_never_a_path() {
+    let own = json!({"id": 10, "name": "App.onOrder", "line": 14});
+    // The adapter may give the project's own file by the same reference.
+    let same =
+        json!({"id": 10, "name": "App.onOrder", "line": 14, "source": {"name": "App.java", "sourceReference": 7}});
+    for top in [own, same] {
+        let (h, id) = stopped_below_library_callers(top, Duration::ZERO).await;
+        let url = format!("dap-source:{}/7", id.0);
+        let caller = |frame: i64, name: &str, line: u32| json!({"id": frame, "name": name, "path": null, "line": line, "column": 0, "presentationHint": "subtle", "sourceUrl": url});
+        let expected = json!([
+            {"id": 10, "name": "App.onOrder", "path": "/p/App.java", "line": 13, "column": 0, "presentationHint": null},
+            caller(12, "OrderBook.place", 8),
+            caller(13, "OrderBook.batch", 22),
+            {"id": 11, "name": "App.main", "path": "/p/App.java", "line": 5, "column": 0, "presentationHint": null},
+        ]);
+        assert_eq!(serde_json::to_value(h.manager.stack_trace(id, 1).await.unwrap()).unwrap(), expected);
+        assert_eq!(requests(&h, "source").len(), 0);
+        h.manager.stop(id).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_java_library_caller_s_source_is_read_once_when_opened() {
+    let top = json!({"id": 10, "name": "App.onOrder", "line": 14});
+    let (h, id) = stopped_below_library_callers(top, Duration::from_millis(200)).await;
+    let stack = async || serde_json::to_value(h.manager.stack_trace(id, 1).await.unwrap()).unwrap();
+    let unread = stack().await;
+    let url = unread[1]["sourceUrl"].as_str().unwrap();
+    // The second click of a double click cancels the first one's request.
+    assert!(tokio::time::timeout(Duration::from_millis(50), h.manager.fetch_source(url)).await.is_err());
+    let path = h.manager.fetch_source(url).await.unwrap();
+    assert!(path.ends_with("OrderBook.java"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "package demo; public class OrderBook {}");
+    assert_eq!(h.manager.fetch_source(url).await.unwrap(), path);
+    assert!(h.manager.fetch_source(&url.replace("/7", "/8")).await.is_err());
+    assert_eq!(requests(&h, "source").len(), 1);
+    assert_eq!(stack().await, unread);
+    h.manager.stop(id).await.unwrap();
+}
+
 #[tokio::test]
 async fn java_stack_frames_without_breakpoints_normalize_windows_paths() {
     for (returned, expected) in [

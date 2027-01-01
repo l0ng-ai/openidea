@@ -432,8 +432,11 @@ export function testConfigFor(
     }
     case "unity-test": {
       const tests = csharpTargets(content ?? "").filter((t) => t.kind === "test");
-      const filter = unityTestFilterForPaths(tests.map((t) => t.path));
-      return derived(base, relPath, filter ? { params: { ...base.params, filter } } : {});
+      const filter = unityTestFilterForPaths(
+        tests.map((t) => t.path),
+        base.params?.filter,
+      );
+      return derived(base, relPath, filter === null ? {} : { params: { ...base.params, filter } });
     }
     case "npm":
     case "bun": {

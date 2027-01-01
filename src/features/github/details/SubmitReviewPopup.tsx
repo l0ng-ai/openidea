@@ -12,13 +12,20 @@ import { resolveMonoFont } from "@/platform/fonts";
 import { useTx, tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { ask } from "@/workbench/messages";
-import { errorMessage } from "../api/client";
 import type { GHPullRequestReviewEvent } from "../api/types";
 import { deleteReview, submitOrCreateReview } from "../data/operations";
 import { loadPullRequestData, usePullRequestData } from "../data/pullRequest";
 import { useGhRepository } from "../data/repository";
 import { openDialog } from "../ui/dialogs";
-import { reviewDraftKey, setReviewText, useReviewText } from "./state";
+import {
+  clearReviewError,
+  clearSentReviewText,
+  reviewDraftKey,
+  runReviewRequest,
+  setReviewText,
+  useReviewRequest,
+  useReviewText,
+} from "./state";
 import styles from "./Details.module.css";
 
 /** Opens the popup for pull request `number`; resolves when it closes. */
@@ -47,8 +54,11 @@ function SubmitReview(props: { number: number; draftKey: string; anchor: Element
   const activeDraftKey = useGhRepository((s) => reviewDraftKey(s.connection, number));
   const editor = useProject((s) => s.settings?.editor);
   const { family, size } = resolveMonoFont(undefined, editor);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const busy = useReviewRequest((s) => s.requests[draftKey]?.busy ?? false);
+  const error = useReviewRequest((s) => s.requests[draftKey]?.error ?? null);
+  // A popup reopened during a request takes the next text; the one that sent it waits.
+  const [started, setStarted] = useState(false);
+  const waiting = busy && started;
   useEffect(() => {
     if (activeDraftKey !== draftKey) onClose();
   }, [activeDraftKey, draftKey, onClose]);
@@ -61,18 +71,13 @@ function SubmitReview(props: { number: number; draftKey: string; anchor: Element
   const submit = async (event: GHPullRequestReviewEvent) => {
     const connection = useGhRepository.getState().connection;
     if (!connection || reviewDraftKey(connection, number) !== draftKey) return;
-    setBusy(true);
-    setError(null);
-    try {
-      if (await submitOrCreateReview(number, event, text, connection)) {
-        setReviewText(draftKey, "");
-        onClose();
-      }
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    const sent = useReviewText.getState().text[draftKey] ?? "";
+    await runReviewRequest(draftKey, async () => {
+      setStarted(true);
+      if (!(await submitOrCreateReview(number, event, sent, connection))) return;
+      clearSentReviewText(draftKey, sent);
+      onClose();
+    });
   };
   const discard = async () => {
     const connection = useGhRepository.getState().connection;
@@ -87,14 +92,10 @@ function SubmitReview(props: { number: number; draftKey: string; anchor: Element
       cancel: false,
     });
     if (r.button !== "yes" || useGhRepository.getState().connection !== connection) return;
-    setBusy(true);
-    try {
+    await runReviewRequest(draftKey, async () => {
+      setStarted(true);
       await deleteReview(number, pending.id);
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <Popup
@@ -103,7 +104,7 @@ function SubmitReview(props: { number: number; draftKey: string; anchor: Element
       placement="top-start"
       onClose={(reason) => {
         // A click outside does not drop a review while it is being sent.
-        if (reason !== "outside" || !busy) onClose();
+        if (reason !== "outside" || !waiting) onClose();
       }}
       role="dialog"
       aria-label={t("Submit Review")}
@@ -137,7 +138,7 @@ function SubmitReview(props: { number: number; draftKey: string; anchor: Element
         placeholder={t("Review comment")}
         ariaLabel={t("Review comment")}
         spellCheck
-        readOnly={busy}
+        readOnly={waiting}
         style={{
           fontFamily: family,
           fontSize: size,
@@ -145,7 +146,7 @@ function SubmitReview(props: { number: number; draftKey: string; anchor: Element
         }}
         value={text}
         onChange={(value) => {
-          setError(null);
+          clearReviewError(draftKey);
           setReviewText(draftKey, value);
         }}
       />

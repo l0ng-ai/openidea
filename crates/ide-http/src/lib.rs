@@ -3,9 +3,11 @@
 //! [`parse`] splits a file into requests, [`env`] resolves `{{variables}}` from
 //! `http-client(.private).env.json`, [`exec`] sends a request (cancellable,
 //! timed), [`grpc`] sends the `GRPC` ones, [`cookies`] keeps cookies between requests and [`history`] keeps the
-//! responses. [`client`] builds every HTTP client
+//! responses. [`auth`] gets OAuth 2.0 tokens for them. [`client`] builds every HTTP client
 //! of the backend, with the proxy of System Settings › HTTP Proxy.
+//! [`oauth`] has the common parts of a sign-in in the web browser.
 
+pub mod auth;
 mod body;
 mod budget;
 mod charset;
@@ -26,10 +28,12 @@ mod pac_proxy;
 pub use pac::system_route;
 #[cfg(target_os = "macos")]
 pub use pac_proxy::child_proxy_url;
+pub mod oauth;
 pub mod parse;
 mod script;
 pub mod tunnel;
 
+pub use auth::{AuthConfiguration, AuthTokens, TokenStore};
 pub use body::RequestBody;
 pub use cookies::{CookieJar, HttpCookie};
 pub use env::{EnvSearch, Environments, HttpEnvironmentSource};
@@ -67,6 +71,8 @@ pub struct RunInput<'a> {
     pub env_dir: Option<&'a Path>,
     /// Saved cookies, for pre-request scripts to read those of the request's URL.
     pub cookies: Option<&'a Arc<CookieJar>>,
+    /// The tokens of [`auth::plan`], for `$auth.token("id")`.
+    pub auth: Option<&'a AuthTokens>,
 }
 
 impl<'a> RunInput<'a> {
@@ -89,6 +95,7 @@ impl<'a> RunInput<'a> {
             env_mount: None,
             env_dir: None,
             cookies: None,
+            auth: None,
         }
     }
 }
@@ -136,6 +143,7 @@ pub async fn run(
     let env_dir = input.env_dir.map(Path::to_path_buf);
     let jar = input.cookies.cloned();
     let cookies = jar.clone();
+    let auth = input.auth.cloned();
     let globals_prepare = globals.clone();
     let cancel_prepare = cancel.clone();
     let prepared = tokio::task::spawn_blocking(move || {
@@ -151,6 +159,7 @@ pub async fn run(
                 env_mount: env_mount.as_deref(),
                 env_dir: env_dir.as_deref(),
                 cookies: cookies.as_ref(),
+                auth: auth.as_ref(),
             },
             &globals_prepare,
             &cancel_prepare,
@@ -570,6 +579,7 @@ fn prepare_unchecked(
             base_dir: base_dir.as_deref(),
             overrides: input.overrides,
             cookies: input.cookies,
+            auth: input.auth,
             budget: Rc::clone(&budget),
         })
         .map_err(|error| match error {
@@ -592,6 +602,7 @@ fn prepare_unchecked(
             request_vars: &request_vars,
             dynamic: &dynamic,
             overrides: input.overrides,
+            auth: input.auth,
         },
     )?;
     budget.check()?;

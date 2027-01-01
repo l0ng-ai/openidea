@@ -78,7 +78,7 @@ openidea-server --stdio | --attach <project-path> | --mcp-stdio [--project <path
 2. 在远程窗口中，`src/platform/remote.ts` 安装一个路由：会话 `commands` 列表中的命令发给 `remote_invoke`，其余的在本地运行。
 3. `remote_invoke` 把每个 `Channel` 参数替换成 `{ "$channel": id }`，以 `invoke` 请求转发，再把 `channel` 通知送回对应的 `Channel`，收到 `channelEnd` 时释放它。`event` 通知则通过普通的事件 sink 重新发给窗口。
 
-少数命令即使服务端认识，也始终在本地运行：`open_project` 和 `close_project`（打开本地文件夹即离开远程项目；关闭会断开连接）、系统字体列表，以及客户端 UI 设置。客户端设置（keymap、外观、编辑器字体和配色等）列在 `src/platform/clientSettings.ts` 中；全局的工具类设置会同时作用于两端。
+少数命令即使服务端认识，也始终在本地运行：`open_project` 和 `close_project`（打开本地文件夹即离开远程项目；关闭会断开连接）、系统字体列表，以及客户端 UI 设置。客户端设置（keymap、外观、编辑器字体和配色等）列在 `src/platform/clientSettings.ts` 中；全局的工具类设置会同时作用于两端，属于主机的设置除外（`remoteRouting`）。SSH 配置绝不会从一端复制到另一端：**设置 › 工具 › SSH 配置** 分别列出本机和主机的配置，每项都在其所属的机器上保存、测试并存放密码（`SshMachine`）。
 
 ### 什么在哪里运行
 

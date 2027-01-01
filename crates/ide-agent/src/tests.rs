@@ -741,6 +741,19 @@ impl Handler for FakeAgent {
                 if text == "silent" {
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
+                if text == "/goal ship it" || text == "/goal done" {
+                    let goal = |status: &str| {
+                        json!({"sessionUpdate": "session_info_update",
+                            "_meta": {"opencode/goal": {"status": status}}})
+                    };
+                    self.update(&session, goal("active"));
+                    if text == "/goal ship it" {
+                        self.say(&session, "Great.");
+                    } else {
+                        self.update(&session, goal("complete"));
+                    }
+                    return Ok(json!({"stopReason": "end_turn"}));
+                }
                 if text == "again" || text == "@build-01 again" {
                     if self.v2 {
                         self.update(&session, json!({"sessionUpdate": "state_update", "state": "running"}));
@@ -1386,6 +1399,41 @@ async fn an_archived_task_keeps_no_command_list_and_completes_the_known_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_session_reports_the_subagents_it_can_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let new = NewAgentTask { prompt: text("hello"), provider: "claude".into(), ..Default::default() };
+    let task = mgr.create(new).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+    let of_task = || mgr.task(&task.id).unwrap().state.lock().snapshot().subagent_types;
+    let of_provider = |id: &str| mgr.providers().into_iter().find(|p| p.id == id).unwrap().subagent_types;
+    let before = (of_task(), of_provider("claude"));
+
+    let subagents = json!([{ "name": "code-reviewer", "description": "Reviews a change" }]);
+    let update = json!({ "sessionUpdate": SUBAGENT_TYPES_UPDATE, "subagentTypes": subagents });
+    mgr.task(&task.id).unwrap().on_update(None, &update);
+    let reported = (of_task(), of_provider("claude"), of_provider("codex"));
+    mgr.task(&task.id)
+        .unwrap()
+        .on_update(None, &json!({ "sessionUpdate": SUBAGENT_TYPES_UPDATE, "subagentTypes": [] }));
+    let after_empty_report = (of_task(), of_provider("claude"));
+    mgr.task(&task.id).unwrap().on_update(None, &update);
+    mgr.archive(&task.id).unwrap();
+    let archived = of_task();
+    // Before the assertions: one that fails would skip it and hang (see `shut_down`).
+    shut_down(&mgr, &agent).await;
+
+    let reviewer = || vec![AgentSubagentType { name: "code-reviewer".into(), description: "Reviews a change".into() }];
+    assert_eq!(before, (vec![], vec![]));
+    // The provider's are for the next task's composer, before its session exists.
+    assert_eq!(reported, (reviewer(), reviewer(), vec![]));
+    // The project's last ones stay, as its commands do.
+    assert_eq!(after_empty_report, (vec![], reviewer()));
+    assert_eq!(archived, []);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_memory_notice_without_the_capability_lands_as_plain_agent_text() {
     let tmp = tempfile::tempdir().unwrap();
     let agent = Arc::new(FakeAgent::default());
@@ -1624,6 +1672,7 @@ if outcome in ('success', 'session_report', 'empty', 'settings_timeout'):
     response['response'] = {'commands': [
         {'name': 'compact', 'description': 'Free up context', 'argumentHint': '[instructions]'},
         {'name': 'clear'}, {'name': 'model'}, {'name': 'context'}],
+        'agents': [{'name': 'Release Notes Writer', 'description': 'Writes the release notes', 'model': 'sonnet'}],
         'models': [
             {'value': 'default', 'displayName': 'Default (recommended)', 'description': 'Use the default model',
              'supportsEffort': True, 'supportedEffortLevels': ['low', 'high']},
@@ -1705,6 +1754,11 @@ for line in sys.stdin:
                 assert_eq!(model.current.as_deref(), Some("default"));
                 let values: Vec<_> = model.values.iter().map(|v| v.value.as_str()).collect();
                 assert_eq!(values, ["default", "custom-opus"]);
+                let subagent = AgentSubagentType {
+                    name: "Release Notes Writer".into(),
+                    description: "Writes the release notes".into(),
+                };
+                assert_eq!(claude.subagent_types, [subagent]);
                 let effort =
                     claude.thought_levels["default"].iter().find(|o| o.category.as_deref() == Some("thought_level"));
                 assert_eq!(
@@ -7428,6 +7482,7 @@ fn import_cursor_recording(mgr: &AgentManager, session: &str) -> String {
         created_ms: None,
         in_use: false,
         forkable: false,
+        parent_session_id: None,
         worktree: None,
     });
     mgr.import_session("cursor", session).unwrap().id
@@ -10930,6 +10985,78 @@ async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     let _ = release_tx.send(());
     tokio::time::sleep(Duration::from_millis(250)).await;
     assert!(live(&mgr, &task.id), "stale timer returning from hook after disable must not kill the session");
+    mgr.shutdown();
+}
+
+/// OpenCode's `/goal` command answers the prompt at once while the goal keeps working: its
+/// goal state must keep the task running as an autonomous turn, not let the idle release stop it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opencode_goal_keeps_working_after_its_slash_command_returns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    // A goal that ends before the slash command's prompt settles still ends normally.
+    let done = mgr
+        .create(NewAgentTask { prompt: text("/goal done"), provider: "opencode".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &done.id, AgentStatus::Ready).await;
+    assert!(!mgr.task(&done.id).unwrap().state.lock().busy);
+
+    let task = mgr
+        .create(NewAgentTask { prompt: text("/goal ship it"), provider: "opencode".into(), ..Default::default() })
+        .await
+        .unwrap();
+    let live = mgr.task(&task.id).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while live.state.lock().task.status != AgentStatus::Running || !live.state.lock().busy {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        mgr.entries(&task.id, None)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "Great."))
+    );
+
+    agent.update(
+        "s1",
+        json!({"sessionUpdate": "session_info_update", "_meta": {"opencode/goal": {"status": "complete"}}}),
+    );
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(!live.state.lock().busy);
+    mgr.shutdown();
+}
+
+/// A goal started or resumed from another OpenCode client reaches this connection as a goal
+/// state change; it starts an autonomous turn and ends it when the goal stops.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opencode_goal_started_while_idle_runs_until_it_ends() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask { prompt: text("silent"), provider: "opencode".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    agent.update(
+        "s1",
+        json!({"sessionUpdate": "session_info_update",
+        "_meta": {"opencode/goal": {"status": "active"}}}),
+    );
+    wait_for(&mgr, &task.id, AgentStatus::Running).await;
+    assert!(mgr.task(&task.id).unwrap().state.lock().busy);
+    agent.update(
+        "s1",
+        json!({"sessionUpdate": "session_info_update",
+        "_meta": {"opencode/goal": {"status": "paused"}}}),
+    );
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(!mgr.task(&task.id).unwrap().state.lock().busy);
     mgr.shutdown();
 }
 
@@ -14713,6 +14840,43 @@ async fn attention_not_emitted_on_restore() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(attention_reasons(&events.lock()).is_empty(), "snapshot restore must not re-notify: {:?}", *events.lock());
     restored.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_waits_for_its_mcp_servers_to_be_ready() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let ready = Arc::new(AtomicBool::new(false));
+    let preparing = ready.clone();
+    mgr.set_mcp_prepare_hook(Box::new(move || {
+        let ready = preparing.clone();
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            ready.store(true, Ordering::Release);
+        })
+    }));
+    mgr.set_mcp_servers_hook(Box::new(move || {
+        let config = AgentMcpServer {
+            command: Some(if ready.load(Ordering::Acquire) { "npx" } else { "" }.into()),
+            ..Default::default()
+        };
+        mcp::servers_from_settings(&BTreeMap::from([("github".to_owned(), config)]), &BTreeMap::new())
+    }));
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let (method, servers) = agent.mcp_calls.lock().last().cloned().unwrap();
+    assert_eq!(method, "session/new");
+    assert!(servers.contains(&"github".to_string()), "{servers:?}");
+    mgr.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]

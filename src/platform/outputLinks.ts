@@ -262,12 +262,14 @@ function spacedPathStart(text: string, start: number, dotIdx: number, minStart: 
 
 function trimUrl(url: string): string {
   let end = url.length;
-  let open = 0;
-  let close = 0;
+  let unopenedParens = 0;
+  let unopenedBrackets = 0;
   for (let i = 0; i < end; i++) {
     const c = url.charCodeAt(i);
-    if (c === 40) open++;
-    else if (c === 41) close++;
+    if (c === 40) unopenedParens--;
+    else if (c === 41) unopenedParens++;
+    else if (c === 91) unopenedBrackets--;
+    else if (c === 93) unopenedBrackets++;
   }
   while (end > 0) {
     const last = url[end - 1]!;
@@ -275,8 +277,13 @@ function trimUrl(url: string): string {
       end--;
       continue;
     }
-    if (last === ")" && open < close) {
-      close--;
+    if (last === ")" && unopenedParens > 0) {
+      unopenedParens--;
+      end--;
+      continue;
+    }
+    if (last === "]" && unopenedBrackets > 0) {
+      unopenedBrackets--;
       end--;
       continue;
     }

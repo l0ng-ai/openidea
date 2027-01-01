@@ -27,6 +27,7 @@ describe("openCodeLocation", () => {
   // Where language servers keep the library sources they answer with, outside the project.
   it.each([
     ["Java (java-analyzer cache)", "/Users/me/Library/Caches/java-analyzer/sources/src/fe1e/java/util/ArrayList.java"],
+    ["Java (java-analyzer debugger, temp copy on Windows)", "C:/Users/me/AppData/Local/Temp/.tmpA1b2/Thread.java"],
     ["TypeScript (global typescript lib)", "/opt/homebrew/lib/node_modules/typescript/lib/lib.dom.d.ts"],
     [
       "PHP (Intelephense stubs)",

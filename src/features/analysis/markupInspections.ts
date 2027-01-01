@@ -7,6 +7,7 @@ import { htmlExtraClosingTagExtension } from "./htmlExtraClosingTag";
 import { htmlMissingClosingTagExtension } from "./htmlMissingClosingTag";
 import { htmlRequiredAltAttributeExtension } from "./htmlRequiredAltAttribute";
 import { htmlRequiredTitleElementExtension } from "./htmlRequiredTitleElement";
+import { propertiesIncompleteExtension } from "./propertiesIncomplete";
 import { propertiesTrailingSpacesExtension } from "./propertiesTrailingSpaces";
 import { xmlEmptyTagBodyExtension } from "./xmlEmptyTagBody";
 import { yamlIncompatibleTypesExtension } from "./yamlIncompatibleTypes";
@@ -24,6 +25,7 @@ export function activate(): () => void {
       id: "analysis.properties-trailing-spaces",
       extensions: propertiesTrailingSpacesExtension,
     }),
+    registerEditorContribution({ id: "analysis.properties-incomplete", extensions: propertiesIncompleteExtension }),
     registerEditorContribution({ id: "analysis.html-extra-closing-tag", extensions: htmlExtraClosingTagExtension }),
     registerEditorContribution({
       id: "analysis.html-required-title-element",

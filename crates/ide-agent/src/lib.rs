@@ -276,6 +276,8 @@ pub(crate) const CHILD_SESSION: &str = "childSession";
 pub(crate) const OUTPUT_PATH: &str = "outputPath";
 /// A native agent's own update: the `tokens` (see [`AgentTokens`]) used since its last one.
 pub(crate) const TOKENS_UPDATE: &str = "openidea_tokens";
+/// A native agent's own update: the `subagentTypes` its session can start (see [`AgentSubagentType`]).
+pub(crate) const SUBAGENT_TYPES_UPDATE: &str = "openidea_subagent_types";
 /// A turn the agent started on its own (for example, on a background wake) began or ended.
 pub(crate) const SESSION_STATE_UPDATE: &str = "openidea_session_state";
 /// A native agent's diagnostic, including warnings emitted before a session exists.
@@ -502,6 +504,9 @@ type Connector = Arc<
 /// Returns the configured MCP servers (User and Workspace) for this project.
 pub type McpServersFn = dyn Fn() -> Vec<McpServer> + Send + Sync;
 
+/// Gets the MCP servers ready for a session about to start, such as their sign-ins.
+pub type McpPrepareFn = dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync;
+
 /// Returns the executable of the running built-in MCP server, if any.
 pub type McpExecutableFn = dyn Fn() -> Option<PathBuf> + Send + Sync;
 
@@ -631,6 +636,7 @@ struct Shared {
     /// `None` disables idle release).
     idle_release_hook: RwLock<Option<IdleReleaseHook>>,
     mcp_servers_hook: RwLock<Option<Arc<McpServersFn>>>,
+    mcp_prepare_hook: RwLock<Option<Arc<McpPrepareFn>>>,
     mcp_executable_hook: RwLock<Option<Arc<McpExecutableFn>>>,
     /// Other machines swarm members can run on.
     machines: RwLock<Option<Arc<dyn machines::Machines>>>,
@@ -702,9 +708,24 @@ struct Known {
     /// By project root: skills and custom commands differ per project.
     #[serde(default, rename = "projectCommands")]
     commands: HashMap<String, Vec<AgentCommand>>,
+    /// By project root too: `.claude/agents` differs per project.
+    #[serde(default, rename = "projectSubagentTypes", skip_serializing_if = "HashMap::is_empty")]
+    subagent_types: HashMap<String, Vec<AgentSubagentType>>,
     /// Model catalogs by project root, valid for the launch context they were read with.
     #[serde(default, rename = "projectCatalogs")]
     catalogs: HashMap<String, catalogs::SavedCatalog>,
+}
+
+impl Known {
+    /// Keeps the subagents the agent reported for the project at `root`; whether they changed.
+    /// An empty report keeps the last ones, as it does for the commands.
+    fn keep_subagent_types(&mut self, root: String, types: Vec<AgentSubagentType>) -> bool {
+        if types.is_empty() || self.subagent_types.get(&root) == Some(&types) {
+            return false;
+        }
+        self.subagent_types.insert(root, types);
+        true
+    }
 }
 
 impl Shared {
@@ -1010,6 +1031,13 @@ impl Shared {
         McpForSession { servers, off }
     }
 
+    async fn prepare_mcp_servers(&self) {
+        let ready = self.mcp_prepare_hook.read().as_ref().map(|hook| hook());
+        if let Some(ready) = ready {
+            ready.await;
+        }
+    }
+
     fn mcp_servers_off_for_session(&self, provider: &str, overrides: &BTreeMap<String, bool>) -> Vec<String> {
         let configured = self.effective_mcp_servers();
         Self::mcp_off(&configured, provider, overrides)
@@ -1147,6 +1175,23 @@ impl Shared {
         if changed {
             self.emit(AgentEvent::Providers);
         }
+    }
+
+    /// Keeps the subagents a session reported, for the next task's composer.
+    fn remember_subagent_types(&self, provider: &str, types: &[AgentSubagentType]) {
+        let mut cache = self.known.lock();
+        if !cache.entry(provider.to_owned()).or_default().keep_subagent_types(self.root_key(), types.to_vec()) {
+            return;
+        }
+        self.persist_known(&cache);
+        drop(cache);
+        self.emit(AgentEvent::Providers);
+    }
+
+    /// The subagents the agent reported last time in this project.
+    fn known_subagent_types(&self, provider: &str) -> Vec<AgentSubagentType> {
+        let cache = self.known.lock();
+        cache.get(provider).and_then(|k| k.subagent_types.get(&self.root_key())).cloned().unwrap_or_default()
     }
 
     fn persist_known(&self, cache: &HashMap<String, Known>) {
@@ -2277,6 +2322,7 @@ impl AgentManager {
             copilot_acp_fallback: Mutex::new(HashSet::new()),
             idle_release_hook: RwLock::new(None),
             mcp_servers_hook: RwLock::new(None),
+            mcp_prepare_hook: RwLock::new(None),
             mcp_executable_hook: RwLock::new(None),
             machines: RwLock::new(None),
             skills_policy_hook: RwLock::new(None),
@@ -2638,6 +2684,7 @@ impl AgentManager {
                 info.config = self.shared.config_for_new_task(catalog.config, &p.id);
                 info.thought_levels = self.shared.thought_levels_for_new_task(catalog.thought_levels, &p.id);
                 info.commands = self.shared.known_commands(&p.id);
+                info.subagent_types = self.shared.known_subagent_types(&p.id);
                 info
             })
             .collect()
@@ -2795,6 +2842,11 @@ impl AgentManager {
     /// Provides the user and workspace MCP servers configured in settings.
     pub fn set_mcp_servers_hook(&self, hook: Box<McpServersFn>) {
         *self.shared.mcp_servers_hook.write() = Some(Arc::from(hook));
+    }
+
+    /// Provides what is awaited before a session is given the configured MCP servers.
+    pub fn set_mcp_prepare_hook(&self, hook: Box<McpPrepareFn>) {
+        *self.shared.mcp_prepare_hook.write() = Some(Arc::from(hook));
     }
 
     /// Provides the executable of the running built-in MCP server for this host.
@@ -3041,9 +3093,8 @@ impl AgentManager {
             external::place_sessions(&mut out, &folders);
         }
         let known = self.imported_session_ids();
-        out.retain(|s| {
-            !known.contains(&s.session_id)
-                && !AgentCatalogs::is_reserved_session(&self.shared, &s.provider, &s.session_id)
+        external::drop_held(&mut out, |provider, id| {
+            known.contains(id) || AgentCatalogs::is_reserved_session(&self.shared, provider, id)
         });
         out.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
         Ok(out)
@@ -3076,9 +3127,8 @@ impl AgentManager {
             external::place_sessions(&mut out, &folders);
         }
         let known = self.imported_session_ids();
-        out.retain(|s| {
-            !known.contains(&s.session_id)
-                && !AgentCatalogs::is_reserved_session(&self.shared, &s.provider, &s.session_id)
+        external::drop_held(&mut out, |provider, id| {
+            known.contains(id) || AgentCatalogs::is_reserved_session(&self.shared, provider, id)
         });
         self.shared.listed_sessions.lock().clone_from(&out);
         Ok(out)
@@ -3136,7 +3186,7 @@ impl AgentManager {
         };
         let listed = tokio::time::timeout(SESSION_LIST_TIMEOUT, list_sessions(&peer, &spec.id, roots)).await;
         peer.kill();
-        match listed {
+        let mut sessions = match listed {
             Ok(Ok(Some(sessions))) => sessions,
             Ok(Ok(None)) => {
                 self.shared.no_session_list.lock().insert(spec.id.clone());
@@ -3151,7 +3201,23 @@ impl AgentManager {
                 self.shared.failed_session_list.lock().insert(spec.id.clone());
                 Vec::new()
             }
+        };
+        // `session/list` returns OpenCode's subagent sessions flat and without a parent; the
+        // database has it. A failure here (no database, locked file) leaves the list flat.
+        if spec.base_id() == "opencode"
+            && let Some(db) =
+                external::opencode_db_path(self.shared.paths.home_dir.clone().or_else(home_dir).as_deref())
+        {
+            let parents = external::opencode_parents(&db).await;
+            if !parents.is_empty() {
+                for session in &mut sessions {
+                    if let Some(parent) = parents.get(&session.session_id) {
+                        session.parent_session_id = Some(parent.clone());
+                    }
+                }
+            }
         }
+        sessions
     }
 
     /// The files the CLI of `provider` (or of the built-in agent it is an instance of) keeps of
@@ -3216,6 +3282,7 @@ impl AgentManager {
             updated_ms: now,
             config,
             commands: self.shared.known_commands(&spec.id),
+            subagent_types: Vec::new(),
             usage: None,
             queue: Vec::new(),
             steering: Vec::new(),
@@ -3329,6 +3396,7 @@ impl AgentManager {
             updated_ms: now,
             config,
             commands: self.shared.known_commands(&spec.id),
+            subagent_types: Vec::new(),
             usage: None,
             queue: Vec::new(),
             steering: Vec::new(),
@@ -3637,6 +3705,7 @@ impl AgentManager {
             updated_ms: now,
             config,
             commands: self.shared.known_commands(&spec.id),
+            subagent_types: Vec::new(),
             usage: None,
             queue: Vec::new(),
             steering: Vec::new(),
@@ -3955,6 +4024,7 @@ impl AgentManager {
                 updated_ms: now,
                 config: item.config,
                 commands: self.shared.known_commands(&item.spec.id),
+                subagent_types: Vec::new(),
                 usage: None,
                 queue: Vec::new(),
                 steering: Vec::new(),
@@ -4566,6 +4636,7 @@ impl AgentManager {
                 (t.cwd.0.clone(), t.provider.clone(), t.mcp_overrides.clone(), t.project_root.clone().map(|p| p.0))
             };
             let base_id = source.shared.base_id(&provider_id);
+            source.shared.prepare_mcp_servers().await;
             let mcp_servers = source.shared.mcp_servers_for_session(&base_id, &live.init, &mcp_overrides, None);
             let roots = source.shared.additional_directories(&live.init, &cwd, project_root.as_deref());
             let skills_delivery = source.stage_skills(stage_key(live.driver), &cwd).await;
@@ -5573,6 +5644,7 @@ impl AgentManager {
         {
             let mut s = task.state.lock();
             s.task.commands = Vec::new();
+            s.task.subagent_types = Vec::new();
             if s.autonomous == AutonomousTurn::Running {
                 s.autonomous = AutonomousTurn::Idle;
                 s.busy = false;
@@ -7791,9 +7863,10 @@ impl AgentTask {
                 }
             }
         }
-        // Archived tasks' next sessions report their own commands.
+        // Archived tasks' next sessions report their own commands and subagents.
         if self.status == AgentStatus::Archived {
             self.commands = Vec::new();
+            self.subagent_types = Vec::new();
         }
     }
 
@@ -11984,6 +12057,7 @@ impl Task {
                 (McpForSession { servers: Vec::new(), off }, Vec::new(), None, None, cwd_s)
             }
             None => {
+                self.shared.prepare_mcp_servers().await;
                 let mcp_servers = self.shared.mcp_servers_for_session(
                     &base_id,
                     &init,
@@ -12840,6 +12914,16 @@ impl Task {
             }
             return;
         }
+        if kind == SUBAGENT_TYPES_UPDATE {
+            let types = Vec::<AgentSubagentType>::deserialize(&update["subagentTypes"]).unwrap_or_default();
+            self.shared.remember_subagent_types(&provider, &types);
+            let previous = std::mem::replace(&mut self.state.lock().task.subagent_types, types.clone());
+            if previous != types {
+                self.persist_soon_for_epoch(epoch);
+                self.emit_task();
+            }
+            return;
+        }
         if kind == SESSION_STATE_UPDATE {
             if !self.replaying.load(Ordering::Acquire) && self.state.lock().session_id.as_deref() == session {
                 match update.get("state").and_then(Value::as_str) {
@@ -12851,6 +12935,15 @@ impl Task {
             return;
         }
         if kind == "session_info_update" {
+            // OpenCode's `/goal` slash command answers `session/prompt` at once while the goal keeps
+            // working in the background. Its goal state tells whether that work is still running.
+            if !self.replaying.load(Ordering::Acquire)
+                && let Some(goal) = update.get("_meta").and_then(|meta| meta.get("opencode/goal"))
+                && self.state.lock().session_id.as_deref() == session
+            {
+                let running = goal.get("status").and_then(Value::as_str) == Some("active");
+                self.set_autonomous(running, epoch);
+            }
             let depth = update.pointer("/_meta/hermes/sessionProvenance/compressionDepth").and_then(Value::as_u64);
             if let Some(depth) = depth.and_then(|d| u32::try_from(d).ok()) {
                 let changed = {
@@ -15711,6 +15804,7 @@ async fn start_judge_task(
         updated_ms: now,
         config,
         commands: shared.known_commands(&spec.id),
+        subagent_types: Vec::new(),
         usage: None,
         queue: Vec::new(),
         steering: Vec::new(),
@@ -16179,6 +16273,9 @@ fn listed_session(provider: &str, root: Option<&Path>, session: &Value) -> Optio
         .unwrap_or(0.0);
     let created_ms =
         session.get("timeCreated").and_then(Value::as_str).and_then(|t| automation::parse_iso_timestamp_ms(t).ok());
+    // Agents that name the parent (the day the protocol carries it) need no database.
+    let parent_session_id =
+        session.get("parentSessionId").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned);
     Some(ExternalSession {
         provider: provider.to_owned(),
         session_id: session_id.to_owned(),
@@ -16188,6 +16285,7 @@ fn listed_session(provider: &str, root: Option<&Path>, session: &Value) -> Optio
         created_ms,
         in_use: false,
         forkable: false,
+        parent_session_id,
         worktree: None,
     })
 }

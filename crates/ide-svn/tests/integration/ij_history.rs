@@ -491,3 +491,67 @@ fn escaped(name: &str) -> String {
         })
         .collect()
 }
+
+/// A filtered log reads a limited number of revisions. Dates and a revision number are still
+/// found below that limit, where a long history has most of its revisions.
+#[cfg(unix)]
+#[test]
+fn a_date_or_revision_number_older_than_the_revisions_read() {
+    use ide_svn::{Settings, SvnContext};
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+    let Some(repo) = repo() else { return };
+    let checkout = repo.checkout("wc");
+    let file = write(&checkout, "a.txt", "0\n");
+    repo.svn(checkout.root(), &["add", "-q", "a.txt"]);
+    for i in 2..=12 {
+        std::fs::write(&file, "x".repeat(i)).unwrap();
+        repo.svn(checkout.root(), &["commit", "-q", "-m", "change"]);
+    }
+    let young = write(&checkout, "young.txt", "y\n");
+    repo.svn(checkout.root(), &["add", "-q", "young.txt"]);
+    repo.svn(checkout.root(), &["commit", "-q", "-m", "change"]);
+    // Revision n is from the n-th of January 2024.
+    let date = repo.base.join("date");
+    for revision in 0..=13 {
+        std::fs::write(&date, format!("2024-01-{:02}T12:00:00.000000Z", revision.max(1))).unwrap();
+        let status = Command::new("svnadmin")
+            .args(["setrevprop", "-r", &revision.to_string()])
+            .arg(repo.base.join("repo"))
+            .arg("svn:date")
+            .arg(&date)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    // An svn that reads 5 revisions where 5000 are asked for.
+    let (svn, script) = (which("svn").unwrap(), repo.base.join("short-svn"));
+    let text = format!(
+        "#!/bin/sh\nfor a; do shift; [ \"$a\" = 5000 ] && a=5; set -- \"$@\" \"$a\"; done\nexec '{}' \"$@\"\n",
+        svn.display()
+    );
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let settings =
+        Settings { executable: Some(script), config_dir: Some(config_dir().to_path_buf()), ..Settings::default() };
+    let wc = WorkingCopy::discover(checkout.root(), Arc::new(SvnContext::new(settings))).unwrap().expect("a copy");
+
+    // Midnight at the start of that day of January 2024.
+    let day = |n: u32| Some(1_704_067_200_000.0 + f64::from(n - 1) * 86_400_000.0);
+    let text = |text: &str| Some(text.to_owned());
+    assert_eq!(log(&wc, LogQuery { text: text("change"), ..Default::default() }), ["13", "12", "11", "10", "9"]);
+    for path in [None, Some(file.into())] {
+        let query = LogQuery { path, ..Default::default() };
+        let dates = LogQuery { since_ms: day(3), until_ms: day(6), ..query.clone() };
+        assert_eq!(log(&wc, dates.clone()), ["5", "4", "3"]);
+        assert_eq!(log(&wc, LogQuery { text: text("r4"), ..dates }), ["4"]);
+        assert_eq!(log(&wc, LogQuery { until_ms: day(4), ..query.clone() })[..2], ["3", "2"]);
+        assert_eq!(log(&wc, LogQuery { text: text("3"), ..query.clone() }), ["3"]);
+        assert_eq!(log(&wc, LogQuery { text: text("r3"), since_ms: day(4), ..query }), [""; 0]);
+    }
+    // The file came later than what is asked for.
+    let query = LogQuery { path: Some(young.into()), ..Default::default() };
+    assert_eq!(log(&wc, LogQuery { until_ms: day(6), ..query.clone() }), [""; 0]);
+    assert_eq!(log(&wc, LogQuery { text: text("3"), ..query }), [""; 0]);
+}

@@ -56,6 +56,7 @@ const LISTS_PREFIX = "openidea.bookmarkLists.v1:";
 export const BOOKMARK_PREVIEW_KEY = "openidea.bookmarks.previewEnabled.v1";
 export const BOOKMARK_AUTOSCROLL_KEY = "openidea.bookmarks.autoscrollToSource.v1";
 export const BOOKMARK_GROUP_LINES_KEY = "openidea.bookmarks.groupLineBookmarks.v1";
+export const BOOKMARK_ASK_BEFORE_DELETE_KEY = "openidea.bookmarks.askBeforeDelete.v1";
 export const DEFAULT_LIST_ID = "default";
 
 // --- pure helpers -----------------------------------------------------------
@@ -439,18 +440,27 @@ export const useBookmarkTreeState = create<{
   autoscroll: boolean;
   /** Line bookmarks are under their file (IDEA: on); off, they are directly in the list. */
   groupLines: boolean;
+  /** Deleting a list or several bookmarks at once is confirmed first (IDEA: on). */
+  askBeforeDelete: boolean;
 }>(() => ({
   selected: new Set(),
   expanded: new Set(),
   showPreview: loadJson(BOOKMARK_PREVIEW_KEY, false),
   autoscroll: loadJson(BOOKMARK_AUTOSCROLL_KEY, false),
   groupLines: loadJson(BOOKMARK_GROUP_LINES_KEY, true),
+  askBeforeDelete: loadJson(BOOKMARK_ASK_BEFORE_DELETE_KEY, true),
 }));
+
+export function setAskBeforeDelete(askBeforeDelete: boolean) {
+  useBookmarkTreeState.setState({ askBeforeDelete });
+  saveJson(BOOKMARK_ASK_BEFORE_DELETE_KEY, askBeforeDelete);
+}
 
 /** The Bookmarks tool window's ⋮ menu entries. */
 export function useBookmarksHeaderMenu(): MenuItem[] {
   const autoscroll = useBookmarkTreeState((s) => s.autoscroll);
   const groupLines = useBookmarkTreeState((s) => s.groupLines);
+  const askBeforeDelete = useBookmarkTreeState((s) => s.askBeforeDelete);
   return [
     {
       id: "autoscroll",
@@ -477,6 +487,12 @@ export function useBookmarksHeaderMenu(): MenuItem[] {
         useBookmarkTreeState.setState({ groupLines: enabled, expanded: new Set([...expanded, ...files]) });
         saveJson(BOOKMARK_GROUP_LINES_KEY, enabled);
       },
+    },
+    {
+      id: "askBeforeDelete",
+      label: "Ask Before Deleting Multiple Bookmarks",
+      checked: askBeforeDelete,
+      run: () => setAskBeforeDelete(!useBookmarkTreeState.getState().askBeforeDelete),
     },
   ];
 }

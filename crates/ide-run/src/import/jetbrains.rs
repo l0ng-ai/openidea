@@ -4,9 +4,9 @@
 //! than one place is taken from the first, in that order.
 //!
 //! Python, Django server, Django tests, pytest, npm, Jest, Vitest, Node.js, Shell Script,
-//! Application, JAR Application, Spring Boot, Maven, Go Application / Go Test, Flutter, Docker
-//! (Dockerfile, Docker Image, Docker Compose) and compound configurations become the matching
-//! kinds; other types are skipped with their type.
+//! Application, JAR Application, Spring Boot, Maven, Gradle, Go Application / Go Test, Flutter,
+//! Docker (Dockerfile, Docker Image, Docker Compose) and compound configurations become the
+//! matching kinds; other types are skipped with their type.
 //! Of the Before launch steps, builds, other configurations, Maven goals, Gradle tasks and npm
 //! scripts are converted; the others are reported as left out.
 //! `$PROJECT_DIR$` (and `$MODULE_DIR$`, `$MODULE_WORKING_DIR$`, `$ModuleFileDir$`, `$ContentRoot$`,
@@ -278,6 +278,7 @@ const APPLICATION: &str = "Application";
 const JAR_APPLICATION: &str = "JarApplication";
 const SPRING_BOOT: &str = "SpringBootApplicationConfigurationType";
 const MAVEN: &str = "MavenRunConfiguration";
+const GRADLE: &str = "GradleRunConfiguration";
 const GO_APPLICATION: &str = "GoApplicationRunConfiguration";
 const GO_TEST: &str = "GoTestRunConfiguration";
 const FLUTTER: &str = "FlutterRunConfigurationType";
@@ -480,6 +481,7 @@ impl Cx<'_> {
             JAR_APPLICATION => self.jar_app(name, c, &mut ignored)?,
             SPRING_BOOT => self.java_app(name, c, true, &mut ignored)?,
             MAVEN => self.maven(name, c, &mut ignored)?,
+            GRADLE => self.gradle(name, c, &mut ignored)?,
             GO_APPLICATION => self.go_config(name, c, false, &mut ignored)?,
             GO_TEST => self.go_config(name, c, true, &mut ignored)?,
             FLUTTER => self.flutter(name, c)?,
@@ -591,11 +593,7 @@ impl Cx<'_> {
                 }
                 let dir = path("externalProjectPath")?;
                 // A subproject's tasks run in the folder of its build, which paths are relative to.
-                let build = dir
-                    .ancestors()
-                    .take_while(|d| d.starts_with(self.root))
-                    .find(|d| ["settings.gradle", "settings.gradle.kts"].iter().any(|file| d.join(file).is_file()));
-                let build = build.unwrap_or(&dir);
+                let build = self.gradle_build(&dir);
                 let mut line = words("tasks", Quotes::Single, build).filter(|tasks| !tasks.is_empty())?;
                 line.extend(words("scriptParameters", Quotes::Single, build)?);
                 build_tool("gradle", line, &dir)
@@ -1770,6 +1768,113 @@ impl Cx<'_> {
         rc.cwd = cwd.map(Into::into);
         rc.env.extend(env);
         Ok(rc)
+    }
+
+    // ------------------------------------------------------------- Gradle
+
+    /// Tasks with their options (`:app:test --tests "shop.CartTest"`), then the arguments. They run
+    /// in the folder of the build, where the wrapper is; a subproject is its `--project-dir`.
+    fn gradle(&self, name: &str, c: &El, ignored: &mut Vec<String>) -> Res<RunConfig> {
+        let settings = c.child("ExternalSystemSettings").ok_or(SkipReason::Invalid)?;
+        // The linked project may be its build script.
+        let project = settings.option("externalProjectPath").map(|path| match path.rsplit_once('/') {
+            Some((dir, file)) if file.ends_with(".gradle") || file.ends_with(".gradle.kts") => {
+                if !matches!(file, "build.gradle" | "build.gradle.kts") {
+                    ignored.push(format!("build script {file}"));
+                }
+                dir
+            }
+            _ => path,
+        });
+        let (dir, _) = self.cwd(project)?;
+        let wrapper = |dir: &Path| {
+            let command = crate::detect::wrapper(dir, "gradlew", "gradlew.bat", "gradle");
+            (command != "gradle").then_some(command)
+        };
+        let build = if wrapper(&dir).is_some() { &dir } else { self.gradle_build(&dir) };
+
+        let tasks = settings.option_el("taskNames").and_then(|o| o.child("list"));
+        let tasks = tasks.into_iter().flat_map(|l| l.children_named("option")).filter_map(|o| o.attr("value"));
+        // Each value is one word, with the quotes it was typed in; one without them may have spaces.
+        let unquote = |word: &str| {
+            let inner = strip_quotes(word);
+            let parsed = if inner == word { Vec::new() } else { parse_params(word, Quotes::Single) };
+            <[String; 1]>::try_from(parsed).map_or_else(|_| inner.to_owned(), |[word]| word)
+        };
+        let mut words: Vec<String> = tasks
+            .map(|task| match task.split_once('=') {
+                Some((option, value)) if option.starts_with('-') => format!("{option}={}", unquote(value)),
+                _ => unquote(task),
+            })
+            .filter(|task| !task.is_empty())
+            .collect();
+        words.extend(parse_params(settings.option("scriptParameters").unwrap_or_default(), Quotes::Single));
+        if words.is_empty() {
+            return Err(SkipReason::NothingToRun);
+        }
+        let mut args = self.gradle_args(&words, &dir)?;
+        if build != dir
+            && let Some(subproject) = relative_to(&dir, build)
+        {
+            args.insert(0, format!("--project-dir={subproject}"));
+        }
+        // They are for the Gradle daemon, not for the JVMs its tasks start as the form's are.
+        if settings.option("vmOptions").is_some_and(|o| !o.trim().is_empty()) {
+            ignored.push("VM options".into());
+        }
+
+        // A build without a wrapper uses the one of the project around it, as the Gradle tool window does.
+        let around = build.ancestors().skip(1).take_while(|d| d.starts_with(self.root));
+        let command = wrapper(build).or_else(|| {
+            let found = around.into_iter().find_map(|d| Some(d.join(wrapper(d)?)))?;
+            Some(path_from(self.root, found.to_string_lossy().into_owned(), build))
+        });
+        let mut rc = config(name, "gradle", command.unwrap_or_else(|| "gradle".into()), args, None);
+        // As the detected one, which test files run with. The others only become test runs at launch.
+        rc.is_test = rc.args == ["test"];
+        let (_, cwd) = working_dir(self.root, &build.to_string_lossy());
+        rc.env.extend(self.option_map(settings, "env")?);
+        if cwd.as_ref().is_some_and(|dir| dir.is_absolute()) || rc.env.values().any(|value| self.names_project(value)) {
+            self.machine_values.set(true);
+        }
+        rc.cwd = cwd.map(Into::into);
+        rc.extras.include_system_env = settings.option("passParentEnvs") != Some("false");
+        Ok(rc)
+    }
+
+    /// `words` with their variables replaced, for the project in `dir`.
+    fn gradle_args(&self, words: &[String], dir: &Path) -> Res<Vec<String>> {
+        // Gradle reads these paths from the project directory; a task may read its own from elsewhere.
+        const PATHS: [&str; 5] = ["-I", "--init-script", "--include-build", "--project-cache-dir", "-c"];
+        let mut args: Vec<String> = Vec::new();
+        for word in words {
+            let option = args.last().map_or("", String::as_str);
+            // `$Middle$` in `--tests "Outer$Middle$Inner"` is a nested class.
+            let test = option == "--tests" || word.starts_with("--tests=");
+            let mut value = self.expand_with(word, if test { Unknown::Keep } else { Unknown::Skip })?;
+            if PATHS.contains(&option) {
+                value = path_from(self.root, file_url_path(&value), dir);
+            }
+            if self.names_project(&value) {
+                self.machine_values.set(true);
+            }
+            args.push(value);
+        }
+        Ok(args)
+    }
+
+    /// Whether `value` has the opened folder's path, which only this machine has.
+    fn names_project(&self, value: &str) -> bool {
+        value.contains(&*self.root.to_string_lossy())
+    }
+
+    /// The folder of the Gradle build `dir` belongs to: the closest one with a settings file, or
+    /// `dir` itself.
+    fn gradle_build<'d>(&self, dir: &'d Path) -> &'d Path {
+        dir.ancestors()
+            .take_while(|d| d.starts_with(self.root))
+            .find(|d| ["settings.gradle", "settings.gradle.kts"].iter().any(|file| d.join(file).is_file()))
+            .unwrap_or(dir)
     }
 
     /// The values of `<option name="KEY"><list>` (or `<set>`)`<option value="…"/>…`.

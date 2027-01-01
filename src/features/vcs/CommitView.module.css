@@ -12,8 +12,13 @@
   flex: 1;
   min-height: 0;
 }
+.commitPane {
+  position: relative;
+}
 .commitSplit {
-  flex: 1;
+  /* The outer pane sets the size. In flow, WebKit lays out both halves repeatedly on each resize. */
+  position: absolute;
+  inset: 0;
   /* Let the enclosing panel scroll when the two minimum heights and the divider don't fit. */
   min-height: calc(120px + 1px + 120px);
 }

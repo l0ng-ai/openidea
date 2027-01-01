@@ -343,6 +343,10 @@ html[data-os="windows"] {
   --git-master-without-remote: var(--fg-muted);
   --git-tracking-branch: var(--fg-muted);
 
+  /* data grids (Color Scheme › Database): NULL cells and alternate rows */
+  --syn-db-null: var(--fg-muted);
+  --bg-grid-row-stripe: var(--bg-current-line);
+
   /* terminal / console ANSI palette */
   --ansi-black: #000000;
   --ansi-red: #f0524f;

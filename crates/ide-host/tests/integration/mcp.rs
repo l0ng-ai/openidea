@@ -2854,6 +2854,66 @@ async fn http_run_request_rejected_does_not_apply_pre_globals() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn http_run_request_asks_before_getting_an_access_token() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let environment = json!({ "dev": { "Security": { "Auth": { "api": {
+        "Type": "OAuth2",
+        "Grant Type": "Client Credentials",
+        "Token URL": format!("http://{addr}/token?key=1"),
+        "Client ID": "id",
+        "Client Secret": "secret",
+    } } } } });
+    std::fs::write(h.root.join("http-client.env.json"), environment.to_string()).unwrap();
+    let request = format!("GET http://{addr}/x\nAuthorization: Bearer {{{{$auth.token('api')}}}}\n");
+    std::fs::write(h.root.join("api.http"), request).unwrap();
+    let args = || json!({"path": "api.http", "index": 0, "env": "dev"});
+    let answer = async |expected: &str, allow: bool| {
+        let id = h.request().await;
+        let shown = h.shown("main");
+        assert!(
+            matches!(&shown[0].1, McpUiRequest::Confirm { detail: Some(detail), .. } if detail.starts_with(expected)),
+            "{shown:?}"
+        );
+        h.events.lock().unwrap().clear();
+        h.host.mcp_requests.answer("main", id, allow, None).unwrap();
+    };
+    let token = format!("api from http://{addr}/token\n");
+
+    h.events.lock().unwrap().clear();
+    let (error, ()) = tokio::join!(h.error("http_run_request", args()), answer(&token, false));
+    assert!(error.contains("denied by the user"), "{error}");
+    let connected = tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept()).await;
+    assert!(connected.is_err(), "a token was asked for without approval");
+
+    let serve = async {
+        let mut seen = Vec::new();
+        for body in ["{\"access_token\":\"t1\"}", "ok"] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let count = socket.read(&mut buf).await.unwrap();
+            seen.push(String::from_utf8_lossy(&buf[..count]).to_ascii_lowercase());
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            socket.write_all(format!("{head}{body}").as_bytes()).await.unwrap();
+        }
+        seen
+    };
+    let approve = async {
+        answer(&token, true).await;
+        answer(&format!("GET http://{addr}/x\n"), true).await;
+    };
+    let (result, seen, ()) = tokio::join!(h.json("http_run_request", args()), serve, approve);
+    assert_eq!(result["body"], "ok", "{result}");
+    assert!(!result.to_string().contains("t1"), "{result}");
+    assert!(seen[1].contains("authorization: bearer t1"), "{seen:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn call_hierarchy_is_listed_for_untrusted_projects() {
     let h = Harness::new();
     let tools = Registry::new(h.host.clone()).tools(&h.root).unwrap();

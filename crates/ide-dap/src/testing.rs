@@ -28,6 +28,9 @@ pub(super) struct Script {
     pub(super) ignore_configuration_done: bool,
     pub(super) source_path: Option<String>,
     pub(super) library_frame: Option<Value>,
+    pub(super) library_callers: Vec<Value>,
+    /// Take this long to answer `source`.
+    pub(super) source_delay: Duration,
     /// Fail each `stackTrace` request whose frames include this one (java-debug, one frame's source lookup throwing).
     pub(super) failing_frame: Option<u64>,
     /// Report this process id in the adapter's `process` event (the program being debugged).
@@ -149,6 +152,8 @@ impl Default for Script {
             ignore_configuration_done: false,
             source_path: None,
             library_frame: None,
+            library_callers: Vec::new(),
+            source_delay: Duration::ZERO,
             failing_frame: None,
             debuggee_pid: None,
             java_process_id: false,
@@ -565,12 +570,15 @@ pub(super) async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'sta
                     ok!(msg, json!({"threads": [{"id": 1, "name": "MainThread"}]}));
                 }
             }
-            "source" => ok!(msg, json!({"content": "package demo; public class OrderBook {}"})),
+            "source" => {
+                tokio::time::sleep(script.source_delay).await;
+                ok!(msg, json!({"content": "package demo; public class OrderBook {}"}));
+            }
             "stackTrace" if let Some(frame) = &script.library_frame => {
-                ok!(
-                    msg,
-                    json!({"stackFrames": [frame, {"id": 11, "name": "App.main", "line": 6, "source": {"path": "/p/App.java"}}]})
-                );
+                let mut frames = vec![frame.clone()];
+                frames.extend_from_slice(&script.library_callers);
+                frames.push(json!({"id": 11, "name": "App.main", "line": 6, "source": {"path": "/p/App.java"}}));
+                ok!(msg, json!({"stackFrames": frames}));
             }
             "stackTrace" if let Some(bad) = script.failing_frame => {
                 let start = msg["arguments"]["startFrame"].as_u64().unwrap();

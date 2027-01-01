@@ -1587,6 +1587,7 @@ then run `openidea-plugin check`.
 | `host::publish_diagnostics(path, items)`                                                                       | `diagnostics.publish`                        | Replaces this plugin's problems for the file (editor squiggles and the Problems view); an empty list clears them.                                                                                                                                                                                                                                                                                                                           |
 | `host::fetch(request)` → `{status, headers, body}`                                                             | `net.fetch`                                  | See _Network_.                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `host::start_fetch(request, timer)` → `PendingResponse`                                                        | `net.start`                                  | API 1.26: `id()`, `poll()`, `cancel()`; the plugin keeps serving calls while the request is in flight. See _Network_.                                                                                                                                                                                                                                                                                                                       |
+| `host::fetch_with_options(request, options)`                                                                   | `net.fetch-with-options`                     | API 1.28: `HttpOptions::follow_redirects(false)` returns a `3xx` instead of following it; also `fetch_stream_with_options` and `start_fetch_with_options`. See _Network_.                                                                                                                                                                                                                                                                   |
 | `host::program_state(program, project)` → `ProgramState`                                                       | `process.program-state`                      | API 1.26. Check the effective `process:` approval without starting anything or prompting.                                                                                                                                                                                                                                                                                                                                                   |
 | `host::approve_program(program)` → `ProgramState`                                                              | `process.approve-program`                    | API 1.26. Ask the user to approve a newly installed executable for an already granted permission.                                                                                                                                                                                                                                                                                                                                           |
 | `Project::run_process(program, args, stdin)` → `{code, stdout, stderr}`                                        | `process.run`                                | Only the pinned program of a `process:` grant; runs in the project root of a trusted project; up to 16 MiB of stdout (fails if exceeded); killed when the call is cancelled or times out.                                                                                                                                                                                                                                                   |
@@ -2786,6 +2787,37 @@ string argument:
   opened via `host::open_url` go directly to the browser without invoking
   handlers.
 
+#### Open a link from another application
+
+An external tool can offer **Open in OpenIDEA** alongside a web link. Send a
+GET to the desktop built-in server on its configured loopback port (default
+`63342`), with one percent-encoded HTTPS URL and no credentials. For example
+
+```text
+http://127.0.0.1:63342/api/open-url?url=https%3A%2F%2Fcodeup.aliyun.com%2Fexample%2Fteam%2Fdemo%2Fchange%2F42
+```
+
+OpenIDEA asks for confirmation on every request that matches a handler,
+even for a link opened before. The dialog shows the full destination and
+lets the user choose a trusted local project and handler. **Cancel** has
+focus by default.
+
+To disable the endpoint for all projects, turn off **Allow external
+applications to open links** in **Settings → Build, Execution, Deployment
+→ Debugger → Built-in Server** and apply the change. This cancels pending
+prompts and returns HTTP 403 for subsequent valid requests. File links,
+previews and links clicked inside the IDE are unaffected.
+
+The same `urlHandlers` declaration,
+`when` condition and `url.handle:<host>` grant apply. Only the selected
+handler receives the full URL. It should return `unhandled` if the resource
+doesn't belong to that project.
+
+The server returns 200 when handled, 403 on cancellation, 404 if no handler
+accepts the link, 409 while another request is pending and 504 on timeout.
+It never redirects the browser. HEAD and recognized prefetch requests
+return 204 without prompting.
+
 ### Providers
 
 Declare what the plugin provides in the editor; only plugins whose
@@ -3413,7 +3445,9 @@ path = "snippets/sql.json"
 `prefix` and `body` each accept a string or an array of strings (body lines
 join with newlines). Numbered `$1`, `${1:default}` and final `$0` placeholders
 use the existing linked live-template fields, in numeric tab order; `\$`
-escapes a literal dollar. They appear in completion, Tab expansion and
+escapes a literal dollar. VS Code's file, clipboard and date variables
+(`$TM_FILENAME_BASE`, `$CLIPBOARD`, `$CURRENT_YEAR`…) are filled in; other names
+and transforms stay as written. They appear in completion, Tab expansion and
 Settings › Editor › Live Templates, grouped by the plugin name and read-only.
 Disabling or removing the plugin removes them. Plugin locales translate
 `description`; prefixes and bodies remain code. Installation and
@@ -3464,6 +3498,18 @@ polled. Dropping the `PendingResponse` cancels the request, and so does stopping
 the plugin; keep it in the plugin's state until it is polled. In tests,
 `MockHost::finish_fetches()` finishes the started requests and returns the
 timer events to deliver.
+
+Redirects can be turned off for one request (API 1.28), so that its credentials and
+data stay within the endpoint it names:
+`host::fetch_with_options(request, &HttpOptions::default().follow_redirects(false))`,
+and likewise `host::fetch_stream_with_options` and `host::start_fetch_with_options`
+(`net.fetch-with-options`, `net.fetch-stream-with-options`, `net.start-with-options`).
+The first response is then the outcome: a `3xx` arrives with its status, headers and
+body, and its `location` is not contacted, even on the same origin. Secrets echoed in
+it are replaced by their placeholders as in any response. The functions without
+options follow redirects as before. In tests, `MockHost::request_options()` returns
+the options of each request. The sample is
+`crates/ide-plugin/tests/fixtures/net-redirects`.
 
 A plugin with `net:ask` (API 1.5) may reach an HTTPS (or loopback) host that is
 not in the manifest: the first request asks the user, naming the plugin and the
@@ -4253,6 +4299,10 @@ title = "Game Hall"
 web = "web/index.html"
 frames = ["https://play.example.com"]
 ```
+
+For local servers with dynamic ports, use `http://localhost:*` or
+`http://127.0.0.1:*` with the corresponding `net:localhost` or `net:127.0.0.1`
+capability. Wildcard ports are not supported for other origins.
 
 The HTML files under that page's directory are served with `frame-src` set to
 the declared origins whose capability the user granted (`frame-src 'none'`

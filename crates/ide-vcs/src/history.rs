@@ -1785,7 +1785,7 @@ pub(crate) fn commit_file_change(r: &Repo, rev: &str, path: &str) -> IdeResult<O
     };
     let is_link = new.or(old).is_some_and(|(mode, _)| mode.is_link());
     let link = if is_link { link_tree.and_then(|t| link_target(&repo, t, path)) } else { None };
-    Ok(Some(ChangedFile { path: path.to_string(), kind, old_path, link }))
+    Ok(Some(ChangedFile { path: path.to_string(), kind, old_path, link, version: None }))
 }
 
 /// The path the added file `path` was renamed from in the commit: the rename search of
@@ -1843,12 +1843,19 @@ fn first_parent_changes(repo: &gix::Repository, rev: &str) -> IdeResult<CommitCh
     let mut opts = gix::diff::Options::default();
     opts.track_path().track_rewrites(Some(gix::diff::Rewrites::default()));
     let changes = repo.diff_tree_to_tree(old_tree.as_ref(), Some(&new_tree), Some(opts)).map_err(gx)?;
+    let version = |mode: gix::object::tree::EntryMode, id: ObjectId| Some(format!("{:06o}:{id}", mode.value()));
     let mut out = Vec::new();
     for change in changes {
         use gix::object::tree::diff::ChangeDetached as C;
         let (mut file, link) = match change {
-            C::Addition { location, entry_mode, .. } if !entry_mode.is_tree() => (
-                ChangedFile { path: to_string(location.as_ref()), kind: ChangeKind::Added, old_path: None, link: None },
+            C::Addition { location, entry_mode, id, .. } if !entry_mode.is_tree() => (
+                ChangedFile {
+                    path: to_string(location.as_ref()),
+                    kind: ChangeKind::Added,
+                    old_path: None,
+                    link: None,
+                    version: version(entry_mode, id),
+                },
                 entry_mode.is_link(),
             ),
             C::Deletion { location, entry_mode, .. } if !entry_mode.is_tree() => (
@@ -1857,24 +1864,27 @@ fn first_parent_changes(repo: &gix::Repository, rev: &str) -> IdeResult<CommitCh
                     kind: ChangeKind::Deleted,
                     old_path: None,
                     link: None,
+                    version: None,
                 },
                 entry_mode.is_link(),
             ),
-            C::Modification { location, entry_mode, .. } if !entry_mode.is_tree() => (
+            C::Modification { location, entry_mode, id, .. } if !entry_mode.is_tree() => (
                 ChangedFile {
                     path: to_string(location.as_ref()),
                     kind: ChangeKind::Modified,
                     old_path: None,
                     link: None,
+                    version: version(entry_mode, id),
                 },
                 entry_mode.is_link(),
             ),
-            C::Rewrite { source_location, location, entry_mode, copy, .. } if !entry_mode.is_tree() => (
+            C::Rewrite { source_location, location, entry_mode, id, copy, .. } if !entry_mode.is_tree() => (
                 ChangedFile {
                     path: to_string(location.as_ref()),
                     kind: if copy { ChangeKind::Added } else { ChangeKind::Renamed },
                     old_path: Some(to_string(source_location.as_ref())),
                     link: None,
+                    version: version(entry_mode, id),
                 },
                 entry_mode.is_link(),
             ),

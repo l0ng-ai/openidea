@@ -138,6 +138,52 @@ OpenIDEA 会从请求文件所在目录开始，逐级向上查找到项目根�
 
 当祖先目录链上有多个包含环境文件的目录时，编辑器工具栏的 **运行环境：** 旁会显示 **环境文件** 选择器，按相对路径列出各个来源，便于先选择文件再选择其中的环境名。文件来源和环境选择都会按请求文件记住，并统一应用于运行、运行全部、复制为 cURL 和变量跳转。修改环境文件后点击 **重新加载环境**。
 
+### OAuth 2.0
+
+在环境的 `Security` › `Auth` 下描述如何获取访问令牌，并在需要令牌的地方写 `{{$auth.token("<名称>")}}`。为 JetBrains HTTP Client 编写的配置，只要授权类型受支持，就可以直接使用。
+
+```json http-client.env.json
+{
+  "dev": {
+    "Security": {
+      "Auth": {
+        "my-api": {
+          "Type": "OAuth2",
+          "Grant Type": "Client Credentials",
+          "Token URL": "https://auth.example.com/oauth/token",
+          "Client ID": "my-client",
+          "Client Secret": "{{clientSecret}}",
+          "Scope": "read write"
+        }
+      }
+    }
+  }
+}
+```
+
+```http
+GET https://api.example.com/v1/orders
+Authorization: Bearer {{$auth.token("my-api")}}
+```
+
+OpenIDEA 会在发送请求之前获取令牌，在项目打开期间保存在内存中，过期后重新获取。如果 API 返回 `401`，该令牌会被丢弃：再次运行请求即可使用新令牌。获取令牌的请求使用 IDE 的代理设置和所选环境的证书校验设置，不会记录到响应历史中。
+
+| 字段                        | 值                                                                                                                                        |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `Type`                      | `OAuth2`；或 `Mock`，直接使用 `Token` 的值，不访问服务器                                                                                  |
+| `Grant Type`                | `Client Credentials`                                                                                                                      |
+| `Token URL`                 | 服务器的令牌端点。不会跟随重定向                                                                                                          |
+| `Client ID`                 | 客户端 ID                                                                                                                                 |
+| `Client Secret`             | 客户端密钥                                                                                                                                |
+| `Client Credentials`        | ID 和密钥的发送位置：`basic`（`Authorization` 请求头，默认）、`in body`（请求体）或 `none`（请求体中只有 ID，不发送密钥）                 |
+| `Scope`                     | 可选。用空格分隔的权限范围                                                                                                                |
+| `Custom Request Parameters` | 可选。附加的表单参数，例如 `{ "audience": "orders" }`。值可以是字符串、数组（重复该参数）或 `{ "Value": "…", "Use": "In Token Request" }` |
+| `Custom Request Headers`    | 可选。附加的请求头，写法相同                                                                                                              |
+
+各字段的查找方式与变量相同：先是私有文件中的所选环境，再是公共文件中的所选环境，然后是两个文件中的 `$shared`。因此可以只把 `Client Secret` 写在 `http-client.private.env.json` 中。字段的值可以使用该环境的变量和 `{{$env.NAME}}`。
+
+无法获取令牌时，请求不会发送，错误信息会说明原因。**转换为 cURL 并复制** 使用之前运行时得到的令牌，不会去获取新令牌。
+
 ## 运行请求
 
 | 操作                       | macOS    | Windows/Linux |
@@ -470,7 +516,7 @@ client.global.set("token", response.body.token);
 
 - 用 `<>` 引用之前的响应（会跳过）。
 - 引用另一个请求的响应，例如 `{{login.response.body.token}}`。请在响应处理脚本里通过 `client.global` 传递这个值。
-- `$auth` 和 `Security` 块。
+- `Client Credentials` 以外的 OAuth 2.0 授权类型、`$auth.idToken`，以及在脚本中把 `$auth` 当作 JavaScript 变量使用。
 - 在被导入文件的 `import` 里查找 `run #name`。请直接导入定义这个名字的文件。
 - 在 `.http` 文件中发送 WebSocket 和 GraphQL 请求。GraphQL 在 `.graphql` 文件中有单独的支持。
 - 接收消息流的 gRPC 方法（客户端流和双向流），以及在服务端流进行时实时显示消息。

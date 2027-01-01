@@ -61,6 +61,7 @@ import { tx } from "@/platform/i18n";
 import { DiffFilesPopup } from "./DiffFilesPopup";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
+import { isClassFile } from "@/platform/classFiles";
 import { hasMachineRoute } from "@/platform/tauriCore";
 import { isRemoteWindow } from "@/platform/remote";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
@@ -122,6 +123,7 @@ import {
   chainPosition,
   diffTitle,
   detectLineEnding,
+  gitRevisionUri,
   hasGitlink,
   liveSideText,
   lineEndingBadge,
@@ -382,15 +384,15 @@ function revisionUri(side: DiffSide, path: string): string | null {
   if (side.type !== "rev" || isIndex(side)) return null;
   const target = side.path ?? path;
   const repo = repoOf(target);
-  if (!repo) return null;
-  const bytes = new TextEncoder().encode(JSON.stringify({ repo, revision: side.rev, path: target }));
-  const encoded = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  return `git-revision:${encoded}/${encodeURIComponent(target.split("/").at(-1)!)}`;
+  return repo ? gitRevisionUri(repo, side.rev, target) : null;
 }
 
 /** Joins the open document of a side: a file's for the working file / Compare Files, a revision's own for a revision. */
 async function attachSide(side: DiffSide, path: string): Promise<DocumentAttachment | null> {
-  const file = sideFile(side, path) ?? revisionUri(side, path);
+  const working = sideFile(side, path);
+  // A class file on disk has no text document of its own: its side is read as decompiled Java.
+  if (working && isClassFile(working)) return null;
+  const file = working ?? revisionUri(side, path);
   if (!file) return null;
   try {
     return await attachDocument(file);
@@ -671,7 +673,9 @@ function TwoPaneDiff({
   const sidesKey = JSON.stringify([path, leftKey, rightKey]);
   const indexSide = gitlink || metadataLoading ? null : isIndex(left) ? "a" : isIndex(right) ? "b" : null;
   const indexRev = indexSide === "a" ? left : right;
-  const indexPath = isIndex(indexRev) ? (indexRev.path ?? path) : null;
+  const stagedPath = isIndex(indexRev) ? (indexRev.path ?? path) : null;
+  // Decompiled Java is never written back, neither to the index nor as a part of a commit.
+  const indexPath = stagedPath && isClassFile(stagedPath) ? null : stagedPath;
   const transient = !!data.embedded || auxiliaryWindow()?.kind === "diff";
   const documentId = useId();
   const indexDoc = useStagedDiffDocument(
@@ -730,9 +734,11 @@ function TwoPaneDiff({
   const viewMode: DiffMode = single ? "unified" : opts.mode;
   /** Side-by-side panes padded to line up; a fitted block always is (its host scrolls, not the panes). */
   const aligned = fit || opts.alignChanges;
+  // Decompiled classes are shown as Java, not under their `.class` extension.
+  const languagePath = isClassFile(path) ? path.replace(/\.class$/i, ".java") : path;
   const [lang, setLang] = useState<Extension | null>(() => {
     if (gitlink) return NO_LANGUAGE;
-    const cached = cachedLanguageFor(path);
+    const cached = cachedLanguageFor(languagePath);
     return cached === undefined ? null : (cached ?? NO_LANGUAGE);
   });
   const [chunkInfo, setChunkInfo] = useState({ count: 0, current: -1, moves: 0, whitespaceOnly: false });
@@ -840,7 +846,8 @@ function TwoPaneDiff({
     }
     const ticket = ++reloadTicket.current;
     try {
-      const paths = [sideFile(left, path), sideFile(right, path)].filter((p): p is string => !!p);
+      // A class file is compared as decompiled Java, so its bytes on disk don't make the diff binary.
+      const paths = [sideFile(left, path), sideFile(right, path)].filter((p): p is string => !!p && !isClassFile(p));
       let dir = false;
       const [a, b, modeA, modeB, probes] = await Promise.all([
         attached.a ? null : loadSide(path, left),
@@ -918,7 +925,7 @@ function TwoPaneDiff({
       return;
     }
     let alive = true;
-    void languageFor(path, firstLine).then((l) => {
+    void languageFor(languagePath, firstLine).then((l) => {
       if (!alive) return;
       const next = l ?? NO_LANGUAGE;
       setLang((prev) => (prev === next ? prev : next));
@@ -926,7 +933,7 @@ function TwoPaneDiff({
     return () => {
       alive = false;
     };
-  }, [path, firstLine, gitlink]);
+  }, [languagePath, firstLine, gitlink]);
 
   const onChunksChangeRef = useRef(onChunksChange);
   onChunksChangeRef.current = onChunksChange;
@@ -1059,6 +1066,7 @@ function TwoPaneDiff({
       return hasIndex(path, s) && !!fs && groupOf(fs) === "changes" && effectiveKind(fs) === "modified";
     }) &&
     !staging &&
+    !isClassFile(path) &&
     left.type === "rev" &&
     left.rev === "HEAD" &&
     !left.path &&
