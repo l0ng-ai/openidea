@@ -325,6 +325,21 @@ What the host does with the ranges:
   its own in-memory sibling document (never written to disk). Formatting and rename stay
   with the host language's server.
 
+To pick the embedded language from a template's target file name (API 1.28), strip the
+template suffix and ask the host instead of keeping a hardcoded extension map:
+
+```rust
+let base = doc.path.strip_suffix(".j2").unwrap_or(&doc.path);
+let Some(language) = openidea_plugin::host::language_for_path(base) else {
+    return vec![];
+};
+```
+
+`host::language_for_path` resolves built-in and enabled plugin languages by file name and
+extension only (including the user's File Types), never reads the file,
+and returns `None` for plain text and unknown paths. It needs no capability and works from
+providers, commands, activation and background/timer calls.
+
 Limits: at most 1,000 non-overlapping ranges and 32 embedded languages per document;
 documents over 2 MiB are skipped; injections are not recursive.
 

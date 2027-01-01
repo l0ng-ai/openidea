@@ -608,6 +608,14 @@ Set `dismissOnOutsideClick = true` on `[[contributes.dialogs]]` (API 1.28) to le
 dialog close when the user clicks outside it in the IDE window without closing when the
 application loses focus (unlike `popup = true`). Cannot be combined with `modeless = true`.
 
+`host::language_for_path(path)` (`editor.language-for-path`, API 1.28) resolves the language id
+the IDE would assign to a path by file name and extension only: `site.yml` → `yaml`,
+`app.service` → `ini`, `Cargo.lock` → `toml`, and plugin-contributed languages are included.
+Names match as they do for the editor. It includes the user's File Types associations, never reads the
+file or touches the filesystem, and returns `None` for plain text and unknown paths. It needs
+no capability and works from providers, commands, activation and background/timer calls. See
+_Embedded languages_ for using it to choose an injection's language.
+
 ### API 1.27
 
 **Editor syntax context (API 1.27, `events`).** Subscribe to `editor-context-changed` to observe the focused file's primary insertion point entering code, a comment, a string, an unknown/unparsed region, or a different document language. The SDK delivers `Event::Other { kind, data }`; JSON example: `{"path":"src/main.rs","context":"comment","language":"rust","documentVersion":4}`. The path is relative to the invoking project, and the revision is the visible editor model's change counter, not a saved-file or server version. Do not compare revisions across document opens. A Markdown fence or other embedded language does not change the document language. No text, key, caret position or selection is included. No permissions for executing programs, changing input sources or observing keyboard input are required.
@@ -1526,6 +1534,7 @@ then run `openidea-plugin check`.
 | `McpProvider::call(tool, arguments, ctx)`                                                                      | export `mcp-provider.call`                   | API 1.4: declared tools under plugin grants and command budget. See _Plugin MCP tools_.                                                                                                                                                                                                                                                                                                                                                     |
 | `host::open_editors()`                                                                                         | `editor.open-editors`                        | API 1.4: invoking window's path/language/dirty/active snapshots; requires `editor.read`. Commands/events of a window only.                                                                                                                                                                                                                                                                                                                  |
 | `host::open_editor(path, selection)`                                                                           | `editor.open`                                | API 1.4: open/select a project file (`project.read`), plugin-dir file, or install-directory file (read-only); same path rules as `views.open-location`. Commands/events of a window only.                                                                                                                                                                                                                                                   |
+| `host::language_for_path(path)`                                                                                | `editor.language-for-path`                   | API 1.28: language id for an arbitrary path by file name and extension only, or `None` for plain text and unknown paths. Includes user file type associations and languages from enabled plugins; never reads the file, touches the filesystem or requires trust. Available from any call, including providers, activation and timers. No capability.                                                                                       |
 | `Project::refresh_line_markers(path)`                                                                          | `editor.refresh-line-markers`                | API 1.24: ask again for line markers in a trusted project, for a project-relative file or all declared languages (`None`). No extra capability.                                                                                                                                                                                                                                                                                             |
 | `Project::refresh_rendered_docs(path)`                                                                         | `editor.refresh-rendered-docs`               | API 1.25: ask again for rendered documentation in a trusted project, for a project-relative file or all open editors of the declared languages (`None`). No extra capability; requires a `rendered-doc` provider declaration.                                                                                                                                                                                                               |
 | `Project::refresh_inlay_hints(path)`                                                                           | `editor.refresh-inlay-hints`                 | API 1.27: ask again for inlay hints in a trusted project, for a project-relative file or all open editors of the declared languages (`None`). No extra capability; requires an `inlay-hints` provider declaration.                                                                                                                                                                                                                          |
@@ -3244,6 +3253,18 @@ The optional `injections` interface has worlds `plugin-injections` /
 host-document UTF-16 coordinates. The editor refreshes them after edits
 (300 ms debounce) and highlights each slice using the embedded language's
 CodeMirror parser and current color scheme, over the host tokens.
+
+To choose an embedded language from a template's target file name (API 1.28), strip the
+template suffix and ask the host with `host::language_for_path`, instead of keeping a
+hardcoded extension map:
+
+```rust
+let base = doc.path.strip_suffix(".j2").unwrap_or(&doc.path);
+let Some(language) = openidea_plugin::host::language_for_path(base) else {
+    return vec![];
+};
+// use `language` for Injection { range, language }
+```
 
 Completion, hover, diagnostics and additional language features use embedded
 languages' **plugin** providers. A virtual document keeps the original path,
