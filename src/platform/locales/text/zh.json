@@ -1,4 +1,5 @@
 {
+  "8000": "8000",
   "Bell volume": "响铃音量",
   "Preview bell": "试听响铃",
   "Output filters": "输出过滤器",
@@ -17315,7 +17316,6 @@
   "html": "html",
   "Show return values": "显示返回值",
   "Show the returned value as a (return) variable in the caller's locals after stepping over or out of a call.": "单步越过或跳出函数调用后，在调用方的局部变量中以 (return) 变量显示返回值。",
-  "8000": "8000",
   "127.0.0.1": "127.0.0.1",
   "Run a Django application with manage.py runserver": "使用 manage.py runserver 运行 Django 应用",
   "Django server": "Django 服务器",
@@ -17541,5 +17541,20 @@
   "Lets web pages and other apps on this computer open files and links in OpenIDEA. It asks for confirmation first.": "允许网页和本机上的其他应用在 OpenIDEA 中打开文件和链接，打开前会先询问你。",
   "an external web page": "外部网页",
   "an app on this computer": "本机上的应用",
-  "Show subagents": "显示子智能体"
+  "Show subagents": "显示子智能体",
+  "Task Switcher": "任务切换器",
+  "Type to filter tasks": "输入以筛选任务",
+  "No tasks yet": "尚无任务",
+  "Open in This Window": "在此窗口中打开",
+  "Another project": "另一个项目",
+  "Open in another window": "在另一个窗口中打开",
+  "Open this task in its project window": "在其项目窗口中打开此任务",
+  "Open Worktree in New Window": "在新窗口中打开工作树",
+  "Could not open the worktree window": "无法打开工作树窗口",
+  "Could not open the project": "无法打开项目",
+  "Could not open the task": "无法打开任务",
+  "The task's project opened, but its conversation is not available yet. Try opening it again.": "任务的项目已打开，但对话尚不可用。请重试。",
+  "Workers": "工作进程",
+  "Agents panel lists tasks from": "智能体面板列出的任务来自",
+  "Panel": "面板"
 }

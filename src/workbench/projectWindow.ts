@@ -36,8 +36,9 @@ export async function requestProjectWindow(
   newWindow: boolean,
   files: readonly string[] = [],
   inTab = false,
+  task: string | null = null,
 ): Promise<OpenOutcome> {
-  return shownOutcome(await call(commands.windowOpenProject(path, newWindow, [...files], inTab)));
+  return shownOutcome(await call(commands.windowOpenProject(path, newWindow, [...files], inTab, task)));
 }
 
 /** The window a modifier key picks for opening a recent project, whatever "Open project in" says. */
