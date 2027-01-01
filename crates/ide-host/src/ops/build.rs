@@ -3017,6 +3017,7 @@ pub(crate) async fn run_menu_build(
                     duration_ms: started.elapsed().as_secs_f64() * 1000.0,
                     messages: Vec::new(),
                     output_dirs: Vec::new(),
+                    engine_changes: None,
                 });
             }
         }
@@ -3358,6 +3359,7 @@ fn run_beside_service(
         duration_ms: 0.0,
         messages: Vec::new(),
         output_dirs: Vec::new(),
+        engine_changes: None,
     };
     let mut done = BesideService { result, left: HashSet::new(), compiled: Default::default(), stopped: None };
     let run = |steps: Vec<compile::BuildStep>, messages: &mut Vec<_>| -> IdeResult<bool> {
@@ -3462,6 +3464,7 @@ fn service_build_result(
         duration_ms: started.elapsed().as_secs_f64() * 1000.0,
         messages: outputs.messages,
         output_dirs: outputs.class_paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
+        engine_changes: None,
     }))
 }
 

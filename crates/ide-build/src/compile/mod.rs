@@ -14,6 +14,7 @@ mod parse;
 mod single;
 mod structure;
 mod tsc_watch;
+mod unreal;
 mod up_to_date;
 
 pub use android::AndroidSources;
@@ -33,6 +34,7 @@ pub use structure::{
     structure_war_plan, structure_web_artifacts,
 };
 pub use tsc_watch::{tsc_watch, tsc_watch_roots};
+pub use unreal::{EngineChanges, unreal_clean_plan};
 pub use up_to_date::{class_files_stamp, forget_menu_builds, menu_up_to_date, record_menu_build};
 
 use crate::process::{self, Stream};
@@ -77,6 +79,7 @@ pub enum BuildSystem {
     #[serde(rename = "dotnet")]
     Dotnet,
     Sbt,
+    Unreal,
     /// A Java project without a build tool, compiled from its Project Structure.
     Javac,
 }
@@ -115,6 +118,8 @@ pub struct BuildStep {
     narrowed: Vec<String>,
     /// The Android modules it builds.
     android: Option<AndroidSources>,
+    /// Stops the build after this step when it would change the Unreal Engine.
+    engine_guard: Option<unreal::EngineGuard>,
 }
 
 impl BuildStep {
@@ -133,6 +138,7 @@ impl BuildStep {
             java_build: None,
             narrowed: Vec::new(),
             android: None,
+            engine_guard: None,
         }
     }
 
@@ -261,6 +267,9 @@ pub struct BuildResult {
     /// Class folders of the modules the IDE's Java build built, which can be apart from the build
     /// tool's; empty for other builds.
     pub output_dirs: Vec<String>,
+    /// The build stopped before changing the Unreal Engine; see [`BuildPlan::allow_engine_changes`].
+    #[specta(optional)]
+    pub engine_changes: Option<EngineChanges>,
 }
 
 // ---------------------------------------------------------------- planning
@@ -281,6 +290,9 @@ fn detect_dir(dir: &Path, model: &BuildModel, root: &Path, auto_discover_maven: 
         Some(BuildSystem::Gradle)
     } else if sbt_project_for_module(root, model, dir).is_some() || has(dir, &["build.sbt"]) {
         Some(BuildSystem::Sbt)
+    } else if ide_workspace::unreal::is_project(dir) {
+        // Before .NET: UnrealBuildTool generates solutions, one of them for the engine's own tools.
+        Some(BuildSystem::Unreal)
     } else if dotnet_target(dir).is_some() {
         Some(BuildSystem::Dotnet)
     } else if has(dir, &["Cargo.toml"]) {
@@ -384,7 +396,7 @@ pub fn plan(
         .or(has_sbt.then_some(BuildSystem::Sbt))
         .ok_or_else(|| {
             IdeError::not_found(
-                "no supported build system (Maven, Gradle, sbt, .NET, Cargo, Go, TypeScript, CMake) found",
+                "no supported build system (Maven, Gradle, sbt, .NET, Unreal Engine, Cargo, Go, TypeScript, CMake) found",
             )
         })?;
     let module = module_dir.as_deref().filter(|d| *d != root);
@@ -425,6 +437,7 @@ pub fn plan(
             BuildSystem::TypeScript => ts_steps(&dir, kind),
             BuildSystem::CMake => cmake_steps(&dir, kind, cmake.as_ref()),
             BuildSystem::Dotnet => dotnet_steps(&dir, kind, file)?,
+            BuildSystem::Unreal => unreal::steps(&dir, kind)?,
             // Never detected from a folder: it comes from the Project Structure (`structure_plan`).
             BuildSystem::Javac => return Err(IdeError::invalid("no build tool to run")),
         }
@@ -1231,6 +1244,11 @@ pub(crate) fn run_sharing_outputs(
     let mut seen: HashSet<(Option<PathBuf>, Option<Range>, String)> = HashSet::new();
     let mut success = true;
     let mut last_error_line = String::new();
+    let mut engine_changes = None;
+    if plan.system == BuildSystem::Unreal && plan.steps.is_empty() {
+        let text = "Nothing to build: the project has no C++ code.\n".into();
+        on_event(BuildEvent::Output { text, stderr: false });
+    }
     for step in &plan.steps {
         let command = step.display();
         let step_command = match step.cwd.strip_prefix(root).ok().filter(|r| !r.as_os_str().is_empty()) {
@@ -1284,14 +1302,20 @@ pub(crate) fn run_sharing_outputs(
                 }
             }
         };
+        let mut guarded = step.engine_guard.as_ref().map(unreal::EngineGuard::read);
         let out = process::run_bounded(&step.program, &step.args, &step.cwd, &step.env, cancel, |stream, line| {
+            if let Some(guarded) = &mut guarded {
+                guarded.feed(line);
+            }
             let parsed = parsers[usize::from(stream == Stream::Stderr && step.android.is_some())].feed(line);
             match parsed.console {
                 Some(text) if text.is_empty() => {}
                 Some(text) => on_event(BuildEvent::Output { text, stderr: stream == Stream::Stderr }),
                 None => {
                     on_event(BuildEvent::Output { text: format!("{line}\n"), stderr: stream == Stream::Stderr });
-                    if let Some((message, fraction)) = progress_of(line) {
+                    let progress =
+                        if step.format == Format::Unreal { unreal::progress_of(line) } else { progress_of(line) };
+                    if let Some((message, fraction)) = progress {
                         on_event(BuildEvent::Progress { message, fraction });
                     }
                 }
@@ -1339,6 +1363,15 @@ pub(crate) fn run_sharing_outputs(
         }
         let code = if out.success { "0" } else { "non-zero" };
         on_event(BuildEvent::Output { text: format!("\nProcess finished with exit code {code}\n"), stderr: false });
+        if let Some(changes) = guarded.and_then(unreal::GuardedOutput::finish) {
+            let text = changes.message();
+            let m = BuildMessage { severity: Severity::Error, text, path: None, range: None, code: None };
+            on_event(BuildEvent::Message { message: m.clone() });
+            messages.push(m);
+            engine_changes = Some(changes);
+            success = false;
+            break;
+        }
         if !out.success {
             success = false;
             if !messages.iter().any(|m| m.severity == Severity::Error) {
@@ -1361,6 +1394,7 @@ pub(crate) fn run_sharing_outputs(
         duration_ms: started.elapsed().as_secs_f64() * 1000.0,
         messages,
         output_dirs: Vec::new(),
+        engine_changes,
     })
 }
 

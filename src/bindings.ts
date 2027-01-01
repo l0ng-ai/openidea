@@ -9070,6 +9070,8 @@ export type BuildResult = {
 	 *  tool's; empty for other builds.
 	 */
 	outputDirs: string[],
+	/**  The build stopped before changing the Unreal Engine; see [`BuildPlan::allow_engine_changes`]. */
+	engineChanges?: EngineChanges | null,
 };
 
 /**  Build, Execution, Deployment › Compiler. */
@@ -9121,7 +9123,7 @@ export type BuildSyncOutcome = { status: "succeeded" } |
 /**  At least one failure, in the order the build tool reported them. */
 { status: "failed"; failures: BuildSyncFailure[] } | { status: "cancelled" };
 
-export type BuildSystem = "maven" | "gradle" | "cargo" | "go" | "typescript" | "cmake" | "dotnet" | "sbt" | 
+export type BuildSystem = "maven" | "gradle" | "cargo" | "go" | "typescript" | "cmake" | "dotnet" | "sbt" | "unreal" | 
 /**  A Java project without a build tool, compiled from its Project Structure. */
 "javac";
 
@@ -13487,6 +13489,17 @@ export type EncodingSettings_Serialize = {
 	 *  relative to the project with `/` separators. The status bar's choice is kept here.
 	 */
 	mappings: { [key in string]: string },
+};
+
+/**  What a build or clean would do to the engine the project builds against. Nothing was done yet. */
+export type EngineChanges = {
+	/**  The engine's files would be deleted, not only rebuilt. */
+	deletes: boolean,
+	/**  Files and folders of the engine; `files` holds the first ones. */
+	count: number,
+	files: string[],
+	/**  The Unreal Editor itself is one of them. */
+	editor: boolean,
 };
 
 export type EntryKind = "file" | "dir" | "symlink";

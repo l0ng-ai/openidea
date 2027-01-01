@@ -273,6 +273,7 @@ fn workspace_maven_build(
         duration_ms: 0.0,
         messages: Vec::new(),
         output_dirs: Vec::new(),
+        engine_changes: None,
     };
     let mut pending: Vec<_> = members.iter().collect();
     while !pending.is_empty() {
@@ -375,6 +376,7 @@ mod tests {
                     duration_ms: 0.0,
                     messages: Vec::new(),
                     output_dirs: Vec::new(),
+                    engine_changes: None,
                 },
                 group,
             ))
