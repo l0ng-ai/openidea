@@ -95,6 +95,7 @@ const USER_ONLY: &[&[&str]] = &[
     &["agents", "reviewEdits"],
     &["agents", "observability"],
     &["agents", "resumeInterrupted"],
+    &["agents", "deleteAgentSessions"],
     &["agents", "confirmTerminateOnClose"],
     &["agents", "idleReleaseMinutes"],
     // Where MCP servers are listed and installed from.
@@ -3402,7 +3403,7 @@ servers = [{ id = "dev", name = "Preview", sshConfig = "ci" }]
 
     #[test]
     fn session_recovery_policies_are_user_settings() {
-        use ide_core::settings::{NetworkRetryWindow, ResumeInterruptedPolicy};
+        use ide_core::settings::{DeleteAgentSessions, NetworkRetryWindow, ResumeInterruptedPolicy};
 
         let tmp = tempfile::tempdir().unwrap();
         let config = tmp.path().join("config");
@@ -3410,17 +3411,19 @@ servers = [{ id = "dev", name = "Preview", sshConfig = "ci" }]
         std::fs::create_dir_all(project.join(".openidea")).unwrap();
         std::fs::write(
             project.join(".openidea/settings.toml"),
-            "[agents]\nresumeInterrupted = \"window\"\nconfirmTerminateOnClose = false\nnetworkRetryWindow = \"4h\"\n",
+            "[agents]\nresumeInterrupted = \"window\"\ndeleteAgentSessions = \"recordAndHistory\"\nconfirmTerminateOnClose = false\nnetworkRetryWindow = \"4h\"\n",
         )
         .unwrap();
         let settings = SettingsStore::load(&config, Some(&project));
         assert_eq!(settings.effective().agents.resume_interrupted, ResumeInterruptedPolicy::Ask);
+        assert_eq!(settings.effective().agents.delete_agent_sessions, DeleteAgentSessions::Ask);
         assert!(settings.effective().agents.confirm_terminate_on_close);
         assert_eq!(settings.effective().agents.network_retry_window, NetworkRetryWindow::Hours4);
 
         // Project scope cannot force auto-resume or disable close warnings.
         assert!(settings.set(SettingsScope::Project, "agents.resumeInterrupted", json!("window")).is_err());
         assert!(settings.set(SettingsScope::Project, "agents.confirmTerminateOnClose", json!(false)).is_err());
+        assert!(settings.set(SettingsScope::Project, "agents.deleteAgentSessions", json!("recordAndHistory")).is_err());
 
         // Global user scope updates USER_ONLY settings; project layer still overrides networkRetryWindow until cleared.
         let s = settings.set(SettingsScope::Global, "agents.resumeInterrupted", json!("restart")).unwrap();

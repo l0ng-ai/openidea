@@ -4,7 +4,7 @@
 
 use crate::{
     AcpImportOutcome, AgentCommandReadOnlyReason, AgentExecutable, AgentExecutables, AgentIcon, AgentProvider,
-    AgentSource, ClaudeAuthStatus, CustomAgentInput, EnvSecrets, GhAuthAccount,
+    AgentSource, ClaudeAuthStatus, CustomAgentInput, EnvSecrets, GhAuthAccount, SessionHistory,
 };
 use ide_core::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
@@ -976,6 +976,23 @@ pub(crate) fn describe_with_login(
         commands: vec![],
         subagent_types: vec![],
         source: spec.source.clone(),
+        session_history: spec.session_history(),
+    }
+}
+
+impl ProviderSpec {
+    /// What deleting a task can do to this agent's own session records.
+    pub(crate) fn session_history(&self) -> SessionHistory {
+        // The scanners in `external` know the files of the recorded agents; an ACP agent keeps its
+        // sessions itself and is asked to delete them. Whether it says yes is only known once a
+        // peer is up, which is why the delete reports what it actually removed.
+        if crate::RECORDED_SESSION_AGENTS.contains(&self.base_id()) {
+            SessionHistory::Files
+        } else if self.driver == Driver::Acp {
+            SessionHistory::Protocol
+        } else {
+            SessionHistory::None
+        }
     }
 }
 

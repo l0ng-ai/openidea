@@ -40,6 +40,7 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   reviewEdits: false,
   networkRetryWindow: "1h",
   resumeInterrupted: "ask",
+  deleteAgentSessions: "ask",
   confirmTerminateOnClose: true,
   idleReleaseMinutes: DEFAULT_AGENT_IDLE_RELEASE_MINUTES,
   defaults: {},

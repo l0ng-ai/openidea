@@ -2704,9 +2704,9 @@ pub async fn maven_exclude_dependency(
     blocking(move || {
         let (path, text, range) = declaring_pom(&project, &config, &pom, &dependency)?;
         match ide_build::pom_edit::add_exclusion(&text, &dependency, &exclusion) {
-            Some(Exclusion::Edit(edit)) => {
+            Some(Exclusion::Edit(edits)) => {
                 let edit = WorkspaceEdit {
-                    files: vec![FileEdit::Edit { path: path.clone().into(), edits: vec![edit], version: None }],
+                    files: vec![FileEdit::Edit { path: path.clone().into(), edits, version: None }],
                     ..Default::default()
                 };
                 project.documents.apply_workspace_edit(&edit)?;
