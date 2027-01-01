@@ -5484,6 +5484,7 @@
   "From": "从",
   "From CMakePresets.json: read-only. Copy it (Ctrl+D) to edit a profile of your own.": "来自 CMakePresets.json：只读。复制它（Ctrl+D）即可编辑自己的配置。",
   "From Clipboard": "来自剪贴板",
+  "The compared selection no longer exists in the file. Select the text and compare again.": "对比的选区在文件中已不存在。请重新选中文本后再对比。",
   "From L{line} (edited)": "来自第 {line} 行（已修改）",
   "From Template…": "从模板…",
   "From URL / Path": "源 URL / 路径",
