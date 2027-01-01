@@ -68,7 +68,7 @@ async fn prepare_actions(
 const EARLY_COMPLETION: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Trigger characters the language servers and completion plugins for `doc` declare, so the
-/// completion popup follows them (for example Lua's `:` or XIDL's `"`), not only the editor's fixed set.
+/// completion popup follows them (for example Lua's `:` or XIDL's quote), not only the editor's fixed set.
 #[command(trust = trusted_file)]
 pub async fn lsp_completion_triggers(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<String>> {
     let project = host.project(window)?;
