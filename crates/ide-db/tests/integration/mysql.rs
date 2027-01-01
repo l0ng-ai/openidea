@@ -1009,3 +1009,30 @@ async fn tells_computed_and_generated_columns() -> IdeResult<()> {
     assert_eq!(crate::common::computed_and_generated(&orders), (vec!["doubled", "total"], vec!["id"]));
     Ok(())
 }
+
+#[tokio::test]
+async fn tells_expressions_and_identity_kinds() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in [
+        "DROP DATABASE IF EXISTS oi_expression",
+        "CREATE DATABASE oi_expression",
+        "CREATE TABLE oi_expression.orders (id INT AUTO_INCREMENT PRIMARY KEY, price INT, \
+         total INT AS (price * 3) STORED, label VARCHAR(40) AS (CONCAT('it''s é ', price)) VIRTUAL)",
+    ] {
+        db.execute("m", stmt, 10, &c).await?;
+    }
+    let orders = db.table_details("m", "oi_expression", "orders").await?;
+    let filled = crate::common::filled_columns(&orders);
+    let expected = match orders.columns[2].generation_expression.as_deref() {
+        // MariaDB has neither the parentheses nor the character set.
+        Some("`price` * 3") => {
+            ["id ByDefault", "total Stored `price` * 3", r"label Virtual concat('it\'s é ',`price`)"]
+        }
+        _ => ["id ByDefault", "total Stored (`price` * 3)", r"label Virtual concat(_utf8mb4'it\'s é ',`price`)"],
+    };
+    assert_eq!(filled, expected);
+    db.execute("m", "DROP DATABASE oi_expression", 1, &c).await?;
+    Ok(())
+}

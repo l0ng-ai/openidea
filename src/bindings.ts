@@ -10963,6 +10963,18 @@ export type DbColumnInfo = {
 	defaultConstraint?: string | null,
 	/**  How the database fills the column by itself; `None` when it doesn't, and on engines that don't tell. */
 	generation?: DbColumnGeneration | null,
+	/**  How a computed column is kept, or which kind of identity it is; `None` for a sequence's default. */
+	generationKind?: DbGenerationKind | null,
+	/**
+	 *  A computed column's expression as the database prints it; `None` where it can't be read (SQLite).
+	 *  Oracle has it in `default` too.
+	 */
+	generationExpression?: string | null,
+	/**
+	 *  Where an identity starts and its step, as SQL Server's `IDENTITY(…)` takes them (`1, 1`); `None` on
+	 *  the engines that don't tell (MySQL, SQLite).
+	 */
+	identitySeed?: string | null,
 };
 
 /**  The schema model SQL completion and resolution work from. */
@@ -11094,6 +11106,17 @@ export type DbForeignKey = {
 	onDelete?: DbReferentialAction | null,
 	onUpdate?: DbReferentialAction | null,
 };
+
+/**  More about a [`DbColumnGeneration`]: the first two are of a computed column, the last two of an identity. */
+export type DbGenerationKind = 
+/**  The value is kept in the table. */
+"stored" | 
+/**  The value is computed when it is read. */
+"virtual" | 
+/**  The database refuses a written value. */
+"always" | 
+/**  A written value is kept: also MySQL's and SQLite's auto-increment. */
+"byDefault";
 
 export type DbHistoryEntry = {
 	text: string,
