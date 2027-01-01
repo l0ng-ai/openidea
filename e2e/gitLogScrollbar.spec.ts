@@ -322,6 +322,23 @@ test("keeps recycled commit tooltips closed until the pointer moves after fast s
   await expect(page.getByRole("tooltip")).toContainText(`Commit ${index}`);
 });
 
+test("closes a commit card when the pointer leaves the subject sideways without selecting it", async ({
+  workbench: page,
+}) => {
+  const list = page.getByRole("listbox", { name: "Commits" });
+  const row = list.getByRole("option").filter({ hasText: "Commit 2" });
+  const subject = row.getByText("Commit 2", { exact: true });
+  const card = page.getByRole("tooltip");
+  await subject.hover();
+  await expect(card).toContainText("Line 80");
+  const box = (await subject.boundingBox())!;
+  await page.mouse.move(box.x + box.width + 20, box.y + box.height / 2);
+  await expect(card).toHaveCount(0);
+  await expect(row).toHaveAttribute("aria-selected", "false");
+  await subject.click();
+  await expect(row).toHaveAttribute("aria-selected", "true");
+});
+
 test("keeps a commit tooltip open while its long message scrolls, and closes it when the log scrolls", async ({
   workbench: page,
 }) => {
