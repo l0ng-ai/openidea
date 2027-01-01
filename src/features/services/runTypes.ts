@@ -103,10 +103,11 @@ export function containerName(p: Readonly<Record<string, string>>, image: string
  * goes to the Services tool window (`revealContainer`), not to the Run console. With
  * `keepExisting` (Create Container…) nothing is removed: Docker refuses a name in use.
  */
-function runContainer(name: string, image: string, p: Readonly<Record<string, string>>, windows: boolean): string {
-  const remove = `${line(["docker", "rm", "-f", name], windows)} ${windows ? ">nul 2>&1 &" : ">/dev/null 2>&1;"}`;
+function runContainer(cli: string, name: string, image: string, p: Readonly<Record<string, string>>): string {
+  const windows = isWindows();
+  const remove = `${line([cli, "rm", "-f", name], windows)} ${windows ? ">nul 2>&1 &" : ">/dev/null 2>&1;"}`;
   const run = [
-    "docker",
+    cli,
     "run",
     ...(on(p.detach) ? ["-d"] : []),
     "--name",
@@ -166,9 +167,21 @@ async function withConnection(config: RunConfig): Promise<RunConfig> {
     throw new Error(tx`Select a Docker server for '${config.name}' before running it`);
   }
   if (usesTargetDocker(config)) return config;
-  const env = { ...(await call(commands.dockerRunEnv(endpointOf(config.params?.connection || "default")))) };
-  // dockerRunEnv adds the local CLI directory. An SSH run uses the target's PATH.
+  const { OPENIDEA_DOCKER: cli, ...env } = await call(
+    commands.dockerRunEnv(endpointOf(config.params?.connection || "default")),
+  );
+  // SSH resolves the engine on the target. Locally, rebuild only the generated command,
+  // so a quoted argument containing "docker" is never rewritten.
   if (runsOverSsh(config)) delete env.PATH;
+  else if (cli && config.params) {
+    const type = DOCKER_RUN_TYPES.find((type) => type.id === config.kind);
+    const generated = type?.commandLine(config.params);
+    if (type && generated && config.command === generated.command) {
+      const { command, stop } = type.commandLine(config.params, cli);
+      const stopCommand = config.stopCommand === generated.stop ? (stop ?? undefined) : config.stopCommand;
+      config = { ...config, command, stopCommand };
+    }
+  }
   return { ...config, env: { ...env, ...config.env } };
 }
 
@@ -271,7 +284,14 @@ function showStartedContainer(config: RunConfig, code: number | null): void {
   if (started) void revealContainer(started.conn, started.name);
 }
 
-export const dockerfileType: RunConfigTypeContribution = {
+interface ContainerRunType extends RunConfigTypeContribution {
+  commandLine(
+    p: Readonly<Record<string, string>>,
+    cli?: string,
+  ): NonNullable<ReturnType<RunConfigTypeContribution["commandLine"]>>;
+}
+
+export const dockerfileType: ContainerRunType = {
   id: DOCKERFILE,
   label: "Dockerfile",
   group: GROUP,
@@ -310,23 +330,23 @@ export const dockerfileType: RunConfigTypeContribution = {
       visible: (p) => on(p.runImage),
     },
   ],
-  commandLine(p) {
+  commandLine(p, cli = "docker") {
     const windows = isWindows();
     const file = p.dockerfile?.trim() || "Dockerfile";
     const slash = file.replace(/\\/g, "/").lastIndexOf("/");
     const context = p.context?.trim() || (slash > 0 ? file.slice(0, slash) : ".");
     const tag = buildTag(p);
-    const build = ["docker", "build", "-f", file, "-t", tag];
+    const build = [cli, "build", "-f", file, "-t", tag];
     if (p.target?.trim()) build.push("--target", p.target.trim());
     for (const arg of list(p.buildArgs, /[;\n]+/)) build.push("--build-arg", arg);
     build.push(...parseArgs(p.buildOptions ?? ""), context);
     if (!on(p.runImage)) return { command: line(build, windows), args: [], cwd: null };
     const name = containerName(p, tag);
     return {
-      command: `${line(build, windows)} && ${runContainer(name, tag, p, windows)}`,
+      command: `${line(build, windows)} && ${runContainer(cli, name, tag, p)}`,
       args: [],
       cwd: null,
-      stop: on(p.detach) ? null : line(["docker", "stop", name], windows),
+      stop: on(p.detach) ? null : line([cli, "stop", name], windows),
     };
   },
   prepareLaunch: withConnection,
@@ -334,7 +354,7 @@ export const dockerfileType: RunConfigTypeContribution = {
   exited: showStartedContainer,
 };
 
-export const dockerImageType: RunConfigTypeContribution = {
+export const dockerImageType: ContainerRunType = {
   id: DOCKER_IMAGE,
   label: "Docker Image",
   group: GROUP,
@@ -349,15 +369,15 @@ export const dockerImageType: RunConfigTypeContribution = {
     ...containerFields,
     { key: "command", label: "Command", mono: true, placeholder: "The image's default" },
   ],
-  commandLine(p) {
+  commandLine(p, cli = "docker") {
     const windows = isWindows();
     const image = p.image?.trim() ?? "";
     const name = containerName(p, image);
     return {
-      command: runContainer(name, image, p, windows),
+      command: runContainer(cli, name, image, p),
       args: [],
       cwd: null,
-      stop: on(p.detach) ? null : line(["docker", "stop", name], windows),
+      stop: on(p.detach) ? null : line([cli, "stop", name], windows),
     };
   },
   prepareLaunch: withConnection,
@@ -365,7 +385,7 @@ export const dockerImageType: RunConfigTypeContribution = {
   exited: showStartedContainer,
 };
 
-export const dockerComposeType: RunConfigTypeContribution = {
+export const dockerComposeType: ContainerRunType = {
   id: DOCKER_COMPOSE,
   label: "Docker Compose",
   group: GROUP,
@@ -389,9 +409,9 @@ export const dockerComposeType: RunConfigTypeContribution = {
     { key: "build", label: "Build images before starting (--build)", control: "checkbox" },
     { key: "upOptions", label: "Up options", mono: true, placeholder: "e.g. --force-recreate --remove-orphans" },
   ],
-  commandLine(p) {
+  commandLine(p, cli = "docker") {
     const windows = isWindows();
-    const base = ["docker", "compose"];
+    const base = [cli, "compose"];
     for (const f of list(p.files, /[;\n]+/)) base.push("-f", f);
     for (const f of list(p.envFiles, /[;\n]+/)) base.push("--env-file", f);
     if (p.project?.trim()) base.push("-p", p.project.trim());

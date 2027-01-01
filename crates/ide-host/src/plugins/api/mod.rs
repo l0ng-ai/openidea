@@ -1206,6 +1206,7 @@ type SettingSnapshots = BTreeMap<(Option<String>, String), BTreeMap<String, Stri
 
 /// State shared by the host and every plugin's [`PluginApi`].
 pub(super) struct Shared {
+    pub(super) mcp_visibility: super::mcp::VisibilityCache,
     pub sink: Arc<dyn PluginEventSink>,
     pub websockets: super::websocket::WebSocketHub,
     pub(super) input_method_reader: RwLock<Option<super::InputMethodReader>>,
@@ -1234,8 +1235,8 @@ pub(super) struct Shared {
     pub net_hosts_session_only: AtomicBool,
     session_net_hosts: Mutex<HashMap<String, BTreeSet<String>>>,
     /// Setting-derived approvals kept for the session only (remote hosts),
-    /// plugin → `net:setting:` grant → its approved host.
-    pub(super) session_setting_hosts: Mutex<HashMap<String, BTreeMap<String, String>>>,
+    /// plugin → `net:setting:` grant → its approved hosts.
+    pub(super) session_setting_hosts: Mutex<HashMap<String, BTreeMap<String, BTreeSet<String>>>>,
     /// Setting-derived folder approvals kept for the session only (remote hosts),
     /// plugin → `fs.read:setting:` grant → its approved folder path.
     pub(super) session_setting_fs_paths: Mutex<HashMap<String, BTreeMap<String, String>>>,
@@ -1303,9 +1304,61 @@ pub(super) struct Shared {
     log_tabs: Mutex<HashMap<(String, String), LogTabs>>,
     /// plugin → (UiStore revision, parsed setting schemas) so `settings.get` avoids re-parsing JSON.
     setting_schemas: RwLock<HashMap<String, (u64, Arc<SettingSchemaMap>)>>,
+    /// plugin → bounded read-through cache for small `storage.get` values and one-time dir setup.
+    storage_cache: Mutex<HashMap<String, PluginStorageCache>>,
 }
 
 type SettingSchemaMap = HashMap<String, super::ui_points::SettingSchema>;
+
+/// Values larger than this bypass the in-memory `storage.get` cache so big plugin state blobs stay off heap.
+const MAX_CACHED_STORAGE_VALUE_BYTES: usize = 64 << 10;
+/// Cap per-plugin cached `storage.get` keys.
+const MAX_CACHED_STORAGE_ENTRIES: usize = 256;
+/// Cap per-plugin cached `storage.get` bytes (UTF-8 keys + values).
+const MAX_CACHED_STORAGE_BYTES: usize = 1 << 20;
+
+#[derive(Default)]
+pub(super) struct PluginStorageCache {
+    generation: u64,
+    entries: HashMap<String, Option<String>>,
+    bytes: usize,
+}
+
+impl PluginStorageCache {
+    fn entry_bytes(key: &str, value: &Option<String>) -> usize {
+        key.len() + value.as_ref().map_or(0, String::len)
+    }
+
+    fn remove(&mut self, key: &str) {
+        if let Some(old) = self.entries.remove(key) {
+            self.bytes = self.bytes.saturating_sub(Self::entry_bytes(key, &old));
+        }
+    }
+
+    fn put(&mut self, key: &str, value: Option<String>) {
+        self.remove(key);
+        if value.as_ref().is_some_and(|v| v.len() > MAX_CACHED_STORAGE_VALUE_BYTES) {
+            return;
+        }
+        let added = Self::entry_bytes(key, &value);
+        if self.entries.len() >= MAX_CACHED_STORAGE_ENTRIES
+            || self.bytes.saturating_add(added) > MAX_CACHED_STORAGE_BYTES
+        {
+            self.entries.clear();
+            self.bytes = 0;
+        }
+        if added <= MAX_CACHED_STORAGE_BYTES {
+            self.entries.insert(key.to_owned(), value);
+            self.bytes += added;
+        }
+    }
+
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.entries.clear();
+        self.bytes = 0;
+    }
+}
 
 /// A window's log tabs of one plugin: key → what it runs, oldest first.
 type LogTabs = Vec<(String, ide_plugin::ServiceLog)>;
@@ -1328,19 +1381,112 @@ pub(super) fn setting_fs_path(value: &str) -> Result<Option<String>, String> {
     ide_extension::valid_fs_setting_path(trimmed).map(Some)
 }
 
-/// The host a setting value names: a bare host, or a URL the user pasted
-/// (`https://jira.corp.example/`), checked with the manifest host rules — a `*`
-/// is refused. `Ok(None)` when the value is empty (the setting is cleared).
-pub(super) fn setting_host(value: &str) -> Result<Option<String>, String> {
-    let value = value.trim();
-    if value.is_empty() {
-        return Ok(None);
-    }
+/// Reject the whole list on error. Report only the item number, not a URL
+/// that could include credentials. Empty input clears the setting.
+pub(super) fn setting_hosts(value: &str) -> Result<BTreeSet<String>, String> {
+    value
+        .split_whitespace()
+        .enumerate()
+        .map(|(index, item)| setting_host(item).map_err(|_| format!("item {} is not a host or HTTP(S) URL", index + 1)))
+        .collect()
+}
+
+fn setting_host(item: &str) -> Result<String, ()> {
     let host =
-        if value.contains("://") { ide_plugin::net_host(value)? } else { value.trim_end_matches('.').to_owned() };
-    ide_extension::manifest_host(&host)
-        .map(Some)
-        .map_err(|_| format!("{value:?} is not a host (example.com) or a URL (https://example.com/)"))
+        if item.contains("://") { ide_plugin::net_host(item) } else { Ok(item.trim_end_matches('.').to_owned()) };
+    host.and_then(|h| ide_extension::manifest_host(&h)).map_err(|_| ())
+}
+
+/// Hosts a `net:setting:` grant derives from a setting value and its schema.
+/// String settings keep the whitespace-separated list. String arrays parse
+/// each item as one host. Object tables take only `"format": "uri"` columns.
+pub(super) fn hosts_from_setting(
+    schema: &super::ui_points::SettingSchema,
+    value: &serde_json::Value,
+) -> Result<BTreeSet<String>, String> {
+    match schema.kind.as_str() {
+        "string" => setting_hosts(value.as_str().unwrap_or("")),
+        "array" => {
+            let items = value.as_array().ok_or_else(|| "setting is not an array".to_string())?;
+            let item = schema.items.as_deref().ok_or_else(|| "array setting has no items".to_string())?;
+            let mut hosts = BTreeSet::new();
+            match item.kind.as_str() {
+                "string" => {
+                    for (index, entry) in items.iter().enumerate() {
+                        insert_setting_host(&mut hosts, entry.as_str().unwrap_or(""), index)?;
+                    }
+                }
+                "object" => {
+                    let uri_columns: Vec<&str> = item
+                        .properties
+                        .iter()
+                        .filter(|column| column.kind == "string" && column.format.as_deref() == Some("uri"))
+                        .map(|column| column.key.as_str())
+                        .collect();
+                    if uri_columns.is_empty() {
+                        return Err("array setting has no `uri` column".into());
+                    }
+                    for (index, entry) in items.iter().enumerate() {
+                        let row = entry.as_object().ok_or_else(|| format!("item {} is not a table row", index + 1))?;
+                        for column in &uri_columns {
+                            insert_setting_host(
+                                &mut hosts,
+                                row.get(*column).and_then(|v| v.as_str()).unwrap_or(""),
+                                index,
+                            )?;
+                        }
+                    }
+                }
+                _ => return Err("array setting items must be strings or objects".into()),
+            }
+            Ok(hosts)
+        }
+        _ => Err("setting is not a host source".into()),
+    }
+}
+
+fn insert_setting_host(hosts: &mut BTreeSet<String>, raw: &str, index: usize) -> Result<(), String> {
+    let item = raw.trim();
+    if item.is_empty() {
+        return Ok(());
+    }
+    if item.chars().any(char::is_whitespace) {
+        return Err(format!("item {} is not a host or HTTP(S) URL", index + 1));
+    }
+    hosts.insert(setting_host(item).map_err(|_| format!("item {} is not a host or HTTP(S) URL", index + 1))?);
+    Ok(())
+}
+
+/// Whether a settings schema can supply hosts for `net:setting:<key>`.
+pub(super) fn net_setting_source(schema: &super::ui_points::SettingSchema) -> Result<(), String> {
+    match schema.kind.as_str() {
+        "string" => Ok(()),
+        "array" => {
+            let item = schema.items.as_deref().ok_or_else(|| {
+                format!("needs a `string` or `array` setting {:?} in the plugin's own settings schema", schema.key)
+            })?;
+            match item.kind.as_str() {
+                "string" => Ok(()),
+                "object"
+                    if item
+                        .properties
+                        .iter()
+                        .any(|column| column.kind == "string" && column.format.as_deref() == Some("uri")) =>
+                {
+                    Ok(())
+                }
+                "object" => Err(format!(
+                    "array setting {:?} needs a column with `\"format\": \"uri\"` in the plugin's own settings schema",
+                    schema.key
+                )),
+                _ => Err(format!(
+                    "needs a `string` or `array` setting {:?} in the plugin's own settings schema",
+                    schema.key
+                )),
+            }
+        }
+        _ => Err(format!("needs a `string` or `array` setting {:?} in the plugin's own settings schema", schema.key)),
+    }
 }
 
 /// Log tabs a plugin's code may have open in one window; opening more forgets
@@ -1365,6 +1511,7 @@ impl Shared {
             appearance: RwLock::default(),
             http_environments: RwLock::default(),
             sink: sink.clone(),
+            mcp_visibility: super::mcp::VisibilityCache::new(),
             websockets: super::websocket::WebSocketHub::new(sink.clone()),
             input_method_reader: RwLock::default(),
             workspace: RwLock::new(None),
@@ -1424,6 +1571,7 @@ impl Shared {
             project_closes: Mutex::default(),
             log_tabs: Mutex::default(),
             setting_schemas: RwLock::default(),
+            storage_cache: Mutex::default(),
         })
     }
 
@@ -1569,6 +1717,7 @@ impl Shared {
     /// Cancels prompts and drops context keys scoped to window `client` (it closed).
     /// Refuses further writes for it (late commands) until [`Self::reopen_client`].
     pub fn forget_client(&self, client: &str) {
+        self.mcp_visibility.forget_window(client);
         let mut closed = self.closed_clients.lock();
         closed.insert(client.to_owned());
         self.end_tasks_matching(|task| task.owner.window() == Some(client));
@@ -1875,6 +2024,13 @@ impl Shared {
     pub fn storage_dir(&self, plugin: &str) -> PathBuf {
         self.data_dir.join(plugin).join("storage")
     }
+
+    /// Drops cached setting schemas and `storage.get` entries for `plugin` (on uninstall).
+    pub fn invalidate_plugin_caches(&self, plugin: &str) {
+        self.setting_schemas.write().remove(plugin);
+        let mut caches = self.storage_cache.lock();
+        caches.entry(plugin.to_owned()).or_default().invalidate();
+    }
 }
 
 fn storage_io(e: std::io::Error) -> HostError {
@@ -2025,7 +2181,7 @@ impl PluginApi {
     }
 
     /// `request` with its secrets filled in and a redirect policy that checks
-    /// every hop against its grants; the caller sets the timeout.
+    /// every hop against its grants, or follows none; the caller sets the timeout.
     fn http_request(
         &self,
         request: HttpRequest,
@@ -2128,6 +2284,7 @@ impl PluginApi {
                 Err(error) => attempt.error(error),
             }
         });
+        let policy = if request.follow_redirects { policy } else { reqwest::redirect::Policy::none() };
         let client = ide_http::client::build_with_redirect(&ide_core::proxy_settings::proxy(), policy)
             .map_err(|e| HostError::Failed(e.message))?;
         let builder = client.request(method, &request.url).headers(headers);
@@ -2581,6 +2738,48 @@ impl PluginApi {
         serde_json::from_str::<String>(&raw).ok()
     }
 
+    fn setting_schemas(&self) -> Arc<SettingSchemaMap> {
+        let revision = self.shared.ui.revision();
+        let cached = self.shared.setting_schemas.read();
+        if let Some((_, map)) = cached.get(self.id()).filter(|(rev, _)| *rev == revision) {
+            return map.clone();
+        }
+        drop(cached);
+        let parsed: SettingSchemaMap = self
+            .shared
+            .ui
+            .items(super::ui_points::SETTINGS, Some(self.id()))
+            .into_iter()
+            .find_map(|item| {
+                serde_json::from_value::<Vec<super::ui_points::SettingSchema>>(item.decl.get("properties")?.clone())
+                    .ok()
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .map(|setting| (setting.key.clone(), setting))
+            .collect();
+        let parsed = Arc::new(parsed);
+        self.shared.setting_schemas.write().insert(self.id().to_owned(), (revision, parsed.clone()));
+        parsed
+    }
+
+    pub(super) fn setting_schema(&self, key: &str) -> Option<super::ui_points::SettingSchema> {
+        self.setting_schemas().get(key).cloned()
+    }
+
+    /// The JSON value of `key` (`None` when the plugin has no such setting).
+    pub(super) fn setting_json(&self, key: &str) -> Option<serde_json::Value> {
+        let raw = self.setting(None, key)?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    /// Hosts the plugin's `net:setting:<key>` grant derives from the stored value.
+    pub(super) fn current_setting_hosts(&self, key: &str) -> Result<BTreeSet<String>, String> {
+        let schema = self.setting_schema(key).ok_or_else(|| format!("setting {key:?} is missing"))?;
+        let value = self.setting_json(key).ok_or_else(|| format!("setting {key:?} holds no value"))?;
+        hosts_from_setting(&schema, &value)
+    }
+
     /// The plugin's `net:setting:` grants whose host is approved, each with the `net:` one
     /// it stands for.
     pub(super) fn approved_setting_hosts(&self, subject: &Subject) -> Vec<(Capability, Capability)> {
@@ -2610,25 +2809,35 @@ impl PluginApi {
         if derived.is_empty() {
             return Vec::new();
         }
-        let ledger = self.shared.ledger.lock();
-        let grant = ledger.get(subject).filter(|g| g.confirmed);
-        let session = self.shared.session_setting_hosts.lock().get(self.id()).cloned().unwrap_or_default();
-        derived
-            .into_iter()
-            .map(|cap| {
-                let current = self.setting_value(&setting_key(&cap)).and_then(|v| setting_host(&v).ok()).flatten();
-                let record = grant.and_then(|g| g.setting_hosts.get(&cap.to_string())).map(String::as_str);
-                let session_host = session.get(&cap.to_string()).map(String::as_str);
-                // An approval covers requests only while the setting still holds it.
-                let approved = [record, session_host]
-                    .into_iter()
-                    .flatten()
-                    .find(|host| current.as_deref() == Some(host))
-                    .map(str::to_owned);
-                let pending = current.filter(|host| approved.as_deref() != Some(host));
-                (cap, approved, pending)
-            })
-            .collect()
+        let mut rows = Vec::new();
+        for cap in derived {
+            let current = self.current_setting_hosts(&setting_key(&cap)).unwrap_or_default();
+            let key = cap.to_string();
+            let mut ledger = self.shared.ledger.lock();
+            // Prune as soon as a changed setting is observed, even outside Settings.
+            if ledger.retain_setting_hosts(subject, &cap, &current)
+                && let Err(error) = ledger.save()
+            {
+                tracing::warn!("saving plugin grants: {error}");
+            }
+            let record = ledger.get(subject).filter(|g| g.confirmed).and_then(|g| g.setting_hosts.get(&key));
+            let mut sessions = self.shared.session_setting_hosts.lock();
+            let session = sessions.get_mut(self.id()).and_then(|hosts| hosts.get_mut(&key)).map(|hosts| {
+                hosts.retain(|host| current.contains(host));
+                &*hosts
+            });
+            if current.is_empty() {
+                rows.push((cap.clone(), None, None));
+            }
+            for host in current {
+                if record.is_some_and(|set| set.contains(&host)) || session.is_some_and(|set| set.contains(&host)) {
+                    rows.push((cap.clone(), Some(host), None));
+                } else {
+                    rows.push((cap.clone(), None, Some(host)));
+                }
+            }
+        }
+        rows
     }
 
     /// The plugin's `fs.read:setting:` grants whose folder path is approved, each with the
@@ -2892,6 +3101,10 @@ impl HostApi for PluginApi {
     ) -> Result<(), HostError> {
         self.connect_database(root, client, id, cancel, timeout)
     }
+    fn mcp_tools_changed(&self) {
+        self.shared.mcp_visibility.invalidate_plugin(self.pkg.id());
+    }
+
     fn mcp_stdio_command(&self, client: &str) -> Option<Vec<String>> {
         let host = self.shared.workspace()?.database_host()?;
         let root = host.project(client).ok()?.root.clone();
@@ -3914,12 +4127,39 @@ impl HostApi for PluginApi {
         }
     }
 
-    fn reveal_view(&self, client: Option<&str>, view: &str, allow_dialogs: bool) -> Result<(), HostError> {
+    fn reveal_view(
+        &self,
+        client: Option<&str>,
+        view: &str,
+        allow_dialogs: bool,
+        anchor: Option<ide_plugin::RevealAnchor>,
+    ) -> Result<(), HostError> {
         // A tool window comes to the front; a dialog (API 1.18) opens only from interactive calls.
         let is_view = self.shared.ui.items(super::ui_points::VIEWS, Some(self.id())).iter().any(|i| i.key == view);
         let dialog =
             self.shared.ui.items(super::ui_points::DIALOGS, Some(self.id())).into_iter().find(|i| i.key == view);
-        if !is_view {
+        if anchor.is_some() {
+            if !allow_dialogs {
+                return Err(HostError::Invalid(format!(
+                    "cannot open plugin dialog {view:?} from a non-interactive MCP tool call"
+                )));
+            }
+            let Some(dialog) = &dialog else {
+                return Err(if is_view {
+                    HostError::Invalid(format!(
+                        "`reveal-at` only opens dialogs declared with `popup = true`, not view {view:?}"
+                    ))
+                } else {
+                    HostError::NotFound(format!("the plugin declares no dialog {view:?}"))
+                });
+            };
+            if dialog.decl["popup"] != true {
+                return Err(HostError::Invalid(format!(
+                    "dialog {view:?} must declare `popup = true` to use `reveal-at`"
+                )));
+            }
+            from_window(client, "reveal a popup at an editor range")?;
+        } else if !is_view {
             if dialog.is_some() && !allow_dialogs {
                 return Err(HostError::Invalid(format!(
                     "cannot open plugin dialog {view:?} from a non-interactive MCP tool call"
@@ -3935,7 +4175,7 @@ impl HostApi for PluginApi {
         }
         self.shared
             .sink
-            .emit(client, PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned() });
+            .emit(client, PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned(), anchor });
         Ok(())
     }
 
@@ -4208,12 +4448,26 @@ impl HostApi for PluginApi {
     }
 
     fn storage_get(&self, key: &str) -> Result<Option<String>, HostError> {
+        let generation = {
+            let mut caches = self.shared.storage_cache.lock();
+            let cache = caches.entry(self.id().to_owned()).or_default();
+            if let Some(value) = cache.entries.get(key) {
+                return Ok(value.clone());
+            }
+            cache.generation
+        };
         let file = self.storage()?.join(entry_name(key));
-        match std::fs::read(&file) {
-            Ok(bytes) => Ok(decode_entry(&bytes).filter(|(k, _)| *k == key).map(|(_, v)| v.to_owned())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(storage_io(e)),
+        let value = match std::fs::read(&file) {
+            Ok(bytes) => decode_entry(&bytes).filter(|(k, _)| *k == key).map(|(_, v)| v.to_owned()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(storage_io(e)),
+        };
+        let mut caches = self.shared.storage_cache.lock();
+        let cache = caches.entry(self.id().to_owned()).or_default();
+        if cache.generation == generation {
+            cache.put(key, value.clone());
         }
+        Ok(value)
     }
 
     fn storage_set(&self, key: &str, value: Option<String>) -> Result<(), HostError> {
@@ -4223,10 +4477,15 @@ impl HostApi for PluginApi {
         let dir = self.storage()?;
         let file = dir.join(entry_name(key));
         let Some(value) = value else {
-            return match std::fs::remove_file(&file) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(storage_io(e)),
-                _ => Ok(()),
-            };
+            match std::fs::remove_file(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(storage_io(e)),
+                _ => {}
+            }
+            let mut caches = self.shared.storage_cache.lock();
+            let cache = caches.entry(self.id().to_owned()).or_default();
+            cache.generation = cache.generation.wrapping_add(1);
+            cache.put(key, None);
+            return Ok(());
         };
         let others: usize = entries(&dir)?.filter(|(name, _)| *name != file).map(|(_, size)| size).sum();
         if others + key.len() + value.len() > MAX_STORAGE {
@@ -4235,7 +4494,12 @@ impl HostApi for PluginApi {
                 MAX_STORAGE >> 20
             )));
         }
-        write_entry(&dir, key, &value)
+        write_entry(&dir, key, &value)?;
+        let mut caches = self.shared.storage_cache.lock();
+        let cache = caches.entry(self.id().to_owned()).or_default();
+        cache.generation = cache.generation.wrapping_add(1);
+        cache.put(key, Some(value));
+        Ok(())
     }
 
     fn storage_keys(&self, prefix: &str) -> Result<Vec<String>, HostError> {
@@ -4440,23 +4704,18 @@ impl HostApi for PluginApi {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<Vec<ide_plugin::Location>, HostError> {
-        let (host, project, doc) = self.open_semantic_doc(root, path, true)?;
-        let res = host.runtime.block_on(async {
-            let fut = project.lsp.references_streaming(doc.1, at, true, true, false, cancel.clone(), None);
-            tokio::select! {
-                _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
-                out = tokio::time::timeout(timeout, fut) => out.map_err(|_| ide_core::IdeError::cancelled())?,
-            }
-        });
+        let deadline = Instant::now() + timeout;
+        let (host, project, doc) = self.open_semantic_doc(root, path, cancel, deadline)?;
+        let res = host.runtime.block_on(bounded(
+            cancel,
+            deadline,
+            project.lsp.references_streaming(doc.1, at, true, true, false, cancel.clone(), None),
+        ));
         drop(doc);
         let refs = res.map_err(map_lsp_err)?;
-        Ok(refs
-            .locations
-            .into_iter()
-            .filter(|l| location_allowed_for_semantics(root, &project, l))
-            .take(limit)
-            .map(|l| ide_plugin::Location { path: l.path.0, range: l.range })
-            .collect())
+        host.runtime
+            .block_on(bounded(cancel, deadline, allowed_for_semantics(root, &project, refs.locations, limit)))
+            .map_err(map_lsp_err)
     }
 
     fn lsp_hover_info(
@@ -4467,14 +4726,9 @@ impl HostApi for PluginApi {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<Option<String>, HostError> {
-        let (host, project, doc) = self.open_semantic_doc(root, path, true)?;
-        let res = host.runtime.block_on(async {
-            let fut = project.lsp.hover(doc.1, at, cancel.clone());
-            tokio::select! {
-                _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
-                out = tokio::time::timeout(timeout, fut) => out.map_err(|_| ide_core::IdeError::cancelled())?,
-            }
-        });
+        let deadline = Instant::now() + timeout;
+        let (host, project, doc) = self.open_semantic_doc(root, path, cancel, deadline)?;
+        let res = host.runtime.block_on(bounded(cancel, deadline, project.lsp.hover(doc.1, at, cancel.clone())));
         drop(doc);
         let hover = res.map_err(map_lsp_err)?;
         Ok(hover.map(|h| h.contents.value))
@@ -4487,15 +4741,10 @@ impl HostApi for PluginApi {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<Vec<ide_plugin::SymbolInfo>, HostError> {
-        let (host, project, doc) = self.open_semantic_doc(root, path, true)?;
+        let deadline = Instant::now() + timeout;
+        let (host, project, doc) = self.open_semantic_doc(root, path, cancel, deadline)?;
         let resolved_path = doc.2.clone();
-        let res = host.runtime.block_on(async {
-            let fut = project.lsp.document_symbols(doc.1);
-            tokio::select! {
-                _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
-                out = tokio::time::timeout(timeout, fut) => out.map_err(|_| ide_core::IdeError::cancelled())?,
-            }
-        });
+        let res = host.runtime.block_on(bounded(cancel, deadline, project.lsp.document_symbols(doc.1)));
         drop(doc);
         let items = res.map_err(map_lsp_err)?.unwrap_or_default();
         let mut out = Vec::new();
@@ -4846,6 +5095,14 @@ impl HostApi for PluginApi {
         let _ = self.shared.websockets.disconnect(self.id(), connection);
     }
 
+    fn setting_network_grants(&self, subject: &Subject, scope: &[Capability]) -> Vec<Capability> {
+        self.approved_setting_hosts(subject)
+            .into_iter()
+            .filter(|(cap, _)| scope.contains(cap))
+            .map(|(_, host)| host)
+            .collect()
+    }
+
     /// The `net:ask` answer: a host the user allowed with "always" is
     /// remembered in the ledger (no dialog again, background included); a new
     /// host is asked about in `client`'s window when there is one. Dismissal
@@ -4869,8 +5126,7 @@ impl HostApi for PluginApi {
         // dialog (#3809).
         if self.pkg.manifest.capabilities.all().any(|cap| {
             matches!(cap, Capability::NetSetting { http: false, key: _ })
-                && self.setting_value(&setting_key(cap)).and_then(|v| setting_host(&v).ok()).flatten().as_deref()
-                    == Some(host.as_str())
+                && self.current_setting_hosts(&setting_key(cap)).is_ok_and(|hosts| hosts.contains(host.as_str()))
         }) {
             return Ok(None);
         }
@@ -5833,34 +6089,7 @@ impl HostApi for PluginApi {
     }
 
     fn setting(&self, root: Option<&Path>, key: &str) -> Option<String> {
-        let revision = self.shared.ui.revision();
-        let schema = {
-            let cached = self.shared.setting_schemas.read();
-            cached.get(self.id()).filter(|(rev, _)| *rev == revision).map(|(_, map)| map.clone())
-        };
-        let schema = match schema {
-            Some(cached) => cached,
-            None => {
-                let parsed: SettingSchemaMap = self
-                    .shared
-                    .ui
-                    .items(super::ui_points::SETTINGS, Some(self.id()))
-                    .into_iter()
-                    .find_map(|item| {
-                        serde_json::from_value::<Vec<super::ui_points::SettingSchema>>(
-                            item.decl.get("properties")?.clone(),
-                        )
-                        .ok()
-                    })
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|setting| (setting.key.clone(), setting))
-                    .collect();
-                let parsed = Arc::new(parsed);
-                self.shared.setting_schemas.write().insert(self.id().to_owned(), (revision, parsed.clone()));
-                parsed
-            }
-        };
+        let schema = self.setting_schemas();
         let setting = schema.get(key)?;
         let user = self.shared.workspace().and_then(|workspace| workspace.plugin_setting(self.id(), root, key));
         let value = user.as_ref().filter(|v| setting.accepts(v)).unwrap_or(&setting.default);
@@ -5900,8 +6129,22 @@ impl HostApi for PluginApi {
         Ok(loaded.text)
     }
 
-    fn write_text_file(&self, real: &Path, text: &str) -> Result<(), HostError> {
+    fn check_file_write(&self, real: &Path) -> Result<bool, HostError> {
         check_unsaved(self.shared.workspace(), real)?;
+        let private = self.plugin_dir().is_ok_and(|dir| real.starts_with(dir));
+        if !private
+            && let Some(workspace) = self.shared.workspace()
+            && let Some(root) = self.project_of(real)
+            && !workspace.trusted(&root)
+        {
+            return Err(HostError::Denied("project is not trusted for file writes".into()));
+        }
+        check_write_path(real)?;
+        Ok(private)
+    }
+
+    fn write_text_file(&self, real: &Path, text: &str) -> Result<(), HostError> {
+        let private = self.check_file_write(real)?;
         // Write back in the file's own encoding, so a GBK properties file stays
         // one; a file that is not there yet becomes UTF-8.
         let (encoding, has_bom) = match ide_vfs::load_text(real) {
@@ -5912,15 +6155,6 @@ impl HostApi for PluginApi {
             Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => ("utf-8".to_string(), false),
             Err(e) => return Err(not_writable(real, e)),
         };
-        let private = self.plugin_dir().is_ok_and(|dir| real.starts_with(dir));
-        if !private
-            && let Some(workspace) = self.shared.workspace()
-            && let Some(root) = self.project_of(real)
-            && !workspace.trusted(&root)
-        {
-            return Err(HostError::Denied("project is not trusted for file writes".into()));
-        }
-        check_write_path(real)?;
         if private {
             let bytes = ide_vfs::encode(text, &encoding, has_bom).map_err(|e| not_writable(real, e))?;
             ide_vfs::write_atomic_private(real, &bytes).map(drop).map_err(|e| not_writable(real, e))
@@ -5930,16 +6164,7 @@ impl HostApi for PluginApi {
     }
 
     fn write_bytes_file(&self, real: &Path, bytes: &[u8]) -> Result<(), HostError> {
-        check_unsaved(self.shared.workspace(), real)?;
-        let private = self.plugin_dir().is_ok_and(|dir| real.starts_with(dir));
-        if !private
-            && let Some(workspace) = self.shared.workspace()
-            && let Some(root) = self.project_of(real)
-            && !workspace.trusted(&root)
-        {
-            return Err(HostError::Denied("project is not trusted for file writes".into()));
-        }
-        check_write_path(real)?;
+        let private = self.check_file_write(real)?;
         if private {
             ide_vfs::write_atomic_private(real, bytes).map(drop).map_err(|e| not_writable(real, e))
         } else {
@@ -6323,7 +6548,8 @@ impl PluginApi {
         &self,
         root: &Path,
         path: &str,
-        allow_virtual_jdt: bool,
+        cancel: &CancellationToken,
+        deadline: Instant,
     ) -> Result<(Arc<crate::Host>, Arc<crate::project::Project>, SemanticDocGuard), HostError> {
         self.require_api("language server semantic queries", 21)?;
         let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
@@ -6335,7 +6561,7 @@ impl PluginApi {
             .ok_or_else(|| HostError::Failed("semantic queries unavailable on this host".into()))?;
         let project = HostWorkspace::project_covering(&HostWorkspace(Arc::downgrade(&host)), root)
             .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
-        if allow_virtual_jdt && path.starts_with("jdt://") {
+        if path.starts_with("jdt://") {
             let content =
                 host.runtime.block_on(project.lsp.virtual_document_with_provider(path)).map_err(map_lsp_err)?;
             let vd = content.document;
@@ -6355,7 +6581,19 @@ impl PluginApi {
         }
         let mut roots = vec![root.to_path_buf()];
         roots.extend(workspace.member_roots(root));
-        let resolved = ide_plugin::resolve_in_roots(&roots, path).map_err(HostError::Invalid)?;
+        let resolved = match ide_plugin::resolve_in_roots(&roots, path) {
+            Ok(resolved) => resolved,
+            Err(outside) => {
+                let library = PathBuf::from(path);
+                let known = host
+                    .runtime
+                    .block_on(bounded(cancel, deadline, async { Ok(is_library_class(&project, &library).await) }));
+                if !known.map_err(map_lsp_err)? {
+                    return Err(HostError::Invalid(outside));
+                }
+                library
+            }
+        };
         let doc = project.documents.open(&resolved).map_err(failed)?;
         Ok((host, project.clone(), SemanticDocGuard(project, doc.id, resolved)))
     }
@@ -6369,32 +6607,71 @@ impl PluginApi {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<Vec<ide_plugin::Location>, HostError> {
-        let (host, project, doc) = self.open_semantic_doc(root, path, true)?;
-        let res = host.runtime.block_on(async {
-            let fut = project.lsp.goto(doc.1, at, kind);
-            tokio::select! {
-                _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
-                out = tokio::time::timeout(timeout, fut) => out.map_err(|_| ide_core::IdeError::cancelled())?,
-            }
-        });
+        let deadline = Instant::now() + timeout;
+        let (host, project, doc) = self.open_semantic_doc(root, path, cancel, deadline)?;
+        let res = host.runtime.block_on(bounded(cancel, deadline, project.lsp.goto(doc.1, at, kind)));
         drop(doc);
         let locs = res.map_err(map_lsp_err)?;
-        Ok(locs
-            .into_iter()
-            .filter(|l| location_allowed_for_semantics(root, &project, l))
-            .map(|l| ide_plugin::Location { path: l.path.0, range: l.range })
-            .collect())
+        host.runtime
+            .block_on(bounded(cancel, deadline, allowed_for_semantics(root, &project, locs, usize::MAX)))
+            .map_err(map_lsp_err)
     }
 }
 
-fn location_allowed_for_semantics(root: &Path, project: &crate::project::Project, loc: &ide_core::Location) -> bool {
-    if loc.uri.as_deref().is_some_and(|u| u.starts_with("jdt://")) || loc.path.0.to_string_lossy().starts_with("jdt://")
-    {
-        return true;
+/// `fut`, given up on when the plugin's call is cancelled or out of time.
+async fn bounded<T>(
+    cancel: &CancellationToken,
+    deadline: Instant,
+    fut: impl Future<Output = ide_core::IdeResult<T>>,
+) -> ide_core::IdeResult<T> {
+    tokio::select! {
+        _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
+        out = tokio::time::timeout_at(deadline.into(), fut) => out.map_err(|_| ide_core::IdeError::cancelled())?,
     }
+}
+
+/// The first `limit` of `locations` a plugin may see: in the project, or in a library class.
+async fn allowed_for_semantics(
+    root: &Path,
+    project: &crate::project::Project,
+    locations: Vec<ide_core::Location>,
+    limit: usize,
+) -> ide_core::IdeResult<Vec<ide_plugin::Location>> {
     let mut roots = vec![root.to_path_buf()];
     roots.extend(crate::project::workspace_member_roots(&project.root));
-    ide_plugin::inside_roots(&roots, &loc.path.0.to_string_lossy()).unwrap_or(false)
+    let mut outside: HashMap<PathBuf, bool> = HashMap::new();
+    let mut allowed = Vec::new();
+    for loc in locations {
+        if allowed.len() == limit {
+            break;
+        }
+        let path = loc.path.0;
+        let text = path.to_string_lossy();
+        let ok = loc.uri.as_deref().is_some_and(|u| u.starts_with("jdt://"))
+            || text.starts_with("jdt://")
+            || ide_plugin::inside_roots(&roots, &text).unwrap_or(false)
+            || match outside.get(&path) {
+                Some(known) => *known,
+                None => {
+                    let known = is_library_class(project, &path).await;
+                    outside.insert(path.clone(), known);
+                    known
+                }
+            };
+        if ok {
+            allowed.push(ide_plugin::Location { path, range: loc.range });
+        }
+    }
+    Ok(allowed)
+}
+
+/// Whether `path` is a library class java-analyzer extracted or decompiled into its cache, where
+/// jdtls has a `jdt://` document. The server that wrote the file says so, not its location.
+async fn is_library_class(project: &crate::project::Project, path: &Path) -> bool {
+    path.is_absolute()
+        && path.extension().is_some_and(|e| e == "java")
+        && !path.components().any(|c| c == std::path::Component::ParentDir)
+        && matches!(project.lsp.java_source_origin(path).await, Ok(Some(_)))
 }
 
 fn flatten_outline_symbols(

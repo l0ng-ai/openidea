@@ -438,7 +438,12 @@ impl Documents {
 
     /// Preflight every operation on a private copy, then apply with rollback and grouped undo.
     pub fn apply_workspace_edit(&self, edit: &WorkspaceEdit) -> IdeResult<()> {
-        self.apply_workspace_edit_inner(edit, true, &mut |_| Ok(()))
+        self.apply_workspace_edit_inner(edit, true, &mut |_| Ok(())).map(drop)
+    }
+
+    /// [`Self::apply_workspace_edit`], returning the history id that undoes it.
+    pub fn apply_workspace_edit_recorded(&self, edit: &WorkspaceEdit) -> IdeResult<Option<u32>> {
+        self.apply_workspace_edit_as(edit, true, false, false, &mut |_| Ok(()))
     }
 
     /// [`Self::apply_workspace_edit`] for an agent's edit (the MCP server's tools): undoable the
@@ -2075,7 +2080,9 @@ mod tests {
             }
         }
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        // The spelling the edit records (`normalize_edit` canonicalizes through `ide_core`), which on
+        // Windows has no `\\?\` prefix.
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let (a, b) = (root.join("a.txt"), root.join("b.txt"));
         for path in [&a, &b] {
             fs::write(path, "old\n").unwrap();

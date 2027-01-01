@@ -20,6 +20,7 @@ import { pythonCreateFixes } from "./createFromUsage";
 import { pythonTypeHintIntentions } from "./typeHints";
 import { pythonStringIntentions } from "./stringFormat";
 import { pythonQuoteIntentions } from "./quotes";
+import { pythonRawStringIntentions } from "./rawString";
 import { pythonCopyStringIntentions } from "./copyString";
 import { pythonTripleQuotedIntentions } from "./tripleQuoted";
 import { pythonCollectionIntentions } from "./collections";
@@ -37,6 +38,8 @@ import { pythonComprehensionIntentions } from "./comprehension";
 import { pythonForToComprehensionIntentions } from "./forToComprehension";
 import { pythonLibraryImports } from "./libraryImports";
 import { pythonImportStyleIntentions } from "./relativeImport";
+import { pythonImportFormIntentions } from "./importForm";
+import { pythonImportAliasIntentions } from "./importAlias";
 import { pythonYieldFromIntentions } from "./yieldFrom";
 import { pythonTypeCommentIntentions } from "./typeComment";
 import { pythonMethodToPropertyIntentions } from "./methodToProperty";
@@ -91,6 +94,7 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonMemberIntentions(view),
       ...pythonStringIntentions(view),
       ...pythonQuoteIntentions(view),
+      ...pythonRawStringIntentions(view),
       ...pythonCopyStringIntentions(view),
       ...pythonTripleQuotedIntentions(view),
       ...pythonCollectionIntentions(view),
@@ -118,6 +122,8 @@ const pythonSemantics: LanguageSemantics = {
         pythonTypeCommentIntentions(view, signal),
         pythonLibraryImports(view, signal),
         pythonImportStyleIntentions(view, signal),
+        pythonImportFormIntentions(view, signal),
+        pythonImportAliasIntentions(view, signal),
         pythonTemplateStringIntentions(view, signal),
       ])
     ).flat(),

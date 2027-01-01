@@ -7,7 +7,7 @@ import { choosePath } from "@/platform/choosePath";
 import { confirmProjectTrust } from "@/platform/projectTrust";
 import { closeProject, confirmLeaveProject, dirname, openProject, useProject } from "@/platform/project";
 import { runSearchFieldCommand, showContextMenu } from "@/ui";
-import { showCustomizeToolbar } from "./MainToolbarDialog";
+import { showCustomizeToolbar } from "./customizeToolbar";
 import { showQuickSwitch } from "./quickSwitch";
 import { notify } from "./notificationStore";
 import { NOTIFICATIONS_TOOL_WINDOW } from "./Notifications";
@@ -29,7 +29,8 @@ export async function openProjectDialog() {
   }
   const target = useRemote.getState().session?.target;
   // A dev container's window stays with the folder its container was built for.
-  if (target && target.kind !== "devContainer") return openRemoteFolderDialog(target);
+  if (target && target.kind !== "devContainer" && target.kind !== "sshDevContainer")
+    return openRemoteFolderDialog(target);
   const { open } = await import("@/platform/dialog");
   const defaultPath = useProject.getState().settings?.general?.defaultProjectDirectory?.trim() || undefined;
   const picked = await open({ directory: true, multiple: false, title: "Open Folder", defaultPath });
@@ -86,7 +87,7 @@ export function registerShellActions(): () => void {
       id: "file.openProject",
       title: "Open…",
       category: "File",
-      icon: "folder-open",
+      icon: "open",
       keywords: ["folder", "project"],
       run: openProjectDialog,
     },

@@ -1,5 +1,6 @@
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, expect, it, vi } from "vitest";
+import { registerKeyClaim } from "@/platform/keymap";
 import { editorService, provideEditorService, type EditorService } from "@/workbench/contributions";
 import { activateComparisonWindow } from "../ComparisonWindow";
 
@@ -60,6 +61,34 @@ it("hands over files of every folder of a workspace project", async () => {
     expect(local.openFile).not.toHaveBeenCalled();
     expect(emitted).toHaveBeenCalledWith(expect.objectContaining({ payload: { path: "/repo/lib/src/b.ts", options } }));
   } finally {
+    stop();
+  }
+});
+
+it("leaves Ctrl+W to an editor that takes it, as Vim's Insert mode does", async () => {
+  const closed = vi.fn();
+  const { stop } = await comparisonWindowOf({ root: "/repo/app" });
+  mockIPC((command) => void (command === "plugin:window|close" && closed()));
+  let claimed = true;
+  const unclaim = registerKeyClaim((_, stroke) => claimed && stroke === "Ctrl+W");
+  const press = () => {
+    const event = new KeyboardEvent("keydown", {
+      key: "w",
+      code: "KeyW",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  try {
+    expect(press()).toBe(false);
+    claimed = false;
+    expect(press()).toBe(true);
+    await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
+  } finally {
+    unclaim();
     stop();
   }
 });

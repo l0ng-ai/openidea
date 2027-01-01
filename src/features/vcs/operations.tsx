@@ -20,13 +20,12 @@ import { useProject } from "@/platform/project";
 import { projectSession } from "@/platform/projectSession";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { Button, Checkbox, Dialog, Icon, Input, Radio, Select, Spinner, T, Toolbar, type MenuItem } from "@/ui";
-import { useFilePresentation } from "@/ui/filePresentation";
 import { notifications } from "@/workbench/contributions";
 import type { RevisionComparison } from "@/workbench/gitActions";
 import { ask, confirm } from "@/workbench/messages";
 import { diffInput, openVcsDiff, vcsDiffInFront, type DiffData, type DiffSide } from "./diffInput";
 import { openDialog, promptText } from "./dialogs";
-import { KIND_COLOR, fileCount } from "./model";
+import { KIND_COLOR, effectiveKind, fileCount } from "./model";
 import {
   completedText,
   describeOperation,
@@ -39,7 +38,6 @@ import {
   stoppedText,
   type GitOperationOptions,
 } from "./ops";
-import { resumeRebaseWithEditor } from "./rebaseEditor";
 import { pausedBranchRebase } from "./branchRebase";
 import { loadLogDetails } from "./logDetails";
 import { isProtectedRemoteBranch } from "./branches";
@@ -74,6 +72,7 @@ import { ipcPath } from "@/platform/paths";
 import { lazyFunction } from "@/platform/lazyFunction";
 
 const compareToolModule = () => import("./compareTool");
+const resumeRebaseWithEditor = lazyFunction(() => import("./rebaseEditor"), "resumeRebaseWithEditor");
 const showComparisonTab = lazyFunction(compareToolModule, "showComparisonTab");
 const showWorktreeComparison = lazyFunction(compareToolModule, "showWorktreeComparison");
 
@@ -204,6 +203,31 @@ export function controlLabel(op: InProgress, control: "continue" | "skip" | "abo
   // Spelled out for the text catalog: no action has this title.
   if (op === "am" && control === "abort") return "Abort Patch Application";
   return `${control === "continue" ? "Continue" : "Abort"} ${OP_NOUN[op]}`;
+}
+
+/**
+ * The action that concludes the merge of `repo`. The Commit window includes the changes of every
+ * repository, so with changes in others the merge is committed on its own.
+ */
+export function concludeMerge(repo: string): { label: string; run: () => Promise<void> } {
+  const others = useVcs.getState().status.some((file) => {
+    const kind = effectiveKind(file);
+    return kind && kind !== "untracked" && kind !== "ignored" && repoOf(file.path) !== repo;
+  });
+  if (others)
+    return {
+      label: controlLabel("merge", "continue"),
+      run: async () => void (await controlOperation("continue", "merge", repo)),
+    };
+  const session = projectSession();
+  return {
+    label: "Commit…",
+    run: async () => {
+      if (session !== projectSession()) return;
+      await selectRepo(repo);
+      if (session === projectSession()) await executeAction("vcs.commit");
+    },
+  };
 }
 
 /** Why `git rebase --continue` refused (see the backend's UNSTAGED_CHANGES_PREVENT_REBASE). */
@@ -909,9 +933,9 @@ function ResetDialog({ commit, onClose }: { commit?: Commit; onClose: () => void
 export function validateTagName(name: string, existing: readonly string[] = []): string | null {
   const n = name.trim();
   if (!n) return "Tag name must not be empty";
-  if (/[\s~^:?*[\\\p{Cc}]/u.test(n) || n.startsWith("-") || n.endsWith(".") || n.endsWith("/") || n.endsWith(".lock"))
-    return "Invalid tag name";
-  if (n.includes("..") || n.includes("//") || n.includes("@{") || n === "@") return "Invalid tag name";
+  if (/[\s~^:?*[\\\p{Cc}]/u.test(n) || n.startsWith("-") || n.endsWith(".")) return "Invalid tag name";
+  if (n.includes("..") || n.includes("@{") || n === "@") return "Invalid tag name";
+  if (n.split("/").some((part) => !part || part.startsWith(".") || part.endsWith(".lock"))) return "Invalid tag name";
   if (existing.includes(n)) return `Tag '${n}' already exists`;
   return null;
 }
@@ -1150,16 +1174,8 @@ export interface ComparisonResults {
   skippedPaths: CompareResult["skippedPaths"];
 }
 
-function WorktreeFileIcon({ path }: { path: string }) {
-  const { icon } = useFilePresentation(path);
-  return <Icon name={icon} size={14} />;
-}
-
-/** A working-tree file shows the Project tree's icon (Java and Kotlin declarations, Spring config). */
-function renderWorktreeFileIcon(file: ComparisonFile) {
-  if (!file.root || file.kind === "deleted") return null;
-  return <WorktreeFileIcon path={repositoryPath(file.root, file.path)} />;
-}
+const worktreePath = (file: ComparisonFile) =>
+  file.root && file.kind !== "deleted" ? repositoryPath(file.root, file.path) : null;
 
 /**
  * Diff content of one comparison file. `swapped` exchanges the two sides
@@ -1461,7 +1477,7 @@ export function ChangesBetweenDialog({
           onSelect={setCurrent}
           followCurrent={ownerDriven}
           diffFor={diffFor}
-          renderFileIcon={listOnly && !to ? renderWorktreeFileIcon : undefined}
+          filePath={worktreePath}
           getColor={(f) => KIND_COLOR[f.kind === "untracked" ? "added" : f.kind]}
           ariaLabel="Changed files"
           // In its own window the tree is where keyboard focus starts.

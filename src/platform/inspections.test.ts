@@ -1,22 +1,26 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { Diagnostic } from "@/bindings";
 import {
+  JAVA_C_STYLE_ARRAY_DECLARATION_INSPECTION,
   activeProfileId,
   applyProfile,
   applyProfileMixed,
+  applyProfileSeverity,
+  areReplaced,
   copyProfileName,
+  defaultLevelOf,
   effectiveProfileId,
+  inspectionProfile,
   isTypoStyled,
   listProfiles,
   newProfileKey,
   overridesOf,
+  producerInspectionId,
   profileDescription,
   profileLabel,
-  validateProfileName,
-  inspectionProfile,
-  producerInspectionId,
   subscribeInspectionProfile,
   validateInspections,
+  validateProfileName,
 } from "./inspections";
 import { useProject } from "./project";
 
@@ -116,6 +120,48 @@ describe("inspection profiles", () => {
     expect(applyProfile({ "builtin:spelling": { enabled: false } }, "spelling", [typo])).toEqual([]);
     // Any inspection can be shown at the Typo level.
     expect(isTypoStyled(applyProfile({ "lsp:ruff": { severity: "typo" } }, "ruff", [diag("x")])[0]!)).toBe(true);
+  });
+
+  it("leaves java-analyzer's C-style arrays to the built-in inspection while that is on", () => {
+    const off = { [JAVA_C_STYLE_ARRAY_DECLARATION_INSPECTION]: { enabled: false } };
+    const array = diag("c-style-array", "hint", "java-analyzer");
+    const other = diag("redundant-cast", "hint", "java-analyzer");
+    expect(applyProfile({}, "java-analyzer", [array, other])).toEqual([other]);
+    expect(applyProfile(off, "java-analyzer", [array, other])).toEqual([array, other]);
+    // The profile can turn the server's off as well.
+    const none = { ...off, "lsp:java-analyzer:c-style-array": { enabled: false } };
+    expect(applyProfile(none, "java-analyzer", [array, other])).toEqual([other]);
+    // Inspect Code has only the server's report.
+    expect(applyProfileMixed({}, [array, other])).toEqual([array, other]);
+    // Another server's code of that name is its own.
+    const foreign = diag("c-style-array", "hint", "jdtls");
+    expect(applyProfile({}, "jdtls", [foreign])).toEqual([foreign]);
+
+    expect(areReplaced({}, [array])).toBe(true);
+    expect(areReplaced(off, [array])).toBe(false);
+    expect(areReplaced({}, [array, other])).toBe(false);
+    expect(areReplaced({}, [foreign])).toBe(false);
+    expect(areReplaced({}, [])).toBe(false);
+  });
+
+  it("shows marksman's unresolved-link code (2) as a warning unless a profile changes it", () => {
+    const link = (severity: Diagnostic["severity"] = "error"): Diagnostic => diag("2", severity, "marksman");
+    const other = diag("1", "error", "marksman");
+    expect(defaultLevelOf("lsp:marksman:2")).toBe("warning");
+    expect(applyProfile({}, "marksman", [link()])[0]!.severity).toBe("warning");
+    expect(applyProfile({}, "marksman", [other])[0]!.severity).toBe("error");
+    expect(applyProfileSeverity({}, "marksman", [link()])[0]!.severity).toBe("warning");
+    expect(applyProfile({ "lsp:marksman:2": { severity: "error" } }, "marksman", [link()])[0]!.severity).toBe("error");
+    expect(applyProfileSeverity({ "lsp:marksman:2": { severity: "error" } }, "marksman", [link()])[0]!.severity).toBe(
+      "error",
+    );
+    // A profile's server-level severity still overrides the code's default.
+    expect(applyProfile({ "lsp:marksman": { severity: "error" } }, "marksman", [link()])[0]!.severity).toBe("error");
+    // Settings from the global Default profile reach the diagnostics too.
+    useProject.setState({
+      settings: { inspections: { default: { "lsp:marksman:2": { severity: "error" } } } } as never,
+    });
+    expect(applyProfileMixed(inspectionProfile(), [link()])[0]!.severity).toBe("error");
   });
 
   it("shows PHPStan results as warnings, each identifier turned off or re-graded on its own", () => {

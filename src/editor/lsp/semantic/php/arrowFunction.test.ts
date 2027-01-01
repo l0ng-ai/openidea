@@ -256,7 +256,7 @@ describe("PHP closure to arrow function and back", () => {
   it("is a PHP intention that works on the text at the time it runs", () => {
     const view = new EditorView({ state: stateOf("$f = |function () { return 1; };") });
     const intentions = languageSemantics("php")!.intentions!(view);
-    expect(intentions.map((i) => i.label)).toEqual(["Convert closure to arrow function"]);
+    expect(intentions.map((i) => i.label)).toEqual(["Convert closure to arrow function", "Make closure static"]);
     view.dispatch({ changes: { from: OPEN.length, insert: "$b = 2; " } });
     void intentions[0]!.run();
     expect(view.state.doc.toString()).toBe("<?php $b = 2; $f = fn() => 1;");

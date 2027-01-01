@@ -54,6 +54,7 @@ const NEVER: &[&[&str]] = &[
     &["general", "powerSaveMode"],
     &["general", "projectName"],
     &["mcpServer"],
+    &["docker"],
     &["remoteDevelopment"],
     &["proxy"],
     &["ssh"],
@@ -334,6 +335,7 @@ mod tests {
             "agents": { "showCost": true, "mcpServers": { "x": {} } },
             "notifications": { "systemNotifications": true, "flashTaskbarOnAgentRequest": false, "balloons": true },
             "general": { "lastRunVersion": "0.1.55", "confirmExit": false },
+            "docker": { "engine": "podman", "executable": "/opt/podman" },
             "mcpServer": { "enabled": true },
             "languages": { "python": {
                 "interpreter": "/usr/bin/python3",

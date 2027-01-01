@@ -6,16 +6,18 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+dirs.workspace = true
 ide-core.workspace = true
 ide-tools = { path = "../ide-tools" }
 ide-vcs.workspace = true
+roxmltree = "0.21"
 serde.workspace = true
 serde_json.workspace = true
 specta.workspace = true
 toml.workspace = true
 tracing.workspace = true
 url = "2"
+tempfile.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
-tempfile.workspace = true

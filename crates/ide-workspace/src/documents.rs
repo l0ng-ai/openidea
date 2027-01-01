@@ -79,6 +79,15 @@ pub struct TextSnapshot {
     pub text: String,
 }
 
+/// Snapshot for hot analysis commands: the text is shared, not copied per caller.
+#[derive(Clone, Debug)]
+pub struct TextView {
+    pub version: u32,
+    pub language: LanguageId,
+    pub large: bool,
+    pub text: Arc<String>,
+}
+
 /// Language of a file from its path and first line (hashbangs).
 pub type DetectLanguage = dyn Fn(&Path, Option<&str>) -> LanguageId + Send + Sync;
 
@@ -350,6 +359,8 @@ struct DocState {
     /// `None` above the fixed snapshot budget, for virtual documents, and once a pending encoding,
     /// line-ending or BOM change makes the buffer differ from the file whatever the text.
     clean_text: Option<Document>,
+    /// Normalized text of the current document version, shared by snapshot callers.
+    cached_text: Option<(u32, Arc<String>)>,
     closed: bool,
     /// URI of a virtual document (no file behind it).
     uri: Option<String>,
@@ -406,6 +417,8 @@ struct Opened {
 }
 
 const CLEAN_SNAPSHOT_LIMIT: u64 = 5 * 1024 * 1024;
+/// Documents above this many text bytes are not retained by [`Documents::text_view`].
+const TEXT_CACHE_LIMIT: usize = 5 * 1024 * 1024;
 
 fn clean_snapshot(doc: &Document, source_bytes: u64) -> Option<Document> {
     (source_bytes <= CLEAN_SNAPSHOT_LIMIT).then(|| doc.clone())
@@ -996,6 +1009,7 @@ impl Documents {
             disk_conflict: false,
             external_writes: 0,
             clean_text,
+            cached_text: None,
             closed: false,
             uri: None,
         };
@@ -1089,6 +1103,7 @@ impl Documents {
             disk_conflict: false,
             external_writes: 0,
             clean_text: None,
+            cached_text: None,
             closed: false,
             uri: Some(uri.to_owned()),
         };
@@ -1160,6 +1175,7 @@ impl Documents {
             disk_conflict: false,
             external_writes: 0,
             clean_text: None,
+            cached_text: None,
             closed: false,
             uri: Some(key.to_string_lossy().into_owned()),
         };
@@ -1755,6 +1771,33 @@ impl Documents {
                 large: st.large,
                 text: st.doc.text(),
             })
+        })
+    }
+
+    /// Like [`Documents::text_snapshot`], but the text is cached per document version and
+    /// handed out as a shared `Arc`, so the burst of outline/folding/facts commands after one
+    /// edit copies the rope at most once. Documents above `TEXT_CACHE_LIMIT` are built fresh
+    /// and not retained.
+    pub fn text_view(&self, doc: DocId) -> IdeResult<TextView> {
+        self.with_doc(doc, |st| {
+            let version = st.doc.version();
+            if let Some((cached_version, text)) = &st.cached_text
+                && *cached_version == version
+            {
+                return Ok(TextView {
+                    version,
+                    language: st.language.clone(),
+                    large: st.large,
+                    text: Arc::clone(text),
+                });
+            }
+            let text = Arc::new(st.doc.text());
+            if !st.large && text.len() <= TEXT_CACHE_LIMIT {
+                st.cached_text = Some((version, Arc::clone(&text)));
+            } else {
+                st.cached_text = None;
+            }
+            Ok(TextView { version, language: st.language.clone(), large: st.large, text })
         })
     }
 
@@ -2479,7 +2522,7 @@ fn first_line_on_disk(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ide_core::NullSink;
+    use ide_core::{NullSink, TextChange};
     use std::fs;
     use std::sync::mpsc;
     use std::thread;
@@ -2552,6 +2595,50 @@ mod tests {
 
     fn test_docs() -> Documents {
         Documents::new(Arc::new(NullSink), Box::new(|_, _| LanguageId::plain_text()))
+    }
+
+    #[test]
+    fn text_view_shares_text_per_version() {
+        let docs = test_docs();
+        let info = docs.open_untitled(None).unwrap();
+        let first = docs.text_view(info.id).unwrap();
+        let second = docs.text_view(info.id).unwrap();
+        assert!(Arc::ptr_eq(&first.text, &second.text), "the same version must share one text");
+        assert_eq!(first.version, second.version);
+
+        let edit = ChangeSet { changes: vec![TextChange { from: 0, to: 0, insert: "one\n".into() }] };
+        let version = docs.edit(info.id, info.version, edit).unwrap();
+        let edited = docs.text_view(info.id).unwrap();
+        assert_eq!((edited.version, edited.text.as_str()), (version, "one\n"));
+        assert!(!Arc::ptr_eq(&first.text, &edited.text), "an edit must hand out a new text");
+
+        // Changing the line ending only affects saves: the cached text stays.
+        let current = docs.snapshot(info.id).unwrap().line_ending;
+        let other = if current == LineEnding::CrLf { LineEnding::Lf } else { LineEnding::CrLf };
+        docs.set_line_ending(info.id, other).unwrap();
+        let after_ending = docs.text_view(info.id).unwrap();
+        assert!(Arc::ptr_eq(&edited.text, &after_ending.text));
+        assert_eq!(after_ending.text.as_str(), "one\n");
+
+        docs.replace_all(info.id, "two\n").unwrap();
+        let replaced = docs.text_view(info.id).unwrap();
+        assert_eq!(replaced.text.as_str(), "two\n");
+        assert!(!Arc::ptr_eq(&after_ending.text, &replaced.text));
+    }
+
+    #[test]
+    fn text_view_does_not_retain_large_documents() {
+        let docs = test_docs();
+        let mut defaults = (*docs.file_defaults()).clone();
+        defaults.max_code_insight_bytes = 4;
+        docs.set_file_defaults(defaults);
+        let text = "class Big:\n    pass\n";
+        let info = docs.open_virtual("test://big.py", LanguageId::plain_text(), text, "utf-8", false, false).unwrap();
+        let view = docs.text_view(info.id).unwrap();
+        assert!(view.large);
+        assert_eq!(view.text.as_str(), text);
+        let cached = docs.registry.lock().docs.get(&info.id).unwrap().slot.lock().cached_text.clone();
+        assert!(cached.is_none(), "large documents must not retain a text copy");
     }
 
     #[test]

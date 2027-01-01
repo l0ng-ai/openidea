@@ -410,6 +410,25 @@ async fn rearrange_returns_utf16_edits_that_put_methods_in_order() {
     assert!(doc_rearrange(&f.host, "main", doc).await.unwrap().is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rearrange_returns_java_member_edits_and_is_idempotent() {
+    let f = Fixture::new();
+    let path = f.project.root.join("A.java");
+    let text = "class A {\n  private void validate() {}\n  public A() {}\n  public void generate() {}\n}\n";
+    std::fs::write(&path, text).unwrap();
+    let doc = f.open(&path).await.id;
+    let edits = doc_rearrange(&f.host, "main", doc).await.unwrap();
+    let mut rearranged = ide_text::Document::new(text);
+    rearranged.apply_edits(&edits).unwrap();
+    assert_eq!(
+        rearranged.text(),
+        "class A {\n  public A() {}\n  private void validate() {}\n  public void generate() {}\n}\n"
+    );
+    std::fs::write(&path, rearranged.text()).unwrap();
+    f.sync().await;
+    assert!(doc_rearrange(&f.host, "main", doc).await.unwrap().is_empty());
+}
+
 const MAPPINGS_CHANGED: &str = "editor.encodings.mappings";
 
 impl Fixture {

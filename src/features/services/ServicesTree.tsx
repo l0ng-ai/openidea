@@ -13,6 +13,7 @@ import {
   EmptyState,
   Icon,
   IconButton,
+  Spinner,
   SplitGroup,
   SplitHandle,
   SplitPanel,
@@ -86,7 +87,16 @@ function Row({
   const txTemplate = useTxTemplate();
   return (
     <span className={clsx(styles.row, state.selected && styles.rowSelected)}>
-      <Icon name={item.icon} size={16} className={styles.icon} />
+      {item.loading ? (
+        <Spinner
+          size={16}
+          variant="spokes"
+          className={styles.icon}
+          label={item.detail ? txTemplate(item.detail) : tx("Loading")}
+        />
+      ) : (
+        <Icon name={item.icon} size={16} className={styles.icon} />
+      )}
       <span className={clsx(styles.label, state.selected && styles.selectedLabel, item.dim && styles.dim)}>
         {item.label}
       </span>

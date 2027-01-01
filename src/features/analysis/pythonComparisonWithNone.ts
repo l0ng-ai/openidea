@@ -27,6 +27,7 @@ import {
   type ProfileOverrides,
 } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { nodesNamed } from "./pythonNodes";
 import { isSuppressed, suppressControls } from "./pythonSuppression";
 import {
   latestSyntaxFacts,
@@ -85,25 +86,21 @@ function replacementFor(operator: ComparisonWithNoneFinding["operator"]): string
 export function comparisonWithNoneFindings(state: EditorState, tree?: Tree): ComparisonWithNoneFinding[] {
   tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const out: ComparisonWithNoneFinding[] = [];
-  tree.iterate({
-    enter: (ref) => {
-      if (ref.name !== "BinaryExpression") return;
-      const node = ref.node;
-      const left = node.firstChild;
-      const op = left?.nextSibling;
-      const right = op?.nextSibling;
-      if (!left || !op || !right || right.nextSibling) return;
-      if (op.name !== "CompareOp") return;
-      const operator = state.sliceDoc(op.from, op.to);
-      if (operator !== "==" && operator !== "!=") return;
-      if (right.name !== "None") return;
-      if (hasErrorOrComment(node) || mayBeOverloaded(node, left, state.sliceDoc(left.from, left.to))) return;
-      // A line break or backslash between the operands would make the rewrite risky.
-      const gap = state.sliceDoc(left.to, right.from);
-      if (gap.includes("\n") || gap.includes("\r") || gap.includes("\\")) return;
-      out.push({ from: node.from, to: node.to, operator, leftEnd: left.to, rightFrom: right.from });
-    },
-  });
+  for (const node of nodesNamed(tree, "BinaryExpression")) {
+    const left = node.firstChild;
+    const op = left?.nextSibling;
+    const right = op?.nextSibling;
+    if (!left || !op || !right || right.nextSibling) continue;
+    if (op.name !== "CompareOp") continue;
+    const operator = state.sliceDoc(op.from, op.to);
+    if (operator !== "==" && operator !== "!=") continue;
+    if (right.name !== "None") continue;
+    if (hasErrorOrComment(node) || mayBeOverloaded(node, left, state.sliceDoc(left.from, left.to))) continue;
+    // A line break or backslash between the operands would make the rewrite risky.
+    const gap = state.sliceDoc(left.to, right.from);
+    if (gap.includes("\n") || gap.includes("\r") || gap.includes("\\")) continue;
+    out.push({ from: node.from, to: node.to, operator, leftEnd: left.to, rightFrom: right.from });
+  }
   return out.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 

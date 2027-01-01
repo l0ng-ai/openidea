@@ -2,6 +2,7 @@ package ai.openidea.javac;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
@@ -38,7 +39,8 @@ import javax.tools.StandardLocation;
  * processors javac would run are wrapped, as Gradle's incremental annotation processing does:
  * their {@link Filer} notes the one source file the originating elements belong to while it
  * creates a file, and {@link Server.Recording} reports it as that file's source. Files whose
- * elements span several sources (aggregating processors) or none keep no source.
+ * elements span several sources (aggregating processors) or none keep no source, except those of
+ * Hibernate's metamodel generator, which named no element before 5.4.
  */
 final class Origins {
     /** Set while a wrapped {@link Filer} creates a file on this thread. */
@@ -52,6 +54,8 @@ final class Origins {
             this.source = source;
         }
     }
+
+    private static final String HIBERNATE_METAMODEL = "org.hibernate.jpamodelgen.JPAMetaModelEntityProcessor";
 
     private Origins() {}
 
@@ -139,6 +143,24 @@ final class Origins {
         return processor.getClass().getName().startsWith("lombok.") ? processor : new Wrapped(processor);
     }
 
+    /**
+     * The one source file among {@code originatingFiles}, else null: no originating files, or
+     * several distinct ones (an aggregating processor).
+     */
+    static FileObject single(FileObject... originatingFiles) {
+        if (originatingFiles == null || originatingFiles.length == 0) return null;
+        Set<URI> uris = new LinkedHashSet<>();
+        FileObject source = null;
+        for (FileObject file : originatingFiles) {
+            if (file == null) return null;
+            URI uri = file.toUri();
+            if (uri == null) return null;
+            if (uris.add(uri) && uris.size() > 1) return null;
+            source = file;
+        }
+        return uris.size() == 1 ? source : null;
+    }
+
     /** The one source file the top-level types of {@code elements} come from, else null. */
     static FileObject sourceOf(ProcessingEnvironment env, Element[] elements) {
         if (elements == null || elements.length == 0) return null;
@@ -206,7 +228,7 @@ final class Origins {
 
         @Override
         public void init(ProcessingEnvironment env) {
-            delegate.init(new Environment(env));
+            delegate.init(new Environment(env, delegate.getClass().getName().equals(HIBERNATE_METAMODEL)));
         }
 
         @Override
@@ -232,9 +254,9 @@ final class Origins {
         private final ProcessingEnvironment delegate;
         private final Filer filer;
 
-        Environment(ProcessingEnvironment delegate) {
+        Environment(ProcessingEnvironment delegate, boolean hibernate) {
             this.delegate = delegate;
-            this.filer = new RecordingFiler(delegate);
+            this.filer = new RecordingFiler(delegate, hibernate);
         }
 
         @Override
@@ -287,14 +309,25 @@ final class Origins {
         private final ProcessingEnvironment env;
         // Named "delegate", as Lombok looks for it to reach javac's own Filer.
         private final Filer delegate;
+        private final boolean hibernate;
 
-        RecordingFiler(ProcessingEnvironment env) {
+        RecordingFiler(ProcessingEnvironment env, boolean hibernate) {
             this.env = env;
+            this.hibernate = hibernate;
             this.delegate = env.getFiler();
+        }
+
+        /** The entity {@code p.User} whose metamodel {@code p.User_} is. */
+        private Element[] entityOf(String metamodel) {
+            Element entity = metamodel.endsWith("_")
+                ? env.getElementUtils().getTypeElement(metamodel.substring(0, metamodel.length() - 1))
+                : null;
+            return entity == null ? new Element[0] : new Element[] {entity};
         }
 
         @Override
         public JavaFileObject createSourceFile(CharSequence name, Element... elements) throws IOException {
+            if (hibernate && elements.length == 0) elements = entityOf(name.toString());
             CURRENT.set(new Creating(sourceOf(env, elements)));
             try {
                 return delegate.createSourceFile(name, elements);

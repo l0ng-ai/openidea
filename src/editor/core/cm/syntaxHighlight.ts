@@ -29,7 +29,7 @@ import {
 import { previewHighlights } from "./renderLineContent";
 import type { SyntaxHighlightKind, SyntaxHighlights } from "@/platform/ipc";
 
-const TAGS: Record<SyntaxHighlightKind, Tag> = {
+export const SYNTAX_TAGS: Record<SyntaxHighlightKind, Tag> = {
   keyword: t.keyword,
   string: t.string,
   stringSpecial: t.special(t.string),
@@ -73,12 +73,12 @@ const TAGS: Record<SyntaxHighlightKind, Tag> = {
 
 export const setSyntaxHighlights = StateEffect.define<SyntaxHighlights>();
 
-function decorations(state: EditorState, h: SyntaxHighlights): DecorationSet {
+/** Marks for the backend colours `h` of a text of length `len`. */
+export function highlightMarks(state: EditorState, h: SyntaxHighlights, len: number): DecorationSet {
   const marks = h.kinds.map((k) => {
-    const cls = highlightingFor(state, [TAGS[k]]);
+    const cls = highlightingFor(state, [SYNTAX_TAGS[k]]);
     return cls ? Decoration.mark({ class: cls }) : null;
   });
-  const len = state.doc.length;
   const ranges = [];
   for (let i = 0; i + 2 < h.data.length; i += 3) {
     const from = h.data[i]!;
@@ -92,7 +92,8 @@ function decorations(state: EditorState, h: SyntaxHighlights): DecorationSet {
 export const syntaxHighlightField = StateField.define<DecorationSet>({
   create: () => Decoration.none,
   update(deco, tr) {
-    for (const e of tr.effects) if (e.is(setSyntaxHighlights)) return decorations(tr.state, e.value);
+    for (const e of tr.effects)
+      if (e.is(setSyntaxHighlights)) return highlightMarks(tr.state, e.value, tr.state.doc.length);
     return tr.docChanged ? deco.map(tr.changes) : deco;
   },
   provide: (f) => [

@@ -178,6 +178,12 @@ struct FakeAgent {
     observe_file_on_stop: Option<PathBuf>,
     /// Advertises `sessionCapabilities.close` / `session.close` when true.
     advertise_close: bool,
+    /// Advertises `sessionCapabilities.delete` and answers `session/delete` when true.
+    advertise_delete: bool,
+    /// Refuses `session/delete`, as an agent whose store is read-only does.
+    refuse_delete: bool,
+    /// The ids passed to `session/delete`, in order.
+    deleted: Mutex<Vec<String>>,
     /// Leaves `session/close` unanswered for longer than the client waits.
     hold_close: bool,
     /// Advertises `sessionCapabilities.options` / `session.options` when true.
@@ -470,6 +476,9 @@ impl Handler for FakeAgent {
                     if self.advertise_close {
                         session_caps.insert("close".into(), json!({}));
                     }
+                    if self.advertise_delete {
+                        session_caps.insert("delete".into(), json!({}));
+                    }
                     if self.advertise_options {
                         session_caps.insert("options".into(), json!({}));
                     }
@@ -496,6 +505,9 @@ impl Handler for FakeAgent {
                 if self.advertise_close {
                     session_caps.insert("close".into(), json!({}));
                 }
+                if self.advertise_delete {
+                    session_caps.insert("delete".into(), json!({}));
+                }
                 if self.advertise_options {
                     session_caps.insert("options".into(), json!({}));
                 }
@@ -521,6 +533,13 @@ impl Handler for FakeAgent {
                 if self.hold_close {
                     std::thread::sleep(SESSION_CLOSE_TIMEOUT * 2);
                 }
+                Ok(json!({}))
+            }
+            "session/delete" if self.advertise_delete => {
+                if self.refuse_delete {
+                    return Err((codes::INTERNAL_ERROR, "cannot delete a session".into()));
+                }
+                self.deleted.lock().push(session.clone());
                 Ok(json!({}))
             }
             "session/options" if self.advertise_options => Ok(json!({ "configOptions": self.options_for("big") })),
@@ -554,6 +573,7 @@ impl Handler for FakeAgent {
                 }
                 Ok(reply)
             }
+            "_openidea/account" => Ok(json!("dev@example.com")),
             "_openidea/usage_limits" => self.quota.lock().clone().ok_or((codes::METHOD_NOT_FOUND, method.to_owned())),
             "_openidea/context_usage" => {
                 self.context_usage_calls.fetch_add(1, Ordering::AcqRel);
@@ -738,6 +758,19 @@ impl Handler for FakeAgent {
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
                 if text == "silent" {
+                    return Ok(json!({"stopReason": "end_turn"}));
+                }
+                if text == "/goal ship it" || text == "/goal done" {
+                    let goal = |status: &str| {
+                        json!({"sessionUpdate": "session_info_update",
+                            "_meta": {"opencode/goal": {"status": status}}})
+                    };
+                    self.update(&session, goal("active"));
+                    if text == "/goal ship it" {
+                        self.say(&session, "Great.");
+                    } else {
+                        self.update(&session, goal("complete"));
+                    }
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
                 if text == "again" || text == "@build-01 again" {
@@ -1385,6 +1418,41 @@ async fn an_archived_task_keeps_no_command_list_and_completes_the_known_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_session_reports_the_subagents_it_can_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let new = NewAgentTask { prompt: text("hello"), provider: "claude".into(), ..Default::default() };
+    let task = mgr.create(new).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+    let of_task = || mgr.task(&task.id).unwrap().state.lock().snapshot().subagent_types;
+    let of_provider = |id: &str| mgr.providers().into_iter().find(|p| p.id == id).unwrap().subagent_types;
+    let before = (of_task(), of_provider("claude"));
+
+    let subagents = json!([{ "name": "code-reviewer", "description": "Reviews a change" }]);
+    let update = json!({ "sessionUpdate": SUBAGENT_TYPES_UPDATE, "subagentTypes": subagents });
+    mgr.task(&task.id).unwrap().on_update(None, &update);
+    let reported = (of_task(), of_provider("claude"), of_provider("codex"));
+    mgr.task(&task.id)
+        .unwrap()
+        .on_update(None, &json!({ "sessionUpdate": SUBAGENT_TYPES_UPDATE, "subagentTypes": [] }));
+    let after_empty_report = (of_task(), of_provider("claude"));
+    mgr.task(&task.id).unwrap().on_update(None, &update);
+    mgr.archive(&task.id).unwrap();
+    let archived = of_task();
+    // Before the assertions: one that fails would skip it and hang (see `shut_down`).
+    shut_down(&mgr, &agent).await;
+
+    let reviewer = || vec![AgentSubagentType { name: "code-reviewer".into(), description: "Reviews a change".into() }];
+    assert_eq!(before, (vec![], vec![]));
+    // The provider's are for the next task's composer, before its session exists.
+    assert_eq!(reported, (reviewer(), reviewer(), vec![]));
+    // The project's last ones stay, as its commands do.
+    assert_eq!(after_empty_report, (vec![], reviewer()));
+    assert_eq!(archived, []);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_memory_notice_without_the_capability_lands_as_plain_agent_text() {
     let tmp = tempfile::tempdir().unwrap();
     let agent = Arc::new(FakeAgent::default());
@@ -1623,6 +1691,7 @@ if outcome in ('success', 'session_report', 'empty', 'settings_timeout'):
     response['response'] = {'commands': [
         {'name': 'compact', 'description': 'Free up context', 'argumentHint': '[instructions]'},
         {'name': 'clear'}, {'name': 'model'}, {'name': 'context'}],
+        'agents': [{'name': 'Release Notes Writer', 'description': 'Writes the release notes', 'model': 'sonnet'}],
         'models': [
             {'value': 'default', 'displayName': 'Default (recommended)', 'description': 'Use the default model',
              'supportsEffort': True, 'supportedEffortLevels': ['low', 'high']},
@@ -1704,6 +1773,11 @@ for line in sys.stdin:
                 assert_eq!(model.current.as_deref(), Some("default"));
                 let values: Vec<_> = model.values.iter().map(|v| v.value.as_str()).collect();
                 assert_eq!(values, ["default", "custom-opus"]);
+                let subagent = AgentSubagentType {
+                    name: "Release Notes Writer".into(),
+                    description: "Writes the release notes".into(),
+                };
+                assert_eq!(claude.subagent_types, [subagent]);
                 let effort =
                     claude.thought_levels["default"].iter().find(|o| o.category.as_deref() == Some("thought_level"));
                 assert_eq!(
@@ -6082,6 +6156,7 @@ async fn forks_rollbacks_and_steering() {
     // A message sent now while the agent works joins the turn.
     mgr.prompt(&task.id, text("wait"), false).await.unwrap();
     wait_for(&mgr, &task.id, AgentStatus::Running).await;
+    until(|| agent.prompts.lock().iter().any(|p| p[0]["text"] == "wait")).await;
     mgr.prompt(&task.id, text("also this"), true).await.unwrap();
     assert!(agent.calls.lock().iter().any(|c| c == "_openidea/steer \"also this\""));
     let entries = mgr.entries(&task.id, None).unwrap();
@@ -6360,6 +6435,60 @@ async fn lists_another_projects_sessions_only_in_the_all_scope_and_imports_them(
     // Importing from the all-projects list keeps the folder it ran in.
     let task = mgr.import_session("claude", NATIVE_SOURCE).unwrap();
     assert_eq!(task.cwd.0, outside);
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn imports_the_sessions_of_attached_projects_into_their_own_project() {
+    const NESTED: &str = "33333333-3333-4333-8333-333333333333";
+    const LINKED: &str = "44444444-4444-4444-8444-444444444444";
+    const NEIGHBOUR: &str = "55555555-5555-4555-8555-555555555555";
+    let tmp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
+    let [main, api, linked, neighbour] = ["main", "api", "api-feature", "api-v2"].map(|d| base.join(d));
+    for dir in [&main, &api.join("src"), &neighbour] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(&api).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "init",
+    ]);
+    git(&["worktree", "add", "-q", "-b", "feature", linked.to_str().unwrap()]);
+    let mgr = manager(&main, Arc::new(FakeAgent::default()));
+    let attached = [main.clone(), api.clone()];
+    mgr.set_workspace_roots_hook(Arc::new(move || attached.to_vec()));
+    let ran = [(&main, NATIVE_SOURCE), (&api.join("src"), NESTED), (&linked, LINKED), (&neighbour, NEIGHBOUR)];
+    for (cwd, id) in ran {
+        plant_claude_session_in(&mgr, &main, cwd, id);
+    }
+
+    let listed = |scope| {
+        let mut ids: Vec<_> = mgr.external_sessions(scope).unwrap().into_iter().map(|s| s.session_id).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(listed(SessionScope::Project), [NATIVE_SOURCE, NESTED]);
+    assert_eq!(listed(SessionScope::Repository), [NATIVE_SOURCE, NESTED, LINKED]);
+
+    let project_of = |id| mgr.import_session("claude", id).unwrap().project_root.unwrap().0;
+    assert_eq!(project_of(NATIVE_SOURCE), main);
+    assert_eq!(project_of(NESTED), api);
+    assert_eq!(project_of(LINKED), api, "a worktree belongs to the project it was made from");
+    assert_eq!(project_of(NEIGHBOUR), main, "a session of neither shows with the window's project");
     mgr.shutdown();
 }
 
@@ -7116,7 +7245,7 @@ async fn local_task_with_enter_worktree_reads_nested_changes_while_rollback_only
     std::fs::write(root.join("README.md"), "after\n").unwrap();
     std::fs::write(wt.join("tests/test_web_x.py"), "wt-after\n").unwrap();
 
-    handle.record_turn_changes(mgr.shared.shutdown_epoch()).await;
+    handle.record_turn_changes(mgr.shared.shutdown_epoch(), None).await;
     handle.persist();
     {
         let s = handle.state.lock();
@@ -7160,6 +7289,162 @@ async fn local_task_with_enter_worktree_reads_nested_changes_while_rollback_only
     mgr2.rollback_changes(&created.id, None, AgentChangesView::SinceStart).await.unwrap();
     assert_eq!(std::fs::read_to_string(root.join("README.md")).unwrap(), "before\n");
     assert_eq!(std::fs::read_to_string(wt.join("tests/test_web_x.py")).unwrap(), "wt-after\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turn_end_shares_snapshot_and_rollback_scopes_to_touched_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace = ide_core::canonicalize(tmp.path()).unwrap();
+    let repo_a = workspace.join("repo-a");
+    let repo_b = workspace.join("repo-b");
+    let init_repo = |dir: &Path| {
+        std::fs::create_dir_all(dir).unwrap();
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("git").current_dir(dir).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        run(&["init", "-q", "-b", "main"]);
+        run(&["config", "user.name", "Test"]);
+        run(&["config", "user.email", "test@example.invalid"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("a.txt"), "base\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "init"]);
+    };
+    init_repo(&repo_a);
+    init_repo(&repo_b);
+
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(&workspace, agent.clone());
+    let _down = ShutDown(&mgr);
+    mgr.set_review_setting_hook(|| true);
+    mgr.set_fs_watcher_attached(true);
+
+    let set_accept_edits = |task_id: &str| {
+        mgr.task(task_id).unwrap().on_update(
+            None,
+            &json!({"sessionUpdate":"config_option_update", "configOptions":[{
+                "id":"mode","category":"mode","type":"select","currentValue":"acceptEdits",
+                "options":[{"value":"default"},{"value":"acceptEdits"}]
+            }]}),
+        );
+    };
+
+    // 1) Read-only turn with Review active: review_turn(false) + record_turn_changes share ONE snapshot,
+    //    and rolling back a no-op turn skips full snapshots completely.
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("wait"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let id = &task.id;
+    let handle = mgr.task(id).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.preview_cursor.lock().is_none() || !handle.prompt_sent.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    set_accept_edits(id);
+    assert!(mgr.observing_review(), "review must be active for the turn");
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"r1", "kind":"read",
+        "title":"Read a.txt", "status":"completed"}),
+    );
+    let scans_before_readonly_end = worktree::full_snapshot_count(&workspace);
+    mgr.cancel(id, None).unwrap();
+    wait_for(&mgr, id, AgentStatus::Ready).await;
+    assert_eq!(
+        worktree::full_snapshot_count(&workspace),
+        scans_before_readonly_end + 1,
+        "review_turn(false) and record_turn_changes must share one snapshot"
+    );
+
+    // 2) Turn with an edit AND an unreported hook write (without a watcher event yet):
+    //    the shared snapshot catches both files even when another concurrent turn is active,
+    //    and rollback restores both via path-scoped status with zero full snapshots.
+    agent.calls.lock().clear();
+    let sibling = mgr
+        .create(NewAgentTask {
+            prompt: text("sibling shell"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &sibling.id, AgentStatus::NeedsInput).await;
+    set_accept_edits(&sibling.id);
+    mgr.task(&sibling.id).unwrap().on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"sib1", "kind":"execute",
+        "title":"Sibling cmd", "status":"in_progress"}),
+    );
+
+    mgr.prompt(id, text("wait"), false).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.state.lock().history.turns.len() < 2 || !handle.prompt_sent.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    set_accept_edits(id);
+    assert!(mgr.observing_review());
+    std::fs::write(repo_a.join("a.txt"), "edited\n").unwrap();
+    std::fs::write(repo_b.join("hooked.txt"), "written by a hook\n").unwrap();
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"e1", "kind":"edit",
+        "title":"Edit a.txt", "status":"completed",
+        "content":[{"type":"diff","path":"repo-a/a.txt","oldText":"base\n","newText":"edited\n"}]}),
+    );
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"x1", "kind":"execute",
+        "title":"Format hook", "status":"completed"}),
+    );
+    let scans_before_edit_end = worktree::full_snapshot_count(&workspace);
+    mgr.cancel(id, None).unwrap();
+    wait_for(&mgr, id, AgentStatus::Ready).await;
+    assert_eq!(
+        worktree::full_snapshot_count(&workspace),
+        scans_before_edit_end + 1,
+        "review_turn(false) across concurrent turns + record_turn_changes must share one full snapshot"
+    );
+    {
+        let s = handle.state.lock();
+        let touched = s.touched.as_deref().unwrap();
+        assert!(touched.contains("repo-a/a.txt"), "reported edit must be recorded: {touched:?}");
+        assert!(touched.contains("repo-b/hooked.txt"), "unreported hook write must be recorded: {touched:?}");
+    }
+
+    let scans_before_rollback = worktree::full_snapshot_count(&workspace);
+    mgr.rollback(id, 1, true).await.unwrap();
+    assert_eq!(std::fs::read_to_string(repo_a.join("a.txt")).unwrap(), "base\n");
+    assert!(!repo_b.join("hooked.txt").exists(), "rollback must remove unreported hook file");
+    assert_eq!(
+        worktree::full_snapshot_count(&workspace),
+        scans_before_rollback,
+        "rollback of recorded turn must use path-scoped status without full snapshots"
+    );
+
+    // Rolling back Turn 0 (which changed zero files) also skips full snapshots.
+    mgr.rollback(id, 0, true).await.unwrap();
+    assert_eq!(
+        worktree::full_snapshot_count(&workspace),
+        scans_before_rollback,
+        "rollback with empty dropped scope must skip full snapshots"
+    );
+
+    mgr.cancel(&sibling.id, None).unwrap();
+    wait_for(&mgr, &sibling.id, AgentStatus::Ready).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -7372,6 +7657,7 @@ fn import_cursor_recording(mgr: &AgentManager, session: &str) -> String {
         created_ms: None,
         in_use: false,
         forkable: false,
+        parent_session_id: None,
         worktree: None,
     });
     mgr.import_session("cursor", session).unwrap().id
@@ -9872,6 +10158,83 @@ async fn an_idle_agent_waits_for_its_background_tasks_before_it_stops() {
     mgr.shutdown();
 }
 
+/// A shared OpenCode session can continue in another client (OpenCode remote) without the IDE
+/// seeing its updates. Opening the task refreshes the saved conversation from that session.
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_an_opencode_task_syncs_remote_progress() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask { prompt: text("silent"), provider: "opencode".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    mgr.shutdown();
+
+    *agent.recording.lock() = Some(vec![
+        json!({"sessionUpdate": "agent_thought_chunk", "messageId": "m1",
+            "content": {"type": "text", "text": "Remote thought"}}),
+        json!({"sessionUpdate": "tool_call", "toolCallId": "remote-tool", "title": "Run ls",
+            "kind": "execute", "status": "completed"}),
+        json!({"sessionUpdate": "agent_message_chunk", "messageId": "m2",
+            "content": {"type": "text", "text": "Remote answer"}}),
+    ]);
+    let restored = manager(tmp.path(), agent.clone());
+    let entries = restored.entries(&task.id, None).unwrap();
+    assert_eq!(entries.len(), 1, "the saved prompt shows before the refresh completes");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let entries = restored.entries(&task.id, None).unwrap();
+            if entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "Remote answer")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let entries = restored.entries(&task.id, None).unwrap();
+    assert_eq!(entries.len(), 4);
+    assert!(matches!(&entries[0], AgentEntry::User { text, .. } if text == "silent"));
+    assert!(matches!(&entries[1], AgentEntry::Thought { text, .. } if text == "Remote thought"));
+    assert!(matches!(&entries[2], AgentEntry::Tool { id, status: AgentToolStatus::Completed, .. }
+        if id == "remote-tool"));
+    assert!(matches!(&entries[3], AgentEntry::Agent { text, .. } if text == "Remote answer"));
+    restored.shutdown();
+}
+
+/// A manual refresh of an OpenCode task works after local turns, and keeps a conflicting replay
+/// from replacing the conversation.
+#[tokio::test(flavor = "multi_thread")]
+async fn refreshing_an_opencode_task_merges_or_keeps_its_conversation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask { prompt: text("silent"), provider: "opencode".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    mgr.task(&task.id).unwrap().kill();
+    *agent.recording.lock() = Some(vec![
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Remote answer"}}),
+    ]);
+    mgr.refresh_session(&task.id).await.unwrap();
+    let entries = mgr.entries(&task.id, None).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(matches!(&entries[0], AgentEntry::User { text, .. } if text == "silent"));
+    assert!(matches!(&entries[1], AgentEntry::Agent { text, .. } if text == "Remote answer"));
+
+    mgr.task(&task.id).unwrap().kill();
+    *agent.recording.lock() = Some(vec![
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Different branch"}}),
+    ]);
+    assert!(mgr.refresh_session(&task.id).await.is_err());
+    assert_eq!(mgr.entries(&task.id, None).unwrap(), entries);
+    mgr.shutdown();
+}
+
 /// An OpenCode task whose turn is over.
 async fn opencode_task(dir: &Path, agent: FakeAgent) -> (Arc<FakeAgent>, AgentManager, String) {
     let agent = Arc::new(agent);
@@ -10267,7 +10630,9 @@ async fn a_task_that_ends_with_opencode_children_at_work_is_never_reported_ready
             let events = watch(&mgr);
             match end {
                 "archive" => mgr.archive(&id).unwrap(),
-                "delete" => mgr.delete(&id, false, false).await.unwrap(),
+                "delete" => {
+                    mgr.delete(&id, false, false).await.unwrap();
+                }
                 _ => mgr.prompt(&id, text("limit"), false).await.unwrap(),
             }
             until(|| reported(&events).last().copied() == last).await;
@@ -10874,6 +11239,84 @@ async fn changing_idle_release_live_reschedules_or_cancels_idle_agents() {
     let _ = release_tx.send(());
     tokio::time::sleep(Duration::from_millis(250)).await;
     assert!(live(&mgr, &task.id), "stale timer returning from hook after disable must not kill the session");
+    mgr.shutdown();
+}
+
+/// OpenCode's `/goal` command answers the prompt at once while the goal keeps working: its
+/// goal state must keep the task running as an autonomous turn, not let the idle release stop it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opencode_goal_keeps_working_after_its_slash_command_returns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    // A goal that ends before the slash command's prompt settles still ends normally.
+    let done = mgr
+        .create(NewAgentTask { prompt: text("/goal done"), provider: "opencode".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &done.id, AgentStatus::Ready).await;
+    assert!(!mgr.task(&done.id).unwrap().state.lock().busy);
+
+    let task = mgr
+        .create(NewAgentTask { prompt: text("/goal ship it"), provider: "opencode".into(), ..Default::default() })
+        .await
+        .unwrap();
+    let live = mgr.task(&task.id).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while live.state.lock().task.status != AgentStatus::Running || !live.state.lock().busy {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // The answer can arrive a moment after the turn counts as running.
+    let answered = || {
+        let entries = mgr.entries(&task.id, None).unwrap();
+        entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "Great."))
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !answered() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the agent answers");
+
+    agent.update(
+        "s1",
+        json!({"sessionUpdate": "session_info_update", "_meta": {"opencode/goal": {"status": "complete"}}}),
+    );
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(!live.state.lock().busy);
+    mgr.shutdown();
+}
+
+/// A goal started or resumed from another OpenCode client reaches this connection as a goal
+/// state change; it starts an autonomous turn and ends it when the goal stops.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opencode_goal_started_while_idle_runs_until_it_ends() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask { prompt: text("silent"), provider: "opencode".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    agent.update(
+        "s1",
+        json!({"sessionUpdate": "session_info_update",
+        "_meta": {"opencode/goal": {"status": "active"}}}),
+    );
+    wait_for(&mgr, &task.id, AgentStatus::Running).await;
+    assert!(mgr.task(&task.id).unwrap().state.lock().busy);
+    agent.update(
+        "s1",
+        json!({"sessionUpdate": "session_info_update",
+        "_meta": {"opencode/goal": {"status": "paused"}}}),
+    );
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(!mgr.task(&task.id).unwrap().state.lock().busy);
     mgr.shutdown();
 }
 
@@ -12936,6 +13379,265 @@ async fn cancelling_during_initial_checkpoint_preserves_baseline_capture_for_nex
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn rolling_back_a_turn_cancelled_during_checkpoint_succeeds_without_rewinding_agent() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.commit("init");
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(&repo.dir, agent.clone());
+    let _shutdown = ShutDown(&mgr);
+
+    let block_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let block_hook = block_next.clone();
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    mgr.set_repos_hook(Arc::new(move |_| {
+        if block_hook.swap(false, Ordering::SeqCst) {
+            if let Some(tx) = entered_tx.lock().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = release_rx.lock().take() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+        }
+        None
+    }));
+
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    one_turn(&mgr, &task.id, None, || repo.write("a.txt", "base\nturn 1\n")).await;
+
+    // Start turn 1 and stop it while `checkout_before_turn` is still running (before `session/prompt`).
+    block_next.store(true, Ordering::SeqCst);
+    mgr.prompt(&task.id, text("oops typo"), false).await.unwrap();
+    tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(5)))
+        .await
+        .unwrap()
+        .expect("turn 1 checkpoint entered");
+    mgr.cancel(&task.id, None).unwrap();
+    release_tx.send(()).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    assert!(mgr.task(&task.id).unwrap().state.lock().history.unsent_turns.contains(&1));
+
+    // Persist and reload to verify `unsentTurns` survives restart.
+    let agent2 = Arc::new(FakeAgent::default());
+    mgr.shutdown();
+    let mgr2 = manager(&repo.dir, agent2.clone());
+    let _shutdown2 = ShutDown(&mgr2);
+
+    let undone = mgr2.rollback(&task.id, 1, true).await.unwrap().unwrap();
+    assert_eq!(undone.text, "oops typo");
+    assert_eq!(turn_starts(&mgr2.entries(&task.id, None).unwrap()).len(), 1);
+    assert_eq!(repo.read("a.txt"), "base\nturn 1\n");
+    assert!(
+        !agent2.calls.lock().iter().any(|c| c.starts_with("_openidea/rollback")),
+        "dropping only unsent turns must not roll back the agent's session: {:?}",
+        *agent2.calls.lock()
+    );
+    assert!(mgr2.task(&task.id).unwrap().state.lock().history.unsent_turns.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rolling_back_across_an_unsent_turn_rewinds_later_turns_with_exact_agent_count() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.write("b.txt", "base\n");
+    repo.commit("init");
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(&repo.dir, agent.clone());
+    let _shutdown = ShutDown(&mgr);
+
+    let block_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let block_hook = block_next.clone();
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    mgr.set_repos_hook(Arc::new(move |_| {
+        if block_hook.swap(false, Ordering::SeqCst) {
+            if let Some(tx) = entered_tx.lock().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = release_rx.lock().take() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+        }
+        None
+    }));
+
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    one_turn(&mgr, &task.id, None, || repo.write("a.txt", "base\nturn 1\n")).await;
+
+    // Turn 1 is cancelled before `session/prompt`, leaving `turns[1] == None`.
+    block_next.store(true, Ordering::SeqCst);
+    mgr.prompt(&task.id, text("cancelled before prompt"), false).await.unwrap();
+    tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(5)))
+        .await
+        .unwrap()
+        .expect("turn 1 checkpoint entered");
+    mgr.cancel(&task.id, None).unwrap();
+    release_tx.send(()).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    // User edits `a.txt` between turns, then Turn 2 runs and edits `b.txt`.
+    repo.write("a.txt", "base\nturn 1\nuser edit\n");
+    one_turn(&mgr, &task.id, Some("more"), || repo.write("b.txt", "base\nturn 2\n")).await;
+
+    assert!(mgr.task(&task.id).unwrap().state.lock().history.turns[1].is_none());
+    agent.calls.lock().clear();
+
+    // Rolling back to Turn 1 rewinds Turn 2's file changes via `turns[2]`, keeps user edits to
+    // `a.txt`, and tells the agent to drop 1 turn (Turn 2), not 2.
+    let undone = mgr.rollback(&task.id, 1, true).await.unwrap().unwrap();
+    assert_eq!(undone.text, "cancelled before prompt");
+    assert_eq!(turn_starts(&mgr.entries(&task.id, None).unwrap()).len(), 1);
+    assert_eq!(repo.read("a.txt"), "base\nturn 1\nuser edit\n");
+    assert_eq!(repo.read("b.txt"), "base\n");
+    let rollbacks: Vec<_> =
+        agent.calls.lock().iter().filter(|c| c.starts_with("_openidea/rollback ")).cloned().collect();
+    assert_eq!(rollbacks, ["_openidea/rollback 1"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rolling_back_a_legacy_empty_cancelled_turn_without_unsent_turns_metadata() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.write("b.txt", "base\n");
+    repo.commit("init");
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(&repo.dir, agent.clone());
+    let _shutdown = ShutDown(&mgr);
+
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    one_turn(&mgr, &task.id, None, || repo.write("a.txt", "base\nturn 1\n")).await;
+
+    // Simulate a task saved before `unsent_turns` existed: a cancelled pre-prompt turn left
+    // `turns[1] == None` and an empty turn body after its `User` entry.
+    {
+        let handle = mgr.task(&task.id).unwrap();
+        let mut s = handle.state.lock();
+        s.history.conversation.main.push(AgentEntry::User {
+            text: "legacy cancelled".into(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            sent_ms: Some(1_000.0),
+            done_ms: Some(2_000.0),
+            steered: false,
+            recovery: None,
+            retry_attempt: None,
+            turn_tokens: None,
+            turn_diffs: Vec::new(),
+            turn_summary: None,
+        });
+        s.history.turns.push(None);
+    }
+    one_turn(&mgr, &task.id, Some("more"), || repo.write("b.txt", "base\nturn 2\n")).await;
+    agent.calls.lock().clear();
+
+    let undone = mgr.rollback(&task.id, 1, true).await.unwrap().unwrap();
+    assert_eq!(undone.text, "legacy cancelled");
+    assert_eq!(repo.read("a.txt"), "base\nturn 1\n");
+    assert_eq!(repo.read("b.txt"), "base\n");
+    let rollbacks: Vec<_> =
+        agent.calls.lock().iter().filter(|c| c.starts_with("_openidea/rollback ")).cloned().collect();
+    assert_eq!(rollbacks, ["_openidea/rollback 1"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn steering_during_pre_prompt_checkpoint_queues_instead_of_cancelling_the_turn() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.commit("init");
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(&repo.dir, agent.clone());
+    let _shutdown = ShutDown(&mgr);
+
+    let block_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let block_hook = block_next.clone();
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    mgr.set_repos_hook(Arc::new(move |_| {
+        if block_hook.swap(false, Ordering::SeqCst) {
+            if let Some(tx) = entered_tx.lock().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = release_rx.lock().take() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+        }
+        None
+    }));
+
+    // Turn 0 finishes and leaves `live` open with steering enabled.
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    agent.calls.lock().clear();
+    agent.prompts.lock().clear();
+
+    // Start Turn 1 (`"again"`) and pause it inside `checkout_before_turn`.
+    block_next.store(true, Ordering::SeqCst);
+    mgr.prompt(&task.id, text("again"), false).await.unwrap();
+    tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(5)))
+        .await
+        .unwrap()
+        .expect("turn 1 checkpoint entered");
+
+    // Pressing Enter in Steer mode (`now = true`) while Turn 1 is still recording its pre-turn
+    // checkpoint must queue the follow-up rather than cancelling Turn 1 and its checkpoint.
+    mgr.prompt(&task.id, text("silent"), true).await.unwrap();
+    assert_eq!(queued_texts(&mgr, &task.id), ["silent"]);
+
+    release_tx.send(()).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    let prompts: Vec<_> =
+        agent.prompts.lock().iter().filter_map(|p| p[0]["text"].as_str().map(str::to_owned)).collect();
+    assert_eq!(prompts, ["again", "silent"], "both turns must reach the agent in order");
+    assert!(!agent.calls.lock().iter().any(|c| c == "session/cancel"), "Turn 1 must not be cancelled");
+    let handle = mgr.task(&task.id).unwrap();
+    let s = handle.state.lock();
+    assert!(s.history.unsent_turns.is_empty());
+    assert!(s.history.turns.get(1).and_then(Option::as_ref).is_some(), "Turn 1 checkpoint must be recorded");
+    assert!(s.history.turns.get(2).and_then(Option::as_ref).is_some(), "Turn 2 checkpoint must be recorded");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn transient_working_copy_lookup_failure_still_records_turn_zero_checkpoint() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = ide_core::canonicalize(tmp.path()).unwrap();
@@ -14398,6 +15100,43 @@ async fn attention_not_emitted_on_restore() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(attention_reasons(&events.lock()).is_empty(), "snapshot restore must not re-notify: {:?}", *events.lock());
     restored.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_waits_for_its_mcp_servers_to_be_ready() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let ready = Arc::new(AtomicBool::new(false));
+    let preparing = ready.clone();
+    mgr.set_mcp_prepare_hook(Box::new(move || {
+        let ready = preparing.clone();
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            ready.store(true, Ordering::Release);
+        })
+    }));
+    mgr.set_mcp_servers_hook(Box::new(move || {
+        let config = AgentMcpServer {
+            command: Some(if ready.load(Ordering::Acquire) { "npx" } else { "" }.into()),
+            ..Default::default()
+        };
+        mcp::servers_from_settings(&BTreeMap::from([("github".to_owned(), config)]), &BTreeMap::new())
+    }));
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let (method, servers) = agent.mcp_calls.lock().last().cloned().unwrap();
+    assert_eq!(method, "session/new");
+    assert!(servers.contains(&"github".to_string()), "{servers:?}");
+    mgr.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -16437,7 +17176,7 @@ async fn unaccept_skips_unwritten_files_and_restores_exact_crlf_bytes() {
     std::fs::write(attempt.cwd.0.join("crlf.txt"), b"line1\nupdated\n").unwrap();
     std::fs::write(attempt.cwd.0.join("already.txt"), b"same-as-attempt\n").unwrap();
 
-    let accepted = mgr.accept_changes(&attempt.id, None).await.unwrap();
+    let accepted = mgr.accept_changes(&attempt.id, None, None, |_| false).await.unwrap();
     assert!(accepted.skipped.is_empty());
     assert_eq!(std::fs::read(repo.dir.join("crlf.txt")).unwrap(), b"line1\nupdated\n");
     assert_eq!(std::fs::read(repo.dir.join("already.txt")).unwrap(), b"same-as-attempt\n");
@@ -16484,7 +17223,7 @@ async fn swap_and_unaccept_changes_switch_cleanly_between_worktree_attempts_and_
     std::fs::write(b.cwd.0.join("shared.txt"), "from B\n").unwrap();
     std::fs::write(b.cwd.0.join("only_b.txt"), "added by B\n").unwrap();
 
-    let out_a = mgr.accept_changes(&a.id, None).await.unwrap();
+    let out_a = mgr.accept_changes(&a.id, None, None, |_| false).await.unwrap();
     assert!(out_a.skipped.is_empty());
     assert!(mgr.task_snapshot(&a.id).unwrap().applied);
     assert_eq!(std::fs::read_to_string(repo.dir.join("shared.txt")).unwrap(), "from A\n");
@@ -16515,6 +17254,52 @@ async fn swap_and_unaccept_changes_switch_cleanly_between_worktree_attempts_and_
     assert!(!mgr.task_snapshot(&b.id).unwrap().applied);
     assert!(!repo.dir.join("only_b.txt").exists());
     assert_eq!(std::fs::read_to_string(repo.dir.join("shared.txt")).unwrap(), "from B + user tweak\n");
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accept_touches_the_files_named() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("shared.txt", "base\n");
+    repo.commit("init");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let target = |provider: &str| NewAgentBatchTarget { provider: provider.into(), ..Default::default() };
+    let created = mgr
+        .create_batch(NewAgentBatch {
+            prompt: text("Fix shared file"),
+            isolation: Isolation::Worktree,
+            targets: vec![target("claude"), target("codex")],
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let (a, b) = (&created.tasks[0], &created.tasks[1]);
+    std::fs::write(a.cwd.0.join("shared.txt"), "from A\n").unwrap();
+    std::fs::write(a.cwd.0.join("feature.txt"), "f\n").unwrap();
+    std::fs::write(b.cwd.0.join("shared.txt"), "from B\n").unwrap();
+    let read = |name: &str| std::fs::read_to_string(repo.dir.join(name)).unwrap();
+    let names = |paths: &[&str]| Some(paths.iter().map(|path| (*path).to_owned()).collect());
+    mgr.accept_changes(&a.id, None, None, |_| false).await.unwrap();
+
+    // The agent takes a file back that was accepted: only asked by name, and then said.
+    std::fs::remove_file(a.cwd.0.join("feature.txt")).unwrap();
+    assert!(mgr.accept_changes(&a.id, None, None, |_| false).await.unwrap().skipped.is_empty());
+    let named = mgr.accept_changes(&a.id, names(&["shared.txt", "feature.txt"]), None, |_| false).await.unwrap();
+    assert_eq!(named.accepted, ["shared.txt"]);
+    assert!(named.skipped.len() == 1 && named.skipped[0].path == "feature.txt", "{named:?}");
+    assert_eq!(read("feature.txt"), "f\n");
+
+    mgr.swap_accepted_changes(&a.id, &b.id, None).await.unwrap();
+    assert_eq!(read("shared.txt"), "from B\n");
+
+    // Moved in the last turn, both names are rows there.
+    let at = b.cwd.0.to_str().unwrap();
+    repo.git(&["-C", at, "checkout", "-q", "--", "."]);
+    repo.git(&["-C", at, "mv", "shared.txt", "moved.txt"]);
+    let moved = mgr.accept_changes(&b.id, names(&["moved.txt", "shared.txt"]), None, |_| false).await.unwrap();
+    assert!(moved.accepted == ["moved.txt"] && moved.skipped.is_empty(), "{moved:?}");
+    assert!(!repo.dir.join("shared.txt").exists());
     mgr.shutdown();
 }
 
@@ -17389,6 +18174,31 @@ async fn a_queued_member_that_can_no_longer_start_leaves_the_roster_and_its_boss
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn listing_sessions_starts_no_agent_that_would_ask_to_sign_in() {
+    let tmp = tempfile::tempdir().unwrap();
+    let installed = std::env::current_exe().unwrap();
+    for id in ["gemini", "opencode"] {
+        provider::set_builtin_command(&tmp.path().join("agents"), None, id, Some(&installed.to_string_lossy()))
+            .unwrap();
+    }
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    mgr.providers();
+    let asked = |id: &str| mgr.session_list_agents().iter().any(|p| p.id == id);
+    assert!(asked("opencode"));
+    assert!(!asked("gemini"), "Gemini CLI opens its sign-in page when it starts signed out");
+
+    // An agent that failed is not started again on every listing.
+    mgr.shared.failed_session_list.lock().insert("opencode".into());
+    assert!(!asked("opencode"));
+
+    // Both work here once they answered a probe.
+    for id in ["gemini", "opencode"] {
+        mgr.probe(id, false).await.unwrap();
+        assert!(asked(id), "{id}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sessions_an_acp_agent_lists_are_imported_and_loaded() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_string_lossy().into_owned();
@@ -17641,7 +18451,9 @@ async fn refresh_usage_limits_uses_the_current_connection_without_a_prompt() {
     let handle = mgr.task(&task.id).unwrap();
     let report = |percent: u32| Some(json!({"limits":[{"window":"five_hour", "usedPercent":percent}]}));
     *agent.quota.lock() = report(20);
+    assert_eq!(mgr.account(&task.id).await.unwrap(), None);
     handle.ensure_session(handle.shared.shutdown_epoch()).await.unwrap();
+    assert_eq!(mgr.account(&task.id).await.unwrap().as_deref(), Some("dev@example.com"));
     tokio::time::timeout(Duration::from_secs(5), async {
         while mgr.usage_limits("claude").is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -17986,6 +18798,257 @@ async fn session_close_is_sent_on_archive_and_delete_when_supported() {
     wait_for(&mgr, &t2.id, AgentStatus::Ready).await;
     mgr.delete(&t2.id, false, false).await.unwrap();
     assert!(agent.calls.lock().iter().any(|c| c == "session/close"), "delete should send session/close");
+    mgr.shutdown();
+}
+
+/// A task that ran a subagent, ended, waiting for the subagent's permission request to be answered.
+async fn task_with_a_subagent(mgr: &AgentManager, provider: &str) -> AgentTask {
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("delegate"),
+            provider: provider.into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(mgr, &task.id, AgentStatus::NeedsInput).await;
+    let id = mgr
+        .entries(&task.id, None)
+        .unwrap()
+        .into_iter()
+        .find_map(|e| match e {
+            AgentEntry::Permission { id, .. } => Some(id),
+            _ => None,
+        })
+        .expect("the subagent's permission request");
+    mgr.respond(&task.id, id, Some("yes".into())).unwrap();
+    wait_for(mgr, &task.id, AgentStatus::Ready).await;
+    task
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_task_deletes_its_subagent_sessions_before_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { advertise_delete: true, ..Default::default() });
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = task_with_a_subagent(&mgr, "opencode").await;
+
+    let outcome = mgr.delete(&task.id, false, true).await.unwrap();
+    assert_eq!(outcome.history, AgentDeleteHistory::Removed { sessions: 2 });
+    assert_eq!(
+        *agent.deleted.lock(),
+        ["c1".to_owned(), "s1".to_owned()],
+        "the subagent's session goes before the task's own"
+    );
+    assert!(mgr.tasks.read().get(&task.id).is_none(), "the record is gone");
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_task_after_a_restart_deletes_its_subagent_sessions_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { advertise_delete: true, ..Default::default() });
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = task_with_a_subagent(&mgr, "opencode").await;
+    mgr.shutdown();
+
+    let mgr = manager(tmp.path(), agent.clone());
+    let outcome = mgr.delete(&task.id, false, true).await.unwrap();
+    assert_eq!(outcome.history, AgentDeleteHistory::Removed { sessions: 2 });
+    assert_eq!(*agent.deleted.lock(), ["c1".to_owned(), "s1".to_owned()]);
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_task_keeps_the_subagent_sessions_its_copy_uses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { advertise_delete: true, ..Default::default() });
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = task_with_a_subagent(&mgr, "opencode").await;
+    let copy = mgr.fork(&task.id, None).await.unwrap().id;
+
+    mgr.delete(&task.id, false, true).await.unwrap();
+    assert_eq!(*agent.deleted.lock(), ["s1".to_owned()], "the copy still shows the subagent");
+    assert!(mgr.tasks.read().get(&copy).is_some());
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_task_whose_agent_cannot_delete_sessions_still_deletes_the_task() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = task_with_a_subagent(&mgr, "opencode").await;
+
+    let outcome = mgr.delete(&task.id, false, true).await.unwrap();
+    let AgentDeleteHistory::Left { reason, sessions } = outcome.history else {
+        panic!("nothing was deleted, so the history is left: {:?}", outcome.history);
+    };
+    assert_eq!(sessions, 2);
+    assert!(reason.contains("does not delete"), "{reason}");
+    assert!(agent.deleted.lock().is_empty(), "no request was sent");
+    assert!(mgr.tasks.read().get(&task.id).is_none(), "the task still goes");
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_task_whose_agent_refuses_reports_the_sessions_it_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { advertise_delete: true, refuse_delete: true, ..Default::default() });
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = task_with_a_subagent(&mgr, "opencode").await;
+
+    let outcome = mgr.delete(&task.id, false, true).await.unwrap();
+    let AgentDeleteHistory::Left { reason, sessions } = outcome.history else {
+        panic!("the refusal must be reported: {:?}", outcome.history);
+    };
+    assert_eq!(sessions, 2);
+    assert!(reason.contains("cannot delete"), "{reason}");
+    assert!(mgr.tasks.read().get(&task.id).is_none(), "the task still goes");
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_recorded_agents_sessions_removes_the_parent_and_the_subagents_transcripts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    plant_claude_session(&mgr, tmp.path(), "s1");
+    plant_claude_session(&mgr, tmp.path(), "c1");
+    let task = task_with_a_subagent(&mgr, "claude").await;
+
+    let outcome = mgr.delete(&task.id, false, true).await.unwrap();
+    assert_eq!(outcome.history, AgentDeleteHistory::Removed { sessions: 2 });
+    for session in ["s1", "c1"] {
+        assert!(mgr.agent_session_files("claude", session, &task.cwd.0).iter().all(|f| !f.exists()), "{session}");
+    }
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_task_leaves_its_worktree_and_branch_alone() {
+    let checkout = Checkout::new(Eol::Lf);
+    checkout.write("a.txt", "a\n");
+    checkout.commit("first");
+    let mgr = manager(&checkout.dir, Arc::new(FakeAgent::default()));
+    let task = mgr
+        .create(NewAgentTask {
+            project_root: None,
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            isolation: Isolation::Worktree,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+    let branches = || {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&checkout.dir)
+            .args(["branch", "--list", "agent/*"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    assert!(!branches().is_empty());
+
+    let outcome = mgr.delete(&task.id, false, true).await.unwrap();
+    assert_eq!(outcome.history, AgentDeleteHistory::NotApplicable, "nothing was recorded for it yet");
+    assert!(task.cwd.0.exists(), "the worktree stays");
+    assert!(!branches().is_empty(), "the branch stays for the user to merge or remove");
+    assert!(mgr.tasks.read().get(&task.id).is_none());
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_the_record_only_keeps_every_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { advertise_delete: true, ..Default::default() });
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = task_with_a_subagent(&mgr, "opencode").await;
+
+    let outcome = mgr.delete(&task.id, false, false).await.unwrap();
+    assert_eq!(outcome.history, AgentDeleteHistory::NotApplicable);
+    assert!(agent.deleted.lock().is_empty(), "the setting kept the history: no request is sent");
+    assert!(mgr.tasks.read().get(&task.id).is_none());
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_snapshots_the_subagents_it_started() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let task = task_with_a_subagent(&mgr, "claude").await;
+
+    let snap = mgr.task_snapshot(&task.id).unwrap();
+    assert_eq!(snap.subagents.len(), 1);
+    assert_eq!(snap.subagents[0].id, "c1");
+    assert_eq!(snap.subagents[0].title.as_deref(), Some("Explore"));
+    assert_eq!(snap.subagents[0].status, AgentSubagentStatus::Done);
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_task_lists_its_subagents_without_reading_its_conversation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = task_with_a_subagent(&mgr, "claude").await;
+    shut_down(&mgr, &agent).await;
+
+    let restored = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let snap = restored.task_snapshot(&task.id).unwrap();
+    assert_eq!(snap.subagents.len(), 1, "the saved header lists the subagent");
+    assert_eq!(snap.subagents[0].title.as_deref(), Some("Explore"));
+    assert!(!restored.task(&task.id).unwrap().state.lock().history.is_loaded());
+    // Reading the conversation still finds the same subagent.
+    assert!(!restored.entries(&task.id, None).unwrap().is_empty());
+    restored.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_stops_the_subagents_of_the_turn_it_interrupted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let summary = |status| {
+        Box::new(vec![AgentSubagentSummary {
+            id: "c1".into(),
+            parent: None,
+            title: Some("Explore".into()),
+            description: None,
+            status,
+            error: None,
+            activity: None,
+            model: None,
+            started_ms: 1.0,
+            ended_ms: None,
+            cancellable: true,
+        }])
+    };
+    let mut restarted = task.clone();
+    restarted.status = AgentStatus::Running;
+    restarted.subagents = summary(AgentSubagentStatus::Running);
+    restarted.normalize_after_restart(false);
+    assert_eq!(restarted.subagents[0].status, AgentSubagentStatus::Cancelled);
+    assert!(restarted.subagents[0].ended_ms.is_some(), "it stopped when the turn did");
+    assert!(!restarted.subagents[0].cancellable);
+
+    // A worker that still owns the task kept its subagents working.
+    let mut live = task.clone();
+    live.subagents = summary(AgentSubagentStatus::Running);
+    live.normalize_after_restart(true);
+    assert_eq!(live.subagents[0].status, AgentSubagentStatus::Running);
     mgr.shutdown();
 }
 
@@ -18923,6 +19986,123 @@ async fn start_local_task(mgr: &AgentManager, project_root: Option<PathBuf>, pro
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn local_command_does_not_claim_ide_saves_for_rollback() {
+    use AgentChangesView::{Group, LastTurn, SinceStart};
+    for view in [Some(SinceStart), Some(Group), Some(LastTurn), None] {
+        let repo = Checkout::new(Eol::Lf);
+        repo.write("pricing.txt", "base\n");
+        repo.write("built.txt", "base\n");
+        repo.commit("init");
+        let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+        let _down = ShutDown(&mgr);
+        mgr.set_review_setting_hook(|| false);
+        let id = start_local_task(&mgr, None, "build").await;
+        mgr.task(&id).unwrap().on_update(
+            None,
+            &json!({"sessionUpdate":"tool_call", "toolCallId":"build", "kind":"execute", "status":"in_progress"}),
+        );
+        repo.write("pricing.txt", "draft\n");
+        mgr.review_user_saved(&repo.dir.join("pricing.txt"), b"draft\n");
+        repo.write("pricing.txt", "mine\n");
+        mgr.review_user_saved(&repo.dir.join("pricing.txt"), b"mine\n");
+        repo.write("new.txt", "new\n");
+        mgr.review_ide_created(&repo.dir.join("new.txt"));
+        repo.write("built.txt", "generated\n");
+        assert_eq!(turn_changed(&mgr, &id).await.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["built.txt"]);
+        mgr.cancel(&id, None).unwrap();
+        wait_for(&mgr, &id, AgentStatus::Ready).await;
+        assert_eq!(changed(&mgr, &id).await, ["built.txt"]);
+        if let Some(view) = view {
+            mgr.rollback_changes(&id, None, view).await.unwrap();
+        } else {
+            mgr.rollback(&id, 0, true).await.unwrap();
+        }
+        assert_eq!(repo.read("pricing.txt"), "mine\n");
+        assert_eq!(repo.read("new.txt"), "new\n");
+        assert_eq!(repo.read("built.txt"), "base\n");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_keeps_a_user_save_after_an_explicit_edit_in_the_same_turn() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("shared.txt", "base\n");
+    repo.commit("init");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+    let id = start_local_task(&mgr, None, "edit").await;
+    one_turn(&mgr, &id, None, || {
+        repo.write("shared.txt", "agent\n");
+        mgr.task(&id).unwrap().on_update(
+            None,
+            &json!({"sessionUpdate":"tool_call", "toolCallId":"edit", "kind":"edit", "status":"completed",
+                "content":[{"type":"diff","path":"shared.txt","oldText":"base\n","newText":"agent\n"}]}),
+        );
+        repo.write("shared.txt", "agent\nmine\n");
+        mgr.review_user_saved(&repo.dir.join("shared.txt"), b"agent\nmine\n");
+    })
+    .await;
+    assert_eq!(changed(&mgr, &id).await, ["shared.txt"]);
+    for view in [AgentChangesView::LastTurn, AgentChangesView::SinceStart] {
+        mgr.rollback_changes(&id, None, view).await.unwrap();
+        assert_eq!(repo.read("shared.txt"), "agent\nmine\n");
+    }
+    mgr.rollback_changes(&id, Some(vec!["shared.txt".into()]), AgentChangesView::SinceStart).await.unwrap();
+    assert_eq!(repo.read("shared.txt"), "base\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_command_rollback_across_a_user_save_keeps_the_file_even_after_restart() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("shared.txt", "base\n");
+    repo.commit("init");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let id = start_local_task(&mgr, None, "first").await;
+    one_turn(&mgr, &id, None, || repo.write("shared.txt", "first\n")).await;
+    one_turn(&mgr, &id, Some("build"), || {
+        repo.write("shared.txt", "mine\n");
+        mgr.review_user_saved(&repo.dir.join("shared.txt"), b"mine\n");
+        repo.write("generated.txt", "build output\n");
+    })
+    .await;
+    one_turn(&mgr, &id, Some("more"), || {
+        mgr.task(&id).unwrap().on_update(
+            None,
+            &json!({"sessionUpdate":"tool_call", "toolCallId":"third", "kind":"edit", "status":"completed",
+                "content":[{"type":"diff","path":"shared.txt","oldText":"mine\n","newText":"third\n"}]}),
+        );
+        repo.write("shared.txt", "third\n");
+    })
+    .await;
+    mgr.shutdown();
+    assert!(mgr.shared.local_ide_writes.lock().is_empty());
+    drop(mgr);
+
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let sink = notices.clone();
+    mgr.subscribe_as(
+        "",
+        Arc::new(move |event| {
+            if let AgentEvent::Notice { description: Some(paths), .. } = event {
+                sink.lock().push(paths);
+            }
+        }),
+    );
+    mgr.rollback_changes(&id, None, AgentChangesView::LastTurn).await.unwrap();
+    assert_eq!(repo.read("shared.txt"), "mine\n");
+    mgr.rollback_changes(&id, None, AgentChangesView::SinceStart).await.unwrap();
+    assert_eq!(repo.read("shared.txt"), "mine\n");
+    assert!(!repo.dir.join("generated.txt").exists());
+    mgr.rollback(&id, 0, true).await.unwrap();
+    assert_eq!(repo.read("shared.txt"), "mine\n");
+    assert_eq!(*notices.lock(), ["shared.txt", "shared.txt"]);
+    mgr.rollback_changes(&id, Some(vec!["shared.txt".into()]), AgentChangesView::SinceStart).await.unwrap();
+    assert_eq!(repo.read("shared.txt"), "base\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn concurrent_local_task_edits_do_not_appear_in_sibling_task() {
     let repo = Checkout::new(Eol::Lf);
     repo.write("a.txt", "base\n");
@@ -19326,8 +20506,20 @@ mod review {
         assert_eq!(mgr.shared.review.records(), 0);
     }
 
-    /// The Git processes of a reviewed turn that changes `files` files and makes as many, and of
-    /// the commit that takes them.
+    /// Another update of the queue runs whenever one has asked Git and is about to use the answers.
+    #[cfg(unix)]
+    fn update_in_between(mgr: &Arc<AgentManager>) {
+        let mgr_ref = Arc::downgrade(mgr);
+        mgr.set_review_documents(move |_| {
+            if let Some(mgr) = mgr_ref.upgrade() {
+                mgr.review_files();
+            }
+            BTreeSet::new()
+        });
+    }
+
+    /// The Git processes of a reviewed turn that changes `files` files and makes as many beside a
+    /// turn begun on another commit, and of the commit that takes them.
     #[cfg(unix)]
     async fn git_launches(files: usize) -> Vec<String> {
         use std::os::unix::fs::PermissionsExt;
@@ -19342,8 +20534,12 @@ mod review {
         let (git, log) = (tools.path().join("git"), tools.path().join("log"));
         std::fs::write(&git, format!("#!/bin/sh\necho \"$*\" >> '{}'\nexec git \"$@\"\n", log.display())).unwrap();
         std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+        let mgr = Arc::new(manager(&repo.dir, Arc::new(FakeAgent::default())));
+        let _down = ShutDown(&mgr);
+        update_in_between(&mgr);
         mgr.set_git_executable_hook(Arc::new(move || Some(git.clone())));
+        let other = start(&mgr).await;
+        repo.git(&["commit", "-q", "--allow-empty", "-m", "between"]);
         let id = start(&mgr).await;
         mgr.task(&id).unwrap().on_update(
             None,
@@ -19357,6 +20553,7 @@ mod review {
         std::fs::write(&log, "").unwrap();
         finish(&mgr, &id).await;
         assert_eq!(mgr.review_files().len(), 2 * files);
+        finish(&mgr, &other).await;
         repo.commit("the user's");
         assert!(mgr.review_files().is_empty());
         std::fs::read_to_string(&log).unwrap().lines().map(str::to_owned).collect()
@@ -19371,25 +20568,50 @@ mod review {
         assert!(many.len() <= few.len() + 2, "{} for 2 files, {} for 20: {many:#?}", few.len(), many.len());
     }
 
-    /// The project's `git status` runs as a process that keeps its answer until it is let through:
-    /// what a test does meanwhile comes after the repository was read and before that is used.
+    /// Which of the project's Git processes keep their answer.
     #[cfg(unix)]
-    struct HeldStatus {
+    #[derive(Clone, Copy)]
+    enum Hold {
+        Nothing,
+        Status,
+        Every,
+        /// The one started as this many since it was asked for, the first being 1.
+        Nth(usize),
+    }
+
+    /// The project's Git runs as processes that keep their answer until it is let through: what a
+    /// test does meanwhile comes after the repository was read and before that is used.
+    #[cfg(unix)]
+    struct HeldGit {
         dir: tempfile::TempDir,
+        hold: std::cell::Cell<Hold>,
         let_through: std::cell::RefCell<BTreeSet<PathBuf>>,
+        /// The arguments of the processes that were held.
+        held: std::cell::RefCell<Vec<String>>,
     }
 
     #[cfg(unix)]
-    impl HeldStatus {
-        fn new(repo: &Checkout, mgr: &AgentManager) -> Self {
+    impl HeldGit {
+        fn new(repo: &Checkout, mgr: &AgentManager, hold: Hold) -> Self {
             use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().unwrap();
             let git = dir.path().join("git");
             let script = r#"#!/bin/sh
-case " $* " in *' status '*) ;; *) exec git "$@" ;; esac
-asked=${0%/*}/asked-$$
+dir=${0%/*}
+read -r hold nth < "$dir/hold.txt"
+case "$hold" in
+    every) ;;
+    status) case " $* " in *' status '*) ;; *) exec git "$@" ;; esac ;;
+    nth)
+        n=1
+        while ! mkdir "$dir/started.$nth.$n" 2> /dev/null; do n=$((n + 1)); done
+        [ $n = "${nth#*-}" ] || exec git "$@" ;;
+    *) exec git "$@" ;;
+esac
+asked=$dir/asked-$$
 git "$@" > "$asked.out"
 code=$?
+echo "$*" > "$asked.args"
 : > "$asked"
 tries=0
 while [ -e "$asked" ] && [ ! -e "$asked.go" ] && [ $tries -lt 3000 ]; do sleep 0.01; tries=$((tries + 1)); done
@@ -19398,14 +20620,52 @@ exit $code
 "#;
             std::fs::write(&git, script).unwrap();
             std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let held = Self { dir, hold: hold.into(), let_through: Default::default(), held: Default::default() };
+            held.set(hold);
             let repos = ide_vcs::with_git_executable(Some(&git), || ide_vcs::Repos::enclosing(&repo.dir)).unwrap();
-            repos.all()[0].set_cli_status(true);
+            // Read in process otherwise: tasks share a status that is being read.
+            repos.all()[0].set_cli_status(matches!(hold, Hold::Status));
             mgr.set_repos_hook(Arc::new(move |_| Some(repos.clone())));
             mgr.set_git_executable_hook(Arc::new(move || Some(git.clone())));
-            Self { dir, let_through: Default::default() }
+            held
         }
 
-        /// Runs `work`, calling `meanwhile` each time the status is being read. Returns how often.
+        fn write(&self, hold: Hold) {
+            let text = match hold {
+                Hold::Nothing => "nothing\n".to_owned(),
+                Hold::Status => "status\n".to_owned(),
+                Hold::Every => "every\n".to_owned(),
+                Hold::Nth(n) => format!("nth {}-{n}\n", now_ms()),
+            };
+            // Replaced whole: a process may be reading it.
+            std::fs::write(self.dir.path().join("hold.new"), text).unwrap();
+            std::fs::rename(self.dir.path().join("hold.new"), self.dir.path().join("hold.txt")).unwrap();
+        }
+
+        fn set(&self, hold: Hold) {
+            self.hold.set(hold);
+            self.write(hold);
+        }
+
+        /// The processes held since this was last asked.
+        fn asked(&self) -> Vec<PathBuf> {
+            let asked: Vec<_> = std::fs::read_dir(self.dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.extension().is_none() && !path.ends_with("git"))
+                .filter(|path| self.let_through.borrow_mut().insert(path.clone()))
+                .collect();
+            let args = asked.iter().map(|path| std::fs::read_to_string(path.with_extension("args")).unwrap());
+            self.held.borrow_mut().extend(args);
+            asked
+        }
+
+        fn let_through(asked: &Path) {
+            std::fs::write(asked.with_extension("go"), "").unwrap();
+        }
+
+        /// Runs `work`, calling `meanwhile` each time an answer is held; the processes that starts
+        /// are not. Returns how often.
         async fn during<T: Send + 'static>(
             &self,
             work: impl Future<Output = T> + Send + 'static,
@@ -19414,16 +20674,12 @@ exit $code
             let work = tokio::spawn(work);
             let mut times = 0;
             while !work.is_finished() {
-                let asked: Vec<_> = std::fs::read_dir(self.dir.path())
-                    .unwrap()
-                    .map(|entry| entry.unwrap().path())
-                    .filter(|path| path.extension().is_none() && !path.ends_with("git"))
-                    .filter(|path| self.let_through.borrow_mut().insert(path.clone()))
-                    .collect();
-                for path in asked {
+                for path in self.asked() {
+                    self.write(Hold::Nothing);
                     meanwhile();
+                    self.write(self.hold.get());
                     times += 1;
-                    std::fs::write(path.with_extension("go"), "").unwrap();
+                    Self::let_through(&path);
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -19460,7 +20716,7 @@ exit $code
             &json!({"sessionUpdate":"tool_call", "toolCallId":"command",
             "kind":"execute", "title":"Write", "status":"in_progress"}),
         );
-        let held = HeldStatus::new(&repo, &mgr);
+        let held = HeldGit::new(&repo, &mgr, Hold::Status);
         let mine = repo.dir.join("mine");
         for (full, name) in [(false, "b"), (true, "made")] {
             repo.write(name, "agent\n");
@@ -19485,6 +20741,314 @@ exit $code
         assert_eq!(mgr.review_files().len(), 3);
     }
 
+    /// Two turns begun on different commits, their Git to be held. A branch `other` has `b` as
+    /// the agent is going to write it.
+    #[cfg(unix)]
+    async fn two_turns() -> (Checkout, Arc<AgentManager>, HeldGit, [String; 2]) {
+        let (repo, mgr) = setup();
+        std::os::unix::fs::symlink("a", repo.dir.join("link")).unwrap();
+        repo.write("mine", "mine\n");
+        repo.commit("mine");
+        repo.git(&["checkout", "-q", "-b", "other"]);
+        repo.write("b", "agent\n");
+        repo.commit("b");
+        repo.git(&["checkout", "-q", "main"]);
+        let mgr = Arc::new(mgr);
+        update_in_between(&mgr);
+        let held = HeldGit::new(&repo, &mgr, Hold::Nothing);
+        let first = start(&mgr).await;
+        repo.git(&["commit", "-q", "--allow-empty", "-m", "between"]);
+        let second = start(&mgr).await;
+        mgr.task(&second).unwrap().on_update(
+            None,
+            &json!({"sessionUpdate":"tool_call", "toolCallId":"command",
+            "kind":"execute", "title":"Write", "status":"in_progress"}),
+        );
+        (repo, mgr, held, [first, second])
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_queue_is_free_while_git_runs() {
+        for (what, command) in [
+            ("changed files", "core\\.autocrlf"),
+            ("a new file", "check-ignore"),
+            ("a link made a file", "core.symlinks"),
+            ("another branch", "diff"),
+            ("a commit", "core\\.autocrlf"),
+            ("an edit in the editor", "core\\.autocrlf"),
+        ] {
+            let (repo, mgr, held, [first, second]) = two_turns().await;
+            let _down = ShutDown(&mgr);
+            let path = |name: &str| repo.dir.join(name);
+            let left: &[&str] = match what {
+                "changed files" => {
+                    repo.write("a", "agent\ngap\nlast\n");
+                    repo.write("b", "agent\n");
+                    &["a", "b"]
+                }
+                "a new file" => {
+                    repo.write("made", "agent\n");
+                    &["made"]
+                }
+                "a link made a file" => {
+                    std::fs::remove_file(path("link")).unwrap();
+                    repo.write("link", "agent\n");
+                    repo.write("b", "agent\n");
+                    // What a link pointed at is not the file's earlier text.
+                    &["b"]
+                }
+                "another branch" => {
+                    write(&repo, &mgr, "b", "agent\n");
+                    assert_eq!(mgr.review_files().len(), 1);
+                    repo.git(&["reset", "-q", "other"]);
+                    &[]
+                }
+                "a commit" => {
+                    write(&repo, &mgr, "b", "agent\n");
+                    finish(&mgr, &first).await;
+                    finish(&mgr, &second).await;
+                    assert_eq!(mgr.review_files().len(), 1);
+                    repo.commit("the user's");
+                    &[]
+                }
+                "an edit in the editor" => &["b"],
+                _ => unreachable!(),
+            };
+            let paths = [path("a"), path("b"), path("made")];
+            held.set(Hold::Every);
+            if what == "an edit in the editor" {
+                write(&repo, &mgr, "b", "agent\n");
+            }
+            let work = {
+                let (mgr, id) = (mgr.clone(), second.clone());
+                async move {
+                    match what {
+                        "a link made a file" => finish(&mgr, &id).await,
+                        "another branch" => mgr.shared.review_changed(&[], true),
+                        _ => mgr.shared.review_changed(&paths, false),
+                    }
+                    until(|| tokio::task::block_in_place(|| mgr.review_files().len()) == left.len()).await;
+                }
+            };
+            let mine = path("mine");
+            held.during(work, || save(&mgr, &mine, "mine\n")).await;
+            held.set(Hold::Nothing);
+            let files: Vec<_> = mgr.review_files().into_iter().map(|file| file.path.0).collect();
+            assert_eq!(files, left.iter().map(|name| path(name)).collect::<Vec<_>>(), "{what}");
+            let commands = held.held.take();
+            assert!(commands.iter().any(|args| args.contains(command)), "{what}: {commands:#?}");
+            for id in [&first, &second] {
+                if mgr.task(id).unwrap().state.lock().busy {
+                    finish(&mgr, id).await;
+                }
+            }
+        }
+    }
+
+    /// Whichever Git process an update nobody asked for waits on, work with the agents goes on.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn agents_do_not_wait_for_an_update_in_the_background() {
+        for nth in 1.. {
+            let (repo, mgr, held, [first, second]) = two_turns().await;
+            let _down = ShutDown(&mgr);
+            repo.write("a", "agent\ngap\nlast\n");
+            repo.write("b", "agent\n");
+            repo.write("made", "agent\n");
+            held.set(Hold::Nth(nth));
+            mgr.shared.review_changed(&[], true);
+            let mut asked = Vec::new();
+            for _ in 0..100 {
+                asked = held.asked();
+                if !asked.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let [asked] = asked.as_slice() else {
+                assert!(nth > 3, "the update started {} processes", nth - 1);
+                held.set(Hold::Nothing);
+                finish(&mgr, &first).await;
+                finish(&mgr, &second).await;
+                break;
+            };
+            let command = held.held.borrow().concat();
+            let work = async {
+                let third = start(&mgr).await;
+                let task = mgr.task(&second).unwrap();
+                // As its messages come: the next one waits for this one to be taken in.
+                tokio::task::spawn_blocking({
+                    let (mgr, second) = (mgr.clone(), second.clone());
+                    move || {
+                        mode(&mgr, &second, "bypassPermissions");
+                        task.on_update(
+                            None,
+                            &json!({"sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":"Done"}}),
+                        );
+                    }
+                })
+                .await
+                .unwrap();
+                third
+            };
+            let started = tokio::time::timeout(Duration::from_secs(10), work).await;
+            HeldGit::let_through(asked);
+            assert!(started.is_ok(), "agents wait for process {nth} of the update: {command}");
+            let entries = mgr.entries(&second, None).unwrap();
+            assert!(
+                entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text.contains("Done"))),
+                "{entries:?}"
+            );
+            assert_eq!(mgr.review_files().len(), 3, "after {command}");
+            for id in [&first, &second, &started.unwrap()] {
+                finish(&mgr, id).await;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_edit_reported_while_git_runs_is_taken_in_too() {
+        let (repo, mgr, held, ids) = two_turns().await;
+        let _down = ShutDown(&mgr);
+        // Told by the event: asking for the list would look at the edits itself.
+        let files = Arc::new(AtomicU32::new(0));
+        let sink = files.clone();
+        mgr.subscribe_as(
+            "",
+            Arc::new(move |event| {
+                if let AgentEvent::Review { files, .. } = event {
+                    sink.store(files.len() as u32, Ordering::SeqCst);
+                }
+            }),
+        );
+        held.set(Hold::Every);
+        write(&repo, &mgr, "a", "agent\ngap\nlast\n");
+        let work = async move {
+            until(|| files.load(Ordering::SeqCst) == 2).await;
+            files.load(Ordering::SeqCst)
+        };
+        let mut written = false;
+        let (files, _) = held
+            .during(work, || {
+                if !std::mem::replace(&mut written, true) {
+                    write(&repo, &mgr, "b", "agent\n");
+                }
+            })
+            .await;
+        assert_eq!(files, 2);
+        held.set(Hold::Nothing);
+        for id in &ids {
+            finish(&mgr, id).await;
+        }
+    }
+
+    /// `diff-index` answers for the file as it was: what is written before the answer is used
+    /// was not committed.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_written_after_git_compared_it_is_not_taken_for_committed() {
+        for written in [false, true] {
+            let (repo, mgr) = setup();
+            repo.git(&["config", "filter.up.smudge", "cat"]);
+            repo.git(&["config", "filter.up.clean", "cat"]);
+            repo.write(".gitattributes", "b filter=up\n");
+            repo.commit("filter");
+            let mgr = Arc::new(mgr);
+            let _down = ShutDown(&mgr);
+            let held = HeldGit::new(&repo, &mgr, Hold::Nothing);
+            let id = start(&mgr).await;
+            write(&repo, &mgr, "b", "agent\n");
+            finish(&mgr, &id).await;
+            assert_eq!(mgr.review_files().len(), 1);
+            repo.commit("the user's");
+            held.set(Hold::Every);
+            let work = {
+                let mgr = mgr.clone();
+                async move { tokio::task::spawn_blocking(move || mgr.review_files().len()).await.unwrap() }
+            };
+            let compared = |args: &String| args.contains("diff-index");
+            let (left, _) = held
+                .during(work, || {
+                    if written && held.held.borrow().last().is_some_and(compared) {
+                        repo.write("b", "agent\nmore\n");
+                    }
+                })
+                .await;
+            assert!(held.held.borrow().iter().any(compared), "{:#?}", held.held.borrow());
+            assert_eq!(left, usize::from(written));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_is_reported_during_an_update_takes_one_more() {
+        let (repo, mgr, held, ids) = two_turns().await;
+        let _down = ShutDown(&mgr);
+        let updates = Arc::new(AtomicU32::new(0));
+        let count = updates.clone();
+        // Asked once by each update, when it has nothing left to ask Git.
+        mgr.set_review_documents(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            BTreeSet::new()
+        });
+        repo.write("a", "agent\ngap\nlast\n");
+        held.set(Hold::Nth(1));
+        mgr.shared.review_changed(&[repo.dir.join("a")], false);
+        let asked = loop {
+            if let Some(asked) = held.asked().pop() {
+                break asked;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        for i in 0..100 {
+            let name = format!("made{i}");
+            repo.write(&name, "agent\n");
+            mgr.shared.review_changed(&[repo.dir.join(name)], false);
+        }
+        mgr.shared.review_changed(&[], true);
+        assert_eq!(updates.load(Ordering::SeqCst), 0);
+        HeldGit::let_through(&asked);
+        until(|| tokio::task::block_in_place(|| mgr.review_files().len()) == 101).await;
+        assert_eq!(mgr.review_files().len(), 101);
+        assert_eq!(updates.load(Ordering::SeqCst), 2);
+        for id in &ids {
+            finish(&mgr, id).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_report_is_lost_as_an_update_ends_or_panics() {
+        let (repo, mgr) = setup();
+        let _down = ShutDown(&mgr);
+        let id = start(&mgr).await;
+        mgr.task(&id).unwrap().on_update(
+            None,
+            &json!({"sessionUpdate":"tool_call", "toolCallId":"command",
+            "kind":"execute", "title":"Write", "status":"in_progress"}),
+        );
+        let panics = Arc::new(AtomicBool::new(true));
+        let once = panics.clone();
+        mgr.set_review_documents(move |_| {
+            assert!(!once.swap(false, Ordering::SeqCst), "expected by this test");
+            BTreeSet::new()
+        });
+        mgr.shared.review_changed(&[repo.dir.join("a")], false);
+        until(|| !panics.load(Ordering::SeqCst)).await;
+        let path = repo.dir.join("b");
+        // Later and later into the update that the one before started.
+        for i in 0..60 {
+            repo.write("b", &format!("agent {i}\n"));
+            mgr.shared.review_changed(std::slice::from_ref(&path), false);
+            tokio::time::sleep(Duration::from_micros(500 * i)).await;
+        }
+        let shown = || tokio::task::block_in_place(|| mgr.review_hunks(&path)).is_ok_and(|h| h.text == "agent 59\n");
+        until(shown).await;
+        assert!(shown());
+        finish(&mgr, &id).await;
+    }
+
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn what_is_saved_while_a_turn_starts_is_the_users() {
@@ -19499,7 +21063,7 @@ exit $code
             }
             finish(&mgr, &id).await;
             assert_eq!(mgr.observing_review(), waiting);
-            let held = HeldStatus::new(&repo, &mgr);
+            let held = HeldGit::new(&repo, &mgr, Hold::Status);
             let work = {
                 let (mgr, id) = (mgr.clone(), id.clone());
                 async move {

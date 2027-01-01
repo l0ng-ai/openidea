@@ -131,3 +131,47 @@ test("keeps anchored review controls and the comment visible after a long submis
   const { variables } = JSON.parse((calls[0]!.request as { body: string }).body);
   expect(variables).toEqual({ reviewId: "draft-seven", event: "COMMENT", body: "Check the batch limit." });
 });
+
+test("keeps the text written in a reopened composer while the first review is being sent", async ({
+  workbench: page,
+}) => {
+  await seedReview(page);
+  await page.evaluate(() => {
+    window.__ipc.handlers.gh_api = ({ request }) => {
+      const { query } = JSON.parse((request as { body: string }).body);
+      if (!query.includes("submitPullRequestReview")) throw Error("Unexpected GitHub request");
+      return new Promise((resolve) => {
+        window.__releaseActions = () =>
+          resolve(
+            JSON.stringify({ data: { submitPullRequestReview: { __typename: "SubmitPullRequestReviewPayload" } } }),
+          );
+      });
+    };
+  });
+  const submissions = async () =>
+    (await ipcCalls(page, "gh_api"))
+      .map((call) => JSON.parse((call.request as { body: string }).body))
+      .filter(({ query }) => query.includes("submitPullRequestReview"))
+      .map(({ variables }) => variables);
+  const popup = page.getByRole("dialog", { name: "Submit Review" });
+  const editor = popup.getByRole("textbox", { name: "Review comment" });
+  const approve = popup.getByRole("button", { name: "Approve", exact: true });
+
+  await openReview(page);
+  await editor.fill("Please check the lower boundary.");
+  await approve.click();
+  await expect.poll(submissions).toHaveLength(1);
+  await expect(editor).toHaveAttribute("contenteditable", "false");
+  await page.keyboard.press("Escape");
+  await expect(popup).toHaveCount(0);
+
+  await openReview(page);
+  await expect(approve).toBeDisabled();
+  await editor.fill("Keep the inventory history intact.");
+  await page.evaluate(() => window.__releaseActions?.());
+  await expect(approve).toBeEnabled();
+  await expect.poll(() => fieldText(editor)).toBe("Keep the inventory history intact.");
+  expect(await submissions()).toEqual([
+    { reviewId: "draft-seven", event: "APPROVE", body: "Please check the lower boundary." },
+  ]);
+});

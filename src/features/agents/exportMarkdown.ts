@@ -85,6 +85,16 @@ function closeOpenCodeFence(text: string): string {
   return open ? `${text}\n${open.char.repeat(open.len)}` : text;
 }
 
+/** Strip blank lines, keeping the indentation that makes the first line a Markdown code block. */
+function messageBody(text: string): string {
+  return closeOpenCodeFence(
+    text
+      .replace(/\r\n?/g, "\n")
+      .trimEnd()
+      .replace(/^(?:[ \t]*\n)+/, ""),
+  );
+}
+
 function blockquote(label: string, body: string): string {
   const lines = closeOpenCodeFence(body.replace(/\r\n?/g, "\n").trim()).split("\n");
   return lines.map((line, i) => (i === 0 ? `> **${label}:** ${line}` : line ? `> ${line}` : ">")).join("\n");
@@ -335,7 +345,7 @@ export function formatConversationMarkdown(
         }
         const replyIds = questionReplyIds(entry.text);
         if (replyIds && replyIds.every((id) => answeredQuestionIds.has(id))) break;
-        const body = closeOpenCodeFence(userMessageText(entry.text).replace(/\r\n?/g, "\n").trim());
+        const body = messageBody(userMessageText(entry.text));
         const explicitAttachments = entry.attachments.filter((name) => name.trim().length > 0);
         const attachments =
           explicitAttachments.length > 0
@@ -351,7 +361,7 @@ export function formatConversationMarkdown(
         break;
       }
       case "agent": {
-        const body = closeOpenCodeFence(entry.text.replace(/\r\n?/g, "\n").trim());
+        const body = messageBody(entry.text);
         if (!body) break;
         ensureAgentSpeaker(resolveProvider(entryAuthor(task, index)));
         pushText(body);
@@ -392,7 +402,7 @@ export function formatConversationMarkdown(
         break;
       }
       case "message": {
-        const body = closeOpenCodeFence(entry.text.replace(/\r\n?/g, "\n").trim());
+        const body = messageBody(entry.text);
         if (!body) break;
         if (entry.incoming) {
           speaker = { kind: "incoming" };

@@ -31,7 +31,7 @@ import { ask, confirm } from "@/workbench/messages";
 import { tx } from "@/platform/i18n";
 import { confirmLeaveProject, useProject } from "@/platform/project";
 import { closeChangeLimitsDialog, DevContainerLimitsDialogHost } from "./ChangeLimitsDialog";
-import { installConnectHandoff, showConnect } from "./connectWindow";
+import { installConnectHandoff, showConnect } from "./connectHandoff";
 import {
   askDevContainerRebuild,
   installDevContainerNotifications,
@@ -125,6 +125,7 @@ function trackPortsWindow(): () => void {
       next?.target.kind === "ssh" ||
       next?.target.kind === "wsl" ||
       next?.target.kind === "devContainer" ||
+      next?.target.kind === "sshDevContainer" ||
       next?.target.kind === "iroh";
     if (connected && (next !== session || !off)) {
       usePorts.setState({ ports: [] });
@@ -528,7 +529,7 @@ export function activate(): () => void {
       },
       {
         id: "remote.stopBackend",
-        title: "Stop Remote Backend",
+        title: "Stop Project",
         description:
           "Stops this project on the remote host with its terminals, runs and agent sessions, then closes it. The IDE backend exits once it serves nothing else.",
         category: "File",
@@ -537,11 +538,15 @@ export function activate(): () => void {
         run: async () => {
           const host = useRemote.getState().session?.host;
           if (!host) return;
+          const question = tx`Stop this project on ${host} and terminate its running terminals, runs and agent sessions?`;
+          const shared = await commands.projectShared().catch(() => false);
           if (
             !(await confirm({
-              title: tx("Stop Remote Backend"),
-              message: tx`Stop this project on ${host} and terminate its running terminals, runs and agent sessions?`,
-              ok: tx("Stop Backend"),
+              title: tx("Stop Project"),
+              message: shared
+                ? `${question}\n\n${tx("This project is also open in another window or on another device. Stopping it ends it there too.")}`
+                : question,
+              ok: tx("Stop Project"),
               icon: "warning",
             }))
           )

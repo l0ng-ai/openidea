@@ -1,8 +1,8 @@
 //! Text decoding / encoding with BOM and charset detection, and atomic writes.
 
 use crate::{LoadedText, mtime_ms};
-use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
-use ide_core::{IdeError, IdeResult};
+use encoding_rs::{Encoding, GB18030, GBK, UTF_8, UTF_16BE, UTF_16LE};
+use ide_core::{IdeError, IdeResult, html_encoding, replace::lock_target, xml_encoding};
 use std::fs;
 use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
@@ -106,6 +106,7 @@ pub fn encode_properties_ascii(text: &str) -> String {
 /// Preserve an ASCII file's exact escape spelling when edits were undone or
 /// replaced with identical displayed text. Otherwise serialize the new buffer.
 pub fn save_properties_text(path: &Path, text: &str) -> IdeResult<(f64, Vec<u8>)> {
+    let _guard = lock_target(path);
     if let Ok(bytes) = fs::read(path)
         && bytes.is_ascii()
         && decode_properties_escapes(std::str::from_utf8(&bytes).expect("ASCII")) == text
@@ -113,7 +114,7 @@ pub fn save_properties_text(path: &Path, text: &str) -> IdeResult<(f64, Vec<u8>)
         return Ok((mtime_ms(&fs::metadata(path)?), bytes));
     }
     let bytes = encode_properties_ascii(text).into_bytes();
-    Ok((save_file(path, &bytes)?, bytes))
+    Ok((save_file_locked(path, &bytes, false)?, bytes))
 }
 
 /// Detects BOM-less UTF-16 from the distribution of NUL bytes in mostly-ASCII text.
@@ -162,6 +163,11 @@ pub(crate) fn decode_owned(bytes: Vec<u8>) -> (String, &'static Encoding, bool, 
     decode(&bytes)
 }
 
+/// The encoding `bytes` name themselves: in an XML declaration or, for a page, in a `<meta>`.
+pub(crate) fn declared_encoding(bytes: &[u8]) -> Option<&'static Encoding> {
+    xml_encoding::declared_encoding(bytes).or_else(|| html_encoding::declared_encoding(bytes))
+}
+
 /// Decodes file bytes: `(text, encoding, has_bom, binary)`.
 pub(crate) fn decode(bytes: &[u8]) -> (String, &'static Encoding, bool, bool) {
     if let Some((enc, bom_len)) = Encoding::for_bom(bytes) {
@@ -180,6 +186,11 @@ pub(crate) fn decode(bytes: &[u8]) -> (String, &'static Encoding, bool, bool) {
     }
     if let Ok(text) = std::str::from_utf8(bytes) {
         return (text.to_owned(), UTF_8, false, false);
+    }
+    if let Some(enc) = declared_encoding(bytes)
+        && let (text, false) = enc.decode_without_bom_handling(bytes)
+    {
+        return (text.into_owned(), enc, false, false);
     }
     let mut detector = chardetng::EncodingDetector::new();
     detector.feed(bytes, true);
@@ -203,9 +214,12 @@ pub(crate) enum Resolution {
     Redecode(&'static Encoding),
 }
 
-/// How decoded text meets the configured encoding; see [`Fallback`].
+/// How decoded text meets the configured encoding; see [`Fallback`]. The encoding
+/// the file declares outranks it if the text was decoded by it, and ASCII text does not take an encoding other
+/// than the one it declares.
 pub(crate) fn resolve(
     text: &str,
+    declared: Option<&'static Encoding>,
     detected: &'static Encoding,
     has_bom: bool,
     binary: bool,
@@ -217,10 +231,19 @@ pub(crate) fn resolve(
         return Resolution::Keep;
     };
     if binary || has_bom || fallback == detected || detected == UTF_16LE || detected == UTF_16BE {
+        return Resolution::Keep;
+    }
+    // GB18030 has all of GBK, and the characters the latter can read but not write.
+    let declared = if declared == Some(GBK) && fallback == GB18030 { Some(fallback) } else { declared };
+    if declared == Some(detected) {
         Resolution::Keep
     } else if detected != UTF_8 {
         Resolution::Redecode(fallback)
-    } else if ascii && fallback.is_ascii_compatible() && text.is_ascii() {
+    } else if ascii
+        && fallback.is_ascii_compatible()
+        && declared.is_none_or(|declared| declared == fallback)
+        && text.is_ascii()
+    {
         Resolution::Relabel(fallback)
     } else {
         Resolution::Keep
@@ -259,11 +282,13 @@ fn source_bytes(path: &Path) -> IdeResult<(Vec<u8>, f64)> {
     Ok((fs::read(path)?, mtime_ms(&meta)))
 }
 
-pub(crate) fn load_text(path: &Path) -> IdeResult<LoadedText> {
+/// The text of a file and the encoding the file declares.
+pub(crate) fn load_text(path: &Path) -> IdeResult<(LoadedText, Option<&'static Encoding>)> {
     let (bytes, mtime_ms) = source_bytes(path)?;
     let len = bytes.len() as u64;
+    let declared = declared_encoding(&bytes);
     let (text, enc, has_bom, binary) = decode_owned(bytes);
-    Ok(LoadedText {
+    let loaded = LoadedText {
         source_bytes: len,
         text,
         encoding: encoding_label(enc),
@@ -272,7 +297,8 @@ pub(crate) fn load_text(path: &Path) -> IdeResult<LoadedText> {
         large: len > LARGE_FILE_THRESHOLD,
         too_large: len > READ_ONLY_THRESHOLD,
         mtime_ms,
-    })
+    };
+    Ok((loaded, declared))
 }
 
 /// Bounded disk snapshots for background consumers that share editor decoding.
@@ -298,7 +324,7 @@ pub(crate) fn load_text_bounded(
     }
     let len = bytes.len() as u64;
     let (mut text, mut enc, has_bom, binary) = decode(&bytes);
-    match resolve(&text, enc, has_bom, binary, fallback) {
+    match resolve(&text, declared_encoding(&bytes), enc, has_bom, binary, fallback) {
         Resolution::Keep => {}
         Resolution::Relabel(fallback) => enc = fallback,
         Resolution::Redecode(fallback) => {
@@ -417,14 +443,16 @@ fn sync_error_is_tolerable(e: &std::io::Error) -> bool {
 /// writes through symlinks. Falls back to an in-place write when the directory
 /// does not allow creating files. Returns the new mtime in ms.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    write_atomic_impl(path, bytes, true, false, true)
+    let _guard = lock_target(path);
+    write_atomic_locked(path, bytes, true, false, true)
 }
 
 /// [`write_atomic`] without the fsync: the rename still makes the write atomic, but a
 /// crash can lose the new content or leave it short. For writes the caller remembers as
 /// unsynced and flushes before they become the only copy of something.
 pub fn write_atomic_unsynced(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    write_atomic_impl(path, bytes, true, false, false)
+    let _guard = lock_target(path);
+    write_atomic_locked(path, bytes, true, false, false)
 }
 
 /// `sync_all` on an existing file, with the tolerable-filesystem handling of [`write_atomic`].
@@ -439,17 +467,19 @@ pub fn sync_file(path: &Path) -> IdeResult<()> {
 /// Preserves existing permissions and writes through symlinks; if a sibling
 /// temporary file cannot be created, leaves the existing file untouched.
 pub fn write_atomic_strict(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    write_atomic_impl(path, bytes, false, false, true)
+    let _guard = lock_target(path);
+    write_atomic_locked(path, bytes, false, false, true)
 }
 
 /// Atomically creates/replaces a private file, owner-only from creation.
 /// The parent must be a private directory (including an inheritable owner ACL
 /// on Windows). Existing Unix permissions are restricted to the owner.
 pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    write_atomic_impl(path, bytes, false, true, true)
+    let _guard = lock_target(path);
+    write_atomic_locked(path, bytes, false, true, true)
 }
 
-fn write_atomic_impl(
+fn write_atomic_locked(
     path: &Path,
     bytes: &[u8],
     allow_in_place: bool,
@@ -536,22 +566,24 @@ pub fn sync(file: &fs::File, path: &Path) -> std::io::Result<()> {
 /// crash during the write can leave that copy, `.<name>.openidea-tmp-…`, beside a partly written
 /// file. A new file is written atomically. Returns the new mtime in ms.
 pub fn save_file(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    save_file_impl(path, bytes, false)
+    let _guard = lock_target(path);
+    save_file_locked(path, bytes, false)
 }
 
 /// [`save_file`] that never writes an existing file without that copy: in a folder that allows
 /// no new file, it fails and leaves the file as it was.
 pub fn save_file_strict(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    save_file_impl(path, bytes, true)
+    let _guard = lock_target(path);
+    save_file_locked(path, bytes, true)
 }
 
-fn save_file_impl(path: &Path, bytes: &[u8], strict: bool) -> IdeResult<f64> {
+fn save_file_locked(path: &Path, bytes: &[u8], strict: bool) -> IdeResult<f64> {
     let target = match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => fs::canonicalize(path)?,
         _ => path.to_path_buf(),
     };
     let Some(meta) = fs::metadata(&target).ok().filter(fs::Metadata::is_file) else {
-        return write_atomic_impl(path, bytes, !strict, false, true);
+        return write_atomic_locked(path, bytes, !strict, false, true);
     };
     if meta.permissions().readonly() {
         let message = format!("{} is read-only", target.display());

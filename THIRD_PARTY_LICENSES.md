@@ -6,6 +6,22 @@
 [Simple Icons](https://github.com/simple-icons/simple-icons), retrieved through
 Iconify (`simple-icons:android`, `simple-icons:angular`, `simple-icons:astro`, `simple-icons:cplusplus`, `simple-icons:dart`, `simple-icons:deepseek`, `simple-icons:django`, `simple-icons:dotnet`, `simple-icons:elixir`, `simple-icons:express`, `simple-icons:fastapi`, `simple-icons:flask`, `simple-icons:flutter`, `simple-icons:go`, `simple-icons:haskell`, `simple-icons:html5`, `simple-icons:kotlin`, `simple-icons:ktor`, `simple-icons:laravel`, `simple-icons:nestjs`, `simple-icons:nextdotjs`, `simple-icons:nodedotjs`, `simple-icons:nuxt`, `simple-icons:odin`, `simple-icons:openjdk`, `simple-icons:phoenixframework`, `simple-icons:php`, `simple-icons:python`, `simple-icons:quarkus`, `simple-icons:ruby`, `simple-icons:rubyonrails`, `simple-icons:rust`, `simple-icons:scala`, `simple-icons:springboot`, `simple-icons:svelte`, `simple-icons:swift`, `simple-icons:symfony`, `simple-icons:vite`, `simple-icons:xcode`, `simple-icons:zig`) and filled with the brand colors (the standard icon grey for black logos; `dotnet_dark.svg` lightens .NET's purple for dark themes). Licensed under [CC0 1.0 Universal](https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md).
 
+## Database logos
+
+The PostgreSQL, MySQL, MariaDB and ClickHouse data source icons (`src/ui/openidea/database/`) use the
+logo paths from [Simple Icons](https://github.com/simple-icons/simple-icons) (`postgresql`, `mysql`,
+`mariadb`, `clickhouse`), licensed under
+[CC0 1.0 Universal](https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md). The
+PostgreSQL elephant is filled, and the MySQL dolphin is drawn without the wordmark and with a thicker
+line. The logos remain trademarks of their owners.
+
+## Powerline signs of JetBrains Mono
+
+`src/styles/jetbrains-mono-powerline.woff2` holds the glyphs U+E0A0–E0A2 and U+E0B0–E0B3 of
+[JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) 2.304 Regular (Copyright 2020 The
+JetBrains Mono Project Authors), licensed under the
+[SIL Open Font License 1.1](https://github.com/JetBrains/JetBrainsMono/blob/master/OFL.txt).
+
 ## DuckDB symbol
 
 DuckDB is a trademark of the DuckDB Foundation. The data source icon uses the
@@ -174,6 +190,9 @@ Svelte, …). Those using the page-with-corner-badge layout (`goMod`, `goWork`,
 `dotenv`, `readme`, `lock`, `license`) reuse the page outline of the Apache-2.0
 expui `fileTypes/h.svg`; that outline is modified from the original by JetBrains.
 `goTest` adds a scaled copy of the Apache-2.0 expui `nodes/test.svg` as its badge.
+`database/view`, `database/matview`, `database/foreignTable` and `database/tableOutline`
+reuse the grid of the Apache-2.0 expui `nodes/dataTables.svg`, modified from the original
+by JetBrains.
 `src/ui/openidea/runConfigurations/springBoot*.svg` (the Spring Boot run configuration
 leaf) and `src/ui/openidea/fileTypes/springConfig*.svg` (the badge-free leaf for Spring
 configuration files) are OpenIDEA's own drawings.
@@ -276,6 +295,18 @@ OpenIDEA: control-flow blocks (`@if`, `@for`, `@switch`, `@defer`, ...) and `@le
 declarations, key and animation binding names (`(keydown.enter)`, `[@fade]`,
 `(@fade.done)`), runs of text that entities split (`a && b`) parsed as one, and one
 token for `{` and `}`.
+
+## CodeMirror Go language support
+
+`src/editor/core/cm/go/` (`go.grammar`, `tokens.ts`, `highlight.ts`
+and the generated `parser.ts` and `parser.terms.ts`) is derived from
+[@lezer/go](https://github.com/lezer-parser/go) 1.0.3, and its `index.ts` from
+[@codemirror/lang-go](https://github.com/codemirror/lang-go) 6.0.1. Copyright (C) 2020 and
+(C) 2024 by Marijn Haverbeke and others. MIT licence, full text in
+`src/editor/core/cm/go/LICENSE`. Modifications by OpenIDEA: automatic semicolons after
+`true`, `nil` and block comments and in reused nodes, `for range x` without variables,
+generic functions as values (`f[K, V]`), generic type aliases, `*T(x)` and `<-chan T(x)`
+read as operators on a conversion, and names such as `_64bit`.
 
 ## Julia CodeMirror language support
 

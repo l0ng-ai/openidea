@@ -4,6 +4,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ commit: vi.fn(), push: vi.fn(), branchInfo: vi.fn(), log: vi.fn() }));
 
+vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tauri-apps/api/core")>()),
+  Channel: class {},
+}));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
   return {
@@ -27,6 +31,10 @@ vi.mock("../ops", async (importOriginal) => ({
 vi.mock("../commitUi", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../commitUi")>()),
   pushAfterCommit: mocks.push,
+}));
+vi.mock("../store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../store")>()),
+  refreshNow: async () => {},
 }));
 vi.mock("../DiffEditor", () => ({ DiffEditor: () => <div /> }));
 vi.mock("@/workbench/messages", async (importOriginal) => ({

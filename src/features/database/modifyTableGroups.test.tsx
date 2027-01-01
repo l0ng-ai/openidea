@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
+import { commands } from "@/platform/ipc";
 import { ObjectDialogs } from "./ObjectDialogs";
-import { detailsKey, openDialog, schemasKey, tablesKey, useDatabase } from "./store";
+import { detailsKey, disconnect, openDialog, schemasKey, tablesKey, useDatabase } from "./store";
 
 const column = (name: string, dataType: string, primaryKey = false) => ({
   name,
@@ -43,7 +44,10 @@ const rows = (group: string) =>
     .queryAllByRole("option")
     .map((o) => o.textContent);
 
-afterEach(() => useDatabase.setState({ dialog: null, details: {}, tables: {}, schemas: {}, sources: [] } as never));
+afterEach(() => {
+  vi.restoreAllMocks();
+  useDatabase.setState({ dialog: null, details: {}, tables: {}, schemas: {}, sources: [] } as never);
+});
 
 describe("Modify Table's list (DataGrip)", () => {
   it("can be resized from its window corner", () => {
@@ -155,6 +159,36 @@ describe("Modify Table's list (DataGrip)", () => {
     // The edits stay when switching tabs.
     fireEvent.click(screen.getByRole("tab", { name: "Columns" }));
     expect(screen.getByLabelText("Preview SQL").textContent).toContain("owner to loader;");
+  });
+
+  it("offers a PostgreSQL foreign table no key or index, and comments on it as one, also after a disconnect", async () => {
+    const ok = { status: "ok", data: null } as const;
+    vi.spyOn(commands, "dbConnect").mockResolvedValue(ok);
+    vi.spyOn(commands, "dbDisconnect").mockResolvedValue(ok);
+    vi.spyOn(commands, "dbTableDetails").mockResolvedValue({
+      status: "ok",
+      data: { foreignTable: true, columns: [column("id", "integer")], indexes: [], foreignKeys: [], triggers: [] },
+    });
+    useDatabase.setState({
+      sources: [{ id: "pg", name: "pg", driver: "postgres" }],
+      connected: new Set(["pg"]),
+      tables: {
+        [tablesKey("pg", "reporting")]: { status: "ok", value: [{ name: "customers", kind: "foreignTable" }] },
+      },
+    } as never);
+    await disconnect("pg");
+    expect(useDatabase.getState().tables).toEqual({});
+
+    openDialog({ kind: "modifyTable", id: "pg", schema: "reporting", table: "customers" });
+    render(<ObjectDialogs />);
+    const adds = (await screen.findAllByRole("button", { name: /^Add / })).map((b) => b.getAttribute("aria-label"));
+    expect(adds).toEqual(["Add Column", "Add Check"]);
+    expect(screen.queryByRole("checkbox", { name: "Primary key" })).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Comment:"), { target: { value: "From the shop" } });
+    expect(screen.getByLabelText("Preview SQL").textContent).toBe(
+      "comment on foreign table reporting.customers is 'From the shop';",
+    );
   });
 
   it("shows a MySQL table's engine and options and changes them in one statement", () => {

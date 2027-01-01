@@ -137,6 +137,9 @@ struct Script {
     ignore_configuration_done: bool,
     source_path: Option<String>,
     library_frame: Option<Value>,
+    library_callers: Vec<Value>,
+    /// Take this long to answer `source`.
+    source_delay: Duration,
     /// Fail each `stackTrace` request whose frames include this one (java-debug, one frame's source lookup throwing).
     failing_frame: Option<u64>,
     /// Report this process id in the adapter's `process` event (the program being debugged).
@@ -225,6 +228,12 @@ struct Script {
     disassemble: Option<FakeDisassembler>,
     /// Advertise neither method breakpoints nor field watchpoints (java-analyzer, js-debug).
     no_special_breakpoints: bool,
+    /// Advertise `supportsExceptionOptions` (java-analyzer).
+    exception_options: bool,
+    /// Advertise `supportsExtendedExceptionOptions` (java-analyzer).
+    extended_exception_options: bool,
+    /// Refuse `setExceptionBreakpoints`.
+    refuse_exception_breakpoints: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -253,6 +262,8 @@ impl Default for Script {
             ignore_configuration_done: false,
             source_path: None,
             library_frame: None,
+            library_callers: Vec::new(),
+            source_delay: Duration::ZERO,
             failing_frame: None,
             debuggee_pid: None,
             java_process_id: false,
@@ -293,6 +304,9 @@ impl Default for Script {
             read_memory: false,
             disassemble: None,
             no_special_breakpoints: false,
+            exception_options: false,
+            extended_exception_options: false,
+            refuse_exception_breakpoints: false,
         }
     }
 }
@@ -395,9 +409,12 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                         "supportsReadMemoryRequest": script.read_memory,
                         "supportsDisassembleRequest": script.disassemble.is_some(),
                         "supportsSteppingGranularity": script.disassemble.is_some(),
+                        "supportsExceptionOptions": script.exception_options,
+                        "supportsExtendedExceptionOptions": script.extended_exception_options,
                         "exceptionBreakpointFilters": [
                             {"filter": "raised", "label": "Raised"},
                             {"filter": "uncaught", "label": "Uncaught", "default": true, "description": "Uncaught exceptions"},
+                            {"filter": "caught", "label": "Caught"},
                         ],
                     })
                 );
@@ -481,6 +498,11 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                         .collect();
                     ok!(msg, json!({"breakpoints": bps}));
                 }
+            }
+            "setExceptionBreakpoints" if script.refuse_exception_breakpoints => {
+                send!(
+                    json!({"type": "response", "request_seq": msg["seq"], "command": msg["command"], "success": false, "message": "no"})
+                );
             }
             "setExceptionBreakpoints" => ok!(msg, json!({})),
             "setFunctionBreakpoints" | "setDataBreakpoints" if script.late_special_breakpoints => {
@@ -656,12 +678,15 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                     ok!(msg, json!({"threads": [{"id": 1, "name": "MainThread"}]}));
                 }
             }
-            "source" => ok!(msg, json!({"content": "package demo; public class OrderBook {}"})),
+            "source" => {
+                tokio::time::sleep(script.source_delay).await;
+                ok!(msg, json!({"content": "package demo; public class OrderBook {}"}));
+            }
             "stackTrace" if let Some(frame) = &script.library_frame => {
-                ok!(
-                    msg,
-                    json!({"stackFrames": [frame, {"id": 11, "name": "App.main", "line": 6, "source": {"path": "/p/App.java"}}]})
-                );
+                let mut frames = vec![frame.clone()];
+                frames.extend_from_slice(&script.library_callers);
+                frames.push(json!({"id": 11, "name": "App.main", "line": 6, "source": {"path": "/p/App.java"}}));
+                ok!(msg, json!({"stackFrames": frames}));
             }
             "stackTrace" if let Some(bad) = script.failing_frame => {
                 let start = msg["arguments"]["startFrame"].as_u64().unwrap();
@@ -1316,6 +1341,23 @@ async fn run_in_terminal_spawns_debuggee() {
         h.log.lock().iter().find(|m| m["type"] == "response" && m["command"] == "runInTerminal").cloned().unwrap();
     assert_eq!(response["success"], true);
     assert!(response["body"]["processId"].as_u64().unwrap() > 0);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn run_in_terminal_compacts_the_adapters_final_path_for_cmd() {
+    let path = r"C:\debug-bin;".repeat(700);
+    let h = harness(Script {
+        run_in_terminal: Some(vec!["cmd.exe".into(), "/d".into(), "/c".into(), "set PATH".into()]),
+        run_in_terminal_env: json!({"Path": path}),
+        ..Script::default()
+    });
+    h.start(LaunchConfig { adapter: adapter::JAVA_ANALYZER.into(), ..config() }).await.unwrap();
+    h.wait_event(|e| {
+        matches!(e, DebugEvent::Output { category, output }
+        if category == "stdout" && output.contains(r"C:\debug-bin"))
+    })
+    .await;
 }
 
 /// Gives the children this thread starts Auto mode's proxy; other tests keep their environment.
@@ -3538,6 +3580,66 @@ async fn library_frame_without_a_breakpoint_reads_the_referenced_source_once() {
     h.manager.stop(id).await.unwrap();
 }
 
+/// Stopped at a breakpoint in the project's `App.java`, called by two frames of a class the adapter has the source of.
+async fn stopped_below_library_callers(top: Value, source_delay: Duration) -> (Harness, DebugSessionId) {
+    let source = json!({"name": "OrderBook.java", "sourceReference": 7, "presentationHint": "deemphasize"});
+    let h = harness(Script {
+        library_frame: Some(top),
+        library_callers: vec![
+            json!({"id": 12, "name": "OrderBook.place", "line": 9, "source": source}),
+            json!({"id": 13, "name": "OrderBook.batch", "line": 23, "source": source}),
+        ],
+        source_delay,
+        ..Script::default()
+    });
+    h.manager.set_breakpoints(&h.owner.key, "/p/App.java".into(), vec![bp(13)]).await.unwrap();
+    let id = h.start(LaunchConfig { adapter: "java-analyzer".into(), ..config() }).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { .. })).await;
+    (h, id)
+}
+
+/// The rest of the app takes `path` for a file it can open: a library caller only says where to get its source.
+#[tokio::test]
+async fn java_library_callers_get_a_source_url_and_never_a_path() {
+    let own = json!({"id": 10, "name": "App.onOrder", "line": 14});
+    // The adapter may give the project's own file by the same reference.
+    let same =
+        json!({"id": 10, "name": "App.onOrder", "line": 14, "source": {"name": "App.java", "sourceReference": 7}});
+    for top in [own, same] {
+        let (h, id) = stopped_below_library_callers(top, Duration::ZERO).await;
+        let url = format!("dap-source:{}/7", id.0);
+        let caller = |frame: i64, name: &str, line: u32| json!({"id": frame, "name": name, "path": null, "line": line, "column": 0, "presentationHint": "subtle", "sourceUrl": url});
+        let expected = json!([
+            {"id": 10, "name": "App.onOrder", "path": "/p/App.java", "line": 13, "column": 0, "presentationHint": null},
+            caller(12, "OrderBook.place", 8),
+            caller(13, "OrderBook.batch", 22),
+            {"id": 11, "name": "App.main", "path": "/p/App.java", "line": 5, "column": 0, "presentationHint": null},
+        ]);
+        assert_eq!(serde_json::to_value(h.manager.stack_trace(id, 1).await.unwrap()).unwrap(), expected);
+        assert_eq!(requests(&h, "source").len(), 0);
+        h.manager.stop(id).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_java_library_caller_s_source_is_read_once_when_opened() {
+    let top = json!({"id": 10, "name": "App.onOrder", "line": 14});
+    let (h, id) = stopped_below_library_callers(top, Duration::from_millis(200)).await;
+    let stack = async || serde_json::to_value(h.manager.stack_trace(id, 1).await.unwrap()).unwrap();
+    let unread = stack().await;
+    let url = unread[1]["sourceUrl"].as_str().unwrap();
+    // The second click of a double click cancels the first one's request.
+    assert!(tokio::time::timeout(Duration::from_millis(50), h.manager.fetch_source(url)).await.is_err());
+    let path = h.manager.fetch_source(url).await.unwrap();
+    assert!(path.ends_with("OrderBook.java"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "package demo; public class OrderBook {}");
+    assert_eq!(h.manager.fetch_source(url).await.unwrap(), path);
+    assert!(h.manager.fetch_source(&url.replace("/7", "/8")).await.is_err());
+    assert_eq!(requests(&h, "source").len(), 1);
+    assert_eq!(stack().await, unread);
+    h.manager.stop(id).await.unwrap();
+}
+
 #[tokio::test]
 async fn java_stack_frames_without_breakpoints_normalize_windows_paths() {
     for (returned, expected) in [
@@ -4382,6 +4484,33 @@ async fn listen_mode_attach_is_not_scanned() {
     );
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(scans.lock().is_empty());
+}
+
+/// The debugger attaches through a relay port, the memory view needs the JVM behind it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_waited_for_jvm_is_known_by_its_own_port() {
+    let h = harness(Script::default());
+    h.manager.set_jvm_finder(Arc::new(|_, _| Some(4242)));
+    let jvm = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = jvm.local_addr().unwrap().port();
+    let accepted = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut jvm = jvm.accept().await.unwrap().0;
+        let mut hello = [0; 14];
+        jvm.read_exact(&mut hello).await.unwrap();
+        jvm.write_all(&hello).await.unwrap();
+        jvm
+    });
+    let relay = h.manager.wait_for_jvm(port, ide_core::CancellationToken::new()).await.unwrap().unwrap();
+    let _jvm = accepted.await.unwrap();
+    let mut cfg = java_config("attach");
+    cfg.extra_json = Some(json!({"hostName": "127.0.0.1", "port": relay}).to_string());
+    let id = h.start(cfg).await.unwrap();
+    let session = h.manager.session(id).unwrap();
+    assert_eq!(session.jdwp_port.get(), Some(&port));
+    assert_eq!(session.jvm_pid.load(Ordering::Acquire), 4242);
+    assert!(!session.listen_relay.load(Ordering::Acquire));
 }
 
 #[cfg(unix)]

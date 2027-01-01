@@ -182,6 +182,23 @@ describe("unnecessaryBlockStatements", () => {
     ["a synchronized body", inMethod("synchronized (this) { foo(); }")],
     ["a lambda body", inMethod("Runnable r = () -> { foo(); };")],
     ["a switch rule block", inMethod("switch (x) { case 1 -> { foo(); } default -> { bar(); } }")],
+    [
+      "rule blocks of a switch expression",
+      inMethod("int r = switch (x) { case 1 -> { a(); b(); } default -> { yield c; } };"),
+    ],
+    [
+      "a rule block of a switch argument",
+      inMethod("foo(switch (x) { case A, B -> { int y = 1; yield y; } default -> 2; });"),
+    ],
+    ["a rule block after a comment", inMethod("int r = switch (x) { case 1 -> /* c */ { yield c; } default -> 2; };")],
+    [
+      "a rule block after a string with slashes",
+      inMethod('int r = switch (x) { case "http://a" -> { a(); yield c; } default -> 2; };'),
+    ],
+    [
+      "a rule block after a line comment",
+      inMethod("int r = switch (x) { case 1 -> // c\n { yield c; } default -> 2; };"),
+    ],
     ["a labeled block", inMethod("label: { foo(); }")],
     ["a static initializer", "class A { static { foo(); } }"],
     ["an instance initializer", "class A { { foo(); } }"],
@@ -206,6 +223,68 @@ describe("unnecessaryBlockStatements", () => {
   it("reports a block whose declarations do not conflict", () => {
     expect(blocks(inMethod("int y = 0; { int x = 1; x++; }"))).toEqual(["{ int x = 1; x++; }"]);
     expect(blocks(inMethod("{ int x = 1; }"))).toEqual(["{ int x = 1; }"]);
+  });
+
+  it.each([
+    ["a variable a later assignment to a field would hit", "{ int x = 1; } x = 2;"],
+    ["a variable used in a later nested block", "{ int x = 1; } if (c) { foo(x); }"],
+    ["a variable used in a later lambda", "{ int x = 1; } Runnable r = () -> foo(x);"],
+    ["a variable used in a later class body", "{ int x = 1; } new B() { int n() { return x; } };"],
+    ["a variable that hides a later qualifier", "{ B x = null; } x.y.foo();"],
+    ["the second variable of a declaration", "{ int a = 1, x = 2; } x++;"],
+    ["a variable named as a later varargs lambda parameter", "{ int x = 1; } F f = (int... x) -> 1;"],
+    [
+      "a variable that a later type pattern declares",
+      "{ int x = 1; } switch (o) { case String x -> foo(); default -> {} }",
+    ],
+    ["a local class that is declared again", "{ class B {} } class B {}"],
+    ["a local class whose name is used later", "{ class B {} } new B();"],
+    ["a local record whose name is a later qualifier", "{ record B(int a) {} } B.foo();"],
+    ["a local enum whose name is a later type", "{ enum B { ONE } } B b = null;"],
+    ["a local interface whose name is a later type", "{ interface B {} } B b = null;"],
+    ["a pattern variable of a guard", "{ if (!(o instanceof String x)) return; foo(x); } foo(x);"],
+    ["a pattern variable of a guard in the else", "{ if (o instanceof String x) a(); else return; } foo(x);"],
+    [
+      "a pattern variable of a guard that yields",
+      "return switch (k) { default -> { { if (!(o instanceof String x)) yield d; } foo(x); } };",
+    ],
+    ["a pattern variable of a loop", "{ while (!(o instanceof String x)) o = next(); } foo(x);"],
+    ["a pattern variable of a labeled loop", "{ a: while (!(o instanceof String x)) o = next(); } foo(x);"],
+    ["a pattern variable that is declared again", "{ if (!(o instanceof String x)) return; } int x = 1;"],
+  ])("skips a block with %s", (_, body) => {
+    expect(blocks(inMethod(body))).toEqual([]);
+  });
+
+  it("skips a block with declarations while the code after it is not parsed yet", () => {
+    const code = inMethod(`{ int x = 1; } { foo(); }\n${"foo();\n".repeat(20000)} x = 2;`);
+    const state = EditorState.create({ doc: code, extensions: [javaWithInjections()] });
+    const tree = ensureSyntaxTree(state, 200, 5000)!;
+    expect(tree.length).toBeLessThan(code.length);
+    expect(unnecessaryBlockStatements(state, tree).map((it) => code.slice(it.from, it.blockTo))).toEqual([
+      "{ foo(); }",
+    ]);
+  });
+
+  it("skips a switch branch block whose variable is a field in a later branch", () => {
+    expect(blocks(inMethod("switch (k) { case 1: { int x = 1; break; } case 2: x = 2; }"))).toEqual([]);
+  });
+
+  it("reports a block nested in a rule of a switch expression", () => {
+    const code = inMethod("int r = switch (x) { case 1 -> { { a(); } yield c; } default -> 2; };");
+    expect(blocks(code)).toEqual(["{ a(); }"]);
+  });
+
+  it.each([
+    ["an arrow in a string before it", 'foo("a->//b");', "{ foo(); }", ""],
+    ["uses of the name before the block", "x = 2;", "{ int x = 1; }", ""],
+    ["a field reached through this", "", "{ int x = 1; }", "this.x = 2;"],
+    ["a method of the same name", "", "{ int x = 1; }", "x(); a.x();"],
+    ["a variable of a nested scope", "", "{ for (int x = 0; x < 3; x++) foo(); }", "x = 2;"],
+    ["a variable of a class in the block", "", "{ class B { int x; } }", "x = 2;"],
+    ["a pattern variable scoped to its if", "", "{ if (o instanceof String x) return; }", "x = 2;"],
+    ["a pattern variable of an if that runs on", "", "{ if (!(o instanceof String x)) foo(); }", "x = 2;"],
+  ])("reports a block despite %s", (_, before, block, after) => {
+    expect(blocks(inMethod(`${before} ${block} ${after}`))).toEqual([block]);
   });
 
   it("records the brace range and the unwrap edit", () => {
@@ -331,6 +410,26 @@ describe("Unwrap block", () => {
       "a block with a comment after its opening brace",
       ["class A {", "  void m() {", "    { // start", "      foo();", "    }", "  }", "}"].join("\n"),
       ["class A {", "  void m() {", "    // start", "    foo();", "  }", "}"].join("\n"),
+    ],
+    [
+      "a block ending in a line comment before more code",
+      ["class A {", "  void m() {", "    {", "      foo(); // c", "    } bar();", "  }", "}"].join("\n"),
+      ["class A {", "  void m() {", "    foo(); // c", "    bar();", "  }", "}"].join("\n"),
+    ],
+    [
+      "a block ending in a line comment before a closing brace",
+      ["class A {", "  void m() { {", "    if (a) foo(); // c", "  } }", "}"].join("\n"),
+      ["class A {", "  void m() { if (a) foo(); // c", "  }", "}"].join("\n"),
+    ],
+    [
+      "a block holding only a line comment before a block comment",
+      ["class A {", "  void m() {", "    { // c", "    } /* d", "    */ bar();", "  }", "}"].join("\n"),
+      ["class A {", "  void m() {", "    // c", "    /* d", "    */ bar();", "  }", "}"].join("\n"),
+    ],
+    [
+      "a block ending in a string that looks like a comment",
+      ["class A {", "  void m() {", "    {", '      foo("// c");', "    } bar();", "  }", "}"].join("\n"),
+      ["class A {", "  void m() {", '    foo("// c"); bar();', "  }", "}"].join("\n"),
     ],
   ])("unwraps %s", (_, code, expected) => {
     expect(unwrapped(code)).toBe(expected);

@@ -1,23 +1,35 @@
 /** Notebook ↔ Python script in the `# %%` cell format (VS Code, Jupytext, PyCharm). */
+import { own } from "./outputs";
 
 export interface ScriptCell {
   cellType: string;
   source: string;
+  /** The cell's nbformat metadata. A script keeps its `title` and `tags`, where Jupytext has them too. */
+  metadata?: unknown;
 }
 
 const MARKER = /^#\s?%%(.*)$/;
 // The first line of a cell that `codeCell` commented out for its cell magic.
-const COMMENTED_MAGIC = /^# %%[a-z!]/i;
+const COMMENTED_MAGIC = /^# [ \t]*%%[a-z_!]/i;
+// The type at the start of a marker's text, or after the title as Jupytext writes it.
+const LEADING_TYPE = /^(?:\[(markdown|md|raw)\]|(markdown|md)(?=\s|$))/i;
+const TRAILING_TYPE = /\s\[(markdown|md|raw)\](?=$|\s+[\w.-]+=)/;
+const TAGS = /(?:^|\s)tags=(\[(?:"(?:[^"\\]|\\.)*"|'[^'"\\]*'|[^\]"'])*\])(?=\s|$)/;
+// In a comment on the first two lines of a file this names its encoding (PEP 263).
+const ENCODING = /coding[:=]\s*[-\w.]/;
 // Statements a plain `python` can't run: IPython magics, shell escapes and help, alone or assigned.
 const IPYTHON_LINE = /^\s*[%!?]/;
+// A continuation line can start with a Python operator followed by a string, such as `% """` or `!= """`.
+const MAGIC_LINE = /^\s*(?:!(?!=)|\?|%[a-z_%])/i;
 const IPYTHON_VALUE = /^=\s*[%!]/;
 const TRAILING_HELP = /^\?\??\s*$/;
 const BLOCK = /^\s*(?:if|elif|else|for|while|with|try|except|finally|def|class|async|case)\b/;
 
+/** `text` as comments. A line that starts with `%%` gets a backslash, or it would read as a cell marker. */
 function commented(text: string): string {
   return text
     .split("\n")
-    .map((line) => (line ? `# ${line}` : "#"))
+    .map((line) => (line ? `# ${line.replace(/^\s*(?=\\*%%)/, "$&\\")}` : "#"))
     .join("\n");
 }
 
@@ -76,7 +88,7 @@ const indentOf = (line: string) => line.length - line.trimStart().length;
 
 function codeCell(source: string): string {
   // A cell magic (`%%bash`, `%%html`) makes the whole cell something other than Python.
-  if (source.trimStart().startsWith("%%")) return commented(source);
+  if (source.trimStart().startsWith("%%")) return commented(source.replace(/^\s*\n/, "")).replace("\\", "");
   const lines = source.split("\n");
   const base = indentOf(lines.find((line) => /^\s*[^\s#]/.test(line)) ?? "");
   const out: string[] = [];
@@ -84,7 +96,7 @@ function codeCell(source: string): string {
     const { end, ipython, header } = statementAt(lines, start);
     const text = lines.slice(start, end + 1).join("\n");
     const indent = header ? header + indentOf(text.slice(header)) : indentOf(text);
-    if (!ipython) out.push(text);
+    if (!ipython) out.push(escapeMarkers(lines.slice(start, end + 1)));
     // It may be all there is in an `if` or `try` block, which can't be left empty.
     else if (header || indent > base) out.push(`${text.slice(0, indent)}pass  ${commented(text.slice(indent))}`);
     else out.push(commented(text));
@@ -93,18 +105,82 @@ function codeCell(source: string): string {
   return out.join("\n");
 }
 
+/** Python code with a backslash in each comment that would read as a cell marker. */
+function escapeMarkers(lines: string[]): string {
+  for (let at = 0; at < lines.length; at++) {
+    const end = stringEnd(lines, at);
+    lines[at] = lines[at]!.replace(/^#\s*(?=\\*%%)/, "$&\\");
+    at = end;
+  }
+  return lines.join("\n");
+}
+
+/** `value` as the tags of a cell; null if nbformat or a marker can't have them. */
+function validTags(value: unknown): string[] | null {
+  const valid =
+    Array.isArray(value) && value.length && value.every((tag) => typeof tag === "string" && /^(?:(?!,).)+$/.test(tag));
+  return valid ? [...new Set<string>(value)] : null;
+}
+
+/** The tags in `text`, a JSON list or, as Jupytext also takes, one with Python's quotes. */
+function parseTags(text: string): string[] | null {
+  try {
+    return validTags(JSON.parse(/["\\]/.test(text) ? text : text.replaceAll("'", '"')));
+  } catch {
+    return null;
+  }
+}
+
+/** The cell that a marker with `text` after its `%%` starts. What isn't its type or tags is its title. */
+function readMarker(text: string): Omit<ScriptCell, "source"> {
+  // Spyder starts a subsection with more percent signs.
+  let title = text.replace(/^%+/, "").trim();
+  const cut = (match: RegExpExecArray) =>
+    (title.slice(0, match.index) + title.slice(match.index + match[0].length)).trim();
+  const tagged = TAGS.exec(title);
+  const tags = tagged && parseTags(tagged[1]!);
+  if (tags) title = cut(tagged);
+  const type = LEADING_TYPE.exec(title) ?? TRAILING_TYPE.exec(title);
+  if (type) title = cut(type);
+  const name = (type?.[1] ?? type?.[2])?.toLowerCase();
+  return {
+    cellType: !name ? "code" : name === "raw" ? "raw" : "markdown",
+    ...(title || tags ? { metadata: { ...(title && { title }), ...(tags && { tags }) } } : {}),
+  };
+}
+
+/** The marker line of `cell`, with its title and tags if they can be read back. `first`: it starts the file. */
+function markerOf({ cellType, source, metadata }: ScriptCell, first: boolean): string {
+  const type = cellType === "code" || cellType === "markdown" ? cellType : "raw";
+  // Under a marker with text, a commented cell magic (`# %%bash`) would read as the next marker.
+  if (type === "code" && source.trimStart().startsWith("%%")) return "# %%";
+  const kind = type === "code" ? "" : ` [${type}]`;
+  const saved = own(metadata, "title");
+  const title = typeof saved === "string" ? saved.replace(/\s+/g, " ").trim() : "";
+  const tags = validTags(own(metadata, "tags"));
+  const tagged = tags ? `${kind} tags=${JSON.stringify(tags)}` : kind;
+  const titled = `${kind} ${title}${tagged.slice(kind.length)}`;
+  const read = readMarker(titled);
+  const same =
+    read.cellType === type &&
+    own(read.metadata, "title") === title &&
+    JSON.stringify(own(read.metadata, "tags") ?? null) === JSON.stringify(tags);
+  const marker = [...(same ? [titled] : []), tagged].find((text) => !first || !ENCODING.test(text));
+  return `# %%${marker ?? kind}`;
+}
+
 export function notebookToScript(cells: ScriptCell[]): string {
-  const parts = cells.map((cell) => {
+  const parts = cells.map((cell, index) => {
     const source = cell.source.replace(/\r\n?/g, "\n").replace(/\n+$/, "");
-    if (cell.cellType === "code") return source ? `# %%\n${codeCell(source)}` : "# %%";
-    const kind = cell.cellType === "markdown" ? "markdown" : "raw";
-    return source ? `# %% [${kind}]\n${commented(source)}` : `# %% [${kind}]`;
+    const marker = markerOf(cell, index === 0);
+    if (!source) return marker;
+    return `${marker}\n${cell.cellType === "code" ? codeCell(source) : commented(source)}`;
   });
   return parts.length ? `${parts.join("\n\n")}\n` : "";
 }
 
 function uncommented(lines: string[]): string[] {
-  return lines.map((line) => line.replace(/^#( |$)/, ""));
+  return lines.map((line) => line.replace(/^# (\s*)\\(?=\\*%%)/, "$1").replace(/^#( |$)/, ""));
 }
 
 function trimBlank(lines: string[]): string {
@@ -175,7 +251,6 @@ function openQuote(line: string, quote: string): string {
 
 /** The last line of the string that code line `start` leaves open; `start` if none or it never closes. */
 function stringEnd(lines: string[], start: number): number {
-  if (IPYTHON_LINE.test(lines[start]!)) return start;
   let quote = "";
   for (let at = start; at < lines.length; at++) {
     quote = openQuote(lines[at]!, quote);
@@ -186,14 +261,14 @@ function stringEnd(lines: string[], start: number): number {
 
 export function scriptToCells(text: string): ScriptCell[] {
   const cells: ScriptCell[] = [];
-  let type = "code";
+  let cell: Omit<ScriptCell, "source"> = { cellType: "code" };
   let lines: string[] = [];
   let marked = false;
   const flush = () => {
-    const body = type === "code" ? lines : uncommented(lines);
+    const body = cell.cellType === "code" ? lines : uncommented(lines);
     const source = trimBlank(body);
     // Text before the first marker is a cell only when it has content.
-    if (marked || source) cells.push({ cellType: type, source });
+    if (marked || source) cells.push({ ...cell, source });
   };
   const all = text.replace(/\r\n?/g, "\n").split("\n");
   for (let i = 0; i < all.length; i++) {
@@ -201,29 +276,25 @@ export function scriptToCells(text: string): ScriptCell[] {
     const marker = MARKER.exec(line);
     if (!marker) {
       // A marker inside a string is text, as in Jupytext.
-      const end = type === "code" ? stringEnd(all, i) : i;
-      while (i < end) lines.push(all[i++]!);
-      lines.push(all[end]!);
+      const code = cell.cellType === "code";
+      const end = code && !MAGIC_LINE.test(line) ? stringEnd(all, i) : i;
+      lines.push(code ? line.replace(/^(#\s*)\\(?=\\*%%)/, "$1") : line);
+      while (i < end) lines.push(all[++i]!);
       continue;
     }
     flush();
-    const rest = marker[1]!.trim().toLowerCase();
-    type = /^(?:\[(?:markdown|md)\]|(?:markdown|md)(?:\s|$))/.test(rest)
-      ? "markdown"
-      : /^\[raw\]/.test(rest)
-        ? "raw"
-        : "code";
+    cell = readMarker(marker[1]!);
     lines = [];
     // A marker inside the string is text, so the cell is read up to the closing quotes.
-    const quoted = type === "code" ? null : quotedCell(all, i + 1);
+    const quoted = cell.cellType === "code" ? null : quotedCell(all, i + 1);
     marked = !quoted;
     if (quoted) {
-      cells.push({ cellType: type, source: quoted.source });
+      cells.push({ ...cell, source: quoted.source });
       i = quoted.end - 1;
       continue;
     }
     // `# %%bash` right under a bare `# %%` is that cell's magic, not a marker.
-    const end = rest ? -1 : commentedMagicEnd(all, i + 1);
+    const end = marker[1]!.trim() ? -1 : commentedMagicEnd(all, i + 1);
     if (end >= 0) {
       lines = uncommented(all.slice(i + 1, end));
       i = end - 1;
@@ -241,10 +312,10 @@ function sourceLines(source: string): string[] {
 }
 
 export function scriptToNotebook(text: string, newId: () => string = () => crypto.randomUUID()): string {
-  const cells = scriptToCells(text).map(({ cellType, source }) => ({
+  const cells = scriptToCells(text).map(({ cellType, source, metadata }) => ({
     cell_type: cellType,
     id: newId(),
-    metadata: {},
+    metadata: metadata ?? {},
     source: sourceLines(source),
     ...(cellType === "code" ? { execution_count: null, outputs: [] } : {}),
   }));
@@ -266,8 +337,9 @@ export function notebookCells(text: string): ScriptCell[] {
   const nb = root as { nbformat?: unknown; cells?: unknown };
   if (!root || typeof root !== "object" || nb.nbformat !== 4 || !Array.isArray(nb.cells))
     throw new Error("Only nbformat 4 notebooks can be converted");
-  return nb.cells.map((cell: { cell_type?: unknown; source?: unknown }) => ({
+  return nb.cells.map((cell: { cell_type?: unknown; source?: unknown; metadata?: unknown }) => ({
     cellType: typeof cell.cell_type === "string" ? cell.cell_type : "raw",
     source: Array.isArray(cell.source) ? cell.source.join("") : typeof cell.source === "string" ? cell.source : "",
+    metadata: cell.metadata,
   }));
 }

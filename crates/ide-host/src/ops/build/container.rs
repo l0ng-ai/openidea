@@ -115,10 +115,8 @@ fn exec_for(toolchain: &Toolchain, root: Option<&Path>, data_dir: &Path) -> IdeR
             toolchain.name
         )));
     }
-    let cli = ide_docker::docker_executable().ok_or_else(|| {
-        IdeError::unavailable("docker executable not found; install Docker and make sure it is on PATH")
-    })?;
-    Ok(container_of(toolchain, root, &cli.to_string_lossy(), ide_docker::run_env(&endpoint)))
+    let cli = ide_docker::binary(&endpoint)?;
+    Ok(container_of(toolchain, root, &cli.to_string_lossy(), ide_docker::run_env(&endpoint)?))
 }
 
 /// `toolchain`'s container for the docker executable `cli`, whose environment is `env`.

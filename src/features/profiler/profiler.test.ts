@@ -58,6 +58,7 @@ describe("profiler model", () => {
     expect(profilerSupports(cfg("node", ["a.js"]), false)).toBe(true);
     expect(profilerSupports(cfg("java", ["-cp", "x", "A"], "application"), false)).toBe(true);
     expect(profilerSupports(cfg(".venv/bin/python", ["main.py"]), false)).toBe(true);
+    expect(profilerSupports(cfg("runner", ["manage.py", "runserver"], "django"), false)).toBe(true);
     expect(profilerSupports(cfg("cargo", ["run"]), false)).toBe(false);
     expect(profilerSupports(cfg("cargo", ["run"]), true)).toBe(true);
     expect(profilerSupports(cfg("./app", [], "native"), true)).toBe(true);
@@ -80,6 +81,7 @@ describe("profiler model", () => {
     // Python (memray) except on Windows; live objects stay JVM only.
     expect(allocationProfilerSupports(cfg("python", ["main.py"]), false)).toBe(true);
     expect(allocationProfilerSupports(cfg("uv", ["run", "python", "main.py"]), false)).toBe(true);
+    expect(allocationProfilerSupports(cfg("runner", ["manage.py", "runserver"], "django"), false)).toBe(true);
     expect(allocationProfilerSupports(cfg(".venv/bin/pytest", ["tests"]), false)).toBe(true);
     expect(allocationProfilerSupports(cfg("uv", ["sync"]), false)).toBe(false);
     expect(allocationProfilerSupports(cfg("python", ["main.py"]), true)).toBe(false);
@@ -131,6 +133,29 @@ describe("profiler model", () => {
     expect(frameLocation(profile, 2)).toBeNull();
     expect(colorSlot("main")).toBe(colorSlot("main"));
     expect(colorSlot("main")).toBeGreaterThanOrEqual(1);
+  });
+
+  it("searches frames case-insensitively with cached lowercase names per profile", () => {
+    expect(matchingFrames(profile, "")).toBeNull();
+    expect([...matchingFrames(profile, "MAIN")!]).toEqual([1]);
+    expect([...matchingFrames(profile, "wo")!]).toEqual([2]);
+    expect([...matchingFrames(profile, "nothing")!]).toEqual([]);
+    // Repeated calls reuse the cached lowercase names but return independent sets.
+    const first = matchingFrames(profile, "io")!;
+    expect([...first]).toEqual([3]);
+    first.clear();
+    expect([...matchingFrames(profile, "io")!]).toEqual([3]);
+    // Another profile object keeps its own cached names.
+    const other: Profile = {
+      ...profile,
+      frames: [
+        { name: "all", file: null, line: null, kind: "code" },
+        { name: "other", file: null, line: null, kind: "code" },
+      ],
+    };
+    expect([...matchingFrames(other, "OTHER")!]).toEqual([1]);
+    expect([...matchingFrames(other, "work")!]).toEqual([]);
+    expect([...matchingFrames(profile, "work")!]).toEqual([2]);
   });
 });
 

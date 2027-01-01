@@ -352,7 +352,9 @@ async function unkeyedLiterals(start: Omit<NamedType, "check">, parser: Parser):
     const { path, line, col, check } = type;
     // oxlint-disable-next-line no-await-in-loop -- a type made of the struct is known after its usages
     const refs = await withDocument(path, (doc) =>
-      lspRequest(() => commands.lspReferences(nextRequestId(), doc, { line, col }, false, true, false, new Channel())),
+      lspRequest(() =>
+        commands.lspReferences(nextRequestId(), doc, { line, col }, false, true, false, false, new Channel()),
+      ),
     );
     if (refs.incomplete) throw new Error("incomplete");
     // oxlint-disable-next-line no-await-in-loop -- as above

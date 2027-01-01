@@ -1,7 +1,10 @@
 import { formatArgs } from "@/platform/commandLine";
 /** Run configuration helpers: grouping, overriding, validation and argument parsing. */
 import type { RunConfig } from "@/platform/ipc";
+import { parseEnv } from "@/ui/envVars";
 import { useRunConfigTypes, type RunConfigTypeContribution } from "@/workbench/contributions";
+
+export { parseEnv, parsePastedEnv } from "@/ui/envVars";
 
 function matchingType(config: Pick<RunConfig, "kind"> & { id?: string }): RunConfigTypeContribution | undefined {
   const types = useRunConfigTypes.getState().types;
@@ -121,7 +124,6 @@ export function kindLabel(kind: string): string {
 }
 
 export function configIcon(config: Pick<RunConfig, "kind" | "isTest"> & { id?: string }): string {
-  if (config.isTest) return "check";
   switch (config.kind) {
     case "compound":
       return "gutter-run-all";
@@ -144,11 +146,15 @@ export function configIcon(config: Pick<RunConfig, "kind" | "isTest"> & { id?: s
       return "file-gradle";
     case "maven":
       return "file-maven";
+    case "make":
+      return "file-makefile";
+    case "cmake":
+      return "file-cmake";
     case "dotnet":
     case "dotnet-test":
       return "file-csharp";
     case "go":
-      return "file-go";
+      return config.isTest ? "go-test" : "file-go";
     case "rebar3":
     case "escript":
       return "file-erlang";
@@ -157,7 +163,7 @@ export function configIcon(config: Pick<RunConfig, "kind" | "isTest"> & { id?: s
     case "node":
       return "file-js";
     case "application":
-      return "class";
+      return config.isTest ? "jvm-test" : "class";
     case "java-file":
       return "file-java";
     case "rustc":
@@ -179,6 +185,7 @@ export function configIcon(config: Pick<RunConfig, "kind" | "isTest"> & { id?: s
       return "file-r";
     case "swift":
     case "swiftpm":
+    case "xcode-test":
       return "file-swift";
     case "dart":
       return "file-dart";
@@ -209,7 +216,7 @@ export function configIcon(config: Pick<RunConfig, "kind" | "isTest"> & { id?: s
     case "dart-command":
       return "file-dart";
     default:
-      return matchingType(config)?.icon ?? "terminal";
+      return matchingType(config)?.icon ?? (config.isTest ? "jvm-test" : "terminal");
   }
 }
 
@@ -286,6 +293,26 @@ export function uid(): string {
       ? crypto.randomUUID().slice(0, 8)
       : Math.random().toString(36).slice(2, 10);
   return `user:${rnd}${++counter}`;
+}
+
+/**
+ * What follows the name of one of `entries`: its module directory, when several of them have that name.
+ */
+export function moduleSuffixes(entries: readonly RunConfig[]): (config: RunConfig) => string {
+  const count = new Map<string, number>();
+  for (const c of entries) count.set(c.name, (count.get(c.name) ?? 0) + 1);
+  return (c) => {
+    if ((count.get(c.name) ?? 0) < 2) return "";
+    const relativeCwd =
+      c.cwd && !c.cwd.startsWith("/") && !c.cwd.startsWith("\\") && !/^[A-Za-z]:/.test(c.cwd) ? c.cwd : null;
+    const module = c.module ?? relativeCwd;
+    return module ? ` (${module})` : "";
+  };
+}
+
+/** The label of `config` beside `configs`; a session's configuration keeps the name it was launched with. */
+export function configLabel(config: RunConfig, configs: readonly RunConfig[]): string {
+  return config.name + moduleSuffixes([config, ...configs.filter((c) => c.id !== config.id)])(config);
 }
 
 export function uniqueName(base: string, configs: readonly RunConfig[]): string {
@@ -429,82 +456,4 @@ export function editedEnv(env: RunConfig["env"], text: string): RunConfig["env"]
       return [key, old?.replace(/[\r\n]/g, "") === value ? old : value];
     }),
   );
-}
-
-/** Parses the one-line field: `A=1;B=2`. */
-export function parseEnv(text: string): Array<{ key: string; value: string }> {
-  const entries: string[] = [];
-  let cur = "";
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!;
-    if (ch === "\\" && (text[i + 1] === ";" || text[i + 1] === "\\")) cur += text[++i];
-    else if (ch === ";") {
-      entries.push(cur);
-      cur = "";
-    } else cur += ch;
-  }
-  entries.push(cur);
-  const out: Array<{ key: string; value: string }> = [];
-  for (const raw of entries) {
-    const line = raw.trimStart();
-    const eq = line.indexOf("=");
-    if (eq <= 0) continue;
-    out.push({ key: line.slice(0, eq).trim(), value: line.slice(eq + 1) });
-  }
-  return out;
-}
-
-const DOTENV_ESCAPES: Record<string, string> = { n: "\n", t: "\t", r: "\r" };
-
-/** A quoted value at the start of `text`, which may span lines, and the text after its closing quote. */
-function quotedEnvValue(text: string): { value: string; rest: string } | null {
-  const m = /^(?:'([^']*)'|"([^"\\]*(?:\\[^][^"\\]*)*)")/.exec(text);
-  if (!m) return null;
-  const value = m[1] ?? m[2]!.replace(/\\([^])/gu, (_, c: string) => DOTENV_ESCAPES[c] ?? c);
-  return { value, rest: text.slice(m[0].length) };
-}
-
-/** `.env` lines, read as `crates/ide-run/src/envfile.rs` does, except that `${VAR}` stays as written. */
-function parseDotenv(text: string): Array<{ key: string; value: string }> {
-  const out: Array<{ key: string; value: string }> = [];
-  const lines = text.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!.trimStart().replace(/^export\s+/, "");
-    const eq = line.indexOf("=");
-    if (eq <= 0 || line.startsWith("#")) continue;
-    const after = line.slice(eq + 1);
-    let value = after.trim();
-    if (/^["']/.test(value)) {
-      const quoted = quotedEnvValue([after.trimStart(), ...lines.slice(i + 1)].join("\n"));
-      const end = quoted ? lines.length - quoted.rest.split("\n").length : i;
-      // Text after a quote on a later line: that quote opens another variable's value, this one is unclosed.
-      if (quoted && (end === i || /^[^\S\n]*(?:#|\n|$)/.test(quoted.rest))) {
-        value = quoted.value;
-        i = end;
-      }
-    } else value = after.split(/\s#/, 1)[0]!.trim();
-    out.push({ key: line.slice(0, eq).trim(), value });
-  }
-  return out;
-}
-
-/** Parses pasted variables: `.env` lines, or the text of the one-line field. */
-export function parsePastedEnv(text: string): Array<{ key: string; value: string }> {
-  const line = text.trim();
-  if (line.includes("\n")) return parseDotenv(text);
-  const quoted = quotedEnvValue(line.slice(line.indexOf("=") + 1).trimStart());
-  const oneVariable = quoted ? /^\s*(#|$)/.test(quoted.rest) : !/;|\\\\/.test(line);
-  return oneVariable ? parseDotenv(line) : parseEnv(line);
-}
-
-/** A `NAME=value` line that {@link parsePastedEnv} reads back, quoted only when the value needs it. */
-export function envLine(key: string, value: string): string {
-  const line = `${key}=${value}`;
-  // An opening quote could close on a later line.
-  if (!/^\s*["']/.test(value)) {
-    const read = parsePastedEnv(line);
-    if (read.length === 1 && read[0]!.value === value) return line;
-  }
-  if (!/['\r]/.test(value)) return `${key}='${value}'`;
-  return `${key}="${value.replace(/["\\$]/g, "\\$&").replace(/\r/g, "\\r")}"`;
 }

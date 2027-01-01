@@ -224,6 +224,44 @@ describe("run config → launch config", () => {
     expect(extra(l).cargo).toEqual({ args: ["test", "--no-run", "--workspace"] });
   });
 
+  it.each([
+    // As `cargo test`: the name goes to the test binary first. It stays in the build too, which leaves examples out.
+    ["test --lib parses", ["test", "--no-run", "--lib", "parses"], ["parses"]],
+    ["t parses", ["test", "--no-run", "parses"], ["parses"]],
+    ["test parses --lib -- --skip more", ["test", "--no-run", "--lib", "parses"], ["parses", "--skip", "more"]],
+    // Values of options are not names.
+    ["test -p app --test api -F tls", ["test", "--no-run", "-p", "app", "--test", "api", "-F", "tls"], []],
+    ["test -m app/Cargo.toml", ["test", "--no-run", "-m", "app/Cargo.toml"], []],
+    ["test --no-run -- parses --exact", ["test", "--no-run"], ["parses", "--exact"]],
+    ["test -rp app", ["test", "--no-run", "-rp", "app"], []],
+    // nextest's own `run` is no name of a test, but like one it leaves examples out of the build.
+    ["nextest run -p app", ["test", "--no-run", "-p", "app", "run"], []],
+    ["nextest run parses other", ["test", "--no-run", "run"], ["parses", "other"]],
+  ])("cargo %s runs the tests it names", (line, build, program) => {
+    const l = launchConfigFor(
+      rc({ kind: "cargo", command: "cargo", args: line.split(" "), debugAdapter: "codelldb" }),
+      "/p",
+    )!;
+    expect(extra(l).cargo).toEqual({ args: build });
+    expect(l.args).toEqual(program);
+  });
+
+  it.each([
+    ["run serve --port 1", ["build"], { kind: "bin" }, ["serve", "--port", "1"]],
+    ["r --release --bin app serve", ["build", "--release", "--bin", "app"], { name: "app", kind: "bin" }, ["serve"]],
+    ["run -qrp app serve", ["build", "-qrp", "app"], { kind: "bin" }, ["serve"]],
+    // Past the first program argument nothing is cargo's, `--` included.
+    ["run serve --bin x -- y", ["build"], { kind: "bin" }, ["serve", "--bin", "x", "--", "y"]],
+    ["run --bin app -- a -- b", ["build", "--bin", "app"], { name: "app", kind: "bin" }, ["a", "--", "b"]],
+  ])("cargo %s passes the program its arguments", (line, build, filter, program) => {
+    const l = launchConfigFor(
+      rc({ kind: "cargo", command: "cargo", args: line.split(" "), debugAdapter: "codelldb" }),
+      "/p",
+    )!;
+    expect(extra(l).cargo).toEqual({ args: build, filter });
+    expect(l.args).toEqual(program);
+  });
+
   it("debugpy: script, module, console script, venv interpreter", () => {
     const script = launchConfigFor(
       rc({ kind: "python", command: ".venv/bin/python", args: ["manage.py", "runserver"], debugAdapter: "debugpy" }),
@@ -263,6 +301,28 @@ describe("run config → launch config", () => {
 
     const globalPytest = launchConfigFor(rc({ kind: "pytest", command: "pytest", debugAdapter: "debugpy" }), "/p")!;
     expect(extra(globalPytest).python).toBe("python3");
+  });
+
+  it("debugpy: passes showReturnValue only when Show return values is on", () => {
+    const launch = () => {
+      const config = launchConfigFor(
+        rc({ kind: "python", command: "python3", args: ["app.py"], debugAdapter: "debugpy" }),
+        "/p",
+      )!;
+      return extra(config);
+    };
+    expect(launch().showReturnValue).toBeUndefined();
+    const settings = useProject.getState().settings;
+    try {
+      useProject.setState({
+        settings: { ...settings, debugger: { python: { showReturnValues: true } } } as never,
+      });
+      expect(launch().showReturnValue).toBe(true);
+      const js = launchConfigFor(rc({ command: "node", args: ["server.js"], debugAdapter: "js-debug" }), "/p")!;
+      expect(extra(js).showReturnValue).toBeUndefined();
+    } finally {
+      useProject.setState({ settings });
+    }
   });
 
   it("debugpy: Jinja2 templates for Flask, or when a template has a breakpoint (#6371)", () => {

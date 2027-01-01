@@ -18,7 +18,7 @@ import { semanticHighlights } from "@/editor/lsp/semantic";
 import { evaluateWhen, useContextKeys } from "@/platform/context";
 import { subscribeTheme } from "@/platform/themeWatch";
 import { registerEditorGroupPanel } from "@/workbench/contributions";
-import { usePlugins } from "../store";
+import { isGranted, usePlugins } from "../store";
 import { basename } from "./customEditor";
 import {
   WebView,
@@ -456,12 +456,6 @@ function EditorPanel({ pluginId, decl, tabId }: { pluginId: string; decl: Editor
   return <WebView pluginId={pluginId} view={decl.id} label={decl.id} document={editor.document} editor={editor} />;
 }
 
-const granted = (pluginId: string) =>
-  !!usePlugins
-    .getState()
-    .plugins.find((p) => p.id === pluginId)
-    ?.capabilities.some((c) => c.id === "editor.read" && c.granted);
-
 /** Shows the panel in every editor group while its `when` holds and `editor.read` is granted. */
 export function projectEditorPanel(pluginId: string, decl: EditorPanelDecl): () => void {
   function PluginEditorPanel({ tabId }: { paneId: string; tabId: string | null }) {
@@ -469,7 +463,7 @@ export function projectEditorPanel(pluginId: string, decl: EditorPanelDecl): () 
   }
   let remove: (() => void) | null = null;
   const refresh = () => {
-    const show = granted(pluginId) && evaluateWhen(decl.when ?? undefined);
+    const show = isGranted(pluginId, "editor.read") && evaluateWhen(decl.when ?? undefined);
     if (show === !!remove) return;
     if (show) {
       remove = registerEditorGroupPanel({

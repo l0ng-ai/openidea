@@ -35,6 +35,7 @@ import {
   pinUsageTab,
   trimPreview,
   usageCount,
+  usagesTreeActions,
   useUsages,
   useUsagesOptions,
   type Usage,
@@ -117,6 +118,9 @@ export function UsagesTabs() {
 
 const SUMMARY_KEY = "\u0000summary";
 
+const usageKeyOf = (n: Node) => n.key;
+const usageExpandable = (n: Node) => n.kind !== "usage";
+
 /** Usages under a node (itself for a usage). */
 function nodeUsages(n: Node, files: readonly Node[]): Usage[] {
   if (n.kind === "usage") return [n.usage];
@@ -173,6 +177,14 @@ export function UsagesView() {
     const hidden = collapsed.id === searchId ? collapsed.keys : new Set<string>();
     return new Set([SUMMARY_KEY, ...files.map((r) => r.key)].filter((k) => !hidden.has(k)));
   }, [files, collapsed, searchId]);
+  const setAll = (collapse: boolean) =>
+    setCollapsed({ id: searchId, keys: collapse ? new Set(files.map((f) => f.key)) : new Set() });
+  useLayoutEffect(() => {
+    usagesTreeActions.setAll = search ? setAll : null;
+    return () => {
+      usagesTreeActions.setAll = null;
+    };
+  });
   const getChildren = useCallback(
     (n: Node): Node[] | undefined =>
       n.kind === "summary"
@@ -185,6 +197,12 @@ export function UsagesView() {
   const tree = useRef<TreeHandle>(null);
   const [lead, setLead] = useState<Node | null>(null);
   const excluded = useExcluded((s) => (searchId != null ? s.byTab[searchId] : undefined)) ?? NONE;
+  const getLabel = useCallback(
+    (n: Node) =>
+      n.kind === "summary" ? tx("Found usages") : n.kind === "file" ? basename(n.group.path) : n.usage.text.trim(),
+    [tx],
+  );
+  const isOccurrence = useCallback((n: Node) => n.kind === "usage" && !excluded.has(n.key), [excluded]);
 
   useOccurrenceNavigator("usages", (dir, focus) => {
     const step = tree.current?.selectOccurrence(dir);
@@ -209,8 +227,6 @@ export function UsagesView() {
         : roots.length
           ? lead
           : null;
-  const setAll = (collapse: boolean) =>
-    setCollapsed({ id: search.id, keys: collapse ? new Set(files.map((f) => f.key)) : new Set() });
 
   const exclude = () => {
     if (!visibleLead) return;
@@ -294,8 +310,22 @@ export function UsagesView() {
         <IconButton icon="arrow-down" action="navigate.nextOccurrence" size="small" iconSize={16} />
         <span className={styles.toolbarSep} />
         <UsageAccessFilter items={allUsages} vertical />
-        <IconButton icon="expand-all" title="Expand All" size="small" iconSize={16} onClick={() => setAll(false)} />
-        <IconButton icon="collapse-all" title="Collapse All" size="small" iconSize={16} onClick={() => setAll(true)} />
+        <IconButton
+          icon="expand-all"
+          title="Expand All"
+          size="small"
+          iconSize={16}
+          shortcut={shortcutLabel("usages.expandAll")}
+          onClick={() => setAll(false)}
+        />
+        <IconButton
+          icon="collapse-all"
+          title="Collapse All"
+          size="small"
+          iconSize={16}
+          shortcut={shortcutLabel("usages.collapseAll")}
+          onClick={() => setAll(true)}
+        />
         <span className={styles.toolbarSep} />
         <IconButton
           icon="export"
@@ -340,17 +370,11 @@ export function UsagesView() {
             aria-label="Usages"
             handleRef={tree}
             roots={roots}
-            getKey={(n) => n.key}
-            getLabel={(n) =>
-              n.kind === "summary"
-                ? tx("Found usages")
-                : n.kind === "file"
-                  ? basename(n.group.path)
-                  : n.usage.text.trim()
-            }
+            getKey={usageKeyOf}
+            getLabel={getLabel}
             getChildren={getChildren}
-            isExpandable={(n) => n.kind !== "usage"}
-            isOccurrence={(n) => n.kind === "usage" && !excluded.has(n.key)}
+            isExpandable={usageExpandable}
+            isOccurrence={isOccurrence}
             expanded={expanded}
             onExpandedChange={(next) =>
               setCollapsed({

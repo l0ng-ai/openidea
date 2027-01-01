@@ -6,7 +6,7 @@
 use crate::platform::{Arch, Os, Platform};
 use crate::process::Emit;
 use crate::sources::Download;
-use crate::{InstallEvent, InstallGuard, Tools, archive, clear_quarantine, fetch_verified};
+use crate::{InstallEvent, InstallGuard, Tools, archive, clear_quarantine};
 use ide_core::error::ErrorKind;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
@@ -313,7 +313,7 @@ impl Tools {
         let _ = std::fs::remove_dir_all(&staging);
         std::fs::create_dir_all(&staging)?;
         let result = (|| {
-            let archive = fetch_verified(&self.downloads, &http, &dl, &staging, cancel, emit)?;
+            let archive = self.fetch_archive(&http, &dl, &staging, cancel, emit)?;
             emit(InstallEvent::Line { text: "Extracting…".into() });
             let pkg = staging.join("pkg");
             archive::extract(&archive, archive::ArchiveKind::from_name(&dl.name), &pkg, "java", cancel)?;

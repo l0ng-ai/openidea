@@ -26,6 +26,7 @@ import { EditorSelection } from "@codemirror/state";
 import { TextField, fieldEcho, type TextFieldHandle } from "@/editor/TextField";
 import { useCommitMessageCompletion } from "./CommitMessageCompletion";
 import {
+  findLineBreak,
   reformatActiveCommitMessage,
   registerCommitMessageField,
   setCommitMessageFocus,
@@ -70,7 +71,7 @@ import {
   type TreeHandle,
   T,
 } from "@/ui";
-import { useFilePresentation } from "@/ui/filePresentation";
+import { ChangedFileIcon } from "@/ui/ChangedFileIcon";
 import { directoryIconName } from "@/ui/folderPresentation";
 import {
   editorService,
@@ -178,6 +179,7 @@ import { call, commands } from "@/platform/ipc";
 import type { FileStatus } from "@/bindings";
 import { OperationBanner } from "./operations";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
+import { StatusErrorBanner } from "./StatusErrorBanner";
 import { refreshChanges, runOp } from "./ops";
 import { ShelfPanel } from "./shelf";
 import { tabItems, useStashTabCounts } from "./contentTabs";
@@ -199,6 +201,7 @@ import { StashesPanel } from "./StashesPanel";
 import { saveVcsSetting } from "./settingsUi";
 import { TOGGLE_IGNORED_FILES, useIgnoredFiles } from "./ignoredFiles";
 import { commitLegend, type LegendChunk } from "./commitLegend";
+import toolbarStyles from "@/ui/Toolbar.module.css";
 import styles from "./CommitView.module.css";
 
 const EMPTY_ATTACHED: AttachedProject[] = [];
@@ -456,11 +459,6 @@ function onDiskFilePath(node: ChangeNode): string | null {
   return node.path;
 }
 
-function ChangeFileIcon({ path }: { path: string }) {
-  const { icon } = useFilePresentation(path);
-  return <Icon name={icon} size={16} className={styles.icon} />;
-}
-
 export function deletableFiles(nodes: ChangeNode[]): string[] {
   const files = filesOf(nodes);
   return files.length && files.every(onDisk) ? files.map((f) => f.path) : [];
@@ -530,7 +528,7 @@ export function nodeMenu(
       if (ignoredDirectory(first)) {
         items.push({ kind: "action", action: "project.revealInFinder", arg: first.path });
       } else {
-        items.push({ label: "Jump to Source", icon: "external-link", run: () => jumpToChangeSource(first) });
+        items.push({ label: "Jump to Source", icon: "edit-source", run: () => jumpToChangeSource(first) });
       }
     }
     if (openInAssociatedApp && associatedPaths.length) items.push(openInAssociatedApp);
@@ -700,7 +698,7 @@ export function nodeMenu(
       : []),
     {
       label: "Jump to Source",
-      icon: "external-link",
+      icon: "edit-source",
       shortcut: "F4",
       disabled: jumpTargetsFor(nodes).length === 0,
       run: () => void jumpToChangeSources(nodes),
@@ -896,7 +894,7 @@ function ChangesPanel() {
       className={styles.split}
       storageKey={preview ? "openidea.vcs.commitPreviewSplit" : undefined}
     >
-      <SplitPanel id="commit" defaultSize="62%" minSize="20%">
+      <SplitPanel id="commit" defaultSize="62%" minSize="20%" className={styles.commitPane}>
         <SplitGroup orientation="vertical" className={styles.commitSplit} storageKey="openidea.vcs.commitMessageSplit">
           <SplitPanel id="changes" defaultSize="62%" minSize="120px" className={styles.changesPanel}>
             <ChangesTree mode="commit" amended={amended} runner={runner} />
@@ -1062,6 +1060,7 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
 
   const repos = useVcs((s) => s.roots);
   const unavailableRoots = useVcs((s) => s.unavailableRoots);
+  const unread = useVcs((s) => s.statusError !== null);
   const heads = useVcs((s) => s.heads);
   const projectRoot = useProject((s) => s.project?.root ?? null);
   // The groups and folders the user collapsed survive a restart (#8478).
@@ -1261,7 +1260,15 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
 
   return (
     <div className={styles.changes}>
-      <div className={clsx(styles.toolbar, styles.changesToolbar)} role="toolbar" aria-label={tx("Changes")}>
+      <div
+        className={clsx(
+          styles.toolbar,
+          styles.changesToolbar,
+          mode !== "dialog" && toolbarStyles.toolWindowToolbarTight,
+        )}
+        role="toolbar"
+        aria-label={tx("Changes")}
+      >
         <div className={styles.changesTools}>
           <IconButton icon="refresh" title="Refresh" size="small" onClick={() => void refreshChanges()} />
           {staging && (
@@ -1366,6 +1373,7 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
       </div>
       {mode !== "dialog" && <OperationBanner />}
       {mode !== "dialog" && <UnavailableReposBanner />}
+      <StatusErrorBanner />
       {ignored?.failed && (
         <span role="status" className={styles.empty}>
           <T>Could not load ignored files</T>
@@ -1483,8 +1491,12 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
             await jumpToChangeSources(targets);
           }}
           onContextMenu={(node, sel, e: MouseEvent) => {
-            if (!node) return;
             const owner = (e.target as Element).closest("[data-changes-tree]");
+            if (!node) {
+              // Below the rows; the staging area has no change lists.
+              if (!staging) showContextMenu(e, [{ kind: "action", action: "vcs.changelist.new" }], { owner });
+              return;
+            }
             if (node.type === "group" && node.changelist) {
               showContextMenu(e, listMenu(node.changelist, !!node.active, node.files), { owner });
               return;
@@ -1502,7 +1514,9 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                   ? unavailableRoots.length > 1
                     ? "Repositories are unavailable"
                     : "Repository is unavailable"
-                  : "No local changes"}
+                  : unread
+                    ? "Could not load local changes"
+                    : "No local changes"}
               </T>
             </span>
           }
@@ -1681,7 +1695,7 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                     className={styles.icon}
                   />
                 ) : iconPath ? (
-                  <ChangeFileIcon path={iconPath} />
+                  <ChangedFileIcon path={iconPath} className={styles.icon} />
                 ) : (
                   <Icon name={fileIconName(n.label, n.path ?? null)} size={16} className={styles.icon} />
                 )}
@@ -1694,11 +1708,17 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                       : fileCount(n.historicalFileCount ?? n.files.length)}
                   </span>
                 )}
-                {!staging && n.type === "file" && n.files[0] && commitsStagedPart(n.files[0]) && (
-                  <span className={styles.partial} title={tx("Partially staged: only staged hunks are committed")}>
-                    <T>partial</T>
-                  </span>
-                )}
+                {!staging &&
+                  n.type === "file" &&
+                  n.files[0] &&
+                  // Local Changes has no checkboxes: Commit there starts from the default.
+                  (mode === "local"
+                    ? commitsStagedPart(n.files[0])
+                    : checkOf(n.files[0], checks, includeByDefault) === "staged") && (
+                    <span className={styles.partial} title={tx("Partially staged: only staged hunks are committed")}>
+                      <T>partial</T>
+                    </span>
+                  )}
                 {n.detail && n.detailIcon && <Icon name={n.detailIcon} size={14} className={styles.detailIcon} />}
                 {n.detail && <span className={styles.detail}>{n.detail}</span>}
                 {staging && <StageButton node={n} leadSelected={st.selected && st.lead} />}
@@ -1743,21 +1763,26 @@ export function messageProblems(
   if (c.blankLineAfterSubject && lines.length > 1 && lines[1]!.trim() !== "")
     out.push({ kind: "missingBlankLine", template: MISSING_BLANK_LINE });
   if (c.limitBody) {
-    const long = lines.slice(1).findIndex((l) => l.length > c.bodyLimit);
+    const long = lines.slice(1).findIndex((l) => l.trimEnd().length > c.bodyLimit);
     if (long >= 0)
       out.push({ kind: "bodyLineTooLong", template: `Body line ${long + 2} is longer than ${c.bodyLimit} characters` });
   }
   return out;
 }
 
-/** "Wrap when typing reaches right margin": breaks the caret line at the last space before `limit`. */
+/** The indentation and list or quote marker of a line, which stay with the text after them. */
+const LINE_PREFIX_RE = /^\s*(?:(?:[-*+>]|\d+[.)])\s+)?/;
+
+/** "Wrap when typing reaches right margin": breaks the caret line at the last good space before `limit`. */
 export function wrapAtMargin(text: string, caret: number, limit: number): { text: string; caret: number } | null {
   const start = text.lastIndexOf("\n", caret - 1) + 1;
   const end = text.indexOf("\n", caret);
   const line = text.slice(start, end < 0 ? text.length : end);
-  if (start === 0 || line.length <= limit) return null; // the subject line is never wrapped
-  const cut = line.lastIndexOf(" ", limit);
-  if (cut <= 0) return null;
+  if (start === 0 || line.trimEnd().length <= limit) return null; // the subject line is never wrapped
+  const textStart = LINE_PREFIX_RE.exec(line)![0].length;
+  const breaks = [...line.matchAll(/ (?=\S)/g)].map((m) => m.index).filter((at) => at > textStart);
+  const cut = findLineBreak(line, breaks, limit);
+  if (cut === undefined) return null;
   const at = start + cut;
   return { text: `${text.slice(0, at)}\n${text.slice(at + 1)}`, caret };
 }
@@ -1796,6 +1821,7 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
   const excluded = useCommit((s) => s.excludedStagedRepos);
   const hasRepository = !scope || [...scope].some((repo) => !excluded.has(repo));
   const hasAvailableRepo = useVcs((s) => s.roots.length > 0 || s.unavailableRoots.length === 0);
+  const statusUnread = useVcs((s) => s.statusError !== null);
   const run = async (push: boolean, rebaseFixup = false) => {
     if (!hasAvailableRepo || useCommit.getState().operation) return;
     const fixup = rebaseFixup ? pendingFixup(useCommit.getState().message, useCommit.getState().fixupTarget) : null;
@@ -1807,6 +1833,7 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
   };
   const canCommit =
     hasAvailableRepo &&
+    !statusUnread &&
     hasRepository &&
     (included > 0 || amend || merging) &&
     !busy &&

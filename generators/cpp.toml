@@ -106,11 +106,11 @@ when = { lang = "cpp", kind = "library" }
 content = '''
 #pragma once
 
-namespace {{name|snake}} {
+namespace {{name|snake|cname}} {
 
 void hello();
 
-} // namespace {{name|snake}}
+} // namespace {{name|snake|cname}}
 '''
 
 [[files]]
@@ -121,13 +121,13 @@ content = '''
 
 #include <iostream>
 
-namespace {{name|snake}} {
+namespace {{name|snake|cname}} {
 
 void hello() {
     std::cout << "Hello, World!" << std::endl;
 }
 
-} // namespace {{name|snake}}
+} // namespace {{name|snake|cname}}
 '''
 
 [[files]]
@@ -136,7 +136,7 @@ when = { lang = "c", kind = "library" }
 content = '''
 #pragma once
 
-void {{name|snake}}_hello(void);
+void {{name|snake|cname}}_hello(void);
 '''
 
 [[files]]
@@ -147,7 +147,7 @@ content = '''
 
 #include <stdio.h>
 
-void {{name|snake}}_hello(void) {
+void {{name|snake|cname}}_hello(void) {
     printf("Hello, World!\n");
 }
 '''

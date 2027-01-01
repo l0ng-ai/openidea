@@ -14,13 +14,15 @@ export interface ScratchLanguage {
   template?: string;
 }
 
-/** IDEA's names: `scratch.<ext>`, then `scratch_1.<ext>`, `scratch_2.<ext>`… */
-export function scratchFileName(existing: Iterable<string>, ext: string): string {
+/** IDEA's names: `scratch.<ext>`, then `scratch_1.<ext>`, `scratch_2.<ext>`… (`stem`: a renamed scratch's own name). */
+export function scratchFileName(existing: Iterable<string>, ext: string, stem = "scratch"): string {
   const taken = new Set([...existing].map((n) => n.toLowerCase()));
   const suffix = ext ? `.${ext}` : "";
-  if (!taken.has(`scratch${suffix}`.toLowerCase())) return `scratch${suffix}`;
+  if (!taken.has(`${stem}${suffix}`.toLowerCase())) return `${stem}${suffix}`;
+  // Only the IDE's own numbers are counters: `report_2024` becomes `report_2024_1`.
+  const base = stem.replace(/^scratch_\d+$/i, "scratch");
   for (let i = 1; ; i++) {
-    const name = `scratch_${i}${suffix}`;
+    const name = `${base}_${i}${suffix}`;
     if (!taken.has(name.toLowerCase())) return name;
   }
 }

@@ -59,6 +59,11 @@ beforeEach(() => {
 });
 
 describe("connect-time secret prompts", () => {
+  it("points PostgreSQL users to the password file option", () => {
+    ask("password", { id: "pg", driver: "postgres" });
+    expect(screen.getByText(/choose PostgreSQL password file/)).toBeVisible();
+  });
+
   it("turns on the data source's Save password when it is ticked in the prompt", async () => {
     const resolve = ask("password", mysql);
     answer("secret");

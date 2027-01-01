@@ -17,7 +17,7 @@ import {
 import type { EditorDiagnostic } from "@/editor/lsp/diagnostics";
 import { executeAction, getAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
-import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
+import { call, commands, isCancelled, isErrorKind, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { dirname, useProject } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
 import { queueTask, upsertTask } from "@/workbench/tasks";
@@ -208,11 +208,20 @@ export function packageFor(module: string): string | null {
 /**
  * Whether the top-level package of `module` is the project's own: in the project, one of its
  * content roots or an attached dependency project, or — where navigation roots don't reach —
- * next to the file or in the project's `src/`.
+ * next to the file or in the project's `src/`. A missing path is `null`; other IPC failures are
+ * rethrown so a failed check isn't cached as an answer.
  */
 async function isProjectModule(module: string, path: string, root: string): Promise<boolean> {
   const top = module.split(".")[0]!;
-  if (await call(commands.navResolveModule(top, path)).catch(() => null)) return true;
+  let failed = false;
+  let failure: unknown = null;
+  const resolved = await call(commands.navResolveModule(top, path)).catch((e: unknown) => {
+    if (isErrorKind(e, "notFound")) return null;
+    failed = true;
+    failure = e;
+    return null;
+  });
+  if (resolved) return true;
   const dir = dirname(path);
   const src = `${root}/src`;
   // `navResolveModule` covers `.py`, `.pyi`, `__init__.py` and `__init__.pyi` in the navigation
@@ -224,8 +233,20 @@ async function isProjectModule(module: string, path: string, root: string): Prom
   candidates.push(`${root}/${top}`);
   if (src !== dir) candidates.push(...files(src));
   // One round of checks, as the navigation lookup was: they are only for layouts it doesn't search.
-  const kinds = await Promise.all(candidates.map((p) => call(commands.fsEntryKind(p)).catch(() => null)));
-  return kinds.some(Boolean);
+  const kinds = await Promise.all(
+    candidates.map((p) =>
+      call(commands.fsEntryKind(p)).catch((e: unknown) => {
+        // `invalidInput` is a path below a file (NotADirectory): nothing is there.
+        if (isErrorKind(e, "notFound") || isErrorKind(e, "invalidInput")) return null;
+        failed = true;
+        failure ??= e;
+        return null;
+      }),
+    ),
+  );
+  if (kinds.some(Boolean)) return true;
+  if (failed) throw failure;
+  return false;
 }
 
 /** By module, the package each unresolved import of the document can be fixed by installing. */
@@ -302,8 +323,12 @@ function fixes(doc: EditorDocContext) {
   };
 }
 
-/** How long a module check is reused before newly created files or roots are looked at again. */
-const MODULE_CHECK_TTL_MS = 3_000;
+/**
+ * How long a module check is reused when no file-system or root change event says it is stale:
+ * invalidation is event-driven, and this is only a backstop for changes no event reported
+ * (watchers can miss events).
+ */
+export const MODULE_CHECK_BACKSTOP_MS = 60_000;
 
 /** Finds which unresolved imports name an installable package each time the diagnostics change. */
 const checker = (doc: EditorDocContext) =>
@@ -313,21 +338,72 @@ const checker = (doc: EditorDocContext) =>
       private root: string | undefined;
       /** By project root, document and top-level module, the in-flight or settled check. */
       private readonly modules = new Map<string, { at: number; result: Promise<boolean> }>();
-      constructor(private readonly view: EditorView) {}
+      private readonly unsubscribes: (() => void)[];
+      constructor(private readonly view: EditorView) {
+        this.unsubscribes = [
+          onIdeEvent("fsChanged", (e) => {
+            if (e.ignoreRules?.length) this.invalidate();
+            else if (e.created.length || e.removed.length) this.invalidateNamed([...e.created, ...e.removed]);
+          }),
+          onIdeEvent("projectRootsChanged", () => this.invalidate()),
+          onIdeEvent("excludedDirsChanged", () => this.invalidate()),
+          useProject.subscribe((s, prev) => {
+            if (
+              s.project?.root !== prev.project?.root ||
+              s.settings?.projectStructure !== prev.settings?.projectStructure
+            )
+              this.invalidate();
+          }),
+        ];
+      }
       destroy() {
         this.seq++;
+        this.unsubscribes.forEach((off) => off());
         this.modules.clear();
       }
       update(u: ViewUpdate) {
         if (u.transactions.some((tr) => tr.effects.some((e) => e.is(setDiagnosticsEffect)))) void this.check();
       }
+      /** Clears cached checks and refreshes the installable packages for the current diagnostics. */
+      private invalidate() {
+        this.modules.clear();
+        void this.check();
+      }
+      /**
+       * Drops the cached checks whose top-level module a created or removed path names (`x`,
+       * `x.py` or `x.pyi` as one of its segments) and refreshes only when one was dropped: any
+       * other path leaves the answer for every cached module unchanged.
+       */
+      private invalidateNamed(paths: readonly string[]) {
+        const names = new Set<string>();
+        for (const path of paths)
+          for (const segment of path.split(/[\\/]/)) {
+            names.add(segment);
+            const dot = segment.lastIndexOf(".");
+            const extension = dot < 0 ? "" : segment.slice(dot);
+            if (extension === ".py" || extension === ".pyi") names.add(segment.slice(0, dot));
+          }
+        let dropped = false;
+        for (const key of this.modules.keys()) {
+          if (!names.has(key.slice(key.lastIndexOf("\0") + 1))) continue;
+          this.modules.delete(key);
+          dropped = true;
+        }
+        if (dropped) void this.check();
+      }
       private projectModule(module: string, root: string): Promise<boolean> {
-        const key = `${root}\0${doc.path}\0${module}`;
+        const top = module.split(".")[0]!;
+        const key = `${root}\0${doc.path}\0${top}`;
         const now = Date.now();
         const cached = this.modules.get(key);
-        if (cached && now - cached.at < MODULE_CHECK_TTL_MS) return cached.result;
-        const result = isProjectModule(module, doc.path, root);
-        this.modules.set(key, { at: now, result });
+        if (cached && now - cached.at < MODULE_CHECK_BACKSTOP_MS) return cached.result;
+        const result = isProjectModule(top, doc.path, root);
+        const entry = { at: now, result };
+        this.modules.set(key, entry);
+        void result.catch(() => {
+          // A failed check is retried on the next update rather than cached.
+          if (this.modules.get(key) === entry) this.modules.delete(key);
+        });
         return result;
       }
       private async check() {
@@ -345,13 +421,16 @@ const checker = (doc: EditorDocContext) =>
           await Promise.all(
             modules.map(async (module) => {
               const pkg = packageFor(module);
-              if (pkg && !(await this.projectModule(module, root))) installable.set(module, pkg);
+              // A check that failed says nothing about the project: the fix stays available.
+              if (pkg && !(await this.projectModule(module, root).catch(() => false))) installable.set(module, pkg);
             }),
           );
         }
         if (seq !== this.seq) return;
         const current = this.view.state.field(installableField, false);
-        if (!current || (current.size === 0 && installable.size === 0)) return;
+        if (!current) return;
+        const same = current.size === installable.size && [...installable].every(([m, p]) => current.get(m) === p);
+        if (same) return;
         this.view.dispatch({ effects: [setInstallable.of(installable), intentionsChanged.of(null)] });
       }
     },

@@ -57,7 +57,8 @@ vi.mock("./usages", async (orig) => ({
 }));
 
 const { IpcError } = await import("@/platform/ipc");
-const { UsagesPopup, filterUsages, setUsagesPopupPreview, usageLocations } = await import("./UsagesPopup");
+const { UsagesPopup, filterUsages, searchableUsages, setUsagesPopupPreview, usageLocations } =
+  await import("./UsagesPopup");
 const { findUsages, showUsagesPopup, useUsagesPopup, dismissUsagesPopup, setUsagesPopupScope, resetUsages } =
   await import("./usages");
 
@@ -141,11 +142,89 @@ describe("Show Usages popup", () => {
     expect(lspReferences.mock.calls.length).toBe(calls);
   });
 
+  it("applies the speed search to the access- and file-set-filtered usages", () => {
+    useProject.setState({ project: { root: "/p" } as never });
+    useProjectRoots.setState({
+      root: "/p",
+      detected: [
+        { path: "src/main/java", kind: "source", detectedFrom: null },
+        { path: "src/test/java", kind: "test", detectedFrom: null },
+      ],
+    });
+    useUsageFileSets.setState({ "/p": "test" });
+    render(<UsagesPopup />);
+    const testPath = "/p/src/test/java/ATest.java";
+    const mainPath = "/p/src/main/java/A.java";
+    act(() =>
+      useUsagesPopup.setState({
+        open: true,
+        anchor: { x: 0, y: 0 },
+        symbol: "foo",
+        groups: [
+          {
+            path: testPath,
+            usages: [
+              { ...usage(testPath, 1, "foo.readOrder()"), access: "read" },
+              { ...usage(testPath, 2, "foo.writeOrder()"), access: "write" },
+            ],
+          },
+          { path: mainPath, usages: [{ ...usage(mainPath, 3, "foo.writeOrder()"), access: "write" }] },
+        ],
+        note: null,
+      }),
+    );
+    // Project Test Files excludes the production usage before the speed search runs.
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    const body = screen.getByRole("dialog", { name: "Usages" }).querySelector<HTMLElement>("[tabindex='0']")!;
+    for (const key of "WRITE") fireEvent.keyDown(body, { key });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(screen.getByText("1 of 3 found")).toBeInTheDocument();
+    // Hiding write accesses re-runs the access filter; the active speed search still applies.
+    fireEvent.click(screen.getByRole("button", { name: "Show write accesses" }));
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    expect(screen.getByText("0 of 3 found")).toBeInTheDocument();
+    // Clearing the speed search shows the remaining read usage of the test file.
+    fireEvent.keyDown(body, { key: "Escape" });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(screen.getByText("1 of 3 found")).toBeInTheDocument();
+    expect(useUsagesPopup.getState().open).toBe(true);
+  });
+
   it("matches file names and line text", () => {
-    const all = groups.flatMap((g) => g.usages);
+    const usages = groups.flatMap((g) => g.usages);
+    const all = searchableUsages(usages);
     expect(filterUsages(all, "b.ts")).toHaveLength(1);
     expect(filterUsages(all, "ORDER")).toHaveLength(2);
-    expect(filterUsages(all, "")).toBe(all);
+    expect(filterUsages(all, "")).toEqual(usages);
+  });
+
+  it("does not re-run the access filter when the speed search changes", () => {
+    let accessReads = 0;
+    const read = { ...usage("/p/a.ts", 1, "foo.read()"), access: "read" as const };
+    const write = { ...usage("/p/a.ts", 2, "foo.write()"), access: "write" as const };
+    Object.defineProperty(write, "access", {
+      get() {
+        accessReads += 1;
+        return "write";
+      },
+    });
+    render(<UsagesPopup />);
+    act(() =>
+      useUsagesPopup.setState({
+        open: true,
+        anchor: { x: 0, y: 0 },
+        symbol: "foo",
+        groups: [{ path: "/p/a.ts", usages: [read, write] }],
+        note: null,
+      }),
+    );
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    const body = screen.getByRole("dialog", { name: "Usages" }).querySelector<HTMLElement>("[tabindex='0']")!;
+    accessReads = 0;
+    for (const key of "write") fireEvent.keyDown(body, { key });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    // The access filter is the only thing that reads `write.access`; typing must not run it again.
+    expect(accessReads).toBe(0);
   });
 
   it("Open in Find Window moves the found usages instead of searching again", () => {

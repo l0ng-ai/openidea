@@ -89,6 +89,51 @@ describe("Inspect Code grouping", () => {
       "/p/d.ts",
     ]);
   });
+
+  it("merges mixed severities of one inspection, keeping shared and unshared files", () => {
+    const mixed = [
+      {
+        path: "/p/shared.ts",
+        relPath: "shared.ts",
+        diagnostics: [
+          diag(1, "error", "eslint", "eqeqeq"),
+          diag(5, "warning", "eslint", "eqeqeq"),
+          diag(9, "hint", "eslint", "eqeqeq"),
+        ],
+      },
+      { path: "/p/only-error.ts", relPath: "only-error.ts", diagnostics: [diag(0, "error", "eslint", "eqeqeq")] },
+      {
+        path: "/p/only-warning.ts",
+        relPath: "only-warning.ts",
+        diagnostics: [diag(2, "warning", "eslint", "eqeqeq")],
+      },
+      { path: "/p/only-info.ts", relPath: "only-info.ts", diagnostics: [diag(3, "hint", "eslint", "eqeqeq")] },
+      { path: "/p/other.ts", relPath: "other.ts", diagnostics: [diag(4, "warning", "ts", "7006")] },
+    ];
+    const nodes = buildInspectionNodes(groupInspection(mixed), false);
+    expect(nodes.map((n) => (n.kind === "inspection" ? [n.name, n.severity, n.count] : n.kind))).toEqual([
+      ["eslint(eqeqeq)", "error", 6],
+      ["ts(7006)", "warning", 1],
+    ]);
+    const eqeqeq = nodes[0]!;
+    expect(
+      eqeqeq.kind !== "problem" && eqeqeq.children.map((f) => (f.kind === "file" ? [f.path, f.count] : [])),
+    ).toEqual([
+      ["/p/only-error.ts", 1],
+      ["/p/only-info.ts", 1],
+      ["/p/only-warning.ts", 1],
+      ["/p/shared.ts", 3],
+    ]);
+    const shared =
+      eqeqeq.kind !== "problem"
+        ? eqeqeq.children.find((f) => f.kind === "file" && f.path === "/p/shared.ts")
+        : undefined;
+    expect(
+      shared && shared.kind === "file"
+        ? shared.children.map((p) => (p.kind === "problem" ? p.p.d.range.start.line : -1))
+        : [],
+    ).toEqual([1, 5, 9]);
+  });
 });
 
 describe("Structural replace", () => {

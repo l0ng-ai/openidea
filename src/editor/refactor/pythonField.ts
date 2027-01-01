@@ -7,7 +7,6 @@
  * is refused with a hint; the expression / occurrence chooser and the rename popup
  * are reused from `introduce.ts` through a `PythonFieldPlan`.
  */
-import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode as LezerNode, Tree } from "@lezer/common";
@@ -15,6 +14,7 @@ import { docOf } from "@/editor/lsp/lsp";
 import { classFields, generatesOwnInit } from "@/editor/lsp/semantic/python/generate";
 import { classMembers } from "@/editor/lsp/semantic/python/members";
 import { isIdentifier, isKeyword } from "./names";
+import { quickTree } from "./wholeTree";
 
 export type PythonFieldMode = "init" | "other" | "create";
 
@@ -25,6 +25,8 @@ export interface PythonFieldPlan {
   exprFrom: number;
   exprTo: number;
   exprText: string;
+  /** `exprText` as the value of the declaration: in parentheses when it only spans lines inside the ones around it. */
+  valueText: string;
   /** Statement containing the expression (for `hoistBlocker` / `runsEarlier`). */
   statementFrom: number;
   /** Insertion of the declaration: `prefix + decl.text + suffix` at `insertAt`. */
@@ -380,6 +382,17 @@ function assignedReceiverAttributes(doc: Text, body: LezerNode, receivers: Reado
   return out;
 }
 
+/** The names an import binds: `b` in `from m import a as b`, `a` in `import a.c`. */
+function importedNames(doc: Text, statement: LezerNode): string[] {
+  const kids = children(statement);
+  return kids
+    .slice(kids.findIndex((child) => child.name === "import") + 1)
+    .filter(
+      (child) => child.name === "VariableName" && child.prevSibling?.name !== "." && child.nextSibling?.name !== "as",
+    )
+    .map((child) => textOf(doc, child));
+}
+
 function methodLocalNames(doc: Text, method: MethodInfo, receiver: string): Set<string> {
   const out = new Set<string>();
   for (const name of paramNames(doc, method.paramList)) if (name !== receiver) out.add(name);
@@ -393,12 +406,12 @@ function methodLocalNames(doc: Text, method: MethodInfo, receiver: string): Set<
     if (node.name === "LambdaExpression") return;
     if (node.name === "AssignStatement" || node.name === "UpdateStatement" || node.name === "NamedExpression") {
       for (const target of targetNodes(node)) addTargetNames(doc, target, out);
-    } else if (node.name === "ForStatement" || COMPREHENSIONS.has(node.name)) {
+    } else if (node.name === "ForStatement") {
       for (const target of forTargetNodes(node)) addTargetNames(doc, target, out);
     } else if (node.name === "WithStatement" || node.name === "TryStatement") {
       for (const target of asTargetNodes(node)) addTargetNames(doc, target, out);
     } else if (node.name === "ImportStatement") {
-      for (const child of children(node)) if (child.name === "VariableName") out.add(textOf(doc, child));
+      for (const name of importedNames(doc, node)) out.add(name);
     } else if (node.name === "CapturePattern") {
       const name = children(node).find((child) => child.name === "VariableName");
       if (name) out.add(textOf(doc, name));
@@ -410,6 +423,9 @@ function methodLocalNames(doc: Text, method: MethodInfo, receiver: string): Set<
 }
 
 function expressionUsesName(doc: Text, node: LezerNode, names: ReadonlySet<string>): boolean {
+  // The name of a keyword argument (`f(name=1)`) is no variable.
+  if (node.name === "VariableName" && node.parent?.name === "ArgList" && node.nextSibling?.name === "AssignOp")
+    return false;
   if (node.name === "VariableName" && names.has(textOf(doc, node))) return true;
   for (const child of children(node)) if (expressionUsesName(doc, child, names)) return true;
   return false;
@@ -637,6 +653,179 @@ function newInitInsertion(
   };
 }
 
+/** What code does with its receiver, directly or through the methods of the class it calls. */
+interface ReceiverUse {
+  /** Attributes and methods it names. */
+  names: Set<string>;
+  /** Attributes it assigns. */
+  assigned: Set<string>;
+  /** Attributes it assigns, passes on or calls methods of, so that their value may change. */
+  changed: Set<string>;
+  /** Methods of the class it runs. */
+  runs: Set<string>;
+  /** It hands the receiver to other code or runs an inherited method: any attribute may be read or set. */
+  opaque: boolean;
+}
+
+interface ClassInfo {
+  methods: readonly MethodInfo[];
+  /** Methods it calls but does not define may come from a base class. */
+  inherits: boolean;
+}
+
+function receiverUse(doc: Text, root: LezerNode, receiver: string, { methods, inherits }: ClassInfo): ReceiverUse {
+  const use: ReceiverUse = {
+    names: new Set(),
+    assigned: new Set(),
+    changed: new Set(),
+    runs: new Set(),
+    opaque: false,
+  };
+  const passed = new Set<string>();
+  // `certain` is false in a method that is only passed on: the code that gets it may call it now or later.
+  const visit = (node: LezerNode, self: string, certain: boolean) => {
+    // These run later, if at all.
+    if (node.name === "FunctionDefinition" || node.name === "ClassDefinition" || node.name === "LambdaExpression")
+      return;
+    if (node.name === "VariableName") {
+      if (textOf(doc, node) === self || (textOf(doc, node) === "super" && node.parent?.name === "CallExpression"))
+        use.opaque ||= certain;
+      return;
+    }
+    const kids = children(node);
+    if (node.name === "MemberExpression" && textOf(doc, kids[0]!) === self && directChild(node, ".")) {
+      const property = directChild(node, "PropertyName");
+      if (!property) return;
+      const name = textOf(doc, property);
+      use.names.add(name);
+      if (name === "__dict__" || name === "__setattr__") use.opaque ||= certain;
+      const isArgument = node.parent?.name === "ArgList";
+      if (isArgument || node.parent?.name === "MemberExpression") use.changed.add(name);
+      const called = node.parent?.name === "CallExpression" && node.parent.from === node.from;
+      const own = methods.filter((method) => method.name === name);
+      if (called && !own.length && inherits) use.opaque ||= certain;
+      // A decorated method may be a property, which runs without a call.
+      const runs = certain && (called || own.some((method) => method.wrapper));
+      const seen = runs ? use.runs : passed;
+      if (!own.length || (!runs && !called && !isArgument) || seen.has(name)) return;
+      seen.add(name);
+      for (const method of own) {
+        const parameter = receiverOf(doc, method.paramList);
+        if (parameter && method.body && !isStaticOrClass(method.decorators)) visit(method.body, parameter, runs);
+      }
+      return;
+    }
+    // `self.x: int` sets nothing.
+    let targets = node.name === "AssignStatement" && !directChild(node, "AssignOp") ? [] : targetNodes(node);
+    if (node.name === "ForStatement") targets = forTargetNodes(node);
+    else if (node.name === "WithStatement") targets = asTargetNodes(node);
+    const assigned = new Set<string>();
+    for (const target of targets) collectReceiverMembers(doc, target, new Set([self]), assigned);
+    for (const name of assigned) {
+      use.changed.add(name);
+      if (certain) use.assigned.add(name);
+    }
+    for (const child of kids) visit(child, self, certain);
+  };
+  visit(root, receiver, true);
+  return use;
+}
+
+/** Names with a value in the class body itself: methods, nested classes, class attributes and imports. */
+function classLevelNames(doc: Text, classBody: LezerNode): Set<string> {
+  const out = new Set<string>();
+  const visit = (node: LezerNode) => {
+    if (node.name === "FunctionDefinition" || node.name === "ClassDefinition") {
+      const name = directChild(node, "VariableName");
+      if (name) out.add(textOf(doc, name));
+      return;
+    }
+    if (node.name === "AssignStatement" && directChild(node, "AssignOp"))
+      for (const target of targetNodes(node)) addTargetNames(doc, target, out);
+    else if (node.name === "ForStatement") for (const target of forTargetNodes(node)) addTargetNames(doc, target, out);
+    else if (node.name === "ImportStatement") for (const name of importedNames(doc, node)) out.add(name);
+    for (const child of children(node)) visit(child);
+  };
+  for (const statement of bodyStatements(classBody)) visit(statement);
+  return out;
+}
+
+function containsReturn(node: LezerNode): boolean {
+  if (node.name === "ReturnStatement") return true;
+  if (node.name === "FunctionDefinition" || node.name === "ClassDefinition") return false;
+  return children(node).some(containsReturn);
+}
+
+/** An attribute the expression reads that only other methods set, so that `__init__` can't read it yet. */
+function unsetAttribute(
+  doc: Text,
+  needed: ReceiverUse,
+  setInInit: readonly ReceiverUse[],
+  receiver: string,
+  classBody: LezerNode,
+  methods: readonly MethodInfo[],
+): string | undefined {
+  const available = classLevelNames(doc, classBody);
+  // `__new__` has run by then; it sets attributes on a local variable.
+  for (const method of methods) {
+    if (method.name !== "__new__" || !method.body) continue;
+    const locals = methodLocalNames(doc, method, "");
+    for (const name of assignedReceiverAttributes(doc, method.body, locals)) available.add(name);
+  }
+  for (const use of [needed, ...setInInit]) for (const name of use.assigned) available.add(name);
+  const elsewhere = assignedReceiverAttributes(doc, classBody, new Set([receiver]));
+  return [...needed.names].find((name) => elsewhere.has(name) && !available.has(name));
+}
+
+/**
+ * The last statement of `__init__` that the expression has to run after, since it sets or changes an
+ * attribute the expression reads. Null when there is none, a string when no place in `__init__` is right.
+ */
+function lastPrerequisite(
+  doc: Text,
+  expression: LezerNode,
+  receiver: string,
+  method: MethodInfo,
+  init: MethodInfo,
+  info: ClassInfo,
+  classBody: LezerNode,
+): LezerNode | string | null {
+  const needed = receiverUse(doc, expression, receiver, info);
+  const statements = bodyStatements(init.body!);
+  const uses = statements.map((statement) => receiverUse(doc, statement, receiver, info));
+  if (!info.inherits && !uses.some((use) => use.opaque)) {
+    const unset = unsetAttribute(doc, needed, uses, receiver, classBody, info.methods);
+    if (unset) return `the expression uses '${receiver}.${unset}', which __init__ does not set`;
+  }
+
+  const methodNames = new Set(info.methods.map((candidate) => candidate.name));
+  const attributes = (use: ReceiverUse) => [...use.names].filter((name) => !methodNames.has(name));
+  // A class attribute that `__init__` leaves alone has its value from the start.
+  const constants = classLevelNames(doc, classBody);
+  for (const use of uses) for (const name of use.changed) constants.delete(name);
+  const read = attributes(needed).filter((name) => !constants.has(name));
+  if (!read.length && !needed.opaque) return null;
+  const last = uses.findLastIndex(
+    (use) => use.opaque || attributes(use).some((name) => needed.opaque || read.includes(name)),
+  );
+  if (last < 0) return null;
+  if (uses.slice(0, last + 1).some((use) => use.runs.has(method.name)))
+    return `__init__ uses '${method.name}' before it sets the attributes the expression needs`;
+  if (statements.slice(0, last + 1).some(containsReturn))
+    return "__init__ may return before it sets the attributes the expression needs";
+  return statements[last]!;
+}
+
+function afterStatement(doc: Text, statement: LezerNode): Insertion {
+  const text = textOf(doc, statement);
+  const line = doc.lineAt(statement.from + text.trimEnd().length);
+  return {
+    insertAt: line.to,
+    prefix: `\n${indentOf(doc, statement.from)}`,
+    suffix: line.to === doc.length ? "\n" : "",
+  };
+}
+
 function existingInitInsertion(doc: Text, init: MethodInfo): Insertion | string {
   if (!init.body) return "the __init__ method has no body";
   const statements = bodyStatements(init.body);
@@ -666,6 +855,28 @@ function existingInitInsertion(doc: Text, init: MethodInfo): Insertion | string 
 function inInitInsertion(doc: Text, statement: LezerNode): Insertion {
   const line = doc.lineAt(statement.from);
   return { insertAt: line.from, prefix: indentOf(doc, line.from), suffix: "\n" };
+}
+
+const BRACKETED = new Set([
+  "ArgList",
+  "ParenthesizedExpression",
+  "TupleExpression",
+  "ArrayExpression",
+  "DictionaryExpression",
+  "SetExpression",
+  "String",
+  "FormatString",
+]);
+
+/** Whether `expression` breaks a line outside its own brackets and strings. */
+function needsParentheses(doc: Text, expression: LezerNode): boolean {
+  if (BRACKETED.has(expression.name)) return false;
+  let from = expression.from;
+  for (const child of children(expression)) {
+    if (doc.sliceString(from, child.from).includes("\n") || needsParentheses(doc, child)) return true;
+    from = child.to;
+  }
+  return doc.sliceString(from, expression.to).includes("\n") && from > expression.from;
 }
 
 function occurrencePredicate(tree: Tree, scopeBody: LezerNode, minFrom: number): (from: number, to: number) => boolean {
@@ -704,7 +915,12 @@ function fail(reason: string): PythonFieldOutcome {
  * Plans Introduce Field for the expression at `from`–`to` (an exact expression
  * range, or the caret for the preflight check), or explains why it cannot run.
  */
-export function pythonFieldPlan(state: EditorState, rangeFrom: number, rangeTo: number): PythonFieldOutcome {
+export function pythonFieldPlan(
+  state: EditorState,
+  tree: Tree,
+  rangeFrom: number,
+  rangeTo: number,
+): PythonFieldOutcome {
   const doc = state.doc;
   let from = rangeFrom;
   let to = rangeTo;
@@ -712,7 +928,6 @@ export function pythonFieldPlan(state: EditorState, rangeFrom: number, rangeTo: 
     while (from < to && /\s/.test(doc.sliceString(from, from + 1))) from++;
     while (to > from && /\s/.test(doc.sliceString(to - 1, to))) to--;
   }
-  const tree = ensureSyntaxTree(state, doc.length, 50) ?? syntaxTree(state);
   const expression = enclosingExpression(tree, from, to);
   if (!expression) {
     return fail(from === to ? "no expression at the caret" : "selected block should represent an expression");
@@ -837,12 +1052,22 @@ export function pythonFieldPlan(state: EditorState, rangeFrom: number, rangeTo: 
       return fail("multiple statements on one line are not supported");
     insertion = inInitInsertion(doc, topStatement);
   } else if (mode === "other") {
-    const placement = existingInitInsertion(doc, init!);
+    const info = { methods, inherits: !!classBasesProblem(doc, classNode) };
+    const shadowed = [...methodLocalNames(doc, init!, receiver)].find((name) =>
+      expressionUsesName(doc, expression, new Set([name])),
+    );
+    if (shadowed) return fail(`'${shadowed}' is a local variable or parameter of __init__`);
+    const after = lastPrerequisite(doc, expression, receiver, method, init!, info, classBody);
+    if (typeof after === "string") return fail(after);
+    const placement = after ? afterStatement(doc, after) : existingInitInsertion(doc, init!);
     if (typeof placement === "string") return fail(placement);
     insertion = placement;
   } else {
     const bases = classBasesProblem(doc, classNode);
     if (bases) return fail(bases);
+    const needed = receiverUse(doc, expression, receiver, { methods, inherits: false });
+    const unset = unsetAttribute(doc, needed, [], receiver, classBody, methods);
+    if (unset) return fail(`the expression uses '${receiver}.${unset}', which __init__ would not set`);
     insertion = newInitInsertion(doc, classNode, classBody, methods, receiver);
   }
 
@@ -859,6 +1084,7 @@ export function pythonFieldPlan(state: EditorState, rangeFrom: number, rangeTo: 
       exprFrom,
       exprTo,
       exprText,
+      valueText: needsParentheses(doc, expression) ? `(${exprText})` : exprText,
       statementFrom: topStatement.from,
       insertAt: insertion.insertAt,
       prefix: insertion.prefix,
@@ -880,5 +1106,5 @@ export function canIntroducePythonField(view: EditorView): boolean {
   const ctx = docOf(view);
   if (!ctx || ctx.readOnly || view.state.readOnly || !pythonContext(ctx)) return false;
   const selection = view.state.selection.main;
-  return pythonFieldPlan(view.state, selection.from, selection.to).ok;
+  return pythonFieldPlan(view.state, quickTree(view.state), selection.from, selection.to).ok;
 }

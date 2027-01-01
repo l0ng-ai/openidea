@@ -1,0 +1,29 @@
+id = "net-redirects"
+name = "HTTP requests that stop at a redirect"
+version = "0.1.0"
+engines.openidea = "^1.28"
+wasm = "dist/plugin.wasm"
+activation = ["on-command:*"]
+
+[capabilities]
+optional = ["secrets", "net:127.0.0.1"]
+
+[[contributes.secrets]]
+name = "token"
+label = "Token"
+
+[[contributes.commands]]
+id = "fetch"
+title = "Send `<default|follow|stop> <method> <url> [body]` and return `status|location|body`"
+
+[[contributes.commands]]
+id = "fetch-stream"
+title = "The same with a streamed response"
+
+[[contributes.commands]]
+id = "start"
+title = "The same without waiting for the response; `poll` returns it"
+
+[[contributes.commands]]
+id = "poll"
+title = "Poll the started request"

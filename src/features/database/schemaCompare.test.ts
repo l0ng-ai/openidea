@@ -98,6 +98,58 @@ describe("Compare Structure", () => {
     expect(changes("nextval( 'seq'::regclass)", "NEXTVAL('seq'::REGCLASS)")).toEqual([]);
   });
 
+  it("drops a foreign table as one, and compares only its columns with a table's", () => {
+    const remote = (name: string): TableSnapshot => ({
+      name,
+      kind: "foreignTable",
+      columns: [col("id", "int"), col("email", "varchar(100)")],
+      indexes: [],
+      foreignKeys: [],
+    });
+    const keyed = users(
+      [col("id", "int", { primaryKey: true }), col("email", "varchar(255)")],
+      [{ name: "users_email", unique: true, columns: ["email"] }],
+    );
+    const diff = diffSchemas([keyed, remote("orders")], [remote("users"), remote("order_items")]);
+    expect(migrationSql("postgres", "reporting", diff, differenceKeys(diff))).toBe(
+      [
+        "drop foreign table reporting.order_items;",
+        "-- create the foreign table reporting.orders (its server and options are not compared)",
+        "alter table reporting.users alter column email type varchar(255);",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("writes no foreign key to a table that is a foreign one in the target", () => {
+    const orders: TableSnapshot = {
+      name: "orders",
+      kind: "table",
+      columns: [col("id", "int")],
+      indexes: [],
+      foreignKeys: [],
+    };
+    const items: TableSnapshot = { ...orders, name: "order_items", columns: [col("order_id", "int")] };
+    const key = {
+      schema: "reporting",
+      table: "order_items",
+      columns: ["order_id"],
+      refSchema: "reporting",
+      refTable: "orders",
+      refColumns: ["id"],
+    };
+    const note =
+      "-- no foreign key (order_id) → orders(id) on reporting.order_items: a key cannot reference a foreign table\n";
+    const source = [orders, { ...items, foreignKeys: [key] }];
+    const remote: TableSnapshot = { ...orders, kind: "foreignTable" };
+    const changed = diffSchemas(source, [remote, items]);
+    expect(migrationSql("postgres", "reporting", changed, differenceKeys(changed))).toBe(note);
+    const added = diffSchemas(source, [remote]);
+    expect(migrationSql("postgres", "reporting", added, differenceKeys(added))).toBe(
+      `create table reporting.order_items\n(\n    order_id int\n);\n${note}`,
+    );
+  });
+
   it("keeps a foreign key into another schema pointing there", () => {
     const orders = (refSchema: string): TableSnapshot[] => [
       {

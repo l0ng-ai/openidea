@@ -167,7 +167,7 @@ function conflictsWithReload(before: NotebookSnapshot, after: NotebookSnapshot, 
   };
   return pending.some(({ edit }) => {
     if (edit.type === "undo" || edit.type === "redo") return true;
-    if (edit.type === "insertCell") return changed(edit.after);
+    if (edit.type === "insertCell" || edit.type === "pasteCell") return changed(edit.after);
     if (edit.type === "mergeCells" && (changed(edit.with) || !adjacent(after, edit.cell, edit.with))) return true;
     return changed(edit.cell) || (edit.type === "moveCell" && changed(edit.before));
   });
@@ -184,10 +184,15 @@ function conflictsWithRebase(before: NotebookSnapshot, after: NotebookSnapshot, 
     const fresh = after.cells.find((entry) => entry.id === id);
     return !stale || !fresh || JSON.stringify(strip(stale)) !== JSON.stringify(strip(fresh));
   };
-  // The edits that carry the text of a cell.
+  // The edits that replace or remove the text of a cell, or need one to go below.
   return pending.some(
     ({ edit }) =>
-      ((edit.type === "setSource" || edit.type === "splitCell" || edit.type === "mergeCells") && changed(edit.cell)) ||
+      ((edit.type === "insertCell" || edit.type === "pasteCell") &&
+        edit.after !== null &&
+        !after.cells.some((cell) => cell.id === edit.after)) ||
+      (["setSource", "splitCell", "mergeCells", "deleteCell"].includes(edit.type) &&
+        "cell" in edit &&
+        changed(edit.cell)) ||
       (edit.type === "mergeCells" && (changed(edit.with) || !adjacent(after, edit.cell, edit.with))),
   );
 }
@@ -399,6 +404,12 @@ export class NotebookSession {
   ) {
     this.selectedCell = cell;
     this.publish({ reveal: { cell, selection, align, ...options, seq: ++this.revealSeq } });
+  }
+  /** Selects the cell at `index`, where another one has been removed, or the last one. */
+  selectAt(index: number, view?: NotebookView) {
+    const cells = this.cells();
+    const next = cells[Math.min(index, cells.length - 1)];
+    if (next) this.reveal(next.id, undefined, "auto", { view, target: "cell" });
   }
   /** Claims a request for the cell it names; false once it has been carried out. */
   takeReveal(reveal: CellReveal): boolean {
@@ -642,7 +653,7 @@ export class NotebookSession {
       throw error;
     }
   }
-  private async history(direction: "undo" | "redo") {
+  private async history(direction: "undo" | "redo", view?: NotebookView) {
     if (this.state.running || this.state.frozen) throw new Error("Stop execution before undo or redo.");
     if (!this.state.snapshot) await this.load();
     if (this.state.running || this.state.frozen || this.disposed) throw new Error("Notebook is busy or closing.");
@@ -654,10 +665,15 @@ export class NotebookSession {
     const editor = focused ? this.editors.get(focused) : null;
     const before = editor?.doc.toString();
     const head = editor?.selection.main.head ?? 0;
+    const selected = this.selectedCell;
+    const at = this.cells().findIndex((c) => c.id === selected);
     this.pending.push({ edit: { type: direction }, committed: false });
     this.publish();
     this.blocked = false;
     await this.pump();
+    // An undone Paste takes the selected cell away, and the keyboard focus with it.
+    if (at >= 0 && this.selectedCell === selected && !this.cells().some((c) => c.id === selected))
+      this.selectAt(at, view);
     const after = this.state.snapshot?.cells.find((c) => c.id === focused)?.source;
     if (focused && before !== undefined && after !== undefined && this.showsEditor(focused))
       this.reveal(focused, caretAfterHistory(before, after, head), "auto");
@@ -686,8 +702,8 @@ export class NotebookSession {
     const found = this.state.snapshot?.cells.find((c) => c.id === cell);
     return !!found && (found.cellType === "code" || this.markdownEditing.has(cell));
   }
-  undo = () => this.history("undo");
-  redo = () => this.history("redo");
+  undo = (view?: NotebookView) => this.history("undo", view);
+  redo = (view?: NotebookView) => this.history("redo", view);
 
   private refresh(): Promise<void> {
     this.refreshAgain = true;
