@@ -197,6 +197,19 @@ async fn a_reference_made_by_a_script_says_where_to_write_it() {
 }
 
 #[tokio::test]
+async fn a_token_named_only_in_a_template_body_file_is_fetched() {
+    let server = Server::new(&[(OK, r#"{"access_token":"t1"}"#)]).await;
+    let project = server.project("");
+    std::fs::write(project.dir.path().join("body.json"), r#"{"t": "{{$auth.token("api")}}"}"#).unwrap();
+    let request = project.prepare("POST http://api.test/\n\n<@ ./body.json\n").await.unwrap();
+    assert_eq!(request.body.unwrap().to_bytes(), br#"{"t": "t1"}"#);
+    // Sent as it is, the file asks for nothing.
+    let (configurations, _) = project.tokens("POST http://api.test/\n\n< ./body.json\n").await.unwrap();
+    assert!(configurations.is_empty());
+    assert!(project.prepare("POST http://api.test/\n\n<@ ./missing.json\n").await.is_err());
+}
+
+#[tokio::test]
 async fn requests_without_a_token_ignore_the_configurations() {
     let project = Project::new(r#"{"dev":{"host":"api.test","Security":{"Auth":{"x":{"Grant Type":"?"},"y":1}}}}"#);
     let (configurations, _) = project.tokens("GET http://{{host}}/\n").await.unwrap();

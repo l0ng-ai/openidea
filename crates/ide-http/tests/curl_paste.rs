@@ -245,6 +245,7 @@ fn commands_that_cannot_be_expressed_are_not_converted() {
         "curl -d $'# Notes\\n\\n### Fixed\\n- a' http://h",
         "curl -d $'a\\r\\n  #### b' http://h",
         "curl --data-raw '< f.json' http://h",
+        "curl --data-raw '<@ f.json' http://h",
         "curl --data-raw $'a\\n> quoted' http://h",
         "curl --data-raw $'a\\n>> b' http://h",
         "curl --json $'<>\\n</>' http://h",

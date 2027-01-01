@@ -701,7 +701,7 @@ fn load_pre_scripts(
         .collect()
 }
 
-/// Raw `< file` include paths of request `index` of `text`, as written (unsubstituted).
+/// Raw `< file` and `<@ file` include paths of request `index` of `text`, as written (unsubstituted).
 pub fn body_files(text: &str, index: u32) -> Vec<String> {
     let Ok(parsed) = parse::parse(text) else { return Vec::new() };
     match parsed.entries.get(index as usize) {
@@ -709,7 +709,7 @@ pub fn body_files(text: &str, index: u32) -> Vec<String> {
             .body
             .iter()
             .filter_map(|part| match part {
-                parse::BodyPart::File(file) => Some(file.clone()),
+                parse::BodyPart::File(file) | parse::BodyPart::Template(file) => Some(file.clone()),
                 parse::BodyPart::Text(_) => None,
             })
             .collect(),
