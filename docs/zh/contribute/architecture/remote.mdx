@@ -94,6 +94,10 @@ openidea-server --stdio | --attach <project-path> | --mcp-stdio [--project <path
 
 转发的端口走 SSH 连接。在 dev container 中，每个到转发端口的连接都会在容器内（通过 `docker exec`）运行 `openidea-server --connect localhost <port>`，并经由它的 stdin/stdout 转发数据，这样在任何 Docker 配置下都能以同样的方式访问容器网络。
 
+对于 SSH 项目的 dev container，这些工作都由主机完成。桌面端先检查自己的信任决定，然后在 SSH 会话的一个通道上运行主机的 `openidea-server --devcontainer <request>`。该进程检查主机上的信任状态，找到窗口之前打开且仍在运行的容器，否则启动容器（每个项目同一时间只运行一次 Dev Containers CLI），把自身复制到容器中，并逐行报告每个步骤。随后它通过 `docker exec` 运行容器内的后端，后端协议在同一通道上继续（`crates/ide-host/src/devcontainer_ssh.rs`）。
+
+SSH 服务器在一个连接上只允许少量会话，因此转发的端口不会各占一个会话。该进程在守护进程的套接字旁监听自己的 Unix 套接字（`~/.openidea/run/forward-<pid>.sock`），桌面端为每个连接打开一个到该套接字的 SSH 流，再由该进程在容器中运行中继（`crates/ide-host/src/forward_socket.rs`）。后端或 SSH 通道结束时（包括启动过程中），该进程随之结束，并带走套接字和中继；重新连接时会启动新的进程。如果 SSH 服务器禁止流转发，则每个连接占用一个会话并运行 `openidea-server --connect <socket>`，同一 SSH 连接上的所有窗口同时最多四个。
+
 ## 信任
 
 受限模式在远程窗口中同样生效：转发一个信任级别不是 `always` 的命令之前，桌面端会先查它自己对远程项目的信任决定，服务端还会对每个 `invoke` 用 `Host::authorize` 和命令声明的信任级别再校验一次。对于用户已经信任的文件夹所对应的 dev container，桌面端启动服务端时会把该项目目录标记为受信任（`OPENIDEA_TRUSTED_ROOT`，从不持久化）。

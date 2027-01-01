@@ -20,6 +20,7 @@ import {
   remoteLocation,
   resolveRemoteLocation,
   sameTarget,
+  shownPath,
   targetName,
   type DevContainerOpening,
 } from "@/platform/remote";
@@ -102,6 +103,7 @@ const REMOTE_KIND_LABEL: Record<RemoteTarget["kind"], string> = {
   ssh: "SSH",
   wsl: "WSL",
   devContainer: "Dev Container",
+  sshDevContainer: "Dev Container",
   iroh: "P2P",
 };
 
@@ -112,7 +114,7 @@ function remoteDetails(
   if (!r) return null;
   const host =
     recentRemotes().find((x) => sameTarget(x.target, r.target) && x.path === r.path)?.host || targetName(r.target);
-  return { kind: r.target.kind, kindLabel: REMOTE_KIND_LABEL[r.target.kind], host, path: r.path };
+  return { kind: r.target.kind, kindLabel: REMOTE_KIND_LABEL[r.target.kind], host, path: shownPath(r.target, r.path) };
 }
 
 export async function removeRecent(path: string) {

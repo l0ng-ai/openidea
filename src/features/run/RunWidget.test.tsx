@@ -9,6 +9,7 @@ import {
   registerAction,
 } from "@/platform/actions";
 import { setContext } from "@/platform/context";
+import { shortcutLabel } from "@/platform/keymap";
 import type { ProjectInfo, RunConfig } from "@/platform/ipc";
 import {
   registerMenuGroup,
@@ -141,6 +142,69 @@ it("reruns the selected configuration among several running sessions and lists t
   expect(screen.getByRole("button", { name: `Rerun '${app.name}'` })).toBeTruthy();
   await stopFromList(app.name);
   expect(useRun.getState().sessions.map((s) => !!s.stopped)).toEqual([true, false]);
+});
+
+it("keeps the Debug slot visible while a run session is active, like IDEA", () => {
+  useRun.setState({ sessions: [run(app)] });
+  render(<RunWidget />);
+  expect(screen.getByRole("button", { name: `Rerun '${app.name}'` })).toBeEnabled();
+  expect(screen.getByRole("button", { name: `Debug '${app.name}'` })).toBeEnabled();
+});
+
+it("keeps the Run slot visible while debugging, and Resume replaces it while paused", () => {
+  const session = debug(app);
+  useDebugRunSessions.setState({ sessions: [session] });
+  render(<RunWidget />);
+  expect(screen.getByRole("button", { name: `Run '${app.name}'` })).toBeEnabled();
+  expect(screen.getByRole("button", { name: `Restart Debug '${app.name}'` })).toBeEnabled();
+  act(() => useDebugRunSessions.setState({ sessions: [{ ...session, paused: true }] }));
+  expect(screen.queryByRole("button", { name: `Run '${app.name}'` })).toBeNull();
+  expect(screen.getByRole("button", { name: "Resume Program" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: `Restart Debug '${app.name}'` })).toBeEnabled();
+});
+
+it("Run while debugging ends the debug session and starts in Run mode", async () => {
+  const session = debug(app);
+  const stopDebug = vi.fn(async () => {});
+  useDebugRunSessions.setState({
+    sessions: [session],
+    serviceSessions: [
+      {
+        id: session.id,
+        config: app,
+        startedAt: session.startedAt,
+        status: "running",
+        processId: null,
+        rerun: null,
+        stop: stopDebug,
+        show: () => {},
+      },
+    ],
+  });
+  render(<RunWidget />);
+  const button = screen.getByRole("button", { name: `Run '${app.name}'` });
+  expect(button.getAttribute("aria-keyshortcuts")).toBe(shortcutLabel("run.run"));
+  fireEvent.click(button);
+  await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith(app.name, 1));
+  await vi.waitFor(() => expect(stopDebug).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(useRun.getState().sessions).toHaveLength(1));
+});
+
+it("Debug while a run session is active ends the run and starts the debugger", async () => {
+  const debugStart = vi.fn();
+  const unregister = registerAction({ id: "debug.startConfig", title: "Debug", run: debugStart });
+  try {
+    useRun.setState({ sessions: [run(app)] });
+    render(<RunWidget />);
+    fireEvent.click(screen.getByRole("button", { name: `Debug '${app.name}'` }));
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith(app.name, 1));
+    await vi.waitFor(() => expect(useRun.getState().sessions[0]?.stopped).toBe(true));
+    // The host reports the stopped process's exit before the debugger starts.
+    act(() => useRun.setState({ sessions: [{ ...useRun.getState().sessions[0]!, status: "finished" }] }));
+    await vi.waitFor(() => expect(debugStart).toHaveBeenCalledOnce());
+  } finally {
+    unregister();
+  }
 });
 
 it("offers Run for another instance of a running configuration that allows multiple instances", () => {
@@ -313,7 +377,9 @@ it("targets the selected debug session while npm runs, and Stop lists both", asy
   });
   try {
     render(<RunWidget />);
-    fireEvent.click(screen.getByRole("button", { name: `Rerun '${app.name}'` }));
+    const restart = screen.getByRole("button", { name: `Restart Debug '${app.name}'` });
+    expect(restart.getAttribute("aria-keyshortcuts")).toBe(shortcutLabel("run.debug"));
+    fireEvent.click(restart);
     await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith(app.name, 1));
     await vi.waitFor(() => expect(stopDebug).toHaveBeenCalledOnce());
     await vi.waitFor(() => expect(debugStart).toHaveBeenCalledOnce());
@@ -456,7 +522,7 @@ it("does not replay startup feedback when selecting an already running debugger"
   render(<RunWidget />);
   act(() => useRun.setState({ selectedId: npm.id }));
   expect(screen.queryByRole("status", { name: "Starting…" })).toBeNull();
-  expect(screen.getByRole("button", { name: `Rerun '${npm.name}'` })).toBeEnabled();
+  expect(screen.getByRole("button", { name: `Restart Debug '${npm.name}'` })).toBeEnabled();
 });
 
 it("stops the selected starting process while other Run and Debug sessions remain live", async () => {
