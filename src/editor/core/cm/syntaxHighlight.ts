@@ -29,7 +29,7 @@ import {
 import { previewHighlights } from "./renderLineContent";
 import type { SyntaxHighlightKind, SyntaxHighlights } from "@/platform/ipc";
 
-const TAGS: Record<SyntaxHighlightKind, Tag> = {
+export const SYNTAX_TAGS: Record<SyntaxHighlightKind, Tag> = {
   keyword: t.keyword,
   string: t.string,
   stringSpecial: t.special(t.string),
@@ -76,7 +76,7 @@ export const setSyntaxHighlights = StateEffect.define<SyntaxHighlights>();
 /** Marks for the backend colours `h` of a text of length `len`. */
 export function highlightMarks(state: EditorState, h: SyntaxHighlights, len: number): DecorationSet {
   const marks = h.kinds.map((k) => {
-    const cls = highlightingFor(state, [TAGS[k]]);
+    const cls = highlightingFor(state, [SYNTAX_TAGS[k]]);
     return cls ? Decoration.mark({ class: cls }) : null;
   });
   const ranges = [];
