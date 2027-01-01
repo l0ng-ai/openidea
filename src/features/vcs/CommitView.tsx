@@ -1093,8 +1093,19 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
       groupByModule,
       (path) => hasIndex(path, { roots: repos, kinds }),
     );
+    // The dialog already selects a changelist above the tree. Avoid a duplicate count for a single default list too.
+    if (mode === "dialog" || (mode === "commit" && lists?.lists.length === 1)) {
+      for (const group of changes) {
+        const folder = group.children?.[0];
+        if (folder?.repoFolder && (mode === "dialog" || group.label === DEFAULT_LIST_NAME)) {
+          group.repoFolder = true;
+          group.children = folder.children;
+        }
+      }
+    }
     return amended ? [amended, ...changes] : changes;
   }, [
+    mode,
     shown,
     root,
     groupByDir,
@@ -1658,7 +1669,9 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                     />
                   </span>
                 )}
-                {n.type === "group" ? (
+                {n.repoFolder ? (
+                  <Icon name={st.expanded ? "folder-open" : "folder"} size={16} className={styles.icon} />
+                ) : n.type === "group" ? (
                   n.group === "amend" &&
                   (n.historicalFileCount === undefined ? (
                     <Spinner size={14} />
@@ -1704,7 +1717,7 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                 ) : (
                   <Icon name={fileIconName(n.label, n.path ?? null)} size={16} className={styles.icon} />
                 )}
-                {label}
+                {!n.repoFolder && label}
                 {n.origin && <span className={styles.origin}>{n.origin}</span>}
                 {n.type !== "file" && (n.group !== "amend" || n.historicalFileCount !== undefined) && (
                   <span className={styles.nodeCount}>

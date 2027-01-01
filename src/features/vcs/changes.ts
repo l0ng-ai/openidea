@@ -56,6 +56,8 @@ export interface ChangeNode {
   warning?: string;
   /** Absolute path (files and directories). */
   path?: string;
+  /** Folder summary for a project nested in a repository. Actions still target only the grouped files. */
+  repoFolder?: boolean;
   /** Repository root of a repository grouping node. */
   repository?: string;
   /** Module root path of a module grouping node. */
@@ -190,7 +192,14 @@ interface Trie {
   path?: string;
 }
 
-function dirNodes(trie: Trie, prefix: string, root: string, group: GroupId, scope: string = group): ChangeNode[] {
+function dirNodes(
+  trie: Trie,
+  prefix: string,
+  root: string,
+  group: GroupId,
+  scope: string = group,
+  keepLevel = false,
+): ChangeNode[] {
   const out: ChangeNode[] = [];
   const dirs = [...trie.dirs.entries()].sort(([a], [b]) => a.localeCompare(b));
   for (const [name, sub] of dirs) {
@@ -198,7 +207,7 @@ function dirNodes(trie: Trie, prefix: string, root: string, group: GroupId, scop
     let label = name;
     let node = sub;
     let rel = prefix ? `${prefix}/${name}` : name;
-    while (node.files.length === 0 && node.dirs.size === 1) {
+    while (!keepLevel && node.files.length === 0 && node.dirs.size === 1) {
       const [n, s] = [...node.dirs.entries()][0]!;
       label += `/${n}`;
       rel += `/${n}`;
@@ -233,7 +242,14 @@ function collect(t: Trie): FileStatus[] {
   return out;
 }
 
-function childNodes(files: readonly FileStatus[], root: string, group: GroupId, groupByDir: boolean, scope: string) {
+function childNodes(
+  files: readonly FileStatus[],
+  root: string,
+  group: GroupId,
+  groupByDir: boolean,
+  scope: string,
+  keepTopLevel = false,
+) {
   if (groupByDir) {
     const trie: Trie = { dirs: new Map(), files: [] };
     for (const f of files) {
@@ -253,7 +269,7 @@ function childNodes(files: readonly FileStatus[], root: string, group: GroupId, 
       }
       t.files.push(f);
     }
-    return dirNodes(trie, "", root, group, scope);
+    return dirNodes(trie, "", root, group, scope, keepTopLevel);
   }
   return [...files]
     .sort((a, b) => baseName(a.path).localeCompare(baseName(b.path)) || a.path.localeCompare(b.path))
@@ -405,6 +421,14 @@ export function buildChangeTree(
 ): ChangeNode[] {
   const repoRoots = byRepo ? repos : [];
   const moduleList = byModule ? modules : [];
+  // Anchor the tree at the enclosing repository but keep changelist keys relative to the open project.
+  const repo = repos.length === 1 ? repos[0] : undefined;
+  const parentRepo = groupByDir && !moduleList.length && repo && root.startsWith(`${repo}/`) ? repo : null;
+  // Keep top-level folders distinct and compact single-child paths below them.
+  const treeNodes = (files: FileStatus[], group: GroupId, scope: string = group) =>
+    parentRepo
+      ? childNodes(files, parentRepo, group, true, scope, true)
+      : repoNodes(files, root, group, groupByDir, scope, repoRoots, heads, moduleList);
   const byGroup = new Map<GroupId, FileStatus[]>();
   for (const fs of status) {
     const kind = listedGroup(fs, byStaging);
@@ -426,7 +450,7 @@ export function buildChangeTree(
       ];
       for (const [side, own] of sides) {
         if (!own.length) continue;
-        const children = repoNodes(own, root, side, groupByDir, side, repoRoots, heads, moduleList);
+        const children = treeNodes(own, side);
         roots.push({
           key: `group:${side}`,
           type: "group",
@@ -443,7 +467,7 @@ export function buildChangeTree(
           type: "group",
           label: GROUP_LABEL.changes,
           group: g,
-          children: repoNodes(others, root, g, groupByDir, g, repoRoots, heads, moduleList),
+          children: treeNodes(others, g),
           files: others,
         });
       }
@@ -466,12 +490,27 @@ export function buildChangeTree(
         // Empty lists are shown once the user has more than the default one.
         if (!own.length && lists.lists.length < 2) continue;
         const scope = `changes@${l.id}`;
+        let children = treeNodes(own, g, scope);
+        if (parentRepo && own.length) {
+          // Limit actions to this changelist instead of targeting the entire repository.
+          children = [
+            {
+              key: `${scope}:root`,
+              type: "dir",
+              label: baseName(parentRepo),
+              group: g,
+              repoFolder: true,
+              children,
+              files: own,
+            },
+          ];
+        }
         roots.push({
           key: `group:cl:${l.id}`,
           type: "group",
           label: l.name,
           group: g,
-          children: tagList(repoNodes(own, root, g, groupByDir, scope, repoRoots, heads, moduleList), l.id),
+          children: tagList(children, l.id),
           files: own,
           changelist: l.id,
           active: l.id === lists.active,
@@ -481,7 +520,7 @@ export function buildChangeTree(
       continue;
     }
     if (!files.length) continue;
-    const children = repoNodes(files, root, g, groupByDir, g, repoRoots, heads, moduleList);
+    const children = treeNodes(files, g);
     roots.push({ key: `group:${g}`, type: "group", label: GROUP_LABEL[g], group: g, children, files });
   }
   if (ignored.length) {
@@ -490,7 +529,7 @@ export function buildChangeTree(
       type: "group",
       label: GROUP_LABEL.ignored,
       group: "ignored",
-      children: repoNodes(ignored, root, "ignored", groupByDir, "ignored", repoRoots, heads, moduleList),
+      children: treeNodes(ignored, "ignored"),
       files: ignored,
     });
   }
