@@ -18,6 +18,7 @@ import {
   javaMultipleVariablesInDeclarationFixes,
   javaMultipleVariablesInDeclarationIntentions,
 } from "./multipleVariablesInDeclaration";
+import { overrideJavaMethods } from "./overrideMethods";
 import { reassignedAt } from "./reassigned";
 import { javaSwapIfStatementsIntentions } from "./swapIfStatements";
 import { javaTextBlockIntentions } from "./textBlock";
@@ -99,6 +100,7 @@ export function javaKeywordRanges(tree: Tree, doc: Text, from?: number, to?: num
 }
 
 const javaSemantics: LanguageSemantics = {
+  overrideMethods: overrideJavaMethods,
   syntaxRanges: (tree, doc) => [
     ...javaKeywordRanges(tree, doc),
     ...javaEscapeRanges(tree, doc),
