@@ -318,6 +318,23 @@ pub fn project_override_key(folder: &Path, config: &str) -> String {
     ide_core::ipc_path::to_ipc(&canonical)
 }
 
+/// Only call for a local opt-in. Never accept Docker volume names from the client.
+pub fn prepare_storage(key: &str, endpoint: &DockerEndpoint, home: &str) -> IdeResult<Vec<String>> {
+    let args = crate::devcontainer_storage::mount_args(key, home)
+        .ok_or_else(|| IdeError::invalid("Invalid dev container home or configuration".to_owned()))?;
+    ide_docker::managed_volumes::reconcile(endpoint, &crate::devcontainer_storage::names(key), true)?;
+    Ok(args)
+}
+
+/// Explicit removal only; switching persistence off alone does not discard data.
+/// Reuse the exact key checked for opt-out, even if config discovery changes.
+pub fn remove_storage(key: &str, endpoint: &DockerEndpoint) -> IdeResult<()> {
+    if key.is_empty() {
+        return Err(IdeError::invalid("Missing dev container configuration".to_owned()));
+    }
+    ide_docker::managed_volumes::reconcile(endpoint, &crate::devcontainer_storage::names(key), false)
+}
+
 fn overrides_path(local_data_dir: &Path) -> PathBuf {
     local_data_dir.join(OVERRIDES_FILE)
 }

@@ -36,18 +36,34 @@ async fn up(data_dir: PathBuf, cli: Command, docker: &Path, folder: &Path, confi
     tokio::task::spawn_blocking(move || {
         let endpoint = ide_docker::DockerEndpoint::Default;
         ide_host::devcontainer_built::remember_built(&data_dir, &endpoint, target.folder(), &config, || {
-            devcontainer::up(
+            let key = ide_host::ops::devcontainer::project_override_key(target.folder(), &config);
+            let home = ide_host::devcontainer_storage::saved_home(&data_dir, &key)
+                .map_err(|e| IdeError::internal(e.to_string()))?;
+            let mounts = match &home {
+                Some(home) => ide_host::ops::devcontainer::prepare_storage(&key, &endpoint, home)?,
+                None => Vec::new(),
+            };
+            let up = devcontainer::up(
                 cli,
                 &docker,
                 &target,
-                &[],
+                &mounts.iter().map(String::as_str).collect::<Vec<_>>(),
                 UP_TIMEOUT,
                 &mut |line| {
                     tracing::info!(target: "devcontainer", "{line}");
                     tail.push(line.to_owned());
                 },
                 &cancel,
-            )
+            )?;
+            if home.is_some() {
+                ide_docker::managed_volumes::ensure_writable(
+                    &endpoint,
+                    &up.container,
+                    Some(&up.user),
+                    |identity, mounts| ide_host::devcontainer_storage::verified_owner(&key, identity, mounts),
+                )?;
+            }
+            Ok(up)
         })
     })
     .await

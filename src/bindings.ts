@@ -3068,6 +3068,11 @@ export const commands = {
 	 *  `devcontainer.json` or Docker Compose files.
 	 */
 	remoteDevcontainerSetLimits: (cpus: number | null, memoryBytes: number | null) => typedError<DevContainerResourceStatus, IdeError>(__TAURI_INVOKE("remote_devcontainer_set_limits", { cpus, memoryBytes })),
+	/**
+	 *  Read or change local storage for the connected configuration. Never accept a
+	 *  folder, a home directory or volume names from the webview.
+	 */
+	remoteDevcontainerStorage: (enabled: boolean | null, remove: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("remote_devcontainer_storage", { enabled, remove })),
 	remoteDisconnect: () => __TAURI_INVOKE<void>("remote_disconnect"),
 	remoteDownloadInto: (connection: FsConnection, paths: string[], target: IpcPath, request: RequestId) => typedError<TransferReport_Serialize, IdeError>(__TAURI_INVOKE("remote_download_into", { connection, paths, target, request })),
 	/**

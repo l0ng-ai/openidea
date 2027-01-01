@@ -2111,6 +2111,47 @@ pub async fn remote_devcontainer_resources(
     Ok(Some(status))
 }
 
+/// Read or change local storage for the connected configuration. Never accept a
+/// folder, a home directory or volume names from the webview.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_devcontainer_storage(
+    window: Window,
+    state: State<'_, AppState>,
+    enabled: Option<bool>,
+    remove: bool,
+) -> IdeResult<bool> {
+    use ide_host::devcontainer_storage::{can_remove, saved_home, set_home};
+    use ide_host::ops::devcontainer::{project_override_key, remove_storage};
+
+    let label = AppState::owner_window(window.label());
+    let c = state.remote_dev.get(label).ok_or_else(|| IdeError::unavailable("Remote project is disconnected"))?;
+    let RemoteTarget::DevContainer { folder, config } = c.target.clone() else {
+        return Err(IdeError::invalid("Storage requires a dev container window."));
+    };
+    let home = c.home.clone();
+    let data = state.host.local_data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        static CHANGES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = CHANGES.lock().map_err(|e| IdeError::internal(e.to_string()))?;
+        let folder = std::path::Path::new(&folder);
+        let key = project_override_key(folder, &config);
+        let failure = |e: std::io::Error| IdeError::internal(e.to_string());
+        if remove {
+            if enabled.is_some() || !can_remove(&data, &key).map_err(failure)? {
+                return Err(IdeError::invalid("Turn off storage before removing volumes."));
+            }
+            remove_storage(&key, &ide_docker::DockerEndpoint::Default)?;
+        } else if let Some(enabled) = enabled {
+            set_home(&data, &key, enabled.then_some(home.as_str())).map_err(failure)?;
+        }
+        Ok(saved_home(&data, &key).map_err(failure)?.is_some())
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
 /// Saves (or clears, when both are `None`) the per-project, per-machine local resource limit
 /// override and applies any positive limit changes live via `docker update` without touching
 /// `devcontainer.json` or Docker Compose files.
@@ -3928,6 +3969,7 @@ ide_command::desktop_domain!(
     remote_devcontainer_remove,
     remote_devcontainer_resources,
     remote_devcontainer_set_limits,
+    remote_devcontainer_storage,
     remote_disconnect,
     remote_download_local,
     remote_forward_port,

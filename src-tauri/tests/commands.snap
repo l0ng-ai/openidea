@@ -950,6 +950,7 @@ remote_devcontainer_config_change            always             desktop      bin
 remote_devcontainer_remove                   always             desktop      bindings async
 remote_devcontainer_resources                always             desktop      bindings async
 remote_devcontainer_set_limits               trusted            desktop      bindings async
+remote_devcontainer_storage                  trusted            desktop      bindings async
 remote_disconnect                            always             desktop      bindings sync
 remote_download_into                         trusted            project_host bindings async
 remote_download_local                        trusted            desktop      bindings async
