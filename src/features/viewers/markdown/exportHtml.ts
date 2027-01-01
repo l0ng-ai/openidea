@@ -109,7 +109,7 @@ function adjustLinks(root: HTMLElement, file: string, page: string) {
       target?.kind === "anchor" ? target.id : target?.kind === "file" && target.path === file ? target.anchor : null;
     if (!written) return moveLink(href, file, page);
     const slug = slugify(written);
-    const id = [written, written.replace(ANCHOR_PREFIX, ""), ANCHOR_PREFIX + slug, slug].find((i) => elements.has(i));
+    const id = [written, written.replace(ANCHOR_PREFIX, ""), slug, ANCHOR_PREFIX + slug].find((i) => elements.has(i));
     return id === undefined ? moveLink(href, file, page) : `#${encodeURIComponent(id)}`;
   });
 }
