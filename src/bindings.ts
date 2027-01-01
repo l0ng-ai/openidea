@@ -731,8 +731,10 @@ export const commands = {
 	 *  with `cancel_request(request)`. Diagnostics of `clear` (the files of the previous build)
 	 *  and of earlier builds are cleared first, except in the Maven modules that Build Project leaves
 	 *  out as unchanged; the new messages are published as `build` diagnostics.
+	 *  A build that would change the Unreal Engine stops and returns what it would change, unless
+	 *  `allow_engine_changes`.
 	 */
-	buildRun: (kind: BuildKind, file: string | null, cmake: string | null, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_run", { kind, file, cmake, request, clear, onEvent })),
+	buildRun: (kind: BuildKind, file: string | null, cmake: string | null, allowEngineChanges: boolean, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_run", { kind, file, cmake, allowEngineChanges, request, clear, onEvent })),
 	/**
 	 *  Runs Maven (`help:effective-pom dependency:tree`) or Gradle (`tasks --all`) in the
 	 *  background, reporting progress on `on_progress`; cancellable with `cancel_request(request)`.
@@ -746,6 +748,11 @@ export const commands = {
 	/**  sbt builds, read from their `build.sbt` (sbt is not started). */
 	sbt?: SbtBuild[],
 } | null, IdeError>(__TAURI_INVOKE("build_sync", { tool, request, offline, profiles, buildDir, onProgress, skipModel, changedOnly })),
+	/**
+	 *  Cleans the Unreal Engine project in the folder `dir`, streaming like a build; cancellable with
+	 *  `cancel_request(request)`. As in [`build_run`], the engine's own files need `allow_engine_changes`.
+	 */
+	buildUnrealClean: (dir: string, allowEngineChanges: boolean, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_unreal_clean", { dir, allowEngineChanges, request, clear, onEvent })),
 	/**  Read-only, and the welcome window shows it too: no project needed. */
 	cachesLocalDataInfo: () => typedError<LocalDataInfo, IdeError>(__TAURI_INVOKE("caches_local_data_info")),
 	/**  Schedules the invalidation for the next start (`None` cancels a pending one). */

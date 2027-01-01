@@ -483,6 +483,7 @@ mod tests {
                 BuildKind::Build,
                 None,
                 None,
+                false,
                 RequestId::next(),
                 vec![],
                 Channel::new(move |event| match event {
@@ -602,6 +603,7 @@ mod tests {
                 kind,
                 None,
                 None,
+                false,
                 RequestId::next(),
                 vec![],
                 Channel::new(move |event| {
@@ -673,6 +675,7 @@ mod tests {
                 BuildKind::Build,
                 file,
                 None,
+                false,
                 RequestId::next(),
                 vec![],
                 Channel::new(|event| {
