@@ -178,6 +178,16 @@ const SQLSERVER_TYPE: &str = "c.DATA_TYPE + CASE \
      + CASE WHEN c.COLLATION_NAME <> CONVERT(sysname, DATABASEPROPERTYEX(DB_NAME(), 'Collation')) \
        THEN ' collate ' + c.COLLATION_NAME ELSE '' END";
 
+/// An Oracle column's type with its length or precision, as `all_tab_columns` stores the parts apart:
+/// `VARCHAR2(20)`, `NUMBER(8,2)`; `char_length` is NULL for RAW, which uses `data_length`.
+const ORACLE_TYPE: &str = "c.data_type || CASE \
+     WHEN UPPER(c.data_type) IN ('CHAR', 'VARCHAR2', 'NCHAR', 'NVARCHAR2', 'RAW') \
+       THEN '(' || COALESCE(c.char_length, c.data_length) || ')' \
+     WHEN UPPER(c.data_type) = 'NUMBER' AND c.data_precision IS NOT NULL \
+       THEN '(' || c.data_precision || CASE WHEN c.data_scale IS NOT NULL AND c.data_scale <> 0 \
+         THEN ',' || c.data_scale ELSE '' END || ')' \
+     ELSE '' END";
+
 /// One schema's storage figures. PostgreSQL returns total + index bytes; MySQL returns data + index bytes.
 pub(crate) fn table_sizes(driver: DbDriver, schema: &str) -> Option<String> {
     match driver {
@@ -230,8 +240,14 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
         // The key comes from `pg_constraint`: `information_schema` hides the constraints of a table
         // the login can only read. The view has `is_generated` and `is_identity` on every server,
         // unlike `pg_attribute`; CockroachDB writes `YES` in the first.
+        // The full type (`varchar(20)`, `numeric(8,2)`, `text[]`, an enum's own name) comes from
+        // `format_type`; `information_schema.columns.data_type` has none of the details.
         DbDriver::Postgres => format!(
-            "SELECT c.column_name, c.data_type, c.is_nullable, c.column_default, \
+            "SELECT c.column_name, \
+             (SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a \
+               WHERE a.attrelid = format('%I.%I', c.table_schema, c.table_name)::regclass \
+               AND a.attname = c.column_name AND a.attnum > 0 AND NOT a.attisdropped), \
+             c.is_nullable, c.column_default, \
              CASE WHEN EXISTS (SELECT 1 FROM pg_constraint con WHERE con.contype = 'p' \
                AND con.conrelid = format('%I.%I', c.table_schema, c.table_name)::regclass \
                AND c.ordinal_position = ANY(con.conkey)) THEN 1 ELSE 0 END, \
@@ -272,7 +288,7 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
         ),
         // `all_tab_columns` has no `virtual_column`.
         DbDriver::Oracle => format!(
-            "SELECT c.column_name, c.data_type, DECODE(c.nullable, 'Y', 'YES', 'NO'), c.data_default, \
+            "SELECT c.column_name, {ORACLE_TYPE}, DECODE(c.nullable, 'Y', 'YES', 'NO'), c.data_default, \
              CASE WHEN k.column_name IS NOT NULL THEN 1 ELSE 0 END, cc.comments, \
              CASE WHEN (SELECT tc.virtual_column FROM all_tab_cols tc WHERE tc.owner = c.owner \
                AND tc.table_name = c.table_name AND tc.column_name = c.column_name) = 'YES' THEN 'c' \
@@ -2425,6 +2441,17 @@ mod tests {
         assert!(routines(DbDriver::Oracle, "hr").unwrap().contains("all_objects"));
         assert!(packages(DbDriver::Oracle, "hr").unwrap().contains("object_type = 'PACKAGE'"));
         assert!(sequences(DbDriver::Oracle, "hr").unwrap().contains("all_sequences"));
+    }
+
+    #[test]
+    fn column_types_keep_length_precision_and_element_type() {
+        let pg = columns(DbDriver::Postgres, "shop", "orders");
+        assert!(pg.contains("format_type(a.atttypid, a.atttypmod)"), "{pg}");
+        let oracle = columns(DbDriver::Oracle, "SHOP", "ORDERS");
+        assert!(oracle.contains("c.char_length"), "{oracle}");
+        assert!(oracle.contains("c.data_precision"), "{oracle}");
+        assert!(oracle.contains("c.data_scale"), "{oracle}");
+        assert!(oracle.contains("'NUMBER'"), "{oracle}");
     }
 
     #[test]
