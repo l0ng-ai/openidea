@@ -26,6 +26,7 @@ import type {
   AgentSkillMode,
   AgentSubagentType,
   AgentTask,
+  ExternalSession,
   Isolation,
   NewAgentBatchTarget,
   RequestId,
@@ -2622,6 +2623,32 @@ export const hideImportSessions = () => useAgents.setState({ importOpen: false }
 
 export const externalKey = (provider: string, sessionId: string) => `${provider}:${sessionId}`;
 
+const parentKey = (s: ExternalSession) => (s.parentSessionId ? externalKey(s.provider, s.parentSessionId) : null);
+
+/** `sessions` without the ones `gone` names and the subagents' sessions they started. */
+export function withoutSessions(sessions: readonly ExternalSession[], gone: ReadonlySet<string>): ExternalSession[] {
+  if (!gone.size) return [...sessions];
+  const parents = new Map(sessions.map((s) => [externalKey(s.provider, s.sessionId), parentKey(s)]));
+  return sessions.filter((s) => {
+    let key: string | null = externalKey(s.provider, s.sessionId);
+    // Bounded: recorded parents may form a cycle.
+    for (let steps = 0; key && steps <= parents.size; steps++) {
+      if (gone.has(key)) return false;
+      key = parents.get(key) ?? null;
+    }
+    return true;
+  });
+}
+
+/** The sessions to offer on their own: a subagent's belongs to the listed session that started it. */
+export function ownSessions(sessions: readonly ExternalSession[]): ExternalSession[] {
+  const listed = new Set(sessions.map((s) => externalKey(s.provider, s.sessionId)));
+  return sessions.filter((s) => {
+    const parent = parentKey(s);
+    return !parent || !listed.has(parent);
+  });
+}
+
 function markImporting(keys: readonly string[], on: boolean) {
   useAgents.setState((s) => {
     const importing = new Set(s.importing);
@@ -2637,7 +2664,7 @@ function markImporting(keys: readonly string[], on: boolean) {
 function adoptSessionTask(provider: string, sessionId: string, task: AgentTask, open: boolean) {
   useAgents.setState((s) => ({
     tasks: s.tasks.has(task.id) ? s.tasks : new Map(s.tasks).set(task.id, task),
-    external: s.external.filter((e) => !(e.provider === provider && e.sessionId === sessionId)),
+    external: withoutSessions(s.external, new Set([externalKey(provider, sessionId)])),
   }));
   if (open) openTask(task.id);
   return task;

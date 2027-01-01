@@ -17527,5 +17527,6 @@
   "Enable built-in server": "启用内置服务器",
   "Lets web pages and other apps on this computer open files and links in OpenIDEA. It asks for confirmation first.": "允许网页和本机上的其他应用在 OpenIDEA 中打开文件和链接，打开前会先询问你。",
   "an external web page": "外部网页",
-  "an app on this computer": "本机上的应用"
+  "an app on this computer": "本机上的应用",
+  "Show subagents": "显示子智能体"
 }

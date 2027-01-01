@@ -1713,11 +1713,17 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                       : fileCount(n.historicalFileCount ?? n.files.length)}
                   </span>
                 )}
-                {!staging && n.type === "file" && n.files[0] && commitsStagedPart(n.files[0]) && (
-                  <span className={styles.partial} title={tx("Partially staged: only staged hunks are committed")}>
-                    <T>partial</T>
-                  </span>
-                )}
+                {!staging &&
+                  n.type === "file" &&
+                  n.files[0] &&
+                  // Local Changes has no checkboxes: Commit there starts from the default.
+                  (mode === "local"
+                    ? commitsStagedPart(n.files[0])
+                    : checkOf(n.files[0], checks, includeByDefault) === "staged") && (
+                    <span className={styles.partial} title={tx("Partially staged: only staged hunks are committed")}>
+                      <T>partial</T>
+                    </span>
+                  )}
                 {n.detail && n.detailIcon && <Icon name={n.detailIcon} size={14} className={styles.detailIcon} />}
                 {n.detail && <span className={styles.detail}>{n.detail}</span>}
                 {staging && <StageButton node={n} leadSelected={st.selected && st.lead} />}

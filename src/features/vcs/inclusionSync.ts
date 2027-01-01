@@ -71,7 +71,8 @@ export function effectiveEntries(): InclusionEntry[] {
   const lists = useChangelists.getState().state;
   const effective = effectiveListChecks(status, root ?? "", lists, s.checks, s.dialogList);
   const byDefault = workflowSettings().vcs.commit.includeChangesByDefault;
-  return status.map((fs) => entryOf(s, fs.path, checkOf(fs, effective, byDefault)));
+  // As stored: the diff window resolves it against the file's sides, which may change later.
+  return status.map((fs) => entryOf(s, fs.path, effective.get(fs.path) ?? checkOf(fs, effective, byDefault)));
 }
 
 let applying = false;
