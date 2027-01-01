@@ -536,22 +536,23 @@ async fn start(call: Call) -> IdeResult<Output> {
             if let Some(config) = target.config() {
                 ensure_inside(target.folder(), config)?;
             }
-            let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
             crate::devcontainer_built::remember_built(
                 &data_dir,
                 &DockerEndpoint::Default,
                 target.folder(),
                 &config_for_up,
                 || {
-                    ide_remote::devcontainer::up(
-                        cli,
-                        &docker,
-                        &target,
-                        &extra,
-                        limit,
-                        &mut |line| tracing::debug!(target: "devcontainer", "{line}"),
-                        &cancel,
-                    )
+                    ops::devcontainer::with_storage(&data_dir, target.folder(), &config_for_up, |mounts| {
+                        ide_remote::devcontainer::up(
+                            cli,
+                            &docker,
+                            &target,
+                            &extra.iter().chain(mounts).map(String::as_str).collect::<Vec<_>>(),
+                            limit,
+                            &mut |line| tracing::debug!(target: "devcontainer", "{line}"),
+                            &cancel,
+                        )
+                    })
                 },
             )
         })
