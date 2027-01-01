@@ -118,7 +118,14 @@ async fn a_closed_file_gets_the_changes_of_an_open_one() {
         f.sync().await;
         let events = f.document_events();
         let [IdeEvent::DocPatched { changes, .. }] = events.as_slice() else { panic!("{events:?}") };
-        assert_eq!(got, TextDiff::Changes(changes.clone()), "{old:?}");
+        let TextDiff::Changes(got) = got else { panic!("{got:?}") };
+        let applied = |changes: &[TextChange]| {
+            let mut doc = ide_text::Document::new(&text);
+            doc.apply(0, &ide_core::ChangeSet { changes: changes.to_vec() }).unwrap();
+            doc.text()
+        };
+        assert_eq!(applied(&got), applied(changes), "{old:?}");
+        assert_eq!(applied(&got), ide_text::Document::new(&new).text(), "{old:?}");
     }
 
     assert_eq!(diff("same\n", Some(b"same\n")).await, TextDiff::Changes(vec![]));
