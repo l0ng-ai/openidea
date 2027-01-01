@@ -93,14 +93,14 @@ describe("Show as JSON in the Debug console", () => {
   it("takes the clicked line below a folded command line", () => {
     const command = `java -cp ${"/lib/example.jar:".repeat(1200)} com.example.App\n`;
     const rows = setup(["console", command], ["stdout", '{"a":1}\n{"b":2}\n']);
-    expect(rows).toHaveLength(3);
+    expect(rows).toHaveLength(4);
     expect(shown(rows[1]!)![1]).toEqual({ json: '{"a":1}', name: "" });
   });
 
   it("joins a line cut into several rows, whichever is clicked", () => {
     const json = JSON.stringify({ list: "x".repeat(2 * MAX_LINE_LENGTH), end: 1 });
     const rows = setup(["stdout", `before {"no":1}\n${json}\nafter\n`]);
-    expect(rows).toHaveLength(5);
+    expect(rows).toHaveLength(6);
     for (const row of [rows[1]!, rows[2]!, rows[3]!]) expect(shown(row)![1]).toEqual({ json, name: "" });
   });
 
@@ -108,11 +108,12 @@ describe("Show as JSON in the Debug console", () => {
     useProject.setState({ settings: { console: { overrideBuffer: true, bufferKb: 16 } } as never });
     const objects = '{"id":1},'.repeat(MAX_LINE_LENGTH / 3);
     const rows = setup(["stdout", `[${objects}{"id":2}]\n{"id":3}\n`]);
-    expect(rows.length).toBeGreaterThan(1);
-    expect(rows[0]!.textContent).toContain('{"id":1}');
-    expect(jsonItem(rows[0]!)).toBeUndefined();
-    expect(jsonItem(rows[rows.length - 2]!)).toBeUndefined();
-    expect(shown(rows[rows.length - 1]!)![1]).toEqual({ json: '{"id":3}', name: "" });
+    const output = [...rows].filter((row) => !row.querySelector("textarea"));
+    expect(output.length).toBeGreaterThan(1);
+    expect(output[0]!.textContent).toContain('{"id":1}');
+    expect(jsonItem(output[0]!)).toBeUndefined();
+    expect(jsonItem(output[output.length - 2]!)).toBeUndefined();
+    expect(shown(output[output.length - 1]!)![1]).toEqual({ json: '{"id":3}', name: "" });
   });
 
   it("shows the text of an evaluated string, not its literal", () => {

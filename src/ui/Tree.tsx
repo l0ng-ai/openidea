@@ -153,6 +153,8 @@ export interface TreeProps<T> {
 
   /** Enter / double-click on a leaf (or on nodes `activateExpandable` accepts). */
   onActivate?: (node: T, e: KeyboardEvent | MouseEvent) => void;
+  /** A single click activates a row (expanding or collapsing an expandable one) instead of a double-click. */
+  activateOnClick?: boolean;
   activateExpandable?: boolean | ((node: T) => boolean);
   /**
    * Jump to Source (F4 / ⌘↓) on the lead row. Without it the key activates like Enter; trees
@@ -1413,10 +1415,17 @@ export function Tree<T>(props: TreeProps<T>) {
                 onMouseDown={(e) => onRowMouseDown(e, v.index)}
                 onDoubleClick={(event) => onDoubleClickRow(row, event)}
                 // A finger opens with one tap (a folder opens or closes); the chevron toggles on its own.
+                // `activateOnClick` gives a mouse the same single click for trees where rows are the control.
                 onClick={
-                  touch
+                  touch || props.activateOnClick
                     ? (e) => {
                         if ((e.target as Element).closest("[data-tree-toggle]")) return;
+                        if (
+                          (e.target as Element).closest(
+                            'button, a, input, textarea, select, [contenteditable]:not([contenteditable="false"])',
+                          )
+                        )
+                          return;
                         activate(row, e);
                       }
                     : undefined

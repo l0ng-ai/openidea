@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { selectionExpression } from "../editor/valueTooltip";
-import { classifyValue, identifiersIn, inlineValue, shownValue, sortVariables, withoutNullElements } from "../values";
+import {
+  classifyValue,
+  identifiersIn,
+  inlineValue,
+  pythonCollectionSize,
+  shownValue,
+  sortVariables,
+  withoutNullElements,
+} from "../values";
 import { inlineValuesFor } from "../editor/execution";
 import { frameLabel, frameName, groupFrames, isLibraryFrame, withoutArguments } from "../frames";
 import type { StackFrame } from "@/platform/ipc";
@@ -260,6 +268,23 @@ describe("shown values", () => {
 });
 
 describe("withoutNullElements", () => {
+  it("counts Python containers only when their repr is complete", () => {
+    expect(pythonCollectionSize("{'a': 1, 'b': 2}", "dict")).toBe(2);
+    expect(pythonCollectionSize("['x', 'y', [1, 2]]", "list")).toBe(3);
+    expect(pythonCollectionSize("(1,)", "tuple")).toBe(1);
+    expect(pythonCollectionSize("()", "tuple")).toBe(0);
+    expect(pythonCollectionSize("{1, 2}", "set")).toBe(2);
+    expect(pythonCollectionSize("set()", "set")).toBe(0);
+    expect(pythonCollectionSize("{'a': [1, 2], 'b': {'c': 3}}", "dict")).toBe(2);
+    expect(pythonCollectionSize("{'a': 'x, y', 'b': '['}", "dict")).toBe(2);
+    expect(pythonCollectionSize('["a, b", "c"]', "list")).toBe(2);
+    expect(pythonCollectionSize("[1, 2, 3, ...]", "list")).toBeNull();
+    expect(pythonCollectionSize("[1, 2", "list")).toBeNull();
+    expect(pythonCollectionSize("1, 2", "tuple")).toBeNull();
+    expect(pythonCollectionSize("'a:b'", "str")).toBeNull();
+    expect(pythonCollectionSize("{'a': 1}", null)).toBeNull();
+  });
+
   const row = (ownerType: string | null, name: string, value: string, typeName: string | null = null) => ({
     name,
     value,

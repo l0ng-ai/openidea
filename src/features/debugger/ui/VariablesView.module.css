@@ -60,6 +60,31 @@
   flex: 1 1 0;
 }
 
+/* The console value viewer's root: the selected expression, its type and value across the panel. */
+.consoleRoot .evalName {
+  max-width: 32%;
+  color: var(--fg-strong);
+}
+.consoleRoot .type {
+  flex: none;
+  max-width: 40%;
+}
+.consoleRoot .valueGroup {
+  width: auto;
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+/* A single click opens or closes any collapsible row in the console value viewer. */
+.consoleTree [role="treeitem"][aria-expanded] {
+  cursor: pointer;
+}
+/* The summary row stays within the panel; wider child rows scroll below it. */
+.consoleTree [role="treeitem"].consoleTreeRoot {
+  width: 100%;
+  min-width: 100%;
+}
+
 .value {
   min-width: 0;
   flex: 1 1 0;

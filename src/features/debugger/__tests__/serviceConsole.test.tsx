@@ -108,23 +108,22 @@ it("leaves focus in the output when an earlier line is clicked, so it doesn't ju
   expect(field).toHaveFocus();
 });
 
-it("shares the pending line with the bottom field and keeps it out of expression evaluation", () => {
+it("keeps program stdin in the inline prompt and switches it to evaluation when paused", () => {
   const session = adoptSession(1, { programInput: true });
   const view = render(<DebugConsole session={session} />);
   const log = screen.getByRole("log");
-  const bottom = screen.getByRole("textbox", { name: "Debug console input" });
-  const field = within(log).getByRole("textbox");
+  const field = within(log).getByRole("textbox", { name: "Debug console input" });
+  expect(screen.getAllByRole("textbox")).toHaveLength(1);
   fireEvent.keyDown(log, { key: "a" });
   expect(field).toHaveFocus();
   expect(field).toHaveValue("a");
-  act(() => bottom.focus());
-  expect(bottom).toHaveValue("a");
-  fireEvent.change(bottom, { target: { value: "abc" } });
+  fireEvent.change(field, { target: { value: "abc" } });
   fireEvent.click(log);
   expect(field).toHaveValue("abc");
   view.rerender(<DebugConsole session={{ ...session, status: "paused" }} />);
-  expect(within(log).queryByRole("textbox")).toBeNull();
-  expect(bottom).toHaveValue("");
+  const pausedPrompt = within(log).getByRole("textbox", { name: "Debug console input" });
+  expect(pausedPrompt).not.toBe(field);
+  expect(pausedPrompt).toHaveValue("");
   view.rerender(<DebugServiceConsole sessionId={1} />);
   expect(screen.queryByRole("textbox")).toBeNull();
 });

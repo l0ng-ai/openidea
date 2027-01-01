@@ -52,10 +52,25 @@ import {
 } from "../inlineWatches";
 import { isTableType } from "../tableView";
 import { jumpToTypeSource, typeSourceName } from "../memory/jumpToClass";
-import { classifyValue, oneLine, shownValue, sortVariables, withoutNullElements } from "../values";
+import {
+  classifyValue,
+  oneLine,
+  pythonCollectionSize,
+  shownValue,
+  sortVariables,
+  withoutNullElements,
+} from "../values";
 import { stringText, valueText } from "../valueText";
 import { useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
 import styles from "./VariablesView.module.css";
+
+/** debugpy's member groups, which PyCharm does not show among a value's own fields. */
+const CONSOLE_HIDDEN_ROWS = new Set([
+  "special variables",
+  "protected variables",
+  "function variables",
+  "class variables",
+]);
 
 export type VarRoot =
   | {
@@ -84,6 +99,8 @@ interface VarNode {
   container: number;
   /** `value` is not computed yet; `reference` holds it as a single nameless variable. */
   lazy: boolean;
+  /** A display-only row (debugpy's synthetic `len()` shown as Python's `__len__`). */
+  readOnly?: boolean;
   /** Type of the object that holds this field; `null` for roots and rows of an untyped parent. */
   ownerType: string | null;
   /** Where the value points to or is stored, for View Memory. */
@@ -274,6 +291,12 @@ export interface VariablesViewProps {
   defaultExpanded?: readonly string[];
   /** Keyboard focus goes to the tree on mount. */
   autoFocus?: boolean;
+  /** Console value viewer: PyCharm's collection sizes and no adapter-only helper rows. */
+  consoleValue?: boolean;
+  /** Size of the root value when the caller already read it (debugpy's `len()` child). */
+  rootCount?: number | null;
+  /** Keys expanded in the tree; the console value viewer uses it to size its expanded panel. */
+  onExpandedChange?: (expanded: ReadonlySet<string>) => void;
   /** Where Add as Inline Watch puts a watch; on the selected frame's execution line by default. */
   watchPlace?: WatchPlace;
   "aria-label"?: string;
@@ -287,6 +310,9 @@ export function VariablesView({
   changes,
   defaultExpanded,
   autoFocus,
+  consoleValue = false,
+  rootCount = null,
+  onExpandedChange,
   watchPlace,
   className,
   ...aria
@@ -302,6 +328,7 @@ export function VariablesView({
   const sessionAdapter = useDebug((s) =>
     session != null && s.sessions[session] ? rootOf(s.sessions[session]!).adapter : null,
   );
+  const pyCharmView = consoleValue && sessionAdapter === "debugpy";
   const jvmSession = isJvmDebugAdapter(sessionAdapter);
   const pins = usePinnedFields((s) => s.pins);
   const hideNulls = useWorkflowSettings((s) => s.debugger.hideNullElements);
@@ -394,12 +421,36 @@ export function VariablesView({
         const node = computed ?? opened;
         if (node.reference > 0 && live() != null) {
           const raw = await call(commands.debugVariables(session, node.reference));
-          const vars = workflowSettings().debugger.sortValues ? sortVariables(raw) : raw;
+          let vars = workflowSettings().debugger.sortValues ? sortVariables(raw) : raw;
+          const readOnly = new Set<Variable>();
+          if (pyCharmView) {
+            const rows: Variable[] = [];
+            for (const v of vars) {
+              // debugpy groups the members PyCharm keeps out of a value's own fields.
+              if (CONSOLE_HIDDEN_ROWS.has(v.name) && v.evaluateName == null) continue;
+              if (v.name === "len()" && v.evaluateName?.startsWith("len(")) {
+                const row: Variable = { ...v, name: "__len__", evaluateName: null, variablesReference: 0 };
+                readOnly.add(row);
+                rows.push(row);
+                continue;
+              }
+              rows.push(v);
+            }
+            vars = rows;
+          }
           const seen = new Map<string, number>();
           list = vars.map((v) => {
             const n = (seen.get(v.name) ?? 0) + 1;
             seen.set(v.name, n);
-            return fromVariable(`${key}/${v.name}${n > 1 ? `#${n}` : ""}`, v, node.reference, false, node.typeName);
+            const row = fromVariable(
+              `${key}/${v.name}${n > 1 ? `#${n}` : ""}`,
+              v,
+              node.reference,
+              false,
+              node.typeName,
+            );
+            if (readOnly.has(v)) row.readOnly = true;
+            return row;
           });
           if (!list.length) list = [message(`${key}/\u0000empty`, "No variables")];
         }
@@ -418,7 +469,7 @@ export function VariablesView({
         return { ...base, map: new Map(base.map).set(key, list) };
       });
     },
-    [session, generation, live],
+    [session, generation, live, pyCharmView],
   );
 
   // Re-load children of nodes that stay expanded across steps (and non-expensive scopes on first show).
@@ -438,6 +489,7 @@ export function VariablesView({
     !!n &&
     session != null &&
     !sessionSupports("coreDump") &&
+    !n.readOnly &&
     (n.kind === "var" || n.kind === "watch") &&
     (n.container > 0 || !!n.evaluateName);
   // A menu opened earlier, or F2, may ask when the values can no longer be set.
@@ -730,6 +782,10 @@ export function VariablesView({
       }}
     >
       <Tree<VarNode>
+        className={consoleValue ? styles.consoleTree : undefined}
+        activateOnClick={consoleValue}
+        horizontalScroll={consoleValue}
+        rowClassName={consoleValue ? (n) => (n.kind === "eval" ? styles.consoleTreeRoot : undefined) : undefined}
         jumpToSourceAction="debug.jumpToSource"
         roots={nodes}
         getKey={(n) => n.key}
@@ -738,7 +794,10 @@ export function VariablesView({
         isExpandable={(n) => n.reference > 0 && (session != null || !!children?.has(n.key))}
         loadChildren={(n) => load(n)}
         expanded={expanded}
-        onExpandedChange={(next) => setExpanded(next)}
+        onExpandedChange={(next) => {
+          setExpanded(next);
+          onExpandedChange?.(next);
+        }}
         multiSelect={false}
         onContextMenu={onContextMenu}
         handleRef={tree}
@@ -766,6 +825,8 @@ export function VariablesView({
               mark={!n.error ? markForValue(sessionMarks, n.value, n.typeName, jvmSession) : null}
               onShowValue={setValuePopup}
               onResolve={session != null ? (n) => void resolve(n) : undefined}
+              consoleValue={consoleValue}
+              rootCount={rootCount}
             />
           )
         }
@@ -934,9 +995,9 @@ function VarEditRow({
   );
 }
 
-function nodeIcon(node: VarNode): string {
+function nodeIcon(node: VarNode, consoleValue: boolean): string {
   if (node.kind === "watch") return "eye";
-  if (node.kind === "eval") return "evaluate-expression";
+  if (node.kind === "eval") return consoleValue ? "variable" : "evaluate-expression";
   return node.depth0 ? "variable" : "field";
 }
 
@@ -945,16 +1006,18 @@ function VarPrefix({
   pinned,
   changed,
   showName = true,
+  consoleValue = false,
 }: {
   node: VarNode;
   pinned: boolean;
   changed: boolean;
   showName?: boolean;
+  consoleValue?: boolean;
 }) {
   const evaluation = node.kind === "eval";
   return (
     <>
-      <Icon name={pinned ? "pin" : nodeIcon(node)} size={16} className={styles.nodeIcon} />
+      <Icon name={pinned ? "pin" : nodeIcon(node, consoleValue)} size={16} className={styles.nodeIcon} />
       {showName && (
         <>
           <span
@@ -987,6 +1050,8 @@ function VarRow({
   mark,
   onShowValue,
   onResolve,
+  consoleValue = false,
+  rootCount = null,
 }: {
   node: VarNode;
   pinned: boolean;
@@ -995,6 +1060,8 @@ function VarRow({
   onShowValue: (node: VarNode) => void;
   /** Computes a lazy value; not offered when nothing more can be read. */
   onResolve?: (node: VarNode) => void;
+  consoleValue?: boolean;
+  rootCount?: number | null;
 }) {
   const valueRef = useRef<HTMLSpanElement>(null);
   const [overflow, setOverflow] = useState(false);
@@ -1024,16 +1091,21 @@ function VarRow({
     );
   const kind = node.error ? null : classifyValue(node.value, node.typeName);
   const shown = shownValue(node.value, node.typeName);
+  const count =
+    node.kind === "eval" && node.key === "console-value" && rootCount != null
+      ? rootCount
+      : pythonCollectionSize(node.value, node.typeName);
+  const label = consoleValue && shown.label && count != null ? `${shown.label.slice(0, -1)}: ${count}}` : shown.label;
   return (
-    <span className={styles.row} title={node.name}>
-      <VarPrefix node={node} pinned={pinned} changed={changed} showName={!shown.entry} />
+    <span className={clsx(styles.row, consoleValue && node.kind === "eval" && styles.consoleRoot)} title={node.name}>
+      <VarPrefix node={node} pinned={pinned} changed={changed} showName={!shown.entry} consoleValue={consoleValue} />
       {node.error ? (
         <span className={styles.error}>{oneLine(node.error)}</span>
       ) : (
         <>
-          {shown.label && (
-            <span className={styles.type} title={shown.label}>
-              {shown.label}
+          {label && (
+            <span className={styles.type} title={label}>
+              {label}
             </span>
           )}
           {mark && (

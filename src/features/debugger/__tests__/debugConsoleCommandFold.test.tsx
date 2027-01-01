@@ -37,11 +37,11 @@ describe("Debug console command line folding", () => {
     expect(container.textContent).toContain("=".repeat(1500));
     // The rows the long line was cut into take no rows of their own while it is folded: no gap.
     const rows = () => container.querySelectorAll("[data-index]").length;
-    expect(rows()).toBe(3);
+    expect(rows()).toBe(4);
 
     fireEvent.click(placeholder);
     expect(container.textContent).toContain("lib-899.jar");
-    expect(rows()).toBeGreaterThan(3);
+    expect(rows()).toBeGreaterThan(4);
     // Folded again from its start (the arrow before it) or from its end (after its last row).
     const [first, last] = screen.getAllByRole("button", { name: "Collapse folded lines" });
     // On the same row as the end of the text, as in the Run console: before the line break.
@@ -49,12 +49,12 @@ describe("Debug console command line folding", () => {
     expect(last!.closest("[data-index]")?.textContent).toMatch(/com\.example\.App\n$/);
     fireEvent.click(first!);
     expect(container.textContent).not.toContain("lib-899.jar");
-    expect(rows()).toBe(3);
+    expect(rows()).toBe(4);
 
     fireEvent.click(screen.getByRole("button", { name: "C:\\jdk-17\\bin\\java.exe ..." }));
     fireEvent.click(screen.getAllByRole("button", { name: "Collapse folded lines" }).at(-1)!);
     expect(container.textContent).not.toContain("lib-899.jar");
-    expect(rows()).toBe(3);
+    expect(rows()).toBe(4);
   });
 
   it("leaves a short command line alone", () => {
