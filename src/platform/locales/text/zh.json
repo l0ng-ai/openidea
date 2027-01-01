@@ -10449,6 +10449,7 @@
   "Requires an OpenAI or Anthropic model in Providers.": "需要在“模型提供商”中添加 OpenAI 或 Anthropic 协议的模型。",
   "Rerun": "重新运行",
   "Rerun '{name}'": "重新运行 '{name}'",
+  "Restart Debug '{name}'": "重新启动调试 '{name}'",
   "Rerun Automatically": "自动重新运行",
   "Rerun Commit Checks": "重新运行提交检查",
   "Rerun Failed Tests": "重新运行失败的测试",
