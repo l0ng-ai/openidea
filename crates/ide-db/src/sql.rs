@@ -224,7 +224,7 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
                AND EXISTS (SELECT 1 FROM {}.sqlite_master m WHERE m.type = 'table' \
                AND m.name = {t} COLLATE NOCASE AND m.sql LIKE '%AUTOINCREMENT%' \
                AND m.sql NOT LIKE '%WITHOUT%ROWID%') THEN 'g' END \
-             FROM pragma_table_xinfo({t}, {s}) WHERE hidden <> 1 ORDER BY cid",
+             FROM pragma_table_xinfo({t}, {s}) WHERE hidden != 1 ORDER BY cid",
             quote_ident(driver, schema)
         ),
         // The key comes from `pg_constraint`: `information_schema` hides the constraints of a table
@@ -595,8 +595,9 @@ pub fn completion_columns(driver: DbDriver, scope: CompletionScope) -> String {
              CASE WHEN p.dflt_value IS NOT NULL THEN 1 \
              WHEN p.pk = 1 AND upper(p.type) = 'INTEGER' \
              AND (SELECT count(*) FROM pragma_table_info(m.name) k WHERE k.pk > 0) = 1 THEN 1 ELSE 0 END, NULL \
-             FROM sqlite_master m JOIN pragma_table_info(m.name) p \
-             WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+             FROM sqlite_master m JOIN pragma_table_xinfo(m.name) p \
+             WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+             AND p.hidden != 1",
             "'main'",
             "m.name, p.cid",
         ),
@@ -2090,6 +2091,17 @@ mod tests {
         assert!(routines(driver, "default").is_none());
         assert!(sequences(driver, "default").is_none());
         assert!(object_ddl(driver, "default", crate::DbObjectKind::Trigger, "t").is_none());
+    }
+
+    #[test]
+    fn sqlite_metadata_and_completion_include_generated_columns() {
+        for query in
+            [columns(DbDriver::Sqlite, "main", "orders"), completion_columns(DbDriver::Sqlite, CompletionScope::All)]
+        {
+            assert!(query.contains("pragma_table_xinfo"), "{query}");
+            assert!(query.contains("hidden != 1"), "{query}");
+            assert!(!query.contains("JOIN pragma_table_info("), "{query}");
+        }
     }
 
     #[test]

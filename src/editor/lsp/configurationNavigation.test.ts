@@ -4,9 +4,10 @@ import { EditorView } from "@codemirror/view";
 import type { commands, Location } from "@/platform/ipc";
 
 const lspGoto = vi.hoisted(() => vi.fn<typeof commands.lspGoto>());
+const lspGotoDefinition = vi.hoisted(() => vi.fn<typeof commands.lspGotoDefinition>());
 vi.mock("@/platform/ipc", async (orig) => {
   const real = await orig<typeof import("@/platform/ipc")>();
-  return { ...real, isTauri: () => true, commands: { ...real.commands, lspGoto } };
+  return { ...real, isTauri: () => true, commands: { ...real.commands, lspGoto, lspGotoDefinition } };
 });
 const { emitLocalIdeEvent } = await import("@/platform/ipc");
 const { _emitEditorEvent } = await import("@/editor/api");
@@ -78,6 +79,11 @@ beforeEach(() => {
   vi.useFakeTimers();
   invalidateConfigurationNavigation();
   lspGoto.mockReset().mockResolvedValue({ status: "ok", data: [target] });
+  lspGotoDefinition.mockReset().mockImplementation(async (doc, pos, exact) => {
+    const answer = await lspGoto(doc, pos, "definition", exact);
+    if (answer.status !== "ok") return answer;
+    return { status: "ok", data: { targets: answer.data, origin: null } };
+  });
   off = installConfigurationNavigationEvents();
 });
 afterEach(() => {

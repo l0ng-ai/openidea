@@ -1867,6 +1867,8 @@ export const commands = {
 } | null, options: FormatOptions) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("lsp_format", { doc, range, options })),
 	lspFormatText: (path: string, text: string, options: FormatOptions) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("lsp_format_text", { path, text, options })),
 	lspGoto: (doc: DocId, pos: Pos, kind: GotoKind, exact: boolean | null) => typedError<Location[], IdeError>(__TAURI_INVOKE("lsp_goto", { doc, pos, kind, exact })),
+	/**  Like [`lsp_goto`] for definition, and the plugin origin range when one was returned. */
+	lspGotoDefinition: (doc: DocId, pos: Pos, exact: boolean | null) => typedError<DefinitionGoto, IdeError>(__TAURI_INVOKE("lsp_goto_definition", { doc, pos, exact })),
 	/**
 	 *  Go to Implementation of the symbol at `pos`. Implementations found before a
 	 *  slower search for the rest arrive on `on_partial`; the result has them all.
@@ -12024,6 +12026,13 @@ export type DefaultPushTarget = {
 	setUpstream: boolean,
 };
 
+/**  Go to Declaration with an optional plugin source range for the hover underline. */
+export type DefinitionGoto = {
+	targets: Location[],
+	/**  Source range in the queried document when a plugin named one. */
+	origin: Range | null,
+};
+
 /**  What deleting an agent task does with the agent's own session records. */
 export type DeleteAgentSessions = 
 /**
@@ -14331,6 +14340,8 @@ export type FormatOptions = {
 	tool?: ExternalFormatter | null,
 	/**  Run only the language server (skip external and plugin formatters), without waiting for startup. */
 	lspOnly?: boolean,
+	/**  The indent was chosen for the file in the status bar: a formatting profile doesn't replace it. */
+	indentChosen?: boolean,
 };
 
 export type FormatterChoice = {
@@ -16323,6 +16334,8 @@ export type InlayHintsSettings = {
 	other?: boolean,
 	/**  The Dart server's closing labels (`// Column` after a widget's closing bracket). */
 	closingLabels?: boolean,
+	/**  The globe before the URL path of a request mapping, with the actions for it. */
+	urlPaths?: boolean,
 	disabledLanguages?: string[],
 	/**  Code vision as a whole (usages, author and language-server lenses); the switches below apply while it is on. */
 	codeVision?: boolean,

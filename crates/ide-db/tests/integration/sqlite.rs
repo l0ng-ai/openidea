@@ -138,6 +138,29 @@ async fn completion_model_has_foreign_keys() -> IdeResult<()> {
 }
 
 #[tokio::test]
+async fn lists_and_completes_generated_columns() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    let c = CancellationToken::new();
+    db.execute(
+        "s1",
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, price REAL, quantity INTEGER, \
+         total REAL GENERATED ALWAYS AS (price * quantity) STORED, \
+         label TEXT GENERATED ALWAYS AS (quantity || ' items') VIRTUAL)",
+        1,
+        &c,
+    )
+    .await?;
+    let d = db.table_details("s1", "main", "orders").await?;
+    let columns: Vec<_> = d.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(columns, vec!["id", "price", "quantity", "total", "label"]);
+    let completion = db.completion("s1").await?;
+    let orders = completion.tables.iter().find(|t| t.name == "orders").unwrap();
+    let columns: Vec<_> = orders.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(columns, vec!["id", "price", "quantity", "total", "label"]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn queries_with_limits_nulls_and_blobs() -> IdeResult<()> {
     let (_tmp, db) = setup().await;
     let c = CancellationToken::new();
