@@ -314,6 +314,8 @@ mod tests {
         assert_eq!(linked_group(&pair.iter().collect::<Vec<_>>()), (0, vec![0]));
         let path = std::env::current_dir().unwrap();
         pair[0].0.root = path.join("lib");
+        // Both absolute: a mise config above the checkout then applies to both.
+        pair[1].0.root = path.join("app");
         pair[1].1.maven.as_mut().unwrap().projects.push(ide_build::MavenProject {
             pom: path.join("lib/pom.xml").to_string_lossy().into_owned(),
             ..Default::default()
