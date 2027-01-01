@@ -86,7 +86,8 @@ pub fn verified_owner(key: &str, probe: &str, mounts: &str) -> Option<Vec<String
         return None;
     }
     mount_args(key, home)?;
-    let mut args = vec![format!("{uid}:{gid}")];
+    // Docker creates the parent of the two IDE mounts as root, and the server is installed in it.
+    let mut args = vec![format!("{uid}:{gid}"), format!("{home}/.openidea")];
     for (name, (_, directory)) in names(key).into_iter().zip(DIRECTORIES) {
         let dest = format!("{home}/{directory}");
         let expected = format!("volume\t{name}\t{dest}\ttrue");
@@ -96,30 +97,6 @@ pub fn verified_owner(key: &str, probe: &str, mounts: &str) -> Option<Vec<String
         args.push(dest);
     }
     Some(args)
-}
-
-/// Docker create can silently reuse an existing name. Check the ownership label
-/// after creation and again before removing any volume in this configuration.
-pub const OWNER_LABEL: &str = "io.openidea.devcontainer.storage";
-
-/// Input is docker volume ls formatted as Name, tab, owner label. Missing volumes
-/// are fine on retry, but a name collision must abort the entire removal plan.
-pub fn owned_volumes(key: &str, listed: &str) -> Option<Vec<String>> {
-    if key.is_empty() {
-        return None;
-    }
-    let expected = names(key);
-    let mut owned = Vec::new();
-    for row in listed.lines() {
-        let (name, label) = row.split_once("\t")?;
-        if expected.iter().any(|candidate| candidate == name) {
-            if label != name || owned.iter().any(|seen| seen == name) {
-                return None;
-            }
-            owned.push(name.to_owned());
-        }
-    }
-    Some(owned)
 }
 
 pub fn can_remove(data: &Path, key: &str) -> io::Result<bool> {
@@ -143,26 +120,6 @@ mod tests {
         set_home(data, "a", None)?;
         assert_eq!(saved_home(data, "a")?, None);
         Ok(())
-    }
-
-    #[test]
-    fn duplicate_volume_rows_do_not_count_as_distinct_mounts() {
-        let name = &names("a")[0];
-        let repeated = format!("{name}\t{name}\n").repeat(DIRECTORIES.len());
-        assert!(owned_volumes("a", &repeated).is_none());
-    }
-
-    #[test]
-    fn removal_requires_an_exact_name_and_matching_owner_label() {
-        let [first, second, ..] = names("a");
-        let other = &names("b")[0];
-        let listed = format!("{other}\t{other}\n{first}\t{first}\n");
-        let owned = owned_volumes("a", &listed).unwrap();
-        assert_eq!(owned, std::slice::from_ref(&first));
-        assert!(owned_volumes("a", &format!("{listed}{second}\t\n")).is_none());
-        assert!(owned_volumes("a", &format!("{second}\t{first}")).is_none());
-        assert!(owned_volumes("", "").is_none());
-        assert!(owned_volumes("a", "").unwrap().is_empty());
     }
 
     #[test]
@@ -208,7 +165,9 @@ mod tests {
             .zip(DIRECTORIES)
             .map(|(name, (_, dir))| format!("volume\t{name}\t/custom/home/{dir}\ttrue\n"))
             .collect::<String>();
-        assert_eq!(verified_owner("a", probe, &mounts).unwrap()[0], "1001:1002");
+        let owned = verified_owner("a", probe, &mounts).unwrap();
+        assert_eq!(owned[..2], ["1001:1002", "/custom/home/.openidea"]);
+        assert_eq!(owned.len(), 2 + DIRECTORIES.len());
         assert!(verified_owner("b", probe, &mounts).is_none());
         assert!(verified_owner("a", probe, &mounts.replacen("true", "false", 1)).is_none());
         assert!(verified_owner("a", probe, &mounts.replacen("volume", "bind", 1)).is_none());

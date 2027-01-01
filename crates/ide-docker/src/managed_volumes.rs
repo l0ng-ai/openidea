@@ -45,8 +45,9 @@ pub fn reconcile(endpoint: &DockerEndpoint, names: &[String], create: bool) -> I
     Ok(())
 }
 
-/// Run after up, before starting the server. Only change the roots of the verified
-/// mounts, and test access again as the actual remote user.
+/// Run after up, before starting the server. Only change the directories `verify` names,
+/// and test access again as the actual remote user. A container from before storage was
+/// turned on has no such mounts: it is used as it is until it is rebuilt.
 pub fn ensure_writable(
     endpoint: &DockerEndpoint,
     container: &str,
@@ -67,9 +68,10 @@ pub fn ensure_writable(
     let identity = run(&ep, &probe, QUICK)?;
     let format = r#"{{range .Mounts}}{{printf "%s\t%s\t%s\t%t\n" .Type .Name .Destination .RW}}{{end}}"#;
     let mounts = run(&ep, &["container", "inspect", "--format", format, container], QUICK)?;
-    let args = verify(&identity, &mounts)
-        .filter(|args| args.len() > 1)
-        .ok_or_else(|| IdeError::invalid("Dev container storage mounts do not match; rebuild required".to_owned()))?;
+    let Some(args) = verify(&identity, &mounts).filter(|args| args.len() > 1) else {
+        tracing::warn!(container, "dev container storage is not mounted; it applies from the next rebuild");
+        return Ok(());
+    };
     let mut chown = vec!["exec", "--user", "0", container, "chown", "-h"];
     chown.extend(args.iter().map(String::as_str));
     run(&ep, &chown, QUICK)?;
