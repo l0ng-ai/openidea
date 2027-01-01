@@ -8541,7 +8541,6 @@
   "Only VCS changed text": "仅 VCS 更改的文本",
   "Only affects the local changes count in the Project view. Untracked files stay in the Commit window.": "仅影响项目视图中的本地更改计数；未跟踪文件仍保留在提交窗口中。",
   "Only applies to projects with several Git repositories.": "仅对包含多个 Git 仓库的项目生效。",
-  "Only applies to projects with several Git repositories and when the branch is shown.": "仅对包含多个 Git 仓库且显示分支的项目生效。",
   "Only attaching to a host and port is supported": "仅支持附加到主机和端口",
   "Only build.zig and build.zig.zon, without sample code.": "只生成 build.zig 和 build.zig.zon，不含示例代码。",
   "Only daemons on this machine can mount the project.": "只有本机上的守护进程才能挂载项目。",

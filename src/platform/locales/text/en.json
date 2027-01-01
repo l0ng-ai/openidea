@@ -4957,7 +4957,6 @@
   "Only VCS changed text": "Only VCS changed text",
   "Only affects the local changes count in the Project view. Untracked files stay in the Commit window.": "Only affects the local changes count in the Project view. Untracked files stay in the Commit window.",
   "Only applies to projects with several Git repositories.": "Only applies to projects with several Git repositories.",
-  "Only applies to projects with several Git repositories and when the branch is shown.": "Only applies to projects with several Git repositories and when the branch is shown.",
   "Only build.zig and build.zig.zon, without sample code.": "Only build.zig and build.zig.zon, without sample code.",
   "Only files of this window's projects can be referenced": "Only files of this window's projects can be referenced",
   "Only for an encrypted key": "Only for an encrypted key",

@@ -152,28 +152,31 @@ describe("installRootSync", () => {
     expect(ipc.branchInfo).toHaveBeenCalledWith("/p/lib");
   });
 
-  it("shows nothing for a single-repository project, even with the setting on", async () => {
+  it("shows a single-repository project's branch when the setting is on", async () => {
     enable(true);
     useVcs.setState({ roots: ["/p"] });
     dispose = installRootSync();
-    gitChanged();
-    await settle();
-    expect(ipc.branchInfo).not.toHaveBeenCalled();
-    expect(getFileDecoration("/p")?.suffix).toBeUndefined();
+    await vi.waitFor(() =>
+      expect(getFileDecoration("/p")?.suffix).toEqual([
+        { text: "main", color: COLORS.withRemote, ...styleOf("master-with-remote") },
+      ]),
+    );
+    expect(ipc.branchInfo).toHaveBeenCalledWith("/p");
   });
 
-  it("counts and decorates only Git roots in mixed projects", async () => {
-    useVcs.setState({ kinds: { "/p/lib": "subversion" } });
+  it("decorates only Git roots in mixed projects, one repository included", async () => {
+    useVcs.setState({ kinds: { "/p/lib": "subversion", "/p/web": "perforce" } });
     dispose = installRootSync();
-    await settle();
-    expect(ipc.branchInfo).not.toHaveBeenCalled();
-    useVcs.setState({ roots: ["/p", "/p/lib", "/p/web"] });
+    await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix?.[0]?.text).toBe("main"));
+    expect(ipc.branchInfo).toHaveBeenCalledTimes(1);
+    expect(getFileDecoration("/p/lib")?.suffix).toBeUndefined();
+    expect(getFileDecoration("/p/web")?.suffix).toBeUndefined();
+    useVcs.setState({ kinds: { "/p/lib": "subversion" }, roots: ["/p", "/p/lib", "/p/web"] });
     await vi.waitFor(() => expect(getFileDecoration("/p/web")?.suffix?.[0]?.text).toBe("dev"));
-    expect(ipc.branchInfo.mock.calls).toEqual([["/p"], ["/p/web"]]);
     expect(getFileDecoration("/p/lib")?.suffix).toBeUndefined();
     useVcs.setState({ kinds: { "/p/lib": "subversion", "/p/web": "perforce" } });
-    expect(getFileDecoration("/p")?.suffix).toBeUndefined();
-    expect(getFileDecoration("/p/web")?.suffix).toBeUndefined();
+    await vi.waitFor(() => expect(getFileDecoration("/p/web")?.suffix).toBeUndefined());
+    expect(getFileDecoration("/p")?.suffix?.[0]?.text).toBe("main");
   });
 
   it("clears immediately when switched off during a pending read", async () => {
