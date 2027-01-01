@@ -184,7 +184,7 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
                 <SplitHandle />
                 <SplitPanel id="message" defaultSize="50%" minSize="120px">
                   <div className={viewStyles.commit}>
-                    <CommitMessageField runner={runner} onOpenToolWindow={onClose} />
+                    <CommitMessageField runner={runner} onOpenToolWindow={onClose} selectOnOpen />
                   </div>
                 </SplitPanel>
               </SplitGroup>
