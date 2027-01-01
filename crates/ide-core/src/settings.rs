@@ -1592,6 +1592,9 @@ impl Default for DateFormatSettings {
 pub struct NotificationSettings {
     pub balloons: bool,
     pub sound: bool,
+    /// Volume of the IDE chime and the agent sounds, in percent. 50 preserves the original sound
+    /// level (the same curve as the terminal bell's volume).
+    pub volume: u8,
     /// Sounds of agent events, whatever `sound` and the popup type of their group say.
     pub agent_sounds: AgentSoundSettings,
     /// Mirror balloon notifications to the OS when no OpenIDEA window is focused.
@@ -1631,6 +1634,7 @@ impl Default for NotificationSettings {
         Self {
             balloons: true,
             sound: false,
+            volume: 50,
             agent_sounds: AgentSoundSettings::default(),
             system_notifications: true,
             flash_taskbar_on_agent_request: true,
