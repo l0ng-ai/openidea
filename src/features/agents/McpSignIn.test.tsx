@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { McpProbeResult, McpServer, McpSignIn } from "@/bindings";
+import { _resetI18nForTests, setLocale } from "@/platform/i18n";
 import * as openUrl from "@/platform/openUrl";
 import * as webBridge from "@/platform/webBridge";
 import type { McpBackend } from "./mcpModel";
@@ -153,5 +154,38 @@ describe("sign-in to a remote MCP server", () => {
     render(<McpServersPage backend={backendWith([server({})]).backend} />);
     expect(await section()).toHaveTextContent("open this project in the OpenIDEA desktop app");
     expect(within(await section()).queryByRole("button")).toBeNull();
+  });
+});
+
+describe("errors in another language", () => {
+  beforeEach(async () => {
+    await act(() => setLocale("ru"));
+  });
+  afterEach(() => act(() => _resetI18nForTests()));
+
+  it("translates why a sign-in failed", async () => {
+    vi.spyOn(openUrl, "openExternalUrl").mockResolvedValue();
+    const { backend, answer } = backendWith([server({})]);
+    render(<McpServersPage backend={backend} />);
+    fireEvent.click(await button("Войти…"));
+    await act(async () => answer().reject(new Error("mcp.example.com didn't register OpenIDEA: no (HTTP 400)")));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "mcp.example.com не зарегистрировал OpenIDEA: no (HTTP 400)",
+    );
+  });
+
+  it.each([
+    ["connection closed\nnpm error 404\nnpm error more", "Соединение закрыто\nnpm error 404\nnpm error more"],
+    [
+      "Timed out after 20s waiting for MCP handshake:\nstarting\nstill starting",
+      "Сервер не ответил как MCP-сервер за 20 с:\nstarting\nstill starting",
+    ],
+    ["the server's own words", "the server's own words"],
+  ])("translates a failed test and keeps what the server printed: %j", async (error, shown) => {
+    const { backend } = backendWith([server({ transport: "stdio", command: "npx", url: null })]);
+    backend.testServer.mockResolvedValue(probe(error));
+    render(<McpServersPage backend={backend} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Проверить подключение" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(shown);
   });
 });
