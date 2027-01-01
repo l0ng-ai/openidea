@@ -35,6 +35,13 @@ it.each(["ENUM", "enum('001','1')"])("keeps numeric-looking %s labels as text in
   );
 });
 
+it("keeps digit-only labels of a nullable ClickHouse enum as text", () => {
+  const codes = data("001", "Nullable(Enum8('001' = 1, '002' = 2))", "clickhouse");
+  expect(JSON.parse(exportData("json", codes))).toEqual([{ value: "001" }]);
+  expect(exportData("sql", codes)).toContain("VALUES ('001')");
+  expect(exportData("json", data("42", "Nullable(UInt32)", "clickhouse"))).toBe(jsonNumber("42"));
+});
+
 it("exports PostgreSQL booleans as true and false, and as the stored literals in SQL", () => {
   const flags: ExportData = {
     columns: [{ name: "ok", type: "boolean" }],
