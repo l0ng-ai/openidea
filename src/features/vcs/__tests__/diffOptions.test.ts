@@ -96,11 +96,15 @@ describe("diff options", () => {
     expect(parseDiffOptions(JSON.parse(JSON.stringify(options)))).toEqual(options);
   });
 
-  it.each([
-    [true, "wrap"],
-    [false, "no-wrap"],
-  ] as const)("migrates a saved soft-wrap override %s to %s", (softWrap, expected) => {
-    expect(parseDiffOptions({ softWrap }).softWrap).toBe(expected);
+  it.each([true, false, null, "always", "never"])(
+    "uses the follow-editor default for an unrecognized soft-wrap value %s",
+    (softWrap) => {
+      expect(parseDiffOptions({ softWrap }).softWrap).toBe("follow-editor");
+    },
+  );
+
+  it("uses the follow-editor default when the soft-wrap value is absent", () => {
+    expect(parseDiffOptions({}).softWrap).toBe("follow-editor");
   });
 
   it("highlights character differences inside a changed word, including UTF-16 offsets", () => {

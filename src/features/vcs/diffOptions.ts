@@ -117,12 +117,7 @@ export function parseDiffOptions(raw: unknown): DiffViewOptions {
     collapse: typeof o.collapse === "boolean" ? o.collapse : d.collapse,
     syncScroll: typeof o.syncScroll === "boolean" ? o.syncScroll : d.syncScroll,
     alignChanges: typeof o.alignChanges === "boolean" ? o.alignChanges : d.alignChanges,
-    softWrap:
-      typeof o.softWrap === "boolean"
-        ? o.softWrap
-          ? "wrap"
-          : "no-wrap"
-        : oneOf(o.softWrap, SOFT_WRAP_MODES, d.softWrap),
+    softWrap: oneOf(o.softWrap, SOFT_WRAP_MODES, d.softWrap),
     showWhitespaces: typeof o.showWhitespaces === "boolean" ? o.showWhitespaces : d.showWhitespaces,
     showLineNumbers: typeof o.showLineNumbers === "boolean" ? o.showLineNumbers : d.showLineNumbers,
     showIndentGuides: typeof o.showIndentGuides === "boolean" ? o.showIndentGuides : d.showIndentGuides,
