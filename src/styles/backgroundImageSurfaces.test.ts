@@ -143,3 +143,31 @@ it("gives the observability table headers the glass surface", () => {
   expect(header).toContain("background: transparent;");
   expect(header).toContain("backdrop-filter: var(--glass-filter);");
 });
+
+it("lets glass popups use the popup tint", () => {
+  const css = readCss("styles/BackgroundImage.module.css");
+  expect(css).toContain(":global(:root[data-glass]) .surface.glassPopup,");
+  const popup = ruleBody(css, ":global(:root[data-glass]) .glassPopup");
+  expect(popup).toContain("--background-image-surface: var(--glass-popup-tint);");
+  expect(popup).toContain("background-color: var(--glass-popup-tint);");
+  expect(popup).toContain("backdrop-filter: var(--glass-filter);");
+});
+
+it("paints the background image on notification balloons", () => {
+  const css = readCss("ui/Feedback.module.css");
+  const balloon = ruleBody(css, ".toastBalloon");
+  expect(balloon).toContain('composes: surface glassPopup from "../styles/BackgroundImage.module.css";');
+  expect(balloon).toContain("--background-image-surface: var(--bg-popup);");
+  expect(balloon).toContain("--workbench-background-image: var(--background-image, none);");
+  expect(ruleBody(css, ".toast")).toContain("background-color: var(--bg-popup);");
+});
+
+it("shows the background image on the start-up splash and project opening screen", () => {
+  const splash = readCss("../public/splash.css");
+  expect(splash).toContain("--splash-background-image");
+  expect(splash).toContain("--splash-image-tint");
+  expect(splash).toContain("--splash-frame-tint");
+  expect(ruleBody(readCss("workbench/Workbench.module.css"), ".opening")).toContain(
+    'composes: surface glassClear from "../styles/BackgroundImage.module.css";',
+  );
+});

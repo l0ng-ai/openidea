@@ -110,13 +110,19 @@
   /* Never grow past the window: the close button must stay reachable. */
   max-height: calc(100vh - 48px);
   padding: var(--space-2) var(--space-3);
-  background: var(--bg-popup);
+  background-color: var(--bg-popup);
   --toast-badge-ring: var(--bg-popup);
   border: 1px solid var(--border-popup);
   border-radius: var(--radius-popup-large, 10px);
   box-shadow: var(--shadow-balloon);
   color: var(--fg);
   font-size: var(--fs-ui);
+}
+/* Balloons sit over the window like popups: the background image shows through them, blurred in glass mode. */
+.toastBalloon {
+  composes: surface glassPopup from "../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-popup);
+  --workbench-background-image: var(--background-image, none);
 }
 .toastIcon {
   grid-area: 1 / 1;

@@ -44,6 +44,16 @@
   background-image: none;
 }
 
+/* Popup surface: glass popups use the popup tint and solidity, not the island's. */
+:global(:root[data-glass]) .surface.glassPopup,
+:global(:root[data-glass]) .glassPopup {
+  --background-image-surface: var(--glass-popup-tint);
+  background-color: var(--glass-popup-tint);
+  background-image: none;
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+}
+
 /* Clear pane: no tint, no image, no second blur. Consumers opt in where an ancestor already blurs. */
 :global(:root[data-glass]) .surface.glassClear,
 :global(:root[data-glass]) .glassClear {

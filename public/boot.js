@@ -247,6 +247,71 @@ try {
 } catch {
   /* storage unavailable */
 }
+// Restores the last window's background image and glass on the splash before the app's
+// settings load (appearanceRuntime.ts writes this). The image is read through the host,
+// as the app does, and kept in a splash-only variable so the app's later apply doesn't
+// flicker it away.
+try {
+  const saved = JSON.parse(localStorage.getItem("openidea.startupAppearance") ?? "null");
+  if (saved && typeof saved.path === "string" && saved.path) {
+    const root = document.documentElement;
+    const fills = { scale: ["cover", "no-repeat"], plain: ["auto", "no-repeat"], tile: ["auto", "repeat"] };
+    const anchors = [
+      "top-left",
+      "top",
+      "top-right",
+      "left",
+      "center",
+      "right",
+      "bottom-left",
+      "bottom",
+      "bottom-right",
+    ];
+    const number = (value, fallback, min, max) =>
+      typeof value === "number" && Number.isFinite(value) && value >= min && value <= max ? value : fallback;
+    const opacity = number(saved.opacity, 15, 0, 100);
+    const fill = fills[saved.fill] ?? fills.scale;
+    const anchor = anchors.includes(saved.anchor) ? saved.anchor.replace("-", " ") : "center";
+    root.style.setProperty("--splash-background-image-opacity", String(opacity / 100));
+    root.style.setProperty("--splash-background-image-size", fill[0]);
+    root.style.setProperty("--splash-background-image-repeat", fill[1]);
+    root.style.setProperty("--splash-background-image-position", anchor);
+    const glass = saved.glass;
+    if (glass && glass.enabled === true) {
+      root.dataset.glass = "";
+      root.style.setProperty("--glass-ui-solidity", String(number(glass.uiSolidity, 30, 0, 100) / 100));
+      root.style.setProperty("--glass-popup-solidity", String(number(glass.popupSolidity, 50, 0, 100) / 100));
+      root.style.setProperty("--glass-blur", `${number(glass.blur, 24, 0, 40)}px`);
+      root.style.setProperty("--glass-saturation", `${number(glass.saturation, 180, 100, 300)}%`);
+    }
+    const internals = window.__TAURI_INTERNALS__;
+    if (typeof internals?.invoke === "function") {
+      Promise.resolve()
+        .then(() => internals.invoke("fs_read_image", { path: saved.path }))
+        .then((dataUrl) => {
+          if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:")) return;
+          const comma = dataUrl.indexOf(",");
+          if (comma < 0) return;
+          const header = dataUrl.slice(5, comma);
+          const type = header.split(";")[0] || "application/octet-stream";
+          const body = dataUrl.slice(comma + 1);
+          let bytes;
+          if (header.endsWith(";base64")) {
+            const binary = atob(body);
+            bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+          } else {
+            bytes = new TextEncoder().encode(decodeURIComponent(body));
+          }
+          const url = URL.createObjectURL(new Blob([bytes], { type }));
+          root.style.setProperty("--splash-background-image", `url("${url}")`);
+        })
+        .catch(() => {});
+    }
+  }
+} catch {
+  /* storage unavailable or malformed */
+}
 // Settings windows (`settings-<parent>`) load this page too: splash.css drops the logo for them.
 if (window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label?.startsWith("settings-")) {
   document.documentElement.dataset.window = "settings";
