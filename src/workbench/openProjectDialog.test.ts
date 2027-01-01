@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as ipc from "@/platform/ipc";
+import { registerAction } from "@/platform/actions";
 import { registerHostPathChooser } from "@/platform/choosePath";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 
-const localDialog = vi.fn(async () => null);
+const localDialog = vi.fn(async (): Promise<string[] | null> => null);
 const openRemoteProject = vi.fn(async (..._args: unknown[]) => true);
 vi.mock("@/platform/dialog", () => ({ open: localDialog }));
 vi.mock("./projectWindow", async (original) => ({
@@ -56,4 +57,28 @@ it("keeps this machine's dialog in local and dev container windows", async () =>
   await openProjectDialog();
   expect(localDialog).toHaveBeenCalledTimes(2);
   expect(chooser).not.toHaveBeenCalled();
+});
+
+it("passes a batch of folders together and a single folder through the usual policy", async () => {
+  const requests: unknown[] = [];
+  const dispose = registerAction({
+    id: "file.openProjectPath",
+    title: "Open Project Path",
+    run: ({ arg }) => {
+      requests.push(arg);
+    },
+  });
+  try {
+    localDialog.mockResolvedValueOnce(["/dev/api", "/dev/web"]);
+    await openProjectDialog();
+    expect(requests).toEqual([["/dev/api", "/dev/web"]]);
+    expect(localDialog).toHaveBeenCalledWith(expect.objectContaining({ directory: true, multiple: true }));
+
+    localDialog.mockResolvedValueOnce(["/dev/one"]);
+    await openProjectDialog();
+    await openProjectDialog(); // cancelled
+    expect(requests).toEqual([["/dev/api", "/dev/web"], "/dev/one"]);
+  } finally {
+    dispose();
+  }
 });

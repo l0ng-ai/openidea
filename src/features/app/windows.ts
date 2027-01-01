@@ -162,9 +162,30 @@ export async function openPaths(
  * show its Welcome screen under the question. A WSL folder opens as a remote project, whose
  * window asks about the distribution's folder itself.
  */
+async function confirmNewWindow(path: string) {
+  if (!(await commands.wslResolve(path).catch(() => null))) await confirmProjectTrust(path, "local");
+}
+
 async function openProjectWindow(path: string, newWindow: boolean, files: readonly string[] = [], inTab = false) {
-  if (newWindow && !(await commands.wslResolve(path).catch(() => null))) await confirmProjectTrust(path, "local");
+  if (newWindow) await confirmNewWindow(path);
   return requestProjectWindow(path, newWindow, files, inTab);
+}
+
+/** Finish the trust prompts in this window before a new window can cover them. */
+async function openProjectFolders(paths: readonly string[]) {
+  const accepted: string[] = [];
+  for (const path of paths) {
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- only one trust prompt can be open
+      await confirmNewWindow(path);
+      accepted.push(path);
+    } catch (error) {
+      openFailed(path, error);
+    }
+  }
+  for (const path of accepted)
+    // oxlint-disable-next-line no-await-in-loop -- create windows in selection order
+    await requestProjectWindow(path, true).catch((error) => openFailed(path, error));
 }
 
 /** The phone has one window: a project opens in it, as a recent project does there. */
@@ -776,6 +797,7 @@ export function windowActions(): Action[] {
       hidden: true,
       run: async (c) => {
         if (typeof c.arg === "string") return openProjectWithPolicy(c.arg);
+        if (Array.isArray(c.arg) && c.arg.every((p) => typeof p === "string")) return openProjectFolders(c.arg);
         const arg = c.arg as { path?: unknown; newWindow?: unknown; onFailed?: (error: unknown) => void } | null;
         if (!arg || typeof arg.path !== "string") return;
         // A caller that reports a failure in its own words ("Cloned, but…") instead of this one's.
