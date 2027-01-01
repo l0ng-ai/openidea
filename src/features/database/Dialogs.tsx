@@ -13,6 +13,7 @@ import { tx } from "@/platform/i18n";
 
 const ObjectDialogs = lazyComponent(() => import("./ObjectDialogs").then((m) => m.ObjectDialogs));
 const ExportDialog = lazyComponent(() => import("./ExportDialog").then((m) => m.ExportDialog));
+const CsvFormatsDialog = lazyComponent(() => import("./CsvFormatsDialog").then((m) => m.CsvFormatsDialog));
 const HistoryDialog = lazyComponent(() => import("./DataDialogs").then((m) => m.HistoryDialog));
 const ImportDialog = lazyComponent(() => import("./DataDialogs").then((m) => m.ImportDialog));
 const SchemaCompareDialog = lazyComponent(() => import("./SchemaCompareDialog").then((m) => m.SchemaCompareDialog));
@@ -235,6 +236,7 @@ export function DatabaseDialogs() {
     );
   if (dialog.kind === "export")
     return <ExportDialog data={dialog.data} source={dialog.source} initialFormat={dialog.format} />;
+  if (dialog.kind === "csvFormats") return <CsvFormatsDialog />;
   if (dialog.kind === "compareSchemas") return <SchemaCompareDialog initial={dialog} />;
   if (dialog.kind === "history") return <HistoryDialog key={dialog.id} id={dialog.id} path={dialog.path} />;
   if (dialog.kind === "import")
