@@ -10932,5 +10932,11 @@
   "Clean failed": "Clean failed",
   "Build Unreal project": "Build Unreal project",
   "Select an Unreal Engine project": "Select an Unreal Engine project",
-  "Deletes the build output of the Unreal Engine project": "Deletes the build output of the Unreal Engine project"
+  "Deletes the build output of the Unreal Engine project": "Deletes the build output of the Unreal Engine project",
+  "Overwrite up-to-date files": "Overwrite up-to-date files",
+  "When off, files that have the same size and modification time on the server are skipped. Every file is sent over FTP, with the overwrite warning on, or without “Preserve files timestamps”.": "When off, files that have the same size and modification time on the server are skipped. Every file is sent over FTP, with the overwrite warning on, or without “Preserve files timestamps”.",
+  "Uploaded: {n}": "Uploaded: {n}",
+  "Skipped (unchanged): {n}": "Skipped (unchanged): {n}",
+  "Skipped for other reasons: {n}": "Skipped for other reasons: {n}",
+  "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options.": "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options."
 }
