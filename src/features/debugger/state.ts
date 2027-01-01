@@ -134,6 +134,8 @@ export interface DebugSession {
   framesError?: string | null;
   /** Why the selected frame's downloaded (Source Link) source could not be opened. */
   sourceError?: { frame: number; message: string } | null;
+  /** The file opened for a frame that has none in the stack (a Java library caller). */
+  openedSource?: { frame: StackFrame; path: string };
   selectedFrame: number | null;
   /** Breakpoint hits in this session. */
   hits: number;
@@ -1675,8 +1677,9 @@ export function selectFrame(id: DebugSessionId, frameId: number, reveal = true) 
 let sourceFetch: RequestId | null = null;
 
 /**
- * Opens a frame's source at its line. A Source Link file (`sourceUrl`) is downloaded first and
- * opens read-only like library sources, as does C# decompiled by ILSpy; a newer frame cancels a download still running. A frame
+ * Opens a frame's source at its line. A Source Link file or a Java library caller's source (`sourceUrl`) is fetched first and
+ * opens read-only like library sources, as does C# decompiled by ILSpy; a newer frame cancels a fetch still running, and
+ * its answer counts only while the session is still paused on that frame. A frame
  * without source (`missingSource`) opens nothing: Frames says why.
  */
 async function openFrameSource(
@@ -1688,31 +1691,42 @@ async function openFrameSource(
   if (sourceFetch != null) void commands.cancelRequest(sourceFetch).catch(() => {});
   sourceFetch = null;
   if (useDebug.getState().sessions[id]?.sourceError) patch(id, { sourceError: null });
-  if (!frame.path || frame.missingSource) return;
+  if ((!frame.path && !frame.sourceUrl) || frame.missingSource) return;
   const selection = { line: frame.line, col: frame.column };
-  if (frame.decompiled || frame.adapterSource) {
+  if (frame.path && (frame.decompiled || frame.adapterSource)) {
     await openCodeLocation(frame.path, selection, { focus, scroll });
     return;
   }
   if (!frame.sourceUrl) {
-    await maybeEditorService()?.openFile(frame.path, { selection, scroll, focus });
+    await maybeEditorService()?.openFile(frame.path!, { selection, scroll, focus });
     return;
   }
   const request = nextRequestId();
   sourceFetch = request;
+  const frames = useDebug.getState().sessions[id]?.frames;
+  const current = () => {
+    const { active, sessions } = useDebug.getState();
+    const s = sessions[id];
+    const paused = active === id && s?.status === "paused" && s.frames === frames;
+    return paused && s.selectedFrame === frame.id && sourceFetch === request;
+  };
   let path: string;
   try {
     path = await call(commands.debugFetchSource(request, frame.sourceUrl));
   } catch (e) {
-    if (sourceFetch !== request) return;
+    if (!current()) return;
     sourceFetch = null;
     if (!isCancelled(e))
       patch(id, { sourceError: { frame: frame.id, message: e instanceof Error ? e.message : String(e) } });
     return;
   }
-  // Another frame was opened meanwhile.
-  if (sourceFetch !== request) return;
+  if (!current()) return;
   sourceFetch = null;
+  if (!frame.path) {
+    patch(id, { openedSource: { frame, path } });
+    updateExecutionPoint();
+    void loadLocals(id, frame.id);
+  }
   await openCodeLocation(path, selection, { focus, scroll });
 }
 
@@ -1897,15 +1911,16 @@ export async function revealFrame(frame: StackFrame, focus: boolean, scroll: "ce
 export function updateExecutionPoint() {
   const s = activeSession();
   const frame = s && s.status === "paused" ? s.frames.find((f) => f.id === s.selectedFrame) : undefined;
-  if (!s || !frame || !frame.path) {
+  const path = frame?.path ?? (frame && s?.openedSource?.frame === frame ? s.openedSource.path : null);
+  if (!s || !frame || !path) {
     if (useExecutionPoint.getState().path !== null || useExecutionPoint.getState().sessionId !== null)
       useExecutionPoint.setState({ sessionId: null, path: null, values: {}, variables: {} });
     return;
   }
   const top = stopFrame(s)?.id === frame.id;
   const cur = useExecutionPoint.getState();
-  if (cur.sessionId === s.id && cur.path === frame.path && cur.line === frame.line && cur.top === top) return;
-  useExecutionPoint.setState({ sessionId: s.id, path: frame.path, line: frame.line, top, values: {}, variables: {} });
+  if (cur.sessionId === s.id && cur.path === path && cur.line === frame.line && cur.top === top) return;
+  useExecutionPoint.setState({ sessionId: s.id, path, line: frame.line, top, values: {}, variables: {} });
 }
 
 /** Invalidate suspended data before sending a command that resumes execution. */

@@ -98,6 +98,11 @@ describe("suggestedFilename", () => {
     expect(dispositionFilename([["content-disposition", 'attachment; filename=".."']])).toBeNull();
   });
 
+  it("decodes the declared Latin-1 bytes in an extended filename", () => {
+    const header = "attachment; filename=cafe.pdf; filename*=ISO-8859-1'fr'caf%E9%20du%20jour.pdf";
+    expect(dispositionFilename([["Content-Disposition", header]])).toBe("café du jour.pdf");
+  });
+
   it("falls back to URL filename and then Content-Type extension", () => {
     expect(suggestedFilename("https://example.test/files/archive.tar.gz?token=1", [], "application/octet-stream")).toBe(
       "archive.tar.gz",

@@ -7482,6 +7482,7 @@ fn import_cursor_recording(mgr: &AgentManager, session: &str) -> String {
         created_ms: None,
         in_use: false,
         forkable: false,
+        parent_session_id: None,
         worktree: None,
     });
     mgr.import_session("cursor", session).unwrap().id
