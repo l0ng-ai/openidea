@@ -308,14 +308,16 @@ export async function doubleShift(page: Page) {
   }
 }
 
+/** The shown file editor. An agent composer CodeMirror may sit before it in the DOM. */
+const EDITOR = "[data-editor-host] .cm-editor";
+
 /** Opens a top-level sample file from the Project tree and waits for the editor. */
 export async function openFromTree(page: Page, name: string) {
   await page.getByRole("treeitem", { name, exact: true }).dblclick();
-  await expect(page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { name })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
-  const editor = page.locator(".cm-editor").first();
+  const tab = page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { name });
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  // Re-resolved on every use, so it follows the pane as another file takes the focus.
+  const editor = page.locator(EDITOR).first();
   await expect(editor.locator(".cm-content")).not.toBeEmpty();
   return editor;
 }

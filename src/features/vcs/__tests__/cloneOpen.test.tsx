@@ -105,7 +105,8 @@ describe("opening what was cloned", () => {
     openFromNotification();
     await settle();
     expect(ask).toHaveBeenCalledOnce();
-    expect(windowOpenProject).toHaveBeenCalledWith(DEST, newWindow, [], false);
+    // A clone carries no task, so the task-bound launch fields stay null.
+    expect(windowOpenProject).toHaveBeenCalledWith(DEST, newWindow, [], false, null, null);
     expect(opened()).toBe(root);
   });
 
@@ -130,7 +131,7 @@ describe("opening what was cloned", () => {
     openFromNotification();
     await settle();
     expect(ask).not.toHaveBeenCalled();
-    expect(windowOpenProject).toHaveBeenCalledWith(DEST, newWindow, [], inTab);
+    expect(windowOpenProject).toHaveBeenCalledWith(DEST, newWindow, [], inTab, null, null);
     expect(opened()).toBe(root);
   });
 
