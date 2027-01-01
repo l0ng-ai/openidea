@@ -9983,6 +9983,83 @@ async fn an_idle_agent_waits_for_its_background_tasks_before_it_stops() {
     mgr.shutdown();
 }
 
+/// A shared OpenCode session can continue in another client (OpenCode remote) without the IDE
+/// seeing its updates. Opening the task refreshes the saved conversation from that session.
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_an_opencode_task_syncs_remote_progress() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask { prompt: text("silent"), provider: "opencode".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    mgr.shutdown();
+
+    *agent.recording.lock() = Some(vec![
+        json!({"sessionUpdate": "agent_thought_chunk", "messageId": "m1",
+            "content": {"type": "text", "text": "Remote thought"}}),
+        json!({"sessionUpdate": "tool_call", "toolCallId": "remote-tool", "title": "Run ls",
+            "kind": "execute", "status": "completed"}),
+        json!({"sessionUpdate": "agent_message_chunk", "messageId": "m2",
+            "content": {"type": "text", "text": "Remote answer"}}),
+    ]);
+    let restored = manager(tmp.path(), agent.clone());
+    let entries = restored.entries(&task.id, None).unwrap();
+    assert_eq!(entries.len(), 1, "the saved prompt shows before the refresh completes");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let entries = restored.entries(&task.id, None).unwrap();
+            if entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "Remote answer")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let entries = restored.entries(&task.id, None).unwrap();
+    assert_eq!(entries.len(), 4);
+    assert!(matches!(&entries[0], AgentEntry::User { text, .. } if text == "silent"));
+    assert!(matches!(&entries[1], AgentEntry::Thought { text, .. } if text == "Remote thought"));
+    assert!(matches!(&entries[2], AgentEntry::Tool { id, status: AgentToolStatus::Completed, .. }
+        if id == "remote-tool"));
+    assert!(matches!(&entries[3], AgentEntry::Agent { text, .. } if text == "Remote answer"));
+    restored.shutdown();
+}
+
+/// A manual refresh of an OpenCode task works after local turns, and keeps a conflicting replay
+/// from replacing the conversation.
+#[tokio::test(flavor = "multi_thread")]
+async fn refreshing_an_opencode_task_merges_or_keeps_its_conversation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask { prompt: text("silent"), provider: "opencode".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    mgr.task(&task.id).unwrap().kill();
+    *agent.recording.lock() = Some(vec![
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Remote answer"}}),
+    ]);
+    mgr.refresh_session(&task.id).await.unwrap();
+    let entries = mgr.entries(&task.id, None).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(matches!(&entries[0], AgentEntry::User { text, .. } if text == "silent"));
+    assert!(matches!(&entries[1], AgentEntry::Agent { text, .. } if text == "Remote answer"));
+
+    mgr.task(&task.id).unwrap().kill();
+    *agent.recording.lock() = Some(vec![
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Different branch"}}),
+    ]);
+    assert!(mgr.refresh_session(&task.id).await.is_err());
+    assert_eq!(mgr.entries(&task.id, None).unwrap(), entries);
+    mgr.shutdown();
+}
+
 /// An OpenCode task whose turn is over.
 async fn opencode_task(dir: &Path, agent: FakeAgent) -> (Arc<FakeAgent>, AgentManager, String) {
     let agent = Arc::new(agent);

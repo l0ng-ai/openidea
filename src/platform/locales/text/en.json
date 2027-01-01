@@ -5789,7 +5789,7 @@
   "Reformat with dprint": "Reformat with dprint",
   "Reformat {length} files?": "Reformat {length} files?",
   "Reformatted {formatted} of {length} files": "Reformatted {formatted} of {length} files",
-  "Refresh Imported Session": "Refresh Imported Session",
+  "Refresh Session": "Refresh Session",
   "Couldn't refresh the session": "Couldn't refresh the session",
   "Refresh": "Refresh",
   "Reload": "Reload",

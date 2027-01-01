@@ -5664,7 +5664,7 @@
   "Reformat Commit Message": "Форматировать сообщение коммита",
   "Reformat block on typing '}'": "Форматировать блок при вводе «}»",
   "Reformat with": "Чем форматировать",
-  "Refresh Imported Session": "Обновить импортированную сессию",
+  "Refresh Session": "Обновить сессию",
   "Couldn't refresh the session": "Не удалось обновить сессию",
   "Refresh Comparison": "Обновить сравнение",
   "Refresh Devices": "Обновить список устройств",
