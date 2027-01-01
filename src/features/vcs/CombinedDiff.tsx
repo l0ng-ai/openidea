@@ -47,7 +47,13 @@ import {
 import { lockScrollbarCursor } from "@/ui/dragCursor";
 import { scrollNow } from "@/ui/Scrollbar";
 import { editorService, usePaneShown, type EditorInput } from "@/workbench/contributions";
-import { combinedDiffDocumentOwner, setAllInOneDiff, type CombinedDiffData } from "./allInOneDiff";
+import {
+  clearCombinedDiffFile,
+  combinedDiffDocumentOwner,
+  setAllInOneDiff,
+  setCombinedDiffFile,
+  type CombinedDiffData,
+} from "./allInOneDiff";
 import type { DiffKind } from "./cm";
 import {
   ResolvedDiffEditor,
@@ -649,6 +655,19 @@ const Block = memo(function Block({
 export function CombinedDiffTab({ input }: { input: EditorInput }) {
   const data = input.data as CombinedDiffData;
   const close = useCallback(() => void editorService().closeInput?.(input.key), [input.key]);
+  // Publishes the active file, for the tree the diffs were opened from.
+  const activeFile = useRef<string | null>(null);
+  const onActiveFile = useCallback(
+    (diff: string) => {
+      activeFile.current = diff;
+      setCombinedDiffFile(input.key, diff, activeFile);
+    },
+    [input.key],
+  );
+  useEffect(() => {
+    if (activeFile.current) setCombinedDiffFile(input.key, activeFile.current, activeFile);
+    return () => clearCombinedDiffFile(input.key, activeFile);
+  }, [input.key]);
   // A partially staged file is listed twice (staged and unstaged), so blocks go by diff, not path.
   const entries = useMemo(() => data.items.map((item) => ({ key: diffInput(item).key, data: item })), [data.items]);
   // The diff opened (`revealKey`) picks the staged or the unstaged block of a partially staged file.
@@ -665,6 +684,7 @@ export function CombinedDiffTab({ input }: { input: EditorInput }) {
     <CombinedDiffView
       items={entries}
       tabKey={input.key}
+      onActiveFile={onActiveFile}
       reveal={reveal}
       handle={view}
       onClose={close}
@@ -695,6 +715,7 @@ export function CombinedDiffTab({ input }: { input: EditorInput }) {
 export function CombinedDiffView({
   items: entries,
   tabKey,
+  onActiveFile,
   reveal,
   handle,
   empty = NO_CHANGES,
@@ -709,6 +730,8 @@ export function CombinedDiffView({
 }: {
   items: readonly CombinedDiffItem[];
   tabKey: string;
+  /** Called with the key of the item opened, navigated to or focused, not of one scrolled to. Stable. */
+  onActiveFile?: (key: string) => void;
   /** Key of the item to scroll to when the view opens. */
   reveal?: string;
   handle?: Ref<CombinedDiffHandle>;
@@ -843,6 +866,14 @@ export function CombinedDiffView({
     return inView && anchorKeyRef.current !== null && item.index < keysRef.current.indexOf(anchorKeyRef.current);
   };
 
+  const activate = useCallback(
+    (key: string) => {
+      activeKeyRef.current = key;
+      onActiveFile?.(key);
+    },
+    [onActiveFile],
+  );
+
   /** Index of the block at the top of the view. */
   const current = useCallback(
     () => virtualizer.getVirtualItemForOffset(scrollRef.current?.scrollTop ?? 0)?.index ?? keysRef.current.length - 1,
@@ -868,7 +899,7 @@ export function CombinedDiffView({
       const next = activeIndex() + dir;
       if (next < 0 || next >= list.length) return;
       pendingJumpRef.current = null;
-      activeKeyRef.current = list[next]!;
+      activate(list[next]!);
       hasEnteredActiveRef.current = false;
       userScrolledRef.current = false;
       // Release focus from the previous file's editor so `rangeExtractor` unpins it and F7 starts at `next`.
@@ -876,7 +907,7 @@ export function CombinedDiffView({
       anchorKeyRef.current = list[next]!;
       virtualizer.scrollToIndex(next, { align: "start" });
     },
-    [activeIndex, virtualizer],
+    [activate, activeIndex, virtualizer],
   );
 
   const jumpToBlock = useCallback(
@@ -892,7 +923,7 @@ export function CombinedDiffView({
       const expand = opts?.expand ?? true;
       anchorKeyRef.current = key;
       userScrolledRef.current = false;
-      activeKeyRef.current = key;
+      activate(key);
 
       if (expand && collapsedRef.current.has(key)) {
         pendingJumpRef.current = { key, target, focus, advanceOnEmpty: opts?.advanceOnEmpty };
@@ -935,7 +966,7 @@ export function CombinedDiffView({
       pendingJumpRef.current = { key, target, focus, advanceOnEmpty: opts?.advanceOnEmpty };
       virtualizer.scrollToIndex(at, { align: "start" });
     },
-    [virtualizer],
+    [activate, virtualizer],
   );
 
   const flushPendingJump = useCallback(
@@ -1021,7 +1052,7 @@ export function CombinedDiffView({
       const startHandle = blockHandles.current.get(startKey);
       if (!collapsedRef.current.has(startKey) && startHandle?.isReady()) {
         if (startHandle.step(dir, { fromViewport })) {
-          activeKeyRef.current = startKey;
+          activate(startKey);
           hasEnteredActiveRef.current = true;
           userScrolledRef.current = false;
           pendingJumpRef.current = null;
@@ -1037,7 +1068,7 @@ export function CombinedDiffView({
         jumpToBlock(list[nextIdx]!, dir === 1 ? "first" : "last", { focus: true, advanceOnEmpty: dir });
       }
     },
-    [current, jumpToBlock],
+    [activate, current, jumpToBlock],
   );
 
   const revealBlock = useCallback(
@@ -1093,11 +1124,11 @@ export function CombinedDiffView({
   const onBlockFocus = useCallback(
     (key: string) => {
       if (anchorKeyRef.current !== key) releaseJump();
-      activeKeyRef.current = key;
+      activate(key);
       hasEnteredActiveRef.current = true;
       userScrolledRef.current = false;
     },
-    [releaseJump],
+    [activate, releaseJump],
   );
 
   const onUserScroll = useCallback(() => {
@@ -1114,7 +1145,7 @@ export function CombinedDiffView({
       jumpToBlock(targetKey, "first", { focus: false });
     } else {
       pendingJumpRef.current = { key: targetKey, target: "first", focus: false };
-      activeKeyRef.current = targetKey;
+      activate(targetKey);
       flushPendingJump(targetKey);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
