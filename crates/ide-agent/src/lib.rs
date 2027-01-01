@@ -2022,6 +2022,8 @@ struct Live {
     /// `session/load`: the process can be stopped between turns and the session reloaded.
     resumable: bool,
     init: acp::Negotiated,
+    /// What the remote MCP servers it was given are asked with.
+    mcp_access: mcp::Access,
     mcp_nonce: Option<Arc<McpSessionNonceGuard>>,
     _swarm_session: Option<Arc<swarm_mcp::SwarmSession>>,
 }
@@ -11433,6 +11435,7 @@ impl Task {
         let _clear_checkpoint_cancel = ClearCheckpointCancel(self);
 
         let ensure = async {
+            self.renew_mcp_access().await;
             let result = self.ensure_session(epoch).await;
             if result.is_err() || self.shared.shut_down_since(epoch) || self.cancel_pending.load(Ordering::Acquire) {
                 checkpoint_cancel.cancel();
@@ -11938,6 +11941,28 @@ impl Task {
         match end {
             RecordedLoad::Failed(e, _) if self.lacks_recorded_history() => Err(e),
             _ => Ok(()),
+        }
+    }
+
+    /// Agents take the headers of MCP servers only when a session opens: one whose access tokens
+    /// were renewed since is stopped, so that it is loaded again with the new ones.
+    async fn renew_mcp_access(&self) {
+        let renewable = || {
+            let live = self.live.lock().clone()?;
+            (live.resumable && !live.mcp_access.is_empty() && !live.peer.is_closed()).then_some(live)
+        };
+        let works = || !self.state.lock().background_tasks.is_empty() || !self.permissions.lock().is_empty();
+        if renewable().is_none() || works() {
+            return;
+        }
+        self.shared.prepare_mcp_servers().await;
+        let Some(live) = renewable() else { return };
+        let Some(spec) = self.shared.spec(&live.provider) else { return };
+        let overrides = self.state.lock().task.session_mcp_overrides();
+        let configured = self.shared.effective_mcp_servers();
+        let servers = mcp::acp_mcp_servers(&configured, spec.base_id(), &live.init, &overrides);
+        if mcp::access_renewed(&live.mcp_access, &servers) && !works() {
+            self.recycle_resumable_session();
         }
     }
 
@@ -12839,6 +12864,7 @@ impl Task {
             embedded,
             resumable: can_load,
             init,
+            mcp_access: mcp::access(&mcp_servers.servers),
             mcp_nonce,
             _swarm_session: swarm_session,
         })
