@@ -181,11 +181,6 @@
   align-items: flex-start;
   gap: var(--space-1);
 }
-.outputBlock + .outputBlock {
-  margin-top: var(--space-1);
-  padding-top: var(--space-1);
-  border-top: 1px solid var(--border);
-}
 .outputContent {
   flex: 1;
   min-width: 0;
