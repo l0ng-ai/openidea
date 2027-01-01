@@ -11113,12 +11113,18 @@ async fn an_opencode_goal_keeps_working_after_its_slash_command_returns() {
     })
     .await
     .unwrap();
-    assert!(
-        mgr.entries(&task.id, None)
-            .unwrap()
-            .iter()
-            .any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "Great."))
-    );
+    // The answer can arrive a moment after the turn counts as running.
+    let answered = || {
+        let entries = mgr.entries(&task.id, None).unwrap();
+        entries.iter().any(|e| matches!(e, AgentEntry::Agent { text, .. } if text == "Great."))
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !answered() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the agent answers");
 
     agent.update(
         "s1",
