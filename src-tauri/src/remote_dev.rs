@@ -3261,6 +3261,7 @@ const INTERACTIVE_READ_COMMANDS: &[&str] = &[
     "lsp_completion",
     "lsp_document_highlights",
     "lsp_goto",
+    "lsp_goto_definition",
     "lsp_goto_implementation",
     "lsp_gotos",
     "lsp_hover",
