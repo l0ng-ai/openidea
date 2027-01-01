@@ -118,6 +118,16 @@ it("shows the glass frame on the welcome page", () => {
   );
 });
 
+it("keeps selected tabs translucent over the glass image", () => {
+  const tabs = readCss("ui/Tabs.module.css");
+  expect(tabs).toContain("--tab-selected-bg: color-mix(in srgb, var(--bg-tab-selected) 62%, transparent);");
+  expect(tabs).toContain("--tab-selected-bg: color-mix(in srgb, var(--bg-tab-selected-inactive) 55%, transparent);");
+  const groupTabs = readCss("workbench/WindowGroupTabs.module.css");
+  expect(groupTabs).toContain(":global(:root[data-glass]) .selected,");
+  expect(groupTabs).toContain("background: var(--glass-ui-tint);");
+  expect(groupTabs).toContain("backdrop-filter: var(--glass-filter);");
+});
+
 it("gives the settings window body a glass surface over its frame", () => {
   const css = readCss("features/settings/dialog/SettingsDialog.module.css");
   expect(ruleBody(css, ":global(:root[data-glass]) .window")).toContain("background: var(--glass-frame-tint);");
