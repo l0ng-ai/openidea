@@ -10903,6 +10903,7 @@
   "Run Now": "立即运行",
   "Run Once At": "单次运行时间",
   "Run PHPUnit tests": "运行 PHPUnit 测试",
+  "Build Plugin Configuration": "构建插件配置",
   "Run Plugin Configuration": "运行插件配置",
   "Run Plugin Maven Goal": "运行插件 Maven 目标",
   "Run Prettier on save for enabled languages when it is the selected formatting provider.": "对已启用的语言，在选择 Prettier 作为格式化工具时于保存时运行。",
