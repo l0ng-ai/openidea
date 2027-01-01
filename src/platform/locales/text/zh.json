@@ -1,4 +1,5 @@
 {
+  "8000": "8000",
   "Bell volume": "响铃音量",
   "Preview bell": "试听响铃",
   "Output filters": "输出过滤器",
@@ -17315,7 +17316,6 @@
   "html": "html",
   "Show return values": "显示返回值",
   "Show the returned value as a (return) variable in the caller's locals after stepping over or out of a call.": "单步越过或跳出函数调用后，在调用方的局部变量中以 (return) 变量显示返回值。",
-  "8000": "8000",
   "127.0.0.1": "127.0.0.1",
   "Run a Django application with manage.py runserver": "使用 manage.py runserver 运行 Django 应用",
   "Django server": "Django 服务器",
@@ -17541,5 +17541,9 @@
   "Lets web pages and other apps on this computer open files and links in OpenIDEA. It asks for confirmation first.": "允许网页和本机上的其他应用在 OpenIDEA 中打开文件和链接，打开前会先询问你。",
   "an external web page": "外部网页",
   "an app on this computer": "本机上的应用",
-  "Show subagents": "显示子智能体"
+  "Show subagents": "显示子智能体",
+  "Read only": "只读",
+  "Select Repository": "选择仓库",
+  "Follow External Repository": "关注外部仓库",
+  "Unfollow External Repository": "取消关注外部仓库"
 }
