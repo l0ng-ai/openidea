@@ -17633,5 +17633,19 @@
   "Also delete the agents' own session records, permanently": "同时永久删除这些智能体自己的会话记录",
   "Also move the agents' own session records to the Trash": "同时将这些智能体自己的会话记录移到回收站",
   "Also delete the agent's own session record, permanently": "同时永久删除该智能体自己的会话记录",
-  "Also move the agent's own session record to the Trash": "同时将该智能体自己的会话记录移到回收站"
+  "Also move the agent's own session record to the Trash": "同时将该智能体自己的会话记录移到回收站",
+  "This also rebuilds the Unreal Engine, because the project shares its build with the engine. {count} files and folders of the engine will be deleted first.": "此操作还会重新构建虚幻引擎，因为该项目与引擎共用构建输出。会先删除引擎的 {count} 个文件和文件夹。",
+  "This also deletes the build of the Unreal Engine, because the project shares its build with the engine. {count} files and folders will be deleted.": "此操作还会删除虚幻引擎的构建输出，因为该项目与引擎共用构建输出。将删除 {count} 个文件和文件夹。",
+  "This also rebuilds {count} files of the Unreal Engine, because the project shares its build with the engine.": "此操作还会重新构建虚幻引擎的 {count} 个文件，因为该项目与引擎共用构建输出。",
+  "The Unreal Editor won't start until the engine is built again.": "在重新构建引擎之前，虚幻编辑器无法启动。",
+  "Rebuild the Engine Too?": "同时重新构建引擎？",
+  "Building the engine again can take a long time.": "重新构建引擎可能需要很长时间。",
+  "Delete Engine Files?": "删除引擎文件？",
+  "Rebuild Engine Files?": "重新构建引擎文件？",
+  "Delete and Rebuild": "删除并重新构建",
+  "Clean completed": "清理完成",
+  "Clean failed": "清理失败",
+  "Build Unreal project": "构建 Unreal 项目",
+  "Select an Unreal Engine project": "选择 Unreal Engine 项目",
+  "Deletes the build output of the Unreal Engine project": "删除 Unreal Engine 项目的构建输出"
 }
