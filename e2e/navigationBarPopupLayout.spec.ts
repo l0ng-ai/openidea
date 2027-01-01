@@ -40,7 +40,7 @@ test("the floating navigation list stays beside the visible segment and scrolls 
     { directory, filename, long, last },
   );
   const bar = page.getByRole("toolbar", { name: "Navigation bar" });
-  await expect(bar).toBeVisible();
+  await expect(bar).toBeFocused();
   await page.keyboard.press("ArrowLeft");
   const segment = bar.getByRole("button", { name: folder, exact: true });
   await expect(segment).toHaveAttribute("aria-current", "location");
@@ -128,6 +128,7 @@ test("the floating navigation list speed-searches children and clears a miss bef
     { directory },
   );
   const bar = page.getByRole("toolbar", { name: "Navigation bar" });
+  await expect(bar).toBeFocused();
   await page.keyboard.press("ArrowLeft");
   await expect(bar.getByRole("button", { name: "src", exact: true })).toHaveAttribute("aria-current", "location");
   await page.keyboard.press("ArrowDown");
@@ -266,6 +267,7 @@ test("the navigation list keeps the row chosen with the keyboard under a resting
     const actions = "/src/platform/actions.ts";
     await (await import(/* @vite-ignore */ actions)).executeAction("navigate.navigationBar");
   }, directory);
+  await expect(page.getByRole("toolbar", { name: "Navigation bar" })).toBeFocused();
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("ArrowDown");
   const list = page.getByRole("listbox", { name: "Children" });
