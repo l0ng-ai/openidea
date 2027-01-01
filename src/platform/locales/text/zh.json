@@ -185,6 +185,7 @@
   "Highlighting Differences": "高亮差异",
   "Ignore Differences": "忽略差异",
   "Duplicate Row": "复制行",
+  "The clipboard has no text or image.": "剪贴板中没有文本或图片。",
   "The class already defines __construct": "该类已定义 __construct",
   "No properties to generate getters and setters for": "没有可生成 getter 和 setter 的属性",
   "No properties to generate getters for": "没有可生成 getter 的属性",
