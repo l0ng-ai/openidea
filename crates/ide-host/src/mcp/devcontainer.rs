@@ -542,7 +542,7 @@ async fn start(call: Call) -> IdeResult<Output> {
                 target.folder(),
                 &config_for_up,
                 || {
-                    ops::devcontainer::with_storage(&data_dir, target.folder(), &config_for_up, |mounts| {
+                    crate::ops::devcontainer::with_storage(&data_dir, target.folder(), &config_for_up, |mounts| {
                         ide_remote::devcontainer::up(
                             cli,
                             &docker,
