@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileStatus } from "@/bindings";
 import type { MenuItem } from "@/ui";
-import type { ChangeNode } from "../changes";
+import { buildChangeTree, type ChangeNode } from "../changes";
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -64,6 +64,40 @@ describe("Add to .gitignore in the changes view", () => {
         { action: "vcs.ignoreShared", arg: ["/p/new.txt"] },
         { action: "vcs.ignoreLocal", arg: ["/p/new.txt"] },
       ],
+    });
+  });
+
+  it.each([true, false])("ignores only files when selecting a parent repository group (separate: %s)", (separate) => {
+    const status = [
+      ...file("note/old.ts").files,
+      ...file("note/new.txt", "untracked").files,
+      ...file("datagrid/out/debug.log", "untracked").files,
+    ];
+    const tree = buildChangeTree(status, "/p/note", true, undefined, ["/p"], false, {}, true, separate);
+    const group = tree.find((node) => node.group === (separate ? "unversioned" : "changes"))!;
+    const menu = nodeMenu([group], ["/p"]);
+    const paths = ["/p/datagrid/out/debug.log", "/p/note/new.txt"];
+    expect(item(menu, "Add to .gitignore")).toMatchObject({
+      submenu: [
+        { action: "vcs.ignoreShared", arg: paths },
+        { action: "vcs.ignoreLocal", arg: paths },
+      ],
+    });
+
+    const folder = group.children!.find((node) => node.path === "/p/datagrid")!;
+    expect(item(nodeMenu([folder], ["/p"]), "Add to .gitignore")).toMatchObject({
+      submenu: [{ arg: ["/p/datagrid"] }, { arg: ["/p/datagrid"] }],
+    });
+  });
+
+  it("requires an explicit selection for folders reported as single untracked entries", () => {
+    const status = [...file("note/out/", "untracked").files, ...file("tmp/", "untracked").files];
+    const [group] = buildChangeTree(status, "/p/note", true, undefined, ["/p"]);
+    expect(item(nodeMenu([group!], ["/p"]), "Add to .gitignore")).toBeUndefined();
+
+    const folder = group!.children!.find((node) => node.label === "tmp")!;
+    expect(item(nodeMenu([folder], ["/p"]), "Add to .gitignore")).toMatchObject({
+      submenu: [{ arg: ["/p/tmp"] }, { arg: ["/p/tmp"] }],
     });
   });
 

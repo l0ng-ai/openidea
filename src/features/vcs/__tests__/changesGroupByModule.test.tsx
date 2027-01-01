@@ -32,6 +32,8 @@ import { useProjectRoots } from "@/platform/projectRoots";
 import { useContextMenuStore, type MenuItem } from "@/ui/Menu";
 import { ChangesTree } from "../CommitView";
 import { resolveChangeModules } from "../changeModules";
+import { planCommit } from "../changes";
+import { commitDialogRollbackSelection } from "../commitDialogSelection";
 import { setGroupByModule, useCommit } from "../commitStore";
 import { useVcs } from "../store";
 
@@ -232,6 +234,32 @@ describe("Group By › Module in ChangesTree", () => {
     const mdmModuleRow = mdmModuleLabel.closest('[role="treeitem"]') as HTMLElement;
     expect(mdmModuleRow.querySelector('[data-testid="icon-module"]')).not.toBeNull();
     expect(mdmModuleRow.textContent).toContain("basemdm");
+  });
+
+  it.each(["commit", "dialog"] as const)("keeps the same folder selected across module grouping in %s", (mode) => {
+    const repo = "D:/work/repo";
+    const root = `${repo}/note`;
+    const sibling = change(`${repo}/lib/b.ts`);
+    const inside = change(`${root}/lib/a.ts`);
+    const status = [sibling, inside];
+    useProject.setState({ project: { root, name: "note", workspace: { projects: [`${root}/other`] } } as never });
+    useVcs.setState({ root, repo, roots: [repo], status });
+    useCommit.setState({ groupByDir: true, groupByRepo: false });
+    render(<ChangesTree mode={mode} />);
+    const tree = screen.getByRole("tree", { name: "Changes" });
+    const folder = screen.getAllByText("lib")[0]!.closest('[role="treeitem"]')!;
+    fireEvent.mouseDown(folder, { button: 0 });
+    expect(useCommit.getState().selection).toEqual([sibling.path]);
+
+    runItem("Module");
+    act(() => tree.focus());
+    if (mode === "dialog") expect(commitDialogRollbackSelection()?.paths).toEqual([sibling.path]);
+    fireEvent.keyDown(tree, { key: " " });
+    expect(planCommit(status, useCommit.getState().checks).stage).toEqual([inside.path]);
+
+    runItem("Module");
+    fireEvent.keyDown(tree, { key: " " });
+    expect(planCommit(status, useCommit.getState().checks).stage).toEqual([sibling.path, inside.path]);
   });
 
   it("persists groupByModule across store reloads", async () => {

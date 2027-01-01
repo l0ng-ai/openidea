@@ -58,6 +58,8 @@ export interface ChangeNode {
   path?: string;
   /** Folder summary for a project nested in a repository. Actions still target only the grouped files. */
   repoFolder?: boolean;
+  /** 父仓库视图补出的顶层目录，只有直接选中时才能按目录忽略。 */
+  repoTopLevel?: boolean;
   /** Repository root of a repository grouping node. */
   repository?: string;
   /** Module root path of a module grouping node. */
@@ -194,7 +196,7 @@ interface Trie {
 
 function dirNodes(
   trie: Trie,
-  prefix: string,
+  keyRoot: string,
   root: string,
   group: GroupId,
   scope: string = group,
@@ -206,23 +208,23 @@ function dirNodes(
     // Compact chains of directories that only contain one directory ("src/main/kotlin").
     let label = name;
     let node = sub;
-    let rel = prefix ? `${prefix}/${name}` : name;
     while (!keepLevel && node.files.length === 0 && node.dirs.size === 1) {
       const [n, s] = [...node.dirs.entries()][0]!;
       label += `/${n}`;
-      rel += `/${n}`;
       node = s;
     }
-    const children = dirNodes(node, rel, root, group, scope);
+    const children = dirNodes(node, keyRoot, root, group, scope);
     const files = collect(node);
     out.push({
-      key: `${scope}:dir:${rel}`,
+      // 切换分组时保持目录标识稳定，项目外的同名目录使用绝对路径。
+      key: `${scope}:dir:${relTo(keyRoot, node.path!)}`,
       type: "dir",
       label,
       group,
       children,
       files,
       path: node.path!,
+      ...(keepLevel ? { repoTopLevel: true } : {}),
     });
   }
   const files = [...trie.files].sort((a, b) => baseName(a.path).localeCompare(baseName(b.path)));
@@ -248,19 +250,20 @@ function childNodes(
   group: GroupId,
   groupByDir: boolean,
   scope: string,
-  keepTopLevel = false,
+  parentRepo?: string,
 ) {
   if (groupByDir) {
+    const treeRoot = parentRepo ?? root;
     const trie: Trie = { dirs: new Map(), files: [] };
     for (const f of files) {
       const path = stripSlash(f.path);
-      const rel = relTo(root, path);
+      const rel = relTo(treeRoot, path);
       const parts = rel.split("/");
       parts.pop();
       // Outside the root (a repository elsewhere, not grouped by repository): from its absolute path.
       if (rel === path && parts[0] === "" && parts.length > 1) parts.splice(0, 2, `/${parts[1]}`);
       let t = trie;
-      let at = rel === path ? "" : `${root}/`;
+      let at = rel === path ? "" : `${treeRoot}/`;
       for (const p of parts) {
         at += t === trie ? p : `/${p}`;
         let next = t.dirs.get(p);
@@ -269,7 +272,7 @@ function childNodes(
       }
       t.files.push(f);
     }
-    return dirNodes(trie, "", root, group, scope, keepTopLevel);
+    return dirNodes(trie, root, treeRoot, group, scope, !!parentRepo);
   }
   return [...files]
     .sort((a, b) => baseName(a.path).localeCompare(baseName(b.path)) || a.path.localeCompare(b.path))
@@ -427,7 +430,7 @@ export function buildChangeTree(
   // Keep top-level folders distinct and compact single-child paths below them.
   const treeNodes = (files: FileStatus[], group: GroupId, scope: string = group) =>
     parentRepo
-      ? childNodes(files, parentRepo, group, true, scope, true)
+      ? childNodes(files, root, group, true, scope, parentRepo)
       : repoNodes(files, root, group, groupByDir, scope, repoRoots, heads, moduleList);
   const byGroup = new Map<GroupId, FileStatus[]>();
   for (const fs of status) {
@@ -794,12 +797,13 @@ export function toggledCheck(current: CheckState): CheckState {
 export function ignoreTargets(nodes: readonly ChangeNode[], repos: readonly string[]): string[] {
   const roots = new Set(repos.map(stripSlash));
   const out = new Set<string>();
-  const add = (n: ChangeNode) => {
+  const add = (n: ChangeNode, selected: boolean) => {
     const untracked = n.files.filter((f) => f.unstaged === "untracked");
     if (!untracked.length) return;
     // A repository or module node's path is the root itself, which cannot be ignored.
     if (
       n.type === "dir" &&
+      (!n.repoTopLevel || selected) &&
       !n.repository &&
       !n.module &&
       n.path &&
@@ -809,10 +813,18 @@ export function ignoreTargets(nodes: readonly ChangeNode[], repos: readonly stri
       out.add(stripSlash(n.path));
       return;
     }
-    if (n.children?.length) n.children.forEach(add);
-    else for (const f of untracked) out.add(stripSlash(f.path));
+    // 父仓库分组只按文件收集，不能从下级展示目录推导整目录忽略规则。
+    if (n.children?.length && !n.repoTopLevel) {
+      n.children.forEach((child) => add(child, false));
+      return;
+    }
+    for (const f of untracked) {
+      // Git 在未跟踪文件过多时用 dir/ 代表整棵子树，需用户直接选中该行。
+      if ((f.dir || f.relPath.endsWith("/")) && !(selected && n.type === "file")) continue;
+      out.add(stripSlash(f.path));
+    }
   };
-  nodes.forEach(add);
+  nodes.forEach((node) => add(node, true));
   return [...out];
 }
 
