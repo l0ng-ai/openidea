@@ -718,9 +718,8 @@ function keywordParens(
 ): "inside" | null {
   if (!language || !KEYWORD_PARENS_LANGUAGES.has(language) || item.isSnippet) return null;
   if (!KEYWORD_PARENS.has(item.insertText.trim())) return null;
-  const next = charAround(line.text, end - line.from);
-  if (next && /[(\p{L}\p{N}_$'"`]/u.test(next)) return null;
-  return "inside";
+  // `while| (ready)`: the condition is there already.
+  return /^(?:\s*\(|[\p{L}\p{N}_$'"`])/u.test(line.text.slice(end - line.from)) ? null : "inside";
 }
 
 /** Languages that write a call as `f x`, or `\f{x}` in LaTeX. The .NET methods F# and PowerShell call take parentheses. */

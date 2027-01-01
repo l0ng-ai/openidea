@@ -1351,7 +1351,8 @@ describe("insert parentheses", () => {
     expect(
       callParens(item({ label: "iffy", kind: "keyword", insertText: "iffy" }), "java", line("iffy"), 0, 4),
     ).toBeNull();
-    expect(callParens(item({ label: "if", kind: "keyword", insertText: "if" }), "java", line("if("), 0, 2)).toBeNull();
+    for (const text of ["if(", "if (ready) {"]) expect(callParens(keyword, "java", line(text), 0, 2)).toBeNull();
+    expect(callParens(keyword, "java", line("if {"), 0, 2)).toBe("inside");
   });
 
   it("leaves a LaTeX command alone (TexLab lists every command with the function kind)", () => {
