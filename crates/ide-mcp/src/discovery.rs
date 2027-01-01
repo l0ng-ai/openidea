@@ -202,6 +202,10 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    fn closed_port() -> u16 {
+        std::net::TcpListener::bind((loopback(), 0)).unwrap().local_addr().unwrap().port()
+    }
+
     #[test]
     fn round_trips_privately_and_only_its_owner_removes_it() {
         let tmp = tempfile::tempdir().unwrap();
@@ -220,7 +224,9 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         }
-        let theirs = Discovery { pid: ours.pid.wrapping_add(1), ..ours.clone() };
+        // Nothing listens there, whatever process has that id.
+        let theirs =
+            Discovery { pid: ours.pid.wrapping_add(1), address: loopback(), port: closed_port(), ..ours.clone() };
         theirs.write(&path).unwrap();
         Discovery::remove_if_ours(&path);
         assert!(path.is_file(), "another process's file stays");
