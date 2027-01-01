@@ -1312,6 +1312,12 @@ fn java_applications_keep_how_they_shorten_the_command_line() {
     assert_eq!(ignored(&r, "ClasspathFile"), ["shorten command line (classpath file)"]);
     assert_eq!(shortening("Unset"), None);
     assert!(ignored(&r, "Unset").is_empty());
+
+    // The dialog edits the stored params: the main class and classpath come with the shortening.
+    let manifest = get(&r, "Manifest");
+    assert_eq!(manifest.extras.params["mainClass"], "com.example.Main");
+    assert_eq!(manifest.extras.params["classpath"], "${classpath}");
+    assert_eq!(manifest.extras.params.len(), 3);
 }
 
 #[test]
@@ -1388,15 +1394,38 @@ fn java_applications_and_spring_boot_keep_their_module() {
     assert_eq!(boot.env.get("TZ").map(String::as_str), Some("UTC"));
     assert_eq!(boot.debug_adapter.as_deref(), Some("java-debug"));
     assert_eq!(ignored(&r, "ExampleApplication"), ["hide banner"]);
+    // The form's params, so the dialog shows every field of the configuration.
+    let boot_params: Vec<(&str, &str)> = boot.extras.params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    assert_eq!(
+        boot_params,
+        [
+            ("activeProfiles", "dev,local"),
+            ("classpath", "${classpath}"),
+            ("mainClass", "com.example.ExampleApplication"),
+            ("module", "example-service"),
+            ("onDeactivation", "none"),
+            ("onUpdate", "ask"),
+            ("programArgs", "--server.port=8081"),
+            ("vmOptions", "-Xmx512m -Dfile.encoding=UTF-8"),
+        ]
+    );
 
     let api = get(&r, "Api");
     assert_eq!(api.kind, "application");
     assert_eq!(api.args, s(&["-cp", "${classpath}", "com.example.api.Main"]));
     assert_eq!(api.extras.module.as_deref(), Some("services/api"));
     assert_eq!(ignored(&r, "Api"), ["JRE"]);
+    let api_params: Vec<(&str, &str)> = api.extras.params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    assert_eq!(
+        api_params,
+        [("classpath", "${classpath}"), ("mainClass", "com.example.api.Main"), ("module", "services/api"),]
+    );
 
     // A module that isn't here any more: the form finds it by the main class.
-    assert_eq!(get(&r, "Gone").extras.module, None);
+    let gone = get(&r, "Gone");
+    assert_eq!(gone.extras.module, None);
+    assert!(!gone.extras.params.contains_key("module"));
+    assert_eq!(gone.extras.params["mainClass"], "Gone");
     assert_eq!(ignored(&r, "Gone"), ["module removed-module"]);
 
     assert_eq!(reason(&r, "NoMain"), &SkipReason::NothingToRun);

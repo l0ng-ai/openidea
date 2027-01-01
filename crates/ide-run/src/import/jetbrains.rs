@@ -1610,24 +1610,50 @@ impl Cx<'_> {
 
     /// IDEA's Application and Spring Boot types, as the `application` / `spring-boot` forms run
     /// them: `java <vm options> -cp ${classpath} <main> [--spring.profiles.active=…] <arguments>`
-    /// with the module's runtime classpath.
+    /// with the module's runtime classpath. The form's params are stored too: the dialog edits
+    /// stored params as the form's values, so a partial map (the shortening alone) would hide the
+    /// main class.
     fn java_app(&self, name: &str, c: &El, spring: bool, ignored: &mut Vec<String>) -> Res<RunConfig> {
-        let main = if spring { "SPRING_BOOT_MAIN_CLASS" } else { "MAIN_CLASS_NAME" };
-        let Some(main) = self.text(c.option(main))? else { return Err(SkipReason::NothingToRun) };
+        let main_option = if spring { "SPRING_BOOT_MAIN_CLASS" } else { "MAIN_CLASS_NAME" };
+        let Some(main) = self.text(c.option(main_option))? else { return Err(SkipReason::NothingToRun) };
         let (_, cwd) = self.cwd(c.option("WORKING_DIRECTORY"))?;
-        let mut args = self.words(c.option("VM_PARAMETERS"))?;
-        args.extend(["-cp".to_owned(), "${classpath}".to_owned(), main]);
-        if spring && let Some(profiles) = self.text(c.option("ACTIVE_PROFILES"))? {
+        let vm = self.words(c.option("VM_PARAMETERS"))?;
+        let mut args = vm.clone();
+        args.extend(["-cp".to_owned(), "${classpath}".to_owned(), main.clone()]);
+        let profiles = if spring { self.text(c.option("ACTIVE_PROFILES"))? } else { None };
+        if let Some(profiles) = &profiles {
             args.push(format!("--spring.profiles.active={profiles}"));
         }
-        args.extend(self.words(c.option("PROGRAM_PARAMETERS"))?);
+        let program = self.words(c.option("PROGRAM_PARAMETERS"))?;
+        args.extend(program.iter().cloned());
         let mut rc =
             config(name, if spring { "spring-boot" } else { "application" }, "java".into(), args, Some("java-debug"));
         rc.cwd = cwd.map(Into::into);
+        let mut params =
+            BTreeMap::from([("mainClass".to_owned(), main), ("classpath".to_owned(), "${classpath}".to_owned())]);
+        if !vm.is_empty() {
+            params.insert("vmOptions".to_owned(), format_args(&vm));
+        }
+        if !program.is_empty() {
+            params.insert("programArgs".to_owned(), format_args(&program));
+        }
+        if let Some(profiles) = profiles {
+            params.insert("activeProfiles".to_owned(), profiles);
+        }
+        if spring {
+            // The form's update policy defaults (`updatePolicyDefaults`).
+            params.insert("onUpdate".to_owned(), "ask".to_owned());
+            params.insert("onDeactivation".to_owned(), "none".to_owned());
+        }
         self.envs(c, &mut rc);
         if let Some(module) = c.child("module").and_then(|m| m.attr("name")).filter(|m| !m.is_empty()) {
             match module_dir(self.project_dir, module) {
-                Some(dir) => rc.extras.module = Some(self.in_root(&dir)),
+                Some(dir) => {
+                    let dir = self.in_root(&dir);
+                    // The project root is `.` in the form (`ROOT_MODULE`).
+                    params.insert("module".to_owned(), if dir.is_empty() { ".".to_owned() } else { dir.clone() });
+                    rc.extras.module = Some(dir);
+                }
                 None => ignored.push(format!("module {module}")),
             }
         }
@@ -1636,18 +1662,19 @@ impl Cx<'_> {
             c.option("SHORTEN_COMMAND_LINE").or_else(|| c.child("shortenClasspath").and_then(|e| e.attr("name")));
         match shorten {
             Some("ARGS_FILE") => {
-                rc.extras.params.insert("shortenCommandLine".into(), "argfile".into());
+                params.insert("shortenCommandLine".into(), "argfile".into());
             }
             Some("MANIFEST") => {
-                rc.extras.params.insert("shortenCommandLine".into(), "jarmanifest".into());
+                params.insert("shortenCommandLine".into(), "jarmanifest".into());
             }
             Some("NONE") => {
-                rc.extras.params.insert("shortenCommandLine".into(), "none".into());
+                params.insert("shortenCommandLine".into(), "none".into());
             }
             // IDEA's own classpath-file launcher: the run shortens automatically instead.
             Some("CLASSPATH_FILE") => ignored.push("shorten command line (classpath file)".into()),
             _ => {}
         }
+        rc.extras.params = params;
         // Options the forms have no field for.
         if c.flag("ALTERNATIVE_JRE_PATH_ENABLED") {
             ignored.push("JRE".into());
